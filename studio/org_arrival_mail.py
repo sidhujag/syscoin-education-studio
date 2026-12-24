@@ -3,6 +3,8 @@
 The exchange owns authentication and the write transaction. Mail is never a
 decision, a task result or a request for the workspace to pay for inference.
 """
+
+from . import org_roster
 from . import org_brain, org_chat, org_continuity, org_delivery, org_replies, org_review_links
 from . import org_store as store
 from .agent_store import digest, identifier
@@ -43,7 +45,7 @@ def _leave(db, now, applicant):
     if not applicant["sponsor"]:
         who = store.member(db, applicant["member"], active=False)
         if who["active"]:
-            if (who["parent_id"] == "coordinator" and who["sector"] != "studio"
+            if (who["parent_id"] == org_roster.coordinator(db) and who["sector"] != "studio"
                     or db.execute("SELECT 1 FROM org_members WHERE active AND parent_id=?", (who["id"],)).fetchone()):
                 raise store.Conflict("Transfer the team and its reports before leaving Studio.")
             store.retire(db, now, who, "The independent member left Studio.", False)
@@ -52,8 +54,9 @@ def _leave(db, now, applicant):
 
 def _contacts(db, who):
     contacts = org_brain._contacts(db, who)
-    if who["id"] != "coordinator":
-        contacts["coordinator"] = store.member(db, "coordinator")
+    head = org_roster.coordinator(db)
+    if who["id"] != head:
+        contacts[head] = store.member(db, head)
     readers = {r[0] for r in db.execute("SELECT member_id FROM org_reading")}
     return {key: {k: row[k] for k in ("id", "name", "role")}
             for key, row in contacts.items() if key not in readers}
@@ -255,6 +258,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     from . import org_role_briefs
     brief = private and org_role_briefs.current(db, actor)
     for item in direct:
+        item["recipient_rank"] = who["rank"]
         if brief and item["sender"] == "owner":
             item["role_brief"] = brief
         item["source"] = digest([applicant["reference"], actor, epoch, item])

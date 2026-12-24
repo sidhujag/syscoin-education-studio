@@ -1,4 +1,6 @@
 """Read-only member permissions and one private, revision-bound coordinator pause."""
+
+from . import org_roster
 import re
 
 from . import org_grants as grants, org_requests, org_store as store
@@ -18,7 +20,7 @@ def private(context):
 
 
 def offer(db,who,context,schema,now):
-    if (who["id"]!="coordinator" or not private(context) or not grants.installed(db)
+    if (who["id"]!=org_roster.coordinator(db) or not private(context) or not grants.installed(db)
             or not db.execute("""SELECT 1 FROM org_grants WHERE status='active'
                                AND created_at<=? AND expires_at>? LIMIT 1""",(now,now)).fetchone()):
         return ""
@@ -61,7 +63,7 @@ def lookup(db,who,query,now,*,inputs=None):
         return {"error":"Use @access or @access:<permission number>."}
     start=int(match[1]) if match[1] else None
     actor=who["id"]
-    coordinator=actor=="coordinator" and inputs is not None
+    coordinator=actor==org_roster.coordinator(db) and inputs is not None
     result=_projection(db,actor,start,now,coordinator)
     if inputs is not None:
         inputs.access_views.append((actor,start,org_requests._key(result)))
@@ -77,7 +79,7 @@ def current(db,now,views):
         who=store.member(db,actor,active=False)
         if not who["active"] or org_readers.reading(who):
             return False
-        if org_requests._key(_projection(db,actor,start,now,actor=="coordinator"))!=digest:
+        if org_requests._key(_projection(db,actor,start,now,actor==org_roster.coordinator(db)))!=digest:
             return False
     return True
 
@@ -144,7 +146,7 @@ def apply(db,who,context,result,now,turn,inputs):
         return
     from . import cloud_learning, org_operations
     held=store.Held("No permission was paused. Check the current permission and its revision in @access.")
-    if (who["id"]!="coordinator" or not private(context) or not store.settings(db)["enabled"]
+    if (who["id"]!=org_roster.coordinator(db) or not private(context) or not store.settings(db)["enabled"]
             or not isinstance(action,dict) or set(action)!={"id","revision","cause"}
             or type(action["id"]) is not int or type(action["revision"]) is not int
             or action["cause"] not in _CAUSES or not inputs

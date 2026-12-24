@@ -784,6 +784,57 @@ class WorkerMail(TestCase):
             cloud_mail.tick(self.s,clock=self.clock)
             read.assert_called_once()
 
+    def test_standing_inbox_checks_are_revocable_and_never_provision(self):
+        from studio import org_botsinbox
+        with self.assertRaises(ValueError):
+            self.call("open_inbox",selection=self.option("provision")["selection"],confirm=True,standing=True)
+        self.assertFalse(self.requests or self.key.called)
+        name=next(r["member"] for r in self.call("inboxes")["items"] if r["seat"]=="coordinator")
+        self.configure(2,False)
+        self.slot="botsinbox:coordinator"
+        account,address="standing-mock-inbox","standing@botsinbox.com"
+        cloud_mail.configure(self.f.path,self.slot,1,True,self.f.now,
+            links=[dict(member_id="coordinator",name=name,account_id=account,address=address)])
+        with patch.object(org_botsinbox,"read",return_value=dict(account_id=account,handle=address,items=[])) as read, \
+             patch.object(org_botsinbox,"provision") as provision:
+            request=self.owner_fields("open_inbox",selection=self.option("recheck")["selection"],
+                                      confirm=True,standing=True)
+            approved=self.owner(**request)["item"]["data"]
+            self.assertTrue(approved["standing"])
+            self.assertNotIn("expires",approved)
+            self.f.now+=1
+            cloud_mail.tick(self.s,clock=self.clock)
+            self.assertEqual(self.worker("mail_status")["data"]["status"],"verified")
+            self.f.now+=store.DAY*100
+            cloud_mail.tick(self.s,clock=self.clock)
+            self.assertEqual(self.worker("mail_status")["data"]["status"],"verified")
+            self.assertEqual(read.call_count,2)
+            self.assertNotIn("data",self.owner(**request)["item"])
+            self.assertFalse(any("read_selection" in r or r.get("action") in ("email_reply","email_send")
+                                 for r in self.call("inboxes")["items"]))
+            self.call("stop_inbox",id=approved["id"],confirm=True)
+            self.f.now+=121
+            cloud_mail.tick(self.s,clock=self.clock)
+            self.assertEqual(read.call_count,2)
+            self.assertEqual(self.worker("mail_status")["data"]["status"],"on hold")
+            provision.assert_not_called()
+
+    def test_standing_check_does_not_remove_separate_grant_timeout_or_revision_pin(self):
+        self.approve()
+        self.call("stop_inbox",id=self.inbox,confirm=True)
+        self.call("open_inbox",selection=self.option("recheck")["selection"],confirm=True,standing=True)
+        self.f.now+=2
+        self.incoming.update(timestamp=self.f.now)
+        cloud_mail.tick(self.s,clock=self.clock)
+        self.f.now+=2
+        self.grant(hours=1)
+        self.assertEqual(self.option("email_reply")["grant_expires"],self.f.now+3600)
+        self.f.now+=3601
+        cloud_mail.tick(self.s,clock=self.clock)
+        self.assertFalse(self.worker("mail_status")["data"]["permissions"])
+        self.configure(2,False)
+        self.assertEqual(self.worker("mail_status")["data"]["status"],"on hold")
+
     def test_two_provider_choices_pin_selected_botsinbox_without_retrying_creation(self):
         from studio import org_botsinbox
         bots_slot = "botsinbox:coordinator"

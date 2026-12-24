@@ -38,6 +38,8 @@ class Grant:
         self.charges = 0
         self.receipts = []
         self.pauses = []
+        self.observations=[]
+        self.observer=None
 
     async def confirm(self, receive, send, *, background=False):
         # The real signed exchange is exercised by test_live_connection.
@@ -59,6 +61,18 @@ class Grant:
 
     def settle(self,usage,*,final):
         self.receipts.append((usage,final))
+
+    def begin_observer(self,sid):
+        self.observer=(sid,"attached")
+
+    def end_observer(self,sid,*,closed):
+        self.observer=(sid,"closed" if closed else "unknown")
+
+    def observer_current(self,*,ended=False):
+        return self.active
+
+    def remember_captions(self,sid,events):
+        self.observations.extend(events)
 
     def cooldown(self,seconds):
         self.pauses.append(seconds)
@@ -165,7 +179,7 @@ class Live(TestCase):
             return dict(type="session.start",session=config)
         return dict(type="private",session=config,sdp=AUDIO+VIDEO+DATA)
 
-    def exercise(self,first,*,emit=None,worker=None):
+    def exercise(self,first,*,emit=None,worker=None,observe=False):
         self.inbox.put_nowait(first)
         async def forward(data):
             if worker and data["type"]=="dispatch":
@@ -178,11 +192,36 @@ class Live(TestCase):
                 await (emit or self.studio)(data)
         async def check():
             async with asyncio.timeout(5):
-                await sdk.run(self.grant,self.inbox.get,forward)
+                await sdk.run(self.grant,self.inbox.get,forward,observe=observe)
         asyncio.run(check())
         self.assertNotIn(KEY,str(self.out))
         self.assertNotIn(NOTE,str(self.out))
         self.assertNotIn("Never send echoed config",str(self.out))
+
+    def test_direct_observer_local_captions_without_media_or_shared_transcript(self):
+        async def forward(data):
+            await self.studio(data)
+            if data["type"]=="private":
+                self.ws.put_nowait(event("session.input_transcript.delta",start_ms=1,end_ms=30,delta="local spoken input"))
+                self.ws.put_nowait(event("session.input_transcript.delta",start_ms=0,end_ms=0,delta="context only"))
+                self.ws.put_nowait(event("session.output_transcript.delta",start_ms=40,end_ms=80,delta="local output"))
+                self.ws.put_nowait(self.terminal)
+        self.exercise(self.packet(),emit=forward,observe=True)
+        self.assertEqual(self.grant.observer,(SESSION,"closed"))
+        self.assertEqual([r["delta"] for r in self.grant.observations],["local spoken input","local output"])
+        self.assertEqual(self.grant.observations[1]["type"],sdk.client_live.OUTPUT_DRAFT)
+        self.assertEqual([r["type"] for r in self.out],["private"])
+        self.assertEqual((len(self.posts),len(self.urls)),(1,1))
+
+    def test_direct_observer_terminal_after_revocation_withholds(self):
+        async def forward(data):
+            await self.studio(data)
+            if data["type"]=="private":
+                self.grant.active=False
+                self.ws.put_nowait(self.terminal)
+        self.exercise(self.packet(),emit=forward,observe=True)
+        self.assertEqual(self.grant.observer,(SESSION,"unknown"))
+        self.assertEqual(self.grant.receipts[-1],({"seconds":9},True))
 
     def test_private_uses_one_official_post_and_hidden_sideband(self):
         self.exercise(self.packet())

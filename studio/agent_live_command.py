@@ -88,7 +88,10 @@ async def session(fleet,cfg,receive,send,*,binding=None):
                 return data
             return await receive()
         sent = True
-        await agent_live_sdk.run(grant,incoming,send)
+        if binding is not None:
+            await agent_live_sdk.run(grant,incoming,send,observe=True)
+        else:
+            await agent_live_sdk.run(grant,incoming,send)
     except Exception:
         # Only a failure before the SDK was handed the grant proves no dispatch.
         with contextlib.suppress(Exception):

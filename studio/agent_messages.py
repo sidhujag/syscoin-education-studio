@@ -141,12 +141,20 @@ def coordination(item):
                 for member in facts["members"]:
                     agent_store.identifier(member)
                 ok=len(set(facts["members"]))==len(facts["members"])
+        elif kind=="channel.mention":
+            ok=(set(facts)=={"message"} and type(facts["message"]) is int
+                and 1<=facts["message"]<=_MAX_EVENT and value["expires"]==0)
         elif kind=="channel.agreement":
             ok=set(facts)=={"concluded"} and type(facts["concluded"]) is bool and value["expires"]==0
         else:
             ok=False
         if not ok:
             raise ValueError("Check the signed channel facts.")
+    if value["type"]=="work.lease":
+        facts=value["facts"]
+        if (not re.fullmatch(r"work:[1-9][0-9]{0,18}",value["object"]) or value["expires"]
+                or set(facts)!={"until"} or type(facts["until"]) is not int or facts["until"]!=value["revision"]):
+            raise ValueError("Check the signed work deadline.")
     if value["type"]=="card.response":
         facts=value["facts"]
         if (not re.fullmatch(r"card:[1-9][0-9]{0,18}",value["object"])

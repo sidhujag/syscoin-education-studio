@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, rememberPosition } from "./ui.js";
+import { $, node, text, showProgress, rememberPosition, button as control, facts, citation } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { messageSize } from "./chat.js";
 import { mediaViewer } from "./media.js";
@@ -10,11 +10,7 @@ const labels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progr
   approve:"Approved",changes:"Changes requested",decline:"Declined",interest:"Role request",transfer:"Offered handoff",
   accept:"Accepted",question:"Needs clarification",answer:"Clarified",useful:"Useful",revise:"Revision requested",duplicate:"Duplicate"};
 const label=key=>labels[key]||key.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
-const button=(caption,run,cls="task-action")=>{
-  const b=node("button",cls,caption);
-  b.type="button";b.onclick=run;
-  return b;
-};
+const button=(caption,run,cls="task-action")=>control(caption,run,cls);
 function time(at,now){
   const date=new Date(at*1000),s=Math.max(0,now-at);
   const elapsed=s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
@@ -128,7 +124,8 @@ function browser({root,api,name,openChat,current,changed}){
       const people=card.assignees.map(id=>display(data.names,id));
       sub.append(status(card),node("span","task-team",people.join(", ")||"No assignee"));
       item.append(sub);
-      if(selection)item.append(node("span","task-choose","Link here"));
+      if(selection&&card.historical)item.disabled=true;
+      if(selection&&!card.historical)item.append(node("span","task-choose","Link here"));
       grid.append(item);
     }
     box.append(grid);
@@ -146,19 +143,17 @@ function browser({root,api,name,openChat,current,changed}){
     if(card.key!==page.item)throw Error();
     heading(box);
     box.append(title(card,now),node("h4","task-title",card.title),status(card));
-    const facts=node("dl","task-facts");
-    function fact(k,v){
-      if(v)facts.append(node("dt","",k),node("dd","",v));
-    }
-    fact("Created by",card.creator&&display(names,card.creator));
-    fact("Responsible",card.assignees.map(id=>display(names,id)).join(", ")||"No assignee");
-    fact("Supervisor",card.supervisor&&display(names,card.supervisor));
-    fact("Shared with",card.audience==="team"?"Team":card.audience==="studio"?"Studio":"");
-    box.append(facts);
+    box.append(facts([
+      ["Created by",card.creator?display(names,card.creator):""],
+      ["Responsible",card.assignees.map(id=>display(names,id)).join(", ")||"No assignee"],
+      ["Supervisor",card.supervisor?display(names,card.supervisor):""],
+      ["Shared with",card.audience==="team"?"Team":card.audience==="studio"?"Studio":""]
+    ],"task-facts"));
+    if(card.historical)box.append(node("p","task-caption","Previous coordination · record retained. Start fresh work with a current assignment."));
     if(data.summary)box.append(node("p","task-copy",data.summary));
     if(data.expected)box.append(node("strong","task-kicker","Expected result"),node("p","task-copy",data.expected));
     box.append(node("h4","","Discussions"));
-    if(!links.items.length)box.append(node("p","task-caption","No visible messages linked. Use the link icon on a chat message."));
+    if(!links.items.length)box.append(node("p","task-caption",card.historical?"No visible messages linked.":"No visible messages linked. Use the link icon on a chat message."));
     for(const m of links.items){
       const row=node("div","task-source"),go=button(null,()=>load({message:m,parent:page,anchor:anchor(go)}),"task-conversation");
       go.dataset.source=m.thread+":"+m.id;
@@ -189,6 +184,7 @@ function browser({root,api,name,openChat,current,changed}){
         post.append(node("strong","",out.title),node("small","",out.name+" · v"+out.version),node("p","task-copy",out.body));
         const assessment=out.contested?"Contested":out.recommended?"Used by a peer":"Reported";
         post.append(node("small","",assessment+" · "+out.checks+" independent checks · "+out.uses+" independent uses"));
+        if(out.source)post.append(citation(out.source,"Open source")||node("small","","Source · "+out.source));
         box.append(post);
       }
       paginator(box,"outputs",data.outputs_before);
@@ -292,7 +288,7 @@ function browser({root,api,name,openChat,current,changed}){
     }
   }
   async function link(card,m,adding,at){
-    if(busy||!current())return;
+    if(card.historical&&adding||busy||!current())return;
     const cycle=request=new AbortController();
     const body={operation:crypto.randomUUID(),key:card.key,stamp:card.stamp,thread:m.thread,event:m.id,link:adding};
     busy=linking=true;root.setAttribute("aria-busy","true");

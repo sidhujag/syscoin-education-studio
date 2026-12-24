@@ -38,6 +38,7 @@ class Grants(TypedDict):
     grant: str
     goal: str
     direction: str
+    rank: str
     resources: dict[str, str]
 
 

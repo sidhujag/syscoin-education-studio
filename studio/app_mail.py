@@ -139,7 +139,7 @@ def _targets(ctx, review, approved):
     scope = cloud_learning._scope(ctx.db, ctx.now, deployment=ctx.deployment, mail=review)["scope"]
     for target, _ in review.targets:
         row = approved(target["operator"])
-        if not row or row["expires"] < ctx.now + 3600:
+        if not row or row["expires"] and row["expires"] < ctx.now + 3600:
             continue
         contact = review.contacts.get(target["target"])
         if contact and contact["source"] <= row["floor"]:
@@ -164,8 +164,12 @@ def _permissions(ctx):
     view = mail.view(ctx.db, ctx.now, review)
     visible = {c["id"]: c["address"] for c in view["contacts"]}
     for row, target, _, selection, contact in _targets(ctx, review, approved):
-        item = dict(action=target["action"], label=target["label"], expires=row["expires"],
+        item = dict(action=target["action"], label=target["label"],
                     member=members.get(row["actor"], row["actor"]))
+        if row["expires"]:
+            item["expires"]=row["expires"]
+        else:
+            item["standing"]=True
         if contact:
             item["consent_expires"] = contact["expires_at"]
             # Same-name contacts need a distinct review target. Stay inside the owner's projection.
@@ -233,7 +237,10 @@ def _list(ctx, args):
 
 
 def _enable(ctx, args):
-    result = inbox.approve(ctx, args["selection"], hours=args.get("hours", inbox.DEFAULT_HOURS))
+    result = inbox.approve(ctx,args["selection"],hours=args.get("hours",inbox.DEFAULT_HOURS),
+                           standing=args.get("standing",False))
+    if result.get("standing"):
+        return Reply("Standing inbox check approved until revoked or its original authority changes. Reading and sending permissions are unchanged.",result)
     duration = "1 hour" if result["hours"] == 1 else f"{result['hours']} hours"
     return Reply(f"Inbox approved for {duration}. Check Inbox permissions after verification.",
                  result, timestamps=("expires",))
@@ -261,7 +268,7 @@ def _contact(ctx, args):
     for item, row in _inquiries(*_review(ctx)):
         if item["id"] == key:
             result = _decide(ctx, action="mail_contact", actor=row["actor"], source=key, name=args["name"],
-                             purpose=args["purpose"], expires_at=min(row["expires"], ctx.now+3600*hours),
+                             purpose=args["purpose"], expires_at=inbox.deadline(row,ctx.now+3600*hours),
                              confirm=True)
             return Reply("Consent recorded. A named-contact grant is still required.", result)
     raise store.Conflict(inbox.CHANGED)
@@ -279,7 +286,7 @@ def _grant(ctx, args):
         limits = {name: args[name] for name in ("day_limit", "limit_micros", "max_micros",
                                                 "included", "evidence", "remedy", "confirm")}
         result = _decide(ctx, action="grant", actor=row["actor"], team=False, operation=target["action"],
-                         target=target["target"], scope=scope, expires_at=min(ctx.now+3600*hours,row["expires"]),
+                         target=target["target"], scope=scope, expires_at=inbox.deadline(row,ctx.now+3600*hours),
                          **limits)
         ctx.db.execute("INSERT INTO org_worker_mail_grants(grant_id,inbox) VALUES(?,?)",
                        (result["id"], row["id"]))
@@ -308,7 +315,9 @@ def _inbox_tools():
         "Provision or recheck the selected provider mailbox and poll it until expiry. Provider fees may apply. No sending.",
         _enable, dict(selection=_SELECTION),
         hours=dict(_HOURS, title="Inbox access in hours", default=inbox.DEFAULT_HOURS,
-                   description=f"Choose 1 to {inbox.MAX_HOURS:,} hours. Blank means 24 hours. No automatic renewal."))
+                   description=f"Choose 1 to {inbox.MAX_HOURS:,} hours. Blank means 24 hours. Ignored for a standing check."),
+        standing=dict(type="boolean",title="Standing check until revoked",default=False,
+                      description="Only an existing linked mailbox. Does not authorize private reading, sending or provisioning."))
     yield _confirmed("stop_inbox", "Stop worker inbox access",
         "Stop verification, polling and pending submissions. This does not delete the provider inbox.",
         _stop, dict(id=dict(type="integer", title="Stop number from Inbox permissions", minimum=1)))

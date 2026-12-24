@@ -48,7 +48,7 @@ def _body(original,source="studio_chat"):
     if original.get("kind")=="coordination":
         from .agent_messages import coordination
         event=coordination(original)
-        if event["type"].startswith("channel.") and source=="studio_chat":
+        if (event["type"].startswith("channel.") or event["type"]=="work.lease") and source=="studio_chat":
             body["coordination"]=event
         elif event["type"]=="card.response" and source=="studio_callbacks":
             # The signed envelope already bound this to the original author

@@ -19,7 +19,7 @@ def initial(sources):
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("BEGIN")
         batch = secrets.token_hex(16)
-        now = store.member(db, "coordinator")["created_at"]
+        now = store.member(db, roster.coordinator(db))["created_at"]
         db.execute("""CREATE TABLE org_founder(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1), batch TEXT NOT NULL,
             revision INTEGER NOT NULL DEFAULT 1, reference TEXT NOT NULL DEFAULT '',
@@ -57,6 +57,9 @@ def status(db, now, team):
     manual = waiting and not row["email_ref"] and now < row["expires"]
     team.update(independent=True, founder_pending=waiting, founder_revision=row["revision"],
                 founder_manual_expires=row["expires"] if manual else 0, hosted=0, cap=0)
+    if pending_successor := succession(db):
+        team.update(succession_pending=True, succession_expires=pending_successor["expires"], invite=False)
+        team["access"].update(can_change=False, can_edit_goal=False, preview="")
     if waiting:
         # Public masked-list ID only. A later manual invitation can supersede
         # every displayed email without leaving an active manual code.
@@ -152,15 +155,142 @@ def place(db, now, application):
         (application,)).fetchone()
     if not profile:
         raise store.Conflict(_CHANGED)
-    placeholder = roster._name_key(store.member(db, "coordinator")["name"])
+    placeholder = roster._name_key(store.member(db, roster.coordinator(db))["name"])
     if roster._name_key(profile["name"]) != placeholder:
         roster._reserve_name(db, profile["name"], None)
         db.execute("DELETE FROM org_reserved_names WHERE name_key=? AND alias_number IS NULL",
                    (placeholder,))
     db.execute("""UPDATE org_members SET name=?,role=?,region=?,personality='',interests=''
-        WHERE id='coordinator'""", tuple(profile))
-    db.execute("""UPDATE org_arrivals SET state='placed',member='coordinator',placed=?
-        WHERE id=?""", (now, application))
+        WHERE id=?""", (*profile, roster.coordinator(db)))
+    db.execute("""UPDATE org_arrivals SET state='placed',member=?,placed=?
+        WHERE id=?""", (roster.coordinator(db), now, application))
     db.execute("""UPDATE org_founder SET claimed=?,revision=revision+1 WHERE singleton=1""", (application,))
     # A stale owner draft written before the founder was confirmed must be reviewed.
     db.execute("UPDATE org_control SET version=version+1")
+
+
+def succession(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_founder_successions'").fetchone():
+        return db.execute("""SELECT * FROM org_founder_successions WHERE state='pending'""").fetchone()
+
+
+def succession_change(db, now, team, data):
+    """Fresh owner authorization; a private code selects a new signed identity, not the seat."""
+    from . import agent_arrival, org_arrivals, org_shared_work
+    founder = _owner(db)
+    if (not founder or founder["claimed"] is None or data.get("batch") != founder["batch"]
+            or type(data.get("founder_revision")) is not int
+            or data["founder_revision"] != founder["revision"]
+            or set(data) != {"action","batch","founder_revision"}):
+        raise store.Conflict(_CHANGED)
+    db.execute("""CREATE TABLE IF NOT EXISTS org_founder_successions(
+        id INTEGER PRIMARY KEY, previous INTEGER NOT NULL REFERENCES org_arrivals(id),
+        reference TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, at INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('pending','revoked','placed')),
+        successor INTEGER REFERENCES org_arrivals(id), completed INTEGER, history_after INTEGER,
+        previous_key TEXT NOT NULL DEFAULT '')""")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS org_one_succession
+        ON org_founder_successions(state) WHERE state='pending'""")
+    old = succession(db)
+    if old:
+        db.execute("UPDATE org_founder_successions SET state='revoked',completed=? WHERE id=?", (now,old["id"]))
+        db.execute("DELETE FROM org_arrivals WHERE reference=? AND state='invited'", (old["reference"],))
+    if data["action"] == "succession_revoke":
+        if not old:
+            raise store.Conflict(_CHANGED)
+        response = {}
+    elif data["action"] == "succession_invite":
+        code = org_arrivals.invite(db, now, batch=founder["batch"])
+        _, reference = agent_arrival._destination(code)
+        expires = now + org_arrivals.TTL
+        db.execute("""INSERT INTO org_founder_successions(previous,reference,expires,at,state)
+            VALUES(?,?,?,?,'pending')""",(founder["claimed"],reference,expires,now))
+        # Scope changes cannot be streamed through the old approval. Keep sharing
+        # paused until the owner explicitly opens the newly confirmed roster.
+        org_shared_work.change(db, now, store.settings(db)["goal"], False)
+        response = dict(invitation=code, expires=expires)
+    else:
+        raise store.Conflict(_CHANGED)
+    db.execute("UPDATE org_founder SET revision=revision+1 WHERE singleton=1")
+    db.execute("UPDATE org_control SET version=version+1 WHERE id=1")
+    return response
+
+
+def successor_selected(db, now, invitation, identity, key):
+    row = succession(db)
+    if not row or row["reference"] != invitation["reference"]:
+        return False
+    founder = _owner(db)
+    if (invitation["sponsor"] or invitation["batch"] != founder["batch"]
+            or now >= row["expires"] or founder["claimed"] != row["previous"]
+            or db.execute("""SELECT 1 FROM org_arrivals WHERE reference!=?
+                AND (identity=? OR public_key=?) AND member!=''""",
+                          (row["reference"],identity,key)).fetchone()):
+        raise store.Conflict("Select a fresh independently signed successor.")
+    return True
+
+
+def successor_place(db, now, application):
+    """Keep the prior identity and its records; move only present reporting authority."""
+    from . import org_arrivals, org_shared_work, org_portraits, org_peer_access
+    pending = succession(db)
+    founder = _owner(db)
+    candidate = db.execute("SELECT * FROM org_arrivals WHERE id=? AND state='submitted' AND member=''",
+                           (application,)).fetchone()
+    if (not pending or not founder or not candidate
+            or not successor_selected(db,now,candidate,candidate["identity"],candidate["public_key"])):
+        raise store.Conflict(_CHANGED)
+    previous = db.execute("SELECT * FROM org_arrivals WHERE id=? AND state='placed'",(pending["previous"],)).fetchone()
+    actor = roster.coordinator(db)
+    if not previous or previous["member"] != actor:
+        raise store.Conflict(_CHANGED)
+    # Exact surviving signed occupants can retain read-only history for their
+    # existing audience across this one root-only change. Snapshot keys before
+    # changing the tree; do not rebind standing grants, claims or operations.
+    scope_before = org_peer_access.Scope(db,now,"owner",owner=True)
+    previous_key = scope_before.seat(actor).key
+    history_before = {member:seat.key for member in scope_before._members
+                      if member!=actor and member in scope_before._arrivals
+                      and (seat:=scope_before.seat(member)) and not seat.reader}
+    # Never assign an old alias, placement, private consent or credentials to
+    # another signer. Preserve the old profile as a retired person.
+    from uuid import uuid4
+    name = candidate["name"]
+    if roster._name_key(name) in ("","owner","studio") or db.execute(
+            "SELECT 1 FROM org_reserved_names WHERE name_key=?", (roster._name_key(name),)).fetchone():
+        name = ""
+    alias = roster._reserve_name(db, name, 1)
+    successor = "member-" + uuid4().hex
+    org_portraits.preserve(db)
+    db.execute("""UPDATE org_members SET active=0, retired_at=?,reason='Coordinator succession.'
+        WHERE id=? AND active=1""",(now,actor))
+    db.execute(roster._INSERT,(successor,None,"studio","coordinator",alias,candidate["role"],candidate["region"],"","",now))
+    db.execute("INSERT INTO org_minds(id) VALUES(?)",(successor,))
+    org_portraits.successor(db,successor,actor)
+    db.execute("UPDATE org_members SET parent_id=? WHERE parent_id=? AND active=1",(successor,actor))
+    if any(roster._lineage(db,r[0])[-1]["id"]!=successor for r in db.execute("SELECT id FROM org_members WHERE active")):
+        raise store.Conflict("Review the reporting tree before succession.")
+    if not db.execute("UPDATE org_arrivals SET state='left' WHERE id=? AND state='placed'",(previous["id"],)).rowcount:
+        raise store.Conflict(_CHANGED)
+    db.execute("UPDATE org_arrivals SET state='placed',member=?,placed=? WHERE id=?",(successor,now,application))
+    db.execute("""UPDATE org_founder SET claimed=?,reference=?,email_ref='',expires=0,revision=revision+1
+        WHERE singleton=1""",(application,candidate["reference"]))
+    db.execute("""UPDATE org_founder_successions SET state='placed',successor=?,completed=?,previous_key=?,
+        history_after=(SELECT coalesce(max(id),0) FROM org_events)
+        WHERE id=?""",(application,now,previous_key,pending["id"]))
+    if history_before:
+        scope_after = org_peer_access.Scope(db,now,"owner",owner=True)
+        db.execute("""CREATE TABLE IF NOT EXISTS org_succession_history(
+            succession INTEGER NOT NULL REFERENCES org_founder_successions(id),
+            actor TEXT NOT NULL REFERENCES org_members(id), old_key TEXT NOT NULL, new_key TEXT NOT NULL,
+            PRIMARY KEY(actor,new_key)) WITHOUT ROWID""")
+        db.executemany("INSERT INTO org_succession_history VALUES(?,?,?,?)",
+            ((pending["id"],member,key,seat.key) for member,key in history_before.items()
+             if (seat:=scope_after.seat(member)) and not seat.reader and seat.key!=key))
+    # Use the common identity retirement fencing, but do not copy private
+    # work or transfer historical artifacts to the new actor.
+    store.retirement_effects(db,now,actor)
+    org_shared_work.change(db,now,store.settings(db)["goal"],False)
+    db.execute("UPDATE org_control SET version=version+1 WHERE id=1")
+    store.event(db,now,"owner","succession","Coordinator succession",
+                "A new independently signed coordinator accepted the owner's invitation. Shared work stays paused for review.",peer=successor)

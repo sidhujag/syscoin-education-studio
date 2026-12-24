@@ -5,6 +5,8 @@ view, get, lessons and summary are read-only and always check current community 
 tick persists time and evidence transitions. No member action grants funds, promotes
 anyone, signs a human up, writes a shared memory or executes an experiment externally.
 """
+
+from . import org_roster
 from decimal import Decimal
 from hashlib import sha256
 import json
@@ -119,7 +121,7 @@ def _member(db, actor, *, simulation=False):
 
 
 def _can_manage(db, actor, row):
-    if actor in ("coordinator",row["lead"]):
+    if actor in (org_roster.coordinator(db),row["lead"]):
         return True
     parent=store.member(db,row["lead"],active=False)["parent_id"]
     return parent==actor
@@ -357,7 +359,7 @@ def _sources_current(db, now, row, design, evidence):
                 prior=db.execute("SELECT * FROM org_studies WHERE id=?",(key,)).fetchone()
                 if not prior:
                     return False
-                report=_report(db,now,prior,evidence,"coordinator",ancestors=False)
+                report=_report(db,now,prior,evidence,org_roster.coordinator(db),ancestors=False)
                 if report["withdrawn"]:
                     return False
                 checked[key]=report
@@ -597,7 +599,7 @@ def _report(db, now, row, evidence, actor, *, ancestors=True):
             result["change_pp"]=None
     fields={k:row[k] for k in ("id","revision","metric","source","status","decision","reason","lesson",
                                 "receipt","started","created","updated")}
-    if not (row["shared"] and verified) and actor not in ("owner","coordinator",row["lead"],row["author"],
+    if not (row["shared"] and verified) and actor not in ("owner",org_roster.coordinator(db),row["lead"],row["author"],
             *design["collaborators"],*json.loads(row["assigned"])):
         fields["lesson"]=""
     conflicts=[r["id"] for r in _conflicts(db,row,now)] if status in ("proposed","running") else []
@@ -626,7 +628,7 @@ def _access(db, actor):
         _member(db,actor)
     audience=org_guides.study_audience(db,actor)
     def visible(report):
-        if actor in ("owner","coordinator",report["lead_id"],report["proposer_id"]):
+        if actor in ("owner",org_roster.coordinator(db),report["lead_id"],report["proposer_id"]):
             return True
         if report["artifact"].startswith("deployment:"):
             if report["shared"] or actor in report["collaborators"] or (
@@ -736,8 +738,10 @@ def view(db, now: int, actor: str="owner", *, limit: int=100) -> list[dict]:
     return reports
 
 
-def lessons(db, now: int, *, limit: int=8, actor="coordinator") -> list[dict]:
+def lessons(db, now: int, *, limit: int=8, actor=None) -> list[dict]:
     """Share current, independently reviewed findings inside Studio without copying stale notes."""
+    if actor is None:
+        actor = org_roster.coordinator(db)
     limit=store.integer(limit,1,100,"lesson count")
     if not installed(db):
         return []
@@ -746,7 +750,7 @@ def lessons(db, now: int, *, limit: int=8, actor="coordinator") -> list[dict]:
     eligible=org_guides.recommendations(db,now,actor)
     result=[]
     for row in db.execute("SELECT * FROM org_studies WHERE shared=1 ORDER BY updated DESC,id DESC"):
-        report=_report(db,now,row,evidence,"coordinator")
+        report=_report(db,now,row,evidence,org_roster.coordinator(db))
         if report["shared"] and eligible(report) and not org_experiments._retired(db,now,report,evidence):
             result.append({k:report[k] for k in ("id","subject","source","metric","method","method_version",
                  "baseline","observed","threshold","decision","lesson","reason","receipt","artifact","end")})
@@ -795,12 +799,12 @@ def history(db, now: int, ident: int) -> list[dict]:
 
 def _assign(db, actor, report, data):
     reviewers=_strings(data.get("reviewers",report["assigned_reviewers"]),100,"reviewers")
-    if report["consequential"] and (actor!="coordinator" or len(reviewers)<2):
+    if report["consequential"] and (actor!=org_roster.coordinator(db) or len(reviewers)<2):
         raise store.Conflict("The coordinator must assign two independent reviewers.")
     involved={report["lead_id"],report["proposer_id"],report.get("guide_author"),
               report.get("deployment_author"),*report["collaborators"]}
     if report["metric"]==developers.METRIC:
-        involved.update(("coordinator",*report.get("guide_team",())))
+        involved.update((org_roster.coordinator(db),*report.get("guide_team",())))
     for reviewer in reviewers:
         _member(db,reviewer)
         if reviewer in involved:
@@ -817,7 +821,7 @@ def _start(db, now, actor, row, report, data, evidence):
     conflicts=_conflicts(db,row,now)
     if any(item["status"]=="running" for item in conflicts):
         raise store.Conflict("The same subject and measure are in progress. Resolve the overlap first.")
-    if conflicts and actor!="coordinator":
+    if conflicts and actor!=org_roster.coordinator(db):
         raise store.Conflict("Ask the coordinator to choose between overlapping proposals.")
     if row["source"]=="community" and db.execute("""SELECT 1 FROM org_studies
             WHERE scope=? AND metric=? AND source='community' AND started IS NOT NULL""",
@@ -920,7 +924,7 @@ def _review(db, now, actor, row, report, data):
 
 
 def _decide(db, now, actor, row, report, data):
-    if not _can_manage(db,actor,row) or (row["metric"]==developers.METRIC and actor!="coordinator"):
+    if not _can_manage(db,actor,row) or (row["metric"]==developers.METRIC and actor!=org_roster.coordinator(db)):
         raise PermissionError()
     choice=data.get("decision")
     if not isinstance(choice,str) or choice not in _DECISIONS:
@@ -975,7 +979,7 @@ def _apply(db, now, actor, data, evidence):
         _change(db,row,now,actor,action,vote=action,reason=store.clean(data.get("reason"),500,"challenge"),
                 status=status,contested=1,decision="",lesson="",shared=0)
     elif action=="resolve":
-        if actor!="coordinator":
+        if actor!=org_roster.coordinator(db):
             raise PermissionError()
         if row["status"] not in OPEN or not (row["contested"] or "reviewers" in data):
             raise store.Conflict("Choose an unresolved challenge or assign replacement reviewers.")

@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 
 from . import cloud_assembly, org_formation, org_founder, org_grants, org_peer_access
-from . import org_peers, org_shared_work, org_store as store
+from . import org_peers, org_shared_work, org_store as store, org_roster
 from .agent_store import digest, encode, identifier
 
 
@@ -14,7 +14,7 @@ _NOTICE_PAGE = 1500
 
 def _founder(db, row, state):
     assembly = cloud_assembly.current(db)
-    if (state != "placed" or row["member"] != "coordinator" or row["sponsor"]
+    if (state != "placed" or row["member"] != org_roster.coordinator(db) or row["sponsor"]
             or not org_founder.independent(db) or not assembly or assembly["state"] != "active"
             or assembly["batch"] != row["batch"] or not db.execute(
                 """SELECT 1 FROM org_founder WHERE singleton=1 AND claimed=? AND batch=? AND reference=?""",
@@ -152,7 +152,7 @@ def _preview(db, now, row, standing):
     if not (sharing["explicit"] and sharing["enabled"] and ctl["staffing"]):
         raise store.Conflict("Open shared work and staffing to review placements.")
     org_peer_access.install(db)
-    scope = org_peer_access.Scope(db, now, "coordinator")
+    scope = org_peer_access.Scope(db, now, row["member"])
     # Keep the same chart and opaque references as the hosted review. Only
     # the server-side mapping can associate an entry with its current author.
     offer = org_formation._snapshot(db, row["batch"], now, True)
@@ -236,7 +236,7 @@ def exchange(db, now, row, data, state):
     else:
         result = dict(placed=outcome["placed"], declined=outcome["declined"],
                       changed=len(outcome["changed"]), active=outcome["active"])
-        store.event(db, now, "coordinator", "progress", "Team review",
+        store.event(db, now, row["member"], "progress", "Team review",
                     f"Placed {result['placed']}. Deferred {result['declined']}. "
                     f"Changed assignments or reporting lines for {result['changed']}.")
     db.execute("INSERT INTO org_placement_receipts VALUES(?,?,?,?,?)",

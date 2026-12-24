@@ -177,7 +177,7 @@ function brief(item,load,memberName,storyboard,ask,available){
   return detail;
 }
 
-function initiative(item,{memberName,measurements,elapsed,review,ask,available,details,decide,storyboard}){
+function initiative(item,{memberName,measurements,elapsed,review,ask,available,details,decide,storyboard,coordinator}){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
   card.append(node("small",item.review?"needed":"",workStatus(item)),
@@ -201,9 +201,9 @@ function initiative(item,{memberName,measurements,elapsed,review,ask,available,d
     open.onclick=()=>review(item.id);
     buttons.append(open);
   }
-  for(const actor of new Set(["coordinator",item.lead_id])){
+  for(const actor of new Set([coordinator,item.lead_id])){
     if(!available(actor))continue;
-    const btn=node("button","",actor==="coordinator"?"Ask "+memberName(actor):"Ask lead");
+    const btn=node("button","",actor===coordinator?"Ask "+memberName(actor):"Ask lead");
     btn.onclick=()=>ask(actor,(item.case_id?"case #"+item.case_id:item.category.toLowerCase()+" #"+item.id),item.title);
     buttons.append(btn);
   }

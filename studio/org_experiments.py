@@ -5,6 +5,8 @@ write transaction. due, offer and current only read. apply commits with the repl
 Study choices are bounded to one offered task or one new design. Evidence belongs
 to org_learning, never a private message, a model claim or an invented user.
 """
+
+from . import org_roster
 import re
 
 from . import model, org_community, org_developers as developers, org_guides, org_learning as studies, org_store as store, org_study_evidence as pins
@@ -134,7 +136,7 @@ def _candidates(db, card, people):
     excluded={card["lead_id"],card["proposer_id"],card.get("guide_author"),card.get("deployment_author"),
               *card["collaborators"]}
     if card["metric"]==developers.METRIC:
-        excluded.update(("coordinator",*card.get("guide_team",())))
+        excluded.update((org_roster.coordinator(db),*card.get("guide_team",())))
     excluded.update(r[0] for r in db.execute(
         "SELECT actor FROM org_study_offers WHERE study=? AND declined",(card["id"],)))
     sector=people.get(card["lead_id"])
@@ -144,7 +146,7 @@ def _candidates(db, card, people):
     if ids:
         offset=card["id"]%len(ids)
         ids=ids[offset:]+ids[:offset]
-        ids.sort(key=lambda a:(a=="coordinator",people[a]==sector))
+        ids.sort(key=lambda a:(a==org_roster.coordinator(db),people[a]==sector))
     return ids
 
 
@@ -153,17 +155,17 @@ def _route(db, card, people):
     if status not in studies.OPEN or card["simulated"]:
         return
     if lead not in people and status=="proposed":
-        return "coordinator","stop_study"
+        return org_roster.coordinator(db),"stop_study"
     if card["contested"]:
-        return "coordinator","resolve"
+        return org_roster.coordinator(db),"resolve"
     if status=="proposed":
         if card.get("registration_closed"):
             return
         choose=card["consequential"] or card["conflicts"]
         if card["conflicts"] and db.execute("""SELECT 1 FROM org_studies WHERE status='running'
                 AND id IN (SELECT value FROM json_each(?))""",(store.compact(card["conflicts"]),)).fetchone():
-            return "coordinator","stop_study"
-        return ("coordinator" if choose else lead),"start"
+            return org_roster.coordinator(db),"stop_study"
+        return (org_roster.coordinator(db) if choose else lead),"start"
     if status!="review":
         return
     # Do not spend review turns on a positive, capped comparison whose final
@@ -171,13 +173,13 @@ def _route(db, card, people):
     if card.get("waiting_for")=="owner_final_cost":
         return
     if card["review_complete"]:
-        return ("coordinator" if card["consequential"] or lead not in people else lead),"decide"
+        return (org_roster.coordinator(db) if card["consequential"] or lead not in people else lead),"decide"
     voted={v["actor"] for v in card["reviewers"] if v["current"] and v["decision"]=="verify"}
     candidates=_candidates(db,card,people)
     selected=card["assigned_reviewers"] or candidates
     invited=[p for p in selected if p in candidates and p not in voted]
     if len(voted)+len(invited)<card["required_reviews"]:
-        return "coordinator","resolve"
+        return org_roster.coordinator(db),"resolve"
     return invited[0],"review"
 
 
@@ -205,7 +207,7 @@ def _queue(db, now, *, actor=None, routine=False):
     evidence=studies._evidence(db,now)
     deferred=[]
     for row in rows:
-        card=studies._report(db,now,row,evidence,"coordinator")
+        card=studies._report(db,now,row,evidence,org_roster.coordinator(db))
         route=_route(db,card,people)
         if not route or (actor and actor!=route[0]) or route[0] not in people:
             continue
@@ -349,8 +351,10 @@ def _basis(row):
     return item
 
 
-def _methods(db, now, cohorts, actor="coordinator", *, findings=None):
+def _methods(db, now, cohorts, actor=None, *, findings=None):
     """Start with the most recent result for each explicitly related comparison."""
+    if actor is None:
+        actor = org_roster.coordinator(db)
     wanted={(c["subject"],m) for c in cohorts for m in c["metrics"]}
     if not wanted:
         return []
@@ -405,7 +409,7 @@ def _retired(db,now,report,evidence=None):
              report["method_digest"],"live:"+studies._key(report["subject"]))):
         if evidence is None:
             evidence=studies._evidence(db,now)
-        later=studies._report(db,now,row,evidence,"coordinator")
+        later=studies._report(db,now,row,evidence,org_roster.coordinator(db))
         if not later["verified"] or later["direction"]!=report["direction"]:
             continue
         if report["source"]=="owner" or (later["cohort"]==report["cohort"]
@@ -639,8 +643,8 @@ def _focus(db,now,actor,ident,info,*,private=False):
     focus=info["requested"]=_field(row,"id revision title subject metric source status start end decision verified "
                                    "method_use method_version reused_from baseline_source artifact_verified deployment")
     parent=store.member(db,row["lead_id"],active=False)["parent_id"]
-    manages=actor in ("coordinator",parent,row["lead_id"])
-    if private and actor in ("coordinator",row["lead_id"]) and (panel:=studies.comparison(db,now,row,actor)):
+    manages=actor in (org_roster.coordinator(db),parent,row["lead_id"])
+    if private and actor in (org_roster.coordinator(db),row["lead_id"]) and (panel:=studies.comparison(db,now,row,actor)):
         focus["comparison"]=panel
     if manages and row.get("waiting_for")=="owner_final_cost":
         focus.update(waiting_for=row["waiting_for"],budget_micros=row["budget_micros"])
@@ -753,7 +757,7 @@ def offer(db, who, now, context, schema, *, inputs=None):
     # Organization-wide costs belong in routine oversight or a private owner request.
     shared=_shared_turn(context)
     private=not shared and all(m.get("sender")=="owner" for m in _questions(context))
-    if actor=="coordinator" and private and not context.get("voice_followup"):
+    if actor==org_roster.coordinator(db) and private and not context.get("voice_followup"):
         summary=r"\b(oversight|decisions?|waiting|bottlenecks?|decisi[oó]n(?:es)?|pendientes?)\b"
         if (not body.strip() or _PRICE.search(body) or _task_results(body)
                 or _RESULTS.search(body) or re.search(summary,body,re.I)):
@@ -855,7 +859,7 @@ are descriptive pilots only. For consequential adoption cite project:<id>/work:<
 for an accepted submission, work:<id>/v:<version> for your checked calculation, or activity
 for the aggregate study record itself. Activity cannot verify an external deliverable."""
     if not named and (not job or requested):
-        recent=db.execute("""SELECT id FROM org_studies WHERE (lead=? OR ?='coordinator') AND source!='simulation'
+        recent=db.execute("""SELECT id FROM org_studies WHERE (lead=? OR ?=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator')) AND source!='simulation'
             AND status IN ('inconclusive','revised','stopped','withdrawn') ORDER BY updated DESC,id DESC LIMIT 1""",
             (actor,actor)).fetchone()
         if recent:

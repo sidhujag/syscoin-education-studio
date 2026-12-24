@@ -59,10 +59,7 @@ def _catalog(agent, transport, public):
                      server="Studio knowledge", public_guides=True)
 
     # The signed server determines authority. A title in a profile grants nothing.
-    with agent.store() as db:
-        link = wire._link(db)
-        coordinator = link and link["member"] == "coordinator"
-    if coordinator and not public:
+    if catalog.get("rank") == "coordinator" and not public:
         try:
             seat = catalog["grant"]
             options = client._send(dict(action="options", grant=seat), channel="recruit")

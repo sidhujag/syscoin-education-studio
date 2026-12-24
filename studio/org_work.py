@@ -5,7 +5,6 @@ import json
 import math
 from urllib.parse import urlsplit
 
-from . import operations, org_briefs, org_comparison, org_observations
 from .org_store import clean, compact, database, event, integer
 
 
@@ -41,7 +40,7 @@ def available(testnet):
 
 
 def cached(db, read, now):
-    from . import cloud_readings
+    from . import cloud_readings, org_briefs
     if read=="rpc" or read in TESTNET:
         return cloud_readings.network(db,now,read)
     if read in ("upstream","developers"):
@@ -71,7 +70,7 @@ def observe(swarm, who, read, reference, now):
             return {"title":"Unknown reference", "body":"Choose a source ID from the reading list."}
         return {"title":page["title"], "body":page["excerpt"][:2600],
                 "sources":[{"title":page["title"], "url":page["url"]}]}
-    from . import cloud_readings
+    from . import cloud_readings, operations, org_briefs, org_comparison, org_observations
     if (cloud_readings.enabled() and read in ("rpc","upstream","developers",*TESTNET)
             or read in TESTNET and (getattr(swarm,"model_provider",None)=="api" or not operations._enabled())):
         with database(path) as db:

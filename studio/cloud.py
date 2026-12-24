@@ -2,7 +2,6 @@
 from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from types import SimpleNamespace
 import json
 import logging
@@ -19,12 +18,10 @@ from . import client_json, cloud_identity, cloud_media, cloud_vault, cloud_view
 from . import org_capacity, org_chat, org_replies, org_store, organization
 from .pg_store import Pool, controls
 from .pg_workspace import Workspace
-from .catalog import _load_catalog
 
 LOG = logging.getLogger(__name__)
 SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
-ROOT = Path(__file__).resolve().parents[1]
 # Only local projections. Never keep a workspace lock over a provider call
 # or fold a mixed read/write operation into session validation.
 _PROJECTIONS = {"snapshot","messages","conversation","conversations","inbox","thread_files",
@@ -85,7 +82,7 @@ class Service:
         self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
         self.vault = cloud_vault.Vault(pool,config.encryption)
         self.swarm = SimpleNamespace(
-            db_path=Workspace(pool,ROOT/"sources"), catalog=_load_catalog(ROOT/"sources"),
+            db_path=Workspace(pool,None),
             org_community_viewers=lambda:config.viewers,
             org_deployment=config.deployment,org_parallelism=config.workers,
             org_shutdown=threading.Event(),

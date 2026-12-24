@@ -71,6 +71,7 @@ class PostgresRetirement(TestCase):
     def test_no_hosted_start_still_enrolls_signed_founder_and_opens_shared_work(self):
         self.login()
         self.assertFalse(hasattr(self.service.swarm,"org_api_request"))
+        self.assertFalse(hasattr(self.service.swarm,"catalog"))
         state=self.read("settings")
         self.assertTrue(state["independent"] and state["founder_pending"])
         self.assertTrue({"key","routes","model","authorized","active"}.isdisjoint(state))

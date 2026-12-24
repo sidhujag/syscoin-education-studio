@@ -193,6 +193,29 @@ class ChannelCard(TestCase):
         self.assertFalse([e for e in agent_messages.events(bob,team.exchange,limit=20,after=0)["events"]
                           if e.get("coordination",{}).get("type")=="card.response"])
 
+        # The same generic Turn may select an exact authorized post with
+        # typed attention metadata; never construct a recipient from prose.
+        channel=recipient.get(room)
+        bob.continuation(dict(route=ROUTE,effort="low",steps=7,budget_micros=0,studio_actions=["channels","changes"]))
+        goal=bob.goal("Notify the founder.",text="Private note stays local.",args={"studio_release":
+            dict(kind="post",group_id=room,revision=channel["revision"],audience=channel["audience"],
+                 body="The status has been reviewed.",mentions=[founder.member])})
+        choices=iter(("channels","inspect_channel","post","answer"))
+        def choose(route,prompt,**kw):
+            name=next(choices)
+            packet=json.loads(prompt)
+            action="answer" if name=="answer" else next(k for k,v in packet["methods"].items() if v["name"]==name)
+            return json.dumps(dict(action=action,text="Done." if action=="answer" else "",next="keep")),(40,12)
+        provider.side_effect=choose
+        for _ in range(6):
+            self.assertEqual(Agent(bob.path).run(goal=goal,steps=1)["state"],"ready")
+        self.assertEqual(Agent(bob.path).run(goal=goal,steps=1)["text"],"Done.")
+        events=agent_messages.events(team.agent,team.exchange,limit=20,after=0)["events"]
+        hint,=[e for e in events if e.get("coordination",{}).get("type")=="channel.mention"]
+        post,=[e for e in events if e["id"]==hint["coordination"]["facts"]["message"]]
+        self.assertEqual(post["text"],"The status has been reviewed.")
+        self.assertNotIn("Private note",str(events))
+
 
 class AssignedStudio(TestCase):
     def test_accepted_team_assignment_can_discover_a_signed_native_capability(self):

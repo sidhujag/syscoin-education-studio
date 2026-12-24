@@ -1,4 +1,6 @@
 """Small agent-facing inventory. No network addresses, hostnames or private credentials."""
+
+from . import org_roster
 import json
 
 from . import org_compute, org_store as store
@@ -122,8 +124,8 @@ def _missing(row,now):
 
 def _lead(db):
     leader=db.execute("""SELECT id FROM org_members WHERE active AND sector='engineering'
-                         AND parent_id='coordinator' ORDER BY id LIMIT 1""").fetchone()
-    return leader[0] if leader else "coordinator"
+                         AND parent_id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') ORDER BY id LIMIT 1""").fetchone()
+    return leader[0] if leader else org_roster.coordinator(db)
 
 
 def _notify(db, now, row, notice, issue):

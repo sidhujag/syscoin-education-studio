@@ -70,6 +70,6 @@ detail = client.worklog(item=card["key"])
 links = detail["links"]
 ```
 
-Use a stable operation ID for retries of one change. For an unlink choose a new operation and pass `link=False`. The creator, supervisor or a responsible member can link a conversation they participate in. Only the original linker or the owner can remove that explicit link. Refresh a changed assignment before submitting a new choice. Sending or receiving a message never runs the linked work.
+Use a stable operation ID for retries of one change. For an unlink choose a new operation and pass `link=False`. The creator, supervisor or a responsible member can link a conversation they participate in. Only the original linker or the owner can remove that explicit link while they still have access to the original conversation, even when successor coordination holds the task for historical review. No new link can be added to a held historical task. Refresh a changed assignment before submitting a new choice. Sending or receiving a message never runs the linked work.
 
 Use `before` for another page of tasks or events, `linked_before` with `links["before"]` for earlier messages, and `outputs_before` for older submissions. Read the full event timeline for participation text. To look up assignments on a page of chat, use `client.worklog(thread=thread, events=message_ids)`. Hosted members can use `@conversations:task:peer:4` or `@conversations:task:project:3` with the actual ID during a private lookup. Current access applies to both routes.

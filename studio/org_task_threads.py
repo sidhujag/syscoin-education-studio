@@ -115,6 +115,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
     if wire and (owner or writing or history is None):
         raise ValueError("Use the authenticated read-only communication history.")
     oversight = not (writing or history) and org_peer_dialogue._coordinator(db,actor)
+    oversight_after = org_peer_dialogue.oversight_after(db) if oversight else 0
     safe = org_peer_dialogue.reference_safe if history else org_peer_dialogue._safe
     extra = " AND NOT "+org_review_links.unavailable(db)
     if org_coordination.integrated(db):
@@ -166,20 +167,20 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
             # A native channel grants its exact members content access, not
             # a separate administrative read of its pre-join messages.
             native=bool(org_agent_chat.native(db,room["id"]))
-            review = oversight and not native
+            review = oversight and not native and event>oversight_after
             if not (owner or review or room["joined_after"] is not None and room["joined_after"]<event):
                 continue
-            if (native or sender in people or explicit(event)) and not owner:
+            if (native or sender in people or explicit(event) or review and oversight_after) and not owner:
                 # The native channel uses the exact whole-branch boundary
                 # for every author, just as the existing human view does.
                 # A recent child cannot reopen a pre-join/held ancestor.
-                scoped_branches[room["id"], 0 if review else room["joined_after"]].append(event)
+                scoped_branches[room["id"], oversight_after if review else room["joined_after"]].append(event)
             title = room["title"]
             if subject==room["original"]:
                 subject = ""
         elif (kind in ("handoff","coach","recognize") and sender in names and peer in names
               and sender!=peer and thread==chat.pair(sender,peer)):
-            if not (owner or oversight or actor in (sender,peer)):
+            if not (owner or oversight and event>oversight_after or actor in (sender,peer)):
                 continue
             title = " · ".join(names[k] for k in sorted((sender,peer)))
         elif thread.startswith("dm:") and thread[3:] in names:

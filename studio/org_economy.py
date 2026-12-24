@@ -3,6 +3,8 @@
 The existing worker chooses eligible actors and owns all permission, capacity,
 pace and billing checks. This module cannot launch work or increase a limit.
 """
+
+from . import org_roster
 import json
 
 from . import org_skill_ops as ops, org_skill_comparison as checks, org_skills as skills, org_store as store
@@ -336,7 +338,7 @@ def _capacity(db,now,spent,active):
 
 
 def _authorize(db,actor,expected):
-    if actor!="coordinator" or skills._member(db,actor)["rank"]!="coordinator":
+    if actor!=org_roster.coordinator(db) or skills._member(db,actor)["rank"]!="coordinator":
         raise ValueError("Only the coordinator can allocate priority.")
     if (not installed(db) or type(expected) is not int or expected!=revision(db)
             or not store.settings(db)["enabled"]):
@@ -568,7 +570,7 @@ def offer(db,who,context,schema,now):
         actions.append("adopt")
     if any(item["user"]==actor and item["status"]=="active" for item in prior):
         actions.append("withdraw")
-    if actor=="coordinator" and installed(db):
+    if actor==org_roster.coordinator(db) and installed(db):
         spent = _spent(db,now)
         grants = _active(db,now,spent)
         held = {g["contribution"] for g in grants}

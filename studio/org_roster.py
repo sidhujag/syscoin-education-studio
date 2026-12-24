@@ -21,12 +21,11 @@ CREATE TABLE IF NOT EXISTS org_members (
  active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
  created_at INTEGER NOT NULL, retired_at INTEGER, reason TEXT NOT NULL DEFAULT '',
  CHECK((active=1 AND retired_at IS NULL) OR (active=0 AND retired_at IS NOT NULL)),
- CHECK((id='coordinator' AND rank='coordinator' AND sector='studio' AND parent_id IS NULL AND active=1)
-    OR (id!='coordinator' AND rank!='coordinator' AND parent_id IS NOT NULL AND parent_id!=id
-        AND (parent_id!='coordinator' OR sector='studio' OR rank='manager')))
+ CHECK((rank='coordinator' AND sector='studio' AND parent_id IS NULL)
+    OR (rank!='coordinator' AND parent_id IS NOT NULL AND parent_id!=id))
 );
-CREATE UNIQUE INDEX IF NOT EXISTS org_sector_lead ON org_members(sector)
- WHERE active=1 AND parent_id='coordinator' AND sector!='studio';
+CREATE UNIQUE INDEX IF NOT EXISTS org_active_root ON org_members(rank)
+ WHERE active=1 AND rank='coordinator';
 CREATE UNIQUE INDEX IF NOT EXISTS org_member_name ON org_members(name COLLATE NOCASE);
 -- The project tree uses WHERE active. SQLite cannot use an active=1 partial
 -- index for that predicate. Use a new index name so older rosters gain it too.
@@ -68,6 +67,59 @@ def bootstrap(db, now):
 
 
 
+def coordinator(db):
+    """Resolve the current coordinator by role; historical actors keep their IDs."""
+    roots = db.execute("SELECT id FROM org_members WHERE active=1 AND rank='coordinator'").fetchall()
+    if len(roots) != 1:
+        raise ValueError("The reporting root needs review.")
+    return roots[0][0]
+
+
+def upgrade(db):
+    """Preserve immutable member IDs and all foreign keys while decoupling the root role."""
+    from collections import Counter
+    from . import org_departments
+    row = db.execute("SELECT sql FROM sqlite_master WHERE name='org_members'").fetchone()
+    old = """ CHECK((id='coordinator' AND rank='coordinator' AND sector='studio' AND parent_id IS NULL AND active=1)
+    OR (id!='coordinator' AND rank!='coordinator' AND parent_id IS NOT NULL AND parent_id!=id
+        AND (parent_id!='coordinator' OR sector='studio' OR rank='manager')))"""
+    new = """ CHECK((rank='coordinator' AND sector='studio' AND parent_id IS NULL)
+    OR (rank!='coordinator' AND parent_id IS NOT NULL AND parent_id!=id))"""
+    if not row:
+        return
+    if old in row[0]:
+        if db.execute("PRAGMA foreign_keys").fetchone()[0]:
+            raise RuntimeError("Disable foreign keys before upgrading the reporting root.")
+        legacy = db.execute("PRAGMA legacy_alter_table").fetchone()[0]
+        db.execute("SAVEPOINT root_upgrade")
+        try:
+            before = Counter(map(tuple, db.execute("PRAGMA foreign_key_check")))
+            db.execute("PRAGMA legacy_alter_table=ON")
+            org_departments._rebuild(db, "org_members", row[0].replace(old, new, 1))
+            if Counter(map(tuple, db.execute("PRAGMA foreign_key_check"))) != before:
+                raise RuntimeError("The reporting root upgrade changed workspace references.")
+        except BaseException:
+            db.execute("ROLLBACK TO root_upgrade")
+            raise
+        finally:
+            db.execute(f"PRAGMA legacy_alter_table={legacy}")
+            db.execute("RELEASE root_upgrade")
+    elif new not in row[0]:
+        raise RuntimeError("Unrecognized reporting root definition.")
+    db.execute("DROP INDEX IF EXISTS org_sector_lead")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS org_active_root ON org_members(rank) WHERE active=1 AND rank='coordinator'")
+    for event, suffix in (("INSERT", "insert"), ("UPDATE OF parent_id,sector,rank,active", "update")):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_root_leads_{suffix}
+            BEFORE {event} ON org_members
+            WHEN NEW.active AND NEW.sector!='studio' AND EXISTS
+              (SELECT 1 FROM org_members p WHERE p.id=NEW.parent_id AND p.active AND p.rank='coordinator')
+              AND (NEW.rank!='manager' OR EXISTS (
+                SELECT 1 FROM org_members m WHERE m.id!=NEW.id AND m.active
+                AND m.parent_id=NEW.parent_id AND m.sector=NEW.sector))
+            BEGIN SELECT RAISE(ABORT,'Choose one active department manager under the coordinator.'); END
+        """)
+
+
 def _lineage(db, member_id):
     """Return the active path up to the coordinator. Reject stale or cyclic paths."""
     if not isinstance(member_id, str):
@@ -82,7 +134,9 @@ def _lineage(db, member_id):
             break
         seen.add(member_id)
         chain.append(row)
-        if member_id == "coordinator":
+        if row["rank"] == "coordinator":
+            if row["parent_id"] is not None or row["sector"] != "studio":
+                break
             return chain
         member_id = row["parent_id"]
     raise ValueError("This reporting chain needs review.")
@@ -239,7 +293,7 @@ def retire(db, member_id, reason, now, *, replace=False):
     # regions or overloading the parent if its reports cannot move up together.
     replacement = None
     destination = parent["id"]
-    sector_lead = destination == "coordinator" and member["sector"] != "studio"
+    sector_lead = parent["rank"] == "coordinator" and member["sector"] != "studio"
     if replace or sector_lead or (reports and _reports(db, destination) - 1 + reports > MAX_REPORTS):
         replacement = "member-" + uuid4().hex
         alias = _identity(db, "")

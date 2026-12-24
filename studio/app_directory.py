@@ -1,4 +1,6 @@
 """Shared availability for operator-curated services. No grants or provider I/O."""
+
+from . import org_roster
 from dataclasses import replace
 from secrets import token_hex
 
@@ -35,7 +37,7 @@ class Installations:
 def _curator(db, hub, actor):
     if actor == "owner":
         return hub.owner
-    if actor == "coordinator" and hub.local(actor) and hub.context.agent:
+    if actor == org_roster.coordinator(db) and hub.local(actor) and hub.context.agent:
         from . import org_peer_dialogue
         row = org_apps.placement(db, actor)
         if (row and row["id"] == hub.context.row["id"] and row["reference"] == hub.context.row["reference"]

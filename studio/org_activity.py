@@ -3,6 +3,7 @@
 The requester supplies an open org_store snapshot. These are owner views,
 not a member's permission to read another person's assignments.
 """
+
 import re
 
 from . import org_coordination, org_lineage, org_project_sources, org_projects, org_quality
@@ -176,7 +177,7 @@ def _job(db, now, key, before):
         return
     creator, supervisor = "owner", row["lead"]
     if db.execute("SELECT 1 FROM org_improve_jobs WHERE job_id=?", (key,)).fetchone():
-        creator = "coordinator"
+        creator = "coordinator"  # historical hosted improvement jobs belong to the original actor
     elif org_initiative.installed(db):
         grant = db.execute("SELECT actor,reviewer FROM org_patch_proposals WHERE job=?", (key,)).fetchone()
         if grant:
@@ -280,7 +281,7 @@ def _sources(db):
             WHERE ({involved}) AND {org_sessions.visible_sql(db)}"""
     if _installed(db, "org_cloud_jobs"):
         involved = """:who='' OR :who IN (j.lead,j.engineer_id) OR
-            (:who='coordinator' AND EXISTS (SELECT 1 FROM org_improve_jobs WHERE job_id=j.id))"""
+            (:who=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') AND EXISTS (SELECT 1 FROM org_improve_jobs WHERE job_id=j.id))"""
         if _installed(db, "org_patch_proposals"):
             involved += """ OR EXISTS (SELECT 1 FROM org_patch_proposals
                 WHERE job=j.id AND :who IN (actor,reviewer))"""

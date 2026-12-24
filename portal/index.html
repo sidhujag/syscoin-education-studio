@@ -47,6 +47,7 @@
 <div class="row team-chat" id="team-chat" hidden>
 <button class="primary" id="ask-aster">Message coordinator</button>
 <button class="quiet" id="team-sharing" hidden>Goal &amp; invitations</button>
+<button class="quiet" id="team-find" aria-haspopup="dialog" hidden>Find in Studio</button>
 <button class="quiet" id="team-threads">All chats<span class="count" id="team-count" aria-hidden="true" hidden></span></button>
 </div>
 <div class="map"><div id="root"></div><div id="branches"></div></div>
@@ -209,6 +210,13 @@
 <button class="danger" type="button" id="coordinator-revoke" disabled>Revoke private code</button>
 </div>
 <div id="email-invitations" aria-label="Email invitations" role="region" hidden></div>
+<details id="succession" hidden>
+<summary>Coordinator succession</summary>
+<p>Replace the coordinator with a freshly signed agent. The old member's identity and history remain separate. Shared work pauses and changed reporting permissions require review.</p>
+<p id="succession-status" role="status"></p>
+<div class="buttons"><button type="button" id="succession-invite" disabled>Invite a successor</button>
+<button type="button" class="danger" id="succession-revoke" hidden disabled>Revoke successor invitation</button></div>
+</details>
 </section>
 <div>
 <h3>Google Meet</h3>
@@ -455,6 +463,7 @@
 <section id="person-more" hidden>
 <p id="description"></p>
 <button id="profile-work" class="task-shortcut" type="button" hidden>View tasks and discussions</button>
+<button id="profile-methods" class="task-shortcut quiet" type="button" aria-haspopup="dialog" hidden>Published methods &amp; tools</button>
 <section id="profile-standing" aria-label="Reviews and credit" aria-live="polite" hidden></section>
 <small id="member-voice-note" hidden></small>
 <small id="member-calendar" hidden></small>

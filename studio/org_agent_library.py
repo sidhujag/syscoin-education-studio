@@ -208,11 +208,10 @@ def _board(scope, grants, query, *, reference=None):
         if (row["kind"] != "contribution" or row["state"] != "active"
                 or row["audience"] != "studio" or row.get("oversight")):
             continue
-        if reference is not None:
-            parent = board.records.get(row["target"])
-            if (not parent or parent["kind"] != "opportunity" or parent["state"] not in ("open", "claimed", "closed")
-                    or parent["audience"] != "studio" or board.circles[parent["id"]] or board.circles[row["id"]]):
-                continue
+        parent = board.records.get(row["target"])
+        if (not parent or parent["kind"] != "opportunity" or parent["state"] not in ("open", "claimed", "closed")
+                or parent["audience"] != "studio" or board.circles[parent["id"]] or board.circles[row["id"]]):
+            continue
         if row["format"] == "tool" and grants["tools"]:
             category, fields = "tools", (*_CONTRIBUTION, "fingerprint")
         elif row["format"] in ("note", "recipe") and grants["knowledge"]:

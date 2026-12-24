@@ -58,7 +58,7 @@ def _proposals(db,batch):
 
 
 def _eligible(db,who,context):
-    if who["id"]!="coordinator" or who["rank"]!="coordinator" or not _sender():
+    if who["rank"]!="coordinator" or not _sender():
         return None
     from . import org_access, org_assembly_review
     if not org_access.private(context):

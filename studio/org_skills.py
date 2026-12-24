@@ -4,6 +4,8 @@ Only the deployment defines operations. Skill authors select a sequence, supply
 a numerical example and state the intended use. An independent manager must
 check a different example and explicitly promote the exact version.
 """
+
+from . import org_roster
 from math import isclose
 import json
 import re
@@ -108,22 +110,22 @@ def _member(db, actor):
 
 def _reviewer(db, row):
     """Use the current reporting line, including after a manager replacement."""
-    if row["author"] == "coordinator":
+    if row["author"] == org_roster.coordinator(db):
         manager = db.execute("""SELECT id FROM org_members WHERE active=1 AND rank='manager'
-                             AND parent_id='coordinator' ORDER BY sector!='engineering',id LIMIT 1""").fetchone()
+                             AND parent_id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') ORDER BY sector!='engineering',id LIMIT 1""").fetchone()
     else:
         manager = db.execute("""SELECT m.id FROM org_members m JOIN org_members a ON a.parent_id=m.id
                              WHERE a.id=? AND m.active=1 AND m.rank!='staff'""",(row["author"],)).fetchone()
         if not manager:
             manager = db.execute("""SELECT id FROM org_members WHERE active=1 AND rank!='staff'
-                                 AND id!=? AND (sector=? OR id='coordinator')
-                                 ORDER BY id='coordinator',parent_id!='coordinator',id LIMIT 1""",
+                                 AND id!=? AND (sector=? OR id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator'))
+                                 ORDER BY id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator'),parent_id!=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator'),id LIMIT 1""",
                                  (row["author"],row["sector"])).fetchone()
     return manager[0] if manager else None
 
 
 def _allowed(db, who, row):
-    return (who["sector"] == row["sector"] or who["id"] == "coordinator"
+    return (who["sector"] == row["sector"] or who["id"] == org_roster.coordinator(db)
             or _reviewer(db,row) == who["id"])
 
 
@@ -188,7 +190,7 @@ def _approved(db,row):
                 return False
         except ValueError:
             return False
-        return (_participants(db,row,reviewer) and _decision(db,row,"promote_studio","coordinator")
+        return (_participants(db,row,reviewer) and any(_decision(db,row,"promote_studio",a[0]) for a in db.execute("SELECT id FROM org_members WHERE rank='coordinator'"))
                 and _verified(db,row,reviewer=reviewer))
     return _verified(db,row)
 
@@ -568,8 +570,8 @@ def recent(db, actor, now, *, trial_ids=None):
     query = """SELECT t.*,v.state,v.field,s.name,s.active,s.author,s.sector
         FROM org_skill_trials t JOIN org_skills s ON s.id=t.skill
         JOIN org_skill_versions v ON v.skill=t.skill AND v.revision=t.revision
-        WHERE t.created<=? AND (t.actor=? OR t.phase!='run' AND (s.sector=? OR ?='coordinator'
-        OR s.author='coordinator'))"""
+        WHERE t.created<=? AND (t.actor=? OR t.phase!='run' AND (s.sector=? OR ?=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator')
+        OR s.author IN (SELECT id FROM org_members WHERE rank='coordinator')))"""
     args = (now,actor,who["sector"],actor)
     if trial_ids is not None:
         # New trials can push an unchanged receipt out of the recent window.

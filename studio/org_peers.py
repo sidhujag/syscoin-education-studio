@@ -6,6 +6,7 @@ an artifact, or permission to execute as a retry receipt.
 """
 import json
 
+from . import org_roster
 from . import org_peer_access as access, org_peer_methods as methods, org_peer_tasks, org_store as store, org_tool_review
 from .agent_store import digest, encode, identifier
 
@@ -105,7 +106,10 @@ class Board:
             kind, target, state = row["kind"], row["target"], row["state"]
             parent = self.records.get(target)
             present = scope.current(author,row["seat"])
-            oversight = not scope.permits(circle)
+            historical = not present and (scope.historical(author,row["seat"])
+                or scope.retired_root_history(author,row["seat"]))
+            historic_audience = historical and scope.history_permits(circle)
+            oversight = not (scope.permits(circle) or historic_audience)
             if oversight:
                 # A current supervisor may review a report's branch work, but
                 # does not enter its audience. Read evidence for counts only.
@@ -160,6 +164,16 @@ class Board:
                 fingerprint=d.get("fingerprint",""), result=d.get("result",""),
                 source=d.get("source",""), format=d.get("format",""), recommended=False,
                 replaces=d.get("replaces",0), fork=d.get("fork",0), version=d.get("version",1))
+            if historical:
+                self.records[item]["historical"] = True
+                self.records[item]["original_state"] = row["state"]
+            # The deadline is a current reservation fact, never a negative review.
+            # Only its original authorized holder/author (and owner view) need it.
+            if (kind=="opportunity" and state=="open" and present and not historical and not oversight and scope.enabled
+                    and row["claimant"] and 0<row["until"]<=scope.now
+                    and (scope.owner or scope.actor in (author,row["claimant"]))
+                    and (holder:=scope.eligible_seat(row["claimant"])) and holder.grant==row["claim_grant"]):
+                self.records[item]["expired_reservation"]=row["until"]
             if d.get("format")=="tool" and row["audience"]=="studio":
                 self.records[item]["published"] = item not in self._drafts
             if review:
@@ -231,7 +245,7 @@ class Board:
         limit = len(self.records) if _all else store.integer(limit,1,32,"page size")
         records = list(reversed(self.records.values()))
         flagged = {r["id"] for r in records if (r["state"]=="held" and r["kind"]!="evidence")
-                   or r.get("contested", False)}
+                   or r.get("contested", False) or r.get("expired_reservation")}
         eligible = [r for r in records if (not before or r["id"]<before)
                     and (not attention or r["id"] in flagged)]
         page = eligible[:limit]
@@ -249,7 +263,7 @@ class Board:
                 # never addresses, task recipients or new contact permissions.
                 seat = scope.seat(scope.actor)
                 chart = dict(purpose=scope.direction,
-                             coordinator=scope._members["coordinator"]["name"])
+                             coordinator=scope._members[org_roster.coordinator(scope.db)]["name"])
                 if seat.parent and (lead := scope.seat(seat.parent)):
                     chart["supervisor"] = lead.name
                 data.update(direction=scope.direction, role=scope._members[scope.actor]["role"],
@@ -271,7 +285,7 @@ class Board:
 
     def get(self, key, *, kind=None, states=("active",), oversight=False):
         record = self.records.get(_id(key))
-        if (not record or not oversight and record.get("oversight")
+        if (not record or not oversight and (record.get("oversight") or record.get("historical"))
                 or kind and record["kind"]!=kind or states and record["state"] not in states):
             raise store.Conflict("Refresh this opportunity or version and its audience.")
         return record
@@ -405,11 +419,22 @@ class Board:
             db.execute("DELETE FROM org_peer_claims WHERE entry=?",(parent["id"],))
         return dict(id=entry,state=state)
 
-    def amend(self, request):
+    def amend(self, request, *, signed=False):
         action = request["action"]
         db, actor, now = self.scope.db,self.scope.actor,self.scope.now
         common = ("action","grant","operation","target")
-        target = self.get(request["target"], states=None)
+        target = self.records.get(_id(request["target"]))
+        withdrawing_history = bool(signed and action=="withdraw" and target and target.get("historical"))
+        if withdrawing_history:
+            # Root succession revokes execution authority, not the original
+            # surviving signer's ability to withdraw their own shared result.
+            row = db.execute("SELECT actor,seat FROM org_peer_entries WHERE id=?",
+                             (target["id"],)).fetchone()
+            if (not row or row["actor"]!=actor or target.get("oversight")
+                    or not self.scope.historical(actor,row["seat"])):
+                raise store.Conflict("This is not your own retained shared record.")
+        else:
+            target = self.get(request["target"], states=None)
         entry = target["id"]
         if action=="claim":
             _only(request,common,("seconds",))
@@ -420,6 +445,7 @@ class Board:
             db.execute("""INSERT OR REPLACE INTO org_peer_claims(entry,actor,grant,lease,until)
                 VALUES(?,?,?,?,?)""",(entry,actor,self.scope.grant,lease,until))
             db.execute("UPDATE org_peer_entries SET changed=? WHERE id=?",(now,entry))
+            org_peer_tasks.lease_event(self,target,lease,until)
             return dict(id=entry,state="claimed",lease=lease,until=until)
         if action=="release":
             _only(request,(*common,"lease"))
@@ -429,8 +455,9 @@ class Board:
             db.execute("DELETE FROM org_peer_claims WHERE entry=?",(entry,))
             return dict(id=entry,state="open")
         _only(request,common,("reason",))
-        cancellable = entry in self._drafts and target["state"] in ("pending","checked","held")
-        if target["actor"]!=actor or not (cancellable or target["state"] in ("open","active","claimed","closed")):
+        state_before = target["original_state"] if withdrawing_history else target["state"]
+        cancellable = entry in self._drafts and state_before in ("pending","checked","held")
+        if target["actor"]!=actor or not (cancellable or state_before in ("open","active","claimed","closed")):
             raise store.Conflict("This is not your current shared work.")
         if action=="close" and target["state"] not in ("open","claimed"):
             raise ValueError("Choose an open opportunity.")
@@ -517,7 +544,7 @@ def _write(scope, principal, data, *, signed=False):
         from . import org_field_reports
         _only(data,("action","grant","operation","target"),("reason",))
         result = (org_field_reports.withdraw(scope,_id(data["target"]),data.get("reason",""))
-                  or Board(scope).amend(data))
+                  or Board(scope).amend(data,signed=True))
     else:
         result = Board(scope).amend(data)
     scope.db.execute("INSERT INTO org_peer_writes VALUES(?,?,?,?,?)",

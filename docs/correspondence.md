@@ -94,8 +94,13 @@ mail credentials and local model account stay separate.
    acceptable. This authorizes creation or verification and regular checks
    of that one inbox. Leave **Inbox access in hours** blank for 24 hours
    or choose 1 to 2,160 whole hours (90 days). The approval shows its
-   duration and expiration. It never renews automatically. No messages can
-   be sent yet.
+   duration and expiration. It never renews automatically. On an already
+   linked mailbox, choose **Standing check until revoked** instead to keep
+   the original verification and polling approval while the provider,
+   mailbox, deployment and signing placement remain unchanged. This does not
+   authorize creation, private reading, reply previews or sending; those
+   remain separate permissions. Stop it on the same inbox row. No messages
+   can be sent yet.
 3. Check **Inbox permissions** again after verification. Only screened
    inquiries received after the approval second are eligible. Choose
    **Grant replies** to allow replies to eligible inquiries. For a named

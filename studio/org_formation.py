@@ -9,7 +9,6 @@ from . import model, org_arrivals, org_grants, org_roster as roster, org_store a
 from .client_roster import INSTRUCTIONS, placement_schema as _schema
 
 
-_FOUNDER = "coordinator"
 _MAX_ACTIVE = 100
 _PROFILE = ("name", "role", "region", "qualifications", "introduction")
 _RANK = re.compile(r"\b(?:(?:team )?(?:lead(?:er)?|manager)|director|coordinator|staff|supervisor|head)\b", re.I)
@@ -37,13 +36,14 @@ def _method_use(scope, author, adopters):
 
 def _evidence(db, now, active):
     """Aggregate current proofs only, without titles, endorsements, private results or raw samples."""
+    founder_id = roster.coordinator(db)
     from . import org_economy, org_growth, org_learning, org_peer_access, org_shared_work
     winners = org_economy._winners(db)
     adopters = org_economy._adopters(db, now, winners)
     facts = {key: dict(reputation=len(adopters.get(key, ())), credits={}, verified={}, studies={})
              for key in active}
     if adopters and org_peer_access.active(db) and org_shared_work.access(db)["enabled"]:
-        scope = org_peer_access.Scope(db, now, _FOUNDER)
+        scope = org_peer_access.Scope(db, now, founder_id)
         for actor, users in adopters.items():
             if actor in facts and users and (use := _method_use(scope, actor, users)):
                 facts[actor]["method_use"] = use
@@ -61,7 +61,7 @@ def _evidence(db, now, active):
         for row in db.execute("SELECT * FROM org_studies WHERE receipt!='' ORDER BY id"):
             if row["author"] not in facts:
                 continue
-            report = org_learning._report(db, now, row, evidence, _FOUNDER)
+            report = org_learning._report(db, now, row, evidence, founder_id)
             if (report["verified"] and not report["withdrawn"] and report["decision"] != "stop"
                     and report["meets_threshold"] is not None):
                 studies = facts[row["author"]]["studies"]
@@ -80,6 +80,7 @@ class _Round:
 
 
 def _snapshot(db, batch, now, reorganize):
+    founder_id = roster.coordinator(db)
     if not isinstance(batch, str) or type(reorganize) is not bool:
         raise ValueError("Choose an application batch.")
     control = store.settings(db)
@@ -87,7 +88,7 @@ def _snapshot(db, batch, now, reorganize):
         raise store.Conflict("Staffing is paused.")
     active = {r["id"]:dict(r) for r in db.execute("""SELECT id,parent_id,sector,rank,name,role,region,created_at
         FROM org_members WHERE active=1 ORDER BY id""")}
-    founder = active.get(_FOUNDER)
+    founder = active.get(founder_id)
     if not founder or (founder["parent_id"], founder["sector"], founder["rank"]) != (None, "studio", "coordinator"):
         raise store.Conflict("The founder changed. Review the roster.")
     paths = {key:[m["id"] for m in roster._lineage(db, key)] for key in active}
@@ -105,7 +106,7 @@ def _snapshot(db, batch, now, reorganize):
     # They are never candidates and cannot change the offer at publication.
     readers = {r[0] for r in db.execute("SELECT member_id FROM org_reading")} if formation else set()
     eligible = {k:v for k,v in active.items() if k not in readers}
-    if (formation and (reorganize or _FOUNDER not in sponsors or len(sponsors) != len(set(sponsors))
+    if (formation and (reorganize or founder_id not in sponsors or len(sponsors) != len(set(sponsors))
                        or not set(sponsors) <= eligible.keys())):
         raise store.Conflict("Refresh the sponsored applications and the founder.")
     if (any(r["member"] or not r["identity"] or not r["public_key"] for r in rows)
@@ -131,13 +132,13 @@ def _snapshot(db, batch, now, reorganize):
         return kind + sha256(stamp + str(key).encode()).hexdigest()[:12]
 
     current = {key:ref("m", key) for key in active}
-    current[_FOUNDER] = "founder"
+    current[founder_id] = "founder"
     if len(set(current.values())) != len(current):
         raise store.Conflict("Refresh the roster before choosing managers.")
-    members = {current[k]:k for k in active if not formation or k == _FOUNDER}
+    members = {current[k]:k for k in active if not formation or k == founder_id}
     arrivals, applications, leads = {}, [], []
     for row in rows:
-        key = "founder" if row["sponsor"] == _FOUNDER else ref("a", row["id"])
+        key = "founder" if row["sponsor"] == founder_id else ref("a", row["id"])
         if key in arrivals:
             raise store.Conflict("Refresh the applications.")
         arrivals[key] = row
@@ -151,9 +152,9 @@ def _snapshot(db, batch, now, reorganize):
             applications.append(dict(application=key, current=False, **profile))
     reports = Counter(r["parent_id"] for r in active.values())
     for actor, row in active.items():
-        if actor != _FOUNDER and formation:
+        if actor != founder_id and formation:
             continue
-        if actor != _FOUNDER and reorganize:
+        if actor != founder_id and reorganize:
             assignment = dict(rank=row["rank"], sector=row["sector"], manager=current[row["parent_id"]])
             applications.append(dict(application=current[actor], current=True, name=row["name"],
                 role=row["role"], region=row["region"], assignment=assignment, evidence=facts[actor]))
@@ -167,7 +168,7 @@ def _snapshot(db, batch, now, reorganize):
     text_only.extend(key for key, member in members.items() if member in outside)
     # A fresh formation keeps only the founder's position from the old chart.
     departments = {r["sector"] for r in active.values()
-                   if not formation and r["parent_id"] == _FOUNDER and r["sector"] != "studio"}
+                   if not formation and r["parent_id"] == founder_id and r["sector"] != "studio"}
     departments.update(d["name"] for d in planned)
     rules = dict(sectors=["studio", *sorted(departments, key=roster._name_key)],
                  max_reports=roster.MAX_REPORTS, max_depth=roster.MAX_DEPTH,
@@ -195,6 +196,7 @@ def schema(db, batch, now, *, reorganize=False):
 
 
 def _validate(db, offer, now, plan):
+    founder_id = roster.coordinator(db)
     if not model._matches(plan, _schema(offer.packet)):
         raise ValueError("Use only applications and reporting choices from this offer.")
     expected = {r["application"] for r in offer.packet["applications"]}
@@ -222,7 +224,7 @@ def _validate(db, offer, now, plan):
     paths = {k:offer.paths[v] for k,v in fixed.items()}
     placed = {k:offer.active[v] for k,v in fixed.items()}
     reports = Counter(row["parent_id"] for row in placed.values())
-    leads = {r["sector"] for r in placed.values() if r["parent_id"] == _FOUNDER}
+    leads = {r["sector"] for r in placed.values() if r["parent_id"] == founder_id}
     # Resolve spelling in reporting order. A new lead names the department
     # even if someone listed a report first in the proposed chart.
     departments = {roster._name_key(name):name for name in offer.packet["rules"]["sectors"]}
@@ -286,6 +288,7 @@ def _join(db, now, profile, row, parent):
 
 
 def _write(db, offer, now, placements):
+    founder_id = roster.coordinator(db)
     accepted = [p for p in placements if p["rank"] != "defer"]
     members = offer.members.copy()
     kept = {"founder", *(p["application"] for p in accepted)}
@@ -303,7 +306,7 @@ def _write(db, offer, now, placements):
     for item in accepted:
         actor = members.get(item["application"])
         old = offer.active.get(actor)
-        if (old and old["parent_id"] == _FOUNDER and old["sector"] != "studio"
+        if (old and old["parent_id"] == founder_id and old["sector"] != "studio"
                 and (item["sector"] != old["sector"] or item["manager"] != "founder")):
             db.execute("UPDATE org_members SET sector='studio' WHERE id=?", (actor,))
     targets = {}

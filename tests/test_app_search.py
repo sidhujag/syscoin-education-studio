@@ -4,12 +4,13 @@ from struct import pack
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_history, agent_store, app_mcp, app_search, app_semantics
+from studio import agent_apps, agent_arrival, agent_history, agent_store, app_mcp, app_search, app_semantics
 from studio import org_arrivals, org_arrival_context
 from studio import org_knowledge, org_multilingual, org_semantic
 from studio import org_store as store
 from tests import test_org_agent_library, test_org_people_chat
-from tests.test_peer_records import recipe
+from tests import test_peer_records as peers
+from tests.test_peer_records import evidence, need, recipe
 
 
 @dataclass
@@ -342,6 +343,62 @@ class Search(TestCase):
         hybrid = self.search("Freight",apps=rows,kinds=["app"],index=index)
         self.assertGreater(hybrid["next"],1 << 52)
         self.assertIn("first page", self.search("Freight",apps=rows,kinds=["app"],cursor=hybrid["next"])["restart"])
+
+
+class PublishedExpertise(TestCase):
+    def test_independent_checked_and_used_author_search_and_receipt(self):
+        f = peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=False)
+        a, b = f.a.sync(), f.b.sync()
+        target = f.a.publish(need(), grant=a["grant"], operation="topic")["id"]
+        ref = f.a.publish(dict(recipe(target), title="Compiler restoration"),
+                          grant=a["grant"], operation="published")["id"]
+        untested = f.a.publish(dict(recipe(target), title="Compiler experiment"),
+                               grant=a["grant"], operation="untested")["id"]
+        method = f"method:{ref}"
+        hidden_target = f.a.publish(need(audience="team"), grant=a["grant"], operation="private-topic")["id"]
+        f.a.publish(dict(recipe(hidden_target), title="Obsidian hidden"),
+                    grant=a["grant"], operation="private-contribution")
+        from studio import app_native, org_apps
+        f.w.service.apps = f.w.service.swarm.org_apps = org_apps.Hub(native=(
+            app_native.App("studio.fixture", "Fixture", "Test", lambda ctx: iter(())),))
+        f.w.service.swarm.org_index = object()
+        client = agent_apps.Client(f.b.agent, f.w.transport)
+        def owner_search(query, **options):
+            with f.w.db() as db:
+                ctx = Context(db, f.w.now, "owner")
+                plan = app_search.prepare(ctx, dict(action="discover", query=query, **options), [])
+                return plan.finish(ctx, [], None)
+
+        self.assertFalse(owner_search("Compiler restoration", kinds=["person"])["items"])
+        check = evidence(ref, "pass", "public sample")
+        f.b.publish(check, grant=b["grant"], operation="verify")
+        f.b.publish(evidence(ref, "used", "fresh sample", validation=check["receipt"]),
+                    grant=b["grant"], operation="adopt")
+        for search in (owner_search, client.discover):
+            person, = search("Compiler restoration", kinds=["person"])["items"]
+            self.assertEqual(person["id"], a["actor"])
+            self.assertEqual(person["evidence"], [dict(reference=method, title="Compiler restoration",
+                status="proven", checks=1, uses=1, version="1")])
+            reopened = next(r for r in search(a["actor"], kinds=["person"])["items"] if r["id"] == a["actor"])
+            self.assertEqual(reopened["evidence"], person["evidence"])
+            cards = search("", author=a["actor"], kinds=["method", "note", "tool"])["items"]
+            self.assertEqual({i["reference"] for i in cards}, {method, f"method:{untested}"})
+            self.assertTrue(all(i["author"]==a["actor"] for i in cards))
+            self.assertFalse(search("", author="nonexistent")["items"])
+            self.assertFalse(search(method, author="nonexistent")["items"])
+            self.assertFalse(search("Obsidian", kinds=["person"])["items"])
+        f.b.publish(evidence(ref, "fail", "regression"), grant=b["grant"], operation="challenge")
+        for search in (owner_search, client.discover):
+            self.assertFalse(search("Compiler restoration", kinds=["person"])["items"])
+            self.assertFalse(any(r.get("evidence") for r in search(a["actor"], kinds=["person"])["items"]
+                                 if r["id"] == a["actor"]))
+            card, = search(method, author=a["actor"])["items"]
+            self.assertEqual(card["status"], "contested")
+        f.a.withdraw(ref, grant=a["grant"], operation="retire-method")
+        for search in (owner_search, client.discover):
+            self.assertFalse(search(method, author=a["actor"])["items"])
 
 
 class Guest(TestCase):

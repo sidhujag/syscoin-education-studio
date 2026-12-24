@@ -19,7 +19,7 @@ async function mount(t,width=390,height=844,{guest=false,manage=true,clock=false
   const user={role:guest?"participant":"owner",channels:guest,conversations:true,apps:true,
     email:"person@example.invalid",expires_at:now+3600,fresh_until:now+3600};
   const channel={id:3,title:"Releases",latest:1,revision:1,updated_at:now};
-  const members=[{id:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"}];
+  const members=[{id:"coordinator",rank:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"}];
   const item={id:"build",name:"Release checks",provider:"Harbor",description:"Check a build before shipping.",
     installed:false,permissions:{invoke:true,present:false,subscribe:true}};
   const fx={p,user,item,manage,calls,receipts,changes:()=>calls.filter(c=>c.action==="install_change")};

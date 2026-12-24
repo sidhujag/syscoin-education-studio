@@ -22,6 +22,39 @@ def scope(record):
     return digest([record[k] for k in ("workspace","reference","identity","public_key","member")])
 
 
+def direct_observer(db,ticket):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_direct_observers'").fetchone():
+        return db.execute("SELECT * FROM agent_direct_observers WHERE ticket=?",(ticket,)).fetchone()
+
+
+def begin_direct(db,record,session):
+    """One actor-local sideband attached to the exact already-open WebRTC call."""
+    call=db.execute("SELECT * FROM agent_live_calls WHERE ticket=?",(record["ticket"],)).fetchone()
+    if (not call or call["binding"]!=digest(record) or call["session"]!=digest(session)
+            or call["channel"]!="Studio call" or call["model"]!=client_live.MODEL or call["state"]!="open"):
+        raise ValueError("Check the original local call receipt.")
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_direct_observers(
+        ticket TEXT PRIMARY KEY REFERENCES agent_live_calls(ticket), session TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('attached','closed','unknown')))""")
+    db.execute("INSERT INTO agent_direct_observers VALUES(?,?,'attached')",(record["ticket"],digest(session)))
+
+
+def end_direct(db,record,session,*,closed):
+    call=db.execute("SELECT * FROM agent_live_calls WHERE ticket=?",(record["ticket"],)).fetchone()
+    if (not call or call["binding"]!=digest(record) or call["session"]!=digest(session)
+            or closed and call["state"]!="ended"):
+        raise ValueError("Check the original local call receipt.")
+    changed=db.execute("""UPDATE agent_direct_observers SET state=? WHERE ticket=? AND session=? AND state='attached'""",
+               ("closed" if closed else "unknown",record["ticket"],digest(session))).rowcount
+    if changed and not closed and db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_private_captions'").fetchone():
+        db.execute("DELETE FROM agent_private_captions WHERE ticket=?",(record["ticket"],))
+
+
+def _direct_current(db,ticket,session):
+    row=direct_observer(db,ticket)
+    return bool(row and row["session"]==digest(session) and row["state"] in ("attached","closed"))
+
+
 def remember(db,record,session,events,*,now,keys):
     channel=record["channel"]
     if channel not in _CHANNELS or not isinstance(events,list) or len(events)>16:
@@ -29,7 +62,8 @@ def remember(db,record,session,events,*,now,keys):
     call=db.execute("SELECT * FROM agent_live_calls WHERE ticket=?",(record["ticket"],)).fetchone()
     if (not call or call["binding"]!=digest(record) or call["session"]!=digest(session)
             or call["channel"]!=channel
-            or not (call["model"].startswith("anam-") or channel=="Meet" and call["model"]==client_live.MODEL)
+            or not (call["model"].startswith("anam-") or call["model"]==client_live.MODEL
+                    and (channel=="Meet" or _direct_current(db,record["ticket"],session)))
             or call["state"] not in ("open","ended")):
         raise ValueError("Check the original local call receipt.")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_private_captions(
@@ -81,6 +115,15 @@ def remember(db,record,session,events,*,now,keys):
                 AND o.event=agent_caption_dispositions.event)""")
 
 
+def _receipt_filter(db):
+    # Actor-local direct WebRTC observations require the provider terminal
+    # event, never an inferred browser close or a central usage total.
+    direct="(c.channel='Studio call' AND c.model=?)"
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_direct_observers'").fetchone():
+        return " AND (NOT "+direct+" OR EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket AND d.session=c.session AND d.state='closed'))"
+    return " AND NOT "+direct
+
+
 def context(db,record,*,keys,budget=_CONTEXT_BYTES,source="Studio call"):
     """Read only the exact seat's selected local source, never a group transcript.
 
@@ -104,8 +147,9 @@ def context(db,record,*,keys,budget=_CONTEXT_BYTES,source="Studio call"):
     items=[]
     for row in db.execute("""SELECT o.role,o.body FROM agent_private_captions o
             JOIN agent_live_calls c ON c.ticket=o.ticket AND c.channel=?
-            WHERE o.scope=? AND o.ticket!=? AND o.body!='' ORDER BY o.rowid DESC LIMIT 64""",
-            (source,scope(record),record["ticket"])):
+            WHERE o.scope=? AND o.ticket!=? AND o.body!='' AND c.state='ended'"""+_receipt_filter(db)+
+            " ORDER BY o.rowid DESC LIMIT 64",
+            (source,scope(record),record["ticket"],client_live.MODEL)):
         if any(key in row["body"] for key in keys):
             continue
         item=dict(role=row["role"],text=row["body"])
@@ -144,7 +188,8 @@ def _select(db,agent,channel,*,pending_only=False,key=None):
     return db.execute("""SELECT o.rowid AS id,o.*,c.channel,c.binding,c.session,"""+fields+
         """ FROM agent_private_captions o JOIN agent_live_calls c ON c.ticket=o.ticket"""+join+
         """ WHERE c.channel=? AND c.state='ended' AND o.scope=? AND o.body!=''
-            AND c.session IS NOT NULL AND c.session!=''"""+conditions+" ORDER BY o.rowid LIMIT ?",(*args,_LIMIT))
+            AND c.session IS NOT NULL AND c.session!=''"""+conditions+_receipt_filter(db)+
+            " ORDER BY o.rowid LIMIT ?",(*args,client_live.MODEL,_LIMIT))
 
 
 def _original(row):

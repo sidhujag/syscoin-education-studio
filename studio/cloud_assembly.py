@@ -106,6 +106,10 @@ def change(service,data,*,authorize):
                 from . import org_founder
                 result=org_founder.change(service,db,now,old,data)
                 return dict(_status(service,db,now),**result)
+            if action in ("succession_invite","succession_revoke"):
+                from . import org_founder
+                result=org_founder.succession_change(db,now,old,data)
+                return dict(_status(service,db,now),**result)
             if "founder" in data or "founder_revision" in data:
                 raise store.Conflict(_CHANGED)
             if action=="access":

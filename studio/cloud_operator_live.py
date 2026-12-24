@@ -91,24 +91,29 @@ def binding(db, call, who, service, *, address=None):
     return Binding(service,call["ticket"],who["id"],call["channel"],WORKER if outbound else route(),pin,address)
 
 
-def receipt(db, applicant, ticket):
+def receipt(db, applicant, ticket, *, observer=False, deployment=None):
     """An original signer can settle usage, never obtain history or resume a call."""
     if (not isinstance(ticket,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{20,96}",ticket)
             or not org_peer_access.installed(db,"org_operator_voice_calls")):
         raise ValueError(_UNAVAILABLE)
-    row = db.execute("""SELECT status,remote,live_seconds,usage_final,expires,channel
+    row = db.execute("""SELECT c.*
         FROM org_calls c JOIN org_voice_call_grants g ON c.id=g.call
         JOIN org_operator_voice_calls o ON o.call=g.call
         WHERE ticket=? AND g.applicant=?""", (ticket, applicant["id"])).fetchone()
     if row is None:
         raise ValueError(_UNAVAILABLE)
-    status, remote, seconds, terminal, expires, channel = row
+    status,remote,seconds,terminal,expires,channel=(row[k] for k in
+        ("status","remote","live_seconds","usage_final","expires","channel"))
     opened = status in ("opening","live") and int(time.time()) < expires
+    authorized = (deployment==row["deployment"] and org_voice_access.connected(db,ticket,deployment)) if observer else True
     known = bool(remote and remote != "pending")
     final = (known and seconds is not None and
              (bool(terminal) if channel == "Meet" else status == "ended"))
-    return dict(state="open" if opened else "ended" if known else "unknown",
+    result=dict(state="open" if opened else "ended" if known else "unknown",
                 seconds=seconds,final=bool(final))
+    if observer:
+        result["authorized"]=bool(authorized)
+    return result
 
 
 def _witness(db, now, actor, ids):

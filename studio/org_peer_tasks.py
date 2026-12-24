@@ -12,6 +12,44 @@ from .agent_store import digest
 _ASSIGNMENT_STEPS = ("accept", "decline", "submit", "update")
 
 
+def lease_event(board,entry,lease,until):
+    """An existing committed reservation carries its own deadline, not a timer."""
+    from . import org_coord_events
+    scope=board.scope
+    audience={}
+    for actor in {scope.actor,entry["actor"]}:
+        if placed:=org_coord_events.placement(scope.db,actor,scope):
+            audience[placed["id"]]=digest([lease,scope.seat(actor).grant])
+    if audience:
+        org_coord_events.emit(scope.db,scope.now,scope.actor,"work.lease","work:"+str(entry["id"]),until,
+                              dict(until=until),audience)
+
+
+def lease_visible(db,now,applicant,payload,pin,*,scope=None):
+    import json
+    from . import org_coord_events
+    if not access.installed(db,"org_peer_claims"):
+        return False
+    actor=applicant["member"]
+    scope=scope or access.Scope(db,now,actor)
+    placed=org_coord_events.placement(db,actor,scope)
+    if not placed or placed["id"]!=applicant["id"]:
+        return False
+    entry=int(payload["object"].removeprefix("work:"))
+    row=db.execute("""SELECT e.actor author,e.seat,e.goal,e.circle,e.state,c.actor,c.grant,c.lease,c.until
+        FROM org_peer_entries e JOIN org_peer_claims c ON c.entry=e.id
+        WHERE e.kind='opportunity' AND e.id=?""",(entry,)).fetchone()
+    if not row or row["state"]!="open" or row["goal"]!=scope.goal or not scope.current(row["author"],row["seat"]):
+        return False
+    circle=json.loads(row["circle"])
+    seat=scope.seat(actor)
+    holder=scope.eligible_seat(row["actor"])
+    return bool(actor in (row["author"],row["actor"]) and holder and holder.grant==row["grant"]
+                and (not circle or circle.get(actor)==seat.key)
+                and row["until"]==payload["facts"]["until"]==payload["revision"]
+                and pin==digest([row["lease"],seat.grant]))
+
+
 def _install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_peer_task_events(
         id INTEGER PRIMARY KEY, target INTEGER NOT NULL REFERENCES org_peer_entries(id),
@@ -271,7 +309,9 @@ def _project(board,entry):
     # Closing retires the reservation, not the record of work done under it.
     if closed:
         state = "closed"
-    offers = {} if closed else _choices(board,entry,work,status)
+    if entry.get("historical") and not closed:
+        state = "held"
+    offers = {} if closed or entry.get("historical") else _choices(board,entry,work,status)
     recipients = {m:scope.seat(m).key for ids in offers.values() for m in ids if m}
     version = [entry["id"],entry["state"],lease,log[-1]["id"] if log else 0,
                [(r["id"],r["state"],r["contested"],r["checks"],r["uses"]) for r in outputs]]

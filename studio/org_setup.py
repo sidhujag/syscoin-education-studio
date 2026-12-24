@@ -1,4 +1,6 @@
 """On-demand onboarding facts for the current reporting line, independent of staffing decisions."""
+
+from . import org_roster
 import re
 
 from . import cloud_calendar, org_access, org_inboxes, org_readers, org_requests
@@ -47,7 +49,7 @@ def reply_contact(db,who,incoming):
     """A placed colleague can answer a coordinator handoff, without a new standing contact."""
     if who["rank"]=="coordinator" or org_readers.reading(who):
         return False
-    if not any(m.get("kind")=="handoff" and m.get("sender")=="coordinator"
+    if not any(m.get("kind")=="handoff" and m.get("sender")==org_roster.coordinator(db)
                and m.get("body") and not m.get("held_event") for m in incoming):
         return False
     return bool(_placement(db,who["id"]))
@@ -58,9 +60,9 @@ def recipients(db,who,context,inputs,now):
     if not inputs or not org_access.private(context):
         return set()
     if who["rank"]!="coordinator":
-        if (any(p["id"]=="coordinator" and p.get("relation")=="reply only" for p in context.get("contacts",()))
+        if (any(p["id"]==org_roster.coordinator(db) and p.get("relation")=="reply only" for p in context.get("contacts",()))
                 and reply_contact(db,who,context.get("messages",()))):
-            return {"coordinator"}
+            return {org_roster.coordinator(db)}
         return set()
     return {key for actor,_,_,placed in inputs.setup_views if actor==who["id"]
             for key,receipt in placed if (row:=_placement(db,key)) and row[0]==receipt}
@@ -106,7 +108,7 @@ def _projection(db,actor,query,now,status):
                 item["inbox_for"]="self" if key==actor else key
         if row["external"]:
             item["text_only"]=True
-        if row["receipt"] and actor=="coordinator" and key!=actor:
+        if row["receipt"] and actor==org_roster.coordinator(db) and key!=actor:
             placed.append((key,row["receipt"]))
             item["message_to"]=key
         people.append(item)

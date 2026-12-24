@@ -29,7 +29,7 @@ async function mount(t,width,options={}){
   const user={role:"owner",email:"owner@example.invalid",briefing:true,expires_at:now+3600,
               fresh_until:now+(options.expired?-1:300)};
   const members=options.noAgents?[]:[
-    {id:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"},
+    {id:"coordinator",rank:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"},
     {id:"eng",name:"Ana Cruz",role:"Lead",sector:"engineering",manager_id:"coordinator"},
     {id:"dev",name:"Lee Reed",role:"Developer",sector:"engineering",manager_id:"eng"}];
   const group={id:42,revision:7,title:"Release planning",members:["eng","dev"],people:options.people||[]};

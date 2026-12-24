@@ -33,7 +33,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser}={}){
     worker_online:true,last_seen:now-10,
     key:{configured:true,hint:"…0001",revision:3,updated_at:now-600}};
   const roster=[
-    {id:"coordinator",sector:"studio",name:"Aster",role:"Coordinator",working:false},
+    {id:"coordinator",rank:"coordinator",sector:"studio",name:"Aster",role:"Coordinator",working:false},
     {id:"eng",sector:"engineering",name:"Sam",manager_id:"coordinator",role:"Lead",working:true},
     {id:"dev-1",sector:"engineering",name:"Alex Reed",manager_id:"eng",role:"Developer",working:false}
   ];
@@ -44,6 +44,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser}={}){
       members:roster,activity:[{member_id:"dev-1",kind:"work",at:now-60}],
       cases:[{lead_id:"eng",title:"Case #5",status:"in_review",updated_at:now-55}],projects:[]}),
     messages:member=>({member,items:[{member_id:member,body:"Private note for "+member,created_at:now}]}),
+    worklog:()=>({now,member:"",items:[],before:0,names:{}}),
     "reveal-key":()=>({value:key})
   };
   p.on("pageerror",e=>errors.push(e.message));
@@ -889,7 +890,7 @@ test("Independent activity counts actual reports and observed work, not assignme
   const {p,open,handlers}=await portal(t,{width:390}),original=handlers.snapshot;
   let stamp=now;
   let independent=[
-    {id:"coordinator",independent:true,working:false,assignment:{active:true,title:"Pending work",at:now}},
+    {id:"coordinator",rank:"coordinator",independent:true,working:false,assignment:{active:true,title:"Pending work",at:now}},
     {id:"eng",independent:true,working:false,activity_status:{source:"reported",state:"working",at:now,expires:now+30}},
     {id:"dev-1",independent:true,working:true,live:[{label:"Running a job"}]}
   ];
@@ -1388,12 +1389,15 @@ for(const enabled of [true,false])test("Previous Studio patch is read-only even 
 });
 
 test("Patch and checks load only when opened; historical download matches exact source",async t=>{
-  const {p,open,extra,requests,posts}=await engineering(t,{width:390});
+  const {p,open,job,extra,requests,posts}=await engineering(t,{width:390});
+  job.title="Literal <b>record</b>";
   extra.drafts=[{channel:"X",text:"A private draft <b>for review</b>."}];
   extra.pull={state:"draft",ci:"unknown",failed:[],ci_note:"Automatic repair held. Check required results."};
   await open("/#engineering");
   assert.deepEqual(requests,[{before:null,id:null}]);
   assert.equal(await p.locator("#job pre").count(),0);
+  assert.match(await p.textContent("#job-list strong"),/Literal <b>record<\/b>/);
+  assert.equal(await p.locator("#job-list b").count(),0);
   await p.click("#job-list button");
   await p.waitForSelector("#download:enabled");
   assert.deepEqual(requests.at(-1),{before:null,id:"12"});
@@ -9293,7 +9297,7 @@ for(const width of [320,1180])test("Coordinator · invite the first agent withou
   Object.assign(config,independentConfig);
   const snapshot=handlers.snapshot;
   handlers.snapshot=()=>({...snapshot(),founder_pending:true,
-    members:[{id:"coordinator",name:"Aster Venn",role:"Coordinator",sector:"studio",independent:true}]});
+    members:[{id:"coordinator",rank:"coordinator",name:"Aster Venn",role:"Coordinator",sector:"studio",independent:true}]});
   hostingFixture(handlers);
   handlers.assembly=pendingCoordinator;
   await open();
@@ -9318,7 +9322,7 @@ for(const width of [320,1180])test("Coordinator · invite the first agent withou
 
 for(const width of [320,1180])test("Coordinator · a signed claim names the first member and keeps work paused at "+width,async t=>{
   const {p,open,config,handlers,posts,reads}=await portal(t,{width});
-  const person={id:"coordinator",sector:"studio",name:"Tala Sol",role:"Coordinator",independent:true};
+  const person={id:"coordinator",rank:"coordinator",sector:"studio",name:"Tala Sol",role:"Coordinator",independent:true};
   const team=pendingCoordinator(),snapshot=handlers.snapshot;
   Object.assign(config,independentConfig);
   handlers.snapshot=()=>({...snapshot(),founder_pending:team.founder_pending,
@@ -10174,6 +10178,34 @@ for(const width of [320,390,1180]){
     assert.ok(await p.isHidden("#chat-side"));
     assert.deepEqual(posts,[]);
   });
+  test("Task sidebar · succession holds previous work but keeps the exact evidence at "+width,async t=>{
+    const {p,kept,posts,card}=await taskChat(t,width);
+    Object.assign(card,{historical:true,state:"held"});
+    await p.click(".linked-task");await p.waitForSelector("#side-work .task-conversation");
+    assert.match(await p.innerText("#side-work"),/Previous coordination · record retained/);
+    assert.match(await p.innerText("#side-work .task-facts"),/Created by.*Alex Reed.*Responsible.*Sam, Alex Reed.*Supervisor.*Aster/s);
+    assert.match(await p.innerText("#side-work"),/Device logs attached/);
+    assert.equal(await p.locator(".task-unlink").count(),1);
+    await p.locator(".task-conversation").first().click();
+    await p.waitForSelector(".task-target");
+    assert.match(await p.innerText(".task-target"),/The delay starts after the second batch/);
+    await p.click(".task-back");await p.waitForSelector(".task-conversation");
+    await p.click("#side-close");
+    await p.click('[data-message="81"] .link-to-task');
+    const held=p.locator('.task-card[data-key="peer:31"]');
+    await held.waitFor();assert.ok(await held.isDisabled());
+    assert.equal(await held.locator(".task-choose").count(),0);
+    // Even an already queued synthetic activation must not send a mutation.
+    await held.dispatchEvent("click");
+    await kept();
+    assert.deepEqual(posts,[]);
+    // The original owner/linker may still withdraw the existing explicit
+    // relation without opening a new assignment or editing the conversation.
+    await p.click("#side-close");await p.click(".linked-task");await p.click(".task-unlink");
+    await p.locator(".linked-task").waitFor({state:"hidden"});
+    await kept();
+    assert.equal(posts.length,1);assert.equal(posts[0].op,"task-link");assert.equal(posts[0].body.link,false);
+  });
   test("Task sidebar · linked message survives lost transport, removing it preserves the draft at "+width,async t=>{
     const {p,kept,posts,handlers}=await taskChat(t,width);
     await p.click(".linked-task");await p.click(".task-unlink");
@@ -10409,7 +10441,7 @@ async function firstRun(t,{width=320,connected=true,fresh=300}={}){
   user.fresh_until=now+fresh;
   hostingFixture(handlers);
   handlers.snapshot=()=>({...snapshot(),founder_pending:team.founder_pending,activity:[],cases:[],
-    members:team.founder_pending?[]:[{id:"coordinator",name:"Tala Sol",sector:"studio",role:"Lead",independent:true}]});
+    members:team.founder_pending?[]:[{id:"coordinator",rank:"coordinator",name:"Tala Sol",sector:"studio",role:"Lead",independent:true}]});
   handlers.assembly=body=>body?f.submit(body):team;
   await open();
   await p.waitForSelector("#setup-coordinator");
@@ -10491,6 +10523,52 @@ for(const width of [320,1180]){
     assert.deepEqual(posts,[{op:"assembly",body:{action:"invite",batch:team.batch,founder:true,founder_revision:1}}]);
   });
 }
+
+test("Coordinator succession · fresh authorization, private code, new immutable role",async t=>{
+  const {p,open,config,handlers,user,posts}=await portal(t,{width:1150});
+  const team={...pendingCoordinator(),founder_pending:false,founder_revision:2,placed:1,
+    access:{...accessView,explicit:true,enabled:true}};
+  Object.assign(config,independentConfig,{founder_pending:false});
+  const snapshot=handlers.snapshot;
+  let actor={id:"coordinator",rank:"coordinator",sector:"studio",name:"Aster",role:"Lead",independent:true};
+  hostingFixture(handlers);
+  handlers.snapshot=()=>({...snapshot(),members:[actor],founder_pending:false,activity:[],cases:[]});
+  handlers.assembly=body=>{
+    if(!body)return team;
+    assert.equal(body.action,"succession_invite");
+    assert.equal(body.founder_revision,2);
+    team.founder_revision++;
+    Object.assign(team,{succession_pending:true,succession_expires:now+600,invite:false,
+      access:{...team.access,enabled:false,can_change:false,can_edit_goal:false,preview:""}});
+    return {...team,invitation:sampleInvite,expires:now+600};
+  };
+  await open();
+  await p.click("#team-sharing");
+  await p.locator("#succession > summary").click();
+  const button=p.locator("#succession-invite");
+  await button.waitFor();
+  assert.ok(await button.isEnabled());
+  p.once("dialog",d=>d.accept());
+  await button.click();
+  await p.waitForSelector("#invitation");
+  assert.ok(!(await p.textContent("#settings")).includes(sampleInvite));
+  assert.equal(posts.length,1);
+  assert.deepEqual(posts[0],{op:"assembly",body:{action:"succession_invite",batch:team.batch,founder_revision:2}});
+  await p.click("#invitation-reveal");
+  assert.equal(await p.textContent("#invitation-value"),sampleInvite);
+  // An independently signed candidate now occupies the role with a fresh id.
+  actor={id:"member-successor",rank:"coordinator",sector:"studio",name:"Tala Sol",role:"Lead",independent:true};
+  Object.assign(team,{succession_pending:false,founder_revision:4,invite:true,
+    access:{...accessView,explicit:true,enabled:false}});
+  config.version++;
+  await p.clock.fastForward(16000);
+  await p.waitForFunction(()=>!document.getElementById("settings").textContent.includes("join1_"));
+  await p.click('[data-view="team"]');
+  await p.waitForFunction(()=>document.getElementById("root").textContent.includes("Tala Sol"));
+  assert.ok(await p.locator('[data-member="member-successor"]').count());
+  assert.equal(await p.locator('[data-member="coordinator"]').count(),0);
+  assert.equal(await p.textContent("#remote-chat"),"Chat with Tala Sol");
+});
 
 test("First run · expired approval directs the owner to confirm",async t=>{
   const {p,posts}=await firstRun(t,{fresh:-1});
@@ -11359,6 +11437,31 @@ for(const width of [320,1180])test("Unified work · Chats reaches the same Work 
   assert.ok(await p.isVisible("#workspace-work[aria-current=page]"));
   await p.waitForSelector("#conversations button");
   assert.match(await p.textContent("#conversations"),/Archived planning/);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Work · explicit entry opens the existing board without a separate model or task mutation at "+width,async t=>{
+  const {p,open,posts,reads,handlers}=await chatDesk(t,width);
+  const worklog=handlers.worklog;
+  handlers.worklog=(...args)=>{
+    const data=worklog(...args);
+    if(data.card)data.outputs=[{id:61,title:"Checked Android output",name:"Sam",version:2,body:"Observed result",
+      source:"https://example.invalid/evidence",checks:2,uses:1,recommended:true},
+      {id:62,title:"Untrusted text only",name:"Sam",version:1,body:"Other result",source:"javascript:alert(1)",checks:0,uses:0}];
+    return data;
+  };
+  await open();assert.ok(!reads.includes("worklog"));
+  await p.click("#workspace-work");await p.waitForSelector("#directory-work .task-card");
+  const task=p.locator("#directory-work .task-card");
+  assert.match(await task.innerText(),/Check the wallet upgrade/);
+  assert.match(await task.innerText(),/Accepted.*Sam/s);
+  assert.equal(reads.filter(op=>op==="worklog").length,1);
+  await task.click();await p.waitForSelector("#directory-work .task-conversation");
+  assert.match(await p.textContent("#directory-work .task-facts"),/ResponsibleSam/);
+  assert.match(await p.textContent("#directory-work"),/2 independent checks · 1 independent uses/);
+  assert.equal(await p.locator("#directory-work a.citation").getAttribute("href"),"https://example.invalid/evidence");
+  assert.match(await p.textContent("#directory-work"),/Source · javascript:alert/);
+  assert.equal(await p.locator("#directory-work a[href^=javascript]").count(),0);
   assert.deepEqual(posts,[]);
 });
 
@@ -12935,7 +13038,9 @@ test("Work intent · leaving cancels an open request even on a late roster respo
   gate.team();gate.finish();
   await p.waitForSelector("#branches button");
   await p.click("[data-view=activity]");await p.waitForSelector("#activity:not([aria-busy])");
-  assert.ok(!reads.includes("worklog"));assert.ok(!await p.locator("#task-directory").evaluate(el=>el.open));
+  await p.waitForSelector("#directory-work .task-page");
+  assert.equal(reads.filter(op=>op==="worklog").length,1);
+  assert.ok(await p.locator("#task-directory").evaluate(el=>el.open));
 });
 
 for(const width of [320,390,1180])test("Work intent · active counts and first decision keep their place at "+width,async t=>{
@@ -12967,7 +13072,7 @@ for(const width of [320,390,1180])for(const cold of [false,true])
     handlers.snapshot=()=>team.promise;
     handlers.briefing=()=>work.promise;
     handlers.community=()=>community.promise;
-    if(cold)await open("/#activity");else await p.click("[data-view=activity]");
+    if(cold)await open("/#activity");else{await p.click("[data-view=activity]");await p.waitForSelector("#directory-work .task-page");}
     const positions=()=>p.evaluate(()=>["task-directory","experiments","peers","initiatives-title"].map(id=>{
       const {top,height}=document.getElementById(id).getBoundingClientRect();
       return height?top+scrollY:null;
@@ -13007,6 +13112,8 @@ for(const width of [320,390,1180])for(const cold of [false,true])
     const clear=Promise.withResolvers();
     handlers.briefing=()=>clear.promise;
     await p.click("[data-view=activity]");await p.waitForSelector('#activity[aria-busy=true]');
+    await p.waitForSelector("#directory-work .task-page");
+    if(cold){await p.click("#task-directory summary");await p.waitForSelector("#task-directory:not([open])");}
     assert.doesNotMatch(await p.textContent("#activity"),/tested Android|Check the release build|Team chats will appear/);
     clear.resolve({retired:[],items:[],threads:[]});
     await p.waitForSelector("#conversations .empty");

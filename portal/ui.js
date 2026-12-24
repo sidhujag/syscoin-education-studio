@@ -63,6 +63,19 @@ export function node(tag, cls, value) {
   return item;
 }
 
+// Presentation only: callers supply labels, data and already-authorized handlers.
+export function button(label,run,cls=""){
+  const b=node("button",cls,label);b.type="button";b.onclick=run;
+  return b;
+}
+export const line=(...items)=>items.filter(Boolean).join(" · ");
+export const labelPair=(title,subtitle)=>[node("strong","",title),node("small","",subtitle)];
+export function facts(rows,cls="learn-facts"){
+  const list=node("dl",cls);
+  for(const [name,value] of rows)if(value!=null&&value!=="")list.append(node("dt","",name),node("dd","",value));
+  return list;
+}
+
 export function waitTime(seconds){
   const s=Math.max(0,Math.floor(seconds));
   if(s<60)return s+"s";

@@ -66,6 +66,34 @@ class CallMemory(IsolatedAsyncioTestCase):
         self.assertNotIn(first.delta,str(self.f.f.sent))
         self.assertNotIn(draft.delta,str(self.f.f.sent))
 
+    async def test_direct_auth_receipt_and_unknown_disposal(self):
+        grant=self.f.reserve()
+        grant.dispatch()
+        grant.settle({"session_id":"direct"},final=False)
+        line=dict(type="session.input_transcript.delta",event_id="direct-line",
+                  start_ms=1,end_ms=2,delta="Direct authorized private voice")
+        with self.assertRaises(ValueError):
+            grant.remember_captions("direct",[line])
+        grant.begin_observer("direct")
+        grant.remember_captions("direct",[line])
+        grant.remember_captions("direct",[line])
+        with self.agent.store() as db:
+            self.assertNotIn(line["delta"],agent_call_memory.context(db,dict(grant._record,ticket="next-call"),keys=()))
+        grant.settle({"seconds":1},final=True)
+        grant.end_observer("direct",closed=True)
+        with self.agent.store() as db:
+            self.assertIn(line["delta"],agent_call_memory.context(db,dict(grant._record,ticket="next-call"),keys=()))
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions").fetchone()[0],1)
+        lost=self.f.reserve()
+        lost.dispatch()
+        lost.settle({"session_id":"lost"},final=False)
+        lost.begin_observer("lost")
+        lost.remember_captions("lost",[dict(line,delta="withhold on uncertain cutoff")])
+        lost.end_observer("lost",closed=False)
+        with self.agent.store() as db:
+            self.assertNotIn("withhold",agent_call_memory.context(db,dict(lost._record,ticket="next-call"),keys=()))
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions").fetchone()[0],1)
+
     async def test_bound_caption_receipt_and_scope(self):
         grant=self.open()
         grant.dispatch()

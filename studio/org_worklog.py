@@ -60,7 +60,8 @@ def _candidates(scope, before, *, public):
         SELECT id,actor,seat,state,updated,sort_key FROM ranked {cursor} ORDER BY updated DESC,sort_key DESC""", params)
     for ref, actor, seat, state, stamp, sort_key in rows:
         # A transfer invalidates open work, but the owner keeps closed history.
-        if state == "closed" or scope.current(actor, seat):
+        if (state == "closed" or scope.current(actor, seat) or scope.historical(actor, seat)
+                or scope.retired_root_history(actor,seat)):
             yield ref, (stamp, sort_key)
 
 
@@ -148,7 +149,7 @@ class View:
     def _peer(self, entry, board=None):
         board = board or self.board
         if (not entry or entry["kind"] != "opportunity"
-                or entry["state"] not in ("open", "claimed", "closed")):
+                or entry["state"] not in ("open", "claimed", "closed") and not entry.get("historical")):
             return
         task = entry["task"]
         key = entry["id"]
@@ -169,7 +170,8 @@ class View:
         return dict(key=f"peer:{key}", title=entry["title"], state=state,
                     closed=entry["state"] == "closed" or state == "duplicate",
                     creator=entry["actor"], supervisor=lead.parent if lead else "",
-                    assignees=sorted(workers), updated=max(times), audience=entry["audience"])
+                    assignees=sorted(workers), updated=max(times), audience=entry["audience"],
+                    **({"historical":True} if entry.get("historical") else {}))
 
     def _stamp(self, card, board=None):
         scope = self._scope
@@ -278,7 +280,8 @@ class View:
         entry = board.records[ref]
         task = org_peer_tasks.history(board, ref, before)
         outputs = [r for r in reversed(board.outputs[ref])
-                   if r["state"] == "active" and (not outputs_before or r["id"] < outputs_before)]
+                   if (r["state"] == "active" or r.get("historical") and r.get("original_state")=="active")
+                   and (not outputs_before or r["id"] < outputs_before)]
         artifacts = [{k:r[k] for k in ("id", "actor", "name", "created", "title", "body", "source",
                                        "checks", "uses", "contested", "recommended", "version")}
                      for r in outputs[:8]]
@@ -359,7 +362,7 @@ class View:
             if saved[0] != digest(data):
                 raise store.Conflict(_STALE)
             return dict(key=key, thread=data["thread"], event=data["event"], linked=data["link"], replay=True)
-        if card["stamp"] != data["stamp"]:
+        if (card.get("historical") and data["link"] or card["stamp"] != data["stamp"]):
             raise store.Conflict(_STALE)
         # Handing off responsibility must not trap the original chat link.
         # unbind checks current message access and original authorship itself.

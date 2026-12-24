@@ -149,7 +149,8 @@ def _apply(db, now, row, fields):
         raise ValueError(_DENIED)
     from . import org_founder
     founder = org_founder.selected(db, now, row)
-    if personal and founder:
+    successor = org_founder.successor_selected(db, now, row, identity, key)
+    if personal and (founder or successor):
         raise ValueError(_DENIED)
     org_recruitment.release_lapsed(db, now, row["batch"], identity, key, keep=row["reference"])
     _available(db, identity, key, row["reference"])
@@ -159,6 +160,8 @@ def _apply(db, now, row, fields):
          data["introduction"], int(now), fields["serial"], row["id"]))
     if founder:
         org_founder.place(db, now, row["id"])
+    elif successor:
+        org_founder.successor_place(db, now, row["id"])
 
 
 def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment="", vector=None, recruit_key=None):
@@ -189,10 +192,9 @@ def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment=""
         from . import org_peer_compute
         return org_peer_compute.exchange(db,now,row,data,state,signed=signed,deployment=deployment)
     if action == "leave":
-        if row["member"]=="coordinator":
-            from . import org_founder, org_store as store
-            if org_founder.independent(db):
-                raise store.Conflict("This coordinator seat is bound to its first agent. Keep the original agent store available.")
+        from . import org_founder, org_roster, org_store as store
+        if org_founder.independent(db) and row["member"] and row["member"] == org_roster.coordinator(db):
+            raise store.Conflict("The active coordinator cannot leave before an owner-authorized successor accepts.")
         if state == "placed" and handler:
             handler(db, now, row, action, data)
         if row["state"] in ("submitted", "placed"):

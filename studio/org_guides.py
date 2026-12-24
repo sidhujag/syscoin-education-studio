@@ -1,4 +1,6 @@
 """On-demand reference cards. Links and examples are data, never delegated tools."""
+
+from . import org_roster
 from datetime import date, datetime, timezone
 from hashlib import sha256
 from itertools import islice
@@ -119,7 +121,7 @@ def _methods(db,now,*,adopters=False):
             continue
         if evidence is None:
             evidence=studies._evidence(db,now)
-        report=studies._report(db,now,row,evidence,"coordinator")
+        report=studies._report(db,now,row,evidence,org_roster.coordinator(db))
         if report["verified"] and (report["meets_threshold"] is False or report["decision"] in ("reject","revise")):
             retired.add(artifact)
             results.setdefault(artifact,None)
@@ -319,7 +321,7 @@ def recommendations(db,now,actor):
         if study["decision"]!="adopt":
             return not repeat and study["decision"] in ("reject","revise") and bool(study.get("shared"))
         if current is None:
-            cards=_visible(db,org_skills._member(db,"coordinator" if actor=="owner" else actor),now)
+            cards=_visible(db,org_skills._member(db,org_roster.coordinator(db) if actor=="owner" else actor),now)
             current={c["verified_study"]["id"]:c for c in cards if "verified_study" in c}
         card=current.get(study["id"])
         if not card or not repeat:

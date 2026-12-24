@@ -4,6 +4,8 @@ The Studio transaction orders approvals, claims and one final dispatch. This
 module neither opens connections nor executes programs. The existing worker
 owns the isolated runner, host credentials and the last check before sending.
 """
+
+from . import org_roster
 from hashlib import sha256
 import json
 import re
@@ -125,7 +127,7 @@ class _View:
                     break
                 managers[parent] = manager.grant
                 parent = manager.parent
-            if seat.parent and "coordinator" not in managers:
+            if seat.parent and org_roster.coordinator(db) not in managers:
                 continue
             binding = digest(["peer-cpu-v1",workspace,batch,row["reference"],row["public_key"],
                               actor,seat.grant,managers,_LIMITS])

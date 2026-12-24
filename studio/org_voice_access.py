@@ -73,9 +73,9 @@ def exchange(db, now, row, data, state, *, deployment):
     """Only org_arrivals' verified signer can approve its own current placement."""
     if row["sponsor"]:
         raise ValueError("Use the original independent worker.")
-    if set(data) == {"ticket"}:
+    if set(data) == {"ticket"} or set(data) == {"ticket","observer"} and data["observer"] is True:
         from . import cloud_operator_live
-        return cloud_operator_live.receipt(db, row, data["ticket"])
+        return cloud_operator_live.receipt(db, row, data["ticket"],observer=data.get("observer",False),deployment=deployment)
     options = {}
     if "studio" in data:
         raise ValueError("Choose a worker-owned provider connection.")

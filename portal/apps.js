@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels} from "./ui.js";
+import {node,showProgress,evidenceLabels,button as control,line,labelPair} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -17,10 +17,7 @@ function icon(name){
   svg.setAttribute("aria-hidden","true");
   path.setAttribute("d",symbols[name]);svg.append(path);return svg;
 }
-function button(text,run,cls=""){
-  const b=node("button","ap-btn "+cls,text);
-  b.type="button";b.onclick=run;return b;
-}
+const button=(text,run,cls="")=>control(text,run,"ap-btn "+cls);
 function toolButton(name,label,run){
   const b=button("",run,"ap-icon");
   b.title=label;b.ariaLabel=label;b.append(icon(name));return b;
@@ -30,7 +27,6 @@ const div=(cls,...children)=>{
 };
 const hint=text=>node("p","ap-hint",text);
 const heading=text=>node("h3","ap-title",text);
-const line=(...items)=>items.filter(Boolean).join(" · ");
 // Names and providers need not be unique. Keep the installation visible
 // from selection through review, even when it is the sole search hit.
 export const appSource=a=>line(a.provider,!a.native&&(a.app||a.id));
@@ -74,7 +70,7 @@ function row(title,subtitle,run,name){
   const b=button("",run,"ap-row");
   if(name)b.append(logo(name));
   const copy=node("span","ap-copy");
-  copy.append(node("strong","",title),node("small","",subtitle));
+  copy.append(...labelPair(title,subtitle));
   b.append(copy,icon("next"));return b;
 }
 // The array supplies order only. Keep the exact values in the document and
@@ -921,6 +917,7 @@ export function createApps(host){
   function open(app=null,launcher){
     launch(app?{kind:"app",title:app.name||"App",app}:{kind:"directory",title:"Apps"},launcher);
   }
+  const find=(launcher,author,name)=>launch({kind:"directory",title:author?"Published by "+name:"Find in Studio",author,searchOnOpen:true},launcher);
   const shared=launcher=>launch({kind:"shared",title:"Apps"},launcher);
   function openApp(app,replace=false){
     host.rememberApp?.(app);
@@ -1039,28 +1036,30 @@ export function createApps(host){
   // Followed, enabled and pinned remain personal filters on apps alone.
   function browse(v,token){
     const options=["enabled","pinned","subscribed"];
+    const authorKinds=["method","tool","note"];
     function filters(filter,input){
       if(filter.dataset.find===String(discovery))return;
       filter.dataset.find=String(discovery);
       const types=host.owner?Object.keys(findKinds):["people","apps","operations"];
-      const keys=["all",...(discovery?types:[]),...options];
+      const keys=v.author?["all","methods","knowledge"]:["all",...(discovery?types:[]),...options];
       filter.replaceChildren(...keys.map(key=>new Option(label(key),key)));
       if(!keys.includes(v.filter))v.filter="all";
       filter.value=v.filter;
       filter.ariaLabel=discovery?"Filter results":"Filter apps";
-      input.placeholder=input.ariaLabel=discovery?"Find in Studio":"Search apps";
+      input.placeholder=input.ariaLabel=v.author?"Search published methods":discovery?"Find in Studio":"Search apps";
       if(discovery)input.removeAttribute("maxlength");else input.maxLength=160;
     }
     // Returning to discovery can skip the catalog read that grants Manage.
     if(host.owner&&discovery&&(v.query||findKinds[v.filter]))catalog().catch(()=>{});
     function find(query,filter,cursor){
-      const kinds=findKinds[filter];
-      const request={action:"discover",query,cursor};
+      const kinds=v.author?authorKinds.filter(kind=>!findKinds[filter]||findKinds[filter].includes(kind)):findKinds[filter];
+      const request={action:"discover",query,cursor,...(v.author?{author:v.author}:{})};
       if(kinds)request.kinds=kinds;
       return host.api(request);
     }
     async function read(cursor){
       const query=(v.query||"").trim(),filter=v.filter||"all";
+      if(v.author)return find(query,filter,cursor);
       if(discovery&&!options.includes(filter)){
         if(query)return find(query,filter,cursor);
         if(filter!=="all"&&filter!=="apps")
@@ -1083,11 +1082,21 @@ export function createApps(host){
         ref:{kind,id,app,revision,operation,version}}));
       result.dataset.returnKey=JSON.stringify([kind,id]);
       result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit)));
+      if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
+        node("small","",line(hit.checks+" independent checks",hit.uses+" independent uses")));
       return result;
     }
-    return list(v,token,{name:"Search apps",filters,read,item,empty:"No apps available here."});
+    const ready=list(v,token,{name:"Find in Studio",filters,read,item,empty:v.author?"No published methods or tools found.":"No apps available here."});
+    if(v.searchOnOpen&&live(token)){
+      delete v.searchOnOpen;main.querySelector(".ap-search input")?.focus({preventScroll:true});
+    }
+    return ready;
   }
   function directory(v,token){
+    if(v.author){
+      main.append(button("Find everything",()=>push({kind:"directory",title:"Find in Studio",searchOnOpen:true}),"ap-link"));
+      return browse(v,token);
+    }
     const nav=div("segments");
     const pages=[["directory","Browse"],["updates","Updates"]];
     if(origin.destination)pages.splice(1,0,["shared","Shared"]);
@@ -1166,6 +1175,10 @@ export function createApps(host){
     if(hit.description&&(kind!=="operation"||hit.description!==hit.name))
       main.append(node("p","ap-reading",hit.description));
     if(kind==="person"&&host.owner&&host.openPerson){
+      if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>
+        row(item.title,line(evidenceLabels[item.status],item.checks+" independent checks",item.uses+" independent uses"),
+          ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}))));
+      main.append(button("Published methods & tools",()=>push({kind:"directory",title:"Published by "+hit.title,author:id}),"ap-link"));
       action("Open profile",async()=>{
         await exact();
         if(live(token)&&(host.root.contains(document.activeElement)||document.activeElement===document.body))
@@ -2358,5 +2371,5 @@ export function createApps(host){
       if(slot.dataset.appEvent===String(job.body.event))render(job,item,error);
     }
   }
-  return {open,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear};
+  return {open,find,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear};
 }

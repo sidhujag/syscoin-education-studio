@@ -12,6 +12,17 @@ CHANGED = "Check the current worker, inbox, app and approval before continuing."
 _APP = "studio.mail"
 DEFAULT_HOURS = store.DAY // 3600
 MAX_HOURS = org_grants.MAX_DURATION // 3600
+# Explicit standing checks use a non-date sentinel; existing dated rows stay unchanged.
+STANDING = 0
+
+
+def deadline(row, limit):
+    """Never widen the separate finite authorization for reading/sending."""
+    return min(row["expires"],limit) if row["expires"] else limit
+
+
+def unexpired(row, now):
+    return row["expires"] == STANDING or now < row["expires"]
 
 
 def _install(db):
@@ -91,7 +102,7 @@ def saved(db, actor):
 
 def current(db, now, actor, deployment, hub):
     row = saved(db, actor)
-    if (row and row["closed"] is None and row["opened"] <= now < row["expires"]
+    if (row and row["closed"] is None and row["opened"] <= now and unexpired(row,now)
             and row["deployment"] == deployment and row["slot"] in _slots(db, actor)
             and row["account"] == _account(db, actor)
             and db.execute("SELECT 1 FROM org_mail_pool WHERE provider=? AND revision=? AND enabled IN (1,2)",
@@ -128,10 +139,13 @@ def selections(c):
             account = grant and mail._account(db, actor, c.now)
             address = grant and verified(db, actor, c.now)
             state = ("verified" if address else "checking") if grant else "on hold"
-            if c.now >= old["expires"]:
+            if not unexpired(old,c.now):
                 state = "expired"
-            item = dict(member=name, status=state, expires=old["expires"], stop=old["id"],
-                        hours=(old["expires"]-old["opened"]) // 3600)
+            item = dict(member=name, status=state, stop=old["id"])
+            if old["expires"] == STANDING:
+                item["standing"]=True
+            else:
+                item.update(expires=old["expires"],hours=(old["expires"]-old["opened"])//3600)
             if address:
                 item["mailbox"] = address
             item["provider"] = org_inboxes.provider_name(old["slot"])
@@ -157,6 +171,8 @@ def selections(c):
             offer = dict(member=name, connection=label, provider=org_inboxes.provider_name(slot),
                          revision=revision, receive_only=receive_only(db,slot), hours=DEFAULT_HOURS,
                          max_hours=MAX_HOURS, action="recheck" if account else "provision", selection=token)
+            if account:
+                offer["standing_available"]=True
             yield actor, offer
         if not (slots and seat) and (not old or old["closed"] is not None):
             yield actor, dict(member=name, status="Check inbox providers in Resources" if not slots else
@@ -180,7 +196,7 @@ def allow_read(c, selection, hours, preview):
             id INTEGER PRIMARY KEY AUTOINCREMENT, inbox INTEGER NOT NULL UNIQUE, account TEXT NOT NULL,
             preview INTEGER NOT NULL, floor INTEGER NOT NULL, opened INTEGER NOT NULL,
             expires INTEGER NOT NULL, closed INTEGER)""")
-        end = min(option["expires"], c.now + hours*3600)
+        end = deadline(saved(db,actor), c.now + hours*3600)
         account = mail._account(db, actor, c.now)
         ident = db.execute("""INSERT OR REPLACE INTO org_worker_mail_reads
             (inbox,account,preview,floor,opened,expires) VALUES(?,?,?,?,?,?)""",
@@ -197,8 +213,10 @@ def stop_read(c, ident):
     raise store.Conflict(CHANGED)
 
 
-def approve(c, selection, *, hours=DEFAULT_HOURS):
+def approve(c, selection, *, hours=DEFAULT_HOURS, standing=False):
     hours = store.integer(hours, 1, MAX_HOURS, "inbox hours")
+    if type(standing) is not bool:
+        raise ValueError("Choose a dated or standing inbox check.")
     db = c.db
     for actor, option in selections(c):
         if option.get("selection") != selection:
@@ -211,6 +229,8 @@ def approve(c, selection, *, hours=DEFAULT_HOURS):
                      tuple(old) if old else None]) == selection), None)
         if not slot:
             raise store.Conflict(CHANGED)
+        if standing and (not account or option["action"]!="recheck"):
+            raise ValueError("Standing checks require an already linked mailbox.")
         if not account:
             # Same opt-in pool, existing request ID, retry limit and capacity checks.
             org_inboxes.request(db, actor, slot, c.now)
@@ -218,13 +238,14 @@ def approve(c, selection, *, hours=DEFAULT_HOURS):
             db.execute("""UPDATE org_accounts SET cursor=max(cursor,?), next_at=?, issue='Verify this inbox.'
                           WHERE member_id=? AND channel='email'""", (c.now+1, c.now+1, actor))
         floor = _floor(db, actor)
-        end = c.now + 3600*hours
+        end = STANDING if standing else c.now + 3600*hours
         ident = db.execute("""INSERT OR REPLACE INTO org_worker_inboxes
             (actor,slot,revision,deployment,binding,account,floor,opened,expires)
             VALUES(?,?,?,?,?,?,?,?,?)""",
             (actor, slot, option["revision"], c.deployment, _seat(db, c.now, actor, c.deployment, c.service.apps),
              account, floor, c.now, end)).lastrowid
-        return dict(id=ident, hours=hours, expires=end, status="approved")
+        return (dict(id=ident,standing=True,status="approved") if standing else
+                dict(id=ident,hours=hours,expires=end,status="approved"))
     raise store.Conflict(CHANGED)
 
 
@@ -250,7 +271,7 @@ def due(db, swarm, now, provisioning):
         return
     for row in db.execute("""SELECT w.* FROM org_worker_inboxes w
         LEFT JOIN org_accounts a ON a.member_id=w.actor AND a.channel='email'
-        WHERE w.closed IS NULL AND w.expires>? AND coalesce(a.next_at,0)<=?
+        WHERE w.closed IS NULL AND (w.expires=0 OR w.expires>?) AND coalesce(a.next_at,0)<=?
         ORDER BY coalesce(a.next_at,w.opened),w.id""", (now,now)):
         if row["account"]:
             ready = org_inboxes._automatic_read(db, now, None, row["actor"])

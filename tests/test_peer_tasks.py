@@ -163,6 +163,48 @@ class Tasks(TestCase):
         self.assertRaises(ValueError,self.act,self.aster,"approve",self.dan)
         self.act(self.aster,"changes",self.dan)
 
+    def test_expired_reservation_feedback_is_current_private_and_never_a_timer(self):
+        from studio import agent_messages
+        self.key=self.post(self.bob,need(exclusive=True))
+        def hints(client):
+            agent_arrival.call(client.agent,"status",{},self.p.exchange)
+            page=agent_messages.events(client.agent,self.p.exchange,after=0)
+            events=list(page["events"])
+            while page["more"]:
+                page=agent_messages.events(client.agent,self.p.exchange,cursor=page["cursor"])
+                events.extend(page["events"])
+            return [e for e in events if e.get("coordination",{}).get("type")=="work.lease"]
+        grant=self.dan.sync()["grant"]
+        first=self.dan.claim(self.key,grant=grant,operation="reserve",seconds=5)
+        self.assertEqual(self.dan.claim(self.key,grant=grant,operation="reserve",seconds=5),first)
+        hint,=hints(self.dan)
+        self.assertEqual(hints(self.bob),[hint])
+        for client in (self.ada,self.cam,self.aster):
+            self.assertFalse(hints(client))
+        self.assertEqual(hint["coordination"]["facts"],dict(until=first["until"]))
+        self.assertNotIn(first["lease"],encode(hint))
+        with self.p.db() as db:
+            count=db.execute("SELECT count(*) FROM org_coord_events").fetchone()[0]
+        self.p.now+=5
+        for client in (self.dan,self.bob):
+            page=client.sync()
+            self.assertEqual(records(page)[self.key]["expired_reservation"],first["until"])
+            self.assertEqual(page["counts"]["attention"],1)
+            self.assertEqual(hints(client),[hint])
+        self.assertNotIn("expired_reservation",records(self.cam.sync())[self.key])
+        with self.p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_coord_events").fetchone()[0],count)
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+        self.cam.claim(self.key,grant=self.cam.sync()["grant"],operation="replace")
+        self.assertFalse(hints(self.dan))
+        replacement,=hints(self.bob)
+        self.assertEqual(hints(self.cam),[replacement])
+        self.assertNotEqual(replacement["id"],hint["id"])
+        self.assertNotIn("expired_reservation",records(self.bob.sync())[self.key])
+        self.bob.close(self.key,grant=self.bob.sync()["grant"],operation="close")
+        self.assertFalse(hints(self.bob))
+        self.assertFalse(hints(self.cam))
+
     def test_reservation_limits_expire_and_cannot_be_reused(self):
         self.key = self.post(self.bob,need(exclusive=True))
         self.act(self.ada,"offer",self.dan)

@@ -73,6 +73,45 @@ class Scenarios:
     def callbacks(self,client):
         return [e for e in self.typed(client) if e["coordination"]["type"]=="card.response"]
 
+    def test_explicit_attention_is_private_to_exact_recipient_stay_and_retry_safe(self):
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.join(room,self.ada,self.cam,"cam")
+        view=self.ada.chat.get(room)
+        def mentions(client):
+            return [e for e in self.typed(client) if e["coordination"]["type"]=="channel.mention"]
+        # Plain words never dispatch an addressed request or hint.
+        self.ada.chat.post(view,"@Bob Plain context",operation="plain")
+        self.assertFalse(mentions(self.bob))
+        for invalid in ([self.ids["Dan"]],[self.ids["Ada"]],
+                        [self.ids["Bob"],self.ids["Bob"]],"Bob",[]):
+            with self.assertRaises(ValueError):
+                self.ada.chat.post(view,"Check",operation="invalid",mentions=invalid)
+        def lost(packet):
+            self.team.exchange(packet)
+            raise TimeoutError
+        with self.assertRaises(TimeoutError):
+            sdk.Client(self.ada.path,lost).chat.post(view,"Check the current build.",
+                         operation="mention",mentions=[self.ids["Bob"]])
+        receipt=self.ada.chat.receipt("mention")
+        self.assertEqual(self.ada.chat.post(view,"Check the current build.",operation="mention",
+                         mentions=[self.ids["Bob"]]),receipt)
+        self.assertRaises(ValueError,self.ada.chat.post,view,"Check the current build.",operation="mention",
+                          mentions=[self.ids["Cam"]])
+        hint,=mentions(self.bob)
+        self.assertEqual(hint["coordination"]["facts"],dict(message=receipt["event_id"]))
+        self.assertNotIn("current build",str(hint))
+        for client in (self.ada,self.cam,self.dan):
+            self.assertFalse(mentions(client))
+        with self.team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[])
+        self.assertIn("Check the current build.",self.texts(self.cam))
+        self.bob.chat.leave(self.bob.chat.get(room),operation="leave")
+        self.join(room,self.ada,self.bob,"back")
+        self.assertFalse(mentions(self.bob))
+        self.assertNotIn("Check the current build.",self.texts(self.bob))
+
     def test_interactive_exact_lost_post_and_private_callback_cold_replay(self):
         from studio import org_app_chat,agent_messages,agent_observation_turn
         body=self.attachment()

@@ -214,6 +214,8 @@ class Workspace:
                 # caller discards both its edit and the entire schema change.
                 db.execute("PRAGMA foreign_keys=OFF")
                 org_departments.upgrade(db)
+                from . import org_roster
+                org_roster.upgrade(db)
             db.execute("PRAGMA foreign_keys=ON")
             if not write:
                 db.execute("PRAGMA query_only=ON")

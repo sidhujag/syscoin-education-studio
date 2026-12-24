@@ -40,14 +40,7 @@ def _stay(db, room, actor):
     return digest([room,actor,row[0],joined["revision"] if joined else 0])
 
 
-def _placed(db, actor, scope, *, capture=False):
-    seat=scope.seat(actor) if capture else scope.eligible_seat(actor)
-    if not seat or seat.reader:
-        return None
-    return db.execute("""SELECT a.* FROM org_arrivals a JOIN org_assembly b
-        ON b.batch=a.batch AND b.state='active' WHERE a.member=? AND a.state='placed'
-        AND a.sponsor='' ORDER BY a.id DESC LIMIT 1""",(actor,)).fetchone()
-
+_placed = org_coord_events.placement
 
 def _admin(db, room, applicant, scope):
     row = native(db,room)
@@ -187,6 +180,15 @@ def event_visible(db, now, applicant, key, payload, pin, *, scope=None):
         # if a later role or room revision changed. No content is included.
         return bool(row and row["room"]==room and row["state"]==facts["state"]
                     and applicant["id"] in (row["issuer"],row["target"]) and pin=="invite-result")
+    if payload["type"]=="channel.mention":
+        from . import org_chat_cleanup
+        stay=_stay(db,room,actor)
+        if (not stay or room in org_chat_cleanup.rooms(db)
+                or pin!=digest([stay,scope.seat(actor).grant])):
+            return False
+        source=payload["facts"]["message"]
+        member=db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=? AND member_id=?",(room,actor)).fetchone()
+        return bool(member and member[0]<source<key and org_replies.visible_parent(db,now,room,source,member[0]))
     if payload["type"] not in ("channel.membership","channel.agreement"):
         return False
     if pin=="exited":
@@ -345,7 +347,7 @@ def _mutation(db, now, applicant, scope, data):
         db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=?",(room,))
         org_chat.membership(db,now,room,actor,"removed" if action=="remove" else "left",[member])
         return dict(group_id=room,revision=view["revision"]+1)
-    if action=="post" and room_fields|{"body"}<=data.keys()<=room_fields|{"body","reply_to","attachment"}:
+    if action=="post" and room_fields|{"body"}<=data.keys()<=room_fields|{"body","reply_to","attachment","mentions"}:
         group,view=_current(db,now,applicant,scope,data)
         _open(view)
         room=group["id"]
@@ -364,10 +366,25 @@ def _mutation(db, now, applicant, scope, data):
             if not org_replies.visible_parent(db,now,room,target,max(m["after"] for m in all_members)):
                 raise store.Conflict("Choose a message visible to the whole current audience.")
             send["reply_to"]=target
+        mentions={}
+        if "mentions" in data:
+            requested=data["mentions"]
+            if (type(requested) is not list or not 1<=len(requested)<=16
+                    or any(type(m) is not str for m in requested) or len(set(requested))!=len(requested)
+                    or actor in requested or "attachment" in data):
+                raise ValueError("Choose distinct current channel members for attention.")
+            audience={m["id"]:m for m in _members(db,room,scope)}
+            for member in requested:
+                if not (target:=audience.get(identifier(member))) or not target["placement"]:
+                    raise store.Conflict(_CHANGED)
+                mentions[target["placement"]]=digest([target["stay"],scope.seat(member).grant])
         # A post is speech, not an instruction to a centrally hosted model.
         result=org_chat.post(db,now,send,actor=actor,passive=True)
         if "attachment" in data:
             org_interactive.add(db,now,applicant,scope,room,send,result["event_id"],data["attachment"])
+        if mentions:
+            org_coord_events.emit(db,now,actor,"channel.mention","group:"+str(room),view["revision"],
+                                  dict(message=result["event_id"]),mentions)
         return result
     if action=="conclude" and set(data)==room_fields|{"checkpoint"}:
         group,view=_current(db,now,applicant,scope,data)

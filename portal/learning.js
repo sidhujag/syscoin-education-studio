@@ -1,4 +1,4 @@
-import { $, node, waitTime, showProgress } from "./ui.js";
+import { $, node, waitTime, showProgress, button, facts } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -20,6 +20,7 @@ const identity=(people,id)=>people.has(id)?people.get(id).name+" ("+id+")":id;
 const receiptMember=(people,row)=>row.member==null?"Multiple members":identity(people,row.member);
 const scope=(people,actor,team)=>identity(people,actor)+(team?" and their team":" only");
 const roster=data=>new Map(data.roster.map(person=>[person.id,person]));
+const coordinatorId=people=>[...people.values()].find(p=>p.rank==="coordinator")?.id;
 function signature(people){
   return JSON.stringify([...people].map(([id,p])=>[id,p.name,p.role,p.manager_id||""]).sort());
 }
@@ -40,24 +41,12 @@ function audience(ids){
 }
 const brief=(title,copy)=>node("p","",title+" · "+copy);
 const note=copy=>node("small","",copy);
-function button(title,click,style=""){
-  const b=node("button",style,title);
-  b.type="button"; b.onclick=click;
-  return b;
-}
 function detail(title,subtitle){
   const box=node("details","learn-item"),top=node("summary");
   top.append(node("strong","",title));
   if(subtitle)top.append(note(subtitle));
   box.append(top);
   return box;
-}
-function facts(rows){
-  const dl=node("dl","learn-facts");
-  for(const [name,value] of rows){
-    if(value!=null&&value!=="")dl.append(node("dt","",name),node("dd","",value));
-  }
-  return dl;
 }
 function quantity(data){
   if(!data||!data.denominator)return "No sample";
@@ -266,8 +255,8 @@ function study(item,people,ask,commit,now){
   const buttons=node("div","buttons");
   const question=(others&&active?"Please review the overlap with "+others+" and suggest how to separate the cohorts for ":
     "What does the evidence show for ")+"experiment #"+item.id+" — "+item.title+"?";
-  for(const actor of new Set(["coordinator",item.lead_id])){
-    if(people.has(actor))buttons.append(button(actor==="coordinator"?"Ask "+people.get(actor).name:"Ask lead",()=>ask(actor,question)));
+  for(const actor of new Set([coordinatorId(people),item.lead_id])){
+    if(people.has(actor))buttons.append(button(actor===coordinatorId(people)?"Ask "+people.get(actor).name:"Ask lead",()=>ask(actor,question)));
   }
   box.append(buttons);
   if(item.status==="running"&&item.source==="owner"&&!item.simulated)box.append(observe(item,commit,now));
@@ -439,7 +428,7 @@ function studies(body,data,people,commit,now,ask){
   }
   if(history.length)body.append(node("h3","","Past experiments"),...history);
   if(!body.childElementCount)body.append(node("p","","No experiments or outcomes yet."+
-    (people.has("coordinator")?" Ask the coordinator about a question you want the team to test.":"")));
+    (!!coordinatorId(people)?" Ask the coordinator about a question you want the team to test.":"")));
 }
 
 const permissionName=t=>t.initiative?"Propose a private patch":

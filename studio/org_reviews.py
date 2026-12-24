@@ -4,6 +4,7 @@ The review clock is independent of a member's ordinary work. Completion requires
 a separate decision against each direct report's current evidence. A missed
 review never counts as a negative review of the person waiting for feedback.
 """
+
 from hashlib import sha256
 import time
 
@@ -155,22 +156,6 @@ def _advance(db,who,reviewer,now,proof,reason,*,commissioned=False):
 def expert(db,manager,hire,now,reason):
     if not _advance(db,store.member(db,hire),manager,now,None,reason,commissioned=True):
         raise ValueError("Choose an eligible specialist.")
-
-
-def owner_accept(db, job, now):
-    """Only a tested, owner-accepted Studio improvement can advance Aster this way."""
-    if not installed(db):
-        return
-    authors=[job["engineer_id"]]
-    if db.execute("SELECT 1 FROM org_improve_jobs WHERE case_id=?",(job["case_id"],)).fetchone():
-        authors.append("coordinator")
-    for actor in authors:
-        reason="Owner accepted a tested patch for case #"+str(job["case_id"])+"."
-        org_growth._record(db,now,actor,"owner_accept",job["head"],"Tested change accepted",reason)
-        if actor=="coordinator":
-            proof=db.execute("""SELECT id FROM org_milestones WHERE member_id=? AND kind='owner_accept'
-                AND reference=?""",(actor,job["head"])).fetchone()
-            _advance(db,store.member(db,actor),"owner",now,proof[0],reason)
 
 
 def _reports(db,manager,due,cursor=""):

@@ -1,10 +1,10 @@
-import { $, node, text } from "./ui.js";
+import { $, node, text, button, line, labelPair } from "./ui.js";
 
 export function engineeringPanel({api,access,notice}){
   let board=null,beforeJob=null,opened=null;
   const jobOnPage=id=>board?.jobs.find(j=>j.id===id);
   const sameJob=(a,b)=>a&&b&&["id","case_id","revision","repo","base","registration","head","status","closed"].every(k=>a[k]===b[k]);
-  const jobStatus=j=>[j.repo,j.closed?"closed":j.status.replaceAll("_"," "),j.historical&&j.repo?"previous deployment":""].filter(Boolean).join(" · ");
+  const jobStatus=j=>line(j.repo,j.closed?"closed":j.status.replaceAll("_"," "),j.historical&&j.repo?"previous deployment":"");
   function closeJob(){
     opened=null;$("job").close();$("job-content").replaceChildren();text("job-alert","");text("job-title","");
   }
@@ -28,9 +28,8 @@ export function engineeringPanel({api,access,notice}){
     $("review-empty").hidden=!$("engineering-board").hidden;
     if(redraw){
       const rows=next.jobs.map(j=>{
-        const b=node("button");
-        b.append(node("strong","","#"+j.id+" · "+j.title),node("small","",jobStatus(j)));
-        b.onclick=()=>openJob(j);return b;
+        const b=button(null,()=>openJob(j));
+        b.append(...labelPair("#"+j.id+" · "+j.title,jobStatus(j)));return b;
       });
       $("job-list").replaceChildren(...(rows.length?rows:[node("p","empty","No earlier jobs.")]));
     }
@@ -52,9 +51,6 @@ export function engineeringPanel({api,access,notice}){
       }
       text("job-alert","");
       const box=$("job-content"),buttons=node("div","buttons");
-      function button(id,label,handler){
-        const b=node("button","",label);b.id=id;b.onclick=handler;buttons.append(b);
-      }
       box.append(node("strong","",jobStatus(job)));
       for(const value of [job.summary||job.detail,job.review_note])if(value)box.append(node("p","",value));
       const details=node("details");
@@ -62,7 +58,7 @@ export function engineeringPanel({api,access,notice}){
       const starts=job.sandbox_starts;
       const usage=[job.engineer,job.calls+(job.calls===1?" API call":" API calls")];
       if(Number.isInteger(starts))usage.push(starts+(starts===1?" sandbox attempt":" sandbox attempts"));
-      details.append(node("p","",usage.filter(Boolean).join(" · ")));
+      details.append(node("p","",line(...usage)));
       if(job.base)details.append(node("p","pin","Base "+job.base));
       for(const value of [job.description,job.summary&&job.detail])if(value)details.append(node("p","",value));
       if(job.head)details.append(node("p","pin","Head "+job.head));
@@ -96,12 +92,13 @@ export function engineeringPanel({api,access,notice}){
       if(job.patch){
         const patch=node("pre","",job.patch);patch.tabIndex=0;
         details.append(node("strong","","Patch"),patch);
-        button("download","Download patch",()=>{
+        const download=button("Download patch",()=>{
           const link=node("a");
           link.download="studio-job-"+job.id+".patch";
           link.href=URL.createObjectURL(new Blob([job.patch],{type:"text/plain"}));
           link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
         });
+        download.id="download";buttons.append(download);
       }
       box.append(buttons);updateEngineering();
     }catch(e){if(opened===reading)text("job-alert",e.status?e.message:"Could not load this job. Close it and try again.");}

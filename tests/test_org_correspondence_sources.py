@@ -1,10 +1,11 @@
 """A reviewed quotation in queued mail stays bound across a worker restart and provider reads."""
 from threading import Event
 from types import SimpleNamespace
+from tests import historical_note_lookup
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import cloud_correspondence, cloud_mail, cloud_tools, org_capacity, org_chat, org_lineage, org_perspective, org_reference_sources
+from studio import cloud_correspondence, cloud_mail, org_capacity, org_chat, org_lineage, org_perspective, org_reference_sources
 from studio import org_correspondence as mail, org_grants, org_inboxes, org_knowledge, org_store as store
 from tests import test_org_outbound as wire, test_org_review_memory as review
 from tests.test_org_grants import payload
@@ -88,7 +89,7 @@ class MailSources(TestCase):
             mail.offer(db,who,context,schema,f.now)
             item=next(i for i in context["mail_choices"] if i["action"]==action)
             inputs=org_lineage.Inputs()
-            visible=cloud_tools.search(db,who,f"@notes:{self.note}",None,inputs,[],f.now)
+            visible=historical_note_lookup.observed(db,who,f"@notes:{self.note}",inputs,f.now)
             self.assertIn(NOTE,str(visible))
             context["memory"]=visible["matches"]
             # This literal is actually tied to the reviewed job in the shown note.

@@ -3,7 +3,7 @@ import json
 from unittest import TestCase
 from unittest.mock import Mock
 
-from studio import cloud_tools, org_chat, org_chat_cleanup, org_lineage
+from studio import org_chat, org_chat_cleanup, org_lineage
 from studio import org_peer_dialogue as dialogue, org_personal, org_store as store
 from tests import historical_workspace_fixture as fixture
 
@@ -140,24 +140,21 @@ class CoordinatorRead(Workspace):
                 inputs = org_lineage.Inputs()
                 context = dict(you={"id":actor},**extra)
                 dialogue.offer(db,who,context,inputs,f.now)
-                return cloud_tools.search(db,who,query,None,inputs,[],f.now,context=context)
+                return dialogue.lookup(db,who,query,context,inputs,f.now)
             for key in ("group_request","decision_request","team_result","group_review","public",
                         "open_checks","huddle","voice_request","voice_followup","coaching_request",
                         "team_check","calendar_changes","quality_inbox","simulation","reading_project"):
                 with self.subTest(key=key):
-                    self.assertEqual(attempt("coordinator",**{key:{"source":"Studio call"}}),{"matches":[]})
+                    self.assertEqual(attempt("coordinator",**{key:{"source":"Studio call"}}),{})
             for actor in ("engineering","rpc"):
-                self.assertEqual(attempt(actor),{"matches":[]})
+                self.assertEqual(attempt(actor),{})
             for query in ("@conversations:dm:rpc","@conversations:pair:owner:rpc","@conversations:group:0"):
-                self.assertEqual(attempt("coordinator",query),{"matches":[]})
+                self.assertEqual(attempt("coordinator",query),{})
             self.assertEqual(attempt("coordinator",messages=[dict(id=3832,sender="owner",kind="message",body=ASK)]),
-                             {"matches":[]})
-            self.assertEqual(cloud_tools.search(db,store.member(db,"coordinator"),"@conversations",None,
-                             org_lineage.Inputs(),[],f.now),{"matches":[]})
-            self.assertEqual(cloud_tools.search(db,store.member(db,"coordinator"),"@conversations",None,
-                             org_lineage.Inputs(),[],f.now,context={"you":{"id":"coordinator"}}),{"matches":[]})
-            self.assertEqual(cloud_tools.search(db,store.member(db,"coordinator"),"@conversations",None,
-                             org_lineage.Inputs(),[],f.now,notes_only=True),[])
+                             {})
+            who=store.member(db,"coordinator")
+            self.assertEqual(dialogue.lookup(db,who,"@conversations",None,org_lineage.Inputs(),f.now),{})
+            self.assertEqual(dialogue.lookup(db,who,"@conversations",{"you":{"id":"coordinator"}},org_lineage.Inputs(),f.now),{})
             page = attempt("coordinator","@conversations:before:"+str(self.post))["conversations"]
             self.assertEqual([r["id"] for r in page["items"]],[self.msg])
 
@@ -172,7 +169,7 @@ class CoordinatorRead(Workspace):
                 inputs = org_lineage.Inputs()
                 who = store.member(db,"coordinator")
                 dialogue.offer(db,who,ctx,inputs,f.now)
-                return cloud_tools.search(db,who,"@conversations",None,inputs,[],f.now,context=ctx)
+                return dialogue.lookup(db,who,"@conversations",ctx,inputs,f.now)
             self.assertIn("conversations",request())
             org_meet_chat.queue(db,f.now,"coordinator",event,"a"*20)
-            self.assertEqual(request(),{"matches":[]})
+            self.assertEqual(request(),{})

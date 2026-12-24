@@ -1,7 +1,8 @@
 """Historical group source pins and current owner/history/audience projections."""
 from unittest import TestCase
 
-from studio import org_brain, org_chat, org_groups, org_group_sources, org_knowledge, org_review_links, org_store as store
+from tests import historical_brain_fixture as org_brain
+from studio import org_chat, org_groups, org_group_sources, org_knowledge, org_review_links, org_store as store
 from tests import test_org_quality as q, test_org_review_memory as memory
 
 PEER="auxpow"

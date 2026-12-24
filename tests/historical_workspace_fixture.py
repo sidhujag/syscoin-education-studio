@@ -25,6 +25,23 @@ def mail(to, body="Please check this example."):
     return {"to": to, "subject": "Example for review", "body": body}
 
 
+def voice_note(db,call,who,now,request,body,feeling="",*,work=False):
+    """Explicit archived central call receipt. Never dispatch or schedule work."""
+    from hashlib import sha256
+    fields=[body,"neutral","work"] if work else [body,feeling]
+    note=store.remember(db,now,who["id"],"personal",who,"lesson","Voice follow-up",body,
+                        f"{call['channel']} follow-up · {call['id']} · {request}")
+    saved={"saved":True,"note":note,"status":"In your notebook"}
+    if feeling:
+        saved["feeling"]=feeling
+    if work:
+        saved.update(work=True,status="Queued for your next turn",after_event=db.execute(
+            "SELECT coalesce(max(id),0) FROM org_events").fetchone()[0])
+    db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
+               (call["id"],request,sha256(store.compact(fields).encode()).hexdigest(),store.compact(saved)))
+    return note
+
+
 class History(TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "test.db"

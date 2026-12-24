@@ -4,7 +4,8 @@ from unittest import TestCase
 
 from tests import test_cloud_portal_requests as web, test_org_owner_updates as updates
 from tests import test_org_review_memory as reviews
-from studio import org_review_links, org_brain, org_chat, org_store, org_work
+from tests import historical_brain_fixture as org_brain
+from studio import org_review_links, org_chat, org_store, org_work
 
 
 def brief(body,prior=0):

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import agent_arrival, agent_arrival_mail, cloud, cloud_live_chat, cloud_meet, cloud_operator_live, cloud_sponsor
+from studio import agent_arrival, agent_arrival_mail, cloud, cloud_live_chat, cloud_meet, cloud_operator_live
 from studio import cloud_usage, cloud_voice as voice, org_store as store, org_voice_access
 from studio.agent import Agent
 from tests import meet_fixtures as attendance, test_peer_placement as placement
@@ -169,8 +169,12 @@ class IndependentVoice(TestCase):
         self.service.vault.for_sector.assert_not_called()
         with t.db() as db:
             self.assertEqual(db.execute("SELECT sector FROM org_calls").fetchone()[0],store.member(db,actor)["sector"])
-            with self.assertRaisesRegex(ValueError,"independent"):
-                cloud_sponsor.turn(db,1,actor,store.member(db,actor)["sector"],"synthetic")
+            self.assertFalse(store.settings(db)["enabled"])
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+        # The retired hosted admission cannot be reached through the current
+        # owner action boundary. Voice's paired route grants no model work.
+        self.assertEqual(cloud.Service.owner_action(self.service,"sessions",{},actor).status_code,404)
+        self.service.vault.for_sector.assert_not_called()
 
     def test_private_call_and_owner_text_work_without_opening_shared_work(self):
         self.team.share(False)

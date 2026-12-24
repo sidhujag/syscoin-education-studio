@@ -4,7 +4,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_learning, cloud_tools, org_grants, org_lineage, org_requests
+from studio import cloud_learning, org_service_receipts, org_grants, org_lineage, org_requests
 from studio import org_store as store
 from tests import test_org_requests as fixture
 from tests import seeded_roster
@@ -19,14 +19,13 @@ class Receipts(TestCase):
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
 
-    def lookup(self,query="@receipts:1",actor=ACTOR,inputs=None,context=True,**options):
+    def lookup(self,query="@receipts:1",actor=ACTOR,inputs=None,context=True):
         if context is True:
             context={"you":{"id":actor}}
         with store.database(self.f.path) as db:
             db.execute("PRAGMA query_only=ON")
             who=store.member(db,actor,active=False)
-            return cloud_tools.search(db,who,query,None,inputs or org_lineage.Inputs(),[],
-                                      self.f.now,context=context,**options)
+            return org_service_receipts.lookup(db,who,query,inputs or org_lineage.Inputs(),self.f.now,context)
 
     def current(self,inputs):
         with store.database(self.f.path) as db:
@@ -202,12 +201,11 @@ class Receipts(TestCase):
                          for k in ("group_request","simulation","huddle","voice_request","voice_followup","team_result"))):
             with self.subTest(context=context):
                 self.assertEqual(self.lookup(context=context)["service_receipts"],[])
-        self.assertEqual(self.lookup(notes_only=True),[])
         self.assertFalse(self.lookup(actor="rpc")["service_receipts"])
         for query in ("@receipts:other","@receipts:0","@receipts:123:owner","@receipts:1,2"):
             self.assertIn("error",self.lookup(query))
         f.update("INSERT INTO org_reading(member_id) VALUES(?)",ACTOR)
-        self.assertEqual(self.lookup(),{"matches":[]})
+        self.assertEqual(self.lookup(),{"service_receipts":[]})
 
     def test_removed_owner_question_makes_received_detail_unavailable(self):
         f=self.f

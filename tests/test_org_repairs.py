@@ -5,7 +5,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_brain, org_capacity, org_growth, org_knowledge, org_lab, org_lineage
+from tests import historical_brain_fixture as org_brain
+from studio import org_capacity, org_growth, org_knowledge, org_lab, org_lineage
 from studio import organization, org_projects, org_repairs, org_review_links, org_reviews, org_store as store, org_work
 from tests import test_org_quality as quality, test_org_reviews as reviews
 

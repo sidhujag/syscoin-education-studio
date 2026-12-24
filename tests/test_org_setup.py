@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock
 
-from studio import cloud_tools, org_arrival_mail, org_arrivals, org_lineage, org_setup, org_store as store
+from studio import org_arrival_mail, org_arrivals, org_lineage, org_setup, org_store as store
 from tests.historical_workspace_fixture import History
 
 
@@ -54,13 +54,11 @@ class Onboarding(TestCase):
                        VALUES(?,'invite',?,'placed',?,?,?,?,'private qualifications','private introduction',?)""",
                        ("ref-"+key,self.now+60,key,self.now,self.now,"identity-"+key,sponsor))
 
-    def lookup(self,query="@setup",actor="coordinator",*,context=None,inputs=None,**kwargs):
+    def lookup(self,query="@setup",actor="coordinator",*,context=None,inputs=None):
         with store.database(self.path) as db:
             db.execute("PRAGMA query_only=ON")
-            data=cloud_tools.search(db,store.member(db,actor),query,None,
-                                    inputs or org_lineage.Inputs(),[],self.now,
-                                    context={} if context is None else context,**kwargs)
-            return data.get("setup",{}) if data else {}
+            return org_setup.lookup(db,store.member(db,actor),query,self.now,
+                                    {} if context is None else context,inputs or org_lineage.Inputs())
 
     def test_page_and_dynamic_hire(self):
         with store.database(self.path,write=True) as db:
@@ -88,15 +86,15 @@ class Onboarding(TestCase):
         self.place()
         with store.database(self.path) as db:
             manager=store.member(db,"rpc")["parent_id"]
-            raw=cloud_tools.search(db,store.member(db,"coordinator"),"@setup",None,org_lineage.Inputs(),[],self.now)
-            self.assertEqual(raw,{"matches":[]})
+            who=store.member(db,"coordinator")
+            self.assertEqual(org_setup.lookup(db,who,"@setup",self.now,None,org_lineage.Inputs()),{})
+            self.assertEqual(org_setup.lookup(db,who,"@setup",self.now,{},None),{})
         self.assertNotIn("message_to",self.lookup("@setup:rpc",manager)["members"][0])
         self.assertEqual([p["id"] for p in self.lookup(actor="rpc")["members"]],["rpc"])
         self.assertIn("error",self.lookup("@setup:coordinator",manager))
         self.assertIn("error",self.lookup("@setup:coordinator","rpc"))
         self.assertIn("error",self.lookup("@setup:after:unknown"))
         self.assertIn("error",self.lookup("@setup:%"))
-        self.assertFalse(self.lookup(notes_only=True))
         for ctx in ({"group_request":{}},{"team_result":{}},{"decision_request":{}},{"simulation":True},
                     {"huddle":[]},{"voice_request":{"source":"Meet"}}):
             self.assertFalse(self.lookup(context=ctx),ctx)

@@ -3,7 +3,8 @@ import json
 import struct
 from unittest import TestCase
 
-from studio import (org_recall, org_brain, org_chat, org_knowledge, org_projects,
+from tests import historical_brain_fixture as org_brain
+from studio import (org_recall, org_chat, org_knowledge, org_projects,
                     org_semantic, org_store as store)
 from tests import historical_workspace_fixture as scripted
 from tests.test_org_readers import answer

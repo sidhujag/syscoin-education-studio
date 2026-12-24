@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 import json
 import os
-from studio import cloud_learning, cloud_tools, org_access, org_grants, org_lineage, org_store as store
+from studio import cloud_learning, org_access, org_grants, org_lineage, org_store as store
 from tests.historical_workspace_fixture import History
 from tests import test_org_requests as regular
 
@@ -51,14 +51,15 @@ class MemberAccess(TestCase):
     def lookup(self,actor="rpc",context=None,query="@access",inputs=None):
         with store.database(self.path) as db:
             db.execute("PRAGMA query_only=ON")
-            return cloud_tools.search(db,store.member(db,actor),query,None,
-                         inputs or org_lineage.Inputs(),[],self.now,context=context)
+            who=store.member(db,actor)
+            return org_access.lookup(db,who,query,self.now,
+                         inputs=(inputs or org_lineage.Inputs()) if context is not None else None)
 
 
     def test_private_access_tracks_visible_changes_and_expiry_only(self):
         self.permission()  # Register the target before the first grant.
         empty=org_lineage.Inputs()
-        self.assertEqual(self.lookup("rpc",{},inputs=empty)["access"]["grants"],[])
+        self.assertEqual(self.lookup("rpc",{},inputs=empty)["grants"],[])
         self.grant("engineering",team=True)
         team=org_lineage.Inputs()
         self.lookup("engineering",{},inputs=team)
@@ -74,25 +75,25 @@ class MemberAccess(TestCase):
 
     def test_discover_scope_limits_and_unavailable_integration_without_secrets(self):
         self.grant()
-        mine=self.lookup()["access"]
+        mine=self.lookup()
         self.assertEqual(mine["ready"],["service_read"])
         self.assertTrue(mine["grants"][0]["managed"])
         self.assertIn("service_write",mine["no_integration"])
         for hidden in ("api.example.invalid","STUDIO_CONNECTION","synthetic-offline","Private owner","/items"):
             self.assertNotIn(hidden,str(mine))
-        other=self.lookup("marketing")["access"]
+        other=self.lookup("marketing")
         self.assertEqual(other["approval_required"],["service_read"])
         self.assertEqual(other["grants"],[])
         with self.db() as db:
             target=org_grants.view(db,self.now)[0]["target"]
             self.assertTrue(org_grants.claim(db,self.now,"rpc","service_read",target,"one",
                                         evidence="receipt",max_micros=80))
-        self.assertEqual(self.lookup()["access"]["limited"],["service_read"])
+        self.assertEqual(self.lookup()["limited"],["service_read"])
         del os.environ["STUDIO_CONNECTION_SAMPLE_KEY"]
-        self.assertIn("service_read",self.lookup()["access"]["no_integration"])
-        self.assertFalse(self.lookup()["access"]["ready"])
+        self.assertIn("service_read",self.lookup()["no_integration"])
+        self.assertFalse(self.lookup()["ready"])
         os.environ["STUDIO_CONNECTION_SAMPLE_KEY"]="synthetic-new-value"
-        renewed=self.lookup()["access"]
+        renewed=self.lookup()
         self.assertEqual(renewed["approval_required"],["service_read"])
         self.assertFalse(renewed["ready"])
 
@@ -101,15 +102,15 @@ class MemberAccess(TestCase):
         self.grant()
         for context in ({"group_request":{"posts":[1]}},{"huddle":{}},{"simulation":True},
                         {"decision_request":{"id":1}},{"voice_request":{"source":"Meet"}}):
-            self.assertEqual(self.lookup("coordinator",context),{"matches":[]})
+            self.assertFalse(org_access.private(context))
             with self.db() as db:
                 self.assertFalse(org_access.offer(db,store.member(db,"coordinator"),context,{},self.now))
         # A separate managed job or voice lookup gets only the member's own scope.
-        self.assertFalse(self.lookup("coordinator")["access"]["grants"])
+        self.assertFalse(self.lookup("coordinator")["grants"])
         with self.db() as db:
             self.assertFalse(org_access.offer(db,store.member(db,"rpc"),{}, {},self.now))
-        self.assertIn("error",self.lookup(query="@access:other")["access"])
-        self.assertNotIn("access",self.lookup(query="some ordinary topic"))
+        self.assertIn("error",self.lookup(query="@access:other"))
+        self.assertIn("error",self.lookup(query="some ordinary topic"))
 
 
     def test_only_visible_grant_revision_can_be_paused_in_owner_control(self):

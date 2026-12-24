@@ -1,9 +1,9 @@
-"""Synthetic reference cards through the ordinary turn and managed lookup paths."""
+"""Historical reference-card projection and exact source checks; no hosted dispatch."""
 import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_tools, org_capacity, guide_sources, org_guides, org_knowledge, org_lineage
+from studio import org_capacity, guide_sources, org_guides, org_knowledge, org_lineage
 from studio import org_sessions, org_store as store
 from tests import historical_workspace_fixture as historical, test_org_skills
 
@@ -27,7 +27,7 @@ class Guides(TestCase):
         return org_guides.apply(db,store.member(db,actor),{},{"guide":data},self.f.now)
 
     def search(self,db,query="@guides",actor="rpc",inputs=None):
-        return cloud_tools.search(db,store.member(db,actor),query,None,inputs or org_lineage.Inputs(),[],self.f.now)
+        return dict(matches=[], **org_guides.discover(db,store.member(db,actor),query,inputs or org_lineage.Inputs(),self.f.now))
 
     def test_current_card_alongside_tools_without_promotion_or_extra_work(self):
         f=self.f
@@ -191,8 +191,8 @@ class Guides(TestCase):
         with store.database(self.f.path,write=True) as db:
             self.assertIn("v1",self.action(db))
             who=store.member(db,"rpc")
-            private=cloud_voice._memory(db,who,"@guides",self.f.now,None,False)
+            private=self.search(db,actor=who["id"])
             self.assertEqual(private["guides"][0]["url"],URL)
-            shared=cloud_voice._memory(db,who,"@guides",self.f.now,None,True)
+            shared=cloud_voice._shared_search(db,who,"@guides",self.f.now,None)
             self.assertNotIn(URL,str(shared))
             self.assertNotIn("guides",shared)

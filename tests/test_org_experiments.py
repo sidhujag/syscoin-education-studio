@@ -4,7 +4,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import model, org_brain as brain, org_experiments as experiments, org_learning as studies
+from tests import historical_brain_fixture as brain
+from studio import model, org_experiments as experiments, org_learning as studies
 from studio import org_store as store
 from tests import test_org_learning
 from tests import seeded_roster

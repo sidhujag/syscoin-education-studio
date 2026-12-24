@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import patch
 from tests.historical_workspace_fixture import History
-from studio import cloud_voice, org_episodes, org_spoken, org_store as store, org_voice_recall
+from studio import org_continuity, org_episodes, org_spoken, org_store as store, org_voice_recall
 
 
 class PersonalRecall(unittest.TestCase):
@@ -16,7 +16,12 @@ class PersonalRecall(unittest.TestCase):
         with store.database(f.path,write=True) as db:
             org_spoken.install(db)
             who=store.member(db,actor)
-            history=cloud_voice._memory(db,who,prompt,f.now,None,False).get("messages",[])
+            prior=(m["text"] for m in reversed(org_spoken.history(db,actor,f.now))
+                   if m["role"]=="user" and m["source"]!="Meet" and m["text"]!=prompt)
+            query=org_episodes.lookup(prompt,*prior)
+            _,pin=org_continuity.lookup(db,actor,f.now,query,direct=True)
+            history=org_episodes.statements(db,query,f.now,member=actor,direct=True,
+                          replaced_events=pin.replaced_events,replaced_notes=pin.replaced_notes)
             ticket="offline-"+str(f.now)
             call=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,
                 status,revision,deployment) VALUES(?,?,'Studio call',?,?,?,'live',1,'offline') RETURNING *""",

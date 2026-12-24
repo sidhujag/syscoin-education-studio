@@ -82,6 +82,40 @@ class Reminder(TestCase):
         self.assertNotIn(ANSWER,str(self.poll()))
         self.assertFalse(self.poll())
 
+    def test_archived_reminder_receipts_stay_unchanged_during_new_signed_call(self):
+        from studio import agent_memory, org_agent_history, org_store as store
+        with self.f.db() as db:
+            org_spoken.install(db)
+            now=self.call.clock
+            actor="coordinator"
+            old=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,
+                revision,deployment,remote,finished) VALUES('archived-reminder',?,'Studio call','studio',?,?,'ended',
+                1,'archived','old_provider',?)""",(actor,now-800,now-500,now-500)).lastrowid
+            item,=org_agent_history.sources(db,now,actor,self.source,[self.source])
+            self.assertEqual(item["id"],self.source)
+            db.execute("""CREATE TABLE org_voice_reminders(call INTEGER PRIMARY KEY REFERENCES org_calls(id),
+                through INTEGER NOT NULL,grant TEXT NOT NULL,sources TEXT NOT NULL)""")
+            db.execute("INSERT INTO org_voice_reminders VALUES(?,?,?,?)",(old,self.source,"historical-grant",
+                       store.compact({str(self.source):agent_memory.stamp(item)})))
+            db.execute("""CREATE TABLE org_voice_reminder_replies(report INTEGER PRIMARY KEY REFERENCES org_events(id),
+                call INTEGER NOT NULL REFERENCES org_voice_reminders(call),message INTEGER NOT NULL REFERENCES org_events(id),
+                ids TEXT NOT NULL,earlier TEXT)""")
+            report=db.execute("SELECT report FROM org_chat_answers WHERE message=?",(self.source,)).fetchone()[0]
+            db.execute("INSERT INTO org_voice_reminder_replies VALUES(?,?,?,?,?)",(report,old,self.source,
+                       store.compact([self.source]),None))
+            prior=[tuple(row) for row in db.execute("SELECT * FROM org_voice_reminders")]
+            replies=[tuple(row) for row in db.execute("SELECT * FROM org_voice_reminder_replies")]
+        # Actual signed current owner call and answer use worker-local memory only.
+        self.assertNotIn(recall.LESSON,self.r.start())
+        self.assertEqual(self.r.requests(),[])
+        self.assertNotIn("sources",self.call.wire[-1])
+        self.through=None
+        self.work()
+        self.assertNotIn(ANSWER,str(self.poll()))
+        with self.f.db() as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM org_voice_reminders")],prior)
+            self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM org_voice_reminder_replies")],replies)
+
     def test_correction_to_the_typed_request_remains_visible_but_not_isolated_answer(self):
         self.start()
         self.work()

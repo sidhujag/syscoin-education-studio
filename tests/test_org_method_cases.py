@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_agents, org_capacity
+from studio import org_capacity
 from studio import org_lineage, org_method_cases, org_quality, org_sessions, org_store as store
 from tests import test_org_guide_methods as guides, test_org_quality as q
 

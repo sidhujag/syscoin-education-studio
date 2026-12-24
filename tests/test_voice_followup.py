@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 from studio import agent_arrival, agent_arrival_mail as mail, cloud_voice as voice
 from studio import org_knowledge, org_review_links, org_sessions, org_spoken, org_store as store
-from studio import org_voice_followup as followup
 from studio.agent import Agent
 from tests import test_agent_resource_turn as resource, test_independent_voice as calls
 from tests.test_arrival_mail import QUESTION
@@ -59,6 +58,14 @@ class Followup(TestCase):
                 self.assert_private(self.process(*lines,request=words,key=f"request-{i}"))
         self.assertFalse(self.call.messages()["items"])
 
+    def test_legacy_notebook_and_work_tools_never_create_shared_state(self):
+        for name,arguments in (("remember_next",{"thought":"Private draft","feeling":"warm"}),
+                               ("studio_work",{"request":"Please check private draft."})):
+            payload=dict(tools=[dict(name=name,call_id=name,arguments=json.dumps(arguments))])
+            receipt=voice.process(self.call.service,calls.PRIVATE,payload)
+            self.assertIn("own worker",result(receipt)["error"])
+            self.assert_private(receipt)
+
     def test_late_split_and_out_of_order_fragments_never_become_central_work(self):
         parts=[calls.line("Please check"),calls.line("the build logs.",800)]
         self.assert_private(self.process(request="Please check the build logs."))
@@ -104,24 +111,23 @@ class Followup(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
 
-    def test_no_other_actor_or_public_room_can_originate_private_work(self):
+    def test_wrong_audience_or_unknown_ticket_cannot_originate_private_work(self):
+        request=dict(tools=[task(QUESTION)],lines=[calls.line(QUESTION)])
+        for ticket,meeting in ((calls.PRIVATE,True),(calls.PRIVATE+"_other",False)):
+            with self.subTest(ticket=ticket,meeting=meeting), self.assertRaises(store.Conflict):
+                voice.process(self.call.service,ticket,request,meeting=meeting)
         with self.team.db() as db:
-            call = db.execute("SELECT * FROM org_calls").fetchone()
-            who = store.member(db, call["actor"])
-            for row, person in ((dict(call, room="other"), who), (dict(call, channel="Meet"), who),
-                                (call, dict(who, id="other")), (dict(call, ticket="different"), who)):
-                self.assertFalse(followup.request(db, row, person, self.team.now, "action", QUESTION)["queued"])
             self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools").fetchone())
+        self.assertFalse(self.inbox())
 
     def test_ended_ticket_cannot_enqueue_from_old_snapshot(self):
         self.process(calls.line(QUESTION))
-        with self.team.db() as db:
-            call = db.execute("SELECT * FROM org_calls").fetchone()
-            who = store.member(db, call["actor"])
         voice.end(self.call.service, calls.PRIVATE, failed=False)
-        with self.team.db() as db:
-            self.assertFalse(followup.request(db, call, who, self.team.now, "action", QUESTION)["queued"])
+        with self.assertRaises(store.Conflict):
+            self.process(calls.line(QUESTION),request=QUESTION)
         self.assertFalse(self.inbox())
+        with self.team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools").fetchone())
 
     def deliver_lookup(self, *, lookup="resources", other_question=None, anchors=False):
         message, = self.inbox()

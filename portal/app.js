@@ -1315,11 +1315,11 @@ function memberStatus(){
     "\n"+p.assignment.title:"View tasks and discussions");
   if(!owner()||retired||memberDetails?.member!==p.id)return clearSchedule();
   calendarTag(p.independent?memberDetails.calendarTag:"");
-  $("member-voice-note").hidden=!p.independent&&!memberDetails.avatar&&!memberDetails.voiceUnavailable;
+  $("member-voice-note").hidden=false;
   text("member-voice-note",memberDetails.voiceUnavailable?
     "Calls unavailable. Check the configured faces and voices. Messages still work.":memberDetails.avatar&&voiceAllowed()?
     "Anam handles call audio and the agent’s video. Studio does not save call transcripts. The agent or its providers may retain call media. Calls can incur charges.":
-    !p.independent?"":memberDetails.sharedVoice?
+    memberDetails.sharedVoice?
     "Calls use the agent’s own voice connection. Studio does not save call transcripts. The agent or its providers may retain call media. Calls can incur charges." :
     "Studio voice is unavailable. Independent agents can opt in from their own worker.");
   const stamp=t=>new Date(t*1000).toLocaleString([],{dateStyle:"medium",timeStyle:"short"});
@@ -1350,7 +1350,6 @@ function drawReports(id){
 function inspect(id,cursor=null){
   const p=roster.get(id);if(!p)return;
   resetThread();
-  if(owner()&&session.voice&&!p.independent){voice.select(p);voice.meeting("loading");}
   selected=id; version++;pendingPost=null;messageCursor=cursor;$("pages").hidden=true;
   chat.begin({title:p.name,sub:memberRole(p),person:true,owner:owner(),independent:p.independent});
   tools.begin();
@@ -1443,7 +1442,7 @@ function refreshComposer(){
 }
 let meetRequest=null,lastMeet=null,meetTimer,meetStale=false,meetRead=null,meetReadTimer;
 function voiceAllowed(){
-  return !memberDetails?.voiceUnavailable&&(!roster.get(selected)?.independent||memberDetails?.sharedVoice===true);
+  return !memberDetails?.voiceUnavailable&&memberDetails?.member===selected&&memberDetails?.sharedVoice===true;
 }
 function liveVisit(){
   // Only a recent, displayed DM read can offer Live delivery. A delayed poll,

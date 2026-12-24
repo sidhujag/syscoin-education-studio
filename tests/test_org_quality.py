@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace as N
 from unittest import TestCase
 
-from studio import cloud_agents, model, org_brain, org_capacity
+from tests import historical_brain_fixture as org_brain
+from studio import client_agents, cloud_session_outcomes, model, org_capacity
 from studio import org_evidence, org_growth, org_knowledge, org_lineage, org_quality, org_research, org_reviews
 from studio import org_sessions, org_store as store
 from tests.test_org_reviews import assess, packet, submit
@@ -60,8 +61,14 @@ def observed(text=REPORT,*,pages=PAGES,helper=HELPER,child_url=PAGES[0],child_st
               spend_control=N(limit=20,consumed=7),
               agent=N(tools=[N(type=k,store_id="local-"+k) for k in ("memory","history")]))
     api=N(retrieve=lambda _:session,turns=listing([turn("root")]),items=listing(root),subagents=agents)
-    return cloud_agents.observe(api,dict(TASK,targets=targets,session=session_id,nonce="receipt",memory="",history="",
-                                 kind="research" if web else "review"),cancel=False)
+    job=dict(TASK,session=session_id,nonce="receipt",memory="",history="")
+    identity=client_agents._identity(session,job)
+    stores=client_agents._stores(session,job)
+    assert stores and client_agents._capped(session,job)
+    report=client_agents._result(api,session,helpers=TASK["helpers"],brief=BRIEF,
+            targets=targets,web=web,linked=cloud_session_outcomes.linked,observed=org_evidence.observed)
+    return client_agents.Observation(**(report or {"state":"running"}),session=identity,
+                                     **stores,**client_agents._usage(session))
 
 
 def vote(job,**changes):
@@ -182,10 +189,10 @@ class Quality(TestCase):
                 boss=store.member(db,actor)["parent_id"]
                 job=self.launch(db,actor)
                 row=db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone()
-                launch=cloud_agents.plan(dict(row,**org_quality.assignment(db,row),history="",memory=""))
-                self.assertEqual(launch["input"],BRIEF)
-                self.assertIn(CRITERION,launch["agent"]["instructions"])
-                self.assertIn("Amber",launch["agent"]["instructions"])
+                assignment=org_quality.assignment(db,row)
+                self.assertEqual(row["brief"],BRIEF)
+                self.assertEqual(row["verify"],CRITERION)
+                self.assertEqual(assignment["targets"],TARGETS)
                 self.finish(db,job)
                 context,_=self.offer(db,boss)
                 rec,=context["quality_inbox"]

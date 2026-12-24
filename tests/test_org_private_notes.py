@@ -342,8 +342,9 @@ class PrivateNotes(TestCase):
     def test_pending_private_voice_work_expires_at_acknowledgement(self):
         call=self.call()
         request="Save my weekend plan privately."
-        receipt=cloud_voice._remember(self.db,call,self.who,NOW,"work",request,"",work=True)
-        voice=dict(note=receipt["note"],source="Studio call",request=request)
+        from tests.historical_workspace_fixture import voice_note
+        note=voice_note(self.db,call,self.who,NOW,"work",request,work=True)
+        voice=dict(note=note,source="Studio call",request=request)
         ctx=dict(you=dict(id=A),messages=[],voice_request=voice)
         self.assertIn("@private",self.offer(ctx))
         self.assertIs(type(self.apply(context=ctx)),str)

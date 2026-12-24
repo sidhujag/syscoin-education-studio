@@ -1,7 +1,8 @@
 """Historical explicit work signoff receipts and current read validation."""
 from unittest import TestCase
 
-from studio import org_brain, org_growth, org_knowledge, org_projects, org_reviews, org_signoffs, org_store as store
+from tests import historical_brain_fixture as org_brain
+from studio import org_growth, org_knowledge, org_projects, org_reviews, org_signoffs, org_store as store
 from studio import org_review_links
 from tests import test_org_projects as projects, test_org_reviews as reviews, test_org_review_memory as memories
 

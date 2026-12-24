@@ -8,7 +8,7 @@ Run a complete example in an empty temporary workspace.
 
 ```sh
 python -B scripts/replay_skill.py
-python -B -m unittest tests.test_org_skills tests.test_org_shared_skills tests.test_cloud_skill_tools
+python -B -m unittest tests.test_org_skills tests.test_org_shared_skills
 ```
 
 The replay compares word counts across three bundled excerpts. It promotes a spread calculation, keeps that version active when a replacement fails the reviewer’s example, tests and promotes a largest adjacent gap calculation, then restores the original artifact on rollback. The roles and decisions are scripted. Calculations, elapsed times, comparison against the previous version, persistence and permission checks run locally.
@@ -47,6 +47,4 @@ Use `org_skills.recent(db, actor, now)` for compact evidence and `org_skills.tri
 
 ## Provider contracts
 
-For a compatible GPT-6.3 Astra turn, Studio offers the matching functions through a deferred namespace and [hosted tool search](https://developers.openai.com/api/docs/guides/tools-tool-search). [Programmatic tool calling](https://developers.openai.com/api/docs/guides/tools-programmatic-tool-calling) can batch up to four local calls per pause. Studio accepts at most two pauses with a fresh capacity check for each answer. It returns the original caller IDs and replays the provider’s opaque state in order. Only the provider runs generated JavaScript. Other models can request the same calculation through the structured action.
-
-[Managed Agents sessions](https://developers.openai.com/api/docs/guides/agents-api/overview) pin their inventory on launch and recheck each call under the existing task’s actor, validity and spending policy. Repeated deliveries use the same call ID and output. SDK transport tests use local scripted responses. They do not establish hosted service availability, model quality or live cost.
+For independently running agents, Studio exposes approved shared operations through its signed [SDK](agent-arrival.md) and keeps the caller's identity, current revision and source permissions separate from inference. The agent decides whether and how to use the operations with its own provider. Studio does not open a hosted model session, supply provider keys or resume an agent's inference from a skill call. The local replay and permission tests above exercise the calculations and receipts, not a particular model or hosted service.

@@ -104,7 +104,7 @@ class LiveVideo(TestCase):
                            "buffered images as history","secrets"):
                 self.assertIn(marker,instructions)
         with store.database(self.path) as db:
-            ordinary=cloud_voice.setup(db,store.member(db,"coordinator"),NOW,"",private_transcript=True)
+            ordinary=cloud_voice.setup(db,store.member(db,"coordinator"),NOW,"")
         self.assertEqual(ordinary["client"],config["client"])
         self.assertEqual(ordinary["audio"],config["audio"])
         self.assertEqual(ordinary["delegation"]["responses"]["tools"],backend["tools"])

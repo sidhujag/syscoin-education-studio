@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import agent_arrival, agent_appearance, cloud_appearance, cloud_operator_live as paired, cloud_voice, cloud_ice, client_turn, org_store, org_voice_access, org_appearance, org_spoken
+from studio import agent_arrival, agent_appearance, cloud_appearance, cloud_operator_live as paired, cloud_voice, cloud_ice, client_turn, org_store, org_voice_access, org_appearance, org_spoken, org_continuity
 from tests import test_peer_placement, test_appearance
 
 
@@ -267,7 +267,7 @@ class ActorLocalCalls(TestCase):
         with self.team.db() as db:
             org_store.event(db,self.team.now,"owner","message","Old shared chat","old-shared-fixture",peer=actor)
         with patch.object(org_spoken,"history",side_effect=AssertionError("Do not load old shared history")), \
-                patch.object(cloud_voice,"_private_view",side_effect=AssertionError("No shared dialogue")):
+                patch.object(org_continuity,"lookup",side_effect=AssertionError("No shared dialogue")):
             config,_=cloud_voice.reserve(self.service,actor,ticket)
         self.assertNotIn("old-shared-fixture",str(config))
         self.assertNotIn("studio_work",{t.get("name") for t in config["delegation"]["responses"]["tools"]})
@@ -275,8 +275,7 @@ class ActorLocalCalls(TestCase):
         cloud_voice.mark_live(self.service,ticket,"own-session")
         forged=dict(id="private",role="user",text="private-spoken-fixture",**{"from":0,"to":500})
         with patch.object(org_spoken,"write",side_effect=AssertionError("No private transcript write")), \
-                patch.object(org_spoken,"history",side_effect=AssertionError("No old history lookup")), \
-                patch("studio.org_voice_followup.resume",side_effect=AssertionError("No private speech followup")):
+                patch.object(org_spoken,"history",side_effect=AssertionError("No old history lookup")):
             report=cloud_voice.process(self.service,ticket,{"lines":[forged],"seconds":4,
                 "responses":[{"id":"receipt","inputs":8,"outputs":2}],
                 "tools":[{"name":"studio_work","call_id":"forged-work","arguments":json.dumps({"request":forged["text"]})}]})

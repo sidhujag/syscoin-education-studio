@@ -901,16 +901,19 @@ class Appearance(TestCase):
         self.worker_voice()
         self.declare(inventory=[approved])
         self.worker_ready(candidate,approved)
+        ticket="sample_signed_voice_ticket"
+        self.team.service.vault=SimpleNamespace(metadata=lambda:{"revision":1})
         with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA=""):
             self.assertEqual(self.approve(candidate)["state"],"active")
+            with patch.object(cloud_voice.time,"time",return_value=self.team.now-3):
+                cloud_voice.reserve(self.team.service,member,ticket)
+                cloud_voice.preflight(self.team.service,ticket,admitted=True)
+            with patch.object(cloud_voice.time,"time",return_value=self.team.now-1):
+                cloud_voice.mark_live(self.team.service,ticket,"provider")
             with self.team.db() as db:
-                org_spoken.install(db)
-                who=org_store.member(db,member)
-                db.execute("""INSERT INTO org_calls(id,ticket,actor,channel,sector,start,expires,status,
-                    revision,deployment,remote,last_ping) VALUES(1,'sample',?,'Studio call',?, ?, ?,'live',1,'offline','provider',?)""",
-                    (member,who["sector"],self.team.now-3,self.team.now+60,self.team.now-1))
-                org_appearance.bind_call(db,1,member)
-                self.assertTrue(org_appearance.call_current(db,db.execute("SELECT * FROM org_calls WHERE id=1").fetchone()))
+                call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone()
+                self.assertTrue(org_voice_access.operator_call(db,call))
+                self.assertTrue(org_appearance.call_current(db,call))
         # Adding a future pair must not interrupt this call. Removing or
         # restoring the actual pair cannot inherit the old ready receipt.
         self.declare(inventory=[approved,dict(approved,avatar_id="future",appearance_revision="2")])
@@ -919,12 +922,11 @@ class Appearance(TestCase):
         self.declare()
         self.declare(inventory=[approved])
         # Existing call yields receipts only even if the same pair returns.
-        self.team.service.vault=SimpleNamespace(metadata=lambda:{"revision":1})
         with self.team.db() as db:
             self.assertRaises(ValueError,org_appearance.require_renderer,db,member)
             self.assertFalse(org_appearance.call_current(db,db.execute("SELECT * FROM org_calls WHERE id=1").fetchone()))
-        with patch.object(cloud_voice.time,"time",return_value=self.team.now),              patch.object(org_voice_access,"current",return_value=True),              patch.object(cloud_voice,"_tool") as tool:
-            report=cloud_voice.process(self.team.service,"sample",{"lines":[{"not":"a valid speech item"}],
+        with patch.object(cloud_voice.time,"time",return_value=self.team.now), patch.object(cloud_voice,"_tool") as tool:
+            report=cloud_voice.process(self.team.service,ticket,{"lines":[{"not":"a valid speech item"}],
                  "tools":[{"name":"studio_status"}],"seconds":3,
                  "responses":[{"id":"test_response","inputs":10,"outputs":2}]})
             self.assertEqual(report,{"saved":0,"events":[],"leaving":True})

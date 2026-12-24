@@ -1,9 +1,9 @@
 """Exact source-linked historical lookup projections and withdrawal, no hosted turn."""
 from unittest import TestCase
 
-from studio import (cloud_tools, org_knowledge, org_lineage, org_perspective,
+from studio import (org_knowledge, org_lineage, org_perspective,
                     org_review_links, org_store as store)
-from tests import test_org_review_memory as review
+from tests import historical_note_lookup, test_org_review_memory as review
 
 QUOTE=review.FACT
 HIDDEN=review.q.EVIDENCE[2]["quote"]
@@ -41,7 +41,7 @@ class LookupSources(TestCase):
             who=store.member(db,self.actor)
             self.prior_turns=db.execute("SELECT count(*) FROM org_turns").fetchone()[0]
             self.inputs.inference=(who["id"],who["rank"],who["sector"],who["parent_id"])
-            result=cloud_tools.search(db,who,query,None,self.inputs,[],self.f.now)
+            result=historical_note_lookup.observed(db,who,query,self.inputs,self.f.now)
             self.assertTrue(self.inputs.current(db,self.f.now))
         self.context=dict(you=dict(id=self.actor),memory=result["matches"])
         self.assertNotIn("_reference_sources",str(result))

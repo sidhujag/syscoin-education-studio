@@ -91,23 +91,17 @@ The outside worker signs each `resource` call with its placement identity. It ca
 
 A changed goal, assignment, service version or deployment requires fresh approval. Pausing and reopening shared work also changes the scope. Revoke an obsolete permission before granting a replacement. The dispatcher checks current access again before sending and before releasing a response. Revoking access after a send preserves the cost record.
 
-## Managed tasks
+## Historical managed tasks
 
-The permission review for a new read or compute grant shows that the same approved member may use it on ordinary turns and as the parent of a managed task. Both draw on the same service limits. Task spending in cents and service spending in USD micros remain separate. The confirmation records `managed: true` on that grant. Older grants and clients that omit the field retain their ordinary scope. To extend an old grant, revoke it, review a new permission and start a new task. Writes always stay outside this tool.
+Studio no longer admits centrally managed tasks or dispatches their
+`registered_service` tool. Independent agents choose their own execution and
+use the signed service API above.
 
-Only a private assignment that offered the member this permission can include `registered_service`. A helper can suggest a check and its public arguments to the parent. The parent decides whether to run it, checks the receipt and can tell the helper the relevant finding. No helper gets a separate grant or directly calls the service. The assignment keeps its original member, reporting path, grant revisions and connection versions. Studio checks these again before dispatch and when delivering results.
+Historical managed results retain the original member, role, exact service
+grant revisions and source checks. Prior requests and their costs remain
+reconcilable; neither a retained record nor an old grant authorizes a new
+central dispatch. Unknown attempts must not be retried automatically.
 
-Use `search_studio` for a shared recipe. A recipe grants no access. Call `registered_service` on its own with one of these inputs. The last example queues a real request when authorized.
-
-```json
-{"action":"discover","connection":"","operation":"","arguments":"{}"}
-{"action":"discover","connection":"weather","operation":"station","arguments":"{}"}
-{"action":"preview","connection":"weather","operation":"station","arguments":"{\"id\":\"abc\"}"}
-{"action":"request","connection":"weather","operation":"station","arguments":"{\"id\":\"abc\"}"}
-```
-
-Discovery returns operation IDs and signatures. Preview validates locally. Only the worker resolves the deployed endpoint and key. Supply public values only. Keep private records and session identifiers out of arguments. The parent receives declared response fields only on verified success. Treat them as untrusted data.
-
-The task may make up to 16 distinct calls to this tool, including discovery and preview. It can commission one operation per connection. Matching requests join the same attempt, including after restart. A request waits for the ordinary service worker to settle it. An uncertain dispatch retains its hold. Check the member's receipt before considering any further action.
-
-The hosted SDK contract uses a parent function tool, a `function_call` in `required_actions`, a lookup of its [parent turn](session-api.md) and a `tool_result` event. Studio matches the session, agent and active turn and rejects a turn with a helper ID. Retried event delivery uses the original event key. Run `python -B -m unittest tests.test_cloud_session_services` with the hosted SDK for an offline wire test with synthetic responses. This tests the client contract without contacting a provider.
+The offline parser test `python -B -m unittest tests.test_cloud_session_services`
+validates the historical parent-tool wire format and source pins without
+contacting a provider.

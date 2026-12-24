@@ -10,7 +10,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival as wire, agent_stream as stream, client_ring, client_stream as protocol
-from studio import agent_cloud, agent_inference, agent_models, agent_online, agent_worker
+from studio import agent_cloud, agent_inference, agent_models, agent_online, agent_store, agent_worker
 from studio import cloud_worker_stream as server, org_chat, org_store, organization
 from tests import test_agent_stream as links
 from tests.test_agent_hiring import NOW, PARENT
@@ -284,12 +284,16 @@ class Push(TestCase):
             agent_inference.grant(db, self.agent.actor, route="llama:demo", private=True, calls=4)
         self.agent.prefer("llama:demo")
         self.enterContext(patch.object(agent_cloud, "deployment", side_effect=lambda: nullcontext(self.f.fleet)))
+        # Coarse owner-only presence has its own independent signed transport.
+        # This fixture still forbids every ordinary inbox HTTP fallback.
+        self.enterContext(patch.object(wire, "report_activity"))
         model = self.enterContext(patch.object(agent_models, "complete", return_value=("Build seven.", (9, 4))))
         inbox.sync(self.f.fleet, args, names, host)
         self.assertTrue(inbox.event.wait(3))
         self.assertEqual(inbox.respond(argv, inbox.take()), ["idle"])
         peer, = self.run_links.peers
         self.assertEqual(peer.proof["capabilities"], ["inbox"])
+        self.assertEqual(peer.requests.get_nowait()["message"]["action"], "events")
         self.assertEqual(peer.requests.get_nowait()["message"]["action"], "poll")
         self.assertTrue(peer.requests.empty())
         model.assert_not_called()
@@ -300,7 +304,8 @@ class Push(TestCase):
         peer.push(self.frame(peer, 1))
         self.assertTrue(inbox.event.wait(3))
         self.assertEqual(inbox.respond(argv, inbox.take()), ["check slot" if lost else "completed"])
-        self.assertEqual(peer.requests.get_nowait()["message"]["action"], "deliver")
+        delivered = peer.requests.get_nowait()["message"]
+        self.assertEqual(delivered["action"], "deliver")
         self.assertTrue(peer.requests.empty())  # No extra poll to reconstruct the signed view.
         if lost:
             self.assertTrue(inbox.event.wait(3))
@@ -308,9 +313,11 @@ class Push(TestCase):
             first, replacement = self.run_links.peers
             self.assertIs(first, peer)
             self.assertTrue(first.closed.is_set())
-            actions = [replacement.requests.get_nowait()["message"]["action"]
-                       for _ in range(replacement.requests.qsize())]
-            self.assertEqual(set(actions), {"poll"})
+            requests = [replacement.requests.get_nowait()["message"]
+                        for _ in range(replacement.requests.qsize())]
+            self.assertEqual([r["action"] for r in requests], ["events", "poll", "poll"])
+            self.assertEqual(requests[1]["data"], dict(delivered=event, checksum=agent_store.digest(delivered["data"])))
+            self.assertEqual(requests[2]["data"], {})
         self.assertFalse(inbox.event.is_set())
         model.assert_called_once()
         with self.f.db() as db:

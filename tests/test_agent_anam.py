@@ -72,6 +72,31 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(delivered.end_ms, delivered.start_ms)
         self.assertTrue(self.live.queue.empty())
 
+    async def test_agent_performance_baseline_serializes_only_public_direction(self):
+        config=dict(profile(),delivery="curious",performance={
+            "speaking":"Cheerful, relaxed smile","listening":"Attentive, gentle nods","expressivity":.75})
+        before=self.session.client.get_persona_config().to_dict()
+        await self.live.send(dict(type="session.start",session=config))
+        await self.live.recv()
+        expected={"customStylePrompt":"Cheerful, relaxed smile. Current mood: curious",
+                  "customIdlingStylePrompt":"Attentive, gentle nods","expressivity":.75}
+        self.assertEqual(self.session.client.get_persona_config().to_dict(),dict(before,directorNotes=expected))
+        self.assertNotIn("private preference",str(expected))
+        config["performance"]={"speaking":"Quiet","listening":"","expressivity":.1}
+        self.assertEqual(self.session.client.get_persona_config().to_dict()["directorNotes"],expected)
+        self.replies.append(["[curious] Tell me more."])
+        await self.hear()
+        await self.wait_for("response.event")
+        self.assertEqual("".join(self.session.speech[0].sent),"[curious] Tell me more.")
+        self.session.client.connect_async.assert_awaited_once()
+
+    async def test_unsupported_avatar_does_not_receive_performance_directions(self):
+        self.live.directed=False  # older media model, no Director Notes
+        config=dict(profile(),performance={"speaking":"Cheerful","listening":"Attentive","expressivity":1})
+        await self.live.send(dict(type="session.start",session=config))
+        await self.live.recv()
+        self.assertNotIn("directorNotes",self.session.client.get_persona_config().to_dict())
+
     async def test_a_style_outside_the_presets_keeps_the_same_face_and_voice(self):
         config = dict(profile(),delivery="reflective")
         before = self.session.client.get_persona_config().to_dict()

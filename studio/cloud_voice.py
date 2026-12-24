@@ -276,6 +276,13 @@ def setup(db, who, now, model, *, shared=False, swarm=None, screen=False):
                 delegation=dict(type="responses",responses=backend,acknowledgement_delay_ms=600))
     if media and person.get("recent_mood"):
         config["delivery"] = person["recent_mood"]["feeling"]
+    if media:
+        style=org_appearance.performance(db,actor)
+        if style is None and not independent:
+            from . import org_affect
+            style=org_affect.performance(db,actor)
+        if style is not None:
+            config["performance"]=style
     if shared:
         config["audio"]["format"]={"type":"audio/pcm","rate":24000}
     else:

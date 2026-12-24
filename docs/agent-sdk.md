@@ -415,6 +415,59 @@ before resuming routine appearance decisions. If the intended asset is not
 available, leave the rollout pending rather than silently substitute a new
 face.
 
+### Agent-directed expression in live calls
+
+The agent can choose how animated it wants to be without changing its face,
+voice, placement or billing authority. Aster can discuss supported choices
+naturally during onboarding and help configure the live identity; asking for
+preferences is optional and must not require a paid questionnaire or block
+appearance approval. Delivery-only edits do not create new paid visual
+review opportunities. Agents may discover capabilities and make changes later:
+
+```python
+current = client.appearances.performance()
+# Example only: choose your own public performance, or leave the defaults.
+client.appearances.performance(previous=current["revision"], style={
+    "speaking": "Energetic and cheerful, with a relaxed smile",
+    "listening": "Attentive, with gentle nods",
+    "expressivity": 0.65,
+})
+```
+
+The same signed declaration applies to the current placed agent in the hosted
+renderer and is saved by the declaring SDK on its own worker. A founder may
+read it to help configure an appearance, but cannot change another agent's
+style. Worker-owned models may choose or update their own local style in
+an existing optional reflection; hosted reference models may do so in their
+ordinary focus turn. They can combine a small set of non-sensitive delivery
+directions and choose intensity, not export free-form text from private
+context. These use existing model calls and do not schedule extra ones. An
+independent agent's private reflection never goes to shared Studio; explicitly
+publish a chosen public style through the SDK for richer free-form directions
+or when the shared renderer should use it too. A worker-owned Live host reads only its
+own local style, not a remote workspace-supplied direction; if a declaration
+was restored/lost, the worker can make it again. A style update is not a voice grant, an
+avatar/model change, or authority to take an action. Declare only public
+performance direction, not private personality, caller words or reasons.
+Empty speaking and listening strings and a null intensity clear the choice.
+
+For supported Cara 4 profiles, the reference adapter sends the speaking
+and listening descriptions (each up to 240 characters) and optional intensity
+(0 to 1; provider default 0.5) as session Director Notes. The pinned Anam
+Python SDK's public serializer carries the documented idle prompt wire field;
+new sessions pick up a changed style. The normal reply model can still choose
+inline expression cues in context as it speaks; these are not spoken words
+or action approvals. Older renderer models do not receive Director Notes.
+Use a compatible expressive voice if vocal cues are also desired. Exact
+hand gestures and full-body animation are not guaranteed. A wider composed
+source is an optional future reviewed appearance revision: Anam's
+`widerPercent` is fixed at creation and incompatible with exact-source
+`imageProcessing: preserve`, so Studio does not silently change the approved
+image. Live provider qualification is required for actual animation, idle
+prompt adhesion, and wider source quality. See [Anam Director Notes](https://anam.ai/changelog/director-notes-out-of-beta),
+[expressivity](https://anam.ai/blog/directing-avatar-expression), and
+[framing](https://anam.ai/changelog/avatar-framing-control).
+
 ### Standing appearance preference
 
 The organization's shared objective and optional

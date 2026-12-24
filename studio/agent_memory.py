@@ -624,6 +624,24 @@ def recent_mood(db, now):
             return client_dialogue.recent_mood(row["feeling"], now-row["at"])
 
 
+def performance(db):
+    """Locally chosen public style, explicitly signed or committed by later reflection."""
+    link=placement(db)
+    if not link or link["state"]!="placed":
+        return None
+    public=reflection=None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_public_performance'").fetchone():
+        public=db.execute("SELECT style,through_turn FROM agent_public_performance WHERE workspace=? AND reference=?",
+                          (link["workspace"],link["reference"])).fetchone()
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_performance_style'").fetchone():
+        row=db.execute("""SELECT s.style,s.seat,s.turn FROM agent_performance_style s
+            JOIN agent_mind m ON m.revision=s.revision AND m.enabled=1""").fetchone()
+        if row and row["seat"]==owner(db):
+            reflection=row
+    chosen=reflection if reflection and (not public or reflection["turn"]>public["through_turn"]) else public
+    return client_dialogue.performance_style(json.loads(chosen["style"])) if chosen else None
+
+
 def delivery_hint(db, now):
     mood = recent_mood(db, now)
     return "\nYour recent mood (context only) " + encode(mood) + "\n" if mood else ""
@@ -882,6 +900,11 @@ def stage(db, request, frame, draft, *, app_lookup=False):
                    recall=frame.recall, check=frame.check)
     if isinstance(draft, dict) and draft.get("feeling") in client_dialogue.FEELINGS:
         context["delivery"] = [draft["feeling"], owner(db)]
+    if isinstance(draft,dict) and draft.get("performance") is not None:
+        try:
+            context["performance"]=[encode(client_dialogue.automatic_performance(draft["performance"])),owner(db)]
+        except ValueError:
+            pass
     if views := frame.perspectives():
         context["perspectives"] = views
     if frame.event and app_lookup:
@@ -979,5 +1002,12 @@ def commit(db, request, now, *, accepted=True):
                 ON CONFLICT(id) DO UPDATE SET feeling=excluded.feeling, seat=excluded.seat,
                 revision=excluded.revision, at=excluded.at, turn=excluded.turn
                 WHERE excluded.turn>turn""", (*delivery, data["revision"], request))
+        if style:=data.get("performance"):
+            db.execute("""CREATE TABLE IF NOT EXISTS agent_performance_style(
+                id INTEGER PRIMARY KEY CHECK(id=1),style TEXT,seat TEXT,revision INTEGER,turn INTEGER)""")
+            db.execute("""INSERT INTO agent_performance_style SELECT 1,?,?,?,r.rowid FROM agent_model_runs r JOIN person USING(actor)
+                WHERE request_id=? AND r.state='completed' ON CONFLICT(id)
+                DO UPDATE SET style=excluded.style,seat=excluded.seat,revision=excluded.revision,turn=excluded.turn
+                WHERE excluded.turn>turn""",(*style,data["revision"],request))
         _remember(db, digest(["reflection", request]), data["scope"], data["draft"], now)
         compact(db, now)

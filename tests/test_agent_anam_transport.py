@@ -42,11 +42,13 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.commands, self.events = asyncio.Queue(), asyncio.Queue()
         self.member = member
 
-    async def open(self, offer=None, *, change=False, lost=False):
+    async def open(self, offer=None, *, change=False, lost=False, performance=None):
         shared = offer is None
         with self.worker.f.db() as db:
             config = cloud_voice.setup(db, org_store.member(db,self.member), self.worker.now,
                                        "placeholder", shared=shared, screen=not shared)
+        if performance is not None:
+            config["performance"]=performance
         call_media.offer(config,camera=True,worker=True)
         packet = dict(type="session.start" if shared else "private",session=config)
         if offer:
@@ -108,6 +110,31 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         await self.commands.put(dict(type="session.close"))
         await self.ledger()
         self.assertNotIn("distressed",str(self.external))
+
+    async def test_worker_performance_and_mood_share_only_public_direction_in_live_session(self):
+        mood=dict(feeling="curious",minutes_ago=1,weight=.98)
+        style=dict(speaking="Bright and relaxed",listening="Attentive, gentle nods",expressivity=.6)
+        self.worker.agent.memory(enabled=True,profile="Quiet lavender reflections.")
+        with patch("studio.agent_memory.performance",return_value=style),patch("studio.agent_memory.recent_mood",return_value=mood):
+            remote=dict(speaking="Unapproved remote direction",listening="",expressivity=.9)
+            self.assertEqual((await self.open(performance=remote))["type"],"session.started")
+        result=self.peer.client.get_persona_config().to_dict()
+        self.assertEqual(result["directorNotes"],dict(customStylePrompt="Bright and relaxed. Current mood: curious",
+            customIdlingStylePrompt="Attentive, gentle nods",expressivity=.6))
+        self.assertNotIn("lavender",str(result))
+        self.assertNotIn("lavender",str(self.external))
+        self.assertNotIn("Bright and relaxed",str(self.external))
+        await self.commands.put(dict(type="session.close"))
+        await self.ledger()
+
+    async def test_worker_never_uses_remote_performance_without_local_choice(self):
+        remote=dict(speaking="Unapproved remote direction",listening="",expressivity=.9)
+        with patch("studio.agent_memory.performance",return_value=None):
+            self.assertEqual((await self.open(performance=remote))["type"],"session.started")
+        self.assertNotIn("directorNotes",self.peer.client.get_persona_config().to_dict())
+        self.assertNotIn("performance",self.live.config)
+        await self.commands.put(dict(type="session.close"))
+        await self.ledger()
 
     async def test_disabling_memory_during_confirmation_drops_the_style(self):
         from studio import agent_live, agent_memory

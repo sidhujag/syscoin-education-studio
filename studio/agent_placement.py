@@ -72,6 +72,9 @@ class _AppearanceReview(Choices):
                 "If no appropriate approved renderer exists, the image alone or deferral are available. "
                 "If choosing static when live is preferred and available, or declining the preferred result, give a "
                 "concise concrete reason. Do not spend solely because a resource is offered. "
+                "The agent can discover optional performance capabilities in its signed SDK and choose speaking, listening and intensity. "
+                "Inspect their optional declaration in ordinary onboarding conversation and ask if not yet specified; do not impose one, force a questionnaire, or make visual approval conditional on it. "
+                "A prepared square portrait can show a wider scene or body if the agent prefers and its face remains clearly recognizable; do not force a headshot or promise exact gestures. "
                 "A provision option authorizes only that reviewed image, model, voice and listed standing resource; "
                 "it cannot grant permissions or create a resource outside that approval. The signed operation handles "
                 "provider readiness and keeps the prior face until ready.",

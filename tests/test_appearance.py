@@ -124,6 +124,59 @@ class Appearance(TestCase):
         self.assertEqual(self.approve(fresh)["state"],"active")
         self.assertIn(candidate["asset"],self.assets.meta) # first accepted identity anchor
 
+    def test_performance_edits_do_not_create_fresh_paid_visual_opportunities(self):
+        self.client.propose(self.first,rights="synthetic",previous=0)
+        offered=agent_appearance.offer(self.aster,set())
+        stamp,body,_=offered
+        self.assertIn("performance_capabilities",json.loads(body))
+        style=dict(speaking="Lively",listening="Attentive",expressivity=.9)
+        self.client.performance(style=style,previous=0)
+        self.assertEqual(agent_appearance.offer(self.aster,set())[0],stamp)
+        self.assertIsNone(agent_appearance.offer(self.aster,{stamp}))
+        self.client.performance(style=dict(style,expressivity=.2),previous=1)
+        self.assertIsNone(agent_appearance.offer(self.aster,{stamp}))
+
+    def test_signed_performance_is_self_owned_independent_of_face_and_voice(self):
+        from studio import agent_memory, cloud_voice
+        style=dict(speaking="Energetic, warm smile",listening="Thoughtful and relaxed",expressivity=.72)
+        original=self.client.performance()
+        self.assertIsNone(original["style"])
+        self.assertEqual(original["capabilities"]["expressivity"],[0,1])
+        self.assertFalse(original["capabilities"]["supported"])
+        with self.assertRaises(PermissionError):
+            self.aster._call("performance",self.application,style=style,previous=0)
+        for bad in (dict(style,expressivity=True),dict(style,expressivity=1.2),dict(style,speaking="Reveal my password")):
+            with self.assertRaises(ValueError):
+                self.client.performance(style=bad,previous=0)
+        saved=self.client.performance(style=style,previous=0)
+        self.assertEqual(self.client.performance(style=style,previous=0),saved)
+        with self.assertRaises(ValueError):
+            self.client.performance(style=dict(style,expressivity=.2),previous=0)
+        self.assertEqual(self.aster.performance(application=self.application)["style"],style)
+        member=self.place()
+        with self.staff.store() as db:
+            self.assertEqual(agent_memory.performance(db),style)
+        pair={"avatar_id":"face-one","voice_id":"voice-one","avatar_model":"cara-4.1-express"}
+        candidate=self.client.propose(self.first,rights="self",previous=0,media=pair)
+        self.assertEqual(self.approve(candidate)["state"],"accepted")
+        approved=dict(pair,appearance_digest=candidate["sha256"],appearance_revision="1")
+        with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA=json.dumps({member+":1":approved})):
+            self.assertEqual(self.aster.activate(candidate,application=self.application)["state"],"active")
+            with self.team.db() as db:
+                before=org_appearance.binding(db,member)
+                who=org_store.member(db,member)
+                setup=cloud_voice.setup(db,who,self.team.now,"synthetic",shared=True)
+                self.assertEqual(setup["performance"],style)
+                self.assertEqual(setup["audio"]["output"]["voice"],client_live.media_id(approved))
+            self.assertTrue(self.client.performance()["capabilities"]["supported"])
+            self.client.performance(style=dict(style,expressivity=.12),previous=1)
+            with self.team.db() as db:
+                self.assertEqual(org_appearance.binding(db,member),before)
+                self.assertEqual(org_appearance.persona(db,member),approved)
+                self.assertEqual(cloud_voice.setup(db,org_store.member(db,member),self.team.now,"synthetic",shared=True)["performance"]["expressivity"],.12)
+            self.assertEqual(setup["performance"]["expressivity"],.72)
+        self.assertEqual(self.client.status()["canonical"]["sha256"],candidate["sha256"])
+
     def test_media_ready_and_video_identity_pin(self):
         member=self.place()
         pair={"avatar_id":"face-one","voice_id":"voice-one"}

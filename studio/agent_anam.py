@@ -22,13 +22,41 @@ from . import client_dialogue, client_live
 
 # Anam Director Notes vocabulary for text-driven Cara 4 sessions. The
 # model directs its own performance. Only spoken words enter the receipt.
-_PRESETS = ("happy", "warm", "playful", "supportive", "sad", "angry", "distressed")
-_CUES = (*_PRESETS, "curious", "concerned", "surprised", "laughter")
+_PRESETS = client_dialogue.DIRECTOR_PRESETS
+_CUES = client_dialogue.DIRECTOR_CUES
 _CUE = re.compile(r"\[(?:" + "|".join(_CUES) + r")\]")
 _DIRECTION = (" You may shape your expression as you speak. Sparingly put one of "
               + " ".join(f"[{cue}]" for cue in _CUES) +
               " immediately before the words it affects. The cue ends at the next cue or turn. "
               "Voice support varies. Use cues only in speech, never in tool calls or quoted material.")
+
+
+def director_notes(config):
+    import anam
+    from dataclasses import dataclass
+    supplied=config.get("performance")
+    style=client_dialogue.performance_style(supplied) if supplied is not None else None
+    feeling=config.get("delivery")
+    mood=feeling if feeling in client_dialogue.FEELINGS and feeling!="neutral" else ""
+    if not style or not (style["speaking"] or style["listening"] or style["expressivity"] is not None):
+        return (anam.DirectorNotes(preset_style=mood) if mood in _PRESETS else
+                anam.DirectorNotes(custom_style_prompt=mood)) if mood else None
+    speaking=style["speaking"]
+    if mood:
+        speaking=(speaking+". Current mood: "+mood).strip(". ")
+    # The pinned SDK has the speaking and intensity fields; its public
+    # to_dict serializer also allows the documented idle-prompt wire field.
+    # Do not combine a preset with custom prompts (provider rejects it).
+    @dataclass
+    class Notes(anam.DirectorNotes):
+        listening: str = ""
+
+        def to_dict(self):
+            body=super().to_dict()
+            if self.listening:
+                body["customIdlingStylePrompt"]=self.listening
+            return body
+    return Notes(custom_style_prompt=speaking or None,expressivity=style["expressivity"],listening=style["listening"])
 
 
 class _Speech:
@@ -85,7 +113,7 @@ class Conversation:
         self.client, self.avatar, self.media = client, avatar, media
         self.runtime = f"Anam SDK {anam.__version__} via {__name__}"
         self.duration = duration
-        self.directed = bool(re.match(r"cara-4(?:[.-]|$)", media.get("avatar_model", "")))
+        self.directed = client_dialogue.director_supported(media)
         self.queue = asyncio.Queue(maxsize=128)
         self.speaker = speaker  # The private WebRTC peer, or None for Meet.
         self.session = self.config = self.reply = self.stream = self.playback = None
@@ -375,12 +403,9 @@ class Conversation:
                 or config["audio"]["output"]["voice"] != client_live.media_id(self.media)):
             raise ValueError("The selected media identity changed.")
         self.config = config
-        # Only a validated self-description crosses to the renderer, never
-        # a profile, instruction, caller message or reason for the feeling.
-        feeling = config.get("delivery")
-        if self.directed and feeling in client_dialogue.FEELINGS and feeling != "neutral":
-            style = (anam.DirectorNotes(preset_style=feeling) if feeling in _PRESETS else
-                     anam.DirectorNotes(custom_style_prompt=feeling))
+        # Only the validated self-authored public delivery direction and mood
+        # cross to the renderer; the private working identity stays in Responses.
+        if self.directed and (style:=director_notes(config)):
             self.avatar.set_persona_config(replace(self.avatar.get_persona_config(), director_notes=style))
         self.started = time.monotonic()
         self.session = await self.avatar.connect_async(anam.SessionOptions(enable_session_replay=False))

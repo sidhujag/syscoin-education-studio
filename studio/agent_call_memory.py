@@ -303,34 +303,38 @@ def natural_authority(db,agent,route):
 
 def shared_context_current(grant,pins):
     """Reopen each exact shared source via its existing signed audience page."""
+    shared={key:stamp for key,stamp in pins.items()
+            if key.partition(":")[0] in ("studio_chat","studio_callbacks")}
+    return shared==shared_context_visible(grant,shared)
+
+
+def shared_context_visible(grant,pins):
+    """Return the exact shared pins still visible, without discarding peers."""
     from . import agent_arrival as wire, agent_messages, agent_observation_turn as attention
-    pins={key:stamp for key,stamp in pins.items()
-          if key.partition(":")[0] in ("studio_chat","studio_callbacks")}
+    visible={}
     if not pins:
-        return True
+        return visible
     agent=grant._agent
     try:
         with agent.store() as db:
             items=attention.open_ids(db,agent,list(pins))
-        if {item["id"]:item["body_stamp"] for item in items}!=pins:
-            return False
         transport=wire.https(grant._cfg.origin)
-        pending={item["source_id"]:item for item in items}
+        pending={item["source_id"]:item for item in items if pins.get(item["id"])==item["body_stamp"]}
         while pending:
-            page=agent_messages.events(agent,transport,after=min(pending)-1,limit=20)
+            first=min(pending)
+            page=agent_messages.events(agent,transport,after=first-1,limit=20)
             events={event["id"]:event for event in page["events"]}
-            # An exact missing first ID is no longer visible; no sparse fallback.
-            if min(pending) not in events:
-                return False
             for key in pending.keys() & events.keys():
                 item=pending[key]
                 fresh=attention._item(item["source"],item["scope"],key,events[key],item["observed"])
-                if fresh["body_stamp"]!=item["body_stamp"]:
-                    return False
-            pending={key:item for key,item in pending.items() if key not in events}
-        return True
+                if fresh["body_stamp"]==item["body_stamp"]:
+                    visible[item["id"]]=item["body_stamp"]
+            # The exact first ID was either checked or absent. Other sparse
+            # IDs can still be validated on their own bounded signed page.
+            pending={key:item for key,item in pending.items() if key!=first and key not in events}
     except (OSError,ValueError,KeyError,TypeError,wire.Superseded):
-        return False
+        pass
+    return visible
 
 
 def live_context(grant,query="",seen=None):

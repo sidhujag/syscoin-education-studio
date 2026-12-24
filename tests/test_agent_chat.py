@@ -204,10 +204,11 @@ class Scenarios:
                 actual=org_replies.pending(db,now,include_waiting=True,group_status=True,rooms=[room])
                 self.assertEqual([dict(r) for r in actual],[dict(r) for r in expected])
                 full=org_groups.groups(db,now)
-                with patch.object(org_replies,"authority",wraps=org_replies.authority) as ancestry:
+                with patch.object(org_replies,"authorities",wraps=org_replies.authorities) as ancestry:
                     scoped=org_groups.groups(db,now,[room])
                 self.assertEqual(scoped,{room:full[room]})
-                self.assertEqual({c.args[1] for c in ancestry.call_args_list},{root,child})
+                ancestry.assert_called_once()
+                self.assertEqual(ancestry.call_args.args[1],{root,child})
                 return {r["event"] for r in actual}
             self.assertEqual(compare(),{root,child})
             # Exact source correction still excludes the root and its child.
@@ -215,6 +216,41 @@ class Scenarios:
             org_chat.post(db,now,dict(group_id=room,revision=revision,body="Revised context.",
                 supersedes=root),actor=self.ids["Ada"],passive=True)
             self.assertEqual(compare(),set())
+
+    def test_batched_route_ancestry_matches_independent_recursive_queries(self):
+        from studio import org_replies
+        now=self.team.now
+        with self.team.db() as db:
+            # Two recipient routes can share an event but have different
+            # ancestors. Include a synthetic cycle to keep termination and
+            # root-local deduplication identical to the previous UNION.
+            events=[store.event(db,now,self.ids["Ada"],"handoff","Synthetic source",str(i),peer=self.ids["Bob"])
+                    for i in range(4)]
+            a,b,c,d=events
+            org_replies._save(db,a,self.ids["Bob"],None,dict(event=b))
+            org_replies._save(db,a,self.ids["Cam"],None,dict(event=c))
+            org_replies._save(db,b,self.ids["Bob"],None,dict(event=a))
+            org_replies._save(db,c,self.ids["Cam"],None,dict(event=d))
+            # More than one bounded batch, repeated roots and roots with no
+            # route must not change which exact original IDs are returned.
+            keys=[*events,a,*range(10000,10300)]
+            expected={key:{r[0] for r in db.execute("""WITH RECURSIVE origins(id) AS (
+                VALUES (?) UNION SELECT r.question FROM origins o JOIN org_chat_routes r ON r.event=o.id
+                WHERE r.question IS NOT NULL) SELECT id FROM origins""",(key,))} for key in keys}
+            class Count:
+                calls=0
+                def execute(self,sql,args=()):
+                    if "WITH RECURSIVE origins" in sql:
+                        self.calls+=1
+                    return db.execute(sql,args)
+            count=Count()
+            self.assertEqual(org_replies.authorities(count,keys),expected)
+            self.assertEqual(count.calls,2)
+            self.assertEqual(expected[a],{a,b,c,d})
+            self.assertEqual(expected[c],{c,d})
+            self.assertEqual(org_replies.authority(db,a),expected[a])
+            self.assertEqual(org_replies.authority(db,d),{d})
+            self.assertEqual(org_replies.authorities(db,[]),{})
 
     def test_native_conversation_and_exact_attention_while_shared_work_paused(self):
         room=self.create()

@@ -120,6 +120,146 @@ class Channels(TestCase):
             self.assertEqual(client.post(POST, json=self.post(actor="owner")).status_code, 400)
             self.assertEqual(client.post(POST, json=self.post(), headers={"Origin":"https://other.example.org"}).status_code, 403)
 
+    def test_session_expiry_after_http_auth_fences_list_and_post_transaction(self):
+        from types import SimpleNamespace
+        from studio import cloud_people,org_people_chat,org_people_view
+        self.add()
+        guest=self.sign_in()
+        route=cloud_people.route
+        clock=SimpleNamespace(now=0)
+        cell=SimpleNamespace(time=lambda:clock.now)
+        # The actual HTTP authentication and signed membership lookup have
+        # succeeded before the workspace transaction obtains its writer.
+        def delayed(service,user,op,data,member,**kwargs):
+            clock.now=user.expires_at
+            with patch.object(cloud_people,"time",cell):
+                return route(service,user,op,data,member,**kwargs)
+        payload=self.post(body="Uncommitted expired post.")
+        with patch.object(cloud_people,"route",side_effect=delayed):
+            self.assertEqual(guest.get(API+"channel-list").status_code,403)
+            self.assertEqual(guest.post(POST,json=payload).status_code,403)
+        self.assertFalse(any(row["body"]==payload["body"] for row in self.owner_page()["items"]))
+
+        # Expiry during projection cannot return a list, and expiry in an
+        # open writer rolls back the post rather than losing its receipt.
+        view,post=org_people_view.overview,org_people_chat.post
+        def crossing(service,user,op,data,member,**kwargs):
+            clock.now=user.expires_at-1
+            def cross(fn):
+                def call(*a,**kw):
+                    result=fn(*a,**kw)
+                    clock.now=user.expires_at
+                    return result
+                return call
+            with patch.object(cloud_people,"time",cell), \
+                    patch.object(org_people_view,"overview",side_effect=cross(view)), \
+                    patch.object(org_people_chat,"post",side_effect=cross(post)):
+                return route(service,user,op,data,member,**kwargs)
+        with patch.object(cloud_people,"route",side_effect=crossing):
+            self.assertEqual(guest.get(API+"channel-list").status_code,403)
+            self.assertEqual(guest.post(POST,json=payload).status_code,403)
+        self.assertFalse(any(row["body"]==payload["body"] for row in self.owner_page()["items"]))
+        # The operation was never committed; a genuinely current request can
+        # use the same idempotency ID and the normal exact receipt.
+        first=self.ok(guest.post(POST,json=payload))
+        self.assertEqual(self.ok(guest.post(POST,json=payload)),first)
+        self.assertEqual(sum(row["body"]==payload["body"] for row in self.owner_page()["items"]),1)
+
+    def test_exact_logged_out_or_rotated_session_cannot_commit_channel_post(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from studio import cloud_people,org_people_chat,org_people_view
+        self.add()
+        route=cloud_people.route
+        guest=self.sign_in()
+        token=guest.cookies[cloud.SESSION]
+        payload=self.post(body="Uncommitted revoked post.")
+        def delayed(service,user,op,data,member,**kwargs):
+            service.identity.logout(token)
+            self.assertIsNone(service.identity.validate(token))
+            return route(service,user,op,data,member,**kwargs)
+        with patch.object(cloud_people,"route",side_effect=delayed):
+            self.assertEqual(guest.post(POST,json=payload).status_code,403)
+        self.assertFalse(any(row["body"]==payload["body"] for row in self.owner_page()["items"]))
+
+        # A different browser session for the same person is not the
+        # credential that authorized this particular request.
+        guest=self.sign_in()
+        token=guest.cookies[cloud.SESSION]
+        other=self.sign_in()
+        other_token=other.cookies[cloud.SESSION]
+        post=org_people_chat.post
+        def revoke_after_write(*args,**kwargs):
+            result=post(*args,**kwargs)
+            # A separate transaction can revoke the exact cookie while the
+            # workspace writer is open. It cannot roll back with the post.
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                worker.submit(self.service.identity.logout,token).result(timeout=5)
+            return result
+        with patch.object(org_people_chat,"post",side_effect=revoke_after_write):
+            self.assertEqual(guest.post(POST,json=payload).status_code,403)
+        self.assertIsNone(self.service.identity.validate(token))
+        self.assertIsNotNone(self.service.identity.validate(other_token))
+        self.assertFalse(any(row["body"]==payload["body"] for row in self.owner_page()["items"]))
+
+        # List also revalidates after reading. Revocation during the read
+        # cannot deliver the result, even when membership itself is intact.
+        token=other_token
+        overview=org_people_view.overview
+        def revoke_after_read(*args,**kwargs):
+            result=overview(*args,**kwargs)
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                worker.submit(self.service.identity.logout,token).result(timeout=5)
+            return result
+        with patch.object(org_people_view,"overview",side_effect=revoke_after_read):
+            self.assertEqual(other.get(API+"channel-list").status_code,403)
+        self.assertIsNone(self.service.identity.validate(token))
+        fresh=self.sign_in()
+        first=self.ok(fresh.post(POST,json=payload))
+        self.assertEqual(self.ok(fresh.post(POST,json=payload)),first)
+        self.assertEqual(sum(row["body"]==payload["body"] for row in self.owner_page()["items"]),1)
+
+    def test_owner_channel_grant_requires_fresh_exact_session_through_writer(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from studio import org_people
+        path=self.service.swarm.db_path
+        token=self.client.cookies[cloud.SESSION]
+        original=org_store.database
+        def revoke_before_write(location,write=False):
+            if write and location is path:
+                self.service.identity.logout(token)
+                self.assertIsNone(self.service.identity.validate(token))
+            return original(location,write=write)
+        with patch.object(org_store,"database",side_effect=revoke_before_write):
+            self.assertEqual(self.client.post(GRANTS,json=self.grant()).status_code,428)
+        self.sign_in(expected=403)
+
+        self.login()
+        token=self.client.cookies[cloud.SESSION]
+        change=org_people.change
+        def revoke_after_change(*args,**kwargs):
+            result=change(*args,**kwargs)
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                worker.submit(self.service.identity.logout,token).result(timeout=5)
+            return result
+        with patch.object(org_people,"change",side_effect=revoke_after_change):
+            self.assertEqual(self.client.post(GRANTS,json=self.grant()).status_code,428)
+        self.assertIsNone(self.service.identity.validate(token))
+        self.sign_in(expected=403)
+
+        owner=self.login().json()
+        clock=[owner["fresh_until"]-1]
+        def expire_freshness(*args,**kwargs):
+            result=change(*args,**kwargs)
+            clock[0]=owner["fresh_until"]
+            return result
+        with patch.object(self.service.identity,"_clock",side_effect=lambda:clock[0]), \
+                patch.object(org_people,"change",side_effect=expire_freshness):
+            self.assertEqual(self.client.post(GRANTS,json=self.grant()).status_code,428)
+        self.sign_in(expected=403)
+        self.login()
+        actor=self.add()
+        self.assertEqual(self.ok(self.sign_in().get(API+"session"))["email"],actor)
+
     def test_join_boundary_tagged_agent_and_repeated_signed_in_post(self):
         prior = self.owner_post("group-message", group_id=self.room, revision=1, body="Before Sam.")["event_id"]
         self.owner_post("message", member_id="coordinator", body="Private strategy draft.")

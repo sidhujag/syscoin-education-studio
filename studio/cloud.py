@@ -422,7 +422,8 @@ class Service:
         if op in ("channel-list","channel-read","channel-post","channel-preview"):
             from . import cloud_people
             try:
-                return response(cloud_people.route(self,user,op,data,member))
+                return response(cloud_people.route(self,user,op,data,member,
+                                                  current=lambda:auth.validate(session)==user))
             except PermissionError:
                 return error(403, "This account needs a current channel invitation.")
         if op == "portrait":
@@ -443,8 +444,17 @@ class Service:
             if auth.validate(session, fresh=True) != user:
                 return error(428, "Confirm your Google sign-in to change channel access.")
             from . import org_people
-            with org_store.database(self.swarm.db_path, write=True) as db:
-                return response(org_people.change(db,int(time.time()),data,owner=user.email))
+            try:
+                with org_store.database(self.swarm.db_path, write=True) as db:
+                    if auth.validate(session,fresh=True)!=user:
+                        raise cloud_identity.Denied()
+                    result = org_people.change(db,int(time.time()),data,owner=user.email)
+                    # A logout or expired freshness cannot commit new access.
+                    if auth.validate(session,fresh=True)!=user:
+                        raise cloud_identity.Denied()
+            except cloud_identity.Denied:
+                return error(428, "Confirm your Google sign-in to change channel access.")
+            return response(result)
         if op == "session":
             info = asdict(user)
             if user.role == "owner" and getattr(self, "apps", None):

@@ -85,6 +85,40 @@ class Turn(TestCase):
             self.assertNotIn("Blue oak count",str([tuple(c) for c in checkpoints]))
             self.assertEqual(db.execute("SELECT count(*) FROM agent_studio_turn WHERE goal=?",(goal,)).fetchone()[0],4)
 
+    def test_native_read_receipt_recovers_status_only_after_repeated_transport_loss(self):
+        goal=self.app_goal()
+        for name in ("catalog","inspect_app","inspect_operation"):
+            self.assertEqual(self.step(goal,self.select(name))["state"],"ready")
+            self.assertEqual(self.step(goal)["state"],"ready")
+        self.assertEqual(self.step(goal,self.select("count_oaks"))["state"],"ready")
+        def lost(packet):
+            result=self.f.exchange(packet)
+            if packet["action"]=="apps" and packet["data"]["action"] in ("call","receipt"):
+                raise TimeoutError("Temporary network outage")
+            return result
+        lost.studio_origin=ORIGIN
+        self.wire.return_value=lost
+        now=agent_local.now()
+        with patch.object(agent_local,"now",return_value=now):
+            result=self.step(goal)
+        self.assertEqual((result["state"],result["retry_at"]),("ready",now+30))
+        with patch.object(agent_local,"now",return_value=now+30):
+            result=Agent(self.agent.path).run(steps=1)
+        self.assertEqual((result["state"],result["retry_at"]),("ready",now+90))
+        self.wire.return_value=self.f.exchange
+        with patch.object(agent_local,"now",return_value=now+90):
+            self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
+        self.assertEqual(self.calls,[{"batch":"forest-quartz-7"}])
+        def answer(route,prompt,**kw):
+            value=json.loads(prompt)["studio_observations"][-1]["result"]
+            self.assertEqual(value["state"],"confirmed_status_only")
+            self.assertNotIn("data",value)
+            self.assertNotIn("source_stamp",value)
+            return json.dumps(dict(action="clarify",text="Original result unavailable.",next="keep")),(25,9)
+        self.assertEqual(self.step(goal,answer)["state"],"help")
+        self.assertEqual(self.calls,[{"batch":"forest-quartz-7"}])
+        self.assertFalse(self.f.calls)
+
     def test_withdrawn_source_blocks_next_model_even_when_receipt_still_succeeded(self):
         goal=self.app_goal()
         for name in ("catalog","inspect_app","inspect_operation","count_oaks"):
@@ -135,6 +169,100 @@ class Turn(TestCase):
         with org_store.database(self.f.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_chat_groups WHERE title='Marble research'").fetchone()[0],1)
         self.assertEqual([p["data"]["action"] for p in self.f.sent if p["action"]=="chat"],["create","receipt"])
+
+    def _interrupted_room(self):
+        goal=self.agent.goal("Open a project room.",args={"studio_release":
+            {"kind":"create","title":"Recoverable room"}})
+        self.assertEqual(self.step(goal,self.select("create"))["state"],"ready")
+        now=agent_local.now()
+        def lost(packet):
+            result=self.f.exchange(packet)
+            if packet["action"]=="chat" and packet["data"]["action"] in ("create","receipt"):
+                raise TimeoutError("Temporary network outage")
+            return result
+        lost.studio_origin=ORIGIN
+        self.wire.return_value=lost
+        with patch.object(agent_local,"now",return_value=now):
+            result=self.step(goal)
+        self.assertEqual(result["state"],"ready")
+        self.assertEqual(result["retry_at"],now+30)
+        return goal,now
+
+    def _chat_actions(self):
+        return [p["data"]["action"] for p in self.f.sent if p["action"]=="chat"]
+
+    def test_interrupted_exact_receipt_reads_recover_across_worker_restarts(self):
+        goal,now=self._interrupted_room()
+        original=self.model.call_count
+        for when,delay,count in ((now+30,60,1),(now+90,120,2)):
+            with patch.object(agent_local,"now",return_value=when):
+                result=Agent(self.agent.path).run(steps=1)
+            self.assertEqual((result["state"],result["retry_at"]),("ready",when+delay))
+            with self.agent.store() as db:
+                value=db.execute("SELECT value FROM agent_studio_turn WHERE goal=?",(goal,)).fetchone()[0]
+            self.assertEqual(json.loads(value),{"receipt_checks":count})
+            # Before the next deadline, an ordinary cold worker does not
+            # retry the receipt or infer a new action.
+            before=self._chat_actions()
+            with patch.object(agent_local,"now",return_value=when+1):
+                self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"idle")
+            self.assertEqual(self._chat_actions(),before)
+        self.wire.return_value=self.f.exchange
+        with patch.object(agent_local,"now",return_value=now+210):
+            self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
+        self.assertEqual(self.model.call_count,original)
+        self.assertEqual(self._chat_actions(),["create","receipt","receipt","receipt"])
+        self.model.side_effect=lambda *_a,**_kw:(json.dumps(dict(action="answer",text="Room created.",next="keep")),(25,8))
+        self.assertEqual(Agent(self.agent.path).run(steps=1)["text"],"Room created.")
+        with org_store.database(self.f.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_groups WHERE title='Recoverable room'").fetchone()[0],1)
+
+    def test_repeated_receipt_transport_failure_stops_without_effect_or_inference(self):
+        goal,now=self._interrupted_room()
+        for offset,delay in ((30,60),(90,120),(210,240)):
+            with patch.object(agent_local,"now",return_value=now+offset):
+                result=Agent(self.agent.path).run(steps=1)
+            self.assertEqual((result["state"],result["retry_at"]),("ready",now+offset+delay))
+        with patch.object(agent_local,"now",return_value=now+450):
+            self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"unknown")
+        self.wire.return_value=self.f.exchange
+        with patch.object(agent_local,"now",return_value=now+900):
+            self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"idle")
+        self.assertEqual(self._chat_actions(),["create"]+["receipt"]*4)
+        self.model.assert_called_once()
+        with self.agent.store() as db:
+            state,value=db.execute("SELECT state,value FROM agent_studio_turn WHERE goal=?",(goal,)).fetchone()
+            self.assertEqual((state,json.loads(value)),("unknown",{"receipt_checks":4}))
+
+    def test_withdrawal_during_receipt_backoff_does_not_reopen_action(self):
+        goal,now=self._interrupted_room()
+        with patch.object(agent_local,"now",return_value=now+30):
+            self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
+        self.agent.continuation(False)
+        self.wire.return_value=self.f.exchange
+        with patch.object(agent_local,"now",return_value=now+90):
+            self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"idle")
+        self.assertEqual(self._chat_actions(),["create","receipt"])
+        self.model.assert_called_once()
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM agent_studio_turn WHERE goal=?",(goal,)).fetchone()[0],"unknown")
+
+    def test_invalid_signed_receipt_is_not_an_automatic_transport_retry(self):
+        goal,now=self._interrupted_room()
+        def invalid(packet):
+            answer=self.f.exchange(packet)
+            if packet["action"]=="chat" and packet["data"]["action"]=="receipt":
+                return {}
+            return answer
+        invalid.studio_origin=ORIGIN
+        self.wire.return_value=invalid
+        with patch.object(agent_local,"now",return_value=now+30):
+            self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"unknown")
+        self.wire.return_value=self.f.exchange
+        with patch.object(agent_local,"now",return_value=now+900):
+            self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"idle")
+        self.assertEqual(self._chat_actions(),["create","receipt"])
+        self.model.assert_called_once()
 
     def test_revocation_between_choice_and_dispatch_never_mutates(self):
         goal=self.agent.goal("Open a project room.",args={"studio_release":{"kind":"create","title":"Revoked room"}})

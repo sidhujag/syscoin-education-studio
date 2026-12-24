@@ -79,7 +79,7 @@ class _Round:
     arrivals: dict
 
 
-def _snapshot(db, batch, now, reorganize):
+def _snapshot(db, batch, now, reorganize, *, bounded=False):
     founder_id = roster.coordinator(db)
     if not isinstance(batch, str) or type(reorganize) is not bool:
         raise ValueError("Choose an application batch.")
@@ -128,6 +128,14 @@ def _snapshot(db, batch, now, reorganize):
     if planned:
         basis.append(planned)
     stamp = sha256(store.compact(basis).encode()).digest()
+    remaining = 0
+    if bounded and not formation:
+        # A current chart counts toward the review size. Pending applications
+        # outside this chronological window stay submitted, never declined.
+        # At capacity the founder can still review a pending application.
+        limit = max(1, _MAX_ACTIVE - len(active))
+        remaining = max(0, len(rows) - limit)
+        rows = rows[:limit]
     def ref(kind, key):
         return kind + sha256(stamp + str(key).encode()).hexdigest()[:12]
 
@@ -174,6 +182,8 @@ def _snapshot(db, batch, now, reorganize):
                  max_reports=roster.MAX_REPORTS, max_depth=roster.MAX_DEPTH,
                  max_active=_MAX_ACTIVE, available_places=_MAX_ACTIVE-(1 if formation else len(active)),
                  text_only=sorted(text_only))
+    if bounded and not formation:
+        rules.update(partial=True, remaining_applications=remaining)
     if planned:
         rules["planned_departments"] = planned
     if any("method_use" in item for item in facts.values()):
@@ -197,11 +207,26 @@ def schema(db, batch, now, *, reorganize=False):
 
 def _validate(db, offer, now, plan):
     founder_id = roster.coordinator(db)
-    if not model._matches(plan, _schema(offer.packet)):
+    partial = isinstance(plan,dict) and plan.get("partial") is True
+    rules = offer.packet["rules"]
+    if (partial and not rules.get("partial") or not partial and rules.get("remaining_applications")
+            or not model._matches(plan, _schema(offer.packet))):
         raise ValueError("Use only applications and reporting choices from this offer.")
     expected = {r["application"] for r in offer.packet["applications"]}
     choices = {r["application"]:r for r in plan["placements"]}
-    if len(plan["placements"]) != len(expected) or choices.keys() != expected:
+    if len(plan["placements"]) != len(choices) or not choices.keys() <= expected:
+        raise ValueError("Decide on each application at most once.")
+    if partial:
+        if offer.arrivals and not choices.keys() & offer.arrivals.keys():
+            raise ValueError("Decide at least one reviewed pending applicant.")
+        # Omitted current members keep their exact original positions.
+        # Feed those unchanged positions into the same full graph validator:
+        # a move cannot strand existing reports or revive old permissions.
+        for person in offer.packet["applications"]:
+            if person["current"]:
+                choices.setdefault(person["application"],dict(application=person["application"],
+                    role=person["role"],**person["assignment"]))
+    elif choices.keys() != expected:
         raise ValueError("Decide on each application exactly once.")
     deferred, assignments = [], {}
     for key, item in choices.items():
@@ -321,7 +346,12 @@ def _write(db, offer, now, placements):
                         WHERE id=? AND active=1""", (*values, members[key]))
         targets[members[key]] = values
     joined = []
+    decided = {p["application"] for p in placements}
+    if offer.packet["formation"]:
+        decided.add("founder")  # the full formation's implicit retained root
     for key, row in offer.arrivals.items():
+        if key not in decided:
+            continue  # explicitly unreviewed in a partial placement
         actor = members[key] if key in kept else ""
         if not db.execute("""UPDATE org_arrivals SET state=?,member=?,placed=?
             WHERE id=? AND state='submitted' AND member=''""",
@@ -337,7 +367,7 @@ def _write(db, offer, now, placements):
     changed = [k for k in original if final[k] != original[k] or
                [r["id"] for r in roster._lineage(db, k)] != offer.paths[k]]
     db.execute("UPDATE org_control SET version=version+1 WHERE id=1")
-    return dict(formation=offer.packet["formation"], placed=len(joined), declined=len(offer.arrivals)-len(joined),
+    return dict(formation=offer.packet["formation"], placed=len(joined), declined=len(decided.intersection(offer.arrivals))-len(joined),
                 active=len(final), members=joined, retired=retired, changed=changed)
 
 
@@ -345,12 +375,12 @@ def _position(row):
     return row["parent_id"], row["sector"], row["rank"], row["role"]
 
 
-def apply(db, batch, now, plan, *, reorganize=False):
+def apply(db, batch, now, plan, *, reorganize=False, bounded=False):
     """Recheck the offer inside the caller's write transaction, including after a model round trip."""
     if not db.in_transaction:
         raise ValueError("Apply the placement plan in a workspace transaction.")
     now = roster._timestamp(now)
-    offer = _snapshot(db, batch, now, reorganize)
+    offer = _snapshot(db, batch, now, reorganize, bounded=bounded)
     normalized = _validate(db, offer, now, plan)
     db.execute("SAVEPOINT org_formation")
     try:

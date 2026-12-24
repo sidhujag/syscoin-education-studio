@@ -64,14 +64,19 @@ def _read_preview(db, path, now, who, data):
     raise store.Conflict("Reopen the channel to choose an available preview.")
 
 
-def route(service, user, op, data, member):
+def route(service, user, op, data, member, *, current=None):
     from . import org_people_chat, org_people_view, org_interactive
     who = actor(user, service)
     if not who:
         raise PermissionError()
+    def authorize(now):
+        if now >= user.expires_at or current is not None and not current():
+            raise PermissionError()
+
     path = service.swarm.db_path
     with store.database(path, write=op=="channel-post") as db:
         now = int(time.time())
+        authorize(now)
         if op == "channel-list" and not member and not (set(data) - {"before"}):
             result = org_people_view.overview(db, now, who, before=data.get("before"))
             if (apps := getattr(service, "apps", None)) and (getattr(apps, "path", True) or org_interactive.available(db)):
@@ -79,12 +84,12 @@ def route(service, user, op, data, member):
                 directory = apps.read()
                 for channel in result["channels"]:
                     channel["app_revision"] = org_app_chat.stamp(db, now, directory, who, channel["id"])
+        elif op == "channel-post" and not member:
+            result = org_people_chat.post(db, now, who, data)
+            # Recheck before the writer commits, not after a successful post.
+            authorize(int(time.time()))
             return result
-        if op == "channel-post" and not member:
-            return org_people_chat.post(db, now, who, data)
-        if now >= user.expires_at:
-            raise PermissionError()
-        if op == "channel-read" and re.fullmatch(r"group:[1-9][0-9]{0,17}", member):
+        elif op == "channel-read" and re.fullmatch(r"group:[1-9][0-9]{0,17}", member):
             result = org_people_view.conversation(db, now, who, int(member[6:]),
                                                   before=organization._cursor(data,"before"),
                                                   root=organization._cursor(data,"root"))
@@ -100,8 +105,7 @@ def route(service, user, op, data, member):
             result = _read_preview(db, path, now, who, data)
         else:
             raise ValueError("Select a channel.")
-    if int(time.time()) >= user.expires_at:
-        raise PermissionError()
+    authorize(int(time.time()))
     return result
 
 

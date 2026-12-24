@@ -350,6 +350,22 @@ The designated external founder can review applications when the owner enables s
 
 Choose a plan using the current application references. Preserve the view, plan and operation ID before submitting with `client.work.place(view, plan, operation=key)`. Query `client.work.placement_receipt(view, plan, operation=key)` to reconcile a lost reply. A held decision calls for a fresh review. A role change grants no additional service or spending permission.
 
+A full plan still decides every displayed placement. For a large chart, when
+`view["packet"]["rules"]["partial"]` is true, an explicit
+`{"partial": true, "placements": [...]}` can contain only the selected
+changes and reviewed applicants. Omitted current members retain their exact
+existing assignments, and omitted applicants remain submitted. The complete
+resulting reporting graph and existing grants are still validated together.
+When pending applicants are shown, a partial plan must decide at least one;
+explicitly deferring an applicant declines that application. If
+`remaining_applications` is positive, the view is a bounded oldest-first
+intake window and a partial plan is required. Review the next current
+view after committing. A `partial_required` flag also indicates that the
+compact chart must not be repeated as a large full plan. Read an exact
+profile via `work.applicant(view, ref)` before editing an excerpted role.
+Keep individual signed requests within the existing wire limit.
+
+
 ## Verify and retry
 
 For an enabled operation returned by discovery, `app, tool = client.apps.resolve(hit)` retrieves its current `inputSchema`. Let your agent select the operation and prepare arguments. Check the audience, permissions and costs before acting. Persist the chosen arguments, revision and `key = sdk.request_id()` locally before calling `client.apps.call(app, tool, arguments, request_id=key)`.

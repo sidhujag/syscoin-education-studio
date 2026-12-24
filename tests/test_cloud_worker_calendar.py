@@ -9,7 +9,8 @@ from unittest import TestCase
 from unittest.mock import patch
 from urllib.parse import parse_qs
 
-from tests import test_pg_dispatch as dispatch
+from tests.independent_pg_fixture import IndependentService
+from studio.agent_arrival import public_key
 from tests.test_pg_invitation_check import CONFIG
 from studio import (cloud, cloud_invitation_reader as display, cloud_meet, cloud_meet_host as host,
                     cloud_operator_live, cloud_worker, org_attendance, org_invited, org_store as store, pg_tls)
@@ -20,9 +21,10 @@ class WorkerCalendar(TestCase):
         import requests
         from fastapi.testclient import TestClient
         self.enterContext(patch.dict(os.environ, STUDIO_REMOTE_WORKER="1", VERCEL_ENV="production",
-            VERCEL_DEPLOYMENT_ID="dpl_calendar", VERCEL_GIT_COMMIT_SHA="c"*40))
+            VERCEL_DEPLOYMENT_ID="dpl_calendar", VERCEL_GIT_COMMIT_SHA="c"*40,
+            STUDIO_LIVE_OPERATOR="fixture", STUDIO_SHARED_VOICE="1"))
         self.enterContext(patch.object(cloud_operator_live, "route", return_value="a"*64))
-        f = self.f = dispatch.SharedDispatch()
+        f = self.f = IndependentService()
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.addCleanup(self.assertEqual, f.calls, [])
@@ -51,9 +53,14 @@ class WorkerCalendar(TestCase):
             self.worker = cloud_worker.connect()
         self.worker.heartbeat()
         self.path = self.worker.swarm.db_path
+        self.actor = f.members["engineering"]
+        f.owner = self.api
+        self.enterContext(patch.object(cloud_operator_live, "operator", return_value=public_key(f.agents["coordinator"])))
+        self.assertTrue(f.agents["engineering"].voice(enabled=True, worker=True, meet=True,
+                            approver=f.agents["coordinator"])["enabled"])
         with store.database(self.path, write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES('engineering','email','agentmail','inbox','engineering@example.org','fixture',?)""", (f.now,))
+                VALUES(?,'email','agentmail','inbox','engineering@example.org','fixture',?)""", (self.actor,f.now))
 
     def send(self, req, options):
         from requests import Response
@@ -135,7 +142,7 @@ class WorkerCalendar(TestCase):
 
     def offers(self):
         with store.database(self.path) as db:
-            return org_invited.offers(db, "engineering", int(time.time()))
+            return org_invited.offers(db, self.actor, int(time.time()))
 
     def test_profile_display_and_admission_are_separate(self):
         self.assertEqual(self.worker.calendar_reader.binding, self.api.calendar_reader.binding)
@@ -143,12 +150,12 @@ class WorkerCalendar(TestCase):
         self.assertEqual(self.google, [])
         self.worker.calendar_reader.tick(self.worker)
         with store.database(self.path) as db:
-            row = self.api.swarm.org_calendar(db, "engineering", int(time.time()))
+            row = self.api.swarm.org_calendar(db, self.actor, int(time.time()))
             self.assertEqual(row["invitations"][0]["title"], "Design meeting")
         self.assertEqual(self.offers(), [])
         self.oidc = ["fixture-platform-two"]
         self.watch()
-        self.assertIn("engineering", self.poll())
+        self.assertIn(self.actor, self.poll())
         self.assertEqual(self.offers()[0]["title"], "Design meeting")
         self.assertEqual(self.actions, ["profile","invitations","meet"])
         self.assertEqual(self.google, ["exchange","reader","events"]*2)
@@ -186,12 +193,12 @@ class WorkerCalendar(TestCase):
 
     def test_owner_leave_after_http_success_stays_out(self):
         self.watch()
-        prior = self.poll()["engineering"]
+        prior = self.poll()[self.actor]
         def leave():
             with store.database(self.path, write=True) as db:
                 now = int(time.time())
-                ref = org_attendance.view(db, "engineering", now)["reference"]
-                self.assertTrue(org_attendance.request(db, "engineering", now, ref, "leave", owner=True)["accepted"])
+                ref = org_attendance.view(db, self.actor, now)["reference"]
+                self.assertTrue(org_attendance.request(db, self.actor, now, ref, "leave", owner=True)["accepted"])
         self.after = leave
         self.assertEqual(self.poll(), {})
         with store.database(self.path, write=True) as db:
@@ -214,7 +221,7 @@ class WorkerCalendar(TestCase):
         from fastapi.testclient import TestClient
         from tests.pg_fixture import pg_pool
         self.watch()
-        prior = self.poll()["engineering"]
+        prior = self.poll()[self.actor]
         with pg_pool() as other:
             other_api = cloud.Service(self.api.config, other)
             with TestClient(cloud.routes(other_api), base_url=self.api.config.origin) as other_client:
@@ -232,7 +239,7 @@ class WorkerCalendar(TestCase):
 
     def test_late_or_malformed_response_does_not_let_stale_join_through(self):
         self.watch()
-        prior = self.poll()["engineering"]
+        prior = self.poll()[self.actor]
         for invalid in (dict(checked=self.f.now-60), dict(calendar="other"), dict(replies=42)):
             self.override = invalid
             with self.assertRaises((PermissionError,TypeError,ValueError)):
@@ -245,7 +252,7 @@ class WorkerCalendar(TestCase):
 
     def test_non_unique_meet_snapshot_never_selects_or_keeps_a_join(self):
         self.watch()
-        prior = self.poll()["engineering"]
+        prior = self.poll()[self.actor]
         self.page["items"].append(dict(id=self.event["id"], status="cancelled"))
         self.assertEqual(self.poll(), {})
         self.assertEqual(self.offers(), [])

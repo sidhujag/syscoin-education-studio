@@ -7,7 +7,7 @@ import secrets
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from . import cloud_calendar, cloud_identity, org_invited, org_runtime, org_store
+from . import cloud_calendar, cloud_identity, org_invited, cloud_service_authority as authority, org_store
 from . import cloud_calendar_tags as tags
 
 _CHANGE_WINDOW=3600
@@ -294,11 +294,9 @@ class Reader:
         swarm=service.swarm
         claim=secrets.token_hex(16)
         with org_store.database(swarm.db_path) as db:
-            if not org_runtime.maintenance_allowed(db,swarm):
+            if authority.shutdown(swarm):
                 return
             roster=_roster(db,self.config)
-            ctl=org_store.settings(db)
-            started_epoch=ctl["epoch"] if ctl["enabled"] else -1
             with self.pool.connection() as pg:
                 # No database lock or open transaction during authentication
                 # or calendar I/O. Only this claim can publish the result.
@@ -317,21 +315,18 @@ class Reader:
         if not row:
             return
         now,previous=row
-        notices={}
         try:
             events=self._fetch(now)
             matches=_matches(events,self.owner,roster,now,track=True)
-            notices=_changes(events,previous,matches,now)
-            # A guest may see a cancellation without waking a hosted worker.
-            notices.intersection_update(key for address,key in roster.values() if "@" in address)
+            _changes(events,previous,matches,now)
             state="checked"
         except ReaderError as exc:
             state=exc.args[0] if exc.args and exc.args[0] in ("identity","denied","limited") else "failed"
             matches={}
         except Exception:
             state,matches="failed",{}
-        with org_store.database(swarm.db_path,write=bool(notices)) as db:
-            if not org_runtime.maintenance_allowed(db,swarm):
+        with org_store.database(swarm.db_path) as db:
+            if authority.shutdown(swarm):
                 return
             if valid is not None:
                 valid()
@@ -339,15 +334,10 @@ class Reader:
             if current!=roster:
                 state,matches="limited",{}
             with self.pool.connection() as pg:
-                published=pg.execute("""UPDATE studio_invitation_check SET state=%s,seen=started,matches=%s
+                pg.execute("""UPDATE studio_invitation_check SET state=%s,seen=started,matches=%s
                     WHERE binding=%s AND claim=%s
                     AND started>clock_timestamp()-interval '25 seconds'""",
-                    (state,Jsonb(matches),self.binding,claim)).rowcount
-            if published and state=="checked" and notices:
-                from . import org_calendar_updates
-                for actor,(_,key) in roster.items():
-                    if key in notices:
-                        org_calendar_updates.queue(db,actor,now,started_epoch=started_epoch)
+                    (state,Jsonb(matches),self.binding,claim))
 
     def _read(self,now,mailbox=None):
         # One round trip. Only read Meet health when this mailbox has invitations.

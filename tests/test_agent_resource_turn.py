@@ -3,10 +3,11 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_cloud, agent_hiring, agent_inference, agent_models, agent_placement, cloud_provider
+from studio import agent_cloud, agent_hiring, agent_inference, agent_models, agent_placement
 from studio import org_store, org_team_plan
+from tests import strict_schema
 from tests import test_agent_host as hosts, test_agent_hiring as team
-from tests.test_org_formation import place
+from tests.independent_fixtures import place
 
 
 class Resources(TestCase):
@@ -39,7 +40,7 @@ class Resources(TestCase):
     def model_answer(self, route, prompt, *args, **kw):
         body = json.loads(prompt)
         self.calls.append(body)
-        cloud_provider._strict(kw["schema"])
+        strict_schema.check(kw["schema"])
         if "applications" in body:
             response = dict(placements=self.placement(body["applications"]))
         elif "resources" in body:

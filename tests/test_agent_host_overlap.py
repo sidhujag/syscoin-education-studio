@@ -7,7 +7,7 @@ from studio.agent_store import digest
 from tests import test_agent_host_introductions as workers
 from tests.test_agent_arrival import PROFILE
 from tests.test_agent_hiring import OTHER
-from tests.test_org_formation import defer, place
+from tests.independent_fixtures import defer, place
 
 
 class Overlap(TestCase):

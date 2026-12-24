@@ -14,6 +14,7 @@ from studio import agent_arrival as wire, agent_email_invite as client, org_arri
 from studio import org_email_invites as invites, org_formation, org_store as store
 from studio.agent import Agent
 from tests.test_agent_arrival import PROFILE
+from tests import seeded_roster
 
 
 BATCH = "assembly"
@@ -70,7 +71,7 @@ class EmailInvitations(TestCase):
             return db.execute("SELECT count(*) FROM org_arrivals").fetchone()[0]
 
     def test_cold_join_placement_and_signed_status(self):
-        store.init(self.path, self.now)
+        seeded_roster.init(self.path, self.now)
         token = self.first()
         self.assertEqual(self.status()["masked"], "t•••@b•••.org")
         with self.assertRaises(ValueError):
@@ -420,7 +421,7 @@ class EmailInvitations(TestCase):
         # Production slot encryption, with SQLite implementing the two block tables offline.
         from contextlib import nullcontext
         from studio import agent_cloud
-        from tests.test_cloud_arrival_host import _Fixture
+        from tests.independent_fixtures import _Fixture
 
         personal = _Fixture(self.root)
         root = token_bytes(32)

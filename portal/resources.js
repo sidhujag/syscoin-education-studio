@@ -21,20 +21,15 @@ export function resourcePanel({api,visible,expires,members}){
   }
   const selectedProvider=()=>inventory?.providers[serviceSlot()]||{revision:0,configured:false};
   const signup=$("mail-signup"),entry=$("signup-entry"),actionButton=$("signup-action");
-  const steps={
-    approve_registration:["Allow registration","AgentMail username","text",32],
-    revoke_registration:["Withdraw permission"],
-    attach_registration:["Request verification","Your verification email","email",254],
-    verify_registration:["Confirm code","Six-digit AgentMail code","password",6]
-  };
+  const steps={revoke_registration:["Withdraw permission"]};
   const registrationStates={
-    available:["New account · Optional","Off until you approve. No API key needed. The member or their manager can request one account. You handle verification."],
-    allowed:["Registration approved","The member or their manager can request registration."],
+    available:["Registration","Agents manage registration in their own provider account."],
+    allowed:["Prior registration approved","You may withdraw this old permission."],
     queued:["Registration queued","You can withdraw permission before registration starts."],
     registering:["Registration in progress","Refresh Resources to check the result."],
-    receive_only:["Receive only","Use your own email to complete AgentMail verification. Only you can enter the code."],
+    receive_only:["Receive only","Finish verification directly with the provider."],
     attaching:["Verification requested","Wait for AgentMail, then refresh Resources."],
-    pending:["Verification needed","Enter the code AgentMail sent to you. Never share it in chat."],
+    pending:["Verification needed","Finish verification directly with the provider."],
     verifying:["Checking verification","Refresh Resources to check the result."],
     verified:["Account verified","Email replies and follow-ups still need separate permissions."],
     revoked:["Registration permission withdrawn","Registration is off."],
@@ -55,17 +50,8 @@ export function resourcePanel({api,visible,expires,members}){
     if(!r||!person||person.simulated||r.actor!==actor||r.name!==person.name||
        !Number.isSafeInteger(r.revision)||r.revision<0||typeof r.scope!=="string"||!r.scope)return;
     if(["allowed","queued"].includes(r.status))return "revoke_registration";
-    if(r.status==="receive_only")return "attach_registration";
-    if(r.status==="pending")return "verify_registration";
-    if(r.can_approve===true&&["available","expired","revoked"].includes(r.status)&&
-       !selectedProvider().configured&&!inventory.providers["botsinbox:"+actor]?.configured)return "approve_registration";
   }
-  function validEntry(action){
-    if(action==="approve_registration")return /^(?=.{3,32}$)[a-z0-9]+(-[a-z0-9]+)*$/.test(entry.value);
-    if(action==="attach_registration")return !!entry.value&&entry.validity.valid;
-    if(action==="verify_registration")return /^[0-9]{6}$/.test(entry.value);
-    return action==="revoke_registration";
-  }
+  function validEntry(action){return action==="revoke_registration";}
   function drawRegistration(wait){
     const r=registration(),action=registrationAction(r),step=steps[action];
     const show=action||r&&r.actor===$("mail-member").value&&r.status!=="available";
@@ -106,20 +92,8 @@ export function resourcePanel({api,visible,expires,members}){
     if(!action||!resourceVisible()||!signup.open||signup.hidden||!fresh()||requesting||keyEditing()||
        !$("ssh").hidden||actionButton.disabled||!validEntry(action))return;
     const who=r.name+" ("+r.actor+")";
-    const question=action==="approve_registration"?
-      "Allow one AgentMail registration for "+who+" as "+entry.value+"?\nThe member or their manager can request it. You complete verification. This does not allow sending email.":
-      action==="revoke_registration"?"Withdraw registration permission for "+who+"?":
-      action==="attach_registration"?"Ask AgentMail to send a verification code to your email for "+who+"?":
-      "Submit your code to AgentMail to verify the account for "+who+"?";
-    if(!confirm(question)||!fresh()||!resourceVisible()||r!==registration()){
-      if(action!=="approve_registration")entry.value="";
-      resourceControls();return;
-    }
+    if(!confirm("Withdraw the prior registration approval for "+who+"?"))return;
     const payload={action,actor:r.actor,revision:r.revision,scope:r.scope,confirm:true};
-    if(action==="approve_registration")payload.username=entry.value;
-    if(action==="attach_registration")payload.human_email=entry.value;
-    if(action==="verify_registration")payload.otp_code=entry.value;
-    entry.value="";
     const epoch=++resourceEpoch;
     clearTimeout(resourceTimer);hideResources();requesting=true;resourceControls();
     placeStatus();text("resource-status","Checking registration…");
@@ -128,7 +102,7 @@ export function resourcePanel({api,visible,expires,members}){
       if(epoch!==resourceEpoch||!resourceVisible())return;
       const next=result.registration?.[r.actor];
       if(!next||next.actor!==r.actor||!Number.isSafeInteger(next.revision)||next.revision<=r.revision||!next.scope||next.scope===r.scope||
-        (payload.username&&next.username!==payload.username))throw Error();
+        next.status!=="revoked")throw Error();
       inventory=result;
       syncServers();syncMail();text("resource-status","");
     }catch(error){
@@ -137,7 +111,6 @@ export function resourcePanel({api,visible,expires,members}){
       text("resource-status",error.status===428?"Confirm with Google, then refresh Resources.":
         "Registration not confirmed. Refresh Resources to check its status before taking another action.");
     }finally{
-      delete payload.otp_code;delete payload.human_email;
       if(epoch===resourceEpoch){requesting=false;drawResources();nextReport();}
     }
   };
@@ -357,7 +330,7 @@ export function resourcePanel({api,visible,expires,members}){
       receipt.state=result.preparation;
       if(receipt.state!=="ready"&&row.last_seen>observed)receipt.observed=row.last_seen;
       // Other hosts may have changed while the image downloaded. Apply the
-      // server snapshot without replacing account settings or rental drafts.
+      // server snapshot without replacing account settings.
       if(!current())return;
       if(epoch===resourceEpoch&&slot===$("server").value){
         inventory.servers=result.servers;
@@ -392,7 +365,6 @@ export function resourcePanel({api,visible,expires,members}){
     placeStatus();
     clearTimeout(resourceTimer);hideResources();closeLogin();
     $("resources").open=false;
-    $("rent-ok").checked=false;$("compute-budget").value="";
     $("compute-key").value=$("inbox-file").value=$("inbox-token").value="";
     $("mail-member").replaceChildren(new Option("Whole team",""));
     drawRegistration(true);
@@ -427,9 +399,6 @@ export function resourcePanel({api,visible,expires,members}){
     }
     for(const id of ["provider","server","resource-refresh","mail-member"])$(id).disabled=requesting||editing;
     if(keyEditing())$("mail-member").disabled=true;
-    $("rent-off").disabled=requesting||editing;
-    $("rent-start").disabled=wait||!$("rent-ok").checked||!!$("compute-key").value;
-    for(const id of ["rent-ok","currency","compute-budget"])$(id).disabled=wait||!!$("compute-key").value;
     if(keyEditing()){
       $("provider").disabled=$("compute-show").disabled=$("compute-remove").disabled=$("compute-check").disabled=true;
       $("resource-refresh").disabled=$("pair").disabled=$("revoke").disabled=true;
@@ -519,25 +488,8 @@ export function resourcePanel({api,visible,expires,members}){
       mail?($("mail-member").value?"Only this member can use this connection. ":"Members can use this shared connection. ")+
         (provider==="agentmail"?"For independent agents, approve an inbox in Apps → Mail. Sending needs separate permission. ":
           "While work runs, Studio creates and checks inboxes on request. ")+"Provider limits and charges apply.":
-      pod?"Check access lists pods. Rentals need balance, catalog, pod creation and termination access.":
-      "Check access lists orders. Rentals need wallet, marketplace and order creation access.");
-    const compute=inventory.compute;
-    $("rent").hidden=mail||!p.configured||!compute;
-    if(!$("rent").hidden){
-      const granted=pod?compute.runpod:compute.enabled;
-      const allowance=pod?compute.runpod_limit:compute.allowance;
-      const currency=pod?"USD":(compute.currency||"").toUpperCase();
-      text("rent-state",granted?"Enabled":"Off");
-      $("rent-enable").hidden=!!granted;
-      $("rent-off").hidden=!granted;
-      $("currency").hidden=$("currency-label").hidden=pod;
-      const active=compute.leases?.find(item=>(item.provider||"clore")===provider);
-      const usage=active?" Latest request · "+active.state+" · estimated "+active.amount+" "+active.currency.toUpperCase()+".":"";
-      text("rent-note",(granted?(allowance?allowance+" "+currency+" rolling estimate. ":"Uses available "+currency+" funds. "):"")+
-        (pod?"Prepaid CPU or GPU pods. Stop scheduled within one hour. Actual rates may vary. ":
-          "One-hour GPU orders with estimated fees. No auto-renewal. ")+usage+
-          (granted?" "+compute.issue:""));
-    }
+      pod?"Check access lists pods. Studio does not automatically rent compute.":
+      "Check access lists orders. Studio does not automatically rent compute.");
     text("compute-save",linking?"Verify and reconnect":p.existing_only?"Save and allow new inboxes":
       mail?(p.configured?"Replace inbox key":"Save and enable inboxes"):(p.configured?"Replace key":"Save key"));
     for(const id of ["compute-show","compute-remove","compute-check"])$(id).hidden=!p.configured;
@@ -622,9 +574,6 @@ export function resourcePanel({api,visible,expires,members}){
       const result=await api(action?"resource":"resources",payload);
       if(!resourceVisible()||epoch!==resourceEpoch)return;
       if(action&&!(action==="revoke"&&!result[area][slot])&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
-      if(inventory?.providers.clore.revision!==result.providers.clore.revision||
-         inventory?.providers.runpod.revision!==result.providers.runpod.revision||
-         inventory?.compute?.revision!==result.compute?.revision)$("rent-ok").checked=false;
       inventory={servers:result.servers,providers:result.providers,compute:result.compute,public:result.public,registration:result.registration};
       if(poll&&prev?.revision!==selectedProvider().revision)text("resource-status","");
       syncServers();syncMail();
@@ -689,10 +638,9 @@ export function resourcePanel({api,visible,expires,members}){
     else resetResources();
   };
   for(const id of ["server","provider","mail-member"])$(id).onchange=()=>{
-    $("rent-ok").checked=false;
     if(id==="provider"||id==="mail-member"){
       unconfirmedLink=null;
-      $("compute-budget").value=$("inbox-file").value=$("inbox-token").value=$("compute-key").value="";
+      $("inbox-file").value=$("inbox-token").value=$("compute-key").value="";
       if(id==="provider"){
         $("mail-member").value="";
         if(inventory)syncMail();
@@ -701,42 +649,11 @@ export function resourcePanel({api,visible,expires,members}){
     placeStatus();closeLogin();hideResources();text("resource-status","");drawResources();nextReport();
     if(id==="server"&&$("server").value==="new")showLogin();
   };
-  for(const id of ["currency","compute-budget","compute-key"])$(id).addEventListener("input",()=>{
-    $("rent-ok").checked=false;
-    resourceControls();
-  });
-  $("rent-ok").onchange=resourceControls;
   $("inbox-file").onchange=()=>{$("inbox-token").value="";hideResources();text("resource-status","");drawResources();};
   $("inbox-token").onchange=()=>{
     if(tokenFile())$("compute-key").value="";
     hideResources();text("resource-status","");drawResources();
   };
-  async function rentalPermission(enable){
-    const provider=$("provider").value, pod=provider==="runpod";
-    if(!resourceVisible()||!inventory?.compute||requesting||!(pod||provider==="clore"))return;
-    if(enable&&(!fresh()||!$("rent-ok").checked||$("compute-key").value))return;
-    const payload={action:enable?"allow":"disable",revision:inventory.compute.revision};
-    if(pod)payload.provider=provider;
-    if(enable)Object.assign(payload,{confirm_spend:true,key_revision:inventory.providers[provider].revision,
-       currency:pod?"usd":$("currency").value,budget:$("compute-budget").value.trim()});
-    const epoch=++resourceEpoch;
-    hideResources();requesting=true;$("rent-ok").checked=false;resourceControls();
-    try{
-      const next=await api("compute",payload);
-      if(epoch!==resourceEpoch||!resourceVisible())return;
-      if(next.revision!==payload.revision+1||(pod?next.runpod:next.enabled)!==enable)throw Error();
-      inventory.compute=next;
-      text("resource-status",enable?"Rentals enabled.":"New rentals disabled.");
-    }catch(e){
-      if(epoch!==resourceEpoch)return;
-      inventory=null;
-      text("resource-status",e.status?e.message:"Refresh to confirm the current rental permission.");
-    }finally{
-      if(epoch===resourceEpoch){requesting=false;drawResources();nextReport();}
-    }
-  }
-  $("rent-start").onclick=()=>rentalPermission(true);
-  $("rent-off").onclick=()=>rentalPermission(false);
   $("resource-refresh").onclick=()=>resourcesRequest();
   $("compute-key").oninput=()=>{hideResources();resourceControls();};
   $("compute").onsubmit=e=>{e.preventDefault();resourcesRequest("save");};

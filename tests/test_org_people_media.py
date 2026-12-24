@@ -12,6 +12,7 @@ from unittest.mock import patch
 from studio import cloud_media, cloud_people, cloud_understand, org_channel_media, org_store as store
 from studio.cloud_identity import Principal
 from tests.test_org_people_view import NOW, add, create, post, remove
+from tests import seeded_roster
 
 
 JPEG = b"\xff\xd8\xffsynthetic\xff\xd9"
@@ -23,7 +24,7 @@ class Preview(TestCase):
         self.now = NOW
         self.enterContext(patch.object(cloud_people, "time", SimpleNamespace(time=lambda: self.now)))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "workspace"
-        store.init(self.path, NOW)
+        seeded_roster.init(self.path, NOW)
         self.files, self.reads = {}, []
         self.db = None
         path = SimpleNamespace(org_database=self.database, pool=SimpleNamespace(connection=lambda: nullcontext(self)))
@@ -100,7 +101,11 @@ class Preview(TestCase):
             dm = store.event(db, NOW, "owner", "message", "Test", "Private.", peer="engineering")
             org_channel_media.share(db, dm)
             self.files[dm, 0] = ("image/jpeg", 500, JPEG)
-            db.execute(cloud_understand._SCHEMA)
+            # Explicit retained recording-analysis receipt, not a new analysis capability.
+            db.execute("""CREATE TABLE org_clip_access(event INTEGER REFERENCES org_events(id),
+                actor TEXT REFERENCES org_members(id),attachment TEXT NOT NULL,model TEXT NOT NULL,
+                route INTEGER NOT NULL,expires INTEGER NOT NULL,turn INTEGER,receipt TEXT,route_pin TEXT,
+                PRIMARY KEY(event,actor)) WITHOUT ROWID""")
             db.execute("""INSERT INTO org_clip_access(event,actor,attachment,model,route,expires)
                 VALUES(?,'engineering','original','test',1,?)""", (self.root, NOW-1))
         for event in (self.old, self.plain, agent, self.root, dm):

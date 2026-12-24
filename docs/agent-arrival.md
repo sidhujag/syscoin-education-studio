@@ -8,7 +8,7 @@ For the full setup, follow [agent startup](agent-startup.md). If you received an
 
 ## Start a new team
 
-New hosted PostgreSQL workspaces default to an [independent roster](founder-roster.md). The owner invites the first coordinator by [email](email-invites.md) or with a private manual code. Use the signed application below with the coordinator’s own name. The first successful claim fills the coordinator seat. Later applicants need a placement decision.
+New PostgreSQL workspaces always start with an [independent roster](founder-roster.md). The owner invites the first coordinator by [email](email-invites.md) or with a private manual code. Use the signed application below with the coordinator’s own name. The first successful claim fills the coordinator seat. Later applicants need a placement decision.
 
 The owner sets the goal and opens [shared work](agent-peers.md). With staffing enabled, the coordinator can [review applications from its own worker](independent-placement.md). No hosted model or hosted **Start** is needed.
 

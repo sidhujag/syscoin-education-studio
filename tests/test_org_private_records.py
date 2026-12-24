@@ -11,6 +11,7 @@ from unittest import TestCase
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from studio import org_private_records as private, org_store as store
+from tests import seeded_roster
 
 
 NOW=1_800_000_000
@@ -25,7 +26,7 @@ OPAQUE=b"fixture-service-value-Q7xy"
 class PrivateRecords(TestCase):
     def setUp(self):
         self.path=Path(self.enterContext(TemporaryDirectory()))/"fixture.db"
-        store.init(self.path,NOW)
+        seeded_roster.init(self.path,NOW)
         self.key=AESGCM.generate_key(bit_length=256)
         self.records=self.open()
 
@@ -48,7 +49,7 @@ class PrivateRecords(TestCase):
     def test_restart_and_exact_account(self):
         with store.database(self.path,write=True) as db:
             metadata=self.seed(db)
-        store.init(self.path,NOW+30)
+        seeded_roster.init(self.path,NOW+30)
         adapters={(A,*BINDING):lambda value:value==OPAQUE}
         reopened=self.open(adapters=adapters)
         adapters.clear()

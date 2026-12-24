@@ -9,6 +9,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from studio import cloud_learning, cloud_services as services, org_requests, org_store as store
 from studio.org_private_records import Records
 from tests import test_org_requests as fixture
+from tests import seeded_roster
 
 
 ACTOR = fixture.ACTOR
@@ -48,10 +49,14 @@ class MemberServices(TestCase):
                 binding or services.member_binding(self.f.target), value)
 
     def queued(self):
+        # Fixture-only old ledger row. The current runtime has no authorized
+        # route for a member's provider credential to dispatch centrally.
         self.assertIn("queued", self.f.submit())
 
     def held(self):
+        self.f.update("UPDATE org_control SET enabled=0")
         self.assertTrue(self.f.tick())
+        self.assertFalse(self.f.tick())
         self.assertEqual(self.f.calls, 0)
         self.assertEqual(self.f.rows("SELECT state,plan,receipt FROM org_service_requests"), [("held","","")])
         self.assertEqual(self.f.rows("SELECT outcome,spent_micros FROM org_grant_claims"), [("failed",0)])
@@ -69,21 +74,13 @@ class MemberServices(TestCase):
         packet = f.offer(messages=[question])
         self.assertIn("queued", f.submit(packet, question=question["id"]))
         plan, = f.rows("SELECT plan FROM org_service_requests")
-        store.init(f.path, f.now)
+        seeded_roster.init(f.path, f.now)
         self.bind()
-        with patch.object(services, "_exchange", self.transport), patch.object(services, "HTTPSConnection") as tls:
-            conn = tls.return_value
-            response = conn.getresponse.return_value.__enter__.return_value
-            response.status, response.length = 200, 0
-            response.read.return_value = json.dumps(dict(state="ok", cost=25, ignored=VALUE.decode())).encode()
-            self.assertTrue(f.tick())
-            self.assertFalse(f.tick())
-            conn.request.assert_called_once()
-            method, path, payload, headers = conn.request.call_args.args
-            self.assertEqual((method, path, payload), ("GET","/v1/items/private-input",None))
-            self.assertEqual(headers["Authorization"], "Bearer " + VALUE.decode())
+        with patch.object(services, "_exchange", side_effect=AssertionError("Retired request sent")) as send:
+            self.held()
+            send.assert_not_called()
         row, = f.status()
-        self.assertEqual((row["response"],row["spent_micros"]), ({"state":"ok"},25))
+        self.assertEqual((row["response"],row["spent_micros"]), (None,0))
         self.assertFalse(f.status("rpc"))
         with store.database(f.path) as db:
             board = cloud_learning._scope(db, f.now)
@@ -213,76 +210,54 @@ class MemberServices(TestCase):
         self.deploy()
         self.bind()
         self.assertNotIn("services", self.f.offer())
-        self.permit()
-        self.assertNotEqual(old, self.f.target)
-        self.f.update("UPDATE org_minds SET turns=turns+1 WHERE id=?",ACTOR)
-        self.queued()
-        with patch.object(services, "_exchange", wraps=self.f.exchange) as send:
-            self.assertTrue(self.f.tick())
-            self.assertEqual(send.call_args.args[1], "synthetic-rotated-example")
-        self.assertEqual(self.f.status()[0]["state"], "succeeded")
-
-    def test_forgotten_during_connect_is_held_before_write(self):
-        self.put()
-        self.permit()
-        self.queued()
-        def forget():
-            with store.database(self.f.path, write=True) as db:
-                self.records.forget(db, ACTOR, SLOT, 1)
-        with patch.object(services, "_exchange", self.transport), patch.object(services, "HTTPSConnection") as tls:
-            tls.return_value.connect.side_effect = forget
-            self.held()
-            tls.return_value.request.assert_not_called()
-
-    def test_rotate_after_write_withholds_response_but_retains_authenticated_spend(self):
-        self.put()
-        self.permit()
-        self.queued()
-        self.f.callback = lambda:self.put(1, value=b"synthetic-rotated-example")
-        self.assertTrue(self.f.tick())
         self.assertFalse(self.f.tick())
-        self.assertEqual(self.f.calls, 1)
-        self.assertEqual(self.f.rows("SELECT state,response,length(receipt) FROM org_service_requests"),
-                         [("withheld",None,64)])
-        self.assertEqual(self.f.rows("SELECT outcome,spent_micros FROM org_grant_claims"), [("succeeded",25)])
-        self.assertFalse(self.f.rows("SELECT * FROM org_work"))
+        self.assertFalse(self.f.calls)
+
+    def test_forgotten_credential_before_prior_reservation_settlement(self):
+        self.put()
+        self.permit()
+        self.queued()
+        with store.database(self.f.path,write=True) as db:
+            self.records.forget(db, ACTOR, SLOT, 1)
+        with patch.object(services,"HTTPSConnection") as tls:
+            self.held()
+            tls.assert_not_called()
 
     def test_late_receipt_after_registration_change_still_settles_original_cost(self):
         self.put()
         self.permit()
         self.queued()
-        def pending(*args):
-            self.f.expire_dispatch()
-            self.config["member"]["account"] = "d7"*16
-            self.deploy()
-            return 202,b'{"cost":32}'
-        with patch.object(services, "_exchange", side_effect=pending) as send:
-            self.assertTrue(self.f.tick())
-            self.assertFalse(self.f.tick())
-            send.assert_called_once()
+        # Historic dispatch lost its receipt; settle the original exact claim,
+        # not a new provider request. No new account receives its response.
+        self.f.update("UPDATE org_service_requests SET state='dispatch',deadline=?",
+                      self.f.now-1)
+        self.f.update("UPDATE org_control SET enabled=0")
+        self.assertTrue(self.f.tick())
+        self.config["member"]["account"]="d7"*16
+        self.deploy()
+        with store.database(self.f.path,write=True) as db:
+            row=db.execute("SELECT * FROM org_service_requests").fetchone()
+            org_requests.report(db,row,self.f.now,"unknown",spent=32,receipt="a"*64)
+            org_requests.report(db,row,self.f.now,"unknown",spent=32,receipt="a"*64)
+        self.assertFalse(self.f.tick())
         self.assertEqual(self.f.rows("SELECT outcome,spent_micros,length(receipt) FROM org_grant_claims"),
                          [("unknown",32,64)])
-        self.assertEqual(len(self.f.rows("SELECT id FROM org_events WHERE kind='service'")), 1)
+        self.assertEqual(len(self.f.rows("SELECT id FROM org_events WHERE kind='service'")),1)
+        self.assertFalse(self.f.calls)
 
     def test_forgotten_after_success_retires_private_detail(self):
         self.put()
         self.permit()
         self.queued()
-        self.assertTrue(self.f.tick())
-        row, = self.f.status()
-        with store.database(self.f.path, write=True) as db:
-            self.assertIn("response", org_requests.receipt(db, ACTOR, self.f.now, row))
-            self.records.forget(db, ACTOR, SLOT, 1)
-            receipt = org_requests.receipt(db, ACTOR, self.f.now, row)
+        # Explicit earlier successful receipt from the retired installation.
+        with store.database(self.f.path,write=True) as db:
+            row=db.execute("SELECT * FROM org_service_requests").fetchone()
+            org_requests.report(db,row,self.f.now,"succeeded",spent=25,receipt="a"*64,response='{"state":"ok"}')
+        row,=self.f.status()
+        with store.database(self.f.path,write=True) as db:
+            self.assertIn("response",org_requests.receipt(db,ACTOR,self.f.now,row))
+            self.records.forget(db,ACTOR,SLOT,1)
+            receipt=org_requests.receipt(db,ACTOR,self.f.now,row)
             self.assertEqual(receipt["spent_micros"],25)
-            self.assertNotIn("response", receipt)
-
-    def test_echoed_credential_never_reaches_receipt(self):
-        self.put()
-        self.permit()
-        self.queued()
-        raw = json.dumps(dict(state="echo " + VALUE.decode(), cost=12)).encode()
-        with patch.object(services, "_exchange", return_value=(200,raw)):
-            self.assertTrue(self.f.tick())
-        self.assertEqual(self.f.rows("SELECT state,response FROM org_service_requests"), [("unknown",None)])
-        self.assertEqual(self.f.rows("SELECT spent_micros FROM org_grant_claims"), [(12,)])
+            self.assertNotIn("response",receipt)
+        self.assertFalse(self.f.calls)

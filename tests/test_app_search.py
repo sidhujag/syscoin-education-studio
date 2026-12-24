@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from studio import agent_arrival, agent_history, agent_store, app_mcp, app_search, app_semantics
 from studio import org_arrivals, org_arrival_context
-from studio import org_knowledge, org_multilingual, org_primary, org_semantic
+from studio import org_knowledge, org_multilingual, org_semantic
 from studio import org_store as store
 from tests import test_org_agent_library, test_org_people_chat
 from tests.test_peer_records import recipe
@@ -188,13 +188,10 @@ class Search(TestCase):
         self.assertIn("provider", {row["id"] for row in page["items"]})
         self.assertEqual(index.encoder.inputs.count("freight"), 1)
 
-    def test_current_messages_only_is_independent_from_app_authorization(self):
+    def test_closed_shared_work_is_independent_from_app_authorization(self):
         with self.p.db() as db:
             self.f.note(db, "Compiler release")
-            db.execute("UPDATE org_control SET enabled=1")
-            org_primary.install(db, [], "trial")
-            db.execute("""INSERT INTO org_primary_preferences(epoch,actor,context,scope,checks)
-                VALUES(?,?,'current','next','[]')""", (store.settings(db)["epoch"],self.f.actor))
+        self.p.share(False)
         app, = self.search("Compiler", agent=True, apps=[dict(EXTERNAL,name="Compiler",enabled=False)])["items"]
         self.assertEqual(app["id"], "provider")
         self.assertFalse(self.search("Compiler", agent=True, kinds=["note"])["items"])
@@ -307,7 +304,7 @@ class Search(TestCase):
 
     def test_signed_discovery_keeps_the_first_eligible_guide_after_screening(self):
         from studio import org_guides
-        from tests.test_org_guides import CARD
+        from tests.independent_fixtures import CARD
         with self.p.db() as db:
             who = store.member(db, "coordinator")
             for i in range(101):

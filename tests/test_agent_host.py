@@ -8,7 +8,7 @@ from studio import agent_resources, org_arrivals, org_arrival_mail, org_email_in
 from studio.agent import Agent
 from tests import test_agent_hiring as fixture
 from tests.test_agent_arrival import PROFILE
-from tests.test_assembly_journey import _Pool
+from tests.independent_fixtures import _Pool
 
 
 class Host(TestCase):

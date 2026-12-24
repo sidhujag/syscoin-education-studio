@@ -15,6 +15,7 @@ if __name__=="__main__":
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 
 from studio import org_benchmark, org_compute, org_fleet, org_rpc_benchmark, org_store
+from tests import seeded_roster
 
 
 def replay(seed=42,target=2):
@@ -34,7 +35,7 @@ def replay_fixture(name,seed,setting):
     now=1_800_000_000  # Synthetic receipt clock.
     with TemporaryDirectory() as tmp:
         path=Path(tmp)/"offline.db"
-        org_store.init(path,now)
+        seeded_roster.init(path,now)
         with org_store.database(path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
 

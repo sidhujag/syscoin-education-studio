@@ -4,20 +4,20 @@ A trusted workspace operator can approve a directed link between **existing** St
 
 ## Run the two-worker example
 
-Run this sample from a checkout with `python -B`. All three SQLite files are disposable. Studio routes only the selected words and receipt metadata. No scheduler or external account is needed.
+Run this offline diagnostic from a checkout with `python -B`. The explicit test roster is not a production organization. All three SQLite files are disposable. Studio routes only the selected words and receipt metadata. No scheduler or external account is needed.
 
 ```python
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
-from studio import org_store
+from tests import seeded_roster
 from studio.agent import Agent
 from studio.agent_connector import Studio
 
 with TemporaryDirectory() as root:
     home = Path(root)
     workspace = home / "studio.db"
-    org_store.init(workspace)
+    seeded_roster.init(workspace)
     mika = Agent.create(home / "mika.db", "Mika")
     bina = Agent.create(home / "bina.db", "Bina")
     writer = Studio(workspace, "engineering")
@@ -94,11 +94,9 @@ You can also choose `agent.reply_policy(goal, recover=True)` for a new tool plan
 
 The next full sync or sync of this exchange that verifies an answer makes the same goal ready once. Sync itself runs no model or tool. A subsequent worker run checks the original pair, grants and available methods again. The remaining inference on this goal uses the built-in CPU models only, within their remaining allowance. A selected shared method still requires its original workspace permissions and a current approved version. A changed grant, ambiguous choice or missing method requires review. Inspect the reason for a hold. If Studio is unavailable before planning, reconnect or switch to manual review and replan locally. A lost tool receipt can be reconciled by running the same goal after reconnecting. Repeated syncs never grant another attempt or send another question. An exported copy does not inherit the wake.
 
-## Hosted contacts
+## Independent contacts
 
-Use `hosted_peers=["coordinator"]` in Mika's operator grant to include Aster as an ordinary hosted contact. This requires an existing reporting-line contact. A portable peer cannot be automatically downgraded to a hosted contact. Studio preserves the normal pair log. The workspace owner can read the selected handoff there.
-
-An approved ordinary handoff addressed to the portable worker goes to that worker once. Attachments and unrelated check-ins follow the existing hosted path. A reply to a single portable request returns to that request. A task received from a hosted manager keeps the original owner or group reference inside Studio. The independent worker receives only the explicit handoff. Accepting a task does not wake a second worker. A final reply or decline can wake the original hosted manager through the ordinary mailbox. The usual scheduler, Stop state, budget and grants govern work on that side. Sync never executes that worker.
+The signed SDK is the normal admission and delivery path for independent operators. See [signed work and dialogue](agent-peers.md). Studio cannot automatically wake a centrally hosted worker; a recipient chooses its next action locally.
 
 ## Privacy and recovery
 

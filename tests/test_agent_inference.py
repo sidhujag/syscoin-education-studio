@@ -11,7 +11,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_inference as ai, agent_models as models, org_expenses
-from tests import test_cloud_provider as http
+from tests import provider_fixtures as http
 
 
 PROMPT = "Which build failed?\nBuild 1 passed.\nBuild 2 failed. Retry after cache warmup.\nBuild 3 passed."

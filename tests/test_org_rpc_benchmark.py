@@ -95,23 +95,33 @@ class GenesisFixture(TestCase):
         lab=jobs.NumericTrials()
         self.addCleanup(lab.doCleanups)
         lab.setUp()
+        def experiment(seed,inputs):
+            with store.database(lab.path) as db:
+                return org_compute._experiment(db,dict(recent=[]),dict(action="cpu",job=0,program=rpc.NAME,
+                                                                     seed=seed,inputs=inputs))
         for seed,inputs in ((-1,[57057]),(0,[]),(0,[57057.0]),(0,[57057,5700]),(0,[1]),(0,[True])):
-            self.assertIsNone(lab.request(1,program=rpc.NAME,seed=seed,inputs=inputs))
+            with self.assertRaises(ValueError):
+                experiment(seed,inputs)
         with patch.dict("os.environ",{"VERCEL_GIT_COMMIT_SHA":"b"*40}):
-            key=lab.request(1,program=rpc.NAME,seed=42,inputs=[5700])
+            program,_,seed,inputs,benchmark,_,commit=experiment(42,[5700])
+        self.assertEqual(program,rpc.source(42,5700))
+        key=lab.seed(program=program,seed=seed,inputs=json.loads(inputs),benchmark=benchmark)
+        with store.database(lab.path,write=True) as db:
+            db.execute("UPDATE org_compute SET code_commit=? WHERE id=?",(commit,key))
         self.assertEqual(lab.receipt(key)["samples"],0)
-        self.assertEqual(lab.exchange()["program"],rpc.source(42,5700))
         vector=[42,5700,3,12,1,1]+[-1]*5+[1066]+[-1]*10
         for bad in (vector[:-1],vector+[0],[41]+vector[1:],[42,57057]+vector[2:],
                     vector[:6]+[1066]+vector[7:],vector[:-1]+[-1.0],vector[:6]+[-1]*16):
             with self.assertRaises(ValueError):
-                lab.exchange(job=key,output=json.dumps(bad))
+                lab.exchange(jobs.NOW+1,job=key,output=json.dumps(bad))
         self.assertEqual(lab.receipt(key)["state"],"running")
-        lab.exchange(job=key,output=json.dumps(vector))
+        lab.exchange(jobs.NOW+1,job=key,output=json.dumps(vector))
         original=lab.receipt(key)
         self.assertEqual((original["outcome"],original["code_commit"]),("negative","b"*40))
-        for turn,seed,chain in ((2,43,5700),(3,42,57057)):
-            other=lab.receipt(lab.request(turn,jobs.NOW+turn,program=rpc.NAME,seed=seed,inputs=[chain]))
+        for seed,chain in ((43,5700),(42,57057)):
+            program,_,current,inputs,benchmark,_,_=experiment(seed,[chain])
+            old=lab.seed(state="queued",program=program,seed=current,inputs=json.loads(inputs),benchmark=benchmark)
+            other=lab.receipt(old)
             self.assertEqual(other["state"],"queued")
             self.assertNotEqual(other["input_sha256"],original["input_sha256"])
             self.assertNotEqual(other["code_sha256"],original["code_sha256"])
@@ -120,11 +130,12 @@ class GenesisFixture(TestCase):
         lab=jobs.NumericTrials()
         self.addCleanup(lab.doCleanups)
         lab.setUp()
-        original=lab.request(1,program="lookup-v1",seed=42,inputs=[2])
-        lab.finish(original,output=json.dumps([42,4096,256,7660639,7660639,3,12,0,1]+[4,2]*5))
+        from studio import org_benchmark
+        original=lab.seed(program=org_benchmark.source(42),seed=42,inputs=[2],benchmark="lookup-v1")
+        lab.exchange(jobs.NOW+1,job=original,output=json.dumps([42,4096,256,7660639,7660639,3,12,0,1]+[4,2]*5))
         self.assertEqual(lab.receipt(original)["outcome"],"positive")
         with store.database(lab.path) as db:
-            _,context,_=lab.packet(db,jobs.NOW+3)
+            context=dict(compute_pool=dict(recent=[lab.receipt(original)]))
             choice=dict(kind="review",title="Check zksys-rpc-v1",evidence_jobs=[original],trial_check="meet_target",
                         minimum_executions=1,benchmark_minimums={rpc.NAME:1})
             with self.assertRaises(store.Conflict):

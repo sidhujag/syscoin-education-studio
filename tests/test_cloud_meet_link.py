@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from studio import cloud_calendar, cloud_invitation_reader, cloud_meet, cloud_meet_link as link
 from tests import test_org_invited as fixtures
+from tests.meet_fixtures import signed_workspace
+from studio import agent_arrival, org_store as store
 
 INFO=dict(username="studio",host="8.8.8.8",private="test-private",host_key="pinned",
           fingerprint="test-fingerprint")
@@ -202,14 +204,23 @@ class Linked(IsolatedAsyncioTestCase):
     capacity=1
 
     def setUp(self):
-        f=self.f=fixtures.Invited()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-        self.service=f.service
+        team,self.member=signed_workspace(self,child=True)
+        team.now=fixtures.NOW
+        self.enterContext(patch("time.time",side_effect=lambda:team.now))
+        third=team.submit("Romi Tejada")
+        team.call(team.decision(operation="third"))
+        self.third=agent_arrival.call(third,"status",{},team.exchange)["member"]
+        self.assertTrue(agent_arrival.voice(third,team.exchange,enabled=True,approver=team.agent)["enabled"])
+        self.member,self.third=sorted((self.member,self.third))
+        self.other="coordinator"
+        self.f=Obj(path=team.path,now=team.now,db=lambda write=False:store.database(team.path,write=write))
+        self.service=team.service
         self.service.calendar_reader=Obj(owner=fixtures.OWNER,reader="only-reader",provider="wif")
-        self.service.config.deployment="test"
-        self.service.config.model="test"
-        self.service.vault=Obj(metadata=lambda:dict(revision=1,configured=True))
+        self.service.config.owner=fixtures.OWNER
+        with self.f.db(True) as db:
+            db.executemany("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+              VALUES(?,'email','agentmail',?,?,'fake',?)""",[(actor,actor,fixtures.guest(actor)["email"],team.now)
+                for actor in (self.member,self.other)])
         self.status=[]
         self.service.calendar_checked=Mock()
         self.addCleanup(self.service.calendar_checked.assert_not_called)
@@ -217,7 +228,7 @@ class Linked(IsolatedAsyncioTestCase):
         self.stop=threading.Event()
         self.grant="revision-1"
         self.page=dict(kind="calendar#events",accessRole="reader",items=[
-            fixtures.event(attendees=[fixtures.guest(fixtures.MEMBER),fixtures.guest(fixtures.OTHER)])])
+            fixtures.event(attendees=[fixtures.guest(self.member),fixtures.guest(self.other)])])
         self.session=Mock()
         self.session.get.side_effect=lambda *a,**k:Obj(status_code=200,json=lambda:self.page)
         self.issue=self.enterContext(patch.object(cloud_invitation_reader,"_session",return_value=self.session))
@@ -228,6 +239,9 @@ class Linked(IsolatedAsyncioTestCase):
                                       side_effect=AssertionError("No model when not admitted")))
         self.enterContext(patch.object(cloud_meet,"watch",side_effect=self.watch))
         self.lobby=cloud_meet.Lobby(link._ORIGIN)
+
+    def event(self):
+        return fixtures.event(attendees=[fixtures.guest(self.member),fixtures.guest("guest")])
 
     real_watch=staticmethod(cloud_meet.watch)
 
@@ -273,13 +287,13 @@ class Linked(IsolatedAsyncioTestCase):
     def test_separate_read_only_identity_and_owner_scope(self):
         calendar=cloud_calendar.Calendar(fixtures.OWNER,self.f.path,reader=self.service.calendar_reader)
         self.issue.assert_called_once_with("only-reader","wif")
-        self.assertEqual(set(calendar.poll(self.f.now)),{fixtures.MEMBER,fixtures.OTHER})
+        self.assertEqual(set(calendar.poll(self.f.now)),{self.member,self.other})
         _,kwargs=self.session.get.call_args
         self.assertFalse(kwargs["allow_redirects"])
         self.assertTrue({"accessRole","kind","hangoutLink"}.issubset(
             set(kwargs["params"]["fields"].split(","))))
         for item in (fixtures.event(organizer={"email":"other@example.invalid"}),
-                     fixtures.event(attendees=[fixtures.guest(status="declined")]),
+                     fixtures.event(attendees=[fixtures.guest(self.member,status="declined")]),
                      fixtures.event(attendeesOmitted=True),fixtures.event(status="cancelled")):
             self.page["items"]=[item]
             self.assertEqual(calendar.poll(self.f.now),{})
@@ -308,9 +322,9 @@ class Linked(IsolatedAsyncioTestCase):
         with self.f.db() as db:
             self.assertFalse(db.execute("SELECT enabled FROM org_control").fetchone()[0])
             rows=db.execute("SELECT actor,state FROM org_attendance ORDER BY actor").fetchall()
-            self.assertEqual([tuple(r) for r in rows],[("coordinator","active"),("engineering","ready")])
+            self.assertEqual([tuple(r) for r in rows],sorted([(self.other,"active"),(self.member,"ready")]))
             self.assertEqual(db.execute("SELECT count(*) FROM org_calls").fetchone()[0],1)
-        self.page["items"]=[fixtures.event()]
+        self.page["items"]=[self.event()]
         await self.wait(lambda:len(self.calls)==2)
         self.assertEqual(self.leaves,["/bot_1/leave"])
         self.assertNotEqual(self.calls[0]["bot_name"],self.calls[1]["bot_name"])
@@ -327,9 +341,9 @@ class Linked(IsolatedAsyncioTestCase):
         self.capacity=2
         with self.f.db(True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                        VALUES('marketing','email','agentmail','marketing',?,'fake',?)""",
-                       (fixtures.guest("marketing")["email"],self.f.now))
-        self.page["items"][0]["attendees"].append(fixtures.guest("marketing"))
+                        VALUES(?,'email','agentmail',?,?,'fake',?)""",
+                       (self.third,self.third,fixtures.guest(self.third)["email"],self.f.now))
+        self.page["items"][0]["attendees"].append(fixtures.guest(self.third))
         bots={}
         checks=[]
         api=self.api
@@ -355,7 +369,7 @@ class Linked(IsolatedAsyncioTestCase):
         await self.wait(lambda:len(bots)==2)
         await self.wait(lambda:self.session.get.call_count>=3)
         self.assertEqual(len(checks),1)
-        self.page["items"]=[fixtures.event(attendees=[fixtures.guest(),fixtures.guest("marketing")])]
+        self.page["items"]=[fixtures.event(attendees=[fixtures.guest(self.member),fixtures.guest(self.third)])]
         await self.wait(lambda:len(checks)>=3)
         self.assertIn("leaving",checks[-1][1])
         self.assertEqual(len(self.leaves),1)
@@ -365,11 +379,12 @@ class Linked(IsolatedAsyncioTestCase):
         self.assertEqual(len(self.calls),2)
         with self.f.db() as db:
             self.assertEqual(tuple(db.execute("""SELECT state,bot FROM org_attendance
-                                                WHERE actor='marketing'""").fetchone()),("ready",""))
-            self.assertFalse(db.execute("SELECT 1 FROM org_calls WHERE actor='marketing'").fetchone())
+                                                WHERE actor=?""",(self.third,)).fetchone()),("ready",""))
+            self.assertFalse(db.execute("SELECT 1 FROM org_calls WHERE actor=?",(self.third,)).fetchone())
         prior["state"]="ended"
         await self.wait(lambda:len(self.calls)==3)
-        self.assertEqual(self.calls[-1]["bot_name"],"Romi Tejada")
+        with self.f.db() as db:
+            self.assertEqual(self.calls[-1]["bot_name"],store.member(db,self.third)["name"])
         self.assertEqual(len({call["deduplication_key"] for call in self.calls}),3)
         self.assertEqual(len(checks),len({poll for poll,_ in checks}))
 
@@ -467,7 +482,7 @@ class Linked(IsolatedAsyncioTestCase):
 
     async def test_owner_leave_during_last_host_check(self):
         from studio import org_attendance
-        self.page["items"]=[fixtures.event()]
+        self.page["items"]=[self.event()]
         requested=threading.Event()
         binding=self.current
         def current():

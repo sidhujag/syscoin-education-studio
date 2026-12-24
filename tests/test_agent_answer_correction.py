@@ -198,7 +198,7 @@ class Voice(TestCase):
         fixture.ask("Use Cherry for the compiler instead.", reply_to=answer)
         fixture.ask("Please discuss compiler testing.")
         instructions = fixture.start()
-        self.assertEqual(fixture.requests(), [dict(type="recall", ids=[question])])
+        self.assertEqual(fixture.requests(), [])
         self.assertNotIn(live.LESSON, instructions)
         self.assertIn(fixture.call.secret, instructions)
 

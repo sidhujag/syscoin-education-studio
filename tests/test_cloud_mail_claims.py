@@ -1,300 +1,252 @@
-"""Real local worker, SQLite and adapters. The provider and grants stay in memory."""
+"""Signed inbox approvals retain one provider client ID/lease across loss and revocation."""
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Event
-from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from tests.hosted_fixture import authorize
-from studio import cloud_mail, org_botsinbox, org_mail, org_mailbox, org_store as store
+from studio import cloud_mail, org_botsinbox, org_mail, org_store as store
+from tests import seeded_roster, test_app_worker_mail as fixture
 
 
 class Claims(TestCase):
     def setUp(self):
-        self.enterContext(patch("socket.getaddrinfo",side_effect=AssertionError("Offline fixture")))
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"test.db"
-        self.now=1_800_000_000
-        self.keys={}
-        self.boxes={}
-        self.posts=[]
-        self.before_list=self.before_accept=self.after_accept=None
-        self.enterContext(patch.object(cloud_mail,"_key",side_effect=lambda _,p,r:self.keys[p,r]))
-        self.enterContext(patch.object(org_mail,"_request",side_effect=self.provider))
-        self.enterContext(patch.object(org_botsinbox,"read",side_effect=lambda key,ident,**kw:
-            dict(account_id=ident,handle=kw["expected"],items=[])))
-        self.restart()
-        with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
-        self.grant(1)
-        self.ask("protocol")
+        self.h=h=fixture.WorkerMail()
+        self.addCleanup(h.doCleanups)
+        h.setUp()
+        self.now=lambda:h.f.now
+        self.path=h.f.path
+        self.actor="coordinator"
+        self.clients=[]
+        self.reads=[]
+        self.before=self.after=None
+        self.remote=h.remote.copy()
+        self.provider=self.enterContext(patch.object(org_mail,"_request",side_effect=self.send))
+        self.vault=self.enterContext(patch.object(cloud_mail,"_key",return_value=fixture.fixture.KEY))
 
-    def grant(self,revision,tenant="first",slot="botsinbox"):
-        self.keys[slot,revision]=tenant
-        cloud_mail.configure(self.path,slot,revision,bool(tenant),self.now)
+    def approve(self,hours=24):
+        item=self.h.option("provision")
+        return self.h.call("open_inbox",selection=item["selection"],confirm=True,hours=hours)["id"]
 
-    def ask(self,actor):
-        with store.database(self.path,write=True) as db:
-            body="Please get an inbox for "+actor
-            q=store.event(db,self.now,"owner","message","Question",body,peer="coordinator",notify=True)
-            context=dict(messages=[dict(id=q,kind="message",sender="owner",body=body)])
-            result=org_mailbox.request(db,"coordinator",self.now,context,dict(inbox_for=actor,inbox_question=q))
-            self.assertIn("queued",result)
-
-    def provider(self,host,tenant,path,*,body=None):
-        self.assertEqual((host,path),(org_botsinbox.HOST,"/v0/inboxes"))
-        boxes=self.boxes.setdefault(tenant,[])
-        if body is None:
-            if self.before_list:
-                self.before_list()
-            return dict(inboxes=list(boxes))
-        address=body["local_part"]+"@botsinbox.com"
-        self.posts.append((tenant,address))
-        if self.before_accept:
-            self.before_accept()
-        row=dict(id="box-"+str(len(self.posts)),address=address,active=True)
-        boxes.append(row)
-        if self.after_accept:
-            self.after_accept()
-        return row
-
-    def restart(self):
-        store.init(self.path,self.now)
-        self.service=SimpleNamespace(swarm=SimpleNamespace(db_path=self.path,org_shutdown=Event()))
-        authorize(self.service.swarm,self.now,lambda *a,**kw:self.fail("Unexpected model call"))
-
-    def rows(self,sql):
-        with store.database(self.path) as db:
-            return [tuple(r) for r in db.execute(sql)]
+    def send(self,host,key,path,*,params=None,body=None,before_send=None):
+        self.assertEqual((host,key),(org_mail.HOST,fixture.fixture.KEY))
+        if path=="/v0/inboxes":
+            self.clients.append(body["client_id"])
+            if self.before:
+                self.before()
+            self.remote.update(client_id=body["client_id"])
+            if self.after:
+                self.after()
+            return self.remote
+        self.reads.append(path)
+        if path.endswith("/messages"):
+            return {"messages":[]}
+        return self.remote
 
     def tick(self,delta=0):
-        self.now+=delta
-        cloud_mail.tick(self.service,clock=lambda:self.now)
+        self.h.f.now+=delta
+        cloud_mail.tick(self.h.s,clock=self.now)
+
+    def rows(self,sql,*args):
+        with store.database(self.path) as db:
+            return [tuple(r) for r in db.execute(sql,args)]
 
     def verified(self):
-        self.assertEqual(len(self.posts),1)
-        self.assertEqual(self.rows("SELECT member_id,handle FROM org_accounts"),[("protocol",self.posts[0][1])])
-        for table in ("org_mail_requests","org_mail_permits","org_inbox_receipts"):
-            self.assertFalse(self.rows("SELECT * FROM "+table))
-        updates=self.rows("SELECT body FROM org_events WHERE title='Inbox update'")
-        self.assertEqual(sum(self.posts[0][1] in row[0] for row in updates),1)
+        self.assertEqual(self.h.worker("mail_status")["data"]["status"],"verified")
+        self.assertEqual(len(set(self.clients)),1)
+        self.assertFalse(self.rows("SELECT * FROM org_mail_requests"))
 
     def test_standby_cannot_provision_or_poll_and_active_worker_still_reads(self):
-        swarm=self.service.swarm
-        with patch.object(swarm,"org_deployment","other",create=True):
-            self.tick()
-            cloud_mail._key.assert_not_called()
-            self.assertIsNone(cloud_mail._reserve(swarm,self.now))
-            self.assertFalse(self.rows("SELECT * FROM org_mail_requests"))
+        self.approve()
+        prior=self.h.s.swarm.org_deployment
+        self.h.s.swarm.org_deployment="wrong-release"
+        self.tick(1)
+        self.vault.assert_not_called()
+        self.assertFalse(self.clients)
+        self.h.s.swarm.org_deployment=prior
         self.tick()
         self.verified()
-        original=self.rows("SELECT * FROM org_accounts")
-        org_botsinbox.read.reset_mock()
-        cloud_mail._key.reset_mock()
-        for field,value in (("org_deployment","other"),("org_parallelism",8),("org_api_model","wrong")):
-            with self.subTest(field=field),patch.object(swarm,field,value,create=True):
-                self.tick(700)
-                self.assertEqual(self.rows("SELECT * FROM org_accounts"),original)
-                org_botsinbox.read.assert_not_called()
-                cloud_mail._key.assert_not_called()
+        self.provider.reset_mock()
+        self.vault.reset_mock()
+        self.h.s.swarm.org_deployment="older-release"
+        self.tick(700)
+        self.provider.assert_not_called()
+        self.vault.assert_not_called()
+        self.h.s.swarm.org_deployment=prior
         self.tick()
-        org_botsinbox.read.assert_called_once()
-        self.assertEqual(len(self.posts),1)
+        self.assertEqual(self.clients,[self.clients[0]])
+        self.assertTrue(self.provider.called)
 
-    def test_deployment_change_during_list_prevents_create_and_stale_read_commit(self):
-        def handover():
-            with store.database(self.path,write=True) as db:
-                db.execute("UPDATE org_api_capacity SET deployment='next'")
-        self.before_list=handover
-        self.tick()
-        self.assertEqual(self.posts,[])
-        self.before_list=None
-        self.service.swarm.org_deployment="next"
+    def test_deployment_change_during_create_prevents_old_commit(self):
+        self.approve()
+        prior=self.h.s.swarm.org_deployment
+        self.after=lambda:setattr(self.h.s.swarm,"org_deployment","wrong-release")
+        self.tick(1)
+        self.assertFalse(self.rows("SELECT * FROM org_accounts"))
+        self.assertEqual(len(self.clients),1)
+        self.assertFalse(self.reads)
+        self.after=None
+        self.h.s.swarm.org_deployment=prior
         self.tick()
         self.verified()
-        initial=self.rows("SELECT * FROM org_accounts")
-        def read(key,ident,**kw):
-            kw["check"]()
-            with store.database(self.path,write=True) as db:
-                db.execute("UPDATE org_api_capacity SET deployment='final'")
-            with self.assertRaises(ValueError):
-                kw["check"]()
-            return dict(account_id=ident,handle=kw["expected"],items=[])
-        with patch.object(org_botsinbox,"read",side_effect=read) as attempted:
-            self.tick(700)
-            attempted.assert_called_once()
-        self.assertEqual(self.rows("SELECT * FROM org_accounts"),initial)
-        self.service.swarm.org_deployment="final"
-        self.tick()
-        self.assertEqual(self.rows("SELECT checked_at FROM org_accounts"),[(self.now,)])
 
     def test_live_claim_survives_renewal_until_the_original_returns(self):
+        self.approve()
         sent,release=Event(),Event()
         def wait():
             sent.set()
-            self.assertTrue(release.wait(10))
-        self.before_accept=wait
+            self.assertTrue(release.wait(5))
+        self.before=wait
         with ThreadPoolExecutor(1) as pool:
-            first=pool.submit(self.tick)
+            first=pool.submit(self.tick,1)
             try:
-                self.assertTrue(sent.wait(5))
+                self.assertTrue(sent.wait(3))
                 lease=self.rows("SELECT client_id,attempt,next_at FROM org_mail_requests")
-                self.grant(2)
+                self.h.configure(2)
+                self.approve()
                 self.tick(1)
                 self.assertEqual(self.rows("SELECT client_id,attempt,next_at FROM org_mail_requests"),lease)
-                self.assertEqual(len(self.posts),1)
+                self.assertEqual(len(self.clients),1)
             finally:
                 release.set()
             first.result(5)
         self.assertFalse(self.rows("SELECT * FROM org_accounts"))
-        self.restart()
+        self.before=None
         self.tick()
         self.verified()
 
     def test_old_callback_cannot_release_a_replacement_lease(self):
+        self.approve()
         sent,release,checking,resume=Event(),Event(),Event(),Event()
         def wait():
-            sent.set()
-            self.assertTrue(release.wait(10))
-        def read():
-            checking.set()
-            self.assertTrue(resume.wait(10))
-        self.before_accept=wait
+            if len(self.clients)==1:
+                sent.set(); self.assertTrue(release.wait(5))
+            else:
+                checking.set(); self.assertTrue(resume.wait(5))
+        self.before=wait
         with ThreadPoolExecutor(2) as pool:
-            first=pool.submit(self.tick)
+            first=pool.submit(self.tick,1)
             try:
-                self.assertTrue(sent.wait(5))
-                self.before_list=read
+                self.assertTrue(sent.wait(3))
                 second=pool.submit(self.tick,181)
-                self.assertTrue(checking.wait(5))
+                self.assertTrue(checking.wait(3))
                 lease=self.rows("SELECT attempt FROM org_mail_requests")
                 release.set()
                 first.result(5)
                 self.assertEqual(self.rows("SELECT attempt FROM org_mail_requests"),lease)
-                self.assertIsNone(cloud_mail._reserve(self.service.swarm,self.now))
+                self.assertFalse(self.rows("SELECT * FROM org_accounts"))
             finally:
-                release.set()
-                resume.set()
+                release.set(); resume.set()
             second.result(5)
         self.verified()
 
-    def test_lost_post_and_delayed_visibility_survive_expiry_and_restart(self):
-        pending=[]
-        def timeout():
-            pending.append(self.boxes["first"].pop())
-            self.now+=3
-            self.grant(2)
-            self.now+=7
-            raise TimeoutError
-        self.after_accept=timeout
-        self.tick()
-        self.after_accept=None
-        for delta in (5,181,3601,86400):
-            self.restart()
-            self.tick(delta)
-            self.assertEqual(len(self.posts),1)
-            self.assertFalse(self.rows("SELECT * FROM org_accounts"))
-            self.assertEqual(self.rows("SELECT enabled FROM org_mail_pool"),[(1,)])
-        self.boxes["first"].extend(pending)
-        self.tick(3601)
-        self.verified()
-
-    def test_withdrawal_and_changed_tenant_do_not_clone_the_alias(self):
-        def withdraw():
-            self.grant(2,None)
-            raise OSError
-        self.after_accept=withdraw
-        self.tick()
-        self.after_accept=None
-        self.restart()
-        self.tick(3601)
-        self.assertFalse(self.rows("SELECT * FROM org_accounts"))
-        self.grant(3,"second")
-        self.tick()
-        self.assertEqual(self.boxes["second"],[])
-        self.assertFalse(self.rows("SELECT * FROM org_accounts"))
-        self.grant(4,None)
-        self.now+=30
-        self.grant(5)
-        self.tick()
-        self.tick(1)
-        self.verified()
-        self.assertEqual(self.rows("SELECT cursor FROM org_accounts"),[(self.now,)])
-
-    def test_another_member_can_use_a_separate_grant_during_recovery(self):
+    def test_lost_post_does_not_extend_expired_owner_approval(self):
+        self.approve(hours=1)
         def lost():
             raise TimeoutError
-        self.after_accept=lost
-        self.tick()
-        self.after_accept=None
-        self.grant(1,"second","botsinbox:auxpow")
-        self.ask("auxpow")
-        self.tick()
-        self.tick(3601)
-        self.assertEqual([p[0] for p in self.posts],["first","second"])
-        self.assertCountEqual(self.rows("SELECT member_id,provider FROM org_accounts"),
-                              [("protocol","botsinbox"),("auxpow","botsinbox:auxpow")])
-
-    def test_unspent_permission_survives_interruption_before_dispatch(self):
-        def grant_changes_during_listing():
-            self.grant(2,None)
-        self.before_list=grant_changes_during_listing
-        self.tick()
-        self.assertFalse(self.posts)
-        self.restart()
-        self.grant(3,"second")
-        self.before_list=None
+        self.after=lost
         self.tick(1)
-        self.assertEqual(self.posts[0][0],"second")
+        self.after=None
+        self.assertEqual(len(self.clients),1)
+        self.tick(3600)
+        self.tick(86400)
+        self.assertEqual(len(self.clients),1)
+        self.assertFalse(self.rows("SELECT * FROM org_accounts"))
+        seeded_roster.init(self.path,self.now())
+        self.approve()
+        self.tick()
         self.verified()
 
-    def test_legacy_unknown_creation_reconciles_only(self):
-        # A request left by an older release has no evidence that it was unsent.
-        with store.database(self.path,write=True) as db:
-            db.execute("INSERT INTO org_mail_requests VALUES('protocol','botsinbox',?,'Flint','',0)",("a"*32,))
-        self.tick()
-        self.assertFalse(self.posts)
-        self.assertTrue(self.rows("SELECT * FROM org_mail_requests"))
-        self.boxes["first"]=[dict(id="imported",address="flint-"+"a"*20+"@botsinbox.com",active=True)]
-        self.tick(3601)
-        self.assertFalse(self.posts)
-        self.assertEqual(self.rows("SELECT account_id FROM org_accounts"),[("imported",)])
+    def test_another_signed_member_can_use_a_separate_grant_during_recovery(self):
+        from studio import agent_arrival
+        other,member=self.h.place_other()
+        slot="agentmail:"+member
+        cloud_mail.configure(self.path,slot,1,True,self.now())
+        choices=self.h.call("inboxes")["items"]
+        for actor in (self.actor,member):
+            selection=next(row["selection"] for row in choices if row["seat"]==actor)
+            self.h.call("open_inbox",selection=selection,confirm=True)
+        clients={}
+        attempts=[]
+        def backend(host,key,path,*,body=None,**other):
+            self.assertEqual(host,org_mail.HOST)
+            if body:
+                client=body["client_id"]
+                attempts.append(client)
+                if len(attempts)==1:
+                    raise TimeoutError
+                if client not in clients:
+                    suffix=str(len(clients))
+                    clients[client]=dict(client_id=client,inbox_id="mailbox"+suffix+"@provider.invalid",
+                                         email="member"+suffix+"@example.invalid")
+                return clients[client]
+            return next(value for value in clients.values() if path.endswith(value["inbox_id"].replace("@","%40")))
+        with patch.object(org_mail,"_request",side_effect=backend):
+            self.tick(1)
+            self.tick()
+            self.assertEqual(len(attempts),2)
+            self.assertNotEqual(attempts[0],attempts[1])
+            # The blocked independent first seat's earlier provider lease is
+            # retained while the other seat completes; no forced retry.
+            self.assertEqual(len(self.rows("SELECT * FROM org_accounts")),1)
+            self.assertEqual(self.rows("SELECT client_id FROM org_mail_requests"),[(attempts[0],)])
+            self.tick(3600)
+            self.assertEqual(attempts,[attempts[0],attempts[1],attempts[0]])
+        self.assertCountEqual(self.rows("SELECT member_id,provider FROM org_accounts"),
+                              [(self.actor,self.h.slot),(member,slot)])
 
-    def test_changed_grant_after_definite_capacity_refusal_can_still_provision(self):
-        def refused():
-            self.grant(2,"second")
-            raise org_mail.MailCapacity
-        self.before_accept=refused
-        self.tick()
-        self.assertFalse(self.rows("SELECT * FROM org_accounts"))
-        self.assertFalse(self.boxes["first"])
-        self.before_accept=None
-        self.restart()
+    def test_key_rotation_needs_fresh_owner_approval(self):
+        self.approve()
+        self.after=lambda:self.h.configure(2)
         self.tick(1)
-        self.assertEqual([key for key,_ in self.posts],["first","second"])
-        self.assertEqual(self.posts[0][1],self.posts[1][1])
-        self.assertEqual(self.rows("SELECT handle FROM org_accounts"),[(self.posts[1][1],)])
-        self.assertFalse(self.rows("SELECT * FROM org_mail_permits"))
+        self.after=None
+        self.assertFalse(self.rows("SELECT * FROM org_accounts"))
+        self.tick(4000)
+        self.assertEqual(len(self.clients),1)
+        self.approve()
+        self.tick()
+        self.verified()
+
+    def test_legacy_botsinbox_unknown_creation_cannot_dispatch_without_supported_signed_inbox(self):
+        self.h.configure(2,False)
+        with store.database(self.path,write=True) as db:
+            # Explicit old unresolved alias and provider pool grant only.
+            db.execute("INSERT INTO org_mail_requests VALUES(?,?,?,?,?,?)",
+                       (self.actor,"botsinbox","a"*32,"Old alias","",0))
+        cloud_mail.configure(self.path,"botsinbox",1,True,self.now())
+        choices=self.h.owner(action="catalog")["items"]
+        self.assertFalse(choices)
+        self.tick(3601)
+        self.vault.assert_not_called()
+        self.provider.assert_not_called()
+        self.assertEqual(self.rows("SELECT client_id FROM org_mail_requests"),[("a"*32,)])
+
+    def test_definite_capacity_refusal_requires_new_owner_approval(self):
+        self.approve()
+        def refused():
+            raise org_mail.MailCapacity
+        self.before=refused
+        self.tick(1)
+        self.before=None
+        self.assertEqual(len(self.clients),1)
+        self.assertFalse(self.rows("SELECT * FROM org_accounts"))
+        self.tick(3601)
+        self.assertEqual(len(self.clients),1)
+        self.h.configure(2)
+        self.approve()
+        self.tick()
+        self.assertEqual(len(self.clients),2)
+        self.assertEqual(self.h.worker("mail_status")["data"]["status"],"verified")
 
     def test_agentmail_keeps_its_stable_client_id_retry_protocol(self):
-        self.grant(1,"other","agentmail")
-        with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_enrollment SET plan='agentmail' WHERE member_id='protocol'")
-        clients=[]
-        def submit(host,tenant,path,*,body=None):
-            self.assertEqual((host,tenant),(org_mail.HOST,"other"))
-            if body:
-                clients.append(body["client_id"])
-                if len(clients)==1:
-                    raise TimeoutError
-            return dict(inbox_id="verified",email="inbox@example.invalid",client_id=clients[-1])
-        with patch.object(org_mail,"_request",side_effect=submit),patch.object(org_mail,"read",
-                return_value=dict(account_id="verified",handle="inbox@example.invalid",items=[])):
-            self.tick()
-            self.restart()
-            self.tick(3599)
-            self.assertEqual(len(clients),1)
-            self.tick(1)
-        self.assertEqual(clients,[clients[0],clients[0]])
-        self.assertEqual(self.rows("SELECT provider FROM org_accounts"),[("agentmail",)])
+        self.approve()
+        def lost():
+            if len(self.clients)==1:
+                raise TimeoutError
+        self.after=lost
+        self.tick(1)
+        seeded_roster.init(self.path,self.now())
+        self.tick(3599)
+        self.assertEqual(len(self.clients),1)
+        self.tick(1)
+        self.assertEqual(len(self.clients),2)
+        self.verified()

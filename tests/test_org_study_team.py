@@ -147,57 +147,46 @@ class TeamJourney(TestCase):
             self.assertEqual(item["collaborators"],["spanish-glossary"])
             self.assertFalse(item["verified"] or item["reviewers"] or item["assigned_reviewers"])
 
-    def test_staff_chooses_a_lead_and_teammate_across_cold_workers(self):
-        h=agents.HostedStudy()
-        self.addCleanup(h.doCleanups)
-        h.setUp()
-        owner=h.f
+    def test_historical_study_lead_and_teammate_across_cold_reads(self):
+        from tests import seeded_roster
+        f=fixtures.Onboarding()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        owner=f.f
         author,lead,helper="spanish-examples","community-spanish","spanish-glossary"
-        with store.database(h.path,write=True) as db:
-            org_chat.change(db,h.now,dict(action="create_group",title="Guide review",members=[author,helper]))
-        prior,trial=owner.viewers[:6],owner.viewers[6:]
-        control=owner.invite(prior[0])
-        h.outcomes(prior,control,2)
-        owner.now=h.start_day=agents.NOW+14*store.DAY
-        h.project=owner.invite(trial[0],baseline=control)
-        saw=[]
-        def choose(actor,info):
-            if actor==helper and (plan:=info.get("collaboration")):
-                self.assertEqual(plan["cases"],METHOD["cases"])
-                self.assertEqual(plan["lead_id"],lead)
-                saw.append(plan["status"])
-            if task:=info.get("task"):
-                self.assertEqual(task["collaborators"],[helper])
-                self.assertEqual(task["tools"],METHOD["tools"])
-                if task["step"]=="start":
-                    self.assertFalse({author,lead,helper}.intersection(task["candidates"]))
-                return h.choose(actor,info)
-            if actor==author and info.get("cohorts") and not h.moves:
-                self.assertTrue({lead,helper}.issubset(info["teammates"]))
-                return dict(h.choose(actor,info),consequential=False,lead_id=lead,collaborators=[helper],**METHOD)
-            return "none"
-        h.pick=choose
-        h.run_turns(0,50)
-        with store.database(h.path) as db:
-            row,=studies.view(db,h.now)
-            reviewer,=row["assigned_reviewers"]
-            self.assertNotIn(reviewer,(author,lead,helper))
-            self.assertEqual(row["status"],"running")
-            self.assertFalse(experiments.due(db,h.now))
-        owner.now=h.now+1
-        h.outcomes(trial,h.project,5)
-        for day in (7,14):
-            owner.now=h.now=h.start_day+day*store.DAY
-            h.restart()
-            h.run_turns(day,60)
-        h.restart()
-        with store.database(h.path) as db:
-            kept,=studies.view(db,h.now)
-            self.assertTrue(kept["verified"] and kept["shared"])
-            self.assertEqual(kept["status"],"kept")
-            self.assertIsNone(kept["spend_micros"])
-            self.assertIn("running",saw)
-            self.assertEqual([(a,b) for a,b,t in h.moves],[(author,"propose"),(lead,"start"),
-                             (reviewer,"review"),(lead,"decide")])
+        with store.database(owner.path,write=True) as db:
+            org_chat.change(db,owner.now,dict(action="create_group",title="Guide review",members=[author,helper]))
+        control,people=owner.viewers[:6],owner.viewers[6:]
+        previous=owner.invite(control[0])
+        f.period(control,previous,completions=2,resolved=3,returns=1)
+        owner.now+=7*store.DAY
+        subject=owner.invite(people[0],baseline=previous)
+        design=dict(agents.DESIGN,source="community",subject=subject,budget_micros=None,
+                    lead_id=lead,collaborators=[helper],consequential=False,**METHOD)
+        for field in ("action","baseline","baseline_ref","direction"):
+            design.pop(field,None)
+        proposed=f.action(author,"propose",**design)
+        self.assertEqual((proposed["lead_id"],proposed["collaborators"]),(lead,[helper]))
+        self.assertEqual(proposed["tools"],METHOD["tools"])
+        reviewer="protocol-research"
+        for actor in (author,helper):
+            with self.assertRaises(PermissionError):
+                f.action(actor,"start",proposed,reviewers=[reviewer])
+        running=f.action(lead,"start",proposed,reviewers=[reviewer])
+        self.assertNotIn(reviewer,(author,lead,helper))
+        f.period(people,subject,completions=5,resolved=5,returns=4)
+        owner.now=running["end"]
+        seeded_roster.init(owner.path,owner.now)
+        with store.database(owner.path) as db:
+            row=studies.get(db,owner.now,running["id"])
+            self.assertEqual(row["status"],"review")
+            self.assertEqual(row["method_digest"],proposed["method_digest"])
+        reviewed=f.action(reviewer,"review",row,decision="verify",receipt=row["receipt"],
+                          evidence_ref="historical-independent-review",reason="Checked matching reports.")
+        kept=f.action(lead,"decide",reviewed,**fixtures.LEARN)
+        self.assertTrue(kept["verified"] and kept["shared"])
+        self.assertEqual(kept["status"],"kept")
+        self.assertIsNone(kept["spend_micros"])
+        with store.database(owner.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_milestones").fetchone())
-            self.assertNotIn("Private credit",str(h.snapshots))

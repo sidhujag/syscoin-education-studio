@@ -7,6 +7,7 @@ from unittest import SkipTest, TestCase
 from unittest.mock import patch
 
 from studio import cloud_voice, org_spoken, org_store as store
+from tests import seeded_roster
 
 if not find_spec("agents"):
     raise SkipTest("Session profiles need the hosted Agents SDK.")
@@ -16,7 +17,7 @@ class VoiceLanguage(TestCase):
     def test_no_history_does_not_suggest_a_previous_conversation(self):
         path=Path(self.enterContext(TemporaryDirectory()))/"org.db"
         now=1800000000
-        store.init(path,now=now)
+        seeded_roster.init(path,now=now)
         with store.database(path) as db:
             for actor, in db.execute("SELECT id FROM org_members WHERE active"):
                 profile=cloud_voice.setup(db,store.member(db,actor),now,"offline")
@@ -28,84 +29,67 @@ class VoiceLanguage(TestCase):
                 self.assertIn("No prior dialogue is attached",profile["instructions"])
                 self.assertIn("search_studio",profile["instructions"])
 
-    def test_new_private_call_retains_earlier_sources_without_assigning_them_to_today(self):
+    def archive(self,db,actor,now,ticket,channel,role,words):
+        org_spoken.install(db)
+        who=store.member(db,actor)
+        ident=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
+            remote,deployment,room,finished) VALUES(?,?,?,?,?,?,'ended',1,'historical','test',?,?)""",
+            (ticket,actor,channel,who["sector"],now,now+1,"room-old" if channel=="Meet" else "",now+1)).lastrowid
+        call=db.execute("SELECT * FROM org_calls WHERE id=?",(ident,)).fetchone()
+        return call,who,dict(id="item",role=role,**{"from":0,"to":400},text=words)
+
+    def test_historical_sources_remain_attributed_but_never_feed_new_private_call(self):
         path=Path(self.enterContext(TemporaryDirectory()))/"org.db"
         now=1800000000
-        store.init(path,now=now)
-        service=SimpleNamespace(swarm=SimpleNamespace(db_path=path),
-            config=SimpleNamespace(model="offline",deployment="test"),
-            vault=SimpleNamespace(metadata=lambda:dict(revision=1,configured=True)))
+        seeded_roster.init(path,now=now)
         actor="engineering"
-        clock=self.enterContext(patch.object(cloud_voice,"time",wraps=cloud_voice.time))
-        clock.time.return_value=now
-        for i,(room,role,words) in enumerate([("","assistant","I suggested the launch theme."),
-                    ("meeting","user","I prefer the green logo."),("","user","Could you review the guide?")]):
-            ticket=f"local-test-call-number-{i}"
-            clock.time.return_value=now+i*100
-            profile,_=cloud_voice.reserve(service,actor,ticket,room=room)
-            if i==0:
-                self.assertEqual([i["role"] for i in profile["input"]],["developer"])
-            cloud_voice.mark_live(service,ticket,"offline")
-            with store.database(path,write=True) as db:
-                call,who=cloud_voice.current(db,service,ticket,clock.time())
-                org_spoken.write(db,call,who,[{"id":"item","role":role,"from":0,"to":400,"text":words}],clock.time()+1)
-            cloud_voice.end(service,ticket)
-        store.init(path,now=now+86400)
-        clock.time.return_value=now+86400
-        profile,_=cloud_voice.reserve(service,actor,"local-test-call-after-restart")
-        lines=[item["content"][0]["text"] for item in profile["input"]]
-        self.assertEqual([x["role"] for x in profile["input"]],["assistant","user","user","developer"])
-        self.assertIn("casual hello",lines[-1])
-        self.assertIn("Earlier Studio call · you",lines[0])
-        self.assertIn("Earlier Meet · unidentified participant",lines[1])
-        self.assertIn("Earlier Studio call · owner",lines[2])
-        self.assertIn("Could you review the guide?",lines[2])
-        self.assertIn("new call",profile["instructions"])
-        self.assertNotIn("Pick up from your latest conversation",profile["instructions"])
-        self.assertIn("earlier questions",profile["instructions"])
-        self.assertIn("your own words",profile["instructions"])
+        with store.database(path,write=True) as db:
+            for i,(channel,role,words) in enumerate([("Studio call","assistant","I suggested the launch theme."),
+                    ("Meet","user","I prefer the green logo."),("Studio call","user","Could you review the guide?")]):
+                call,who,line=self.archive(db,actor,now+i*100,f"old-ticket-{i}",channel,role,words)
+                self.assertEqual(org_spoken.write(db,call,who,[line],now+i*100+1),1)
+        seeded_roster.init(path,now=now+86400)
         with store.database(path) as db:
-            self.assertEqual(cloud_voice.setup(db,store.member(db,actor),clock.time(),"offline",shared=True)["input"],[])
-            other=cloud_voice.setup(db,store.member(db,"marketing"),clock.time(),"offline")["input"]
-            self.assertEqual([x["role"] for x in other],["developer"])
-            self.assertIn("first known private exchange",str(other))
+            who=store.member(db,actor)
+            archived=org_spoken.history(db,actor,now+86400)
+            self.assertIn("Could you review the guide?",str(archived))
+            self.assertIn("Meet",str(archived))
+            self.assertIn("I suggested the launch theme.",str(archived))
+            self.assertFalse(org_spoken.history(db,"marketing",now+86400))
+            profile=cloud_voice.setup(db,who,now+86400,"offline",private_transcript=True)
+            self.assertEqual([x["role"] for x in profile["input"]],["developer"])
+            self.assertIn("No previous Studio dialogue",profile["instructions"])
+            for secret in ("launch theme","green logo","review the guide"):
+                self.assertNotIn(secret,str(profile))
+            self.assertEqual(cloud_voice.setup(db,who,now+86400,"offline",shared=True)["input"],[])
 
-    def test_draft_is_private_context_after_redial_and_never_spoken_evidence(self):
+    def test_historical_draft_never_spoken_evidence_or_new_private_context(self):
         from studio import org_voice_recall
         path=Path(self.enterContext(TemporaryDirectory()))/"org.db"
         now=1800000000
-        store.init(path,now=now)
-        service=SimpleNamespace(swarm=SimpleNamespace(db_path=path),
-            config=SimpleNamespace(model="offline",deployment="test"),
-            vault=SimpleNamespace(metadata=lambda:dict(revision=1,configured=True)))
+        seeded_roster.init(path,now=now)
         actor="engineering"
-        self.enterContext(patch.object(cloud_voice,"time",wraps=cloud_voice.time)).time.return_value=now
-        for room in ("","meeting"):
-            ticket="local-test-draft-call-"+room
-            cloud_voice.reserve(service,actor,ticket,room=room)
-            cloud_voice.mark_live(service,ticket,"offline")
-            with store.database(path,write=True) as db:
-                call,who=cloud_voice.current(db,service,ticket,now)
-                line={"id":"answer","role":"draft","from":0,"to":400,"text":"All set."}
+        with store.database(path,write=True) as db:
+            for i,channel in enumerate(("Studio call","Meet")):
+                call,who,line=self.archive(db,actor,now,f"historical-draft-{i}",channel,"draft","All set.")
                 self.assertEqual(org_spoken.write(db,call,who,[line],now),1)
                 self.assertEqual(org_spoken.write(db,call,who,[line],now),0)
                 with self.assertRaises(store.Conflict):
                     org_spoken.write(db,call,who,[dict(line,role="assistant")],now)
-            cloud_voice.end(service,ticket)
-        store.init(path,now=now+60)
+        seeded_roster.init(path,now=now+60)
         with store.database(path) as db:
             history=org_spoken.history(db,actor,now+60)
             self.assertEqual([(r["role"],r["playback"]) for r in history],[("assistant","unconfirmed")]*2)
             self.assertEqual(org_voice_recall.rows(db,actor,now+60),[])
-            member=store.member(db,actor)
-            private=cloud_voice.setup(db,member,now+60,"offline")
-            self.assertIn("[Voice draft, playback unconfirmed] All set.",str(private["input"]))
-            self.assertNotIn("All set.",str(cloud_voice.setup(db,member,now+60,"offline",shared=True)))
+            who=store.member(db,actor)
+            for shared in (False,True):
+                private=cloud_voice.setup(db,who,now+60,"offline",shared=shared,private_transcript=True)
+                self.assertNotIn("All set.",str(private))
 
     def test_live_speaker_controls_language_across_members_and_channels(self):
         path=Path(self.enterContext(TemporaryDirectory()))/"org.db"
         now=1800000000
-        store.init(path,now=now)
+        seeded_roster.init(path,now=now)
         with store.database(path,write=True) as db:
             actors=[r[0] for r in db.execute("SELECT id FROM org_members WHERE active")]
             self.assertGreater(len(actors),30)
@@ -114,7 +98,7 @@ class VoiceLanguage(TestCase):
                     "La última conversación fue en español.",peer=actor)
             for actor in actors:
                 for shared in (False,True):
-                    profile=cloud_voice.setup(db,store.member(db,actor),now+1,"offline",shared=shared)
+                    profile=cloud_voice.setup(db,store.member(db,actor),now+1,"offline",shared=shared,private_transcript=True)
                     guide=profile["instructions"]
                     self.assertIn("ask the speaker to repeat just that part", " ".join(guide.split()))
                     self.assertNotIn("Spanish by default",guide)
@@ -125,7 +109,6 @@ class VoiceLanguage(TestCase):
                     self.assertIn("Spain",guide)
                     self.assertIn("interpret",guide)
                     self.assertIn("current speaker",profile["delegation"]["responses"]["instructions"])
-                    self.assertEqual("última conversación" in str(profile["input"]),not shared)
-                    if not shared:
-                        self.assertIn("Earlier Studio · owner",profile["input"][0]["content"][0]["text"])
+                    self.assertNotIn("última conversación",str(profile))
+                    self.assertNotIn("@dialogue",profile["delegation"]["responses"]["instructions"])
                     self.assertEqual(profile["audio"]["output"]["voice"],cloud_voice.voice(actor))

@@ -1,8 +1,6 @@
 """External meetings keep words with attendees, not in Studio receipts."""
 import asyncio
 from base64 import b64encode
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace as Item
 from unittest import IsolatedAsyncioTestCase
@@ -10,23 +8,22 @@ from unittest.mock import patch
 
 from studio import cloud_meet, cloud_voice, org_spoken, org_store, org_voice_access
 from tests.test_meet_receipts import Peer, words, FRAME
+from tests import meet_fixtures
 
 
 class Privacy(IsolatedAsyncioTestCase):
     def setUp(self):
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"private-meet.db"
-        org_store.init(self.path)
-        self.service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1)),
-                          swarm=Item(db_path=self.path,org_index=Item(query=lambda _:None)),
-                          config=Item(deployment="local",model="fixture"))
-        self.ticket="private_external_meet_001"
-        self.actor="coordinator"
+        team,self.actor=meet_fixtures.signed_workspace(self)
+        self.path,self.service=team.path,team.service
+        invite=meet_fixtures.event(self.actor,int(time.time()))
+        self.ticket=invite.ticket
         with org_store.database(self.path,write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                       VALUES(?,'email','agentmail','fixture','owner@example.invalid','fixture',?)""",
-                       (self.actor,int(time.time())))
-        cloud_voice.reserve(self.service,self.actor,self.ticket,room="offline")
-        self.profile=cloud_voice.preflight(self.service,self.ticket,address="owner@example.invalid",admitted=True)
+                       VALUES(?,'email','agentmail','fixture',?,'fixture',?)""",
+                       (self.actor,invite.address,int(time.time())))
+        cloud_voice.reserve(self.service,self.actor,self.ticket,room=invite.room,invitation=invite)
+        binding=cloud_voice.credential(self.service,self.ticket,address=invite.address)
+        self.profile=cloud_voice.preflight(self.service,self.ticket,address=invite.address,admitted=True,expected=binding)
         cloud_voice.mark_live(self.service,self.ticket,"live-fixture")
 
     async def test_played_caption_reaches_current_peer_without_any_shared_transcript(self):

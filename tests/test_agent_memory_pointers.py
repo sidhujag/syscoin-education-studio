@@ -167,11 +167,11 @@ class LivePointers(MixedMemory):
         call = self.f.call
         call.start()
         self.assertEqual(call.status(), ("live", "session_7"))
-        self.assertEqual(self.f.requests(), [dict(type="recall", ids=[learned, earlier])])
+        self.assertEqual(self.f.requests(), [])
         instructions = call.ctx.await_args.args[0].instructions
         self.assertIn(call.secret, instructions)
         self.assertNotIn("Olivine", str(call.wire))
-        self.assertEqual("Olivine" in instructions, direct and not correction)
+        self.assertNotIn("Olivine",instructions)
 
     def test_direct_parent_survives_private_live_open(self):
         self.check_call()

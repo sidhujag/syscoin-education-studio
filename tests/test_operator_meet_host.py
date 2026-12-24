@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from studio import cloud, cloud_meet_host as meet, cloud_operator_live, cloud_resources as vault
 from studio import cloud_servers, cloud_vault, org_store
-from tests.test_cloud_arrival_host import NOW, ROOT, _SQL
+from tests.independent_fixtures import NOW, ROOT, _SQL
 
 
 class _Pool(_SQL):

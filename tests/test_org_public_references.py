@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from studio import catalog, cloud_provider, org_public, org_social, org_store as store
 from tests import test_org_public_support as support
-from tests.test_cloud_provider import reply, response
+from tests.provider_fixtures import reply, response
 from tests.test_org_social import Reply, TOKEN, comment, listing
 
 
@@ -88,34 +88,6 @@ class References(unittest.TestCase):
         self.assertIn("Nothing was sent",self.apply(self.project.packet(),answer=text))
         self.assertEqual(self.project.view()["questions"][0]["draft"],text+" "+support.SOURCE)
 
-    def test_member_selects_a_different_source_in_one_hosted_turn(self):
-        self.project.intake(TIMING)
-        self.project.restart()
-        self.f.ask("community","Prepare a local explanation for review.")
-        self.f.swarm.org_api_request=cloud_provider.Provider(lambda:"offline-fixture")
-        result=dict(title="Timing",report="Draft",focus="Timing",outlook="",memory="",
-            signal="progress",revisit_minutes=60,messages=[],read="",reference="",team_lesson="",other_answer="",
-            management=dict(action="",member_id="",rank="",role="",region="",reason=""),
-            project=dict(action="",id=0,title="",body="",status="",lead_id=""),
-            deliverable=dict(kind="",title="",body="",code="",fixture="",revision_of=0),
-            support_answer=dict(case_id=1,revision=1,reference_id=2,answer=EXPLAIN))
-        with patch.object(cloud_provider,"HTTPSConnection") as connection:
-            http=connection.return_value
-            http.getresponse.return_value=reply(response(result))
-            self.assertTrue(self.f.tick(after=5))
-            http.request.assert_called_once()
-            wire=json.loads(http.request.call_args.kwargs["body"])
-        self.assertIn("reference_id",str(wire["text"]["format"]["schema"]))
-        self.assertIn("150 seconds",str(wire["input"]))
-        with store.database(self.f.path) as db:
-            saved="\n".join(db.iterdump())
-        for raw in ("WillowNook","PublicReader",TIMING):
-            self.assertNotIn(raw,str(wire))
-            self.assertNotIn(raw,saved)
-        self.project.restart()
-        q,=self.project.view()["questions"]
-        self.assertEqual((q["draft"],q["citation"],q["status"]),(EXPLAIN+" "+OVERVIEW,OVERVIEW,"drafted"))
-        self.assertEqual(self.project.view()["posts"],[])
 
     def test_only_offered_passage_may_supply_numbers_or_a_citation(self):
         self.project.intake(TIMING)

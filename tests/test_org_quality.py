@@ -7,10 +7,11 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace as N
 from unittest import TestCase
 
-from studio import cloud_agents, cloud_provider, model, org_brain, org_capacity, org_coding
+from studio import cloud_agents, model, org_brain, org_capacity
 from studio import org_evidence, org_growth, org_knowledge, org_lineage, org_quality, org_research, org_reviews
 from studio import org_sessions, org_store as store
 from tests.test_org_reviews import assess, packet, submit
+from tests import seeded_roster
 
 
 NOW=1_800_000_000
@@ -78,15 +79,17 @@ def assigned(db,actor=AUTHOR,*,criterion=CRITERION,required=("Red","Blue","Green
     prior=org_research._pending(db,actor)
     if prior:
         return dict(scope_id=prior["id"],scope_revision=prior["revision"])
-    grant=org_research.owner(db,NOW,dict(action="research_scope",member_id=actor,decision="assign",
-        request_id="fixture",version=1,title=TASK["title"],brief=BRIEF,criterion=criterion,subjects=list(required),trial_rule=None))
+    # Historical pre-existing research receipt, not a new public assignment.
+    # The removed central route remains closed; agents use signed shared work.
+    grant=org_research._create(db,NOW,store.member(db,actor),TASK["title"],BRIEF,
+                               criterion,list(required),rule=None)
     return {k:grant[k] for k in ("scope_id","scope_revision")}
 
 
 class Quality(TestCase):
     def setUp(self):
         self.path=Path(self.enterContext(TemporaryDirectory()))/"local.db"
-        store.init(self.path,NOW)
+        seeded_roster.init(self.path,NOW)
         with store.database(self.path,write=True) as db:
             org_capacity.start(db,4,NOW,deployment="local",ceiling=4)
             self.configure(db,ASTRA)
@@ -118,7 +121,6 @@ class Quality(TestCase):
         if "followup" in fields["properties"]:
             task.setdefault("followup",0)
         self.assertTrue(model._matches(task,fields))
-        cloud_provider._strict(deepcopy(fields))
         key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
             VALUES(?,1,?,?,'fixture','completed')""",(actor,NOW,NOW+60)).lastrowid
         org_sessions.stage(db,store.member(db,actor),key,NOW,context,task)
@@ -148,7 +150,6 @@ class Quality(TestCase):
         boss=actor or self.boss
         context,schema=self.offer(db,boss)
         fields=schema["properties"]["quality"]
-        cloud_provider._strict(deepcopy(fields))
         self.assertTrue(model._matches(decision,fields))
         if decision["task_id"]:
             self.assertIn(decision["task_id"],{row["task_id"] for row in context["quality_inbox"]})
@@ -351,7 +352,6 @@ class Quality(TestCase):
             self.assertNotIn("Amber",str(later))
             self.assertNotIn("Amber",str([tuple(r) for r in db.execute("SELECT * FROM org_events")]))
             self.assertIsNone(later["milestone"])
-            self.assertTrue(org_coding._engineer(db,"engineering"))
             new=self.launch(db)
             self.finish(db,new,REPORT.replace("v12","v14"))
             evidence=deepcopy(EVIDENCE)
@@ -363,159 +363,3 @@ class Quality(TestCase):
             self.assertEqual(org_reviews.level(db,AUTHOR),before+1)
             self.assertNotIn("reassessment",org_reviews._evidence(db,AUTHOR))
             self.assertEqual(db.execute("SELECT milestone FROM org_advance_history").fetchone()[0],report["milestone"])
-
-
-class WorkerJourney(TestCase):
-    def prepare(self,partial=False):
-        from threading import Event
-        from types import SimpleNamespace
-        from studio import cloud_sessions
-        from tests.test_org_runtime import OrganizationRuntime
-        f=OrganizationRuntime()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-
-        def start(actor, *, schedule=True):
-            f.swarm.org_cloud_engineering=True
-            f.swarm.org_parallelism=2
-            f.swarm.org_shutdown=Event()
-            with store.database(f.path,write=True) as db:
-                org_capacity.start(db,2,f.now,deployment="",ceiling=2)
-                if not schedule:
-                    return
-                db.execute("UPDATE org_minds SET next_at=?,review_at=0",(f.now+3600,))
-                db.execute("UPDATE org_minds SET next_at=0 WHERE id=?",(actor,))
-
-        start(AUTHOR)
-        with store.database(f.path,write=True) as db:
-            name=f.swarm.org_api_model
-            org_sessions.configure(db,NOW,dict(revision=0,daily=100,key_revision=1,
-                model=name,confirm_spend=True),model=name,key_revision=1)
-            boss=store.member(db,AUTHOR)["parent_id"]
-            task=dict(TASK,**assigned(db))
-        self.assertTrue(f.tick(task=task))
-        self.assertEqual(f.sent[-1]["you"]["id"],AUTHOR)
-        job=cloud_sessions._claim(f.swarm,lambda:NOW+1)
-        self.assertTrue(cloud_sessions._begin(SimpleNamespace(swarm=f.swarm),job,lambda:NOW+1))
-        plan=cloud_agents.plan(job)
-        self.assertIn(CRITERION,plan["agent"]["instructions"])
-        self.assertNotIn("reasoning",plan["agent"])
-        # The hosted path needs actual page and helper receipts. A mock
-        # final string and a helper count alone no longer establish credit.
-        from dataclasses import replace
-        answer=observed(REPORT.splitlines()[0],pages=PAGES[:1],session_id="fixture") if partial else observed(session_id="fixture")
-        result=replace(answer,assessment=passed("fixture"))
-        cloud_sessions._record(f.swarm,job,result,lambda:NOW+2)
-        f.restart()
-        start(boss)
-        idle=dict(kind="",title="",brief="",helpers=0,cents=0,targets=[],verify="")
-        return f,boss,job,idle,start
-
-    def test_unrecorded_approval_never_reaches_private_chat_or_decision_queue(self):
-        self.reject_report()
-
-    def test_separate_owner_question_survives_a_rejected_review_and_restart(self):
-        self.paired_question()
-
-    def test_new_owner_question_arrives_during_the_recovery_turn(self):
-        self.paired_question(add_question=True)
-
-    def test_rejected_vote_does_not_consume_a_directed_group_question(self):
-        self.paired_question(group=True)
-
-    def paired_question(self,group=False,add_question=False):
-        f,boss,job,idle,start=self.prepare(partial=True)
-        name=f.one("SELECT name FROM org_members WHERE id=?",boss)["name"]
-        answer=f"Bina Voss reports directly to me, {name}."
-        if group:
-            room=f.owner_action("create_group",title="Team",members=[boss,"auxpow"])["group_id"]
-            q=f.owner_action("group_message",group_id=room,revision=1,
-                             body=f"@{name} Who does Bina report to?")["event_id"]
-        else:
-            q=f.ask(boss,"Who does Bina report to?")
-        invalid=vote(job["id"],evidence=EVIDENCE[:1])
-        blank=dict(task_id=0,outcome="",reason="",complete=False,evidence=[],route="",cents=0)
-        def send(**choices):
-            extra=dict(group_reply=answer) if group else {}
-            self.assertTrue(f.tick(after=10,task=idle,report=answer,**extra,**choices))
-            self.assertEqual(f.sent[-1]["you"]["id"],boss)
-        def answers(source=q):
-            return [r["body"] for r in f.rows("""SELECT e.body FROM org_events e JOIN org_chat_answers a
-                ON a.report=e.id WHERE a.message=?""",source)]
-        send(quality=invalid)
-        f.restart()
-        start(boss,schedule=False)
-        self.assertEqual(answers(),[])
-        if add_question:
-            fresh=f.ask(boss,"What will you do next?")
-            answer+=" I will prepare the agenda."
-        send()
-        self.assertNotIn("quality_inbox",f.sent[-1])
-        self.assertEqual(f.one("SELECT status FROM org_quality")[0],"pending")
-        self.assertEqual(f.one("SELECT unread FROM org_events WHERE id=?",q)[0],0)
-        if add_question:
-            self.assertEqual(answers(fresh),[answer])
-        self.assertEqual(answers(),[answer])
-        self.assertFalse(f.tick(after=10))
-        start(boss)
-        self.assertTrue(f.tick(after=10,task=idle,quality=blank))
-        self.assertEqual(f.sent[-1]["quality_inbox"][0]["task_id"],job["id"])
-
-    def test_partial_vote_without_outcome_is_not_a_deferral(self):
-        self.reject_report(outcome="")
-
-    def test_deferral_cannot_claim_approval_of_the_same_pending_task(self):
-        self.reject_report(task_id=0,outcome="",reason="",complete=False,evidence=[])
-        self.assertFalse(org_quality.attempted(dict(quality_inbox=[dict(task_id=1)]),{},
-                                              "Which reviewer is free for task #1?"))
-
-    def reject_report(self,**changes):
-        from studio import org_chat, org_decisions
-        f,boss,job,idle,_=self.prepare(partial=True)
-        with store.database(f.path,write=True) as db:
-            org_decisions.configure(db,f.now,dict(enabled=True))
-        f.ask(boss,"Were all four clients verified?")
-        claim=f"All four clients passed. I approved task #{job['id']}."
-        decision=vote(job["id"],evidence=EVIDENCE[:1])
-        self.assertTrue(f.tick(after=10,quality=dict(decision,**changes),task=idle,
-                               report=claim,signal="delegate",memory=claim,team_lesson=claim))
-        f.restart()
-        with store.database(f.path) as db:
-            self.assertIsNone(org_decisions.pending(db,f.now))
-            answer=org_chat.history(db,f.now,"dm:"+boss)["items"][-1]["body"]
-            self.assertIn("could not record",answer)
-            self.assertNotIn(claim,answer)
-            self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body=?",(claim,)).fetchone())
-            self.assertEqual(db.execute("SELECT status FROM org_quality").fetchone()[0],"pending")
-
-    def test_withdrawal_removes_a_review_based_escalation_and_invalidates_old_detail(self):
-        from studio import org_decisions
-        f,boss,job,idle,start=self.prepare()
-        with store.database(f.path,write=True) as db:
-            org_decisions.configure(db,f.now,dict(enabled=True))
-        self.assertTrue(f.tick(after=10,quality=vote(job["id"]),task=idle,signal="delegate",
-                               report="Should we include the four verified results in our guide?"))
-        start("coordinator")
-        self.assertTrue(f.tick(after=5,task=idle,signal="owner",report="Awaiting a decision.",
-            team_decision=dict(action="escalate",body="Should we include these results?")))
-        with store.database(f.path,write=True) as db:
-            item,=org_decisions.owner_requests(db,f.now)
-            note=db.execute("SELECT note FROM org_sessions WHERE id=?",(job["id"],)).fetchone()[0]
-            org_knowledge.withdraw(db,note,now=f.now)
-        f.restart()
-        with store.database(f.path,write=True) as db:
-            self.assertFalse(list(org_decisions.owner_requests(db,f.now)))
-            with self.assertRaises(store.Conflict):
-                org_decisions.owner_answer(db,f.now,dict(event_id=item["id"],revision=item["revision"],
-                    member_id=boss,work_id=item["work_id"],work_version=item["work_version"],body="Yes"))
-
-    def test_live_scheduler_and_session_receipt_across_restart_with_non_astra_helper(self):
-        from tests.test_org_evidence import REPORT
-        f,boss,job,idle,_=self.prepare()
-        self.assertTrue(f.tick(after=10,quality=vote(job["id"]),task=idle))
-        review,=f.sent[-1]["quality_inbox"]
-        self.assertEqual((review["brief"],review["targets"],review["result"]),(BRIEF,TARGETS,REPORT))
-        self.assertEqual(review["helper_tests"],[[1]])
-        self.assertEqual([r["target"] for r in review["opened_sources"]],[1,2,3,4])
-        self.assertEqual(f.one("SELECT status FROM org_quality")[0],"met")
-        self.assertEqual(f.one("SELECT count(*) FROM org_milestones WHERE kind='verified'")[0],1)

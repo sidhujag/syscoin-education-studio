@@ -2,9 +2,10 @@
 from types import SimpleNamespace
 from unittest import TestCase
 
-from studio import cloud_learning, cloud_sessions, org_experiments, org_learning, org_lineage
+from studio import cloud_learning, org_sessions, org_learning
 from studio import org_outcome_costs, org_store as store, org_study_evidence
-from tests import test_org_learning as studies, test_org_quality as tasks, test_org_runtime as scripted
+from tests import test_org_learning as studies, test_org_quality as tasks
+from tests import seeded_roster
 
 NOW=studies.NOW
 
@@ -15,64 +16,6 @@ class Reconciliation(TestCase):
         self.addCleanup(case.doCleanups)
         case.setUp()
         return case
-
-    def earlier(self, phase):
-        actor="coordinator"
-        worker=self.fixture(scripted.OrganizationRuntime)
-        with store.database(worker.path,write=True) as db:
-            org_experiments.install(db)
-        worker.ask("engineering","Please check the release note.")
-        self.assertTrue(worker.tick(after=5))
-        worker.restart()
-        question=worker.ask(actor,"What was the cost of the earlier ordinary model request?")
-        def settle():
-            action=dict(action="cost_receipt",request_id="confirmed-once",usage_ref="turn:1",cost_micros=250_000)
-            with store.database(worker.path,write=True) as db:
-                receipt=cloud_learning.decide(db,worker.now,action)
-                self.assertEqual(receipt,cloud_learning.decide(db,worker.now,action))
-        stale="That request still has no price."
-        self.assertTrue(worker.tick(after=5,report=stale,**{phase:settle}))
-        worker.restart()
-        self.assertEqual(tuple(worker.one("SELECT status,charged FROM org_turns ORDER BY id DESC LIMIT 1")),
-                         ("interrupted",int(phase=="during")))
-        self.assertFalse(worker.rows("SELECT id FROM org_events WHERE body=?",stale))
-        self.assertEqual(worker.one("SELECT unread FROM org_events WHERE id=?",question)[0],1)
-        self.assertTrue(worker.tick(after=10,report="It was 25 cents."))
-        self.assertEqual(worker.one("SELECT unread FROM org_events WHERE id=?",question)[0],0)
-        shown=worker.sent[-1]["outcome_costs"]
-        self.assertEqual(shown["categories"]["ordinary"]["reported_micros"],250_000)
-        self.assertNotIn("turn:1",str(shown))
-
-    def test_new_price_before_send(self):
-        self.earlier("before")
-
-    def test_new_price_mid_answer(self):
-        self.earlier("during")
-
-    def test_reported_prices_are_private_and_only_guard_relevant_questions(self):
-        case=self.fixture(scripted.OrganizationRuntime)
-        case.ask("engineering")
-        self.assertTrue(case.tick(after=5))
-        with store.database(case.path,write=True) as db:
-            org_experiments.install(db)
-            def capture(body):
-                actor=store.member(db,"coordinator")
-                context=dict(you=dict(actor),messages=[dict(sender="owner",body=body)] if body else [])
-                inputs=org_lineage.Inputs()
-                org_experiments.offer(db,actor,case.now,context,dict(properties={}),inputs=inputs)
-                self.assertIn("outcome_costs",context)
-                return inputs
-            routine=capture("")
-            pilot=capture("What are the costs of our pilot?")
-            voice=capture("What are the voice prices?")
-            general=capture("What is our total spending?")
-            model=capture("¿Cuál fue el precio del modelo?")
-            cloud_learning.decide(db,case.now,dict(action="cost_receipt",request_id="zero",
-                                  usage_ref="turn:1",cost_micros=0))
-            for inputs in (routine,pilot,voice):
-                self.assertTrue(inputs.current(db,case.now))
-            for inputs in (general,model):
-                self.assertFalse(inputs.current(db,case.now))
 
     def test_partially_allocated_legacy_study_and_remainder_share_one_objective(self):
         for share in (450_000,625_000):
@@ -86,7 +29,7 @@ class Reconciliation(TestCase):
                 payload=dict(studies.SAMPLE,action="observe",id=running["id"],revision=running["revision"],
                     request_id="once",expense_ref="Monthly invoice",cost_micros=1_250_000,allocation_micros=share)
                 for step in (1,2):
-                    store.init(case.path,NOW+step)
+                    seeded_roster.init(case.path,NOW+step)
                     with store.database(case.path,write=True) as db:
                         cloud_learning.decide(db,NOW+step,payload)
                 with store.database(case.path) as db:
@@ -106,10 +49,10 @@ class Reconciliation(TestCase):
         return dict(db.execute("SELECT id,nonce,session,token FROM org_sessions WHERE id=?",(task,)).fetchone())
 
     def receive(self, db, case, job, at, amount):
-        db.commit()
+        # This is the exact terminal-receipt branch of the old collector.
+        # No remote polling/host remains. Repeated high-water receipts only.
         for _ in range(2):
-            cloud_sessions._record(SimpleNamespace(db_path=case.path),job,
-                SimpleNamespace(session=job["session"],spent=amount),lambda:at+1)
+            org_sessions.record_peak(db,at+1,job,job["session"],amount)
 
     def test_late_peak_on_a_descriptive_pilot_invalidates_its_pinned_comparison(self):
         case=self.fixture(tasks.Quality)
@@ -168,7 +111,7 @@ class Reconciliation(TestCase):
                     if phase=="adopted":
                         self.receive(db,case,job,at,amount)
         at+=5
-        store.init(case.path,at)
+        seeded_roster.init(case.path,at)
         with store.database(case.path) as db:
             owner=cloud_learning.view(db,at)
             aster=org_outcome_costs.oversight(db,at)

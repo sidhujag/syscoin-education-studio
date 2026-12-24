@@ -6,7 +6,7 @@ The rehearsal uses programmed offers, scoring and independent checks. The action
 
 ## Run and resume
 
-Use a checkout with the [Python dependencies](../requirements.txt), Git, Node and the [offline media prerequisites](project-distribution.md#run-the-offline-pilot). The RPC rehearsal needs temporary loopback sockets. Set `NODE_PATH` and `CHROME_PATH` as in the media guide. Run these commands at the repository root.
+Use a checkout with the [Python dependencies](../requirements.txt), Git, Node and the [offline media prerequisites](project-distribution.md#run-the-offline-renderer). The RPC rehearsal needs temporary loopback sockets. Set `NODE_PATH` and `CHROME_PATH` as in the media guide. Run these commands at the repository root.
 
 ```sh
 work=$(mktemp -d)

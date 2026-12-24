@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, app_mcp, app_semantics, cloud, cloud_apps, cloud_assembly, cloud_briefing
-from studio import cloud_identity, cloud_people, cloud_view, org_apps, org_clean_start, org_store as store
+from studio import cloud_identity, cloud_people, cloud_view, org_apps, org_store as store
 from tests import test_org_people_chat
 
 
@@ -195,21 +195,6 @@ class Apps(TestCase):
         self.assertRaises(ValueError, self.api, dict(CALL, **target))
         self.assertEqual(len(self.calls), 1)
 
-    def test_clean_start_keeps_request_ids_and_no_old_answer_or_guest_prefs(self):
-        target = self.open()
-        self.open("guest")
-        self.api(dict(CALL, **target))
-        with self.p.db() as db:
-            image = org_clean_start.build(db, self.p.now)
-        with closing(store.connect(":memory:")) as db:
-            db.deserialize(image)
-            self.assertEqual([r[0] for r in db.execute("SELECT actor FROM org_app_preferences")], ["owner"])
-            self.assertEqual(tuple(db.execute("""SELECT actor,request,state,summary,data
-                FROM org_app_results""").fetchone()), ("owner",REQ,"withheld","","null"))
-            result = cloud_apps._action(db, self.p.now, self.service.apps.read(), "owner", dict(CALL, **target))
-            self.assertEqual(result["item"]["state"], "withheld")
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
-        self.assertEqual(len(self.calls), 1)
 
     def test_colliding_names_no_reroute_or_shared_authority(self):
         first = self.open()
@@ -366,12 +351,8 @@ class Apps(TestCase):
         self.assertEqual(guest["items"][-1]["app_card"]["summary"], ANSWER["summary"])
         self.assertNotIn("data", guest["items"][-1]["app_card"])
         prior = cloud_view.snapshot(self.service.swarm,owner=True)["app_revision"]
-        with self.p.db() as db:
-            stamp = org_clean_start.activity(db)
         self.client.vote(page["items"][0],1,request_id=REQ+"vote")
         self.assertNotEqual(prior, cloud_view.snapshot(self.service.swarm,owner=True)["app_revision"])
-        with self.p.db() as db:
-            self.assertNotEqual(stamp, org_clean_start.activity(db))
         second = cloud_people.route(self.service,self.guest,"channel-list",{},"")["channels"][0]
         self.assertNotEqual(first["app_revision"],second["app_revision"])
         owner = cloud_briefing.conversation(self.service.swarm,self.room.thread,None)

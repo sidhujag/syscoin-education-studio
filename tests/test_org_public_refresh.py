@@ -83,7 +83,7 @@ class Refresh(unittest.TestCase):
         human("draft_answer",draft=CORRECTION,evidence=support.SOURCE,correcting=True)
         self.f.now+=21600
         page=mentions(*(post(1001+i,at=self.f.now-i,text=support.QUESTION) for i in range(25)))
-        self.assertTrue(self.project.tick(X_ME,page))
+        self.assertTrue(self.project.record_mentions(page))
         self.project.restart()
         questions=self.project.view()["questions"]
         self.assertEqual(len(questions),17)
@@ -111,7 +111,7 @@ class Refresh(unittest.TestCase):
         for q in self.project.view()["questions"]:
             mismatch(q)
         self.f.now+=21600
-        self.assertTrue(self.project.tick(X_ME,mentions(post(1001,at=self.f.now,text=support.QUESTION))))
+        self.assertTrue(self.project.record_mentions(mentions(post(1001,at=self.f.now,text=support.QUESTION))))
         mismatch(next(q for q in self.project.view()["questions"] if q["case_id"]==17))
         self.project.restart()
         questions=self.project.view()["questions"]

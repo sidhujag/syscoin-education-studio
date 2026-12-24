@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from studio.agent import Agent
 from studio import agent_arrival as client, org_arrivals as server
+from tests import seeded_roster
 
 
 PROFILE = dict(name="Tala", role="Build verification", region="Global",
@@ -365,7 +366,7 @@ class Arrival(TestCase):
 
     def _retire_staff(self, *, replace=False):
         from studio import org_store
-        org_store.init(self.path, self.now)
+        seeded_roster.init(self.path, self.now)
         self.apply()
         member = self._place_staff()
         self.invoke("result", {"operation": "check"})
@@ -430,7 +431,7 @@ class Arrival(TestCase):
 
     def test_pinned_outside_invite_waits_for_departure(self):
         from studio import org_arrival_mail, org_store
-        org_store.init(self.path, self.now)
+        seeded_roster.init(self.path, self.now)
         self.apply()
         self._place_staff()
         binding = dict(identity=self.agent.identity, public_key=client.public_key(self.agent))
@@ -444,7 +445,7 @@ class Arrival(TestCase):
 
     def test_cli_signed_mail_round_trip_with_private_local_model(self):
         from studio import org_store, org_arrival_mail
-        org_store.init(self.path, self.now)
+        seeded_roster.init(self.path, self.now)
         self.apply()
         with self.db() as db:
             member = org_store.hire(db, self.now, org_store.member(db, "engineering"), "staff",

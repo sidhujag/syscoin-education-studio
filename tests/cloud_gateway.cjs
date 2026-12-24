@@ -8,8 +8,8 @@ const path=require("node:path");
 const config=require("../vercel.json");
 const stageHelper="scripts/stage_call_assets.py";
 const mediaCatalog="studio/call_assets.py";
-const noMedia={STUDIO_ARTICULATED_PORTRAITS:"",STUDIO_PRESENTATION_CLIPS:""};
-const assets=["access.js","app-sandbox.html","app-view.js","app.js","apps-shell.css","apps-shell.js","apps.css","apps.js","call-media.css","call-media.js","chat-nav.js","chat-size.js","chat.js","community.js","engineering.js","groups.js","hosting.js","inbox.js","index.html","knowledge.css","knowledge.js","learning.js","media.js","oversight.js","p01.png","participants.css","participants.js","peer-compute.js","peers.js","portrait-image.js","portraits.css","portraits.js","presence.js","public.js","research.js","resources.js","signin.html","signin.js","stage.css","stage.js","storyboard.js","style.css","syscoin.svg","team.png","thread-files.js","turn.js","ui.js","voice.js","work.js","worklog.js"];
+const noMedia={STUDIO_PRESENTATION_CLIPS:""};
+const assets=["app-sandbox.html","app-view.js","app.js","apps-shell.css","apps-shell.js","apps.css","apps.js","call-media.css","call-media.js","chat-nav.js","chat-size.js","chat.js","community.js","engineering.js","groups.js","hosting.js","inbox.js","index.html","knowledge.css","knowledge.js","learning.js","media.js","oversight.js","p01.png","participants.css","participants.js","peer-compute.js","peers.js","portrait-image.js","portraits.css","portraits.js","presence.js","public.js","research.js","resources.js","signin.html","signin.js","stage.css","stage.js","storyboard.js","style.css","syscoin.svg","team.png","thread-files.js","turn.js","ui.js","voice.js","work.js","worklog.js"];
 
 function headers(route){
   const values={};
@@ -84,8 +84,8 @@ test("The deployment filter preserves a pinned Git commit for private Studio fix
   const files=readdirSync(path.join(root,".git"),{recursive:true,withFileTypes:true})
     .filter(f=>f.isFile()).map(f=>path.relative(root,path.join(f.parentPath,f.name)));
   const required=git("ls-files").split("\n");
-  required.push("portal/motion/p01-listening.webm","portal/motion/p16-speaking.webm","portal/clips/intro.webm",
-    "portal/motion/p01-articulation.webm","portal/motion/p16-articulation.webm");
+  required.push("portal/clips/intro.webm");
+  assert.match(git("check-ignore","--no-index","portal/motion/p01-articulation.webm"),/motion/);
   const ignored=git("check-ignore","--no-index",...files,...required).split("\n");
   assert.deepEqual(required.filter(file=>ignored.includes(file)),[],
     "The Vercel filter must include every file needed to build the portal");
@@ -147,19 +147,20 @@ test("The optional Meet stage excludes the portal, scripts and private settings"
   copy(mediaCatalog);
   const build=()=>execFileSync("python3",["-B",script],{cwd:root,env:{PATH:process.env.PATH,...noMedia},stdio:"pipe"});
   copy("scripts/stage_fonts.py");
-  for(const file of ["ops/meet/.env","ops/meet/api-token","portal/app.js","portal/team.png","portal/p01.png"])
+  for(const file of ["ops/meet/.env","ops/meet/api-token","portal/app.js"])
     writeFileSync(path.join(root,file),"fixture");
+  for(const file of ["portal/team.png","portal/p01.png"])copy(file);
   const fontBuild=()=>execFileSync("python3",["-B",script],{cwd:root,
     env:{PATH:process.env.PATH,...noMedia,STUDIO_MEET_FONT_PACKAGES:host},stdio:"pipe"});
   assert.throws(fontBuild,/Expected the pinned Debian package/);
   assert.ok(!readdirSync(host).includes("stage-assets"));
   build();
-  assert.deepEqual(readdirSync(out),["fonts"]);
+  assert.deepEqual(readdirSync(out).sort(),["fonts","p01.png","team.png"]);
   assert.deepEqual(readdirSync(path.join(out,"fonts")),[]);
   assert.throws(build,/clean staging copy/);
 });
 
-test("Public and Meet builds opt into the same reviewed media on clean copies only",t=>{
+test("Public and Meet builds stage only selected silent clips, never retired camera footage",t=>{
   const cwd=mkdtempSync(path.join(tmpdir(),"studio-media-build-"));
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
   const write=(file,data)=>writeFileSync(path.join(cwd,file),data);
@@ -169,24 +170,20 @@ test("Public and Meet builds opt into the same reviewed media on clean copies on
     write(file,readFileSync(path.join(__dirname,"..",file)));
   write("studio/cloud_snapshot.py","def package(): pass");
   write("scripts/setup_org_models.py","def main(argv): pass");
-  for(const file of assets)write("portal/"+file,file);
+  for(const file of assets)write("portal/"+file,readFileSync(path.join(__dirname,"../portal",file)));
   const build=(script,options={})=>execFileSync("python3",["-B","scripts/build_"+script+".py"],
     {cwd,env:{PATH:process.env.PATH,...options},stdio:"pipe"});
-  const options={STUDIO_MOTION_PORTRAITS:"p01,p16",STUDIO_ARTICULATED_PORTRAITS:"p02,p10",
-    STUDIO_PRESENTATION_CLIPS:"intro,review-steps"};
-  const expected=["motion/p01-listening.webm","motion/p01-speaking.webm","motion/p16-speaking.webm",
-    "motion/p02-articulation.webm","motion/p10-articulation.webm",
-    "clips/intro.webm","clips/review-steps.webm","motion/p16-listening.webm"];
+  const options={STUDIO_PRESENTATION_CLIPS:"intro,review-steps"};
   const media=file=>Buffer.from("\x1aE\xdf\xa3\x87\x42\x82\x84webm\x18\x53\x80\x67"+file,"latin1");
-  const last=expected.at(-1);
-  for(const file of [...expected.slice(0,-1),"clips/other.webm","motion/p02-listening.webm","motion/p03-articulation.webm"])
+  const last="clips/review-steps.webm";
+  for(const file of ["clips/intro.webm","clips/other.webm","motion/p01-articulation.webm"])
     write("portal/"+file,media(file));
   build("portal",noMedia);
   assert.deepEqual(readdirSync(path.join(cwd,"public")).sort(),assets);
-  for(const script of ["portal","meet_stage"])assert.throws(()=>build(script,options),/p16-listening/);
+  for(const script of ["portal","meet_stage"])assert.throws(()=>build(script,options),/review-steps/);
   assert.deepEqual(readdirSync(path.join(cwd,"public")).sort(),assets);
   assert.ok(!readdirSync(path.join(cwd,"ops/meet")).includes("stage-assets"));
-  symlinkSync("p01-listening.webm",path.join(cwd,"portal",last));
+  symlinkSync("intro.webm",path.join(cwd,"portal",last));
   assert.throws(()=>build("portal",options),/linked/);
   rmSync(path.join(cwd,"portal",last));
   write("portal/"+last,"fixture");
@@ -197,42 +194,37 @@ test("Public and Meet builds opt into the same reviewed media on clean copies on
   for(const value of ["../intro","/intro","https://example.invalid","Intro","a,,b","a,a","z".repeat(41),
     Array.from({length:13},(_,i)=>"test"+i).join(",")])
     assert.throws(()=>build("portal",{STUDIO_PRESENTATION_CLIPS:value}),/Invalid STUDIO_PRESENTATION_CLIPS/);
-  assert.throws(()=>build("meet_stage",{STUDIO_MOTION_PORTRAITS:"p17"}),/Invalid STUDIO_MOTION_PORTRAITS/);
-  for(const script of ["portal","meet_stage"]){
-    const withGrid=value=>build(script,{...options,STUDIO_ARTICULATED_PORTRAITS:value});
-    for(const value of ["p00","p17","p02, p10","p02,p02"])
-      assert.throws(()=>withGrid(value),/Invalid STUDIO_ARTICULATED_PORTRAITS/);
-    assert.throws(()=>withGrid("p02,p16"),/must not overlap/);
-    assert.throws(()=>withGrid("p02,p04"),/Missing or linked call asset: motion\/p04-articulation/);
-  }
   for(const [script,output] of [["portal","public"],["meet_stage","ops/meet/stage-assets"]]){
     build(script,options);
-    for(const dir of ["motion","clips"])assert.deepEqual(readdirSync(path.join(cwd,output,dir)).sort(),
-      expected.filter(file=>file.startsWith(dir+"/")).map(file=>path.basename(file)).sort());
-    for(const file of expected)assert.deepEqual(readFileSync(path.join(cwd,output,file)),media(file));
+    const root=path.join(cwd,output);
+    assert.deepEqual(readdirSync(path.join(root,"clips")).sort(),["intro.webm","review-steps.webm"]);
+    assert.ok(!readdirSync(root).includes("motion"));
+    for(const file of ["clips/intro.webm",last])assert.deepEqual(readFileSync(path.join(root,file)),media(file));
+    for(const name of ["p01.png","team.png"])
+      assert.deepEqual(readFileSync(path.join(root,name)),readFileSync(path.join(cwd,"portal",name)));
     assert.throws(()=>build(script),/clean/);
   }
 });
 
-test("A standard build includes every teammate performance and the original walkthrough",t=>{
+test("A standard build includes exact static portraits and the original walkthrough only",t=>{
   const cwd=mkdtempSync(path.join(tmpdir(),"studio-bundled-media-"));
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
   for(const dir of ["ops/meet","scripts","studio","portal/motion","portal/clips"])
     mkdirSync(path.join(cwd,dir),{recursive:true});
-  const media=Array.from({length:16},(_,i)=>"motion/p"+String(i+1).padStart(2,"0")+"-articulation.webm");
-  media.push("clips/team-portraits.webm");
+  const media=["clips/team-portraits.webm"];
   for(const file of ["scripts/build_portal.py","scripts/build_meet_stage.py",stageHelper,mediaCatalog,
                     ...assets.concat(media).map(name=>"portal/"+name)])
     writeFileSync(path.join(cwd,file),readFileSync(path.join(__dirname,"..",file)));
   writeFileSync(path.join(cwd,"studio/cloud_snapshot.py"),"def package(): pass");
   writeFileSync(path.join(cwd,"scripts/setup_org_models.py"),"def main(argv): pass");
   writeFileSync(path.join(cwd,"portal/clips/unused.webm"),"unused");
+  writeFileSync(path.join(cwd,"portal/motion/p01-articulation.webm"),"unused");
   for(const [script,output] of [["portal","public"],["meet_stage","ops/meet/stage-assets"]]){
     execFileSync("python3",["-B","scripts/build_"+script+".py"],{cwd,env:{PATH:process.env.PATH}});
     const root=path.join(cwd,output);
     assert.deepEqual(readdirSync(path.join(root,"clips")),["team-portraits.webm"]);
-    assert.equal(readdirSync(path.join(root,"motion")).length,16);
-    for(const name of media)
+    assert.ok(!readdirSync(root).includes("motion"));
+    for(const name of [...media,"p01.png","team.png"])
       assert.deepEqual(readFileSync(path.join(root,name)),readFileSync(path.join(cwd,"portal",name)),name);
   }
 });

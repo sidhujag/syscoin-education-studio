@@ -14,7 +14,7 @@ from studio import agent_account_file as files, agent_models, agent_parallel, ag
 from studio import agent_inference as ai, agent_cloud as cloud, client_provider, org_expenses
 from studio.agent import Agent
 from tests import test_agent_model_pool as fixture
-from tests.test_cloud_provider import reply, response
+from tests.provider_fixtures import reply, response
 
 
 NAMES = fixture.NAMES + ["PERSONAL_FIXTURE_3"]

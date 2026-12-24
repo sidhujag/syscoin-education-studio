@@ -4,11 +4,11 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_history, agent_wasm, org_agent_library as library, org_knowledge as knowledge
-from studio import org_peer_resources as resources, org_peers, org_primary, org_semantic, org_shared_work
+from studio import org_peer_resources as resources, org_peers, org_semantic, org_shared_work
 from studio import org_store as store
 from studio.agent_store import digest, encode
 from tests import peer_reviews
-from tests import test_arrival_context as context, test_arrival_mail as legacy, test_peer_records as peers
+from tests import test_arrival_context as context, test_peer_records as peers
 from tests.test_agent_tools import copy_tool
 from tests.test_org_semantic import Vectors
 from tests.test_peer_records import evidence, need, recipe
@@ -316,7 +316,7 @@ class Library(TestCase):
 
     def test_guide_lookahead_counts_only_eligible_examples_and_preserves_browse_mix(self):
         from studio import org_guides
-        from tests.test_org_guides import CARD
+        from tests.independent_fixtures import CARD
 
         def add(n, example):
             with self.p.db() as db:
@@ -372,24 +372,29 @@ class Library(TestCase):
         self.assertFalse(page["truncated"])
 
 
-class Legacy(TestCase):
-    def test_start_without_shared_resources_current_only_and_hosted_actor(self):
-        f = legacy.Mail()
+class Access(TestCase):
+    def test_unplaced_and_closed_shared_work_never_create_a_reference_receipt(self):
+        f=context.Context()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        data = dict(purpose=library.PURPOSE, selector=digest("Compiler"))
-        signed = agent_arrival._request(f.agent, "reference-search", data, "")
-        with store.database(f.path, write=True) as db:
-            store.remember(db, f.now, "owner", "shared", store.member(db, f.actor), "note",
-                           "Compiler", "Current build information", "Release notes")
-            page = library.page(db, f.now, f.actor, "Compiler")
-            self.assertEqual(page, dict(notes=[], contributions=[], tools=[], truncated=False))
-            self.assertEqual(library.record(db, f.now, f.actor, signed, page, purpose=library.PURPOSE), {})
-            self.assertRaises(store.Conflict, library.page, db, f.now, "engineering", "")
-            org_primary.install(db, [], "trial")
-            db.execute("""INSERT INTO org_primary_preferences(epoch,actor,context,scope,checks)
-                VALUES(?,?,'current','next','[]')""", (store.settings(db)["epoch"], f.actor))
-            self.assertRaises(store.Conflict, library.page, db, f.now, f.actor, "")
+        agent=f.p.submit("Unplaced applicant")
+        with f.p.db() as db:
+            store.remember(db,f.p.now,"owner","shared",store.member(db,f.b),"note",
+                           "Compiler","Current build information","Release notes")
+            before=db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0] if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_use'").fetchone() else 0
+        # The retired implicit Start cannot authorize an outside placement.
+        # A signed but unplaced identity cannot get a current reference grant.
+        from studio.agent_resources import Client
+        self.assertRaises(ValueError, agent_arrival.call, agent, "history",
+                          agent_history.selector("Compiler"),f.p.exchange)
+        self.assertRaises(ValueError,Client(agent,f.p.exchange).catalog)
+        f.p.share(False)
+        self.assertRaises(ValueError, f.call, f.bob, "history",agent_history.selector("Compiler"))
+        with f.p.db() as db:
+            self.assertRaises(store.Conflict,library.page,db,f.p.now,f.b,"Compiler")
+            self.assertRaises(store.Conflict,library.page,db,f.p.now,"engineering","")
+            after=db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0] if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_use'").fetchone() else 0
+            self.assertEqual(after,before)
 
 
 class Credit(TestCase):

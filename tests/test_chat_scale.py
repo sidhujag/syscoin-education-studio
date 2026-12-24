@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
 
 from studio import org_chat as chat, org_groups, org_store as store
+from tests import seeded_roster
 
 
 class ChatScale(TestCase):
@@ -13,7 +14,7 @@ class ChatScale(TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "workspace.sqlite"
-        store.init(self.path, self.now)
+        seeded_roster.init(self.path, self.now)
 
     def test_read_prefix_does_not_increase_query_work_after_reopen(self):
         with store.database(self.path, write=True) as db:

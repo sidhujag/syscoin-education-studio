@@ -3,11 +3,11 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from tests.hosted_fixture import authorize
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import model, org_agenda as agenda, org_brain, org_runtime, org_store as store
+from studio import model, org_agenda as agenda, org_brain, org_store as store
+from tests import seeded_roster
 
 
 NOW = 1_800_000_000
@@ -22,7 +22,7 @@ class AgendaTests(TestCase):
         for name in ("socket.socket.connect", "subprocess.Popen"):
             self.enterContext(patch(name, side_effect=AssertionError("No external actions")))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "local.sqlite"
-        store.init(self.path, NOW)
+        seeded_roster.init(self.path, NOW)
         self.swarm = SimpleNamespace(db_path=self.path, model_provider="api", models={"worker": "fixture"}, catalog={})
         self.actor = {"id": "engineering"}
 
@@ -53,7 +53,7 @@ class AgendaTests(TestCase):
         with self.assertRaises(RuntimeError), store.database(self.path, write=True) as db:
             agenda.apply(db, self.actor, NOW + 100, decision("clear", key))
             raise RuntimeError("Interrupted before the turn committed")
-        store.init(self.path, NOW + 101)
+        seeded_roster.init(self.path, NOW + 101)
         with store.database(self.path, write=True) as db:
             self.assertEqual(agenda.describe(db, self.actor["id"], NOW + 101), saved)
             moved = decision("move", key, minutes=180)
@@ -188,39 +188,3 @@ class AgendaTests(TestCase):
                 for other in set(plans.values()) - {title}:
                     self.assertNotIn(other, json.dumps(context))
             self.assertEqual([row["title"] for row in agenda.describe(db,staff,NOW)],[plans[staff]])
-
-    def test_scheduled_reader_wakes_after_early_mail_then_passes(self):
-        from tests.test_org_readers import start_panel
-        start_panel(self.path)
-        from tests.test_org_readers import answer
-        with store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
-            db.execute("UPDATE org_minds SET next_at=?,review_at=0", (NOW + store.DAY,))
-            reader = db.execute("SELECT id FROM org_members WHERE rank='staff' AND sector='community'").fetchone()[0]
-            store.event(db, NOW, "owner", "message", "First example", "Which text is clearer?", peer=reader, notify=True)
-        seen = []
-        responses = iter([answer(revisit_minutes=decision(title="Compare examples", minutes=30, repeat=60)),
-                          answer(revisit_minutes=360), answer("passed")])
-
-        def provider(name, model, context, spec, instructions, *, before_send, **kwargs):
-            before_send()
-            seen.append(context["agenda"])
-            return next(responses), (12, 6)
-
-        authorize(self.swarm,NOW,provider)
-        self.assertTrue(org_runtime.process_one(self.swarm, clock=lambda: NOW))
-        store.init(self.path, NOW + 1)
-        with store.database(self.path, write=True) as db:
-            store.event(db, NOW + 60, "owner", "message", "Another idea", "What about this version?",
-                        peer=reader, notify=True)
-        self.assertTrue(org_runtime.process_one(self.swarm, clock=lambda: NOW + 60))
-        with store.database(self.path) as db:
-            self.assertEqual(store.member(db, reader)["next_at"], NOW + 1800)
-        self.assertTrue(org_runtime.process_one(self.swarm, clock=lambda: NOW + 1800))
-        self.assertFalse(org_runtime.process_one(self.swarm, clock=lambda: NOW + 5400))
-        self.assertEqual(seen[0], [])
-        self.assertFalse(seen[1][0]["due"])
-        self.assertTrue(seen[2][0]["due"])
-        with store.database(self.path) as db:
-            self.assertEqual(store.member(db, reader)["next_at"], agenda.STOPPED)
-            self.assertEqual(agenda.describe(db, reader, NOW + 5400), [])

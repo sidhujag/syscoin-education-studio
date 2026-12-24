@@ -14,7 +14,7 @@ from studio import agent_arrival as wire, agent_cloud, agent_invitation_mail as 
 from studio import agent_onboarding as enroll, agent_worker, org_email_invites as invites, org_store as store
 from studio.agent import Agent
 from tests import test_email_invites as fixture
-from tests.test_assembly_journey import _Pool
+from tests.independent_fixtures import _Pool
 
 
 ORIGIN = "https://studio.example.invalid"
@@ -108,7 +108,7 @@ class Enrollment(TestCase):
             db.execute("UPDATE org_arrivals SET state='placed',member='member-one'")
         self.assertEqual(self.invoke(read=AssertionError("No inbox after claim"))["onboarding"],["placed"])
         self.assertEqual(self.invoke(read=AssertionError("No inbox after claim"))["onboarding"],["placed"])
-        self.assertEqual(self.calls,["email_challenge","email_challenge","join","status","status"])
+        self.assertEqual(self.calls,["email_challenge","email_challenge","join","status","presence","status"])
         self.assertEqual(self.f.count(),1)
         archive = self.f.root/"archive"
         agent.export(archive)

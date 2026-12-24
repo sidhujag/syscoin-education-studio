@@ -1,4 +1,5 @@
 """Personal decisions on SQLite, real Wasm, synthetic Responses and llama transports."""
+from tests import seeded_roster
 from importlib.util import find_spec
 import json
 import os
@@ -11,7 +12,7 @@ from studio import agent_decisions as decisions, agent_inference as ai, agent_mo
 from studio import source_ref
 from studio.agent import Agent
 from studio.agent_connector import Studio
-from tests import test_cloud_provider as http
+from tests import provider_fixtures as http
 
 
 LLAMA, OPENAI = "llama:local-test", "openai:test-chat"
@@ -697,7 +698,7 @@ class Decisions(TestCase):
         from studio import org_store
         self.grant(delegate=delegate)
         self.workspace = self.root / "local-studio"
-        org_store.init(self.workspace, 1800000000)
+        seeded_roster.init(self.workspace, 1800000000)
         self.studio = Studio(self.workspace, "engineering", clock=lambda: 1800000000)
         self.studio.authorize(self.a, kinds=["relay"], hosted_peers=["coordinator"], expires=1800000060)
         self.a.connect(self.studio, reconcile=False)

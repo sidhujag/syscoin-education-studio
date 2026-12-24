@@ -10,7 +10,7 @@ from studio import agent_worker
 from studio.agent import Agent
 from tests import test_agent_operator_accounts as accounts, test_agent_personal_reflections as memory
 from tests.test_agent_model_pool import MODEL, OTHER, PROMPT
-from tests.test_cloud_provider import reply, response
+from tests.provider_fixtures import reply, response
 
 
 BRIEF = "Linking failed."

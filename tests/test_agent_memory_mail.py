@@ -4,7 +4,8 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_arrival_mail as inbox, agent_inference, agent_memory
-from studio import cloud_provider, org_store
+from studio import org_store
+from tests import strict_schema
 from tests import test_agent_mail_context as mail
 
 
@@ -270,7 +271,7 @@ class OwnerMemory(TestCase):
     def test_first_fresh_case_reopens_signed_original_and_only_the_operator_sees_the_lesson(self):
         first = self.teach()
         c = self.c
-        cloud_provider._strict(self.model.call_args.kwargs["schema"])
+        strict_schema.check(self.model.call_args.kwargs["schema"])
         self.assertEqual(c.actor.reflections("compiler")[0]["events"],[first])
         second = self.ask("What did we decide for the compiler?")
         self.model.return_value = offer("Magnolia is the target.", used=[2])

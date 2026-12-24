@@ -3,15 +3,15 @@ import asyncio
 from base64 import b64encode
 from contextlib import asynccontextmanager
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
+import socket
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, SkipTest
 from unittest.mock import patch
 
-from studio import (cloud_calendar, cloud_meet, cloud_presentation, org_attendance, org_meet_chat,
+from studio import (cloud_calendar, cloud_meet, cloud_operator_live, cloud_voice, cloud_presentation, org_attendance, org_meet_chat,
                     org_spoken, org_store as store, organization)
 from tests.test_cloud_presentation import ACTIVE, PHOTO, URL, grey, packet
+from tests import meet_fixtures
 
 try:
     from openai import AsyncOpenAI, DefaultAsyncHttpxClient
@@ -68,18 +68,21 @@ class LiveScreen(IsolatedAsyncioTestCase):
         self.enterContext(patch("time.time",return_value=NOW))
         self.enterContext(patch.object(cloud_presentation,"time",
                           SimpleNamespace(time=lambda:NOW,monotonic=lambda:100)))
-        path=Path(self.enterContext(TemporaryDirectory()))/"meeting.db"
-        store.init(path,now=NOW)
+        # Signed founder plus a separate placed actor to exercise cross-seat
+        # isolation. The provider test below still uses loopback sockets.
+        local_connect,local_dns=socket.socket.connect,socket.getaddrinfo
+        team,other=meet_fixtures.signed_workspace(self,child=True)
+        self.other=other
+        self.enterContext(patch.object(socket.socket,"connect",local_connect))
+        self.enterContext(patch.object(socket,"getaddrinfo",local_dns))
+        path,service=team.path,team.service
+        team.share(False)
         invite=cloud_calendar.Invitation("coordinator","demo","https://meet.google.com/abc-defg-hij",
                                          NOW-30,NOW+900,"aster@example.invalid")
         with store.database(path,write=True) as db:
             db.execute("""INSERT INTO org_accounts
                 (member_id,channel,provider,account_id,handle,key_ref,checked_at)
                 VALUES(?,'email','agentmail','example',?,'test',?)""",(invite.actor,invite.address,NOW))
-        service=SimpleNamespace(swarm=SimpleNamespace(db_path=path,model_provider="api",
-            org_api_request=self.fail,org_api_model="fixture"),
-            config=SimpleNamespace(deployment="offline",model="fixture"),
-            vault=SimpleNamespace(metadata=lambda:dict(configured=True,revision=1),for_sector=lambda _:"test"))
         api=Attendee()
         lobby=cloud_meet.Lobby("ws://"+HOST)
         sessions=asyncio.Queue()
@@ -93,14 +96,18 @@ class LiveScreen(IsolatedAsyncioTestCase):
             endpoint=f"http://{HOST}:{upstream.sockets[0].getsockname()[1]}/v1"
 
             @asynccontextmanager
-            async def client(key):
+            async def client(binding,*,authorize=None):
+                self.assertIsInstance(binding,cloud_operator_live.Binding)
+                self.assertEqual(binding,cloud_voice.preflight(service,binding.ticket,address=binding.address))
                 http=DefaultAsyncHttpxClient(trust_env=False,follow_redirects=False)
-                async with AsyncOpenAI(api_key=key,base_url=endpoint,http_client=http) as sdk:
+                async with AsyncOpenAI(api_key="synthetic-loopback-only",base_url=endpoint,http_client=http) as sdk:
                     async with sdk.live.connect(max_retries=0,websocket_connection_options={"proxy":None}) as live:
+                        live.handoffs=live.displays=True
                         yield live
 
+            self.enterContext(patch.object(cloud_operator_live,"meeting",side_effect=client))
             async with asyncio.timeout(15),asyncio.TaskGroup() as group:
-                visit=group.create_task(cloud_meet.visit(service,api,lobby,invite,cloud_meet.Floor(),connect=client))
+                visit=group.create_task(cloud_meet.visit(service,api,lobby,invite,cloud_meet.Floor()))
                 plan=await api.plans.get()
                 settings=plan["websocket_settings"]
                 audio=settings["audio"]["url"]
@@ -126,7 +133,7 @@ class LiveScreen(IsolatedAsyncioTestCase):
             self.assertFalse([r for r in history if r["source"]=="Meet"])
             self.assertEqual([(r["source"],r["text"]) for r in history if r["source"]!="Meet"],
                              [("Studio",MESSAGE)] if owner else [])
-            self.assertFalse(org_spoken.history(db,"engineering",NOW+5))
+            self.assertFalse(org_spoken.history(db,self.other,NOW+5))
             # Check every table including tool receipts, notes and any future caches.
             dump="\n".join(db.iterdump())
             self.assertNotIn(URL,dump)
@@ -141,7 +148,7 @@ class LiveScreen(IsolatedAsyncioTestCase):
             self.assertFalse(control["enabled"])
             visit=org_attendance.view(db,"coordinator",NOW)
             self.assertEqual(visit["state"],"connected")
-        request=dict(action="message",member_id="coordinator",direct=True,
+        request=dict(action="message",member_id="coordinator",
                      version=control["version"],request_id="owner-dm",body=MESSAGE,
                      meet_reference=visit["reference"])
         saved=organization.act(swarm,request,now=NOW)

@@ -3,9 +3,10 @@ import json
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import agent_history, org_coordination, org_guides, org_knowledge, org_library_view, org_store
+from studio import guide_sources, agent_history, org_coordination, org_guides, org_knowledge, org_library_view, org_store
 from studio.agent import Agent
-from tests import test_agent_mail_context as mail, test_org_agent_library as signed, test_org_guides as guides
+from tests import test_agent_mail_context as mail, test_org_agent_library as signed
+from tests.independent_fixtures import CARD
 from tests.test_peer_records import evidence, need, recipe
 
 
@@ -123,7 +124,7 @@ class Citations(TestCase):
 
     def test_revision_and_starter_pins_do_not_fall_back_to_matching_text(self):
         def change(action, **fields):
-            item = dict(guides.CARD, action=action, id=0, revision=0, source_note=0)
+            item = dict(CARD, action=action, id=0, revision=0, source_note=0)
             with self.p.db() as db:
                 return org_guides.apply(db, org_store.member(db, self.library.ada), {},
                                         {"guide": dict(item, **fields)}, self.p.now)
@@ -145,7 +146,7 @@ class Citations(TestCase):
             starter = org_library_view.page(db, self.p.now, search="Managed agent sessions")["items"][0]
         query = self.copy(starter["key"])
         self.assertEqual(self.read(query, "guides")["title"], starter["title"])
-        with patch.object(guides.guide_sources, "OFFICIAL", ()):
+        with patch.object(guide_sources, "OFFICIAL", ()):
             self.read(query)
 
     def test_no_team_only_or_stopped_projection(self):

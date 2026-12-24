@@ -409,14 +409,20 @@ class Evidence(Workers):
         self.stage()
         missed = []
         def offline(packet):
-            missed.append(packet["data"])
+            missed.append((packet["action"],packet["data"]))
             raise TimeoutError
         self.assertEqual([self.tick(1,offline),self.tick(1,offline)],["check slot"]*2)
-        self.assertEqual([r["action"] for r in missed],["publish","receipt"])
+        board=[data for channel,data in missed if channel=="board"]
+        self.assertEqual([r["action"] for r in board],["publish","receipt"],missed)
+        self.assertTrue(all(channel in ("board","presence") for channel,_ in missed),missed)
+        for channel,data in missed:
+            if channel=="presence":
+                self.assertEqual(set(data),{"state","at"})
+                self.assertEqual(data["state"],"unknown")
         self.assertEqual(self.tick(1),"ready")
         sent, = [p["data"] for p in self.packets if p["data"]["action"]=="publish"
                  and p["data"]["item"]["kind"]=="evidence"]
-        self.assertEqual(sent,missed[0])
+        self.assertEqual(sent,board[0])
         self.assertEqual(sum(p["data"]["action"]=="receipt" for p in self.packets),1)
         self.assertEqual(kinds(self.finish(1,"first")),["model","check","reuse"])
 

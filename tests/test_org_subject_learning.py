@@ -1,8 +1,9 @@
 """Synthetic observations, private worker packets and cold, query-only workspaces."""
 from unittest import TestCase
 
-from studio import model, org_experiments as experiments, org_learning as studies, org_runtime, org_store as store
+from studio import model, org_experiments as experiments, org_learning as studies, org_store as store
 from tests import test_org_experiments as agents, test_org_learning as fixtures, test_org_study_evidence as prior
+from tests import seeded_roster
 
 
 class OwnerSubjects(TestCase):
@@ -23,7 +24,7 @@ class OwnerSubjects(TestCase):
     def cold(self,actor="engineering",**fields):
         f=self.f
         f.db.commit()
-        store.init(f.path,f.now)
+        seeded_roster.init(f.path,f.now)
         with store.database(f.path) as db:
             db.execute("PRAGMA query_only=ON")
             context,schema,_=agents.packet(db,f.now,actor,**fields)
@@ -90,27 +91,21 @@ class OwnerSubjects(TestCase):
         self.assertIn("6/10 → 2/10",fresh["experiments"]["measure"])
         self.assertNotEqual(item["receipt"],first["receipt"])
 
-    def test_cold_hosted_turns_choose_different_evidence_without_starting_work(self):
+    def test_cold_readers_choose_distinct_evidence_without_starting_work(self):
         first=self.learn("Analytics exports",1)
         second=self.learn("Exports",7)
         self.learn("Separate screen")
         self.f.db.commit()
-        h=agents.HostedStudy()
-        self.addCleanup(h.doCleanups)
-        h.setUp()
-        h.path,h.now=self.f.path,self.f.now
         for member,study in (("engineering",first),("operations",second),("rpc",first)):
-            h.restart()
-            with store.database(h.path,write=True) as db:
-                store.event(db,h.now,"owner","message","Question",f"What did the study on {study['subject']} show?",
-                            peer=member,notify=True)
-            self.assertTrue(org_runtime.process_one(h.swarm,clock=lambda:h.now))
-            self.assertEqual(h.snapshots[-1]["lessons"][0]["receipt"],study["receipt"])
-            h.now+=400
-        with store.database(h.path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns WHERE status='completed'").fetchone()[0],3)
+            with store.database(self.f.path) as db:
+                context=agents.packet(db,self.f.now,member,messages=[
+                    dict(body=f"What did the study on {study['subject']} show?")
+                ])[0]
+                self.assertEqual(context["experiments"]["lessons"][0]["receipt"],study["receipt"])
+        with store.database(self.f.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertEqual(db.execute("SELECT count(*) FROM org_studies").fetchone()[0],6)
-            self.assertFalse(experiments.due(db,h.now))
+            self.assertFalse(experiments.due(db,self.f.now))
 
     def test_private_and_unrelated_findings_cannot_set_another_members_objective(self):
         hidden=self.learn("Private naming",share=False)
@@ -177,7 +172,7 @@ class CommunitySubjects(TestCase):
         for viewer in f.viewers[1:8]:
             f.now+=1
             separate=f.invite(viewer,baseline=unrelated)
-        store.init(f.path,f.now)
+        seeded_roster.init(f.path,f.now)
         query=lambda key: [dict(body=f"Which study of onboarding_completion applies to {key}?")]
         with store.database(f.path,write=True) as db:
             ctx,schema,_=agents.packet(db,f.now,old.successor,messages=query(sibling))

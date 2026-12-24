@@ -3,7 +3,8 @@ from dataclasses import replace
 from unittest import TestCase
 
 from tests import test_cloud_portal_requests as web, test_org_owner_updates as updates
-from tests import test_org_review_memory as reviews, test_org_quality as quality
+from tests import test_org_review_memory as reviews
+from studio import org_review_links, org_brain, org_chat, org_store, org_work
 
 
 def brief(body,prior=0):
@@ -30,16 +31,28 @@ class UpdateWork(TestCase):
             page=self.get(prefix+member+before)
             yield [m for m in page["items"] if m["kind"]=="owner_update"]
 
+    def attach_saved(self,t,actor,text,work,reports=()):
+        # Reconstruct the historical receipt with exactly the visible current
+        # revisions that the old author saw. No hosted worker is enabled.
+        with org_store.database(t.f.path,write=True) as db:
+            who=org_store.member(db,actor)
+            context,spec,_=org_brain.prepare(db,who,{},t.f.now)
+            org_brain.revision_choices(db,actor,context,spec)
+            self.assertIn(work,context["my_work"]["revisable_ids"])
+            return org_chat.owner_update(db,t.f.now,who,context,updates.update(text,attach_work=work),None,reports=reports)
+
     def coalesced(self,decision,explicit):
         t=self.fixture(updates.PrivateUpdates)
         f=t.f
         member="engineering"
         text="Is the new caption ready?" if decision else "We revised the caption."
-        if not decision:
-            f.ask(member,"What changed?")
-        t.turn(member,[updates.update(text.upper(),attach_work=-1 if explicit else 0)],
-               report=text,signal="owner" if decision else "progress",
-               decision_work=-1 if decision else 0,deliverable=brief("Revised caption"))
+        question=None if decision else f.ask(member,"What changed?")
+        work=t.save_work(member,brief("Revised caption"))
+        report=t.record_report(member,text,question=question,decision=decision,work=work if decision else None)
+        if explicit:
+            self.attach_saved(t,member,text.upper(),work,[report])
+        else:
+            t.record(member,[updates.update(text.upper())],reports=[report])
         self.assertFalse(t.notes())
         f.restart()
         self.web.service.swarm=f.swarm
@@ -58,7 +71,7 @@ class UpdateWork(TestCase):
             self.assertEqual(updates.org_chat.inbox(db,f.now)["unread"],1)
             updates.org_chat.seen(db,dict(thread="dm:"+member,through=item["id"]))
         f.restart()
-        t.turn(member,[updates.update(text.replace(" ","   "))])
+        t.record(member,[updates.update(text.replace(" ","   "))])
         self.assertFalse(t.notes())
 
     def test_explicit_attachment_on_same_answer_is_visible_once(self):
@@ -78,13 +91,14 @@ class UpdateWork(TestCase):
         f=t.f
         member="engineering"
         text="Caption brief attached."
-        t.turn(member,[updates.update(text,attach_work=-1)],deliverable=brief("Use the shorter caption."))
+        t.record(member,[updates.update(text,attach_work=-1)],deliverable=brief("Use the shorter caption."))
         original=t.notes()[0][0]
         with updates.org_store.database(f.path,write=True) as db:
             updates.org_chat.seen(db,dict(thread="dm:"+member,through=original))
         f.restart()
         question=f.ask(member,"Could you send the brief again?")
-        t.turn(member,[updates.update(text,attach_work=1)],report=text)
+        report=t.record_report(member,text,question=question)
+        self.attach_saved(t,member,text,1,[report])
         self.assertEqual(len(t.notes()),1)
         f.restart()
         self.web.service.swarm=f.swarm
@@ -97,13 +111,13 @@ class UpdateWork(TestCase):
 
     def test_explicit_correction_replaces_link_without_retargeting_the_old_message(self):
         t=self.fixture(updates.PrivateUpdates)
-        t.turn("engineering",[updates.update("First draft.",attach_work=-1)],deliverable=brief("Old caption"))
+        t.record("engineering",[updates.update("First draft.",attach_work=-1)],deliverable=brief("Old caption"))
         first=t.notes()[0][0]
         read=f"briefing&item=update:{first}"
         self.web.service.swarm=t.f.swarm
         self.assertEqual(self.get(read)["work"]["body"],"Old caption")
         t.f.restart()
-        t.turn("engineering",[updates.update("Correction.",attach_work=-1)],deliverable=brief("New caption",1))
+        t.record("engineering",[updates.update("Correction.",attach_work=-1)],deliverable=brief("New caption",1))
         second=t.notes()[1][0]
         self.web.service.swarm=t.f.swarm
         self.get(read,409)
@@ -116,13 +130,20 @@ class UpdateWork(TestCase):
             self.assertNotIn("work",stale)
         detail=self.get(f"briefing&item=update:{second}")
         self.assertEqual(detail,dict(message_id=second,work=dict(ref,body="New caption")))
-        self.assertEqual(len(t.f.sent),2)
+        t.f.request.assert_not_called()
 
     def test_existing_reviewed_work_rechecks_withdrawal_when_opened(self):
         t=self.fixture(reviews.ReviewMemory)
         job,source=t.result()
-        t.turn(t.boss,quality=quality.vote(job),deliverable=brief(reviews.FACT))
-        t.turn(t.boss,messages=[updates.update("Compatibility check attached.",attach_work=1)])
+        context=t.reviewed(job)
+        with org_store.database(t.f.path,write=True) as db:
+            who=org_store.member(db,t.boss)
+            spec=org_work.prepare(dict(brief(reviews.FACT),code="",fixture=""),None)
+            work=org_work.save(db,t.f.now,who,spec,[])
+            org_review_links.bind_work(db,context,work,spec)
+            packet,schema,_=org_brain.prepare(db,who,{},t.f.now)
+            org_brain.revision_choices(db,t.boss,packet,schema)
+            org_chat.owner_update(db,t.f.now,who,packet,updates.update("Compatibility check attached.",attach_work=work),None)
         key=t.f.one("SELECT id FROM org_events WHERE kind='owner_update'")[0]
         self.web.service.swarm=t.f.swarm
         for item, in self.pages(t.boss):
@@ -140,8 +161,8 @@ class UpdateWork(TestCase):
 
     def test_not_a_general_work_reader_and_no_viewer_access(self):
         t=self.fixture(updates.PrivateUpdates)
-        t.turn("engineering",[updates.update(attach_work=-1)],deliverable=brief("Attached"))
-        t.turn("engineering",[updates.update("Separate update.")],deliverable=brief("Unattached"))
+        t.record("engineering",[updates.update(attach_work=-1)],deliverable=brief("Attached"))
+        t.record("engineering",[updates.update("Separate update.")],deliverable=brief("Unattached"))
         self.web.service.swarm=t.f.swarm
         first,second=(item[0] for item in t.notes())
         for attached,plain in self.pages("engineering"):

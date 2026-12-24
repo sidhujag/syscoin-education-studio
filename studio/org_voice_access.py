@@ -20,7 +20,7 @@ _WORKER_MODES = ("worker", "worker-meet")
 
 
 def _mode(seat):
-    # Unmarked digests retain the original paired or vault-funded semantics.
+    # Unmarked digests may retain an actual signed paired-operator route.
     return next((mode for mode in _WORKER_MODES if seat.startswith(mode + ":")), "")
 
 
@@ -110,7 +110,7 @@ def exchange(db, now, row, data, state, *, deployment):
         operator = cloud_operator_live.operator()
     seat = _seat(db, row, route, mode)
     scope = digest(["voice", deployment, seat, row["reference"]])
-    available = bool(seat and _offered(deployment) and (not route or operator))
+    available = bool(seat and _offered(deployment) and (mode=="worker" or operator))
     if writing:
         consent = data.get("enabled") is True and operator and operator != row["public_key"]
         keys = {"enabled", "scope", "revision", *({} if plain_withdrawal else options)}
@@ -151,7 +151,7 @@ def _active(db, actor, deployment, *, route=None, meeting=False):
     if meeting and mode == "worker":
         return None
     route = _connection(mode, route)
-    if route != "unavailable" and row["seat"] == _seat(db, row, route, mode):
+    if route != "unavailable" and (mode=="worker" or route) and row["seat"] == _seat(db, row, route, mode):
         return row, mode, route
 
 
@@ -177,17 +177,12 @@ def funding(db, actor, service, *, meeting=False):
     if mode and not meeting:
         return "operator"
     if not route:
-        return "studio" if getattr(config, "model", "") else ""
+        return ""
     from . import cloud_operator_live
     return "operator" if cloud_operator_live.available(db, row, service) else ""
 
 
 def permitted(db, actor, deployment, *, meeting=False):
-    # Every seat in an independent Studio needs a grant. Avoid expanding
-    # the whole roster for each visit on an attendance page.
-    from . import org_founder
-    if not org_founder.independent(db) and actor not in org_arrival_mail.external(db):
-        return True
     return bool(_grant(db, actor, deployment, meeting=meeting))
 
 
@@ -200,11 +195,10 @@ def meet_view(db, actor, now, deployment):
 
 
 def require(db, actor, deployment, *, meeting=False):
-    if actor in org_arrival_mail.external(db):
-        pin = _grant(db, actor, deployment, meeting=meeting)
-        if not pin:
-            raise ValueError("This independent worker has no sponsored voice connection.")
-        return pin
+    pin = _grant(db, actor, deployment, meeting=meeting)
+    if not pin:
+        raise ValueError("This independent worker has no approved voice connection.")
+    return pin
 
 
 def bind(db, call, pin, *, operator=False, private_transcript=False):
@@ -223,6 +217,11 @@ def bind(db, call, pin, *, operator=False, private_transcript=False):
             db.execute("""CREATE TABLE IF NOT EXISTS org_private_voice_calls(
                 call INTEGER PRIMARY KEY REFERENCES org_calls(id))""")
             db.execute("INSERT INTO org_private_voice_calls VALUES(?)",(call,))
+
+
+def operator_call(db,call):
+    return bool(org_peer_access.installed(db,"org_operator_voice_calls") and db.execute(
+        "SELECT 1 FROM org_operator_voice_calls WHERE call=?",(call["id"],)).fetchone())
 
 
 def private_transcript(db,call):

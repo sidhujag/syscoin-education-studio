@@ -6,12 +6,12 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import agent_arrival, cloud_calendar, cloud_invitation_reader as reader, cloud_meet, cloud_voice
+from studio import agent_arrival, cloud_calendar, cloud_invitation_reader as reader, cloud_meet, cloud_operator_live, cloud_voice
 from studio import org_attendance, org_invited, org_store as store
 from studio.agent import Agent
 from tests import test_calendar_guests as verified, test_invitation_reader as source
 from tests.test_agent_arrival import PROFILE
-from tests.test_org_formation import place
+from tests.independent_fixtures import place
 
 
 ACTOR="coordinator"
@@ -35,7 +35,9 @@ class CalendarTags(TestCase):
     def setUp(self):
         verified.CalendarGuests.setUp(self)
         t=self.team
-        self.enterContext(patch.dict(os.environ,STUDIO_CALENDAR_TAGS="1",STUDIO_SHARED_VOICE="1"))
+        self.enterContext(patch.dict(os.environ,STUDIO_CALENDAR_TAGS="1",STUDIO_SHARED_VOICE="1",STUDIO_LIVE_OPERATOR="synthetic"))
+        self.enterContext(patch.object(cloud_operator_live,"route",return_value="calendar-paired-operator"))
+        self.enterContext(patch.object(cloud_operator_live,"operator",side_effect=lambda:agent_arrival.public_key(t.agent)))
         self.enterContext(patch("time.time",side_effect=lambda:t.now))
         t.service.vault.metadata=lambda:dict(revision=1,configured=True)
         t.service.swarm.org_index=SimpleNamespace(query=lambda q:None)
@@ -53,7 +55,7 @@ class CalendarTags(TestCase):
         return response.json()
 
     def consent(self, enabled=True, agent=None):
-        return agent_arrival.voice(agent or self.team.agent,self.team.send,enabled)
+        return agent_arrival.voice(agent or self.team.agent,self.team.send,enabled,approver=self.team.agent if agent else None)
 
     def ready(self):
         self.team.join(self.team.invite())

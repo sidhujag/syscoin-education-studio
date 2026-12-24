@@ -2,9 +2,9 @@
 import asyncio
 import threading
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from studio import app_meet, cloud_captions, cloud_meet, cloud_meet_link, org_store as store
+from studio import app_meet, cloud_captions, cloud_meet, cloud_meet_link, cloud_operator_live, org_store as store
 from studio.attendee import ParticipantProvider
 from tests import test_app_meet as apps, test_meet_receipts as receipts
 
@@ -97,7 +97,8 @@ class Providers(IsolatedAsyncioTestCase):
 
         rooms.create = create
         start = Mock(side_effect=AssertionError("No paid start after Leave."))
-        task = asyncio.create_task(cloud_meet.visit(f.service, rooms, f, f.invite, cloud_meet.Floor(), connect=start))
+        self.enterContext(patch.object(cloud_operator_live, "meeting", start))
+        task = asyncio.create_task(cloud_meet.visit(f.service, rooms, f, f.invite, cloud_meet.Floor()))
         try:
             self.assertTrue(await asyncio.to_thread(entered.wait, 3))
             self.leave(f, await asyncio.wait_for(f.wait("connecting"), 2))
@@ -130,8 +131,10 @@ class Providers(IsolatedAsyncioTestCase):
         f = await self.fixture()
         rooms = Rooms()
         rooms.create = Mock(side_effect=TimeoutError())
-        with self.assertRaises(TimeoutError):
-            await cloud_meet.visit(f.service, rooms, f, f.invite, cloud_meet.Floor(), connect=f.connect)
+        start = Mock(side_effect=AssertionError("No paid start after unknown admission."))
+        with patch.object(cloud_operator_live, "meeting", start), self.assertRaises(TimeoutError):
+            await cloud_meet.visit(f.service, rooms, f, f.invite, cloud_meet.Floor())
+        start.assert_not_called()
         replacement = Mock(side_effect=AssertionError("Never reissue an uncertain admission."))
         self.assertFalse(cloud_meet._poll(f.service, f.calendar, replacement, f.now, ()))
         replacement.assert_not_called()

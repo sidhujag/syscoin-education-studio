@@ -9,6 +9,7 @@ from studio import agent_arrival, agent_arrival_mail as mail, agent_inference, a
 from studio import org_arrivals, org_arrival_mail as server, org_chat, org_formation, org_replies, org_store as store
 from studio import organization
 from studio.agent import Agent
+from tests import seeded_roster
 
 
 QUESTION = "Which build failed?\nBuild 1 passed. Build 2 failed."
@@ -23,7 +24,7 @@ class Mail(TestCase):
         self.swarm = SimpleNamespace(db_path=self.path, model_provider="local")
         self.agent = Agent.create(directory / "agent", "Leo Grey")
         self.requests = []
-        store.init(self.path, now=self.now)
+        seeded_roster.init(self.path, now=self.now)
         with store.database(self.path, write=True) as db:
             self.assertEqual(server.external(db), set())
             token = org_arrivals.invite(db, self.now)
@@ -65,7 +66,7 @@ class Mail(TestCase):
         return self.action("group_message", group_id=room, revision=revision, body=body)["event_id"]
 
     def reopen(self):
-        store.init(self.path, now=self.now)
+        seeded_roster.init(self.path, now=self.now)
         self.agent = Agent(self.agent.path)
 
     def messages(self):
@@ -468,7 +469,13 @@ class Mail(TestCase):
         room = self.room()
         old = self.ask(room)
         self.messages()
-        self.action("stop")
+        # Historical placed signer in an old seeded workspace: assert the
+        # retired admission action is rejected, then explicitly seed the
+        # previous stop epoch. Independent pause/resume uses test_shared_work.
+        self.assertRaises(ValueError,self.action,"stop")
+        with store.database(self.path,write=True) as db:
+            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1,stopped_at=?",(self.now,))
+            store.interrupt(db,self.now)
         self.assertEqual(self.messages(), [])
         self.assertRaises(ValueError, mail.deliver, self.agent, old, "Stale", self.exchange)
         with store.database(self.path, write=True) as db:

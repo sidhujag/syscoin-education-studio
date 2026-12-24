@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from studio import (cloud_public as worker, org_briefs, org_grants as grants,
                     org_public as ledger, org_social, org_store as store)
-from tests import test_org_runtime as scripted, test_storyboard as scenes
+from tests import historical_workspace_fixture as scripted, test_storyboard as scenes
 from tests.test_org_grants import payload
 
 
@@ -15,7 +15,7 @@ COPY="Check the evidence for each step before relying on the result."
 
 class Handoff(TestCase):
     def setUp(self):
-        f=self.f=scripted.OrganizationRuntime()
+        f=self.f=scripted.History()
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.board=scenes.Board()
@@ -23,7 +23,8 @@ class Handoff(TestCase):
         self.board.project=None
         self.board.work=0
         self.enterContext(patch("time.time",side_effect=lambda:f.now))
-        self.key=self.enterContext(patch.object(worker,"_key",side_effect=AssertionError("No credentials")))
+        f.update("UPDATE org_control SET enabled=1") # Explicit prior historical account/receipt only.
+        self.key=self.enterContext(patch("studio.cloud_resources._database",side_effect=AssertionError("No credentials")))
         self.post=self.enterContext(patch.object(org_social,"submit",side_effect=AssertionError("No sends")))
         self.connect()
 
@@ -118,14 +119,13 @@ class Handoff(TestCase):
         self.board.manager()
         ctx,d=self.draft()
         self.f.ask("marketing","Prepare this reviewed Spanish lesson for the custodian.")
-        self.assertTrue(self.f.tick(public_post=d))
-        self.assertEqual(self.f.sent[-1]["media_revisions"],ctx["media_revisions"])
+        self.assertIn("awaits independent review",self.submit("marketing",ctx,d))
         p=self.view()["posts"][0]
         self.assertEqual(p["state"],"review")
-        self.f.ask("coordinator","Review the exact captions and copy.")
+        review=self.offer("coordinator")
         decision=dict(action="approve",post_id=p["id"],digest=p["digest"],provider="",stage="",copy="",source="")
-        self.assertTrue(self.f.tick(after=6,public_post=decision))
-        reviewed=self.f.sent[-1]["post_reviews"][0]["media"]
+        reviewed=review["post_reviews"][0]["media"]
+        self.assertIn("handoff",self.submit("coordinator",review,decision))
         self.assertEqual(reviewed["review"],"manager")
         self.assertEqual([f["caption"] for f in reviewed["frames"]],scenes.lesson()["subtitles"]["es"])
         self.f.restart()
@@ -176,8 +176,8 @@ class Handoff(TestCase):
         self.assertIsInstance(self.submit("coordinator",ctx,
             dict(action="approve",post_id=p["id"],digest=p["digest"])),store.Held)
         self.assertRaises(store.Conflict,self.edit,p)
-        self.assertTrue(worker.tick(SimpleNamespace(swarm=self.f.swarm),lambda:self.f.now))
-        self.assertEqual(self.view()["posts"][0]["state"],"held")
+        self.assertFalse(worker.tick(SimpleNamespace(swarm=self.f.swarm),lambda:self.f.now))
+        self.assertRaises(store.Conflict,self.edit,p)
         self.assertEqual(self.f.one("SELECT count(*) FROM org_public_attempts")[0],0)
 
     def test_licensed_reddit_and_unverified_webm_receipt(self):
@@ -294,8 +294,8 @@ class Handoff(TestCase):
         self.f.update("DELETE FROM org_story_renders")
         self.edit(p)
         self.f.update("UPDATE org_public_posts SET state='queued'")
-        self.assertTrue(worker.tick(SimpleNamespace(swarm=self.f.swarm),lambda:self.f.now))
-        self.assertEqual(self.view()["posts"][0]["state"],"held")
+        self.assertFalse(worker.tick(SimpleNamespace(swarm=self.f.swarm),lambda:self.f.now))
+        self.assertRaises(store.Conflict,self.edit,p)
         self.assertEqual(self.f.one("SELECT count(*) FROM org_public_attempts")[0],0)
 
     def test_daily_slots_include_custodian_files_and_expire_reviews(self):

@@ -8,7 +8,7 @@ from studio import org_shared_work, org_store
 from tests import test_agent_initiative as board, test_peer_participation as peers
 from tests.test_agent_initiative_resources import request
 from tests.test_agent_initiative_revisit import choice
-from tests.test_org_guides import CARD
+from tests.independent_fixtures import CARD
 from tests.test_peer_records import HTTPStatusError
 
 
@@ -533,10 +533,14 @@ class Guides(TestCase):
         self.assertNotIn("reference_guides",self.wire()[0])
 
 
-class Legacy(TestCase):
+class Paused(TestCase):
     setUp = peers.Personal.setUp
 
-    def test_ordinary_start_does_not_grant_public_guide_access(self):
-        self.assertFalse(self.a.sync().get("direction"))
+    def test_closed_shared_work_does_not_grant_public_guide_access(self):
+        with self.w.db(write=True) as db:
+            org_shared_work.change(db,self.w.now,self.w.goal,False)
+        with self.assertRaises(HTTPStatusError) as failure:
+            self.a.sync()
+        self.assertEqual(failure.exception.response.status_code,409)
         self.assertIsNone(agent_shared.refresh(self.w.reopen(0),self.w.transport,1,
                                                current=lambda db: True))

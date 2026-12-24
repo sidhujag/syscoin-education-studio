@@ -16,7 +16,7 @@ from studio import org_formation, org_grants, org_peer_resources, org_peer_servi
 from studio import org_store, organization
 from studio.agent_store import digest
 from tests.peer_workspace import peer_workspace
-from tests.test_org_formation import current
+from tests.independent_fixtures import current
 from tests.test_org_requests import PowerLoss, profile
 
 
@@ -36,7 +36,7 @@ class SignedServices(TestCase):
             ctl = org_store.settings(db)
             self.parent = org_store.member(db, self.actor)["parent_id"]
         swarm = w.service.swarm
-        organization.act(swarm, dict(action="stop", version=ctl["version"], request_id="peer-stop"), now=w.now)
+        self.assertFalse(ctl["enabled"])
         swarm.org_shutdown.clear()
         self.enterContext(patch.object(swarm, "org_api_request", side_effect=AssertionError("No hosted inference.")))
         self.addCleanup(swarm.org_api_request.assert_not_called)
@@ -191,9 +191,10 @@ class SignedServices(TestCase):
         self.assertEqual(self.usage(), (0, 0, 0))
         self.assertFalse(self.tick())
 
-    def test_no_old_team_implicit_write_or_private_grants(self):
+    def test_old_shared_epoch_write_or_private_grants_are_not_eligible(self):
         self.approve()
-        self.share()
+        self.share(False)
+        self.share(True)
         self.assertFalse(self.menu()["services"])
         self.revoke()
         self.approve(deployment="")
@@ -220,14 +221,20 @@ class SignedServices(TestCase):
             with self.w.db() as db:
                 return cloud_learning.view(db, self.w.now, deployment=deployment)["service_members"]
 
+        with self.w.db() as db:
+            # All of this fixture's founder, managers and staff are genuinely
+            # independently signed placements; none is centrally hosted.
+            members=[r[0] for r in db.execute("SELECT member FROM org_arrivals WHERE state='placed' AND sponsor=''")]
+        self.assertEqual(len(members),len(self.w.members)+len(self.w.leads)+1)
+        self.share(False)
         self.assertEqual(offered(), [])
-        self.share()
-        self.assertCountEqual(offered(), self.w.members)
+        self.share(True)
+        self.assertCountEqual(offered(), members)
         self.assertEqual(offered(""), [])
         self.connection("service_write")
         self.assertEqual(offered(), [])
         self.connection("service_compute")
-        self.assertCountEqual(offered(), self.w.members)
+        self.assertCountEqual(offered(), members)
         data = self.permission()
         data.pop("managed")
         self.approve(data)
@@ -261,10 +268,13 @@ class SignedServices(TestCase):
         self.prepare()
         self.call(self.request)
         for role in ("Packaging checks", "Build verification"):
-            with self.w.db(write=True) as db:
-                plan = current(org_formation.packet(db, "", self.w.now, reorganize=True))
-                plan[self.w.names[0]].update(role=role)
-                org_formation.apply(db, "", self.w.now, dict(placements=list(plan.values())), reorganize=True)
+            self.w.now+=1
+            view=self.w.founder.work.placements()
+            plan=current(view["packet"])
+            plan[self.w.names[0]].update(role=role)
+            result=self.w.founder.work.place(view,dict(placements=list(plan.values())),
+                                             operation="role-"+str(self.w.now))
+            self.assertEqual(result["changed"],1)
         self.assertFalse(self.menu()["services"])
         self.assertTrue(self.tick())
         self.transport.assert_not_called()

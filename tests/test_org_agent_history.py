@@ -1,10 +1,10 @@
 """Private history on disposable, signed Studio placements. No provider calls."""
 from unittest import TestCase
 
-from studio import agent_arrival_mail as mail, org_agent_history as history, org_arrival_context
-from studio import org_chat, org_knowledge, org_personal, org_primary, org_review_links, org_store as store
+from studio import agent_arrival, agent_history, agent_arrival_mail as mail, org_agent_history as history, org_arrival_context
+from studio import org_chat, org_knowledge, org_personal, org_review_links, org_store as store
 from studio.agent_store import encode
-from tests import test_arrival_context as context, test_arrival_mail as legacy
+from tests import test_arrival_context as context
 
 
 class History(TestCase):
@@ -343,18 +343,19 @@ class History(TestCase):
         self.assertEqual(self.ids(person="missing"), [])
 
 
-class Mixed(TestCase):
-    def test_legacy_start_only_and_current_only_preference(self):
-        f = legacy.Mail()
+class SignedOnly(TestCase):
+    def test_unplaced_and_wrong_member_cannot_inherit_history(self):
+        f=context.Context()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        message = f.owner("The Canary build is ready.")
-        with store.database(f.path, write=True) as db:
-            self.assertEqual(history.page(db, f.now, f.actor, "")["items"][0]["id"], message)
-            self.assertRaises(store.Conflict, history.page, db, f.now, "engineering", "")
-            org_primary.install(db, [], "trial")
-            db.execute("""INSERT INTO org_primary_preferences(epoch,actor,context,scope,checks)
-                VALUES(?,?,'current','next','[]')""", (store.settings(db)["epoch"], f.actor))
-            self.assertRaises(store.Conflict, history.page, db, f.now, f.actor, "")
-            db.execute("UPDATE org_control SET enabled=0")
-            self.assertRaises(store.Conflict, history.page, db, f.now, f.actor, "")
+        message=f.owner("message",member_id=f.b,body="The Canary build is ready.")["event_id"]
+        applicant=f.p.submit("Unplaced applicant")
+        self.assertRaises(ValueError,agent_arrival.call,applicant,"history",
+                          agent_history.selector("Canary"),f.p.exchange)
+        with f.p.db() as db:
+            self.assertEqual(history.page(db,f.p.now,f.b,"")["items"][0]["id"],message)
+            self.assertNotIn(message,[i["id"] for i in history.page(db,f.p.now,f.d,"")["items"]])
+            self.assertRaises(store.Conflict,history.page,db,f.p.now,"engineering","")
+        f.p.share(False)
+        with f.p.db() as db:
+            self.assertRaises(store.Conflict,history.page,db,f.p.now,f.b,"")

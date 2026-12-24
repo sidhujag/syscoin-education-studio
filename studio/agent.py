@@ -35,12 +35,6 @@ class Agent:
         agent_store.restore(path, archive)
         return cls(path)
 
-    @classmethod
-    def migrate(cls, path, workspace, actor, *, notes=()):
-        from .agent_migration import migrate
-        migrate(path, workspace, actor, notes)
-        return cls(path)
-
     def _acknowledged(self, db, message, reply):
         """Commit the reference worker's optional local effects with its signed receipt."""
         action, data = message["action"], message["data"]
@@ -51,10 +45,6 @@ class Agent:
         if action == "status" or reply["state"] in ("left","declined"):
             from . import agent_memory
             agent_memory.orientation(db, reply)
-
-    def return_preferences(self, workspace, *, rollback=False):
-        from .agent_migration import return_preferences
-        return return_preferences(self, workspace, rollback=rollback)
 
     @contextmanager
     def store(self, write=False):

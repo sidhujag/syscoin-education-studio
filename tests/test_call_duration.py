@@ -4,8 +4,9 @@ from dataclasses import replace
 from datetime import datetime, timezone
 import time
 from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import patch
 
-from studio import cloud_calendar as calendar, cloud_meet as meet, cloud_voice
+from studio import cloud_calendar as calendar, cloud_meet as meet, cloud_operator_live, cloud_voice
 from studio import org_attendance as attendance, org_store as store
 from studio.cloud_meet_presence import Attendance
 from tests import test_meet_receipts as fixtures
@@ -251,9 +252,9 @@ class QuietVisit(IsolatedAsyncioTestCase):
                 raise TimeoutError("No captions available")
             return f.api(path,body)
         api.supports_roster=True
-        async def visit(*args):
-            await meet.visit(*args,connect=f.connect)
-        watching=asyncio.create_task(meet.watch(f.service,f.calendar,api,f,f.stop,attend=visit))
+        # The actor-side mock starts only after the real signed Meet preflight.
+        self.enterContext(patch.object(cloud_operator_live,"meeting",side_effect=f.connect))
+        watching=asyncio.create_task(meet.watch(f.service,f.calendar,api,f,f.stop))
         try:
             async with asyncio.timeout(14):
                 await f.started.get()

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from studio import org_delivery, org_projects as projects, org_readers, org_store as store, org_work
 from studio.org_store import connect
-from tests import test_org_runtime
+from tests import seeded_roster
 
 
 class OrganizationProjects(TestCase):
@@ -19,7 +19,7 @@ class OrganizationProjects(TestCase):
             self.enterContext(patch(target,side_effect=AssertionError("Project changes stay local.")))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "organization.db"
         self.now = 1_800_000_000
-        store.init(self.path,self.now)
+        seeded_roster.init(self.path,self.now)
         self.db = self.enterContext(closing(connect(self.path)))
         self.db.execute("PRAGMA foreign_keys=ON")
 
@@ -165,7 +165,7 @@ class OrganizationProjects(TestCase):
         self.decide("auxpow",key,work=third,body="Correct count is 100.")
         self.decide("protocol",key,status="done",body="Reviewed 100.")
         self.db.commit()
-        store.init(self.path,self.now)
+        seeded_roster.init(self.path,self.now)
         done, = self.board()
         self.assertEqual((done["status"],done["work_id"]),("done",third))
         reviews = [(u["reviewed_work_id"],u["reviewed_work_version"],u["work_id"])
@@ -176,8 +176,9 @@ class OrganizationProjects(TestCase):
         self.assertTrue(self.board()[0]["updates"][0]["reopened"])
 
     def test_explicit_reader_pass_returns_only_unfinished_invitations_to_the_manager(self):
-        from tests.test_org_readers import start_panel
-        start_panel(self.db)
+        # Historical opt-in reader records, never a new simulated model turn.
+        self.db.execute("""INSERT OR IGNORE INTO org_reading(member_id)
+                           SELECT id FROM org_members WHERE sector='community' AND rank='staff'""")
         actor, manager = "spanish-glossary", "community-spanish"
         key = self.decide(manager,title="A term",lead=actor,status="blocked",body="Which word is unclear?")
         self.decide(manager,title="A finished example",lead=actor,status="done",work=self.work(manager))
@@ -359,190 +360,3 @@ class OrganizationProjects(TestCase):
         self.db.rollback()
         self.assertEqual(self.board(),[])
         self.assertFalse(self.db.execute("SELECT 1 FROM org_events").fetchall())
-
-    def test_runtime_hands_project_to_lead_and_attaches_their_work_for_review(self):
-        runtime = test_org_runtime.OrganizationRuntime()
-        self.addCleanup(runtime.doCleanups)
-        runtime.setUp()
-        runtime.ask("protocol")
-        goal = dict(action="create",id=0,title="Finality guide",body="Make a diagram.",status="active",lead_id="auxpow")
-        self.assertTrue(runtime.tick(project=goal))
-        with store.database(runtime.path) as db:
-            card, = projects.board(db,"engineering")["items"]
-        progress = dict(action="update",id=card["id"],title="",body="Diagram ready.",status="",lead_id="")
-        self.assertTrue(runtime.tick(after=5,project=dict(progress,attach_work=-1),deliverable=test_org_runtime.BRIEF))
-        lead = runtime.sent[-1]
-        self.assertEqual(lead["you"]["id"], "auxpow")
-        self.assertEqual(lead["messages"][0]["kind"], "project")
-        self.assertEqual(lead["projects"][0]["id"], card["id"])
-        runtime.ask("protocol")
-        self.assertTrue(runtime.tick(after=5,project={**progress,"status":"done","body":"Diagram reviewed."}))
-        with store.database(runtime.path) as db:
-            done, = projects.board(db,"protocol")["items"]
-        self.assertEqual(done["status"],"done")
-        self.assertEqual(done["work_title"],test_org_runtime.BRIEF["title"])
-        self.assertEqual(done["updates"][1]["member_id"],"auxpow")
-        self.assertEqual(done["updates"][1]["work_id"],done["work_id"])
-
-
-class ExplicitAttachments(TestCase):
-    """Run real turns, including independent handoffs, across cold worker restarts."""
-
-    actor = "community-spanish"
-    peer = "spanish-examples"
-    other = "spanish-glossary"
-    update = dict(action="update", id=1, title="", body="Continue the review.", status="", lead_id="")
-
-    def setUp(self):
-        self.f = f = test_org_runtime.OrganizationRuntime()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-        f.update("UPDATE org_minds SET next_at=?,review_at=0", f.now + store.DAY)
-
-    def save(self, db, title="Spanish onboarding", previous=0, actor=None):
-        f = self.f
-        draft = dict(kind="brief", title=title, body=title+" text", revision_of=previous,
-                     fixture="", code="Author-only notes")
-        return org_work.save(db, f.now, store.member(db,actor or self.actor), org_work.prepare(draft,{}), [])
-
-    def start(self, db, work=None, lead=""):
-        decision = dict(action="create", id=0, title="Spanish onboarding",
-                        body="Prepare a Spanish setup guide.", status="active", lead_id=lead)
-        return projects.apply(db, store.member(db,self.actor), self.f.now, decision, work)
-
-    def details(self):
-        from studio import cloud_briefing
-        f = self.f
-        return cloud_briefing.details(f.swarm, "project:1", f.now)
-
-    def turn(self, **kwargs):
-        f = self.f
-        f.ask(self.actor, "Update Project #1. Keep the other discussion separate.")
-        self.assertTrue(f.tick(after=5, **kwargs))
-        self.assertEqual(f.sent[-1]["you"]["id"], self.actor)
-
-    def test_same_turn_other_work_does_not_replace_a_submission_or_reach_the_reviewer(self):
-        f = self.f
-        with store.database(f.path, write=True) as db:
-            for i in range(96):
-                self.save(db, f"Earlier draft {i}")
-            first = self.save(db)
-            other = self.save(db, "V6 data availability")
-            self.start(db, first)
-        self.turn(project=dict(self.update, body="Review Work #97."),
-                  deliverable=dict(kind="brief",title="V6 data availability",body="V6 draft",revision_of=other),
-                  messages=[test_org_runtime.mail(self.peer,"Check the onboarding translations.")])
-        f.restart()
-        item = self.details()
-        self.assertEqual(item["work"]["id"],97)
-        self.assertEqual(item["work"]["version"],1)
-        self.assertNotIn("unconfirmed_work", item)
-        self.assertNotIn("Author-only", json.dumps(item))
-        self.assertEqual(f.one("SELECT max(id) FROM org_work")[0],99)
-        self.assertIsNone(f.one("SELECT work_id FROM org_project_updates WHERE id=?",item["revision"])[0])
-        self.assertEqual(tuple(f.one("SELECT body,work_id FROM org_events WHERE kind='handoff'")),
-                         ("Check the onboarding translations.",None))
-        self.assertTrue(f.tick(after=5))
-        self.assertEqual(f.sent[-1]["you"]["id"],self.peer)
-        self.assertNotIn("inspect", f.sent[-1]["my_work"])
-        self.assertNotIn("V6 draft", json.dumps(f.sent[-1]))
-
-    def test_explicit_selections_are_independent_and_exact_even_after_private_edit(self):
-        f = self.f
-        with store.database(f.path, write=True) as db:
-            first = self.save(db)
-            self.start(db)
-        self.turn(project=dict(self.update,attach_work=first), deliverable=test_org_runtime.BRIEF,
-                  messages=[dict(test_org_runtime.mail(self.peer),attach_work=-1),
-                            dict(test_org_runtime.mail(self.other),attach_work=first),
-                            dict(test_org_runtime.mail("community"),attach_work=0)])
-        self.assertEqual(dict(f.rows("SELECT peer_id,work_id FROM org_events WHERE kind='handoff'")),
-                         {self.peer:2,self.other:first,"community":None})
-        with store.database(f.path, write=True) as db:
-            self.save(db,"Private correction",previous=first)
-        f.restart()
-        self.assertEqual(self.details()["work"]["id"],first)
-        for _ in range(3):
-            self.assertTrue(f.tick(after=5))
-        packets = {p["you"]["id"]:p["my_work"] for p in f.sent[1:]}
-        self.assertEqual(packets[self.peer]["inspect"]["id"],2)
-        self.assertEqual(packets[self.other]["inspect"]["id"],first)
-        self.assertNotIn("inspect",packets["community"])
-        self.assertNotIn("Private correction",json.dumps(packets))
-        self.assertNotIn("Author-only",json.dumps(packets))
-
-    def test_prose_cannot_attach_work_or_complete_a_project(self):
-        f = self.f
-        with store.database(f.path,write=True) as db:
-            self.save(db)
-            self.start(db)
-        self.turn(project=dict(self.update,body="Reviewed Work #1.",status="done",attach_work=0),
-                  deliverable=test_org_runtime.BRIEF)
-        detail = self.details()
-        self.assertNotIn("work",detail)
-        self.assertEqual(detail["status"],"active")
-        self.assertIn("Review the current",f.one("SELECT body FROM org_events WHERE kind='returned' AND title='Project change held'")[0])
-        self.assertFalse(f.rows("SELECT 1 FROM org_milestones WHERE kind IN ('accepted','review')"))
-
-    def test_missing_or_superseded_attachment_is_held_instead_of_substituted(self):
-        f = self.f
-        with store.database(f.path,write=True) as db:
-            work = self.save(db)
-            self.start(db)
-        self.turn(messages=[dict(test_org_runtime.mail(self.peer),attach_work=-1)])
-        self.assertFalse(f.rows("SELECT 1 FROM org_events WHERE kind='handoff'"))
-        self.assertIn("Save a deliverable",f.one("SELECT body FROM org_events WHERE title='Message held'")[0])
-        def revise():
-            with store.database(f.path,write=True) as db:
-                self.save(db,"New private version",previous=work)
-        self.turn(during=revise,project=dict(self.update,attach_work=work))
-        self.assertNotIn("work",self.details())
-        self.assertIn("current, available",f.one("SELECT body FROM org_events WHERE kind='returned' AND title='Project change held'")[0])
-
-    def test_changed_project_while_the_author_is_working_drops_the_old_action(self):
-        f = self.f
-        with store.database(f.path,write=True) as db:
-            self.start(db)
-        def edit():
-            with store.database(f.path,write=True) as db:
-                projects.apply(db,store.member(db,self.actor),f.now,dict(self.update,body="New scope"))
-        self.turn(during=edit,project=dict(self.update,attach_work=-1),deliverable=test_org_runtime.BRIEF,
-                  messages=[dict(test_org_runtime.mail(self.peer),attach_work=-1)])
-        self.assertEqual(self.details()["latest"], "New scope")
-        self.assertNotIn("work",self.details())
-        self.assertFalse(f.rows("SELECT 1 FROM org_work"))
-        self.assertFalse(f.rows("SELECT 1 FROM org_events WHERE kind='handoff'"))
-        self.assertEqual(tuple(f.one("SELECT status,charged FROM org_turns")),("interrupted",1))
-
-    def test_old_links_remain_visible_without_becoming_a_delivery_or_approval(self):
-        f = self.f
-        with store.database(f.path,write=True) as db:
-            work = self.save(db, "Unrelated V6 debate")
-            project = self.start(db,work,lead=self.peer)
-            msg = store.event(db,f.now,self.actor,"handoff","Translate","Work #1\nReview the translation.",
-                              peer=self.other,notify=True,work_id=work)
-            db.execute("DROP TABLE org_attachment_pins")  # Earlier workspace with unproven co-occurrence.
-        f.restart()
-        detail = self.details()
-        self.assertTrue(detail["unconfirmed_work"])
-        self.assertEqual(detail["work"]["id"],work)
-        with store.database(f.path,write=True) as db:
-            for actor in (self.peer,self.other):
-                mail, packet, _ = org_delivery.packet(db,actor,now=f.now)
-                self.assertIsNone(mail[0]["work_id"])
-                self.assertTrue(mail[0]["unconfirmed_work"])
-                self.assertNotIn("inspect",packet)
-            self.assertEqual(mail[0]["body"],"Review the translation.")
-            self.assertEqual(tuple(db.execute("SELECT body,work_id FROM org_events WHERE id=?",(msg,)).fetchone()),
-                             ("Work #1\nReview the translation.",work))
-            author = store.member(db,self.actor)
-            with self.assertRaisesRegex(ValueError,"Attach completed work"):
-                projects.apply(db,author,f.now,dict(self.update,status="done"))
-            projects.apply(db,author,f.now,dict(self.update,lead_id=self.other))
-            self.assertIsNone(db.execute("""SELECT e.work_id FROM org_projects p JOIN org_events e
-                                       ON e.id=p.assignment_id WHERE p.id=?""",(project,)).fetchone()[0])
-        self.turn(project=dict(self.update,attach_work=-1),deliverable=test_org_runtime.BRIEF)
-        self.assertNotIn("unconfirmed_work",self.details())
-        self.assertEqual(self.details()["work"]["id"],2)
-        with store.database(f.path) as db:
-            self.assertEqual(org_delivery.packet(db,self.other)[1]["inspect"]["id"],2)

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from studio import agent_decisions, agent_inference, agent_local, agent_memory, agent_models, client_provider
 from studio.agent import Agent
-from tests import test_cloud_provider as http
+from tests import provider_fixtures as http
 
 
 NOW = 1800000000

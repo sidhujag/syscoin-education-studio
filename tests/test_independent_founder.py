@@ -8,12 +8,12 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from studio import (agent_arrival, agent_email_invite, cloud_assembly as assembly, cloud_view,
-                    org_arrival_mail, org_arrivals, org_founder, org_runtime, org_store as store,
+                    org_arrival_mail, org_arrivals, org_founder, org_store as store,
                     organization, pg_workspace)
 from studio.agent import Agent
-from tests import test_cloud_email_invites as relay, test_peer_founder as starter
+from tests import test_cloud_email_invites as relay, seeded_roster
 from tests.test_agent_arrival import PROFILE
-from tests.test_org_formation import place
+from tests.independent_fixtures import _EmptyStore, place
 
 
 class Independent(TestCase):
@@ -27,7 +27,6 @@ class Independent(TestCase):
         self.service.swarm.model_provider = "api"
         self.service.swarm.org_api_request = Mock(side_effect=AssertionError("No model"))
         self.service.swarm.org_api_model = "test-hosted"
-        self.assertTrue(org_runtime.api_model(self.service.swarm))
 
     def image(self, mode):
         with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":mode}):
@@ -66,7 +65,7 @@ class Independent(TestCase):
         info = self.api()
         self.assertTrue(info["independent"] and info["founder_pending"] and info["invite"])
         self.assertEqual((info["hosted"],info["placed"],info["cap"],info["founder_manual_expires"]),(0,0,0,0))
-        self.assertFalse(info["access"]["enabled"] or info["access"]["can_change"] or info["preview"])
+        self.assertFalse(info["access"]["enabled"] or info["access"]["can_change"])
         view = cloud_view.snapshot(self.service.swarm, self.now, owner=True)
         self.assertEqual([p["id"] for p in view["members"] if p["independent"]], ["coordinator"])
         self.assertFalse(view["enabled"] or view["usage"]["calls"] or view["usage"]["budget"])
@@ -76,12 +75,11 @@ class Independent(TestCase):
         for direct in (False, True):
             with self.assertRaises(store.Conflict):
                 self.owner("message", member_id="coordinator", body="Do not pass this on.", direct=direct)
-        with self.assertRaises(store.Conflict):
+        with self.assertRaises(ValueError):
             self.owner("start", budget=10)
         with self.db() as db:
             self.assertTrue(org_founder.independent(db) and org_founder.pending(db))
             self.assertEqual(org_arrival_mail.external(db), {"coordinator"})
-            self.assertFalse(assembly.due(db, self.service, self.now))
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE kind!='control'").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_arrivals").fetchone())
@@ -102,9 +100,9 @@ class Independent(TestCase):
         self.assertFalse(team["founder_pending"] or team["founder_manual_expires"])
         self.assertEqual((team["hosted"],team["placed"],team["pending"]), (0,1,0))
         self.api(self.payload(team=team), expected=409)
-        with self.assertRaises(store.Conflict):
+        with self.assertRaises(ValueError):
             self.owner("start", budget=10)
-        with self.assertRaises(store.Conflict):
+        with self.assertRaises(ValueError):
             self.owner("message",member_id="coordinator",body="Try paid fallback.",direct=True)
         self.assertFalse(agent_arrival.call(self.agent,"poll",{},self.send)["result"]["enabled"])
         self.api(dict(action="access", enabled=True, goal="Check builds", preview=team["access"]["preview"]))
@@ -218,7 +216,7 @@ class Independent(TestCase):
             self.assertEqual([r[0] for r in db.execute("SELECT name_key FROM org_reserved_names")], ["aster venn"])
 
     def test_old_pending_slot_loses_demo_profile_only_at_claim(self):
-        old = pg_workspace._bootstrap(None, founder_only=True)
+        old = seeded_roster.image(None, founder_only=True)
         with patch.object(pg_workspace, "_bootstrap", return_value=old):
             self.path.write_bytes(org_founder.initial(None))
         store.init(self.path, self.now)
@@ -310,9 +308,9 @@ class Independent(TestCase):
 
     def test_fresh_images_only_never_claim_old_or_hosted_founder(self):
         for initial, count in (("demo",42), ("founder",1)):
-            pool = starter._EmptyStore(sqlite3.connect(":memory:"))
+            pool = _EmptyStore(sqlite3.connect(":memory:"))
             self.addCleanup(pool.db.close)
-            with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":initial}):
+            with seeded_roster.workspace(initial):
                 workspace = pg_workspace.Workspace(pool, None)
             with store.database(workspace, write=True) as db:
                 store.event(db, self.now, "owner", "message", "Original", "Keep private.", peer="coordinator")
@@ -326,16 +324,14 @@ class Independent(TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0], count)
                 self.assertEqual(db.execute("SELECT body FROM org_events").fetchone()[0], "Keep private.")
             with patch.object(self.service.swarm, "db_path", reopened):
-                team = assembly.status(self.service)
-                self.assertNotIn("independent", team)
-                self.assertNotIn("founder_pending", team)
-                self.assertEqual(team["hosted"], count)
                 with self.assertRaises(store.Conflict):
-                    assembly.change(self.service, dict(action="invite",batch=team["batch"],founder=True,
+                    assembly.status(self.service)
+                with self.assertRaises(store.Conflict):
+                    assembly.change(self.service, dict(action="invite",batch="old",founder=True,
                                                        founder_revision=1), authorize=lambda:True)
 
     def test_initial_image_survives_a_changed_deployment_setting_and_lost_reply(self):
-        pool = starter._EmptyStore(sqlite3.connect(":memory:"))
+        pool = _EmptyStore(sqlite3.connect(":memory:"))
         self.addCleanup(pool.db.close)
         with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":"independent"}):
             self.service.swarm.db_path = pg_workspace.Workspace(pool, None)

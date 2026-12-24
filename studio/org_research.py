@@ -67,21 +67,8 @@ def _member(db,actor):
 
 
 def _waiting(db,now,actor):
-    """Do not wake a paid turn just to discover that no task can be offered."""
-    from . import org_sessions
-    plan=org_sessions.policy(db)
-    if not plan or not plan["daily"]:
-        return "Enable managed sessions in Settings."
-    if not store.settings(db)["enabled"]:
-        return "Start the team to offer this assignment."
-    member=store.member(db,actor,active=False)
-    if not org_sessions.member_current(db,member,plan):
-        return "Review the member and the managed session model."
-    if org_sessions.remaining(db,now,plan,member["sector"])<1:
-        return "Waiting for the managed session allowance."
-    if db.execute(f"SELECT 1 FROM org_sessions WHERE actor=? AND state IN {org_sessions.OPEN}",(actor,)).fetchone():
-        return "Waiting for this member’s current task to finish."
-    return ""
+    """Historical scope records do not schedule an independent worker."""
+    return "Earlier assignment; no managed worker runs this scope. Review or close the record."
 
 
 def _recorded_rule(rule, decision):
@@ -235,30 +222,24 @@ def preview(db,now,data):
     if "trial_rule" in data:
         keys.add("trial_rule")
     if action=="assign":
-        keys.add("title")
-    elif action=="amend":
-        keys.update(("scope_id","scope_revision","member_id"))
-    else:
-        raise ValueError("Check a new or amended assignment.")
+        raise ValueError("Create new work through independent agent assignments.")
+    if action!="amend":
+        raise ValueError("Check an amended historical assignment.")
+    keys.update(("scope_id","scope_revision","member_id"))
     if data.keys()!=keys:
         raise ValueError("Check only the proposed terms.")
     brief=store.clean(data["brief"],2000,"public brief")
     criterion=store.clean(data["criterion"],300,"success criterion")
     if not any(c.isalnum() for c in criterion):
         raise ValueError("State a success criterion.")
-    if action=="assign":
-        title=store.clean(data["title"],100,"title")
-        rule=_requirement(title,brief,criterion,data.get("trial_rule",_UNSET))
-        approved=bool(rule)
-    else:
-        actor=data["member_id"]
-        ident=store.integer(data["scope_id"],1,2**63-1,"scope")
-        revision=store.integer(data["scope_revision"],1,2**63-1,"scope version")
-        row=_pending(db,actor)
-        if not row or row["id"]!=ident or row["revision"]!=revision or not _live(db,row):
-            raise store.Conflict("Reopen the latest assignment.")
-        title=row["title"]
-        rule,approved=_revision_rule(row,"owner",data,brief,criterion)
+    actor=data["member_id"]
+    ident=store.integer(data["scope_id"],1,2**63-1,"scope")
+    revision=store.integer(data["scope_revision"],1,2**63-1,"scope version")
+    row=_pending(db,actor)
+    if not row or row["id"]!=ident or row["revision"]!=revision or not _live(db,row):
+        raise store.Conflict("Reopen the latest assignment.")
+    title=row["title"]
+    rule,approved=_revision_rule(row,"owner",data,brief,criterion)
     counts=rule.pop("benchmark_minimums",{})
     return dict(trial_rule=rule or None,trial_approved=approved,benchmark_minimums=counts)
 
@@ -303,26 +284,22 @@ def _decide(db,now,reviewer,actor,data):
 def owner(db,now,data):
     fields={"action","request_id","version","member_id","decision"}
     action=data["decision"]
+    if action=="assign":
+        raise ValueError("Create new work through independent agent assignments.")
     if action=="verify":
         if set(data)!=fields|{"scope_id","scope_revision","job","trial_rule","reason"}:
             raise ValueError("Confirm only the missing evidence requirement.")
         return _check_evidence(db,now,data)
-    if action in ("assign","confirm","amend") and "trial_rule" in data:
+    if action in ("confirm","amend") and "trial_rule" in data:
         fields.add("trial_rule")
-    if action=="assign":
-        fields.update(("title","brief","criterion","subjects"))
-    else:
-        fields.update(("scope_id","scope_revision","reason"))
-        if action!="decline":
-            fields.add("subjects")
-        if action=="amend":
-            fields.update(("brief","criterion"))
+    fields.update(("scope_id","scope_revision","reason"))
+    if action!="decline":
+        fields.add("subjects")
+    if action=="amend":
+        fields.update(("brief","criterion"))
     if set(data)!=fields:
         raise ValueError("Submit only the fields for this scope decision.")
     actor=data["member_id"]
-    if action=="assign":
-        return _create(db,now,_member(db,actor),data["title"],data["brief"],data["criterion"],data["subjects"],
-                       rule=data.get("trial_rule",_UNSET))
     return _decide(db,now,"owner",actor,data)
 
 

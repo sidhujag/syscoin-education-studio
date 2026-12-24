@@ -9,7 +9,7 @@ from studio.agent_peers import Client
 from tests import test_agent_initiative as actions, test_agent_worker_mail as mail
 from tests import test_agent_supervision as review
 from tests.test_agent_initiative_revisit import PURPOSE, choice
-from tests.test_org_formation import place
+from tests.independent_fixtures import place
 from tests.test_peer_placement import GOAL
 
 

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from studio import org_knowledge as knowledge, org_semantic as semantic, org_store as store
 from studio.org_store import connect
+from tests import seeded_roster
 
 
 class Vectors:
@@ -29,7 +30,7 @@ class SemanticMemory(TestCase):
         for operation in ("socket.socket.connect", "subprocess.Popen"):
             self.enterContext(patch(operation, side_effect=AssertionError("Offline only")))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "memory.db"
-        store.init(self.path, 100)
+        seeded_roster.init(self.path, 100)
         self.db = self.enterContext(closing(connect(self.path)))
         self.db.execute("PRAGMA foreign_keys=ON")
         self.index = semantic.Index(Vectors())

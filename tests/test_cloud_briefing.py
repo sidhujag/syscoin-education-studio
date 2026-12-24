@@ -24,17 +24,17 @@ class Briefing(TestCase):
         self.login()
         now=int(time.time())
         with org_store.database(self.service.swarm.db_path,write=True) as db:
-            room=org_chat.change(db,now,dict(action="create_group",members=["engineering","developers"],title="Design"))["group_id"]
-            def send(body,actor="engineering",**kwargs):
-                return org_chat.post(db,now,dict(group_id=room,revision=1,body=body,**kwargs),actor=actor)["event_id"]
+            room=org_chat.change(db,now,dict(action="create_group",members=[self.engineering,self.marketing],title="Design"))["group_id"]
+            def send(body,actor=None,**kwargs):
+                return org_chat.post(db,now,dict(group_id=room,revision=1,body=body,**kwargs),actor=actor or self.engineering)["event_id"]
             event=send("What shipped?",actor="owner")
             send("For the team")
             send("Do not count jane@owner.test")
             self.assertFalse(org_chat.owner_tag("@ownership"))
             send("¿@Owner, listo para revisar?")
-            latest=send("The design",actor="developers",reply_to=event)
-            org_store.event(db,now,"developers","owner","Private","Personal detail")
-            org_store.event(db,now,"developers","handoff","Internal","Another topic",peer="engineering")
+            latest=send("The design",actor=self.marketing,reply_to=event)
+            org_store.event(db,now,self.marketing,"owner","Private","Personal detail")
+            org_store.event(db,now,self.marketing,"handoff","Internal","Another topic",peer=self.engineering)
         page=self.client.get(web.API+"inbox")
         self.assertEqual(page.status_code,200,page.text)
         self.assertNotIn("Personal detail",page.text)
@@ -71,13 +71,13 @@ class Briefing(TestCase):
         self.login()
         with org_store.database(self.service.swarm.db_path,write=True) as db:
             db.execute("""INSERT INTO org_projects(proposer_id,manager_id,lead_id,title,body,status,created_at,updated_at)
-                VALUES('coordinator','coordinator','engineering','Guide','Plain language','blocked',1,2)""")
+                VALUES('coordinator','coordinator',?,'Guide','Plain language','blocked',1,2)""",(self.engineering,))
             db.execute("""INSERT INTO org_project_updates(project_id,member_id,kind,title,body,status,manager_id,lead_id,created_at)
-                VALUES(1,'engineering','update','Guide','Missing example','blocked','coordinator','engineering',2)""")
+                VALUES(1,?,'update','Guide','Missing example','blocked','coordinator',?,2)""",(self.engineering,self.engineering))
             db.execute("UPDATE org_projects SET last_update=1,blocker='Needs a writer'")
             db.execute("""INSERT INTO org_cases(id,revision,lead_id,title,criteria,next_action,due_at,
                 call_budget,remaining_calls,status,created_at,updated_at,draft) VALUES(
-                1,1,'engineering','Guide','Two examples','Confirm wording',20,5,5,'unanswered',1,1,'internal draft')""")
+                1,1,?,'Guide','Two examples','Confirm wording',20,5,5,'unanswered',1,1,'internal draft')""",(self.engineering,))
         url=web.API+"briefing&item="
         result=self.client.get(url+"project:1").json()
         self.assertEqual((result["body"],result["latest"],result["blocker"]),
@@ -102,10 +102,10 @@ class Briefing(TestCase):
         self.login()
         now=int(time.time())
         with org_store.database(self.service.swarm.db_path,write=True) as db:
-            g=org_chat.change(db,now-5000,dict(action="create_group",members=["developers","marketing"],
-                               title="Announcement"),actor="engineering")["group_id"]
+            g=org_chat.change(db,now-5000,dict(action="create_group",members=["coordinator",self.marketing],
+                               title="Announcement"),actor=self.engineering)["group_id"]
             org_chat.post(db,now-4999,dict(group_id=g,revision=1,body="For information only."),
-                          actor="engineering",opening=True)
+                          actor=self.engineering,opening=True)
         client=self.client
         item,=client.get(web.API+"cleanup").json()["quiet"]
         version=client.get(web.API+"snapshot").json()["version"]
@@ -155,9 +155,9 @@ class Briefing(TestCase):
         self.login()
         path=self.service.swarm.db_path
         with org_store.database(path,write=True) as db:
-            org_store.event(db,1,"marketing","handoff","Reply","Wednesday",peer="engineering")
+            org_store.event(db,1,self.marketing,"handoff","Reply","Wednesday",peer=self.engineering)
             for n in range(131):
-                org_chat.change(db,n+2,dict(action="create_group",title=f"Test group {n}",members=["marketing","protocol"]))
+                org_chat.change(db,n+2,dict(action="create_group",title=f"Test group {n}",members=[self.marketing,self.engineering]))
         self.assertTrue(self.client.get(web.API+"briefing").json()["more_threads"])
         first=self.client.get(web.API+"briefing&kind=group").json()
         last=self.client.get(web.API+"briefing&kind=group&page=2").json()
@@ -172,8 +172,11 @@ class Briefing(TestCase):
     def test_message_media_is_atomic_scoped_and_retryable_after_restart(self):
         from base64 import b64encode
         from uuid import uuid4
-        from studio import cloud_media, org_brain
+        from studio import agent_arrival, agent_messages, cloud_media
         self.login()
+        agents=self.fixture.agents
+        for role in ("coordinator","engineering"):
+            agent_messages.poll(agents[role],agents[role].transport,media_previews=True)
         v=self.client.get(web.API+"settings").json()["version"]
         key=str(uuid4())
         jpeg=b"\xff\xd8\xfffixture\xff\xd9"
@@ -205,12 +208,19 @@ class Briefing(TestCase):
             self.assertEqual(cold.post(web.API+"media",json=dict(read,part=idx)).json(),{"data":enc(p)})
         self.assertFalse(cold.post(web.API+"media",json=dict(read,event_id=read["event_id"]+1)).is_success)
         self.assertNotIn(key,cold.get(web.API+"snapshot").text+cold.get(web.API+"briefing").text)
-        path=self.service.swarm.db_path
-        with org_store.database(path) as db:
-            for who in ("coordinator","engineering"):
-                ctx=org_brain.prepare(db,org_store.member(db,who),[],int(time.time()))[0]
-                self.assertEqual([p.jpeg for p in cloud_media.previews(path,ctx)],
-                                 [jpeg] if who=="coordinator" else [])
+        # Read and validate actual preview authority through the current signed
+        # SDK mailbox, never a retired centrally composed model prompt.
+        owner=agents["coordinator"]
+        other=agents["engineering"]
+        msg,=owner.inbox()["result"]["messages"]
+        self.assertEqual((msg["id"],msg["body"]),(rows[0]["id"],"Check this."))
+        self.assertEqual(msg["media"][0]["slot"],0)
+        request=dict(event=msg["id"],source=msg["source"],preview=0)
+        reply=agent_arrival.call(owner,"poll",request,owner.transport)["result"]
+        self.assertEqual(reply["preview"],enc(jpeg))
+        self.assertFalse(other.inbox()["result"]["messages"])
+        with self.assertRaises(ValueError):
+            agent_arrival.call(other,"poll",request,other.transport)
         reader=self.open()
         self.login("reader",reader)
         remove=dict(event_id=read["event_id"],id=key,confirm=True)
@@ -239,7 +249,22 @@ class Briefing(TestCase):
             self.assertTrue(cold.post(web.API+"upload",json=dict(part,id=other)).is_success)
 
     def test_groups_teams_versioned_replies_and_new_joiner_boundary(self):
-        from studio import org_brain
+        from studio import cloud_assembly, sdk
+        from tests.independent_fixtures import current, place
+        # Add a genuinely signed subordinate beneath the current Engineering
+        # Lead. This tests real recursive team expansion rather than old IDs.
+        f=self.fixture
+        child=sdk.Client.create(f.root/"developer",f.transport)
+        team=cloud_assembly.status(f.owner)
+        invite=cloud_assembly.change(f.owner,dict(action="invite",batch=team["batch"]),authorize=lambda:True)["invitation"]
+        self.assertEqual(child.join(invite,dict(name="Developer",role="Review",region="Global",
+            qualifications="Synthetic fixture",introduction="Review the source."))["state"],"submitted")
+        founder=f.agents["coordinator"]
+        offer=founder.work.placements();packet=offer["packet"]
+        by={r["name"]:r["application"] for r in packet["applications"]}
+        plan=list(current(packet).values())+[place(by["Developer"],manager=by["Engineering Lead"],sector="engineering",role="Review")]
+        founder.work.place(offer,dict(placements=plan),operation="developer-placement")
+        developer=child.status()["member"]
         self.login()
         def send(op, request, status=200, **fields):
             version=self.client.get(web.API+"settings").json()["version"]
@@ -249,28 +274,30 @@ class Briefing(TestCase):
             if status==200:
                 self.assertEqual(self.cold(self.client).post(web.API+op,json=message).json(),reply.json())
             return reply.json()
-        g=send("group","create",action="create_group",title="Design",members=[],teams=["engineering"])
+        g=send("group","create",action="create_group",title="Design",members=[],teams=[self.engineering])
         key=g["group_id"]
         url=web.API+"conversation&member=group:"+str(key)
         roster=self.client.get(url).json()["group"]
-        self.assertIn("engineering",roster["members"])
-        self.assertIn("auxpow",roster["members"])
+        self.assertIn(self.engineering,roster["members"])
+        self.assertIn(developer,roster["members"])
         a=send("group-message","a",group_id=key,revision=1,body="Prior text 🙂")["event_id"]
         dm=send("message","dm",member_id="coordinator",body="Different chat")["event_id"]
         send("group-message","x",409,group_id=key,revision=1,body="No",reply_to=dm)
         send("message","y",409,member_id="coordinator",body="No",reply_to=a)
-        send("group","add",action="add_group",group_id=key,revision=1,members=["marketing"],teams=[])
-        send("group","stale",409,action="remove_group",group_id=key,revision=1,members=["marketing"],teams=[])
+        send("group","add",action="add_group",group_id=key,revision=1,members=[self.marketing],teams=[])
+        send("group","stale",409,action="remove_group",group_id=key,revision=1,members=[self.marketing],teams=[])
         send("group-message","b",group_id=key,revision=2,body="New text",reply_to=a)
         items=self.client.get(url).json()["items"]
         self.assertEqual(len(items),2)
         self.assertEqual(items[1]["reply"],dict(id=a,member_id="owner",body="Prior text 🙂"))
         send("message","dm2",member_id="coordinator",body="About this",reply_to=dm)
-        with org_store.database(self.service.swarm.db_path) as db:
-            def reads(who):
-                return org_brain.prepare(db,org_store.member(db,who),[],int(time.time()))[0]
-            self.assertIn("Different chat",reads("coordinator")["messages"][-1]["answers"]["body"])
-            self.assertNotIn("Prior text",str(reads("marketing")["group_chats"]))
-            self.assertEqual(reads("auxpow")["group_chats"][0]["posts"][-1]["reply"]["id"],a)
-        send("group","remove",action="remove_group",group_id=key,revision=2,members=["marketing"],teams=[])
-        self.assertNotIn("marketing",self.client.get(url).json()["group"]["members"])
+        # Signed, scoped event replay sees only the current member's private
+        # and shared history, including the exact post-join boundary.
+        events={role:f.agents[role].events(after=0)["events"] for role in ("coordinator","marketing","engineering")}
+        self.assertIn(dm,[row["id"] for row in events["coordinator"]])
+        self.assertNotIn(a,[row["id"] for row in events["marketing"]])
+        self.assertNotIn("Prior text",str(events["marketing"]))
+        self.assertIn(a,[row["id"] for row in child.events(after=0)["events"]])
+        self.assertNotIn(dm,[row["id"] for row in child.events(after=0)["events"]])
+        send("group","remove",action="remove_group",group_id=key,revision=2,members=[self.marketing],teams=[])
+        self.assertNotIn(self.marketing,self.client.get(url).json()["group"]["members"])

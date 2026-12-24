@@ -7,7 +7,8 @@ from tests.tool_signatures import sign_release
 from studio import agent_tools, cloud_inspection, cloud_learning, org_dispatch, org_grants
 from studio import org_decisions, org_enrollment_signup, org_store as store
 from tests import test_agent_tools as tools, test_cloud_portal_requests as web
-from tests import test_org_grants as grants, test_org_learning as studies, test_org_primary as primary
+from tests import test_org_grants as grants, test_org_learning as studies
+from tests import seeded_roster
 
 
 class ReadOnlyProfile(TestCase):
@@ -22,55 +23,22 @@ class ReadOnlyProfile(TestCase):
             db.execute("PRAGMA query_only=ON")
             return cloud_inspection.view(db, swarm, actor, now)
 
-    def test_real_worker_cold_choice_differs_from_previous_call_and_unavailable_never_substitutes(self):
-        case = self.fixture(primary.Primary)
-        case.j.start(primary.ALT, budget=6)
-        case.counts["cost_micros"] = 0
-        case.answer = dict(primary.worker.END, next_inference=primary.choice(primary.BASE, scope="next"))
-        self.assertEqual(case.send()["status"], "completed")
-        store.init(case.f.path, case.f.f.now)
-        view = self.read(case.s, "coordinator", case.f.f.now)
-        self.assertEqual(view["mode"], "running")
-        self.assertEqual(view["model"]["route"], primary.BASE)
-        self.assertEqual(view["model"]["context"], "current")
-        self.assertEqual(view["model"]["choices"], [primary.ALT.id])
-        self.assertEqual(view["model"]["tools"], [])
-        self.assertEqual(view["decisions"][0]["action"], "next")
-        last, = view["model"]["recent"]
-        self.assertEqual((last["route"], last["input_tokens"], last["output_tokens"], last["cost_micros"]),
-                         (primary.ALT.id, 47, 32, 0))
-        self.assertNotIn("private draft", json.dumps(view))
-        self.assertFalse(self.read(case.s, "engineering", case.f.f.now)["model"]["recent"])
-        case.prefer(primary.ALT.id, scope="next")
-        case.j.online = False
-        unavailable = self.read(case.s, "coordinator", case.f.f.now)
-        self.assertEqual(unavailable["model"]["route"], primary.ALT.id)
-        self.assertFalse(unavailable["model"]["available"])
-        self.assertIn("Model unavailable", str(unavailable["attention"]))
-        self.assertEqual(len(case.calls), 1)
-
-    def test_three_calls_have_distinct_models_missing_prices_and_two_accounting_categories(self):
-        case = self.fixture(primary.Primary)
-        case.j.start(primary.ALT, budget=3)
-        case.prefer(primary.BASE, effort="medium", lookup=True, delegate=True)
-        case.j.send(primary.ALT)
-        view = self.read(case.s, "coordinator", case.f.f.now)
-        self.assertEqual([row["route"] for row in view["model"]["recent"]],
-                         [primary.BASE, primary.ALT.id, primary.BASE])
-        self.assertEqual([(row["kind"], row["attempts"], row["reported_micros"]) for row in view["usage"]],
-                         [("helper", 1, None), ("ordinary", 2, None)])
-        self.assertEqual([r["step"] for r in view["model"]["recent"]], ["continuation", "child", "primary"])
-        self.assertNotIn(primary.worker.PRIVATE, str(view))
-        self.assertEqual(view["model"]["shared"], dict(calls=3, limit=3))
-        self.assertIn("Shared call limit", str(view["attention"]))
-        # Other members see only the shared limit, never a colleague's receipts.
-        peer = self.read(case.s, "rpc", case.f.f.now)
-        self.assertEqual(peer["model"]["shared"], view["model"]["shared"])
-        self.assertFalse(peer["usage"])
-        self.assertFalse(peer["model"]["recent"])
-        later = self.read(case.s, "rpc", case.f.f.now + store.DAY)
-        self.assertEqual(later["model"]["shared"]["calls"], 0)
-        self.assertNotIn("Shared call limit", str(later["attention"]))
+    def test_only_archived_receipt_fields_and_not_agent_private_model_choice(self):
+        swarm=self.fixture(web.PortalRequests).service.swarm
+        with store.database(swarm.db_path,write=True) as db:
+            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,
+                sent_at,finished_at,result,charged,input_tokens,output_tokens)
+                VALUES('coordinator',1,10,30,'archived-model','completed',11,20,'Private old response',1,47,32)""").lastrowid
+            db.execute("INSERT INTO org_reasoning VALUES(?,?,?)",(turn,"low","Private old reasoning"))
+        view=self.read(swarm,"coordinator")
+        self.assertEqual(view["mode"],"independent")
+        self.assertEqual(view["model"]["route"],"Agent-managed")
+        self.assertEqual(view["model"]["choices"],[])
+        last,=view["model"]["recent"]
+        self.assertEqual((last["route"],last["input_tokens"],last["output_tokens"],last["cost_micros"]),
+                         ("openai:archived-model",47,32,None))
+        self.assertNotIn("Private old",str(view))
+        self.assertFalse(self.read(swarm,"engineering")["model"]["recent"])
 
     def test_negative_measurement_counts_as_outcome_without_exposing_the_findings(self):
         case = self.fixture(studies.Learning)
@@ -109,7 +77,7 @@ class ReadOnlyProfile(TestCase):
                 sign_release(db, "protocol", key, v, now=tools.NOW, reason="Private approval text.")
         with store.database(swarm.db_path, write=True) as db:
             self.assertEqual(agent_tools.rollback(db, "protocol", key, 2, now=tools.NOW, reason="Private rollback."), 1)
-        store.init(swarm.db_path, tools.NOW + 1)
+        seeded_roster.init(swarm.db_path, tools.NOW + 1)
         with patch.object(agent_tools.wasm, "run", side_effect=AssertionError("inspection must not run tools")):
             own = self.read(swarm, "auxpow")
             undo, active = own["tools"]
@@ -170,7 +138,7 @@ class ReadOnlyProfile(TestCase):
             db.execute("INSERT INTO org_reasoning VALUES(?,?,?)", (key, "low", "Private reasoning"))
             org_dispatch.bind(db,"rpc",key)
         data = self.read(s, "rpc")
-        self.assertIn("Resume", str(data["attention"]))
+        self.assertIn("unconfirmed", str(data["attention"]))
         self.assertNotIn("Private", str(data))
         self.assertFalse(self.read(s, "marketing")["attention"])
         with store.database(s.db_path) as db:
@@ -196,17 +164,17 @@ class ReadOnlyProfile(TestCase):
             db.execute("UPDATE org_agent_signup SET status='verified' WHERE actor='rpc'")
         self.assertFalse(self.read(s, "rpc", grants.NOW + 1)["attention"])
 
-    def test_current_team_allowance_and_no_simulated_or_former_profiles(self):
-        f = self.fixture(web.PortalRequests)
-        f.post("control", f.start)
-        f.post("sessions", f.allow)
-        before = f.state()
-        url = web.API+"member-inspection&member="
-        self.assertEqual(f.client.get(url+"rpc").json()["managed_cents"], 201)
-        self.assertEqual(f.client.get(url+"marketing").json()["managed_cents"], 0)
-        self.assertEqual(f.state(), before)
-        with store.database(f.service.swarm.db_path, write=True) as db:
+    def test_current_owner_projection_has_no_managed_budget_and_no_former_profiles(self):
+        f=self.fixture(web.PortalRequests)
+        before=f.state()
+        url=web.API+"member-inspection&member="
+        result=f.client.get(url+"rpc")
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertEqual(result.json()["mode"],"independent")
+        self.assertNotIn("managed_cents",result.json())
+        self.assertEqual(f.state(),before)
+        with store.database(f.service.swarm.db_path,write=True) as db:
             db.execute("INSERT INTO org_reading VALUES('rpc',NULL)")
-            store.retire(db, grants.NOW, store.member(db, "auxpow"), "Replacement.", True, owner=True)
-        for actor in ("auxpow", "rpc"):
-            self.assertEqual(f.client.get(url+actor).status_code, 409)
+            store.retire(db,grants.NOW,store.member(db,"auxpow"),"Replacement.",True,owner=True)
+        for actor in ("auxpow","rpc"):
+            self.assertEqual(f.client.get(url+actor).status_code,409)

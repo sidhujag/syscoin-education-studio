@@ -7,9 +7,7 @@ from hashlib import sha256
 import json
 import re
 
-from . import cloud_github, cloud_snapshot, cloud_source
-from . import org_engineering, org_grants, org_learning, org_operations
-from . import org_public, org_social, org_store as store
+from . import org_grants, org_learning, org_public, org_store as store
 
 
 def _digest(data):
@@ -43,57 +41,10 @@ def _study(report,db=None):
     return item
 
 
-def _drafts(db):
-    if not cloud_github.factory():
-        return
-    for repo in db.execute("SELECT * FROM org_repositories WHERE path='cloud' ORDER BY name"):
-        name=repo["name"]
-        if name.lower()==cloud_snapshot.REPO.lower() or not cloud_source.allowed(repo):
-            continue
-        try:
-            policy=cloud_github.fingerprint(name)
-        except org_engineering.Refused:
-            continue
-        if policy:
-            yield (dict(action="draft_pr",target=name,label=f"{name} · {repo['base'][:12]}",
-                        minimum_micros=0),[repo["registration"],policy])
-            from . import cloud_revision
-            if revision:=cloud_revision.mandate(name,repo["base"],repo["registration"]):
-                label=f"{name} · {repo['base']} · {revision['author']} · one update per failed draft"
-                yield (dict(action="draft_pr",target=revision["target"],label=label,minimum_micros=0),
-                       revision["target"])
-
-
-def _accounts(db,now):
-    from . import org_distribution
-    yield from org_distribution.targets(db,now)
-    for provider in org_public.PROVIDERS:
-        a=org_public.account(db,provider)
-        if (not a or a["state"] not in ("pending","ready") or a["issue"] or a["retry_at"]>now
-                or not org_public._actor(db,a["member_id"])
-                or (a["state"]=="ready" and not (a["checked"] and a["checked"]<=now))):
-            continue
-        try:
-            org_social.channel(provider,a["account_id"],a["handle"],a["subreddit"])
-        except ValueError:
-            continue
-        target=org_public.target(a)
-        label=f"{target} · {a['member_id']}"
-        if a["state"]=="pending":
-            label+=" · identity check pending"
-        actions=["social_read"]
-        if a["state"]=="ready" and a["writable"]:
-            actions.extend(("publish","correct"))
-        for action in actions:
-            yield (dict(action=action,target=target,label=label,operator=a["member_id"],
-                        minimum_micros=a["fee"]),a["revision"])
-
-
 def _targets(db,now,*,mail=None):
-    from . import cloud_services, org_correspondence, org_initiative
-    offers=[*_drafts(db),*org_initiative.targets(db,now),*_accounts(db,now)]
-    for source in (org_operations,cloud_services):
-        offers.extend((t,t["target"]) for t in source.targets(db,now))
+    """Only capabilities with a current signed/paired independent consumer."""
+    from . import cloud_services, org_correspondence
+    offers=[(t,t["target"]) for t in cloud_services.targets(db,now)]
     offers.extend(mail.targets if mail is not None else org_correspondence.targets(db,now))
     return offers
 
@@ -177,9 +128,6 @@ def _grant(db,now,data,*,deployment=""):
             any(p["simulated"] and p["id"] in members for p in board["roster"])):
         raise ValueError("Choose an eligible member or team for this operation.")
     store.integer(data.get("max_micros"),target["minimum_micros"],2**53-1,"per-operation limit")
-    if "initiative" in target:
-        from . import org_initiative
-        return org_initiative.grant(db,now,data,target)
     receipt=org_grants.manage(db,now,data,board["targets"])
     if deployment and not data["team"] and data["operation"] in org_grants.MANAGED_SERVICES and "operator" not in target:
         from . import org_peer_services

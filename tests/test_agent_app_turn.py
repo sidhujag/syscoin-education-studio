@@ -7,7 +7,8 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_app_turn, agent_apps, agent_arrival, agent_cloud, agent_inference, agent_models, agent_worker
-from studio import agent_local, app_mcp, app_native, client_dialogue, cloud_provider, org_apps, org_store, organization
+from studio import agent_local, app_mcp, app_native, client_dialogue, org_apps, org_store, organization
+from tests import strict_schema
 from tests import test_agent_apps, test_agent_mail_archive
 
 
@@ -52,7 +53,7 @@ class AppTurn(TestCase):
         data = json.loads(prompt)
         self.prompts.append(data)
         schema = options["schema"]
-        cloud_provider._strict(schema)
+        strict_schema.check(schema)
         self.schemas.append(schema["properties"]["action"]["enum"])
         action, text = self.inputs.pop(0)
         if callable(action):

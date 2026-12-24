@@ -3,7 +3,6 @@ from base64 import b64decode
 from dataclasses import dataclass
 from pathlib import Path
 import math
-import random
 import re
 import time
 
@@ -21,12 +20,11 @@ FACE = r"p(?:0[1-9]|1[0-6])"
 
 class Clip:
     """Decode a local, reviewed, silent WebM in real time with bounded buffering."""
-    def __init__(self, path, loop=False):
+    def __init__(self, path):
         if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 8 * 1024 * 1024:
             raise ValueError()
         self.source = path.open("rb")
         self.video = None
-        self.loop = loop
         try:
             self.video = av.open(self.source, "r", format="webm")
             stream, = self.video.streams
@@ -34,7 +32,7 @@ class Clip:
                     or not 0 < stream.width <= 2560 or not 0 < stream.height <= 1440):
                 raise ValueError()
             stream.thread_count = 1
-            self.offset = self.end = 0
+            self.end = 0
             self.last = None
             self.next = self.first()
         except Exception:
@@ -49,22 +47,13 @@ class Clip:
         self.start = frame.time
         return frame
 
-    def begin_take(self, seconds):
-        # Every take begins at a keyframe. WebM timestamps have ms precision.
-        self.video.seek(round((seconds + .002) * av.time_base))
-        self.offset = self.end = 0
-        self.last = None
-        self.next = self.first()
-        if abs(self.start-seconds) > .002:
-            raise ValueError("Missing keyframe at take boundary")
-
     def at(self, seconds):
         # Limit catch-up after a slow frame. Discard old material instead of
         # putting it on another call's clock or retaining a frozen picture.
         for _ in range(60):
             if self.next is None:
                 return self.last if seconds < self.end else None
-            when = self.next.time - self.start + self.offset
+            when = self.next.time - self.start
             if when > seconds:
                 if self.last is not None and seconds - self.previous > 2:
                     raise ValueError()
@@ -72,13 +61,9 @@ class Clip:
             self.previous = when
             self.last, self.next = self.next, next(self.frames, None)
             if self.next is None:
-                end = self.offset + (self.video.duration or 0) / av.time_base
+                end = (self.video.duration or 0) / av.time_base
                 self.end = max(when + .04, min(end, when + 2))
-                if not self.loop:
-                    return self.last if seconds < self.end else None
-                self.video.seek(0)
-                self.offset = self.end
-                self.next = self.first()
+                return self.last if seconds < self.end else None
         raise ValueError()
 
     def close(self):
@@ -96,7 +81,6 @@ class Packet:
     data: dict
     deadline: float
     order: tuple
-    camera_start: float
     deck_start: float
 
     def expired(self):
@@ -106,20 +90,18 @@ class Packet:
     def accept(cls, data, prior=None):
         # Never inherit approval from an expired update, including after a
         # wall clock change. A stopped deck cannot return on a heartbeat.
-        if not isinstance(data, dict) or (prior and prior.expired()):
+        required = {"name", "motion", "portrait", "camera_order", "sequence", "deck", "expires"}
+        if (not isinstance(data, dict) or (prior and prior.expired())
+                or not required <= set(data) or set(data) - (required | {"camera", "frame"})):
             raise ValueError()
         now = time.monotonic()
         order = (data["camera_order"], data["sequence"])
         motion, portrait, deck = data["motion"], data["portrait"], data["deck"]
-        heard = data.get("heard_at", 0)
-        if "gesture" in data and (motion != "articulation" or type(data["gesture"]) is not int
-                                  or not 1 <= data["gesture"] < 8):
-            raise ValueError()
-        if (not _number(data["expires"]) or not _number(heard) or heard >= data["expires"]
-                or not all(map(_number, order))
-                or not paint._text(data["name"],128) or type(data["speaking"]) is not bool
-                or (type(motion) is not bool and motion not in ("articulation", "stream"))
-                or (not re.fullmatch(FACE,portrait) if motion and motion!="stream" else portrait != "")
+        if (not _number(data["expires"]) or not all(map(_number, order))
+                or not paint._text(data["name"],128)
+                or (motion is not False and motion not in ("portrait","stream"))
+                or not isinstance(portrait,str)
+                or (not re.fullmatch(FACE,portrait) if motion=="portrait" else portrait != "")
                 or (motion=="stream") != ("camera" in data)
                 or ("camera" in data and data["camera"] is not None and
                     (not isinstance(data["camera"], str) or len(data["camera"])>245760))):
@@ -138,13 +120,7 @@ class Packet:
                     raise ValueError()
             else:
                 paint.validate(deck)
-        levels = data.get("levels", [])
-        if not isinstance(levels, list) or len(levels) > 16:
-            raise ValueError()
-        for at, level in levels:
-            if not _number(at) or not _number(level) or level > 3 or at >= data["expires"]:
-                raise ValueError()
-        camera_start = deck_start = now
+        deck_start = now
         if prior:
             if any(x < y for x,y in zip(order,prior.order)):
                 raise ValueError()
@@ -153,25 +129,9 @@ class Packet:
                     raise ValueError()
                 deck_start = prior.deck_start
             if order[0]==prior.order[0]:
-                if motion and (portrait,motion,data.get("gesture")) != (
-                        prior.data["portrait"],prior.data["motion"],prior.data.get("gesture")):
+                if motion and (portrait,motion) != (prior.data["portrait"],prior.data["motion"]):
                     raise ValueError()
-                camera_start = prior.camera_start
-        return cls(data, now + remaining, order, camera_start, deck_start)
-
-    def heard_at(self):
-        """A repeat of the same packet cannot turn into another listening event."""
-        stamp = self.data.get("heard_at")
-        return self.deadline + (stamp - self.data["expires"]) / 1000 if stamp else float("-inf")
-
-    def level(self):
-        if not self.data["speaking"]:
-            return 0
-        now = int(time.time()*1000)
-        for at,level in reversed(self.data.get("levels", [])):
-            if 0 <= now-at < 100:
-                return level
-        return 0
+        return cls(data, now + remaining, order, deck_start)
 
 
 def _place(output, pixels, left, top, width, height):
@@ -184,134 +144,51 @@ def _place(output, pixels, left, top, width, height):
     output[y:y+h,x:x+w] = pixels
 
 
-# Same editorial order and timing as portal/presence.js. Source positions
-# select complete, independently performed takes in one silent video.
-TAKE = 64 / 24
-
-
-def _choice(part, prior, now, heard, spoke, chance):
-    if heard > spoke and now - heard < 1.4:
-        choices = (1, 3, 6, 3, 6, 7)
-    elif now - spoke < .62:
-        choices = (1, 4, 5, 5, 7, 6)
-    elif heard > spoke and now - heard < 4.2:
-        choices = (2, 2, 6, 1, 7)
-    else:
-        choices = (1, 1, 6, 7, 7, 2, 3)
-    options = [i for i in choices if i not in (part, prior)]
-    return options[int(chance * len(options))]
-
-
-class Performance:
-    """Turn timing stays here, scoped to one camera and visit."""
-
-    def __init__(self, clip, now):
-        if abs((clip.video.duration or 0) / av.time_base - TAKE * 8) > .05:
-            raise ValueError("Invalid performance duration")
-        self.clip = clip
-        self.part, self.prior = 0, -1
-        self.played = None
-        self.start, self.rate = now, 1.
-        self.spoke = float("-inf")
-        self.jaw = None
-
-    def at(self, packet, now):
-        level = packet.level()
-        if level:
-            self.spoke = now
-        elapsed = (now - self.start) * self.rate
-        if elapsed >= TAKE:
-            cue = packet.data.get("gesture") if self.played != packet.order[0] else None
-            self.played = packet.order[0]
-            part = cue if cue and cue != self.part else _choice(
-                self.part, self.prior, now, packet.heard_at(), self.spoke, random.random())
-            self.prior, self.part = self.part, part
-            self.clip.begin_take(part * TAKE)
-            self.rate = .93 + .14 * random.random()
-            self.start, elapsed = now, 0
-        frame = self.clip.at(elapsed).to_ndarray(format="bgra")
-        image = frame[:360]
-        if not packet.data["speaking"] or now - self.spoke > .15:
-            self.jaw = None
-            return image
-        # Ease the opening of the jaw. Favor the recorded shapes closest to
-        # that opening, so teeth and facial hair travel with the lip contour.
-        if self.jaw is None:
-            self.opening = 0.
-            self.tick = now - 1/24
-        keep = math.exp(-min(.05, max(0., now - self.tick)) / .05)
-        self.tick = now
-        # The release view has a small opening before the mouth settles.
-        opening = level or (1 if now - self.spoke < .05 else 0)
-        self.opening = keep * self.opening + (1-keep) * opening
-        weights = [max(.001, abs(i-self.opening))**-3 for i in range(4)]
-        total = sum(weights)
-        self.jaw = [w/total for w in weights] + [0.]
-        if not level:
-            self.jaw[4], self.jaw[1] = self.jaw[1], 0.
-        # The outer gutter is the same skin in each aligned crop.
-        target = image[128:252,250:398]
-        total = self.jaw[0]
-        for index, weight in enumerate(self.jaw[1:]):
-            if weight < 1/255:
-                continue
-            total += weight
-            left = index*160 + 6
-            lips = frame[374:498,left:left+148]
-            alpha = weight / total
-            cv2.addWeighted(lips, alpha, target, 1-alpha, 0, dst=target)
-        return image
-
-
 class Display:
     """The media track is the sole owner of decoders and slide buffers."""
     def __init__(self, root=ROOT):
         self.root = root
-        self.cameras = []
-        self.performance = None
         self.clip = self.label = self.slide = None
-        self.order = self.face = None
+        self.order = self.face = self.portrait = None
 
     def close(self):
-        for camera in self.cameras:
-            camera.close()
-        self.cameras.clear()
-        self.performance = None
+        self.portrait = None
         if self.clip:
             self.clip.close()
         self.clip = self.order = self.face = self.slide = self.label = None
 
-    def _camera(self, packet, now):
+    def _camera(self, packet):
         data = packet.data
-        # A new cue on the same camera must not interrupt the current take.
-        key = (data["portrait"], data["motion"], None if data["motion"] == "articulation" else data["camera_order"])
-        if key != self.face:
-            for video in self.cameras:
-                video.close()
-            self.cameras.clear()
-            self.face = key
-            self.performance = None
-            if key[1] and key[1] != "stream":
-                names = ("articulation",) if key[1]=="articulation" else ("listening","speaking")
-                for state in names:
-                    path = self.root / "motion" / f"{key[0]}-{state}.webm"
-                    clip = Clip(path, loop=True)
-                    self.cameras.append(clip)
-                    if state == "articulation" and (clip.next.width, clip.next.height) == (640, 512):
-                        self.performance = Performance(clip, now)
-        if key[1] == "stream":
+        if data["motion"] == "stream":
+            self.face = self.portrait = None
             return self._image(data["camera"]) if data["camera"] else None
-        if not self.cameras:
-            return
-        if self.performance:
-            return self.performance.at(packet, now)
-        frames = [clip.at(now-packet.camera_start) for clip in self.cameras]
-        if key[1] != "articulation":
-            return frames[int(data["speaking"])].to_ndarray(format="bgra")
-        grid = frames[0].to_ndarray(format="bgra")
-        h,w = np.array(grid.shape[:2])//2
-        row,column = divmod(packet.level(),2)
-        return grid[row*h:(row+1)*h,column*w:(column+1)*w]
+        key = data["portrait"] if data["motion"] == "portrait" else None
+        if key != self.face:
+            self.portrait = self._portrait(key) if key else None
+            self.face = key
+        return self.portrait
+
+    def _portrait(self, key):
+        if not re.fullmatch(FACE, key):
+            raise ValueError()
+        source = self.root / ("p01.png" if key == "p01" else "team.png")
+        if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= 8 * 1024 * 1024:
+            raise ValueError()
+        # Reject a different file type or oversized decoded image before
+        # invoking the decoder. These are the two original public PNGs.
+        data=source.read_bytes()
+        if (data[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+                or data[16:24] != (1254).to_bytes(4,"big")*2):
+            raise ValueError()
+        pixels = cv2.imdecode(np.frombuffer(data,np.uint8),cv2.IMREAD_COLOR)
+        if pixels is None or pixels.shape != (1254, 1254, 3):
+            raise ValueError()
+        if key != "p01":
+            y, x = divmod(int(key[1:])-2, 4)
+            tile = pixels.shape[0]/4
+            pixels = pixels[math.ceil(tile*y)+1:math.floor(tile*(y+1))-1,
+                            math.ceil(tile*x)+1:math.floor(tile*(x+1))-1]
+        return cv2.cvtColor(pixels, cv2.COLOR_BGR2BGRA)
 
     @staticmethod
     def _image(frame):
@@ -362,7 +239,7 @@ class Display:
         now = time.monotonic()
         if packet.expired():
             raise ValueError()
-        camera = self._camera(packet,now)
+        camera = self._camera(packet)
         slide = self._presentation(packet,now)
         inline = slide is not None and camera is not None
         output = paint.canvas()
@@ -370,9 +247,9 @@ class Display:
             _place(output, slide, 0, 90 if inline else 0, 960 if inline else 1280, 540 if inline else 640)
         if camera is not None:
             _place(output,camera,980 if inline else 0,222 if inline else 0,280 if inline else 1280,158 if inline else 720)
-        key = (packet.data["name"], 280 if inline else 480)
+        key = (packet.data["name"], 280 if inline else 480, packet.data["motion"] == "portrait")
         if not self.label or self.label[0]!=key:
-            self.label = key,paint.caption(*key)
+            self.label = key,paint.caption(key[0],key[1],portrait=key[2])
         x,y = (980,402) if inline else (20,640)
         output[y:y+76,x:x+key[1]] = self.label[1]
         return output

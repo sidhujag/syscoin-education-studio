@@ -16,6 +16,7 @@ import psycopg
 
 from studio.agent import Agent
 from studio import agent_cloud as cloud, agent_models, source_ref
+from tests import seeded_roster
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUTE = "openai:gpt-6.3-astra"
@@ -148,7 +149,7 @@ with deployment() as fleet:
                 "SELECT payload FROM agent_snapshot_blocks")))
 
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
-    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
+    @seeded_roster.workspace()
     def test_cooperation_reopens_encrypted_slots_with_a_separate_studio(self):
         from studio.pg_workspace import Workspace
         from tests.test_agent_cooperation import charter, advance
@@ -165,7 +166,7 @@ with deployment() as fleet:
             self.assertEqual(reopen().tick()["state"], "completed")
 
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
-    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
+    @seeded_roster.workspace()
     def test_slot_adapter_discovers_shared_tools_without_draining_the_outbox(self):
         from studio.agent_connector import Studio
         from studio.pg_workspace import Workspace
@@ -197,93 +198,111 @@ with deployment() as fleet:
                 self.assertEqual(db.execute("SELECT result FROM goals WHERE id=?", (task,)).fetchone()[0],
                                  "The local build succeeded.")
 
-    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
+    def _peer_cli(self,team,index,*args):
+        # Each real independently operated slot retains its own encrypted DB
+        # access and key. Exercise a fresh process against exactly that slot.
+        with team.pools[index].connection() as pg:
+            schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        env=dict(AGENT_DATABASE_URL=psycopg.conninfo.make_conninfo(
+            os.environ["STUDIO_TEST_PG_URL"],options="-csearch_path="+schema),
+            AGENT_KEY=base64.b64encode(team._keys[index]).decode())
+        return self.cli(*args,slot="worker",env=env)
+
     def test_personal_agent_runs_while_studio_pool_is_closed_then_delivers_once(self):
-        from studio.agent_connector import Studio, WorkspaceOffline
+        from psycopg_pool import PoolClosed
+        from studio import agent_arrival_mail as mail, cloud_assembly, cloud as studio_cloud, sdk
         from studio.pg_store import Pool
-        from studio.pg_workspace import Workspace
+        from tests.peer_workspace import peer_workspace
+        team=self.enterContext(peer_workspace(postgres=True))
+        a,b=team.agents
+        with team.service.pool.connection() as pg:
+            schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        manager=team.leads["engineering"]
+        sent=manager.post(team.members[1],"Which module failed?",operation="request-24",
+                          needs_reply=True)["result"]["event"]
+        item=next(m for m in mail.poll(b,team.transport)["result"]["messages"] if m["id"]==sent)
+        self.assertTrue(item["can_reply"])
+        team.service.pool.close()
+        def unavailable(packet):
+            return cloud_assembly.exchange(team.service,packet)
+        with self.assertRaises(PoolClosed):
+            mail.poll(b,unavailable)
+        b=team.reopen(1)
+        diary=b.remember("Personal notebook. Do not publish this.")
+        goal=b.goal(item["body"],text="The log module passed. The codec module failed.")
+        result=self._peer_cli(team,1,"run","--goal",goal)
+        self.assertEqual(result["text"],"The codec module failed.")
+        self.assertFalse(team.reopen(0).recall("notebook"))
+        # Central outage cannot send or reconstruct a local result. After
+        # independent cold reopen, deliver to the exact original question.
+        with self.assertRaises(PoolClosed):
+            mail.deliver(b,sent,result["text"],unavailable,source=item["source"])
+        fresh=Pool(os.environ["STUDIO_TEST_PG_URL"],schema=schema)
+        self.addCleanup(fresh.close)
+        current=studio_cloud.Service(team.service.config,fresh)
+        def transport(packet):
+            return cloud_assembly.exchange(current,packet)
+        def lost(packet):
+            transport(packet)
+            raise TimeoutError("Committed reply before lost acknowledgement")
+        with self.assertRaises(TimeoutError):
+            mail.deliver(team.reopen(1),sent,result["text"],lost,source=item["source"])
+        receipt=mail.deliver(team.reopen(1),sent,result["text"],transport,source=item["source"])
+        self.assertEqual(receipt["result"]["state"],"delivered")
+        inbox=sdk.Client(team.root/"engineering",transport).inbox()["result"]["messages"]
+        self.assertEqual([r["body"] for r in inbox if r["body"]==result["text"]],[result["text"]])
+        self.assertNotIn(result["text"],str(mail.poll(team.reopen(0),transport)["result"]["messages"]))
+        with current.swarm.db_path.org_database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE body=?",(result["text"],)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+            self.assertNotIn(diary.encode(),db.serialize())
+            self.assertNotIn(b"Personal notebook",db.serialize())
 
-        with pg_pool() as team:
-            with team.connection() as db:
-                schema = db.execute("SELECT current_schema()").fetchone()[0]
-            app = Workspace(team, ROOT / "sources")
-            a = Agent.migrate(self.fleet.slot("one"), app, "engineering")
-            b = Agent.migrate(self.fleet.slot("two"), app, "auxpow")
-            clock = lambda: 1_800_000_000
-            for person, peer in ((a, b), (b, a)):
-                link = Studio(app, person.actor, clock=clock)
-                link.authorize(person, kinds=["relay"], peers=[peer.actor], expires=clock() + 900)
-            for person in (a, b):
-                person.connect(Studio(app, person.actor, clock=clock))
-            key = a.message(b.actor, "Which module failed?", kind="task", operation="request-24")
-            a.sync()
-            b.sync()
-            self.assertEqual(b.inbox()[0]["operation"], key)
-            team.close()
-            # A polling worker may notice the outage at sync or at startup.
-            self.assertFalse(b.sync())
-            b = Agent(self.fleet.slot("two"))
-            with self.assertRaises(WorkspaceOffline):
-                b.connect(Studio(app, b.actor, clock=clock))
-            b.accept(key)
-            secret = b.remember("Personal notebook. Do not publish this.")
-            goal = b.goal(b.inbox()[0]["text"], text="The log module passed. The codec module failed.")
-            result = self.cli("run", "--goal", goal, slot="two")
-            self.assertEqual(result["text"], "The codec module failed.")
-            b.reply(key, goal=goal)
-            self.assertEqual([r["state"] for r in b.sync()], ["queued", "queued"])
-            fresh = Pool(os.environ["STUDIO_TEST_PG_URL"], schema=schema)
-            self.addCleanup(fresh.close)
-            current = Workspace(fresh, ROOT / "sources")
-            for person in (b, a):
-                person.connect(Studio(current, person.actor, clock=clock))
-                self.assertFalse(person.sync())
-            self.assertEqual(a.outbox()[0]["state"], "answered")
-            self.assertEqual(a.inbox()[-1]["text"], result["text"])
-            with current.org_database() as db:
-                events = list(db.execute("SELECT body FROM org_events"))
-                self.assertEqual(sum(row[0] == result["text"] for row in events), 1)
-                self.assertNotIn(secret.encode(), db.serialize())
-                self.assertNotIn(b"Personal notebook", db.serialize())
-            self.assertFalse(a.recall("notebook"))
-
-    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
     def test_owner_aster_personal_worker_aster_owner(self):
-        from studio.agent_connector import Studio
-        from studio.pg_workspace import Workspace
-        from tests import test_org_runtime as hosted
-        from tests.hosted_fixture import authorize, hosted as runtime
-
-        pool = self.enterContext(pg_pool())
-        state = Workspace(pool, ROOT / "sources")
-        team = hosted.OrganizationRuntime()
-        team.path, team.now, team.sent = state, hosted.NOW, []
-        team.swarm = runtime(state, ROOT / "sources")
-        team.update("UPDATE org_control SET enabled=1, budget=96")
-        team.update("UPDATE org_minds SET next_at=?,review_at=0", team.now + 600)
-        authorize(team.swarm, team.now, team.provider)
-        mika = Agent.migrate(self.fleet.slot("one"), state, "engineering")
-        link = Studio(state, "engineering", clock=lambda: team.now)
-        link.authorize(mika, kinds=["relay"], hosted_peers=["coordinator"], expires=team.now + 900)
-        mika.connect(link)
-        owner = team.ask("coordinator", "Ask Mika which test failed. Private note for Aster.")
-        self.assertTrue(team.tick(messages=[hosted.mail("engineering", "Which test failed?")]))
-        mika.sync()
-        task, = mika.inbox()
-        self.assertNotIn("Private note", str(task))
-        mika.disconnect()
-        mika.remember("Personal private build diary")
-        mika.accept(task["operation"])
-        goal = mika.goal(task["text"], text="UI passed. The parser test failed.")
-        with patch.object(state, "org_database", side_effect=AssertionError("offline")):
-            self.assertEqual(self.cli("run", "--goal", goal)["text"], "The parser test failed.")
-            mika = Agent(mika.path)
-            mika.reply(task["operation"], goal=goal)
-        mika.connect(link)
-        self.assertTrue(team.tick(after=10, report="The parser test failed."))
-        self.assertEqual(team.sent[-1]["owner_followups"][0]["result"], "The parser test failed.")
-        self.assertEqual([c["you"]["id"] for c in team.sent], ["coordinator", "coordinator"])
-        self.assertFalse(team.tick(after=10))
-        with state.org_database() as db:
-            self.assertNotIn(b"Personal private build diary", db.serialize())
-        self.assertEqual(team.one("SELECT count(report) FROM org_chat_routes WHERE question=?", owner)[0], 1)
+        from studio import agent_arrival_mail as mail, org_chat, org_store, organization, sdk
+        from tests.peer_workspace import peer_workspace
+        team=self.enterContext(peer_workspace(postgres=True))
+        worker=team.reopen(0)
+        with team.db() as db:
+            version=org_store.settings(db)["version"]
+        owner=organization.act(team.service.swarm,dict(action="message",version=version,request_id="owner-ask",
+            member_id="coordinator",body="Ask the developer which test failed. Private note for Aster."),
+            now=team.now)["event_id"]
+        # Real independently signed coordinator, not a hosted Aster executor.
+        lead=sdk.Client(team.root/"founder",team.transport)
+        question=next(m for m in lead.inbox()["result"]["messages"] if m["id"]==owner)
+        self.assertIn("Private note for Aster",question["body"])
+        manager=team.leads["engineering"]
+        manager_id=manager.status()["member"]
+        parent=lead.post(manager_id,"Which test failed?",operation="ask-engineering",needs_reply=True)["result"]["event"]
+        delegated=next(m for m in manager.inbox()["result"]["messages"] if m["id"]==parent)
+        self.assertNotIn("Private note",str(delegated))
+        sent=manager.post(team.members[0],"Which test failed?",operation="ask-developer",needs_reply=True)
+        event=sent["result"]["event"]
+        item=next(m for m in mail.poll(worker,team.transport)["result"]["messages"] if m["id"]==event)
+        self.assertNotIn("Private note",str(item))
+        worker.remember("Personal private build diary")
+        goal=worker.goal(item["body"],text="UI passed. The parser test failed.")
+        # Even an absent Studio DB cannot prevent the operator-local worker
+        # continuing its own explicit goal from its stored input.
+        with patch.object(team.workspace,"org_database",side_effect=AssertionError("offline")):
+            answer=self._peer_cli(team,0,"run","--goal",goal)["text"]
+        self.assertEqual(answer,"The parser test failed.")
+        delivered=mail.deliver(team.reopen(0),event,answer,team.transport,source=item["source"])
+        self.assertEqual(delivered["result"]["state"],"delivered")
+        manager=sdk.Client(team.root/"engineering",team.transport)
+        reply=next(m for m in manager.inbox()["result"]["messages"] if m["body"]==answer)
+        self.assertFalse(reply["can_reply"])
+        self.assertEqual(manager.reply(parent,answer,source=delegated["source"])["result"]["state"],"delivered")
+        lead=sdk.Client(team.root/"founder",team.transport)
+        reply=next(m for m in lead.inbox()["result"]["messages"] if m["body"]==answer)
+        self.assertFalse(reply["can_reply"])
+        receipt=lead.reply(owner,answer,source=question["source"])
+        self.assertEqual(receipt["result"]["state"],"delivered")
+        self.assertEqual(lead.reply(owner,answer,source=question["source"])["result"],receipt["result"])
+        with team.db() as db:
+            posts=org_chat.history(db,team.now,"dm:coordinator",owner=True)["items"]
+            self.assertEqual([row["body"] for row in posts if row["member_id"]=="coordinator"],[answer])
+            self.assertEqual([row["answers"] for row in posts if row["member_id"]=="coordinator"],[[owner]])
+            self.assertNotIn(b"Personal private build diary",db.serialize())
+            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)

@@ -9,11 +9,11 @@ from uuid import uuid4
 
 from studio import client_live
 from studio import agent_arrival, agent_cloud, agent_hiring, agent_history, agent_inference, agent_live
-from studio import agent_live_sdk, agent_models, cloud_meet, cloud_operator_live, cloud_voice
-from studio import org_knowledge, org_store, organization
+from studio import agent_live_sdk, agent_models, agent_arrival_mail, cloud_meet, cloud_operator_live, cloud_voice
+from studio import org_knowledge, org_spoken, org_store, org_voice_access, organization
 from tests import test_agent_hiring as hire, test_agent_live_recall as recall, test_agent_live_sdk as sdk
-from tests import test_agent_memory_mail as mail, test_agent_model_pool as pool, test_cloud_provider as http
-from tests import test_independent_voice as calls, test_live_connection as live, test_org_attendance
+from tests import test_agent_memory_mail as mail, test_agent_model_pool as pool, provider_fixtures as http
+from tests import test_independent_voice as calls, test_live_connection as live, meet_fixtures
 
 
 CLAUDE = "anthropic:claude-sonnet-5-5"
@@ -128,30 +128,57 @@ class CrossProvider(TestCase):
         profile, = self.posts
         self.assertEqual(profile["model"], "gpt-live-1.2")
         self.assertEqual(profile["delegation"]["responses"]["model"], pool.MODEL.partition(":")[2])
+        # Studio does not supply historical private dialogue in a new
+        # actor-owned call. The separate worker can supply its own hints.
         for line in (QUESTION, ANSWER):
-            self.assertIn(line, str(profile))
+            self.assertNotIn(line, str(profile))
         url, = self.urls
         self.assertIn("/session_7/attach", url)
         self.assertIn(self.live_keys[0], ["Bearer "+key for key in pool.VALUES])
         self.assertEqual(self.live_keys, [self.live_keys[0]]*2)
-        self.assertEqual([p["ids"] for p in self.call.wire if p["type"]=="recall" and "ids" in p], [[event]])
+        # Without a typed startup query there is no authority to select a
+        # source-linked reflection or send a central history query on open.
+        self.assertFalse([p for p in self.call.wire if p["type"]=="recall"])
         context = "".join(cmd["content"].removeprefix("Private context. Do not quote or forward. ")
                           for cmd in self.commands if cmd["type"]=="session.thinking.append")
-        for secret in (self.call.secret, PROFILE, recall.LESSON):
+        for secret in (self.call.secret, PROFILE):
             self.assertIn(secret, context)
+        self.assertNotIn(recall.LESSON,context)
         self.separate()
 
     def separate(self):
         for secret in (self.call.secret, PROFILE, recall.LESSON, LOCAL_LESSON, KEY, *pool.VALUES):
             self.assertNotIn(secret, str((self.f.sent, self.call.wire, self.posts)))
 
-    def finish(self, *lines):
+    def finish(self, *lines, historical=False, cursors=None):
         service = self.call.service
         self.call.clock += 2
         lines = list(lines) or [calls.line(SPOKEN), dict(calls.line(SPOKEN_REPLY, 500), role="assistant")]
         result = cloud_voice.process(service, live.TICKET, dict(lines=lines, seconds=2))
-        self.assertEqual(result["saved"], len(lines))
+        # Paired direct audio cannot save central speech or claim an agent-local
+        # archive this transport does not capture. Usage still settles normally.
+        self.assertEqual(result["saved"], 0)
         cloud_voice.end(service, live.TICKET)
+        with self.f.db() as db:
+            call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(live.TICKET,)).fetchone()
+            self.assertFalse(db.execute("SELECT 1 FROM org_spoken WHERE call=?",(call["id"],)).fetchone())
+            if historical:
+                # Explicitly seed previously archived (pre-private-policy) data
+                # for the existing authorized read/withdraw tests. No provider,
+                # no current operator grant and no new central call admission.
+                who=org_store.member(db,call["actor"])
+                old=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
+                    remote,finished,deployment,dm_cursor) VALUES(?,?, 'Studio call',?,?,?, 'ended',?, ?,?,?,?)""",
+                    ("historical-"+live.TICKET,call["actor"],call["sector"],call["start"],self.call.clock,
+                     call["revision"],"historic-central-receipt",self.call.clock,call["deployment"],call["dm_cursor"])).lastrowid
+                # Historical central records were still pinned to the exact
+                # worker's signed placement. Preserve that legacy read scope,
+                # not an operator/private marker or any new dispatch right.
+                pin=org_voice_access.pinned(db,call)
+                self.assertTrue(pin)
+                org_voice_access.bind(db,old,pin,operator=False)
+                archived=db.execute("SELECT * FROM org_calls WHERE id=?",(old,)).fetchone()
+                self.assertEqual(org_spoken.write(db,archived,who,lines,self.call.clock,cursors=cursors),len(lines))
         # An active-call worker may have already checked this 30-second interval.
         self.call.clock += 30
         with patch.object(hire, "NOW", self.call.clock):
@@ -159,7 +186,7 @@ class CrossProvider(TestCase):
         with self.f.agent.store() as db:
             self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls").fetchone()), (2,1))
 
-    def later(self, *, local=False):
+    def later(self, *, local=False, historical=False):
         event = self.ask("What did we agree to for the compiler?")
         packet = self.reply("Check the Juniper build.", local=local, lesson=LOCAL_LESSON if local else "")
         self.assertEqual(packet["your_memory"]["profile"], self.f.agent.name + ". " + PROFILE)
@@ -168,7 +195,7 @@ class CrossProvider(TestCase):
             self.assertIn(part, [r["thought"] for r in reminders])
         speech = [(s["via"], s["sender"], s["text"]) for r in reminders
                   if r["kind"]=="speech" for s in r["sources"]]
-        self.assertCountEqual(speech, [("Studio call","owner",SPOKEN), ("Studio call","you",SPOKEN_REPLY)])
+        self.assertCountEqual(speech, [("Studio call","owner",SPOKEN), ("Studio call","you",SPOKEN_REPLY)] if historical else [])
         with self.f.agent.store() as db:
             records = [tuple(row) for row in db.execute(
                 "SELECT route,payer,state FROM agent_model_runs ORDER BY rowid")]
@@ -184,13 +211,13 @@ class CrossProvider(TestCase):
         self.assertEqual(self.claude.request.call_count, 2)
         self.local.request.assert_not_called()
 
-    def test_local_after_restart_keeps_the_same_agent_context(self):
+    def test_local_after_restart_keeps_the_same_agent_context_and_historical_withdrawal(self):
         self.open()
-        self.finish()
+        self.finish(historical=True)
         with self.f.agent.store(write=True) as db:
             agent_inference.grant(db, self.f.agent.actor, private=True, payer="local", **hire.LOCAL)
         self.f.agent.prefer("llama:local")
-        event = self.later(local=True)
+        event = self.later(local=True,historical=True)
         self.assertEqual(self.claude.request.call_count, 1)
         recent = next(r for r in self.f.agent.reflections("compiler") if r["insight"]==LOCAL_LESSON)
         self.assertIn(event, recent["events"])
@@ -214,7 +241,7 @@ class CrossProvider(TestCase):
 
     def test_owner_context_for_immediate_reply_but_no_expansion_in_signed_search(self):
         self.open()
-        self.finish()
+        self.finish(historical=True)
         with patch.object(hire, "NOW", self.call.clock):
             result = agent_arrival.call(self.f.agent, "history", agent_history.selector("logs"), self.f.send)
         self.assertEqual([s["text"] for s in result["result"]["speech"]], [SPOKEN_REPLY])
@@ -222,26 +249,29 @@ class CrossProvider(TestCase):
 
     def test_explicit_call_reference_can_find_a_word_that_usually_describes_the_channel(self):
         self.open()
-        self.finish(calls.line("Which action?"), dict(calls.line("I chose to send it.",500),role="assistant"))
+        self.finish(calls.line("Which action?"), dict(calls.line("I chose to send it.",500),role="assistant"),historical=True)
         self.assertIn("I chose to send it.", self.speech("Did we discuss send in the Studio call?"))
         self.withdraw_reply()
         self.assertNotIn("I chose to send it.", self.speech("Did we discuss send in the Studio call?"))
 
     def test_a_long_pause_does_not_link_unrelated_remarks(self):
         self.open()
-        self.finish(calls.line(SPOKEN), dict(calls.line(SPOKEN_REPLY, 1301), role="assistant"))
+        self.finish(calls.line(SPOKEN), dict(calls.line(SPOKEN_REPLY, 1301), role="assistant"),historical=True)
         self.assertEqual(self.speech("What about the compiler?"), [SPOKEN])
 
     def test_acknowledged_dm_between_utterances_breaks_the_pair(self):
         self.open()
         update = cloud_voice.process(self.call.service, live.TICKET, dict(lines=[calls.line(SPOKEN)]))
-        self.assertEqual(update["saved"], 1)
+        self.assertEqual(update["saved"], 0)
+        with self.f.db() as db:
+            before=db.execute("SELECT dm_cursor FROM org_calls WHERE ticket=?",(live.TICKET,)).fetchone()[0]
         key = self.ask("Pause for a moment.")
         inbox = cloud_voice.process(self.call.service, live.TICKET, {})
         self.assertEqual(inbox["through"], key)
         cloud_voice.process(self.call.service, live.TICKET, dict(through=key))
         self.reply("Paused.")
-        self.finish(dict(calls.line(SPOKEN_REPLY, 500), role="assistant"))
+        self.finish(calls.line(SPOKEN),dict(calls.line(SPOKEN_REPLY,500),role="assistant"),
+                    historical=True,cursors={0:before,1:key})
         self.assertEqual(self.speech("What about the compiler?"), [SPOKEN])
 
     def withdraw_reply(self):
@@ -252,13 +282,13 @@ class CrossProvider(TestCase):
     def test_withdrawn_turn_cannot_be_skipped_to_find_another_reply(self):
         self.open()
         self.finish(calls.line(SPOKEN), dict(calls.line(SPOKEN_REPLY, 500), role="assistant"),
-                    dict(calls.line("Blueberry release.", 1000), role="assistant"))
+                    dict(calls.line("Blueberry release.", 1000), role="assistant"),historical=True)
         self.withdraw_reply()
         self.assertEqual(self.speech("What about the compiler?"), [SPOKEN])
 
     def test_withdrawal_of_companion_during_generation_prevents_stale_delivery(self):
         self.open()
-        self.finish()
+        self.finish(historical=True)
         self.ask("What about the compiler?")
         start = len(self.f.sent)
         def withdraw():
@@ -273,26 +303,53 @@ class CrossProvider(TestCase):
         self.open()
         words = ("Compiler enabled.", "Compiler version ready.", SPOKEN)
         self.finish(*(calls.line(text, i*500) for i, text in enumerate(words)),
-                    dict(calls.line(SPOKEN_REPLY, 1500), role="assistant"))
+                    dict(calls.line(SPOKEN_REPLY, 1500), role="assistant"),historical=True)
         self.assertCountEqual(self.speech("What about the compiler?"), words)
 
-    def test_spoken_owner_request_reaches_claude_then_returns_to_live_once(self):
+    def test_spoken_request_stays_private_and_explicit_typed_request_returns_to_live_once(self):
         self.open()
         self.call.clock += 2
         question = "Check the Juniper compiler."
         answer = "Juniper compiled successfully."
         packet = dict(lines=[calls.line(question)], tools=[calls.tool("studio_work", request=question)])
         service = self.call.service
-        queued = cloud_voice.process(service, live.TICKET, packet)
-        self.assertGreater(queued["message_id"], 0)
+        denied = cloud_voice.process(service, live.TICKET, packet)
+        self.assertEqual(denied["saved"],0)
+        self.assertNotIn("message_id",denied)
+        self.assertIn("own worker",str(denied["events"]))
+        self.assertEqual(self.claude.request.call_count,1)
+        event=self.ask(question)
+        queued=cloud_voice.process(service,live.TICKET,{})
+        self.assertEqual(queued["through"],event)
+        self.assertIn(question,str(queued["events"]))
+        cloud_voice.process(service,live.TICKET,dict(through=event))
         text = self.reply(answer)
         self.assertEqual(text["message"], question)
         self.assertIn(recall.LESSON, str(text["your_memory"]))
-        result = cloud_voice.process(service, live.TICKET, dict(through=queued["through"]))
-        self.assertEqual(len(result["events"]), 1)
-        update, = result["events"]
-        self.assertIn(answer, update["content"])
-        self.assertFalse(cloud_voice.process(service, live.TICKET, dict(through=result["through"]))["events"])
+        result = cloud_voice.process(service, live.TICKET, dict(through=event))
+        # The reflection-backed private reply is visible to the owner, not
+        # automatically replayed into a second model context by Studio.
+        self.assertFalse(result["events"])
+        self.assertGreater(result["through"],event)
+        from studio import org_chat
+        with self.f.db() as db:
+            self.assertIn(answer,[m["body"] for m in org_chat.history(db,self.call.clock,"dm:coordinator")["items"]])
+        cloud_voice.process(service,live.TICKET,dict(through=result["through"]))
+        # An ordinary explicit typed reply without isolated source context
+        # remains available to this call; no implicit private-memory relay.
+        question2=self.ask("Can you send a short status update?")
+        queued2=cloud_voice.process(service,live.TICKET,{})
+        self.assertEqual(queued2["through"],question2)
+        cloud_voice.process(service,live.TICKET,dict(through=question2))
+        update_text="Build check complete."
+        with patch.object(hire,"NOW",self.call.clock):
+            item,=agent_arrival_mail.poll(self.f.agent,self.f.send)["result"]["messages"]
+            self.assertEqual(item["id"],question2)
+            agent_arrival_mail.deliver(self.f.agent,question2,update_text,self.f.send)
+        notice=cloud_voice.process(service,live.TICKET,{})
+        update,=notice["events"]
+        self.assertIn(update_text,update["content"])
+        self.assertFalse(cloud_voice.process(service,live.TICKET,dict(through=notice["through"]))["events"])
         self.assertEqual(self.claude.request.call_count, 2)
         self.separate()
 
@@ -328,7 +385,7 @@ class CrossProvider(TestCase):
         self.server_event = sdk.event("session.started", session=session)
         self.terminal = sdk.event("session.closed", reason="remote_hangup", session=session, usage={"seconds":9})
         service, actor = self.call.service, "coordinator"
-        invite = test_org_attendance.event(actor, self.call.clock)
+        invite = meet_fixtures.event(actor, self.call.clock)
         with self.f.db() as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
                 VALUES(?,'email','agentmail',?,?,'fixture',?)""", (actor, actor, invite.address, self.call.clock))

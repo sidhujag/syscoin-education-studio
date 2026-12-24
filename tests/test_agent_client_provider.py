@@ -79,15 +79,8 @@ class PlainWorker(TestCase):
 
 
 class SharedCode(TestCase):
-    def test_studio_and_agent_share_one_wire_and_receipt_implementation(self):
-        from studio import (client_agents, client_anthropic, client_provider, client_session_api,
-                            cloud_agents, cloud_anthropic, cloud_provider, cloud_session_api, cloud_usage)
-        self.assertIs(cloud_agents.client_for,client_agents.client_for)
-        self.assertIs(cloud_agents.Observation,client_agents.Observation)
-        self.assertIs(cloud_session_api.fetch,client_session_api.fetch)
-        self.assertIs(cloud_anthropic._usage,client_anthropic._usage)
-        self.assertIs(cloud_anthropic._answer,client_anthropic._answer)
+    def test_historical_receipt_parser_is_shared_without_hosted_executor(self):
+        from studio import client_provider, cloud_provider, cloud_usage
         self.assertIs(cloud_provider._delay,client_provider._delay)
         self.assertIs(cloud_usage.Usage,client_provider.Usage)
-        self.assertTrue(issubclass(cloud_provider.Provider,client_provider.Provider))
-        self.assertIn("search_studio",cloud_session_api.schema()["description"])
+        self.assertFalse(hasattr(cloud_provider,"Provider"))

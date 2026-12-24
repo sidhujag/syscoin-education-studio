@@ -14,7 +14,7 @@ from studio import agent_arrival as wire, client_stream as client, cloud_worker_
 from studio import cloud_operator_live, cloud_ring
 from studio import org_arrival_context, org_arrival_mail, org_arrival_media, org_store as store, pg_workspace
 from tests import test_worker_stream as sockets
-from tests.test_assembly_journey import _Pool, _Workspace
+from tests.independent_fixtures import _Pool, _Workspace
 
 
 class Push(TestCase):
@@ -208,33 +208,37 @@ class Push(TestCase):
                 self.assertNotIn("sensitive-preview", str(frame))
                 self.assertEqual(wire.call(self.f.agent, "poll", {}, self.s.http)["result"], result["poll"])
 
-    @skipUnless(find_spec("agents"), "Voice setup needs the hosted SDK.")
-    def test_voice_followup_is_owner_mail_without_unauthorized_live_speech(self):
+    @skipUnless(find_spec("agents"), "Voice schema needs the optional SDK.")
+    def test_private_voice_speech_is_never_pushed_but_deliberate_owner_mail_is(self):
         from studio import cloud_voice as voice
         from tests import test_independent_voice as live
         self.open_work()
         self.enterContext(patch("time.time", side_effect=lambda: self.f.now))
         self.enterContext(patch.dict(os.environ, STUDIO_SHARED_VOICE="1", STUDIO_LIVE_OPERATOR=""))
-        service = self.f.service
-        service.config.model = "offline"
-        service.swarm.org_deployment = service.config.deployment
-        service.swarm.org_index = SimpleNamespace(query=lambda q: None)
-        service.vault = SimpleNamespace(metadata=lambda: dict(configured=True, revision=1))
-        service.pool = SimpleNamespace(connection=lambda: nullcontext(SimpleNamespace(execute=lambda *args: [])))
-        self.assertTrue(wire.voice(self.f.agent, self.s.http, enabled=True)["enabled"])
-        voice.reserve(service, "coordinator", live.PRIVATE)
-        voice.preflight(service, live.PRIVATE, admitted=True)
-        voice.mark_live(service, live.PRIVATE, "live_private")
-        self.f.now += 1
-        question = "Check the Juniper build."
-        packet = dict(lines=[live.line(question)], tools=[live.tool("studio_work", request=question)])
-        queued = voice.process(service, live.PRIVATE, packet)
-        with self.connect() as (proof, hint):
-            result = self.read(proof, hint())
-        self.assertNotIn("private_text", result["poll"])
-        item, = result["context"]["items"]
-        self.assertEqual((item["id"], item["text"]), (queued["message_id"], question))
-        self.assertNotIn("speech", item)
+        service=self.f.service
+        service.swarm.org_deployment=service.config.deployment
+        service.swarm.org_index=SimpleNamespace(query=lambda q:None)
+        service.pool=SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *args:[])))
+        self.assertTrue(wire.voice(self.f.agent,self.s.http,enabled=True,worker=True)["enabled"])
+        voice.reserve(service,"coordinator",live.PRIVATE)
+        voice.preflight(service,live.PRIVATE,admitted=True)
+        voice.mark_live(service,live.PRIVATE,"live_private")
+        self.f.now+=1
+        speech="Private spoken request must not be forwarded."
+        receipt=voice.process(service,live.PRIVATE,dict(lines=[live.line(speech)],
+            tools=[live.tool("studio_work",request=speech)]))
+        self.assertEqual(receipt["saved"],0)
+        self.assertNotIn("message_id",receipt)
+        self.assertFalse(wire.call(self.f.agent,"poll",{},self.s.http)["result"]["messages"])
+        question="Check the Juniper build."
+        queued=self.f.owner("message",member_id="coordinator",body=question)["event_id"]
+        with self.connect() as (proof,hint):
+            result=self.read(proof,hint())
+        self.assertNotIn("private_text",result["poll"])
+        item,=result["context"]["items"]
+        self.assertEqual((item["id"],item["text"]),(queued,question))
+        self.assertNotIn(speech,str(result))
+        self.assertNotIn("speech",item)
 
     def ring(self):
         done, stop = Event(), Event()

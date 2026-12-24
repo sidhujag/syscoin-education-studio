@@ -55,7 +55,7 @@ class Coordinator(TestCase):
             p.owner("message", **self.message)
         self.assertNotIn("Aster", str(error.exception))
         self.claim()
-        with self.assertRaisesRegex(org_store.Conflict, "shared work"):
+        with self.assertRaisesRegex(ValueError, "ordinary message"):
             p.owner("message", **self.message, direct=True)
         p.owner("message", **self.message)
         self.assertFalse(mail.poll(p.agent, p.send)["result"]["messages"])

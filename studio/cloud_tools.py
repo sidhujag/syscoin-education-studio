@@ -4,9 +4,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from . import client_provider, org_capacity, org_dispatch, org_knowledge, org_store as store
-from .cloud_skill_tools import SkillCalls
-from .cloud_infer import Inference
+from . import client_provider, org_knowledge, org_store as store
 
 # A JSON-escaped Unicode scalar can occupy twelve characters. Limit each
 # decoded field independently from the envelope used by all transports.
@@ -56,17 +54,6 @@ class Search:
     def follow_up(self, context, results):
         return [{"role":"user","content":context}, *self.items,
                 {"type":"function_call_output","call_id":self.call_id,"output":store.compact(results)}]
-
-
-def eligible(db, now, context):
-    """Do not invite a second paid call on the last allowance or on a reader simulation."""
-    if context.get("simulation") or context.get("decision_request"):
-        return False
-    from . import org_runtime
-    ctl=store.settings(db)
-    used=org_runtime.allowance(db,now)
-    reserved=org_capacity.reserved_calls(db,now=now)
-    return used["calls"]+reserved+2<=ctl["budget"]
 
 
 def _private_topic(db,who,context,now):
@@ -282,89 +269,3 @@ def search(db, who, query, index, inputs, trace, now, *, vector=None, notes_only
     if people:
         results["people"]=people
     return results
-
-
-def continuation(swarm, key, clock, result, usage, who, context, revisions, inputs, trace, *, reasoning, reply=None):
-    """Receipt one step, then atomically transfer the same member and slot to the next."""
-    from . import org_runtime as runtime
-    with store.database(swarm.db_path,write=True) as db:
-        now=int(clock())
-        actor=runtime._live(db,key,now)
-        if (actor!=who["id"] or not runtime.api_authorized(db,swarm)
-                or runtime._shutdown(swarm) or not inputs.current(db,now)):
-            raise runtime.Interrupted()
-        runtime._check_context(db,now,context,revisions)
-        current=store.member(db,actor)
-        if any(current[k]!=who[k] for k in ("rank","sector","parent_id")):
-            raise runtime.Interrupted()
-        slot,model=db.execute("SELECT result,model FROM org_turns WHERE id=?",(key,)).fetchone()
-        private=isinstance(result,Inference) and reply is None
-        if isinstance(result,Inference):
-            from . import org_routes
-            reservation=db.execute("SELECT lookup,follows_lookup FROM org_pending_sends WHERE turn_id=?",
-                                   (key,)).fetchone()
-            if not reservation or tuple(reservation)!=((2,0) if private else (1,1)):
-                raise runtime.Interrupted()
-            if private:
-                inputs.inference=(actor,current["rank"],current["sector"],current["parent_id"])
-                notes=search(db,current,result.query,getattr(swarm,"org_index",None),inputs,trace,now,
-                             notes_only=True) if result.query else []
-                effort=result.effort or reasoning[0]
-                results=dict(model=model,effort=effort,notes=notes)
-                summary="Requested private inference"
-            else:
-                if result.route:
-                    model=org_routes.original_model(db,key)
-                results=reply
-                summary="Completed private inference"
-        elif isinstance(result,SkillCalls):
-            from .cloud_skill_tools import execute
-            results=[execute(db,actor,now,args,key,call["call_id"]) for call,args in result.calls]
-            inputs.skills.extend((actor,r) for r in results if r["artifact_sha256"])
-            summary="Checked Studio skills"
-        else:
-            from . import org_review_links, org_spoken
-            from .cloud_toolkit import lookup
-            inputs.setup_status=getattr(swarm,"org_setup_status",None)
-            results=lookup(result.call_id,result.query,
-                lambda q: search(db,current,q,getattr(swarm,"org_index",None),inputs,trace,now,context=context))
-            if inputs.dialogue_views and "error" not in results:
-                results["as_of_utc"]=org_spoken.utc(now)
-            if choices:=results.get("approved_skills"):
-                from . import org_skills
-                # Keep the original request intact. The final structured reply can use only
-                # the server-selected revisions from this search or the original offer.
-                cards=inputs.skill_choices[actor]=org_skills.lookup_cards(db,actor,choices)
-                for choice,card in zip(choices,cards,strict=True):
-                    choice.update(field=card["field"],steps=card["steps"])
-                results["use_skill"]=("Optional in this reply. Set skill.action to run with the chosen id, "
-                    "revision and 1–8 refs. Studio checks and runs it after this reply. Do not claim a result yet.")
-            # The first packet's memory does not include on-demand results. Keep
-            # their exact visible spans private until the reply is committed.
-            inputs.reference_sources.update(org_review_links.note_sources(db,results.get("matches",())))
-            summary="Searched Studio memory"
-        runtime._receipt(db,key,now,usage,"completed",summary)
-        ctl=store.settings(db)
-        # Hosted resumes with the original parent effort even when the
-        # preceding step was a helper using its own model and effort.
-        step=runtime._reserve(db,ctl,actor,now,slot=slot,model=model,reasoning=reasoning)[0]
-        # Both parent calls and the optional helper have distinct usage IDs.
-        # Keep the link even for same-model inference with no alternate route.
-        from . import org_expenses
-        org_expenses.bind(db,now,f"turn:{step}","helper" if private else "ordinary",actor,
-                          parent_ref=f"turn:{key}")
-        if private:
-            if result.route:
-                org_routes.bind(db,swarm,current,inputs,step,key,result,results)
-            db.execute("UPDATE org_reasoning SET effort=?,reason=? WHERE turn_id=?",
-                       (results["effort"],"Private inference via "+(result.route or "the member's model")+".",step))
-        from . import org_checkins, org_experiments
-        if context.get("experiments",{}).get("task"):
-            org_experiments.follow(db,key,step)
-        if org_checkins.early(db,key):
-            # The answer still belongs to the same operational check.
-            db.execute("UPDATE org_checkins SET turn=? WHERE turn=?",(step,key))
-        # Losing the worker between calls would otherwise repeat the paid lookup.
-        if not org_dispatch.bind(db,actor,step,follows_lookup=True,lookup=private):
-            raise runtime.Interrupted()
-        return step,results

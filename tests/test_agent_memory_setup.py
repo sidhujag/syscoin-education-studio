@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 from studio import agent, agent_cloud, agent_inference, client_provider
 from studio.agent import Agent
-from tests import test_cloud_provider as http
-from tests.test_assembly_journey import _Pool
+from tests import provider_fixtures as http
+from tests.independent_fixtures import _Pool
 
 
 PROFILE = "I check the failing build before recommending a fix."

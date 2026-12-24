@@ -79,13 +79,13 @@ class ActorLocalCalls(TestCase):
     def consent(self,i,**options):
         return agent_arrival.voice(self.agents[i],self.team.exchange,enabled=True,**options)
 
-    def test_ordinary_vault_or_paired_voice_never_admits_an_avatar(self):
+    def test_old_vault_route_unavailable_and_paired_voice_never_admits_an_avatar(self):
         agent_arrival.voice(self.agents[0],self.team.exchange,enabled=False)
-        self.assertTrue(self.consent(0)["enabled"])
-        with patch.object(cloud_voice,"sdk") as direct,patch.object(paired,"private") as relay:
+        self.assertEqual(self.consent(0)["state"],"unavailable")
+        with patch.object(cloud_voice.client_live,"sdk") as direct,patch.object(paired,"private") as relay:
             with self.assertRaises(org_store.Conflict):
                 cloud_voice.start(self.service,self.data(0))
-            with self.assertRaises(org_store.Conflict):
+            with self.assertRaises(ValueError):
                 cloud_voice.reserve(self.service,self.members[0],self.data(0)["ticket"])
             with patch.dict(os.environ,STUDIO_LIVE_OPERATOR="paired"), \
                     patch.object(paired,"route",return_value="approved-host"), \
@@ -121,7 +121,7 @@ class ActorLocalCalls(TestCase):
                                    transport=SimpleNamespace(type="webrtc",sdp=self.sdp()))
         with patch.dict(os.environ,STUDIO_TURN=json.dumps(self.relay_config())), \
                 patch.object(cloud_voice,"_offer",return_value=True), \
-                patch.object(paired,"private",side_effect=ring),patch.object(cloud_voice,"sdk") as direct:
+                patch.object(paired,"private",side_effect=ring),patch.object(cloud_voice.client_live,"sdk") as direct:
             inputs=[self.prepared(i) for i in range(5)]
             with ThreadPoolExecutor(5) as pool:
                 replies=list(pool.map(lambda item:cloud_voice.start(self.service,item[0],**item[1]),inputs))
@@ -143,7 +143,7 @@ class ActorLocalCalls(TestCase):
 
     def test_rendered_call_requires_owned_unexpired_relay_preparation(self):
         with patch.dict(os.environ,STUDIO_TURN=json.dumps(self.relay_config())), \
-                patch.object(paired,"private") as ring,patch.object(cloud_voice,"sdk") as direct:
+                patch.object(paired,"private") as ring,patch.object(cloud_voice.client_live,"sdk") as direct:
             data,auth,prep=self.prepared(0)
             self.assertEqual(prep,self.prepared(0)[2])
             self.assertNotIn(self.relay_config()["secret"],str(prep))
@@ -168,7 +168,7 @@ class ActorLocalCalls(TestCase):
         single=self.relay_config()
         both=dict(single,urls=[single["urls"],single["urls"].replace("=udp","=tcp")])
         with patch.dict(os.environ,STUDIO_TURN=json.dumps(both)), \
-                patch.object(paired,"private") as ring,patch.object(cloud_voice,"sdk") as direct:
+                patch.object(paired,"private") as ring,patch.object(cloud_voice.client_live,"sdk") as direct:
             data,auth,prep=self.prepared(0)
             self.assertEqual(prep["relay"]["urls"],both["urls"])
             self.assertEqual(prep["ice"]["urls"],both["urls"])
@@ -200,7 +200,7 @@ class ActorLocalCalls(TestCase):
             self.assertEqual(reply["ice"]["credential"],expected)
             return identity
         with patch.dict(os.environ,STUDIO_TURN=json.dumps(self.relay_config())), \
-                patch.object(paired,"private") as ring,patch.object(cloud_voice,"sdk") as direct:
+                patch.object(paired,"private") as ring,patch.object(cloud_voice.client_live,"sdk") as direct:
             with self.team.db() as db:
                 workspace=agent_arrival._public(org_arrivals._signer(db))
             old,auth,first=self.prepared(0)
@@ -297,7 +297,7 @@ class ActorLocalCalls(TestCase):
         # The original ticket's policy cannot become shared when the actor
         # later changes or withdraws its route, even for receipt settlement.
         agent_arrival.voice(self.agents[0],self.team.exchange,enabled=False)
-        self.assertTrue(self.consent(0)["enabled"])
+        self.assertEqual(self.consent(0)["state"],"unavailable")
         with self.team.db() as db:
             call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone()
             self.assertTrue(org_voice_access.private_transcript(db,call))
@@ -315,7 +315,7 @@ class ActorLocalCalls(TestCase):
 
     def test_worker_turn_requires_consumed_current_exact_opening_without_new_authority(self):
         with patch.dict(os.environ,STUDIO_TURN=json.dumps(self.relay_config())), \
-                patch.object(paired,"private") as ring,patch.object(cloud_voice,"sdk") as direct:
+                patch.object(paired,"private") as ring,patch.object(cloud_voice.client_live,"sdk") as direct:
             data,auth,browser=self.prepared(0)
             relay=client_turn.Relay.read(browser["relay"])
             def issue(actor=data["member"],ticket=data["ticket"],proof=data["relay"],**change):

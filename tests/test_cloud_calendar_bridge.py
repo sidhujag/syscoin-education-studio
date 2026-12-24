@@ -10,7 +10,8 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs
 
-from tests import test_pg_dispatch as dispatch
+from tests.independent_pg_fixture import IndependentService
+from studio.agent_arrival import public_key
 from tests.test_pg_invitation_check import CONFIG
 from studio import (cloud_calendar, cloud_calendar_bridge as bridge, cloud_invitation_reader as display,
                     cloud_meet, cloud_meet_host as host, cloud_meet_link, cloud_operator_live,
@@ -20,10 +21,10 @@ from studio import (cloud_calendar, cloud_calendar_bridge as bridge, cloud_invit
 class CalendarBridge(TestCase):
     def setUp(self):
         import requests
-        self.enterContext(patch.dict(os.environ, CONFIG, STUDIO_OPERATOR_MEET="1", STUDIO_LIVE_OPERATOR="fixture",
+        self.enterContext(patch.dict(os.environ, CONFIG, STUDIO_OPERATOR_MEET="1", STUDIO_LIVE_OPERATOR="fixture", STUDIO_SHARED_VOICE="1",
                                      VERCEL_OIDC_TOKEN_FILE="/must/not/use/local/file"))
         self.enterContext(patch.object(cloud_operator_live, "route", return_value="a"*64))
-        self.f = f = dispatch.SharedDispatch()
+        self.f = f = IndependentService()
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.addCleanup(self.assertEqual, f.calls, [])
@@ -32,9 +33,14 @@ class CalendarBridge(TestCase):
         self.api, self.worker = f.cold(), f.cold()
         self.worker.heartbeat()
         self.path = self.worker.swarm.db_path
+        self.actor = f.members["engineering"]
+        f.owner = self.api
+        self.enterContext(patch.object(cloud_operator_live, "operator", return_value=public_key(f.agents["coordinator"])))
+        self.assertTrue(f.agents["engineering"].voice(enabled=True, worker=True, meet=True,
+                            approver=f.agents["coordinator"])["enabled"])
         with store.database(self.path, write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES('engineering','email','agentmail','inbox','engineering@example.org','fixture',?)""", (f.now,))
+                VALUES(?,'email','agentmail','inbox','engineering@example.org','fixture',?)""", (self.actor,f.now))
 
         def stamp(offset):
             return dict(dateTime=datetime.fromtimestamp(f.now+offset, timezone.utc).isoformat())
@@ -110,12 +116,12 @@ class CalendarBridge(TestCase):
 
     def offers(self):
         with store.database(self.path) as db:
-            return org_invited.offers(db, "engineering", int(time.time()))
+            return org_invited.offers(db, self.actor, int(time.time()))
 
     def tick(self):
         self.worker.calendar_reader.tick(self.worker)
         with store.database(self.path) as db:
-            return self.worker.swarm.org_calendar(db, "engineering", int(time.time()))
+            return self.worker.swarm.org_calendar(db, self.actor, int(time.time()))
 
     def test_display_separate_subjects_claim_and_cancellation(self):
         first = self.tick()
@@ -142,9 +148,9 @@ class CalendarBridge(TestCase):
         self.watch()
         actual = self.poll()
         expected = cloud_calendar.invitations([self.event], self.f.config.owner,
-            {"engineering":"engineering@example.org"}, self.f.now)
+            {self.actor:"engineering@example.org"}, self.f.now)
         self.assertEqual(actual, expected)
-        self.assertEqual(actual["engineering"].organizer, "Morgan Lane")
+        self.assertEqual(actual[self.actor].organizer, "Morgan Lane")
         self.assertEqual(set(json.loads(self.wire)), {"binding","calendar","checked","visits","replies"})
         self.assertEqual(self.reads[0]["maxResults"], ["101"])
         first, = self.offers()
@@ -164,7 +170,7 @@ class CalendarBridge(TestCase):
         now = int(time.time())
         self.event.update(start=dict(dateTime=datetime.fromtimestamp(now-1900, timezone.utc).isoformat()),
                           end=dict(dateTime=datetime.fromtimestamp(now+40, timezone.utc).isoformat()))
-        original = self.poll()["engineering"]
+        original = self.poll()[self.actor]
         ticket = original.ticket
         with patch.object(self.worker.vault,"metadata",return_value=dict(configured=True,revision=1)):
             cloud_voice.reserve(self.worker, original.actor, ticket, room=original.room,
@@ -177,7 +183,7 @@ class CalendarBridge(TestCase):
                     if delta:
                         org_attendance.observe_host(db,ticket,stamp-10)
                     org_attendance.observe_host(db,ticket,stamp)
-                current=cloud_meet._poll(self.worker,self.watch_calendar,None,stamp,{ticket:original})["engineering"]
+                current=cloud_meet._poll(self.worker,self.watch_calendar,None,stamp,{ticket:original})[self.actor]
                 self.assertEqual(current.ticket,ticket)
                 self.assertEqual(current.scheduled,original.end)
                 self.assertEqual(current.end,stamp+org_attendance.FRESH)
@@ -228,7 +234,7 @@ class CalendarBridge(TestCase):
         self.watch()
         def replace_mailbox():
             with store.database(self.path, write=True) as db:
-                db.execute("UPDATE org_accounts SET handle='changed@example.org' WHERE member_id='engineering'")
+                db.execute("UPDATE org_accounts SET handle='changed@example.org' WHERE member_id=?", (self.actor,))
         self.after = replace_mailbox
         self.assertEqual(self.poll(), {})
         self.assertEqual(self.offers(), [])
@@ -275,7 +281,7 @@ class CalendarBridge(TestCase):
     def test_organizer_email_and_unverified_or_ambiguous_occurrences_withheld(self):
         self.watch()
         self.event["organizer"]["displayName"] = self.f.config.owner
-        item = self.poll()["engineering"]
+        item = self.poll()[self.actor]
         self.assertEqual(item.organizer, "")
         self.page["items"].append(dict(id=self.event["id"], status="cancelled"))
         self.assertEqual(self.poll(), {})
@@ -316,7 +322,7 @@ class CalendarBridge(TestCase):
         self.assertNotIn("meet.google.com", self.wire)
         def replace_inbox():
             with store.database(self.path, write=True) as db:
-                db.execute("UPDATE org_accounts SET account_id='other' WHERE member_id='engineering'")
+                db.execute("UPDATE org_accounts SET account_id='other' WHERE member_id=?", (self.actor,))
         self.after = replace_inbox
         self.assertEqual(self.poll(), {})
         self.assertEqual(self.offers(), [])

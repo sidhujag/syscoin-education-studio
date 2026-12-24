@@ -18,8 +18,8 @@ from tests import test_agent_model_pool as pool
 from tests.test_agent_arrival import PROFILE
 from tests.test_agent_invitation_bots import detail, listing
 from tests.test_agent_invitation_mail import NOW, ORIGIN, SENDER, emit
-from tests.test_assembly_journey import _Pool
-from tests.test_org_formation import place
+from tests.independent_fixtures import _Pool
+from tests.independent_fixtures import place
 
 
 PARENT = "initial"
@@ -499,24 +499,37 @@ class Hiring(TestCase):
         self.assertEqual(self.sweep(changed), ["idle"])
         self.assertEqual(wire.receipt(child)["state"], "placed")
 
+    def paired_voice_config(self,*,local=False,self_start=False):
+        """Actual signed worker-owned voice grant plus separately approved paired Meet."""
+        from tests import test_agent_live as live, test_agent_operator_accounts as accounts
+        from studio import cloud_operator_live as gateway
+        from studio.agent_store import digest
+        self.enterContext(patch.dict(os.environ,dict(zip(accounts.NAMES,accounts.KEYS)),
+            STUDIO_SHARED_VOICE="1",STUDIO_LIVE_OPERATOR="test",
+            AGENT_MODEL_POOLS=accounts.config(accounts=accounts.NAMES)))
+        self.enterContext(patch.object(gateway,"route",return_value=digest("synthetic")))
+        self.enterContext(patch.object(gateway,"operator",return_value=wire.public_key(self.agent)))
+        grants=dict(live.TERMS,private=True)
+        agent_cloud.grant_pool(self.agent,grants.pop("pool"),**grants)
+        return self.load(voice=True,live_route=live.ROUTE,voice_socket=True,self_start=self_start,
+                         grants=[live.TERMS]+([LOCAL] if local else []))
+
     def test_voice_only_on_initial_placement_and_never_after_withdrawal(self):
-        cfg = self.load(voice=True)
-        self.enterContext(patch.dict(os.environ, STUDIO_SHARED_VOICE="1"))
+        cfg=self.paired_voice_config()
         child = self.invite(cfg)
         self.assertEqual(self.sweep(cfg), ["submitted"])
         self.assertNotIn("voice", [m["action"] for m in self.sent])
         self.place()
-        self.assertEqual(self.sweep(cfg), ["placed"])
+        self.assertEqual(self.sweep(cfg), ["idle"])
         self.assertTrue(wire.voice(child, self.send)["enabled"])
         self.assertFalse(wire.voice(child, self.send, enabled=False)["enabled"])
-        self.assertEqual(self.sweep(cfg), ["placed"])
+        self.assertEqual(self.sweep(cfg), ["idle"])
         self.assertFalse(wire.voice(child, self.send)["enabled"])
-        changes = [m["data"]["enabled"] for m in self.sent if m["action"] == "voice" and m["data"]]
+        changes = [m["data"]["enabled"] for m in self.sent if m["action"] == "voice" and "enabled" in m["data"]]
         self.assertEqual(changes, [True, False])
 
     def test_voice_lost_receipt_does_not_repeat_or_disable_text(self):
-        cfg = self.load(voice=True, grants=[LOCAL])
-        self.enterContext(patch.dict(os.environ, STUDIO_SHARED_VOICE="1"))
+        cfg=self.paired_voice_config(local=True)
         child = self.invite(cfg)
         self.place()
 
@@ -530,7 +543,7 @@ class Hiring(TestCase):
         self.assertEqual(self.sweep(cfg, send=missing), ["idle"])
         self.assertTrue(wire.voice(child, self.send)["enabled"])
         self.assertEqual(self.sweep(cfg), ["idle"])
-        changes = [m["data"]["enabled"] for m in self.sent if m["action"] == "voice" and m["data"]]
+        changes = [m["data"]["enabled"] for m in self.sent if m["action"] == "voice" and "enabled" in m["data"]]
         self.assertEqual(changes, [True])
 
     def test_new_voice_default_never_extends_a_previous_approval(self):

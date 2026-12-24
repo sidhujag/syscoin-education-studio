@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from studio import agent_apps, agent_history, agent_store, app_native, app_search, cloud
 from studio import org_apps, org_arrival_context, org_knowledge, org_peer_resources, org_store as store
 from tests import test_studio_apps
+from tests import seeded_roster
 
 
 def _offer(ctx):
@@ -74,7 +75,7 @@ class Routes(TestCase):
             self.assertEqual(audit["request"],agent_store.encode(intent))
             self.assertNotIn("Falcon", audit["request"])
         self.assertEqual(self.post(packet).status_code, 403)
-        store.init(self.p.path,self.p.now)
+        seeded_roster.init(self.p.path,self.p.now)
         self.assertEqual(self.client.discover("Falcon"),page)
         with self.p.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_use WHERE resource='knowledge'").fetchone()[0],1)

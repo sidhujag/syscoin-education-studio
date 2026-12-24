@@ -1,13 +1,13 @@
-"""Cross-channel behaviour. Exercise the worker and its real SQLite history offline."""
+"""Historical private cross-channel readers and evidence rechecks, offline."""
 import unittest
 from unittest.mock import patch
-from tests import test_org_runtime as scripted
+from tests.historical_workspace_fixture import History
 from studio import cloud_voice, org_episodes, org_spoken, org_store as store, org_voice_recall
 
 
 class PersonalRecall(unittest.TestCase):
     def setUp(self):
-        f = self.f = scripted.OrganizationRuntime()
+        f = self.f = History()
         self.addCleanup(f.doCleanups)
         f.setUp()
 
@@ -34,12 +34,11 @@ class PersonalRecall(unittest.TestCase):
         f.now += 4
         if voice:
             return self.speaking(actor,prompt,options.get("answer"))
-        f.owner_action("message",member_id=actor,body=prompt)
-        self.assertTrue(f.tick(after=5,**options))
-        ctx = f.sent[-1]
-        self.assertEqual(ctx["you"]["id"],actor)
-        self.assertNotIn("_episode_rows",ctx)
-        return ctx.get("earlier_studio",[])
+        key=f.owner_action("message",member_id=actor,body=prompt)["event_id"]
+        f.update("UPDATE org_events SET unread=0 WHERE id=?",key)
+        # Query the exact retained historical reader directly: no hosted model turn.
+        with store.database(f.path) as db:
+            return org_episodes.statements(db,prompt,f.now,member=actor,before=key)
 
     def test_meet_display_handles_keep_literal_punctuation_when_ranking_questions(self):
         names=["Ana (a_b_c)","a.b.c","a-b-c","a.b.c.","a b c","abc","What","Last","Meet"]
@@ -58,10 +57,10 @@ class PersonalRecall(unittest.TestCase):
         f=self.f
         actor="auxpow"
         first=f.owner_action("message",member_id=actor,body="The Eucalyptus build runs on Friday.")
-        self.assertTrue(f.tick(after=10))
+        f.update("UPDATE org_events SET unread=0 WHERE id=?",first["event_id"])
         self.turn(actor,"The Lavender build runs on Thursday.")
-        f.owner_action("message",member_id=actor,body="Actually use Tuesday instead.",reply_to=first["event_id"])
-        self.assertTrue(f.tick(after=10))
+        correction=f.owner_action("message",member_id=actor,body="Actually use Tuesday instead.",reply_to=first["event_id"])
+        f.update("UPDATE org_events SET unread=0 WHERE id=?",correction["event_id"])
         f.restart()
         for topic,day in [("Eucalyptus","Tuesday"),("Lavender","Thursday")]:
             result=self.turn(actor,topic,voice=True)
@@ -75,12 +74,20 @@ class PersonalRecall(unittest.TestCase):
         f=self.f
         actor="auxpow"
         post=f.owner_action("message",member_id=actor,body="The Eucalyptus build runs on Friday.")
-        self.assertTrue(f.tick(after=10))
-        f.owner_action("message",member_id=actor,body="When is the Eucalyptus build?")
-        def amend():
-            f.owner_action("message",member_id=actor,body="Make that Tuesday instead.",reply_to=post["event_id"])
-        self.assertTrue(f.tick(after=10,during=amend,report="Friday",memory="Obsolete date."))
-        self.assertEqual(f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"interrupted")
+        question=f.owner_action("message",member_id=actor,body="When is the Eucalyptus build?")["event_id"]
+        f.update("UPDATE org_events SET unread=0 WHERE id=?",post["event_id"])
+        f.now+=1
+        evidence={}
+        with store.database(f.path) as db:
+            self.assertIn("Friday",str(org_episodes.statements(db,"When is the Eucalyptus build?",
+                f.now,member=actor,before=question,evidence=evidence)))
+            self.assertTrue(org_episodes.current(db,actor,evidence,f.now))
+        f.now+=1
+        f.owner_action("message",member_id=actor,body="Make that Tuesday instead.",reply_to=post["event_id"])
+        with store.database(f.path) as db:
+            self.assertFalse(org_episodes.current(db,actor,evidence,f.now))
+            self.assertIn("Tuesday",str(org_episodes.statements(db,"When is the Eucalyptus build?",
+                f.now,member=actor,direct=True)))
         self.assertFalse(f.rows("SELECT id FROM org_notes WHERE body='Obsolete date.'"))
 
     def test_same_topic_different_people_and_latest_correction(self):

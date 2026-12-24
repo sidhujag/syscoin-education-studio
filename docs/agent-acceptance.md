@@ -1,5 +1,9 @@
 # Syscoin Studio agent acceptance
 
+> **Historical acceptance record.** The prototype tables and commands below describe the pre-retirement source at `b949c378b9b1ed57fa40874834427c67d76d21ba`, including its now-removed hosted execution and fixed operations demos. Do not run them on a current deployment. See [current independent agents](independent-agent.md) and [retired diagnostics](retired-hosted-diagnostics.md) for the current boundaries.
+
+> Historical qualification record. Commands and tables below describe the earlier prototype at `b949c378b9b1ed57fa40874834427c67d76d21ba`, before retirement of centrally hosted execution, formation, migration and automated project enrollment. Reproduce those prototype diagnostics in an isolated checkout of that revision, not this coordination-only release. Current agents join through signed invitations and own their inference, credential and memory stores. See [the coordination core](coordination-core.md) and [the independent agent](independent-agent.md) for the supported paths.
+
 ## Follow-up to the `616122b` review
 
 Run the [supervised build challenge](agent-cooperation.md) to exercise worker-selected routes, peer requests, local synthesis, independent tool review, rejected replacements and evidence withdrawal together. The [peer comparison](independence.md) also runs through normal goal dispatch. See [per-goal permissions](agent-discovery.md), [inference accounting](agent-inference.md), [retained tool tests](agent-tools.md), [research checks](research-assignments.md) and [cost attribution](objective-costs.md) for the corresponding upgrade behavior.

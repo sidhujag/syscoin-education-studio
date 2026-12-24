@@ -173,11 +173,6 @@ class PersonalStore(TestCase):
     def test_read_during_schema_commit(self):
         self.assertEqual(self.overlap_install(lambda pg: self.read()), ("sample", 0))
 
-    def test_profile_preview_during_schema_commit(self):
-        from studio.cloud_personal_slots import _images
-        images = self.overlap_install(lambda pg: _images(pg, {"sample": self.store}))
-        self.assertRegex(images[self.store._slot], r"^[0-9a-f]{64}$")
-
     def test_partial_schema_committed_while_waiting_is_not_repaired(self):
         second = Postgres(self.pool, "second", self.key)
         with self.assertRaisesRegex(StoreError, "could not be verified"):
@@ -186,8 +181,7 @@ class PersonalStore(TestCase):
             self.assertIsNone(pg.execute("SELECT to_regclass('agent_snapshot_blocks')").fetchone()[0])
             self.assertEqual(pg.execute("SELECT count(*) FROM agent_snapshots").fetchone()[0], 1)
 
-    def test_persistent_partial_schema_blocks_read_create_and_profile_preview(self):
-        from studio import cloud_personal_slots, org_store
+    def test_persistent_partial_schema_blocks_read_and_create(self):
         self.create()
         second = Postgres(self.pool, "second", self.key)
         for table in ("agent_snapshots", "agent_snapshot_blocks"):
@@ -197,8 +191,6 @@ class PersonalStore(TestCase):
                     self.read()
                 with self.assertRaisesRegex(StoreError, "could not be verified"):
                     self.create(second)
-                with self.assertRaises(org_store.Conflict):
-                    cloud_personal_slots._images(pg, {"sample": self.store})
         self.assertEqual(self.read(), ("sample", 0))
 
     def test_same_slot_create_has_one_winner(self):

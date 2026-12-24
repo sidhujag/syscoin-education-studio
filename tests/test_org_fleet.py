@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from studio import org_delivery, org_fleet as fleet, org_store as store
+from tests import seeded_roster
 
 NOW = 1_800_000_000
 
@@ -13,7 +14,7 @@ class Incidents(TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "studio.db"
-        store.init(self.path, NOW)
+        seeded_roster.init(self.path, NOW)
         with store.database(self.path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
 
@@ -50,7 +51,7 @@ class Incidents(TestCase):
         self.sample(0, "failed")
         self.sample(24, "activating")
         self.assertFalse(self.events())
-        store.init(self.path, NOW+25)
+        seeded_roster.init(self.path, NOW+25)
         self.watch(25)
         original, = self.events(unread=True)
         with store.database(self.path, write=True) as db:
@@ -61,7 +62,7 @@ class Incidents(TestCase):
         with store.database(self.path, write=True) as db:
             new = store.retire(db, NOW+31, store.member(db,"engineering"), "New lead", True, owner=True)
             db.execute("UPDATE org_minds SET next_at=? WHERE id=?", (NOW+900,new))
-        store.init(self.path, NOW+32)
+        seeded_roster.init(self.path, NOW+32)
         self.watch(32)
         self.watch(33)
         transferred, = self.events()
@@ -140,7 +141,7 @@ class Incidents(TestCase):
         self.assertIn("memory",first["title"])
         self.assertIn("failed",first["title"])
         self.sample(30,"active", {"cores":1,"load100":200})
-        store.init(self.path,NOW+40)
+        seeded_roster.init(self.path,NOW+40)
         self.sample(50,"active", {"cores":1,"load100":5})
         remaining, = self.events(unread=True)
         self.assertEqual(remaining["id"],first["id"])
@@ -151,26 +152,20 @@ class Incidents(TestCase):
         self.assertFalse(self.events(unread=True))
         self.assertEqual(len([r for r in self.events() if "recovered" in r["title"]]), 1)
 
-    def test_alert_changes_while_answering_do_not_create_a_stale_reply_or_lesson(self):
-        from tests.test_org_runtime import OrganizationRuntime
-        for stage in ("before","during"):
-            with self.subTest(stage=stage):
-                run=OrganizationRuntime()
-                self.addCleanup(run.doCleanups)
-                run.setUp()
-                def observe(status):
-                    with store.database(run.path,write=True) as db:
-                        fleet.sample(db,"rpc",1,"Testnet RPC",run.now,{},service=status)
-                observe("failed")
-                run.now+=30
-                observe("failed")
-                run.owner_action("message",member_id="engineering",body="Is Testnet RPC still down?")
-                run.tick(after=1,report="Still down.",memory="Still down.",**{stage:lambda:observe("active")})
-                with store.database(run.path) as db:
-                    turn, = db.execute("SELECT status,charged FROM org_turns")
-                    self.assertEqual(tuple(turn),("interrupted", int(stage=="during")))
-                    for table in ("org_notes","org_events"):
-                        self.assertFalse(db.execute(f"SELECT 1 FROM {table} WHERE body='Still down.'").fetchone())
+    def test_recovered_incident_does_not_dispatch_a_hosted_reply_or_lesson(self):
+        self.sample(0,"failed")
+        self.watch(30)
+        original,=self.events(unread=True)
+        with store.database(self.path,write=True) as db:
+            store.event(db,NOW+31,"owner","message","Question","Is Testnet RPC still down?",
+                        peer="engineering",notify=True)
+        self.sample(32,"active")
+        self.assertFalse(self.events(unread=True))
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT resolved_at FROM org_events WHERE id=?",
+                                        (original["id"],)).fetchone()[0],NOW+32)
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body='Still down.'").fetchone())
 
     def test_partial_metrics_and_prior_revision_cannot_clear(self):
         self.sample(0, "", {"cores":1, "load100":125}, revision=2)
@@ -203,7 +198,7 @@ class Incidents(TestCase):
         self.watch(150)
         initial = [row["id"] for row in self.events(unread=True)]
         self.assertEqual(len(initial), 2)
-        store.init(self.path,NOW+150)
+        seeded_roster.init(self.path,NOW+150)
         self.sample(40, "active")
         self.watch(41)
         self.assertEqual([row["id"] for row in self.events(unread=True)],initial)
@@ -211,7 +206,7 @@ class Incidents(TestCase):
         self.assertFalse(self.events(unread=True))
         with store.database(self.path,write=True) as db:
             fleet.configure(db,"rpc",2,"",NOW+152)
-        store.init(self.path,NOW+153)
+        seeded_roster.init(self.path,NOW+153)
         self.sample(154, "active")
         with store.database(self.path,write=True) as db:
             self.assertIsNone(fleet.begin_probe(db,"rpc",1))
@@ -229,7 +224,7 @@ class Incidents(TestCase):
         with store.database(self.path,write=True) as db:
             db.execute("ALTER TABLE org_servers ADD COLUMN attempted INTEGER DEFAULT 0")
             db.execute("UPDATE org_servers SET attempted=?", (NOW+100,))
-        store.init(self.path, NOW+120)
+        seeded_roster.init(self.path, NOW+120)
         self.watch(120)
         self.watch(121)
         self.assertEqual([r["id"] for r in self.events(unread=True)], [service["id"], overdue["id"]])
@@ -252,7 +247,7 @@ class Incidents(TestCase):
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=0")
             new = store.retire(db, NOW+95, store.member(db,"engineering"), "New lead", True, owner=True)
-        store.init(self.path,NOW+100)
+        seeded_roster.init(self.path,NOW+100)
         self.watch(110)
         self.assertFalse(self.events(unread=True))
         with store.database(self.path,write=True) as db:

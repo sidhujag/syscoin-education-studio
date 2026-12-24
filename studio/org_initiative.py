@@ -38,41 +38,7 @@ def _links(db):
 
 
 def targets(db, now):
-    """One separate choice per active registration. Source access never implies a draft write."""
-    from . import org_runtime
-    ctl = store.settings(db)
-    plan = org_capacity._row(db)
-    pin = org_runtime._api_pin(db)
-    if (not ctl["enabled"] or not plan or not pin or not cloud_ci.configured()
-            or not plan["deployment"] or plan["deployment"] != os.getenv("VERCEL_DEPLOYMENT_ID")
-            or (pin["epoch"],pin["budget"]) != (ctl["epoch"],ctl["budget"])):
-        return
-    # The reviewer cannot build the patch. The shortlist is bound to the
-    # grant, while a separate builder must be available at each check.
-    engineers = org_coding.hosted_engineers(db)
-    if len(engineers)<2:
-        return
-    reviewers = [r[0] for r in db.execute("""SELECT id FROM org_members
-        WHERE rank='manager' AND id IN (SELECT value FROM json_each(?))
-        ORDER BY (parent_id='coordinator') DESC,id LIMIT 2""",
-        (store.compact(sorted(engineers)),))]
-    if not reviewers:
-        return
-    for r in db.execute("SELECT * FROM org_repositories WHERE path='cloud' ORDER BY name"):
-        name = r["name"]
-        if name.lower()==cloud_snapshot.REPO.lower() or not cloud_source.allowed(r):
-            continue
-        try:
-            policy = cloud_github.fingerprint(name)
-        except org_engineering.Refused:
-            continue
-        checks = cloud_profiles.scope(cloud_profiles.decode(r["runner"])) if r["runner"] else "Isolated Python tests"
-        spec = dict(repo=name,base=r["base"],registration=r["registration"],checks=checks,
-                    model=pin["model"],epoch=pin["epoch"],budget=pin["budget"],reviewers=reviewers,
-                    calls=org_coding.MAX_CALLS,phases=len(org_engineering._LOCAL),categories=list(_CATEGORIES))
-        key = "private-patch:"+_key(spec,policy,plan["deployment"],plan["ceiling"])
-        yield (dict(action="draft_pr",target=key,label=name+" · "+r["base"][:12],
-                    minimum_micros=0,initiative=spec),key)
+    return ()
 
 
 def grant(db, now, data, target):
@@ -374,26 +340,7 @@ def pending_private_case(db, repo, description, case_id):
 
 
 def _assignment(db, now, ident, author):
-    """Reconstruct the only permissible job from the review being committed."""
-    from . import org_runtime
-    p = db.execute("""SELECT p.*,s.*,g.target,g.evidence AS required FROM org_patch_proposals p
-        JOIN org_patch_scopes s USING(grant_id) JOIN org_grants g ON g.id=s.grant_id
-        JOIN org_turns t ON t.id=p.reviewed AND t.member_id=p.reviewer AND t.epoch=s.epoch
-        JOIN org_turns a ON a.id=p.proposed AND a.member_id=p.actor AND a.epoch=s.epoch
-        WHERE p.id=? AND p.actor=? AND p.actor!=p.reviewer AND p.decision='approve' AND p.job IS NULL
-          AND t.charged AND t.status='working' AND t.deadline>? AND a.charged AND a.status='completed'""",
-        (ident,author,now)).fetchone()
-    if (not p or not _permitted(db,now,p,author) or not org_ci_followup.current(db,ident,now)
-            or not any(t["target"]==p["target"] for t,_ in targets(db,now))
-            or _subject(p["issue"]) in _open_subjects(db,p["repo"],p["base"])):
-        raise store.Conflict("Review the current private engineering permission.")
-    description = "\n".join((p["issue"],f"Owner scope · {p['category']} · {p['goal']}",
-        "Required evidence · "+p["required"],"Observation · "+p["evidence"],
-        "Regression · "+p["regression"],"Engineering review · "+p["reason"]))
-    data = dict(action="code_issue",repo=p["repo"],base=p["base"],registration=p["registration"],
-                approved=True,confirm_sandbox=True,confirm_source=True,submit_pr=False,description=description,
-                request_id=f"private-proposal-{ident}",model=org_runtime._api_pin(db)["model"])
-    return data,p["reviewer"]
+    raise store.Conflict("This central engineering executor is retired.")
 
 
 def authorize(db, now, ident, author, data):
@@ -461,60 +408,3 @@ def _submit(db, who, now, turn, brief, choice):
     db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,reviewer))
     lineage = f" revising #{predecessor}" if predecessor is not None else ""
     return f"Private proposal #{ident}{lineage} sent to Engineering for independent review."
-
-
-def _review(db, who, now, turn, brief, choice):
-    from . import org_runtime
-    review = brief["review"]
-    ident, author = review["id"],review["author"]
-    decision = choice["decision"]
-    reason = store.clean(choice["reason"],500,"review finding")
-    if (author==who["id"] or reason.casefold() in {s.casefold() for s in
-            (review["issue"],review["observation"],review["regression"])}):
-        raise ValueError("Check the proposal independently.")
-    if decision=="approve" and (previous:=review.get("previous")) and reason.casefold() in {
-            previous[k].casefold() for k in ("reason","observation","regression")}:
-        raise ValueError("Check the revised evidence independently.")
-    if not db.execute("""UPDATE org_patch_proposals SET decision=?,reviewed=?,reason=?
-            WHERE id=? AND reviewer=? AND decision='' AND job IS NULL""",(decision,turn,reason,ident,who["id"])).rowcount:
-        raise store.Conflict("Review already closed.")
-    if decision=="decline":
-        receipt = f"Engineering declined private proposal #{ident}. {reason}"
-    else:
-        ctl = store.settings(db)
-        preparing = db.execute("""SELECT count(*) FROM org_turns WHERE status='preparing'
-                                  AND charged=0 AND deadline>?""",(now,)).fetchone()[0]
-        used = org_runtime.allowance(db,now)["calls"]+ctl["reserve"]+preparing+org_capacity.reserved_calls(db,now=now)
-        if used+org_coding.MAX_CALLS>ctl["budget"]:
-            raise store.Conflict("Not enough calls left.")
-        data,_ = _assignment(db,now,ident,author)
-        job = org_coding.act(db,ctl,data,"api",now,hosted_model=data["model"],assigned_by=author,initiative=ident)
-        db.execute("UPDATE org_patch_proposals SET job=?,case_id=? WHERE id=?",(job["job_id"],job["case_id"],ident))
-        receipt = f"Engineering approved private proposal #{ident}. Case #{job['case_id']} is queued for testing."
-    store.event(db,now,who["id"],"case",f"Private proposal #{ident}",receipt,peer=author,notify=True)
-    return receipt
-
-
-def apply(db, who, context, result, now, turn):
-    choice = result.get("repo_change")
-    if choice is None:
-        return
-    db.execute("SAVEPOINT patch_proposal")
-    try:
-        offers = context.get("private_engineering",[])
-        if (not offers or not org_requests._private(context) or not model._matches(choice,_choice(offers))
-                or not db.execute("""SELECT 1 FROM org_turns WHERE id=? AND member_id=? AND status='working'
-                    AND charged AND deadline>? AND epoch=(SELECT epoch FROM org_control)""",
-                    (turn,who["id"],now)).fetchone()):
-            raise ValueError
-        current = list(_available(db,who["id"],now))
-        review = "proposal" in choice
-        brief, = [row for row in offers if row in current and (
-            row.get("review",{}).get("id")==choice["proposal"] if review else
-            "review" not in row and row["grant_id"]==choice["grant_id"])]
-        return (_review if review else _submit)(db,who,now,turn,brief,choice)
-    except ValueError:
-        db.execute("ROLLBACK TO patch_proposal")
-        return store.Held("Engineering proposal held. Recheck the permission, evidence, open review and remaining budget.")
-    finally:
-        db.execute("RELEASE patch_proposal")

@@ -179,50 +179,25 @@ def _status(db,row):
     return item
 
 
-def _reserved_sample(db,now,a,job):
-    from . import org_grants
-    # A cooldown can interrupt preflight after the last available read
-    # was reserved. The continuation still has to pass the worker checks.
-    row=db.execute("""SELECT claim FROM org_public_attempts
-        WHERE job=? AND operation='sample' AND ended IS NULL AND status='waiting'
-        AND provider=? AND revision=? AND account_id=? AND epoch=?""",
-        (job,a["provider"],a["revision"],a["account_id"],store.settings(db)["epoch"])).fetchone()
-    return bool(row and _actor(db,a["member_id"]) and org_grants.current(db,now,row["claim"]))
-
-
 def _measurement(db,now,item):
-    """Separate provider acceptance from the two planned public observations."""
+    """Show recorded public observations, never a new centrally scheduled read."""
     if item["state"]!="sent":
         return
     count,empty=db.execute("""SELECT count(*),count(*) FILTER (WHERE counters='{}')
         FROM org_public_samples WHERE post=?""",(item["id"],)).fetchone()
-    due=item["next_at"]
     if count>=2:
         state="missing" if empty else "complete"
         note="Both reads finished." if empty else "Both observations recorded."
-    elif due is None:
-        reading=db.execute("""SELECT 1 FROM org_public_attempts
-            WHERE job=? AND operation='sample' AND ended IS NULL""",(item["id"],)).fetchone()
-        state="reading" if reading else "missing"
-        note="Checking the published post." if reading else "Observation missing. No more reads scheduled."
     else:
-        a=account(db,item["provider"])
-        if (not a or a["account_id"]!=item["account_id"] or a["subreddit"].lower()!=item["subreddit"]
-                or a["state"]!="ready"):
-            state="blocked"
-            note="Observation missing. Check the original project account."
-        elif not grant(db,now,a,"social_read") and not _reserved_sample(db,now,a,item["id"]):
-            state="blocked"
-            note="Observation missing. Check read permission and remaining budget."
-        else:
-            due=max(due,a["retry_at"])
-            state="retry" if item["issue"] else "scheduled"
-            sample="Follow-up" if count else "First"
-            note=(sample+" observation missing. A read-only retry is scheduled." if state=="retry"
-                  else sample+" observation pending.")
+        unresolved=db.execute("""SELECT 1 FROM org_public_attempts
+            WHERE job=? AND operation='sample' AND ended IS NULL AND status!='waiting'""",
+            (item["id"],)).fetchone()
+        state="missing"
+        note=("Earlier observation remains unconfirmed. " if unresolved else "Observation missing. ")
+        note+="No central retry is scheduled. The agent manages its own observations."
     if empty:
         note+=" At least one verified read returned no counters."
-    item["measurement"]=dict(state=state,recorded=count-empty,missing=max(0,2-count+empty),next_at=due,note=note)
+    item["measurement"]=dict(state=state,recorded=count-empty,missing=max(0,2-count+empty),next_at=None,note=note)
 
 
 def offer(db,who,context,schema,now):

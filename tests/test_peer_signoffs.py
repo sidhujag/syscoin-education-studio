@@ -7,7 +7,7 @@ from studio.agent_peers import Client
 from tests.peer_workspace import peer_workspace
 from tests.test_agent_peer_tools import echo
 from tests.test_agent_tools import module
-from tests.test_org_formation import current
+from tests.independent_fixtures import current
 from tests.test_peer_records import HTTPStatusError, need, recipe, records
 
 
@@ -165,37 +165,37 @@ class PeerReview(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='peer_review'").fetchone()[0],1)
             self.assertEqual(self.offer(db,self.line[1])["awaiting"],self.line[1])
 
-    def test_hosted_review_queue_exposes_only_current_manager_and_exact_version(self):
-        from studio import cloud_inspection, org_generated_tools as tools, org_lineage
-        from tests.test_generated_tool_turn import action
-
+    def test_review_queue_exposes_only_current_signed_manager_and_exact_version(self):
+        from studio import cloud_inspection
         self.start()
-        with self.w.db(write=True) as db:
-            ident = review.key(self.key)
-            def step(member, choice):
-                who = org_store.member(db,member)
-                inputs = org_lineage.Inputs()
-                search = tools.lookup(db, who, "@tools:review", {}, inputs, self.w.now)
-                card, = [r for r in search["tool_versions"] if r["id"] == ident]
-                rows = cloud_inspection._tools(db,member,self.w.now)
-                visible, = [r for r in rows if r["id"] == ident]
+        ident=review.key(self.key)
+        # Real independent managers and founder use the same signed review wire.
+        clients=[Client(a,self.w.transport) for a in [self.w.founder,*self.w.leads.values()]]
+        by={client.sync()["actor"]:client for client in clients}
+        first=self.line[0]
+        with self.w.db() as db:
+            self.assertFalse(any(c["id"]==ident for c in review.reviews(db,self.line[-1],self.w.now)))
+        def step(member,choice):
+            client=by[member]
+            snapshot=client.sync()
+            card=records(snapshot)[self.key]
+            with self.w.db() as db:
+                visible,=[r for r in cloud_inspection._tools(db,member,self.w.now) if r["id"]==ident]
                 self.assertEqual(visible["awaiting"],member)
                 self.assertNotIn("source",visible)
-                source = tools.lookup(db,who,"@tools:source:" + ident + ":1",{},inputs,self.w.now)
-                self.assertEqual(source["review_source"],echo())
-                self.assertTrue(tools.current(db,inputs.generated_tools,self.w.now))
-                values = action(choice,id=ident,version=1,reason="Inspected the proposed function.",
-                                cases=CASES if choice=="evaluate" else [])
-                text = tools.apply(db,who,{},dict(agent_tool=values),self.w.now,17,inputs)
-                self.assertIsInstance(text,str)
-                self.assertFalse(tools.current(db,inputs.generated_tools,self.w.now))
-                return text
-
-            self.assertFalse(any(c["id"]==ident for c in review.reviews(db,self.line[-1],self.w.now)))
-            step(self.line[0],"evaluate")
-            for member in self.line:
-                last = step(member,"approve")
-            self.assertIn("Approved",last)
+            self.assertEqual(client.review_source(card,grant=snapshot["grant"])["artifact"],echo())
+            values=dict(grant=snapshot["grant"],operation=f"{member}-{choice}",decision=choice,
+                        reason="Inspected the proposed function.")
+            if choice=="evaluate": values["cases"]=CASES
+            result=client.review_tool(card,**values)
+            # A review advances the exact card stamp; stale reads cannot reuse it.
+            with self.assertRaises(HTTPStatusError):
+                client.review_tool(card,grant=snapshot["grant"],operation=f"{member}-stale-{choice}",
+                                   decision="approve",reason="Stale offer")
+            return result["state"]
+        self.assertEqual(step(first,"evaluate"),"checked")
+        for i,member in enumerate(self.line):
+            self.assertEqual(step(member,"approve"),"active" if i==len(self.line)-1 else "checked")
         self.assertEqual(self.b.fetch(self.key,grant=self.gb)["artifact"],echo())
         candidate = dict(self.item,replaces=self.key,artifact=dict(echo(),source=module("(i32.const 0)")))
         second = self.a.publish(candidate, grant=self.ga, operation="revise")["id"]

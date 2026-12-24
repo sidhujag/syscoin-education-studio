@@ -12,12 +12,6 @@ def _keys(name, default=()):
     return tuple(value.split(",")) if value else ()
 
 
-def motion_keys():
-    """Setting either list replaces the built-in selection, including an empty override."""
-    default = () if "STUDIO_MOTION_PORTRAITS" in os.environ else PORTRAITS
-    return _keys("STUDIO_MOTION_PORTRAITS"), _keys("STUDIO_ARTICULATED_PORTRAITS", default)
-
-
 def clips(*, strict=False):
     names = _keys("STUDIO_PRESENTATION_CLIPS", ("team-portraits",))
     if len(set(names)) == len(names) <= 12 and all(re.fullmatch(r"[a-z][a-z0-9-]{0,39}", x) for x in names):

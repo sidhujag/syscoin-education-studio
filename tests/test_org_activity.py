@@ -209,8 +209,9 @@ class Activity(TestCase):
 
     def test_project_history_does_not_replay_a_withdrawn_intermediate_update(self):
         f = self.fixture(sources.ProjectSources)
-        f.latest_only()
-        f.t.turn(f.boss, project=sources.update(sources.LAYOUT))
+        f.project(sources.create())
+        f.review(sources.update(sources.QUOTE))
+        f.project(sources.update(sources.LAYOUT))
         with store.database(f.f.path) as db:
             self.assertIn(sources.FACT, str(activity.detail(db, f.f.now, "project:1")))
         f.t.withdraw(f.source)
@@ -282,62 +283,63 @@ class Activity(TestCase):
         self.assertEqual([e["actor"] for e in case["events"]], ["owner", "owner"])
         self.assertNotIn("call_budget", str(case))
 
-    def assign_job(self):
-        self.enterContext(patch.dict(os.environ, CLOUD_REPOSITORIES="example/ledger@" + "a"*40))
-        repo, = cloud_source._registrations().values()
-        self.db.execute("""INSERT INTO org_repositories VALUES
-            (:name,:path,:identity,:base,:target,:can_submit,:registration,:runner)""", repo)
-        self.db.execute("UPDATE org_control SET enabled=1")
-        data = dict(approved=True, request_id="test", action="code_issue", repo=repo["name"],
-                    base=repo["base"], registration=repo["registration"], model="fixture-model",
-                    description="Compare decimal places.", confirm_source=True, confirm_sandbox=True, submit_pr=False)
-        return self.code(data)
+    def test_historical_job_never_becomes_active_work_and_still_rechecks_registration(self):
+        from studio import cloud_engineering
+        from tests import historical_engineering_fixture as prior
+        f=self.fixture(prior.PriorEngineering)
+        # Existing terminal evidence is not a current assignment. A registered
+        # source remains inspectable only through its dedicated old-job view.
+        f.job(state="cancelled",description="Compare decimal places.")
+        with store.database(f.path) as db:
+            entry=activity.detail(db,f.now,"job:1")
+            self.assertNotIn(f.repo["registration"],str(entry))
+            card=entry["card"]
+            self.assertTrue(card["closed"])
+            self.assertEqual(card["state"],"cancelled")
+            self.assertEqual(card["creator"],"owner")
+            self.assertIn("job:1",[c["key"] for c in activity.cards(db,f.now,"engineering")])
+        item,=cloud_engineering.read(f.service,{"job":"1"})["jobs"]
+        self.assertTrue(item["current"])  # exact original source remains readable
+        self.assertFalse(item["reviewable"])
+        self.assertEqual(item["status"],"cancelled")
+        with patch.dict(os.environ,CLOUD_REPOSITORIES=""):
+            item,=cloud_engineering.read(f.service,{"job":"1"})["jobs"]
+            self.assertFalse(item["current"])
+            self.assertTrue(item["historical"])
+            self.assertNotIn(prior.PATCH,str(item))
+            with store.database(f.path) as db:
+                self.assertIsNone(activity.card(db,f.now,"job:1"))
 
-    def code(self, choice):
-        return org_coding.act(self.db, store.settings(self.db), choice, "api", self.p.now, hosted_model="fixture-model")
-
-    def test_hosted_job_requires_the_exact_approved_registration(self):
-        job = self.assign_job()
-        self.assertEqual(self.keys("engineering"), ["job:1"])
-        self.hidden("case:1")
-        detail = self.detail("job:1")
-        engineer, = detail["card"]["assignees"]
-        self.assertEqual(self.keys(engineer), ["job:1"])
-        self.assertEqual(detail["card"]["creator"], "owner")
-        self.assertNotIn(next(iter(cloud_source._registrations().values()))["registration"], str(detail))
-        self.assertNotIn("fixture-model", str(detail))
-        self.code(dict(job, action="cancel_coding", request_id="cancel"))
-        self.assertTrue(self.detail("job:1")["card"]["closed"])
-        with patch.dict(os.environ, CLOUD_REPOSITORIES=""):
-            self.hidden("job:1")
-
-    def test_coding_outcome_tracks_checked_patch_and_owner_decision(self):
-        job = self.assign_job()
-        base, head, change = "a" * 40, "b" * 40, "+scale = 8"
-        evidence = dict(automated=True)
-        for name in org_engineering._LOCAL:
-            expected = int(name == "reproduction")
-            evidence[name] = dict(status="passed", expected=expected, exit=expected, log_sha256="3" * 64,
-                                  commit=base if expected else head)
-        receipt = self.db.execute("""INSERT INTO org_engineering_receipts
-            (case_id,case_revision,lead_id,at,repo_digest,base,head,patch_sha256,plan_sha256,phase,evidence)
-            SELECT case_id,revision,lead,?,(SELECT identity FROM org_repositories),base,?,?,?,'tested',?
-            FROM org_coding WHERE id=1""", (self.p.now, head, sha256(change.encode()).hexdigest(),
-                                           "2" * 64, json.dumps(evidence))).lastrowid
-        self.db.execute("""UPDATE org_coding SET status='ready',receipt_id=?,head=?,patch=?,
-            summary='Eight decimal places.',drafts='["Unpublished draft"]'""", (receipt, head, change))
-        detail = self.detail("job:1")
-        event, = detail["events"]
-        self.assertEqual(event["body"], "Eight decimal places.")
-        self.assertEqual(event["actor"], detail["card"]["assignees"][0])
-        self.assertNotIn(change, str(detail))
-        self.assertNotIn("Unpublished draft", str(detail))
-        self.db.execute("UPDATE org_coding SET patch='Different bytes.'")
-        self.hidden("job:1")
-        self.db.execute("UPDATE org_coding SET patch=?", (change,))
-        self.code(dict(job, action="review_code", approved=True, decision="accept", request_id="review",
-                       head=head, note="Checked the change."))
-        accepted = self.detail("job:1")
-        self.assertTrue(accepted["card"]["closed"])
-        self.assertEqual(accepted["events"][0], dict(id=1, actor="owner", at=self.p.now,
-                                                    kind="accepted", body="Checked the change."))
+    def test_historical_checked_patch_and_owner_decision_do_not_publish_current_work(self):
+        from studio import cloud_engineering
+        from tests import historical_engineering_fixture as prior
+        f=self.fixture(prior.PriorEngineering)
+        f.job(description="Compare decimal places.")
+        with store.database(f.path,write=True) as db:
+            db.execute("UPDATE org_coding SET summary='Eight decimal places.',drafts='[\"Unpublished draft\"]'")
+        # A saved exact old receipt can be read privately but never surfaced as
+        # an active owner assignment. A changed body invalidates the receipt.
+        detail,=cloud_engineering.read(f.service,{"job":"1"})["jobs"]
+        self.assertEqual(detail["patch"],prior.PATCH)
+        self.assertEqual(detail["receipt"]["head"],prior.HEAD)
+        self.assertFalse(detail["reviewable"])
+        with store.database(f.path) as db:
+            self.assertIsNone(activity.card(db,f.now,"job:1"))
+        f.update("UPDATE org_coding SET patch='Different bytes.'")
+        detail,=cloud_engineering.read(f.service,{"job":"1"})["jobs"]
+        self.assertEqual(detail["patch"],"")
+        self.assertIsNone(detail["receipt"])
+        with store.database(f.path,write=True) as db:
+            db.execute("UPDATE org_coding SET patch=?,status='accepted'",(prior.PATCH,))
+            db.execute("INSERT INTO org_code_reviews VALUES(1,?,'accept','Checked the change.',?)",(prior.HEAD,f.now))
+        detail,=cloud_engineering.read(f.service,{"job":"1"})["jobs"]
+        self.assertEqual(detail["status"],"accepted")
+        self.assertTrue(detail["current"])
+        self.assertFalse(detail["reviewable"])
+        self.assertEqual(detail["review_note"],"Checked the change.")
+        with store.database(f.path) as db:
+            item=activity.detail(db,f.now,"job:1")
+            self.assertTrue(item["card"]["closed"])
+            self.assertEqual(item["events"][0],dict(id=1,actor="owner",at=f.now,kind="accepted",body="Checked the change."))
+            self.assertNotIn(prior.PATCH,str(item))
+            self.assertNotIn("Unpublished draft",str(item))

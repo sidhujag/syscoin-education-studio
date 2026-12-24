@@ -100,8 +100,11 @@ def settle(db, key, now, *, completed):
 
 def _step_detail(db,row):
     """Owner-only status from this exact attempt. Never echo arbitrary result text."""
-    from . import cloud_provider as api, model as contract, org_routes
-    selected=org_routes.selected(db,row["turn_id"])
+    from . import cloud_provider as api, model as contract
+    selected=None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_route_uses'").fetchone():
+        old=db.execute("SELECT route FROM org_route_uses WHERE turn=?",(row["turn_id"],)).fetchone()
+        selected=old[0] if old else None
     private=selected or row["reason"]=="Private inference via the member's model."
     step="Private check" if private else "Final reply"
     model=row["model"]
@@ -139,28 +142,3 @@ def held(db, now):
             item["detail"]=_step_detail(db,row)
         result.append(item)
     return result
-
-
-def resume(db, now, data):
-    key = store.integer(data.get("turn_id"),1,2**63-1,"turn")
-    if data.get("confirm_spend") is not True:
-        raise ValueError("Confirm that another call may be billed.")
-    item = next((r for r in held(db,now) if r["turn_id"]==key),None)
-    if not item:
-        raise store.Conflict("This turn is no longer waiting for confirmation.")
-    # The portal may reach the deadline before a scheduler sweep. Fence the
-    # original worker even if its clock lags. Keep the original usage intact.
-    db.execute("""UPDATE org_turns SET status='expired',result='No receipt before timeout'
-                  WHERE id=? AND status IN ('preparing','working')""",(key,))
-    db.execute("DELETE FROM org_pending_sends WHERE turn_id=?", (key,))
-    # A timeout defers the member for 15 minutes. Wake only queued input.
-    # All shared cooldowns, spending and capacity checks still run normally.
-    from . import org_experiments, org_replies, org_spoken
-    actor=item["member_id"]
-    org_experiments.reopen(db,now,actor,key)
-    if (db.execute("SELECT 1 FROM org_events WHERE peer_id=? AND unread=1",(actor,)).fetchone()
-            or actor in org_spoken.requested(db,now) or org_replies.due(db,actor=actor,now=now)):
-        db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,actor))
-    store.event(db,now,"owner","control",f"Resumed work for {item['name']}",
-                f"Approved another attempt after turn #{key}.",peer=item["member_id"])
-    return {"turn_id":key}

@@ -13,26 +13,31 @@ from studio import cloud_calendar, cloud_live_screen, cloud_meet, cloud_presenta
 from studio import org_attendance, org_store as store
 from tests.test_cloud_presentation import ACTIVE, BOT, OTHER, PHOTO, URL, edge, grey, packet
 from tests.test_meet_receipts import FRAME, Peer
+from tests.meet_fixtures import signed_workspace
 
 
 class ScreenLookup(IsolatedAsyncioTestCase):
     def setUp(self):
         now=self.now=1800000000
         self.enterContext(patch("time.time",return_value=now))
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"call.db"
-        store.init(self.path,now=now)
-        invite=self.invite=cloud_calendar.Invitation("auxpow","demo","https://meet.google.com/abc-defg-hij",
+        self.team,actor=signed_workspace(self,child=True)
+        self.team.now=now
+        self.path=self.team.path
+        invite=self.invite=cloud_calendar.Invitation(actor,"demo","https://meet.google.com/abc-defg-hij",
                                                      now-10,now+180,"member@example.invalid")
         with store.database(self.path,write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
                        VALUES(?,'email','agentmail','member',?,'test',?)""",(invite.actor,invite.address,now))
+        self.service=self.team.service
         self.revision=1
-        self.service=SimpleNamespace(swarm=SimpleNamespace(db_path=self.path),
-            vault=SimpleNamespace(metadata=lambda:dict(configured=True,revision=self.revision)),
-            config=SimpleNamespace(deployment="local",model="fixture"))
+        # Exact signed route replacement invalidates a pinned call.
+        from studio import cloud_operator_live
+        self.enterContext(patch.object(cloud_operator_live,"route",side_effect=lambda:
+            "synthetic-paired-operator" if self.revision==1 else "replacement-operator"))
         cloud_voice.reserve(self.service,invite.actor,invite.ticket,room=invite.room,invitation=invite)
         cloud_meet._name(self.service,invite)
         cloud_meet._bot(self.service,invite.ticket,BOT)
+        cloud_voice.preflight(self.service,invite.ticket,address=invite.address,admitted=True)
         cloud_voice.mark_live(self.service,invite.ticket,"live")
         self.bot=BOT
         self.state="joined_not_recording"

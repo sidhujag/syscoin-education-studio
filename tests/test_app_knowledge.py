@@ -353,7 +353,7 @@ class Knowledge(TestCase):
 
     def test_excluded_guide_examples_cannot_displace_an_eligible_search_hit(self):
         from studio import org_guides
-        from tests.test_org_guides import CARD
+        from tests.independent_fixtures import CARD
         with self.w.db(write=True) as db:
             who = store.member(db, self.w.members[0])
             for i in range(7):

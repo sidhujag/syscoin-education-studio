@@ -4,6 +4,7 @@ from unittest import TestCase
 from studio import cloud_learning, model, org_experiments as experiments, org_learning as studies
 from studio import org_store as store
 from tests import test_org_experiments as agents, test_org_learning as learning
+from tests import seeded_roster
 
 
 class CohortTiming(TestCase):
@@ -37,7 +38,7 @@ class CohortTiming(TestCase):
             f.submit(person,"join",consent=True)
             f.submit(person,"attempt")
             f.submit(person,"question",body="Which network should I choose?")
-        store.init(f.path,f.now)
+        seeded_roster.init(f.path,f.now)
         with store.database(f.path,write=True) as db:
             for member in (actor,"coordinator"):
                 info=agents.packet(db,f.now,member)[0]["experiments"]
@@ -161,7 +162,7 @@ class CohortTiming(TestCase):
             self.fixture.action("spanish-examples","decide",vote,**learning.LEARN)
         receipt=self.cost(vote,100_000)
         self.assertEqual(receipt["result"]["revision"],vote["revision"]+1)
-        store.init(self.f.path,self.f.now)
+        seeded_roster.init(self.f.path,self.f.now)
         self.assertEqual(receipt,self.cost(vote,100_000))
         with self.assertRaises(store.Conflict):
             self.cost(vote,99_999)
@@ -301,87 +302,41 @@ class CohortTiming(TestCase):
         self.assertTrue(retained["verified"])
         self.assertIsNone(retained["spend_micros"])
 
-
-class HostedBudget(TestCase):
-    def test_two_week_developer_goal_across_restarts_joined_before_start_confirmed_free_after_close(self):
-        # Real hosted worker routing and schema checks, synthetic provider and clock.
-        host=agents.HostedStudy()
-        self.addCleanup(host.doCleanups)
-        host.setUp()
-        f=host.f
-        control,people=f.viewers[:6],f.viewers[6:]
-        previous=f.invite(control[0])
-        host.outcomes(control,previous,2)
-        f.now=host.start_day=agents.NOW+14*store.DAY
-        project=f.invite(people[0],baseline=previous)
-        f.submit(people[0],"join",consent=True)
-
-        def choose(actor,info):
-            task=info.get("task")
-            if not task:
-                if actor!="spanish-examples" or not info.get("cohorts") or host.moves:
-                    return "none"
-                self.assertIn("onboarding_completion",info["cohorts"][0]["metrics"])
-                design=dict(agents.DESIGN,source="community",subject=project,budget_micros=0)
-                for field in ("baseline","baseline_ref","direction"):
-                    del design[field]
-                return design
-            if task["step"]=="start":
-                return dict(action="start",reviewers=task["candidates"][:1])
-            self.assertEqual(task["cost_source"],"owner")
-            self.assertEqual(task["spend_micros"],0)
-            self.assertEqual(task["observed"]["attempts"],6)
-            self.assertEqual(task["observed"]["first_stops"]["network"],1)
-            if task["step"]=="review":
-                return agents.GOOD
-            self.assertEqual(task["step"],"decide")
-            return agents.ADOPT
-
-        host.pick=choose
-        host.run_turns(0,50)
-        self.assertEqual([m[1] for m in host.moves],["propose","start"])
-        with store.database(f.path) as db:
-            row=studies.get(db,host.now,1)
-            self.assertTrue(row["predeclared"])
-            self.assertEqual((row["start"],row["end"]),(host.start_day,host.start_day+14*store.DAY))
-            self.assertEqual(row["observed"]["missing"],1)
-        f.now=host.now+1
-        for index,user in enumerate(people):
+    def test_two_week_historical_goal_joined_before_start_confirmed_free_after_close(self):
+        f=self.f
+        f.submit(self.people[0],"join",consent=True)
+        self.assertIn("onboarding_completion",self.choices())
+        row=self.begin(0)
+        self.assertTrue(row["predeclared"])
+        self.assertEqual(row["end"]-row["start"],14*store.DAY)
+        self.assertIsNone(row["observed"]["missing"])  # consent alone is not a measured result
+        f.now+=1
+        for index,user in enumerate(self.people):
             if index:
-                f.invite(user,project)
+                f.invite(user,self.project)
                 f.submit(user,"join",consent=True)
             f.submit(user,"attempt")
             f.submit(user,"outcome",step="completed" if index<5 else "network")
         for day in (7,14):
-            host.now=host.start_day+day*store.DAY
-            host.restart()
-            host.run_turns(day,8)
+            f.now=row["start"]+day*store.DAY
+            seeded_roster.init(f.path,f.now)
             with store.database(f.path) as db:
-                self.assertFalse(experiments.due(db,host.now))
-                self.assertFalse(studies.lessons(db,host.now))
-                row=studies.get(db,host.now,1)
-                self.assertEqual(row["status"],"running" if day==7 else "review")
-                self.assertIsNone(row["spend_micros"])
-                if day==14:
-                    ctx=agents.packet(db,host.now,"coordinator",messages=[{"body":"How is study #1?"}])[0]
-                    self.assertEqual(ctx["experiments"]["requested"]["waiting_for"],"owner_final_cost")
-        self.assertEqual([m[1] for m in host.moves],["propose","start"])
-        with store.database(f.path,write=True) as db:
-            cloud_learning.decide(db,host.now,dict(action="observe",id=1,revision=row["revision"],
-                source_ref="guide-final-statement",cost_micros=0,request_id="confirmed-free"))
-            self.assertEqual(experiments.due(db,host.now),set(row["assigned_reviewers"]))
-        host.restart()
-        host.run_turns(15,20)
-        self.assertEqual([m[1] for m in host.moves],["propose","start","review","decide"])
-        self.assertNotIn("guide-final-statement",str(host.snapshots))
+                current=studies.get(db,f.now,row["id"])
+                self.assertEqual(current["status"],"running" if day==7 else "review")
+                self.assertIsNone(current["spend_micros"])
+                self.assertFalse(studies.lessons(db,f.now))
+        self.assertEqual(current["observed"]["attempts"],6)
+        self.assertEqual(current["observed"]["first_stops"]["network"],1)
+        self.cost(current,0,ref="guide-final-statement",request="confirmed-free")
+        current=self.read(row)
+        kept=self.fixture.action("spanish-examples","decide",self.vote(current),**learning.LEARN)
+        self.assertEqual((kept["status"],kept["verified"],kept["cost_per_success_micros"]),("kept",True,0))
         with store.database(f.path) as db:
-            kept=studies.get(db,host.now,1)
-            self.assertEqual((kept["status"],kept["verified"],kept["cost_per_success_micros"]),("kept",True,0))
-            self.assertEqual(studies.summary(db,host.now)["unknown_costs"],0)
-            self.assertEqual(len(studies.lessons(db,host.now)),1)
-        f.now=host.now+1
-        f.submit(people[0],"withdraw")
-        host.restart()
+            self.assertEqual(studies.summary(db,f.now)["unknown_costs"],0)
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+        f.now+=1
+        f.submit(self.people[0],"withdraw")
+        seeded_roster.init(f.path,f.now)
         with store.database(f.path) as db:
             self.assertFalse(studies.lessons(db,f.now))
-            self.assertEqual(studies.get(db,f.now,1)["status"],"withdrawn")
+            self.assertEqual(studies.get(db,f.now,row["id"])["status"],"withdrawn")

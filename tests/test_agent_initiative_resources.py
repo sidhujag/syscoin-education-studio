@@ -11,7 +11,7 @@ from studio.agent_peers import Client
 from tests import test_agent_initiative as board, test_agent_supervision as supervision
 from tests import test_peer_compute as cpu, test_peer_participation as peers, test_peer_placement as placements
 from tests.test_agent_initiative_revisit import choice
-from tests.test_org_formation import place
+from tests.independent_fixtures import place
 
 
 def request(key, arguments, purpose=cpu.PURPOSE):

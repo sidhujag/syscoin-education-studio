@@ -6,26 +6,52 @@ import json
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
-from tests import test_vercel_http as web
-from studio import cloud_resources as resources, cloud_turn, org_brain, org_work
+import time
+from secrets import token_urlsafe
+from fastapi.testclient import TestClient
+from tests.independent_pg_fixture import IndependentService
+from studio import cloud, cloud_identity, cloud_resources as resources
+
+API="/api/studio?op="
 
 
 class Resources(TestCase):
-    setUp,open,cold,identity,login = (web.VercelHTTP.setUp,web.VercelHTTP.open,web.VercelHTTP.cold,
-                                     web.VercelHTTP.identity,web.VercelHTTP.login)
+    def setUp(self):
+        self.f=f=IndependentService(); self.addCleanup(f.doCleanups); f.setUp()
+        self.pool,self.config,self.service=f.pool,f.config,f.owner
+        self.key="sk-fixture-"+token_urlsafe(32)
+        self.enterContext(patch.object(cloud_identity,"_verify",side_effect=self.identity))
+        self.client=self.open()
+
+    def open(self,service=None,cookies=None):
+        return self.enterContext(TestClient(cloud.routes(service or self.service),base_url=self.config.origin,
+            cookies=cookies,headers={"X-Studio-Request":"1","Origin":self.config.origin}))
+
+    def cold(self,client):
+        return self.open(self.f.cold(),client.cookies)
+
+    def identity(self,credential,client):
+        name,nonce=credential.split("/"); now=int(time.time())
+        return dict(email=name+"@example.org",iss="accounts.google.com",aud=client,nonce=nonce,
+                    sub="synthetic"+name,hd="example.org",email_verified=True,iat=now-1,exp=now+3600)
+
+    def login(self,who="owner"):
+        nonce=self.client.post(API+"nonce",json={}).json()["nonce"]
+        response=self.client.post(API+"login",json={"credential":who+"/"+nonce})
+        self.assertEqual(response.status_code,200)
     code = "rp_"+"X"*35+"test"
     sample = dict(slot="faucet",hostname="private-node",cores=4,load100=52,
                   ram_available_mib=6400,disk_free_mib=49000,disk_total_mib=72000)
 
     def edit(self,action="pair",slot="faucet",revision=0,client=None,**more):
-        return (client or self.client).post(web.API+"resource",
+        return (client or self.client).post(API+"resource",
                      json=dict(action=action,slot=slot,revision=revision,**more))
 
     def inventory(self):
-        return self.client.get(web.API+"resources")
+        return self.client.get(API+"resources")
 
     def send(self,token,client=None,**changes):
-        return (client or self.open()).post(web.API+"heartbeat", json={**self.sample,**changes},
+        return (client or self.open()).post(API+"heartbeat", json={**self.sample,**changes},
                                             headers={"Authorization":"Bearer "+token})
 
     def test_only_owner_only_fresh_writes(self):
@@ -69,8 +95,8 @@ class Resources(TestCase):
         self.assertTrue(report["online"])
         self.assertEqual(report["metrics"]["ram_available_mib"],6400)
         self.assertEqual(report["hostname"],"private-node")
-        self.assertNotIn("private-node",self.client.get(web.API+"snapshot").text)
-        self.assertEqual(self.open().get(web.API+"resources",headers={"Authorization":"Bearer "+token}).status_code,401)
+        self.assertNotIn("private-node",self.client.get(API+"snapshot").text)
+        self.assertEqual(self.open().get(API+"resources",headers={"Authorization":"Bearer "+token}).status_code,401)
         with self.pool.connection() as db:
             db.execute("UPDATE studio_resources SET last_seen=clock_timestamp()-interval '91 seconds'")
         report=self.inventory().json()["servers"]["faucet"]
@@ -100,28 +126,17 @@ class Resources(TestCase):
                 self.assertEqual(self.send(token,**extra).status_code,400)
         self.assertFalse(self.inventory().json()["servers"]["faucet"]["online"])
 
-    def test_limited_model_readings_and_role_scope(self):
+    def test_limited_capacity_reading_never_discloses_resource_secrets(self):
         self.login()
         token=self.edit().json()["token"]
         self.assertEqual(self.edit("save","clore",value=self.code).status_code,200)
         self.assertEqual(self.send(token).status_code,200)
-        swarm=self.service.swarm
-        for member,sector,expected in (("coordinator","studio",True),("ops","engineering",True),
-                                         ("mika","marketing",True),("dev","developers",True),
-                                         ("community-reader","community",True)):
-            who=dict(id=member,sector=sector)
-            context={"available_readings":{}}
-            schema=org_brain.schema(True,[])
-            allowed=org_work.can_read_capacity(swarm,who)
-            cloud_turn.scope(context,schema,capacity=allowed)
-            self.assertEqual(expected,allowed)
-            self.assertEqual("infrastructure" in schema["properties"]["read"]["enum"],expected)
-            self.assertEqual("infrastructure" in context["available_readings"],expected)
-            if expected:
-                observation=org_work.observe(swarm,who,"infrastructure","",0)
-                self.assertEqual(observation["items"][0]["cores"],4)
-                for private in (token,self.code,"private-node","runpod","clore"):
-                    self.assertNotIn(private,str(observation))
+        observation=resources.capacity(self.service)
+        self.assertEqual(observation["items"][0]["cores"],4)
+        for private in (token,self.code,"private-node","runpod","clore"):
+            self.assertNotIn(private,str(observation))
+        # A paired monitor token is not owner authority to read the inventory.
+        self.assertEqual(self.open().get(API+"resources",headers={"Authorization":"Bearer "+token}).status_code,401)
 
     def test_bad_resource_and_credential_substitutions(self):
         self.login()

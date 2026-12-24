@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from studio import agent_inference, agent_models, agent_tools, org_expenses, org_store
+from tests import seeded_roster
 from studio.agent import Agent
 from studio.agent_connector import Studio
 from studio.agent_cooperation import Challenge, Problem
@@ -96,7 +97,7 @@ class CompileCheck:
 def prepare(root):
     root.mkdir(mode=0o700)
     path = root / "studio.db"
-    org_store.init(path)
+    seeded_roster.init(path)
     with org_store.database(path, write=True) as db:
         db.execute("UPDATE org_control SET goal=?", (OBJECTIVE,))
     for member, name in NAMES.items():

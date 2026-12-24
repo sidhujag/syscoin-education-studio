@@ -20,7 +20,7 @@ class PublicHistory(TestCase):
     def newer(self,count):
         self.f.now+=21605
         items=[post(1001+i,at=self.f.now-i,text=support.QUESTION) for i in range(count)]
-        self.assertTrue(self.p.tick(X_ME,mentions(*items)))
+        self.assertTrue(self.p.record_mentions(mentions(*items)))
         self.p.restart()
 
     def test_older_local_draft_is_still_reviewable(self):
@@ -68,7 +68,7 @@ class PublicHistory(TestCase):
                 expires_at=self.f.now+200000,evidence="Review the original",remedy="Hold for review",confirm=True),
                 [dict(action="social_read",target="x:42")])
         self.p.ready(writable=False,purpose="support")
-        self.assertTrue(self.p.tick(X_ME,mentions(post(501,at=self.f.now,text=support.QUESTION))))
+        self.assertTrue(self.p.record_mentions(mentions(post(501,at=self.f.now,text=support.QUESTION))))
         self.p.restart()
         with store.database(self.f.path) as db:
             self.assertFalse(org_public.grant(db,self.f.now,org_public.account(db,"x"),"social_read"))
@@ -77,21 +77,7 @@ class PublicHistory(TestCase):
         self.assertEqual(self.f.one("SELECT count(*) FROM org_grant_claims")[0],2)
         return permission
 
-    def test_final_daily_read_can_produce_one_local_draft(self):
-        self.final_read(2,6000000)
-        self.assertIn("Nothing was sent",self.p.answer(self.p.packet()))
-        self.assertEqual(self.f.one("SELECT count(*) FROM org_grant_claims")[0],2)
 
-    def test_exact_spend_cap_preserves_the_read_but_revocation_invalidates_it(self):
-        permission=self.final_read(10,800000)
-        self.f.now+=86400
-        packet=self.p.packet()
-        self.assertTrue(packet["support_questions"])
-        self.assertFalse(self.p.tick())
-        with store.database(self.f.path,write=True) as db:
-            org_grants.manage(db,self.f.now,dict(action="revoke",**permission),[])
-        self.assertIsInstance(self.p.answer(packet),store.Held)
-        self.assertNotIn("support_questions",self.p.packet())
 
     def test_negative_quantities_are_not_supported_by_an_unsigned_fact(self):
         self.p.intake(TIMING)

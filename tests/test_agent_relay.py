@@ -8,7 +8,7 @@ from unittest.mock import patch
 from studio import agent_relay, org_chat, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio, Unavailable, WorkspaceOffline
-from tests import test_org_runtime as hosted
+from tests import seeded_roster
 
 
 NOW = 1_800_000_000
@@ -24,7 +24,7 @@ class Relay(TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.path = self.root / "workspace"
         self.now = NOW
-        org_store.init(self.path, NOW)
+        seeded_roster.init(self.path, NOW)
         self.a = Agent.create(self.root / "one", "Mika")
         self.b = Agent.create(self.root / "two", "Bina")
         self.writer = Studio(self.path, "engineering", clock=lambda: self.now)
@@ -330,7 +330,7 @@ class Relay(TestCase):
     def test_older_worker_cannot_address_another_workspace_by_role(self):
         # Both teams have the same role IDs, but different colleagues.
         other = self.root / "different"
-        org_store.init(other, NOW)
+        seeded_roster.init(other, NOW)
         colleague = Agent.create(self.root / "other", "Other engineer")
         writer = Studio(other, "engineering", clock=lambda: NOW)
         reader = Studio(other, "auxpow", clock=lambda: NOW)
@@ -362,146 +362,3 @@ class Relay(TestCase):
         self.b.sync()
         self.a.sync()
         self.assertEqual([r["text"] for r in self.a.inbox()], ["For team one."])
-
-
-class Hosted(TestCase):
-    """Use the real hosted scheduler, turn builder, handoff routes and pair history."""
-
-    def setUp(self):
-        self.team = hosted.OrganizationRuntime()
-        self.addCleanup(self.team.doCleanups)
-        self.team.setUp()
-        self.team.update("UPDATE org_minds SET next_at=?,review_at=0", NOW+600)
-        self.a = Agent.create(self.team.path.parent / "independent", "Mika")
-        self.link = Studio(self.team.path, "engineering", clock=lambda: self.team.now)
-        self.link.authorize(self.a, kinds=["relay"], hosted_peers=["coordinator"], expires=NOW+300)
-        self.a.connect(self.link)
-
-    def test_hosted_check_and_private_return_never_wake_the_portable_recipient(self):
-        op = self.a.message("coordinator", BRIEF, kind="question")
-        self.assertEqual(self.a.sync()[0]["state"], "delivered")
-        self.assertFalse(self.team.sent)
-        self.team.restart()
-        self.assertTrue(self.team.tick(messages=[hosted.mail("engineering", ANSWER)]))
-        self.assertEqual(self.team.sent[0]["messages"][0]["body"], BRIEF)
-        self.assertEqual(self.team.one("SELECT next_at FROM org_minds WHERE id='engineering'")[0], NOW+600)
-        self.a.sync()
-        self.assertEqual(self.a.outbox()[0]["state"], "answered")
-        self.assertEqual([(r["text"],r["parent"]) for r in self.a.inbox()], [(ANSWER,op)])
-        self.assertFalse(self.a.sync())
-        self.assertEqual(self.team.one("SELECT count(*) FROM org_turns WHERE charged")[0], 1)
-        self.assertFalse(self.team.tick(after=10))
-
-    def test_ordinary_assignment_returns_once_to_the_original_owner_dm_after_restart(self):
-        owner = self.team.ask("coordinator", "Ask Mika for a build check. Private owner context.")
-        self.assertTrue(self.team.tick(messages=[hosted.mail("engineering", BRIEF)]))
-        self.a.sync()
-        task, = self.a.inbox()
-        self.assertEqual(task["kind"], "task")
-        self.assertNotIn("Private owner context", str(task))
-        self.assertFalse(self.team.tick(after=10))
-        self.a.disconnect()
-        self.a.accept(task["operation"])
-        self.a.connect(self.link)
-        self.assertFalse(self.team.tick(after=10))
-        self.a.reply(task["operation"], ANSWER)
-        self.a.sync()
-        self.team.restart()
-        reopened = Agent(self.a.path)
-        reopened.connect(self.link)
-        self.assertTrue(self.team.tick(after=10, report=ANSWER))
-        self.assertEqual(self.team.sent[-1]["owner_followups"][0]["result"], ANSWER)
-        event, answer, report = self.team.one("SELECT event,answer,report FROM org_chat_routes WHERE question=?", owner)
-        self.assertEqual(event, task["event"])
-        self.assertEqual(self.team.one("SELECT body FROM org_events WHERE id=?", answer)[0], ANSWER)
-        self.assertEqual(self.team.one("SELECT message FROM org_chat_answers WHERE report=?", report)[0], owner)
-        self.assertEqual([turn["you"]["id"] for turn in self.team.sent], ["coordinator","coordinator"])
-        self.assertFalse(self.team.tick(after=10))
-
-    def test_new_owner_check_while_the_previous_result_is_arriving(self):
-        first = self.team.ask("coordinator", "Check the failure with Mika.")
-        self.assertTrue(self.team.tick(messages=[hosted.mail("engineering", BRIEF)]))
-        self.a.sync()
-        old, = self.a.inbox()
-        self.a.accept(old["operation"])
-        self.a.reply(old["operation"], ANSWER)
-        self.a.sync()
-        second = self.team.ask("coordinator", "Ask Mika which crate passed.")
-        self.team.restart()
-        self.assertTrue(self.team.tick(after=5, messages=[hosted.mail("engineering", "Which crate passed?")]))
-        self.a.sync()
-        _, new = self.a.inbox()
-        self.assertEqual((new["kind"], new["parent"]), ("task", ""))
-        self.assertEqual(self.team.one("SELECT next_at FROM org_minds WHERE id='engineering'")[0], NOW+600)
-        self.a.accept(new["operation"])
-        self.a.reply(new["operation"], "The net crate passed.")
-        self.a.sync()
-        self.team.restart()
-        rows = self.team.rows("SELECT question,event FROM org_chat_routes ORDER BY question")
-        self.assertEqual(list(map(tuple, rows)), [(first, old["event"]), (second, new["event"])])
-
-    def test_status_does_not_absorb_two_checks_or_their_reverse_order_answers(self):
-        self.a.message("coordinator", "I have the build logs.")
-        self.a.sync()
-        first = self.team.ask("coordinator", "Verify the failure with Mika.")
-        second = self.team.ask("coordinator", "Verify the success with Mika.")
-        self.assertTrue(self.team.tick(messages=[
-            dict(hosted.mail("engineering", BRIEF), for_owner=first),
-            dict(hosted.mail("engineering", "Which crate passed?"), for_owner=second)]))
-        self.a.sync()
-        failed, passed = self.a.inbox()
-        self.assertEqual([failed["kind"], passed["kind"]], ["task", "task"])
-        self.assertEqual(self.a.outbox()[0]["state"], "delivered")
-        for task, result in [(passed, "The net crate passed."), (failed, ANSWER)]:
-            self.a.accept(task["operation"])
-            self.a.reply(task["operation"], result)
-        self.a.sync()
-        self.assertFalse(Agent(self.a.path).connect(self.link))
-        self.team.restart()
-        rows = self.team.rows("""SELECT r.question,e.body FROM org_chat_routes r
-            JOIN org_events e ON e.id=r.answer ORDER BY r.question""")
-        self.assertEqual(list(map(tuple, rows)), [(first, ANSWER), (second, "The net crate passed.")])
-
-    def test_only_one_final_feedback_message_for_an_ordinary_status(self):
-        status = self.a.message("coordinator", "I have the build logs.")
-        self.a.sync()
-        self.assertTrue(self.team.tick(messages=[hosted.mail("engineering", "Thanks."),
-                                                 hosted.mail("engineering", "Thanks again.")]))
-        self.a.sync()
-        self.assertEqual([(r["parent"], r["text"]) for r in self.a.inbox()], [(status, "Thanks.")])
-        self.assertFalse(self.a.sync())
-
-    def test_explicit_answers_in_one_turn_keep_their_request_ids(self):
-        first = self.a.message("coordinator", "Approve seven?", kind="question")
-        second = self.a.message("coordinator", "Approve eight?", kind="question")
-        self.a.sync()
-        ids = [r["event"] for r in self.team.rows("SELECT event FROM org_portable_relay ORDER BY event")]
-        self.team.ask("coordinator", "What is your role?")
-        self.assertTrue(self.team.tick(messages=[
-            dict(hosted.mail("engineering", "No."), answering=[event]) for event in reversed(ids)]))
-        self.a.sync()
-        self.assertEqual([(r["parent"], r["text"]) for r in self.a.inbox()], [(second, "No."), (first, "No.")])
-        self.assertFalse(self.a.sync())
-
-    def test_clones_during_stop_queue_one_hosted_handoff(self):
-        self.team.stop()
-        self.a.message("coordinator", BRIEF, kind="task")
-        archive = self.team.path.parent / "queued.json"
-        self.a.export(archive, include_outgoing=True)
-        with ThreadPoolExecutor(2) as pool:
-            clones = [Agent.restore(self.team.path.parent / name, archive) for name in ("x","y")]
-            list(pool.map(lambda agent: agent.connect(self.link), clones))
-        self.assertEqual(self.team.one("SELECT count(*) FROM org_events WHERE unread")[0], 1)
-        self.assertEqual(self.team.one("SELECT count(*) FROM org_chat_routes")[0], 1)
-        self.assertFalse(self.team.tick())
-        self.assertFalse(self.team.sent)
-
-    def test_revoked_between_hosted_packet_and_answer_cannot_return_to_portable(self):
-        self.a.message("coordinator", BRIEF, kind="question")
-        self.a.sync()
-        self.assertTrue(self.team.tick(messages=[hosted.mail("engineering", ANSWER)],
-                                       during=lambda: self.link.revoke(self.a)))
-        self.assertFalse(self.team.rows("SELECT id FROM org_events WHERE body=?", ANSWER))
-        self.assertEqual(self.team.one("SELECT count(*) FROM org_portable_relay")[0], 1)
-        self.assertFalse(self.a.inbox())
-        self.assertFalse(self.team.tick(after=10))

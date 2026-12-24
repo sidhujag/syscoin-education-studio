@@ -1,4 +1,4 @@
-"""Finalized live words and private recall on a real signed worker mailbox."""
+"""Historical call notes and private recall on a real signed worker mailbox."""
 from importlib.util import find_spec
 from unittest import TestCase, skipUnless
 
@@ -6,6 +6,7 @@ from studio import cloud_voice as voice, org_knowledge
 from tests import test_agent_memory_mail as mail, test_independent_voice as calls
 from tests import test_independent_voice_mail as room
 from tests.test_agent_mail_context import decision
+from tests.meet_legacy_fixture import seed_private
 
 
 ASK = "what about that?"
@@ -50,8 +51,9 @@ class Inbox(TestCase):
             from tests.meet_legacy_fixture import seed
             self.assertEqual(seed(self.v.service,self.ticket,lines,now=self.p.now),len(lines))
         else:
-            result=voice.process(self.v.service,self.ticket,dict(lines=lines))
-            self.assertEqual(result["saved"],len(lines))
+            # Existing historical note fixtures exercise the retained reader.
+            # Live private-call ingress must never persist these lines.
+            self.assertEqual(seed_private(self.v.service,self.ticket,lines,now=self.p.now),len(lines))
 
     def ask(self, question=ASK):
         return self.v.dm(question) if self.meeting else self.w.ask(question)
@@ -312,7 +314,7 @@ class Inbox(TestCase):
         event = self.ask("Who just spoke about our work?")
         def later(*args, **kw):
             self.p.now += 3
-            voice.process(self.v.service, self.ticket, dict(lines=[calls.line("A separate reminder.",5000)]))
+            seed_private(self.v.service, self.ticket,[calls.line("A separate reminder.",5000)],now=self.p.now)
             return mail.offer("I heard Cypress.")
         self.model.side_effect = later
         self.w.wake()
@@ -330,8 +332,7 @@ class Inbox(TestCase):
                 self.p.now += 20
                 lines = [dict(calls.line("New announcement %d." % k, 5000 + k*600), role="assistant")
                          for k in range(i*23, i*23 + 23)]
-                receipt = voice.process(self.v.service, self.ticket, dict(lines=lines))
-                self.assertEqual(receipt["saved"], len(lines))
+                self.assertEqual(seed_private(self.v.service,self.ticket,lines,now=self.p.now),len(lines))
             return mail.offer("I heard Cypress.")
         self.model.side_effect = later
         self.w.wake()

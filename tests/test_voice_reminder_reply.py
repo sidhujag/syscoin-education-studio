@@ -1,199 +1,153 @@
-"""Same-owner private call and a cold signed worker. Both model transports are local fakes."""
+"""Private calls do not create shared reminder/voice-followup records; typed DM remains explicit."""
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_cloud, cloud_voice as voice, org_arrival_media
-from studio import org_knowledge, org_shared_work, org_spoken
+from studio import agent_arrival, agent_cloud, cloud_voice as voice, org_spoken
 from tests import test_agent_hiring as hiring, test_agent_live_recall as recall
 from tests import test_agent_memory_mail as mail, test_independent_voice as calls
 from tests.test_live_connection import TICKET
 
-
-QUESTION = "Check the Juniper compiler."
-ANSWER = "Juniper passed both checks."
+QUESTION="Check the Juniper compiler."
+ANSWER="Juniper passed both checks."
 
 
 class Reminder(TestCase):
     def setUp(self):
-        r = self.r = recall.Recall()
+        r=self.r=recall.Recall()
         self.addCleanup(r.doCleanups)
         r.setUp()
-        self.f, self.call = r.f, r.call
-        self.source = r.teach()
+        self.f,self.call=r.f,r.call
+        self.source=r.teach()
 
     def start(self):
-        self.assertIn(recall.LESSON,self.r.start())
-        self.assertEqual(self.call.wire[-1]["sources"], [self.source])
+        self.assertNotIn(recall.LESSON,self.r.private_start())
+        self.assertNotIn("sources",self.call.wire[-1])
+        self.through=None
 
-    def request(self, *, typed=False):
-        self.call.clock += 2
+    def request(self, *, typed=True):
+        self.call.clock+=2
         if typed:
-            self.question = self.r.ask(QUESTION)
-            queued = voice.process(self.call.service,TICKET,{})
+            self.question=self.r.ask(QUESTION)
+            queued=voice.process(self.call.service,TICKET,{})
             self.assertIn(QUESTION,str(queued["events"]))
+            self.through=queued["through"]
         else:
-            queued = voice.process(self.call.service,TICKET,dict(lines=[calls.line(QUESTION)],
+            queued=voice.process(self.call.service,TICKET,dict(lines=[calls.line(QUESTION)],
                 tools=[calls.tool("studio_work",request=QUESTION)]))
-            self.question = queued["message_id"]
-        self.through = queued["through"]
+            self.assertNotIn("message_id",queued)
+            self.assertEqual(queued["saved"],0)
+            self.assertIn("Keep private follow-ups",str(queued["events"]))
+            with self.f.db() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body=?",(QUESTION,)).fetchone())
+            self.question=None
+        return queued
 
-    def work(self, *, queued=False, **options):
+    def work(self, *, queued=False, typed=True):
         if not queued:
-            self.request(**options)
-        self.r.model.return_value = mail.offer(ANSWER)
-        fleet = agent_cloud.Fleet(self.f.personal,self.f.key)
+            self.request(typed=typed)
+        if self.question is None:
+            return
+        self.r.model.return_value=mail.offer(ANSWER)
+        fleet=agent_cloud.Fleet(self.f.personal,self.f.key)
         with patch.object(hiring,"NOW",self.call.clock):
             self.assertEqual(fleet.tick([hiring.PARENT],peers={hiring.PARENT:self.f.send},
                                        mail_tools=True)[hiring.PARENT],"completed")
-        self.assertIn(recall.LESSON,self.r.model.call_args.args[1])
         self.assertEqual(self.r.model.call_count,2)
         with self.f.db() as db:
-            self.answer = db.execute("SELECT report FROM org_chat_answers WHERE message=?",
-                                     (self.question,)).fetchone()[0]
+            self.answer=db.execute("SELECT report FROM org_chat_answers WHERE message=?",(self.question,)).fetchone()[0]
             self.assertNotIn(ANSWER,str(org_spoken.history(db,"coordinator",self.call.clock)))
 
     def poll(self):
-        page = voice.process(self.call.service,TICKET,dict(through=self.through))
-        self.through = page.get("through",self.through)
+        page=voice.process(self.call.service,TICKET,dict(through=self.through))
+        self.through=page.get("through",self.through)
         self.assertNotIn(recall.LESSON,str(page))
         self.assertNotIn(self.call.secret,str(page))
         return page["events"]
 
-    def arrived(self):
-        event, = self.poll()
-        self.assertIn(ANSWER,event["content"])
-        self.assertNotIn("Magnolia",event["content"])
-        self.assertFalse(self.poll())
-
-    def test_typed_during_the_call_receives_the_answer_too(self):
+    def test_private_spoken_followup_stays_on_worker_and_does_not_schedule_work(self):
         self.start()
-        self.work(typed=True)
-        self.arrived()
+        self.work(typed=False)
+        self.r.model.assert_called_once()
+        with self.f.db() as db:
+            for table in ("org_spoken","org_voice_followups","org_voice_reminders"):
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(table,)).fetchone():
+                    self.assertFalse(db.execute(f"SELECT 1 FROM {table}").fetchone(),table)
 
-    def test_spoken_answer_rechecks_exact_sources_once_before_return(self):
-        from studio import org_agent_history
+    def test_typed_message_during_private_call_is_explicit_shared_text(self):
         self.start()
         self.work()
-        with patch.object(org_agent_history,"anchors",wraps=org_agent_history.anchors) as read:
-            self.arrived()
-        self.assertEqual(read.call_count,1)
-
-    def test_unacknowledged_startup_context_keeps_answer_private(self):
-        self.call.ctx.side_effect = TimeoutError
-        self.call.start()
-        self.assertEqual(self.r.requests(),[dict(type="recall",ids=[self.source])])
-        self.assertNotIn("sources",self.call.wire[-1])
-        self.work()
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=?",(self.answer,)).fetchone()[0],ANSWER)
+        # Answer used scoped owner-memory context. It stays in the DM rather than a secret speech handoff.
+        self.assertNotIn(ANSWER,str(self.poll()))
         self.assertFalse(self.poll())
 
-    def test_operator_cannot_extend_the_approved_ids_in_its_receipt(self):
-        from studio import cloud_operator_live as gateway
-        decode = gateway._decode
-        def extra(raw):
-            data = decode(raw)
-            if data.get("type") == "private" and "sources" in data:
-                data["sources"].append(self.source + 400)
-            return data
-        with patch.object(gateway,"_decode",extra):
-            self.start()
+    def test_correction_to_the_typed_request_remains_visible_but_not_isolated_answer(self):
+        self.start()
         self.work()
-        self.assertFalse(self.poll())
+        self.r.ask("Check Pine for the compiler instead.",reply_to=self.question)
+        events=self.poll()
+        self.assertIn("Pine",str(events))
+        self.assertNotIn(ANSWER,str(events))
 
-    def test_prior_correction_after_signed_worker_delivery(self):
+    def test_correction_to_prior_source_does_not_reopen_private_speech_handoff(self):
         self.start()
         self.work()
         self.r.ask("Use Cherry for the compiler instead.",reply_to=self.source)
-        events = self.poll()
+        events=self.poll()
         self.assertIn("Cherry",str(events))
         self.assertNotIn(ANSWER,str(events))
 
-    def test_correction_of_the_new_request_after_worker_delivery(self):
-        self.start()
-        self.work(typed=True)
-        self.r.ask("Check Pine for the compiler instead.",reply_to=self.question)
-        events = self.poll()
-        self.assertIn("Pine",str(events))
-        self.assertNotIn(ANSWER,str(events))
-
-    def test_correction_of_the_worker_answer_before_voice_receipt(self):
-        self.start()
-        self.work()
-        self.r.ask("Correction: the compiler failed, use Pine instead.",reply_to=self.answer)
-        events = self.poll()
-        self.assertIn("Pine",str(events))
-        self.assertNotIn(ANSWER,str(events))
-
-    def test_unrelated_message_does_not_hide_the_answer(self):
+    def test_unrelated_message_retains_scoped_answer_only_in_dm(self):
         self.start()
         self.work()
         self.r.ask("Where do we meet for lunch?")
-        events = self.poll()
+        events=self.poll()
         self.assertIn("lunch",str(events))
-        self.assertIn(ANSWER,str(events))
+        self.assertNotIn(ANSWER,str(events))
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=?",(self.answer,)).fetchone()[0],ANSWER)
 
-    def test_followup_crossing_a_restart_cannot_become_input_to_the_next_call(self):
+    def test_new_call_does_not_replay_previous_raw_speech_or_reminder(self):
         from studio import agent_live
         self.start()
-        self.request()
-        service = self.call.service
+        self.request(typed=False)
+        service=self.call.service
         voice.process(service,TICKET,dict(seconds=2))
         voice.end(service,TICKET)
         agent_live.reconcile(self.f.agent,self.f.send)
-        ticket = TICKET+"_replacement"
-        self.call.sdk.create.return_value.session.id = "session_8"
+        ticket=TICKET+"_replacement"
+        self.call.sdk.create.return_value.session.id="session_8"
         with patch.object(recall.voice,"TICKET",ticket):
             self.call.start()
-        self.assertEqual(self.call.wire[-1]["sources"],[self.source])
-        self.work(queued=True)
-        self.assertNotIn(ANSWER,str(voice.process(service,ticket,{})))
-
-    def test_new_private_media_marker_closes_the_receipt(self):
-        self.start()
-        self.work()
-        with self.f.db() as db:
-            org_arrival_media.mark(db,self.source)
-        self.assertFalse(self.poll())
-
-    def test_same_objective_after_revocation_is_a_new_grant(self):
-        self.start()
-        self.work()
-        with self.f.db() as db:
-            for enabled in (False,True):
-                org_shared_work.change(db,self.call.clock,"Verify the build",enabled)
-        self.assertFalse(self.poll())
-
-    def test_withdrawal_of_the_spoken_request_before_voice_delivery(self):
-        self.start()
-        self.work()
-        with self.f.db() as db:
-            note = db.execute("SELECT note FROM org_voice_followups WHERE message=?",(self.question,)).fetchone()[0]
-            org_knowledge.withdraw(db,note,now=self.call.clock)
-        self.assertFalse(self.poll())
+        self.assertEqual(self.r.requests(),[])
+        self.assertNotIn("sources",self.call.wire[-1])
+        self.assertNotIn(QUESTION,str(voice.process(service,ticket,{})))
 
     def exchange(self,action,**fields):
         with patch.object(hiring,"NOW",self.call.clock):
             return agent_arrival.call(self.f.agent,action,fields,self.f.send)["result"]
 
-    def private_answer(self, ids, *, lookup=None):
-        msg, = self.exchange("poll")["messages"]
-        args = dict(event=msg["id"],source=msg["source"])
-        receipt = self.exchange("poll",**args,recall=ids)
+    def private_answer(self,ids,*,lookup=None):
+        msg,=self.exchange("poll")["messages"]
+        args=dict(event=msg["id"],source=msg["source"])
+        receipt=self.exchange("poll",**args,recall=ids)
         self.assertEqual([r["id"] for r in receipt["items"]],ids)
         if lookup:
-            view = self.exchange("poll",**args,lookup=lookup)
+            view=self.exchange("poll",**args,lookup=lookup)
             args.update(lookup=lookup,check=view["check"])
-        result = self.exchange("deliver",**args,body=ANSWER,recall=ids,recall_check=receipt["check"])
+        result=self.exchange("deliver",**args,body=ANSWER,recall=ids,recall_check=receipt["check"])
         self.assertEqual(result["state"],"delivered")
         self.assertFalse(self.poll())
 
-    def test_followup_with_a_separate_lookup_stays_in_the_dm(self):
+    def test_typed_followup_with_separate_lookup_stays_in_dm(self):
         self.start()
         self.request()
         self.private_answer([self.question,self.source],lookup=dict(action="worklog"))
 
-    def test_one_extra_signed_owner_reference_cannot_expand_startup_affirmation(self):
-        other = self.r.ask("Which compiler revision has a release note?")
-        msg, = self.exchange("poll")["messages"]
+    def test_explicit_extra_signed_owner_reference_does_not_create_new_call_context(self):
+        other=self.r.ask("Which compiler revision has a release note?")
+        msg,=self.exchange("poll")["messages"]
         self.exchange("deliver",event=other,source=msg["source"],body="I will check.")
         self.start()
         self.request()

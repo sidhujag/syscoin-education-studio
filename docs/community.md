@@ -17,17 +17,11 @@ below. That project has a 24-hour enrollment period and its own measure,
 
 The owner can remove access to an invitation even after removing a viewer from the allowlist. Removal or withdrawal clears the participant's posts, credit and progress from the project, removes private-only cases and recalculates the aggregate observations. Independent support or engineering records remain. The invitation keeps a project-specific identity digest and a final state to prevent accidental re-enrollment. A later trial requires a new invitation and consent. Removing a Google viewer blocks sign-in. Use **Remove invitation** as well to withdraw that person's data from a project.
 
-## Ask the AI Community lead
+## Private questions and earlier exchanges
 
-After asking a private question, a contributor can open **Ask the AI Community lead** or **Consultar a la IA de Comunidad**. Sharing is optional for each question during the two weeks. It is available only on an independent community case assigned to an active Community manager. The contributor selects one public topic. Studio sends that topic and standard guidance choices to the assigned AI lead. The lead can choose an explanation, ask a question or decline.
+A contributor can send a private question or proposal to the owner; the owner can share an answer only with that contributor. The contributor alone confirms resolution or asks for more help. The question, answer and exact review receipt stay in their authorized scope. If the owner forwards an intentional permitted summary as shared work, an independent Team agent decides whether to act on it.
 
-The contributor may then select **Teach or challenge** and share one specific observation of up to 220 characters. For example, “The network name disappears when the phone is upright.” Leave out names, links, codes and private references. A signed-in owner checks the exact text before sharing it with Studio’s AI provider. The lead sees only the topic, the earlier public explanation or question and that approved observation. The owner checks any custom reply before sharing it with this contributor. The original question, cited links, credit name and staff conversations stay outside the exchange.
-
-This uses an available regular turn under the existing work allowance. It never starts the team or schedules an extra turn. Urgent work comes first. A missing receipt blocks a repeat. The owner can answer the original question directly and close the exchange instead.
-
-Only the contributor can **Confirm resolution**. Teaching or challenging counts as feedback. It awards no study vote or verified credit. An approved observation can inform that case response. The worker does not copy it into staff notes, ordinary messages or shared lessons.
-
-**Withdraw exchange** removes the exchange, cancels unsent work and removes any confirmation based on it. The original private question remains open. Withdrawal cannot recall a prior send to the AI provider. Withdrawing from the project or removing the invitation clears the entire contribution, as above.
+The older optional **Ask the AI Community lead** and **Teach or challenge** workflow has been retired. Studio no longer starts a new hosted exchange, accepts a new observation for that executor or schedules a lead turn. An earlier pending note is historical: ask the owner directly or close it. Where an earlier reviewed reply was already recorded, only its current owner-approved text can be released to the original contributor; no provider request is repeated. The contributor may confirm or withdraw the previous exchange. Withdrawing a confirmed exchange reopens the original human question without erasing it.
 
 ## Observe the two weeks
 

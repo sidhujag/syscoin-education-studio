@@ -9,6 +9,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from studio import agent_arrival as wire, cloud_assembly, org_arrivals, org_fleet, org_peer_compute as cpu
 from studio import org_shared_work, org_store as store
+from tests import seeded_roster
 
 
 NOW = 1800000000
@@ -75,7 +76,7 @@ class Queue(TestCase):
         for name in ("socket.socket.connect","socket.getaddrinfo"):
             self.enterContext(patch(name,side_effect=AssertionError("Offline workspace only")))
         self.path = Path(self.enterContext(TemporaryDirectory()))/"workspace"
-        store.init(self.path,NOW)
+        seeded_roster.init(self.path,NOW)
         with self.write() as db:
             self.member = prepare(db,NOW)
             sample(db,NOW)

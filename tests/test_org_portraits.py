@@ -10,12 +10,13 @@ from unittest.mock import patch
 
 from studio import org_portraits as portraits, org_roster, org_store as store
 from tests import test_org_people_view as channels
+from tests import seeded_roster
 
 
 class Portraits(TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "team"
-        store.init(self.path, channels.NOW, founder_only=True)
+        seeded_roster.init(self.path, channels.NOW, founder_only=True)
 
     def test_read_only_defaults_and_choices_survive_retirement_and_restart(self):
         with store.database(self.path) as db:
@@ -38,7 +39,7 @@ class Portraits(TestCase):
             # Choosing a portrait already in use never changes the other identity.
             original = portraits._agents(db)
             portraits.portal(db, "owner", dict(member_id=second, portrait="p13", previous="p03"))
-        store.init(self.path, channels.NOW+100)
+        seeded_roster.init(self.path, channels.NOW+100)
         with store.database(self.path) as db:
             self.assertEqual(portraits._agents(db), {**original, second:"p13"})
             self.assertEqual(store.settings(db)["version"], 1)
@@ -82,32 +83,7 @@ class Portraits(TestCase):
         with store.database(self.path) as db:
             self.assertEqual(winners, [portraits.current(db, "coordinator")])
 
-    def test_new_workspace_keeps_only_the_owner_and_current_members(self):
-        from studio import org_clean_start, pg_workspace
-        with closing(store.connect(":memory:")) as old, closing(store.connect(":memory:")) as new:
-            old.deserialize(pg_workspace._bootstrap(None))
-            room = channels.create(old, "Invited")
-            actor = channels.add(old, room)
-            portraits.portal(old, "owner", dict(member_id="owner", portrait="p11", previous=""))
-            portraits.portal(old, actor, dict(member_id=actor, portrait="p12", previous=""))
-            portraits.portal(old, "owner", dict(member_id="coordinator", portrait="p14", previous="p01"))
-            org_roster.retire(old, "rpc", "Done", channels.NOW)
-            new.deserialize(org_clean_start.build(old, channels.NOW))
-            self.assertEqual(portraits.current(new, "owner"), "p11")
-            self.assertEqual(portraits.current(new, "coordinator"), "p14")
-            self.assertFalse(new.execute("SELECT 1 FROM org_portraits WHERE actor IN (?,?)", (actor, "rpc")).fetchone())
 
-    def test_removing_simulated_readers_does_not_renumber_other_faces(self):
-        from studio import org_clean_start, pg_workspace
-        with closing(store.connect(":memory:")) as old, closing(store.connect(":memory:")) as new:
-            old.deserialize(pg_workspace._bootstrap(None))
-            old.execute("INSERT INTO org_reading(member_id) VALUES('rpc')")
-            before = portraits._agents(old)
-            self.assertFalse(portraits._installed(old))
-            old.execute("PRAGMA query_only=ON")
-            new.deserialize(org_clean_start.build(old, channels.NOW))
-            del before["rpc"]
-            self.assertEqual(portraits._agents(new), before)
 
 
 class Portal(TestCase):

@@ -1,0 +1,3320 @@
+# Historical Python diagnostic entry-point inventory
+
+This is a static comparison of the previous release `3c70d62240c9dbdefe84fa4aa7e021227b4afbe4` and the lean candidate. It lists test methods whose original identifiers were removed or renamed; it does **not** imply their security assertions were discarded. Many have been rewritten against genuine signed independent agents or explicit historical receipts. The previous revision remains immutable and reproduces its retired hosted workflows; they are no longer active entry points in this release. See the [retired diagnostic rationale and current equivalents](retired-hosted-diagnostics.md). Dynamic/imported tests are qualified in the actual collected regression runs, not inferred from this list.
+
+- Previous named Python methods: 8,004.
+- Current named Python methods: 5,790.
+- Original identifiers removed or renamed: 2,557, across 251 modules.
+- Added or renamed current identifiers: 343.
+
+## Previous method identifiers not present now
+
+### `test_actor_local_voice.py`
+
+- `ActorLocalCalls.test_ordinary_vault_or_paired_voice_never_admits_an_avatar`
+
+### `test_adaptive_developer_pilot.py`
+
+- `Adaptive.test_choice_reads_only_profile_input_and_wording`
+- `Adaptive.test_handoff_cannot_change_the_budget_goal_or_reports`
+- `Adaptive.test_matching_guide_in_same_process_uses_the_observed_control_once`
+- `Adaptive.test_no_advice_gives_no_improvement`
+- `Adaptive.test_restarted_process_never_reuses_old_signing_authority`
+- `Adaptive.test_small_budget_stops_before_unregistered_exercises`
+- `Adaptive.test_wrong_advice_cannot_benefit_from_a_smaller_denominator`
+
+### `test_agent_client_provider.py`
+
+- `SharedCode.test_studio_and_agent_share_one_wire_and_receipt_implementation`
+
+### `test_agent_cross_provider.py`
+
+- `CrossProvider.test_local_after_restart_keeps_the_same_agent_context`
+- `CrossProvider.test_spoken_owner_request_reaches_claude_then_returns_to_live_once`
+
+### `test_agent_initiative_guides.py`
+
+- `Legacy.test_ordinary_start_does_not_grant_public_guide_access`
+
+### `test_agent_live_recall.py`
+
+- `Recall.test_answered_current_line_is_itself_an_eligible_source`
+- `Recall.test_approved_reflection_without_any_configured_core_still_uses_restricted_channel`
+- `Recall.test_call_can_compare_different_numbering_systems_without_a_shared_deadline`
+- `Recall.test_compaction_during_round_trip_cannot_send_the_old_text`
+- `Recall.test_different_ticket_with_a_repeated_topic_skips_unrelated_private_lesson`
+- `Recall.test_disabled_personal_memory_never_contacts_the_recall_channel`
+- `Recall.test_forgotten_during_round_trip_is_not_recalled`
+- `Recall.test_live_comparison_withholds_only_the_reassigned_ticket_lesson`
+- `Recall.test_modified_proof_keeps_only_ordinary_startup`
+- `Recall.test_new_subject_while_provider_creates_is_rechecked`
+- `Recall.test_opening_on_the_same_numbered_subject_keeps_the_matching_lesson`
+- `Recall.test_optional_history_read_failure_keeps_the_audio_answer`
+- `Recall.test_orphaned_owner_scope_does_not_reach_studio`
+- `Recall.test_other_subject_gets_the_profile_but_no_insight_exchange`
+- `Recall.test_prior_correction_hides_the_source_without_disabling_the_call`
+- `Recall.test_quoted_owner_dm_matches_the_same_rendered_line`
+- `Recall.test_relevant_owner_reflection_on_a_cold_worker_plus_pinned_note`
+- `Recall.test_shared_version_does_not_merge_private_call_subjects`
+- `Recall.test_shared_work_paused_has_no_owner_anchors_but_audio_remains`
+- `Recall.test_signed_hashes_require_the_original_opening_challenge`
+- `SourceTiming.test_corrected_after_first_fragment_prevents_sending_later_lesson`
+- `SourceTiming.test_corrected_immediately_after_initial_proof_keeps_ordinary_profile`
+- `SourceTiming.test_correction_between_worker_receipt_and_mark_live_skips_the_write`
+- `SourceTiming.test_correction_during_final_ack_withholds_the_source_receipt`
+- `SourceTiming.test_unrelated_message_preserves_both_lesson_and_receipt`
+
+### `test_agent_migration.py`
+
+- `Migration.test_copy_verified_personal_reflection_but_not_a_cited_or_lookalike_note`
+- `Migration.test_default_excludes_even_own_notes`
+- `Migration.test_no_overwrite_of_newer_hosted_settings_or_wrong_workspace`
+- `Migration.test_preview_and_copy_are_explicit_and_private`
+- `Migration.test_preview_cannot_initialize_a_missing_workspace`
+- `Migration.test_return_and_rollback_survive_lost_ack_and_restart`
+- `Migration.test_unknown_other_team_linked_and_superseded_notes_are_rejected`
+
+### `test_agent_postgres.py`
+
+- `PersonalStore.test_persistent_partial_schema_blocks_read_create_and_profile_preview`
+- `PersonalStore.test_profile_preview_during_schema_commit`
+
+### `test_agent_recall.py`
+
+- `Recall.test_transfer_only_explicitly_migrated_self_authored_notes`
+
+### `test_agent_relay.py`
+
+- `Hosted.test_clones_during_stop_queue_one_hosted_handoff`
+- `Hosted.test_explicit_answers_in_one_turn_keep_their_request_ids`
+- `Hosted.test_hosted_check_and_private_return_never_wake_the_portable_recipient`
+- `Hosted.test_new_owner_check_while_the_previous_result_is_arriving`
+- `Hosted.test_only_one_final_feedback_message_for_an_ordinary_status`
+- `Hosted.test_ordinary_assignment_returns_once_to_the_original_owner_dm_after_restart`
+- `Hosted.test_revoked_between_hosted_packet_and_answer_cannot_return_to_portable`
+- `Hosted.test_status_does_not_absorb_two_checks_or_their_reverse_order_answers`
+
+### `test_agent_speech_history.py`
+
+- `Speech.test_voice_followup_returns_once_and_withdrawal_retires_both_sides`
+
+### `test_agent_tool_regressions.py`
+
+- `HostedReplacement.test_narrow_draft_passes_every_fresh_test_but_never_replaces_a_working_parser`
+
+### `test_app_chat.py`
+
+- `AppChat.test_unrelated_shares_leave_stopped_reply_now_intact_even_after_dispatch`
+
+### `test_app_directory.py`
+
+- `SharedApps.test_workspace_clean_start_preserves_removal_and_original_receipt`
+
+### `test_app_mail.py`
+
+- `MailApp.test_lost_ack_is_one_claim_and_no_resend`
+- `MailApp.test_named_opt_in_withdrawn_during_final_check`
+- `MailApp.test_placement_changes_before_dispatch_never_transfer_mail`
+
+### `test_app_native.py`
+
+- `NativeApps.test_formation_keeps_preferences_but_never_a_follow_with_no_source`
+
+### `test_app_search.py`
+
+- `Search.test_current_messages_only_is_independent_from_app_authorization`
+
+### `test_arrival_earlier.py`
+
+- `Earlier.test_current_only_and_meet_or_paused_seat_cannot_expand_a_quote`
+
+### `test_arrival_semantic.py`
+
+- `Semantic.test_current_only_member_never_encodes`
+
+### `test_assembly_journey.py`
+
+- `Journey.test_bad_chart_is_revised_in_place_until_valid`
+- `Journey.test_changed_approval_requires_a_new_chart`
+- `Journey.test_changed_key_revision_requires_a_new_chart`
+- `Journey.test_changed_model_requires_a_new_chart`
+- `Journey.test_enrollment_takeover_while_old_worker_holds_an_invitation`
+- `Journey.test_expiry_at_claim`
+- `Journey.test_failed_publication_is_atomic_and_retries_only_the_chart`
+- `Journey.test_failed_publication_with_last_call_retries_only_the_chart`
+- `Journey.test_false_and_outdated_approval_leave_no_slots`
+- `Journey.test_formation_before_first_start_does_not_enable_routine_work`
+- `Journey.test_fresh_message_during_paid_turn`
+- `Journey.test_late_usage_after_takeover_preserves_hold_without_another_send`
+- `Journey.test_lost_application_reply_recovers_without_new_identity`
+- `Journey.test_model_change_before_send`
+- `Journey.test_new_deployment_cannot_reuse_previous_workers_chart`
+- `Journey.test_owner_terms_change_before_publication`
+- `Journey.test_partial_post_publish_sync_completes_after_restart`
+- `Journey.test_rejected_rate_limit_without_usage_is_not_a_lost_reply`
+- `Journey.test_repeated_bad_chart_stops_at_owner_limit`
+- `Journey.test_reply_after_preview_or_while_forming_requires_new_approval`
+- `Journey.test_second_worker_overlaps_a_sent_request`
+- `Journey.test_team_enrolls_then_aster_publishes`
+- `Journey.test_terminal_refusal_needs_new_confirmation_and_reuses_agents`
+- `Journey.test_unconfigured_routine_work_does_not_remove_the_formation_limit`
+- `Journey.test_unknown_send_does_not_reissue`
+- `Journey.test_worker_exit_after_send_awaits_original_result`
+- `Journey.test_worker_exit_before_send_recovers_the_same_applications`
+
+### `test_calendar_context.py`
+
+- `Calendar.test_changed_display_cannot_cancel_leave_or_answer_a_sibling_dm`
+- `Calendar.test_connector_health_change_invalidates_a_private_answer`
+- `Calendar.test_delayed_review_preserves_cooldown_after_original_change_expires`
+- `Calendar.test_dm_mixed_with_colleague_mail_has_no_calendar`
+- `Calendar.test_failed_notice_does_not_move_an_intervening_owner_question`
+- `Calendar.test_meet_worker_does_not_read_calendar`
+- `Calendar.test_multiple_changes_have_separate_receipts_and_one_review_per_15_minutes`
+- `Calendar.test_no_schedule_read_for_routine_turn`
+- `Calendar.test_no_schedule_read_in_group`
+- `Calendar.test_notice_not_current_at_send_or_after_stop`
+- `Calendar.test_notification_waits_for_an_open_owner_slot`
+- `Calendar.test_old_changes_cannot_return_when_a_later_invitation_is_restored`
+- `Calendar.test_one_proactive_opportunity_without_authorizing_attendance`
+- `Calendar.test_owner_call_worker_reads_calendar`
+- `Calendar.test_private_dm_change_before_send`
+- `Calendar.test_private_dm_change_during_turn`
+- `Calendar.test_private_dm_has_data_without_meet_or_mail_authority`
+- `Calendar.test_private_exchanges_neither_trigger_nor_enter_a_calendar_review`
+- `Calendar.test_reissued_during_inference_does_not_send_an_outdated_update`
+- `Calendar.test_restored_before_wake_keeps_the_original_agenda_and_costs_nothing`
+- `Calendar.test_review_keeps_the_question_when_its_answer_loses_its_source`
+- `Calendar.test_silence_is_a_valid_choice`
+- `Calendar.test_stopped_change_before_send`
+- `Calendar.test_stopped_change_during_reply_uses_current_clock`
+- `Calendar.test_stopped_disconnect_does_not_authorize_a_stale_answer`
+- `Calendar.test_stopped_dm_unavailable_is_not_an_empty_schedule`
+- `Calendar.test_stopped_dm_unconfigured_has_no_calendar`
+- `Calendar.test_stopped_leave_is_independent_of_display`
+- `Calendar.test_stopped_leave_survives_mail_disconnect`
+- `Calendar.test_stopped_read_completing_after_start_does_not_buy_a_turn`
+- `Calendar.test_stopped_reply_can_report_missing_connector_without_offering_meet_actions`
+- `Calendar.test_update_does_not_forward_to_another_member_or_steal_the_agenda`
+
+### `test_calendar_worker.py`
+
+- `CalendarWorker.test_busy_model_slot_does_not_suppress_calendar`
+- `CalendarWorker.test_failure_waits_until_next_heartbeat_to_retry`
+- `CalendarWorker.test_losing_authority_during_configuration_skips_that_pulse`
+- `CalendarWorker.test_optional_slot_and_no_extra_workspace_reads`
+- `CalendarWorker.test_slow_reader_does_not_overlap_or_block_other_monitors`
+- `CalendarWorker.test_standby_only_heartbeats_and_stop_allows_checks`
+
+### `test_call_media.py`
+
+- `Visuals.test_an_explicit_empty_selection_removes_all_videos`
+- `Visuals.test_default_performances_do_not_start_the_camera_or_grant_meet_permission`
+- `Visuals.test_gesture_follows_the_camera_request_and_never_enables_it_alone`
+- `Visuals.test_motion_opt_in_is_bound_to_approved_identity`
+
+### `test_cloud_anthropic.py`
+
+- `Transport.test_cache_fields_can_be_absent_without_implying_a_measured_hit_rate`
+- `Transport.test_input_guards_run_before_any_connection`
+- `Transport.test_invalid_or_incomplete_outputs_are_withheld_with_known_usage`
+- `Transport.test_late_or_error_responses_keep_receipts_and_withhold_text`
+- `Transport.test_malformed_receipts_and_redirects_never_retry_or_surface_content`
+- `Transport.test_public_contract_needs_no_credentials_or_provider_call`
+- `Transport.test_service_mount_uses_only_the_named_deployment_setting`
+- `Transport.test_supported_models_forward_selected_effort_verbatim`
+- `Transport.test_unsupported_or_absent_configuration_never_enables_a_route`
+- `Worker.test_blank_selection_keeps_the_entire_turn_on_the_ordinary_model`
+- `Worker.test_changed_authorization_rolls_back_start_and_disables_cold_reuse`
+- `Worker.test_different_member_cannot_send_to_the_approved_external_model`
+- `Worker.test_disappearing_grant_during_parent_stops_before_any_external_call`
+- `Worker.test_one_child_plain_text_only_measured_and_original_parent_restored`
+- `Worker.test_only_explicit_query_includes_visible_titles_and_bodies`
+- `Worker.test_refused_reply_preserves_usage_without_producing_a_followup`
+- `Worker.test_stop_during_child_retains_only_usage`
+- `Worker.test_stop_requires_new_approval_and_ungranted_route_never_falls_back`
+- `Worker.test_timeout_charged_once_and_held_across_restart`
+- `Worker.test_withdrawn_note_cannot_feed_final_answer`
+- `Worker.test_without_space_for_both_child_and_parent_no_external_send_is_possible`
+
+### `test_cloud_arrival_host.py`
+
+- `Operator.test_commit_guard`
+- `Operator.test_fresh_private_slot`
+- `Operator.test_interruption_after_creation`
+- `Operator.test_interruption_before_join`
+- `Operator.test_lost_reply_uses_status`
+- `Operator.test_missing_key`
+- `Operator.test_new_lease_after_personal_commit`
+- `Operator.test_new_lease_before_submission`
+- `Operator.test_new_serial_while_recording_verified_receipt`
+- `Operator.test_no_nested_transactions`
+- `Operator.test_no_pending_approval`
+- `Operator.test_overlapping_preparation`
+- `Operator.test_roster_and_profile_immutable`
+- `Operator.test_sync_authenticates_actual_decision`
+- `Operator.test_sync_missing_personal_store`
+- `Operator.test_team`
+- `Operator.test_unmarked_prior_slot`
+- `PostgreSQL.test_already_used`
+- `PostgreSQL.test_prepared_team`
+- `PostgreSQL.test_rolled_back_handoff_and_new_approval`
+- `PostgreSQL.test_team`
+- `Prepared.test_claimed_personal_key_and_receipt_are_atomic`
+- `Prepared.test_existing_submission_survives_another_approval`
+- `Prepared.test_interrupted_after_claim_before_issuing`
+- `Prepared.test_interrupted_after_inviting`
+- `Prepared.test_missing_before_claim_never_recreated`
+- `Prepared.test_mixed_team`
+- `Prepared.test_mutation_is_not_an_invitation_to_start_over`
+- `Prepared.test_personal_work_after_claim_blocks_resubmission`
+- `Prepared.test_resume_then_pause_is_not_pristine`
+- `Prepared.test_simultaneous_claim`
+
+### `test_cloud_assembly.py`
+
+- `Team.test_bound_attachments_expire_atomically`
+- `Team.test_new_transcript_expires_preview`
+- `Team.test_new_voice_work_without_transcript_blocks_swap_until_new_consent`
+- `Team.test_new_worker_signed_arrival_and_later_review`
+- `Team.test_owner_identity_and_stale_preview`
+- `Team.test_prepared_operator_activates_same_identities`
+- `Team.test_single_daemon_assembles_while_ordinary_work_stays_off`
+
+### `test_cloud_background.py`
+
+- `Responses.test_changed_input_rejects_replay_before_sending_or_testing`
+- `Responses.test_concurrent_stop_retains_terminal_usage_and_discards_payload`
+- `Responses.test_confirmed_quota_refusal_stops_other_workers`
+- `Responses.test_delayed_response_survives_restart_and_applies_once`
+- `Responses.test_different_remote_response_is_never_used`
+- `Responses.test_followup_replays_only_the_first_answer_and_requests_missing_context`
+- `Responses.test_lost_creation_is_not_sent_twice`
+- `Responses.test_quota_refusal_on_poll_stops_spending`
+- `Responses.test_repair_after_failing_test_does_not_repeat_the_failed_attempt`
+- `Responses.test_restart_after_deadline_still_cancels_known_response`
+- `Responses.test_stop_after_completion_discards_cached_answer_before_builder`
+- `Responses.test_stop_after_post_cancels_even_on_a_different_worker`
+
+### `test_cloud_builder.py`
+
+- `HostedAssignments.test_compressed_upload_limit_includes_runner_before_inference`
+- `HostedAssignments.test_engineering_rate_limit_holds_shared_capacity_without_reissuing`
+- `HostedAssignments.test_expired_older_assignment_releases_the_last_call`
+- `HostedAssignments.test_missing_hosted_assignment_marker_never_loads_source`
+- `HostedAssignments.test_native_registration_never_runs`
+- `HostedAssignments.test_older_job_keeps_allowance_during_checkout_and_testing`
+- `HostedAssignments.test_older_preparation_counts_once_with_six_calls_left`
+- `HostedAssignments.test_one_repair_records_both_attempts_and_cleans_up`
+- `HostedAssignments.test_opt_in_is_required_before_checkout_and_at_send`
+- `HostedAssignments.test_ordinary_tick_cannot_take_the_jobs_slot_during_checkout_or_ci`
+- `HostedAssignments.test_overlay_rechecked_after_inference_before_sandbox`
+- `HostedAssignments.test_requeued_local_head_cannot_be_submitted`
+- `HostedAssignments.test_revoked_model_after_send_preserves_only_usage`
+- `HostedAssignments.test_revoked_repository_blocks_send`
+- `HostedAssignments.test_sdk_unavailable_before_creation_does_not_count_an_attempt`
+- `HostedAssignments.test_shared_backoff_and_missing_authorization_block_checkout`
+- `HostedAssignments.test_sibling_backoff_while_preparing_prevents_send`
+- `HostedAssignments.test_source_revoked_during_response_blocks_sandbox`
+- `HostedAssignments.test_stop_before_send_prevents_charges`
+- `HostedAssignments.test_stop_during_checks_discards_artifacts_and_late_evidence`
+- `HostedAssignments.test_tested_head_and_evidence_survive_disposable_workspace`
+- `HostedAssignments.test_uncompressed_tree_limit_checked_before_inference`
+- `HostedAssignments.test_vm_transport_error_records_only_the_creation_attempt`
+- `PostgresAssignment.test_tested_patch_and_receipts_survive_reopening_postgres`
+
+### `test_cloud_ci.py`
+
+- `TestCloudCI.test_studio_scope_runs_under_the_actual_isolated_python_limits`
+
+### `test_cloud_compute.py`
+
+- `Compute.test_account_replaced_while_quoting`
+- `Compute.test_budget_before_reservation_and_revoke_during_quote`
+- `Compute.test_cheapest_prepaid_offer_full_stop_and_no_secrets`
+- `Compute.test_clore_minimum_balance_and_failed_lookup_prevent_orders`
+- `Compute.test_cpu_order_lost_receipt_is_never_retried`
+- `Compute.test_disable_blocks_even_a_previously_ordered_machine`
+- `Compute.test_empty_runpod_account_uses_verified_clore`
+- `Compute.test_offer_withdrawal_stops_new_work_and_late_receipt_preserves_pair`
+- `Compute.test_owned_offer_runs_without_paid_account_and_revoke_rejects_result`
+- `Compute.test_owner_stop_during_quote_and_restart`
+- `Compute.test_pod_budget_and_key_rotation`
+- `Compute.test_pod_quote_changed_releases_only_verified_creation`
+- `Compute.test_prepaid_only_not_postpaid`
+- `Compute.test_real_dispatch_selection_reconnect_and_shared_receipt`
+- `Compute.test_runpod_early_callback_and_delayed_exit`
+- `Compute.test_simultaneous_workers_share_one_order`
+- `Compute.test_unknown_lost_post_keeps_reservation_without_retry`
+
+### `test_cloud_context.py`
+
+- `Packet.test_complex_group_keeps_direct_matches_and_current_recipients`
+- `Packet.test_current_roster_rechecked_after_explicit_lookup`
+- `Packet.test_discovery_bounds_scopes_and_ordinary_search`
+- `Packet.test_exact_requested_notes_include_last_bytes_and_never_a_neighbors_notes`
+- `Packet.test_group_or_dm_specific_person_preserves_the_reporting_path`
+- `Packet.test_light_dm_skips_ambient_and_tracks_no_unseen_evidence`
+- `Packet.test_managed_identity_keeps_current_priorities_and_fetches_preferences_only_on_request`
+- `Packet.test_no_lookup_keeps_ordinary_fallback`
+- `Packet.test_prefix_stable_as_topics_change`
+- `Packet.test_short_note_can_be_recalled_on_demand`
+- `Packet.test_telephone_continuity_and_explicit_structured_perspective`
+- `Packet.test_withdrawal_mid_lookup_interrupts_after_accounting`
+
+### `test_cloud_direct.py`
+
+- `Direct.test_budget_and_key_change_block_sending_without_losing_the_question`
+- `Direct.test_calls_and_confirmed_replies_use_the_owner_session_after_five_minutes`
+- `Direct.test_different_members_use_parallel_slots_and_respect_their_shared_ceiling`
+- `Direct.test_http_stopped_chat_and_acknowledgment_replay`
+- `Direct.test_late_receipt_and_team_restart_suppress_answer_but_save_usage`
+- `Direct.test_lost_reply_survives_restart_but_not_removal_and_rejoin`
+- `Direct.test_newer_question_before_or_after_dispatch_fences_old_answer`
+- `Direct.test_old_private_quote_survives_a_url_or_project_number`
+- `Direct.test_one_off_member_and_owner_can_resolve_direct_and_indirect_managers`
+- `Direct.test_one_paid_answer_includes_an_optional_cached_draft_never_a_new_message`
+- `Direct.test_preview_quoted_correction_and_same_member_history`
+- `Direct.test_private_chat_needs_neither_start_nor_worker_and_keeps_queue`
+- `Direct.test_private_reply_changes_only_own_meet_intent_once_while_stopped`
+- `Direct.test_process_loss_after_dispatch_keeps_the_spend_and_never_reissues`
+- `Direct.test_provider_cooldown_applies_across_members_even_before_first_start`
+- `Direct.test_reject_unrelated_queued_held_or_unconfirmed_inputs`
+- `Direct.test_stopped_leave_blocks_replacement_during_reply_and_after_old_end`
+- `Direct.test_timeout_expiry_and_restart_never_replay_an_authorized_send`
+- `Direct.test_two_simultaneous_posts_only_send_once_and_expose_owner_presence`
+- `Direct.test_unspent_preparation_expires_old_sender_cannot_overwrite_recovery`
+- `Direct.test_unspent_preparation_returns_uncertain_successor_without_replay`
+- `Direct.test_voice_output_does_not_replace_the_owners_open_question`
+- `Direct.test_withdrawal_during_inference_invalidates_recalled_context`
+
+### `test_cloud_direct_review.py`
+
+- `DirectReview.test_correction_before_send_keeps_the_call_unspent`
+- `DirectReview.test_correction_in_flight_saves_usage_without_answer`
+- `DirectReview.test_explicit_old_quote_outside_both_windows`
+- `DirectReview.test_hidden_tail_is_not_evidence_even_if_the_answer_guesses_it`
+- `DirectReview.test_literal_history_survives_restart_only_while_current`
+- `DirectReview.test_mixed_voice_window_does_not_treat_displaced_chat_as_shown`
+- `DirectReview.test_old_answer_selected_only_by_memory`
+- `DirectReview.test_old_quote_selected_only_by_memory`
+- `DirectReview.test_private_notebook_match_and_named_task`
+- `DirectReview.test_recent_owner_followup_contains_only_a_visible_quote_of_the_origin`
+- `DirectReview.test_recursive_direct_copy_retires_after_cold_reopen`
+- `DirectReview.test_same_words_do_not_claim_another_members_hidden_sources`
+- `DirectReview.test_topic_number_paraphrase_and_separate_sentence_are_unrelated`
+
+### `test_cloud_email_invites.py`
+
+- `Email.test_proposal_without_contact_and_explicit_approval`
+- `Proposal.test_proposal_cannot_cross_permission_change`
+- `Proposal.test_unprompted_worker_can_only_request_a_role`
+
+### `test_cloud_engineering.py`
+
+- `HostedEngineering.test_concurrent_replay_and_stop_preserve_one_receipt`
+- `HostedEngineering.test_cursor_remains_stable_after_new_jobs`
+- `HostedEngineering.test_failed_checks_without_patch_do_not_transfer_to_next_attempt`
+- `HostedEngineering.test_lazy_patch_review_and_exact_receipt`
+- `HostedEngineering.test_matching_allowlist_online_plan_and_active_deployment`
+- `HostedEngineering.test_no_inference_of_hosted_ownership_from_mutable_registry`
+- `HostedEngineering.test_one_preparing_coding_turn_and_two_requests_for_last_free_call`
+- `HostedEngineering.test_overlapping_workers_do_not_hide_or_renew_the_approved_worker`
+- `HostedEngineering.test_owner_can_cancel_previously_pinned_work_during_reconfiguration`
+- `HostedEngineering.test_owner_to_worker_to_review_through_provider_and_sandbox_adapters`
+- `HostedEngineering.test_private_assignment_reauthentication_and_cancellation`
+- `HostedEngineering.test_reject_unapproved_destinations_and_stale_assignment`
+- `HostedEngineering.test_replaced_and_removed_pins_keep_only_hosted_status_until_restored`
+- `HostedEngineering.test_review_is_first_in_briefing_without_code_or_draft_contents`
+- `HostedEngineering.test_revision_is_separate_approval_against_the_same_pin`
+- `HostedEngineering.test_shared_budget_counts_preparations_and_sent_turns`
+
+### `test_cloud_events.py`
+
+- `Notifications.test_action_arguments_and_tool_identity_only_from_authenticated_get`
+- `Notifications.test_all_documented_session_events_require_current_get`
+- `Notifications.test_all_response_events_use_matched_route`
+- `Notifications.test_ambiguous_create_is_only_looked_up_by_nonce`
+- `Notifications.test_authorized_deployment_required_to_wake`
+- `Notifications.test_background_explicit_hold_not_reduced_by_notification`
+- `Notifications.test_background_first_receipt_already_due_can_wake_before_maintenance`
+- `Notifications.test_background_wake_rechecks_new_hold_from_another_dispatcher`
+- `Notifications.test_background_wakes_only_pinned_get_and_never_a_create`
+- `Notifications.test_bad_signing_configuration_does_not_change_poll_fallback`
+- `Notifications.test_bytes_timestamp_ambiguous_queries_and_untrusted_headers`
+- `Notifications.test_cancelled_case_gets_no_webhook_wake`
+- `Notifications.test_cross_project_wrong_id_old_revision_and_nonwebhook_stream_event`
+- `Notifications.test_daemon_picks_up_exact_wake_between_maintenance_passes`
+- `Notifications.test_database_failure_leaves_provider_free_to_retry`
+- `Notifications.test_disabled_work_and_unstarted_ids_cannot_launch_on_hints`
+- `Notifications.test_duplicate_headers_and_event_ids_dont_rewake`
+- `Notifications.test_early_event_during_slow_create_does_not_attach_or_delay_initial_poll`
+- `Notifications.test_early_terminal_event_not_used_as_a_result`
+- `Notifications.test_event_during_throttled_request_preserves_backoff`
+- `Notifications.test_event_is_only_a_wake_across_restart`
+- `Notifications.test_fallback_is_bounded_and_becomes_less_frequent`
+- `Notifications.test_in_flight_does_not_break_lease_and_followup_is_durable`
+- `Notifications.test_inactive_member_cannot_be_woken_by_a_signed_delivery`
+- `Notifications.test_matched_event_cannot_override_authorization_changed_during_delivery`
+- `Notifications.test_parallel_duplicate_deliveries_have_one_wake_and_one_retrieval`
+- `Notifications.test_provider_hold_and_recent_transport_failure_not_overridden`
+- `Notifications.test_route_configuration_default_closed_and_no_private_status`
+- `Notifications.test_scheduler_heartbeats_without_maintenance_until_stop`
+- `Notifications.test_settings_expose_only_configuration_and_last_match`
+- `Notifications.test_signed_wake_survives_standby_tick_for_the_authorized_worker`
+- `Notifications.test_standby_cannot_delay_compute_on_a_late_quote`
+- `Notifications.test_standby_maintenance_cannot_cancel_a_queued_task_or_claim_a_response`
+- `Notifications.test_unsubscribed_override_keeps_fast_local_fallback`
+- `Notifications.test_worker_still_authenticates_remote_identity_before_using_results`
+
+### `test_cloud_history_projection.py`
+
+- `ChatProjection.test_correction_in_flight_still_interrupts_answer_and_leaves_the_question_open`
+- `ChatProjection.test_hosted_lookup_preserves_full_quote_and_binds_only_the_new_question`
+- `ChatProjection.test_image_and_continuation_reuse_the_same_input_and_routed_opt_out_works`
+- `ChatProjection.test_no_guess_across_speakers_locations_ties_or_changed_text`
+- `ChatProjection.test_only_repeated_text_changes_and_every_reference_points_directly_to_a_literal`
+- `ChatProjection.test_plain_text_survives_in_mixed_and_shared_turns`
+
+### `test_cloud_infer.py`
+
+- `PrivateInference.test_child_usage_is_required_even_for_trivial_text`
+- `PrivateInference.test_direct_request_without_invocation_costs_one_call`
+- `PrivateInference.test_escaped_unicode_payload_never_grows_the_hidden_context`
+- `PrivateInference.test_hourly_window_with_two_remaining_still_allows_a_search`
+- `PrivateInference.test_last_call_has_no_tools`
+- `PrivateInference.test_lost_worker_between_private_check_and_answer_never_retries_the_check`
+- `PrivateInference.test_minimal_payload_private_return_and_all_receipts`
+- `PrivateInference.test_model_already_chosen_for_the_member_carries_through_all_calls`
+- `PrivateInference.test_model_grant_revoked_at_private_send_boundary`
+- `PrivateInference.test_nested_tool_output_is_not_executed`
+- `PrivateInference.test_new_sector_between_preparation_and_dispatch_invalidates_the_private_context`
+- `PrivateInference.test_no_tool_can_choose_a_model_actor_program_or_key`
+- `PrivateInference.test_no_tool_when_reader_or_decision_scope_was_supplied`
+- `PrivateInference.test_one_inference_one_search_and_two_answers`
+- `PrivateInference.test_one_search_and_two_simultaneous_answers`
+- `PrivateInference.test_optional_query_and_inherited_effort`
+- `PrivateInference.test_sdk_serializes_the_exact_plain_text_payload`
+- `PrivateInference.test_stop_before_final_delivery_holds_preparation`
+- `PrivateInference.test_stop_during_child_retains_its_usage_and_sends_no_answer`
+- `PrivateInference.test_two_calls_only_offer_search`
+- `PrivateInference.test_two_simultaneous_answers`
+- `PrivateInference.test_two_simultaneous_inferences_and_answers`
+- `PrivateInference.test_two_simultaneous_searches_and_answers`
+- `PrivateInference.test_unknown_child_receipt_cannot_replay_after_restart`
+- `PrivateInference.test_unoffered_self_call_cannot_spend_a_second_call`
+- `PrivateInference.test_withdrawal_before_child_send_keeps_only_first_receipt`
+- `PrivateInference.test_withdrawal_during_final_response_prevents_the_commit`
+
+### `test_cloud_inspection.py`
+
+- `ReadOnlyProfile.test_current_team_allowance_and_no_simulated_or_former_profiles`
+- `ReadOnlyProfile.test_real_worker_cold_choice_differs_from_previous_call_and_unavailable_never_substitutes`
+- `ReadOnlyProfile.test_three_calls_have_distinct_models_missing_prices_and_two_accounting_categories`
+
+### `test_cloud_learning.py`
+
+- `Integrations.test_pending_read_is_a_separate_explicit_permission_for_the_actual_operator`
+- `Integrations.test_public_scope_follows_account_identity_and_connection_revision`
+- `Integrations.test_rpc_requires_both_registered_healthy_servers_and_rechecks_on_submit`
+- `Integrations.test_rpc_scope_binds_plan_and_required_budget_even_if_a_slot_name_stays_the_same`
+- `Permissions.test_drafts_require_exact_current_pin_separate_write_policy_and_factory`
+
+### `test_cloud_mail.py`
+
+- `Mail.test_account_cap_pauses_only_that_connection_and_keeps_verified_mail_active`
+- `Mail.test_agent_chooses_on_normal_turn_and_unrelated_signup_keeps_owner_reply`
+- `Mail.test_ambiguous_create_reuses_id_without_repeating_a_member_turn`
+- `Mail.test_an_unresolved_choice_reopens_when_new_options_arrive`
+- `Mail.test_dedicated_reconnect_does_not_change_a_shared_grant_or_another_member`
+- `Mail.test_list_does_not_authorize_creation_after_stop`
+- `Mail.test_manager_request_returns_only_after_verification_in_the_original_dm`
+- `Mail.test_opt_in_then_one_verified_inbox_survives_restart`
+- `Mail.test_removing_a_provider_during_confirmation_discards_the_result`
+- `Mail.test_restore_five_verified_inboxes_without_provisioning_or_importing_mail`
+- `Mail.test_retiring_an_applicant_during_creation_never_enrolls_the_successor`
+- `Mail.test_sixth_member_can_use_a_separate_connection_on_the_same_worker`
+- `Mail.test_stop_during_setup_never_records_an_unconfirmed_inbox`
+
+### `test_cloud_mail_claims.py`
+
+- `Claims.test_another_member_can_use_a_separate_grant_during_recovery`
+- `Claims.test_changed_grant_after_definite_capacity_refusal_can_still_provision`
+- `Claims.test_deployment_change_during_list_prevents_create_and_stale_read_commit`
+- `Claims.test_legacy_unknown_creation_reconciles_only`
+- `Claims.test_lost_post_and_delayed_visibility_survive_expiry_and_restart`
+- `Claims.test_unspent_permission_survives_interruption_before_dispatch`
+- `Claims.test_withdrawal_and_changed_tenant_do_not_clone_the_alias`
+
+### `test_cloud_maintenance.py`
+
+- `Maintenance.test_declining_weak_signal_does_not_spend_again_or_create_a_job`
+- `Maintenance.test_deployment_revocation_and_stale_enable_are_distinct`
+- `Maintenance.test_first_studio_assignment_points_to_the_owner_permission`
+- `Maintenance.test_key_change_does_not_transfer_maintenance_authorization`
+- `Maintenance.test_old_deployment_still_has_review_history_and_does_not_hold_new_work`
+- `Maintenance.test_one_owner_request_reaches_engineering_without_a_form`
+- `Maintenance.test_private_action_uses_same_grant_as_text_and_no_call_material_enters_the_patch`
+- `Maintenance.test_snapshot_is_a_plain_git_pack_and_rejects_corruption`
+- `Maintenance.test_zero_owner_messages_repeated_incident_through_review_after_restarts`
+
+### `test_cloud_member_services.py`
+
+- `MemberServices.test_echoed_credential_never_reaches_receipt`
+- `MemberServices.test_forgotten_during_connect_is_held_before_write`
+- `MemberServices.test_rotate_after_write_withholds_response_but_retains_authenticated_spend`
+
+### `test_cloud_member_sessions.py`
+
+- `HostedMembers.test_a_different_member_of_the_same_team_cannot_inherit_a_turn`
+- `HostedMembers.test_background_poll_and_retired_cancel_keep_the_original_engineer`
+- `HostedMembers.test_browser_approval_uses_the_task_owner_and_accepts_no_identity_from_the_form`
+- `HostedMembers.test_browser_cannot_submit_after_the_member_leaves`
+- `HostedMembers.test_browser_checks_rotation_before_reading_the_remote_session`
+- `HostedMembers.test_live_call_uses_the_opening_ticket_then_rechecks_authority_before_send`
+- `HostedMembers.test_sessions_charge_the_claimed_member_and_clean_up_under_the_original_member`
+- `MeetMember.test_funding_uses_the_admitted_member_and_retirement_still_settles`
+
+### `test_cloud_observations.py`
+
+- `ProbeOrder.test_old_probe_finishing_after_handover_cannot_change_availability`
+- `ProbeOrder.test_standby_skips_periodic_probes_but_manual_monitoring_is_independent`
+
+### `test_cloud_parallel.py`
+
+- `ParallelDispatch.test_eight_in_flight_with_five_credentials_and_no_ninth_reservation`
+- `ParallelDispatch.test_eight_owner_dms_share_exact_budget_and_inherit_only_unset_slot`
+- `ParallelDispatch.test_exhausted_headers_survive_missing_usage`
+- `ParallelDispatch.test_old_plan_without_capacity_waits_for_new_start_then_honors_429`
+- `ParallelDispatch.test_overlapping_rate_limits_cool_once_preserve_longest_wait_and_recover_gradually`
+- `ParallelDispatch.test_owner_lower_limit_caps_all_pools_even_before_send`
+- `ParallelDispatch.test_stale_epoch_cannot_send_after_lower_concurrency_restart`
+- `ParallelDispatch.test_stop_start_preserves_global_throttle_and_floor_requires_two_successes`
+
+### `test_cloud_peer_cpu.py`
+
+- `Dispatch.test_sponsored_queue_keeps_priority_and_its_own_stop_gate`
+
+### `test_cloud_personal_slots.py`
+
+- `PersonalSlots.test_exact_preview_and_owner_freshness`
+- `PersonalSlots.test_interrupted_batch_rolls_back_and_resumes`
+- `PersonalSlots.test_lost_commit_receipt_reopens_without_reissuing`
+- `PersonalSlots.test_new_member_and_simulated_reader_stay_separate`
+- `PersonalSlots.test_older_personal_migration_or_existing_grant_prevents_a_second_copy`
+- `PersonalSlots.test_preview_and_prepare_without_work_or_private_material`
+- `PersonalSlots.test_simultaneous_previews_and_commits`
+- `PersonalSlots.test_stopped_and_all_turns_drained`
+- `PersonalSlots.test_used_slots_and_unrecognized_images_are_never_replaced`
+- `PersonalSlots.test_wrong_key_and_damaged_ciphertext_are_held`
+
+### `test_cloud_perspective.py`
+
+- `Perspective.test_a_linked_step_can_leave_the_mood_and_its_age_alone`
+- `Perspective.test_coordinators_team_lesson_belongs_at_the_leads_table`
+- `Perspective.test_first_hand_voice_evidence_can_change_a_view_and_follows_withdrawal`
+- `Perspective.test_group_to_dm_to_revision_and_individual_recall`
+- `Perspective.test_personal_belief_and_goal_persist_through_distractions`
+- `Perspective.test_reflection_drives_a_step_and_only_the_shared_lesson_crosses_teams`
+- `Perspective.test_unseen_evidence_and_cross_member_edit_do_not_change_anyone`
+- `Perspective.test_unseen_note_ids_never_credit_a_shared_lesson_and_mood_fades`
+
+### `test_cloud_pin_restart.py`
+
+- `PinRestart.test_empty_first_boot_can_register_without_starting_paid_work`
+- `PinRestart.test_mid_attempt_keeps_billable_turn_and_prevents_stale_commit`
+- `PinRestart.test_repin_releases_only_the_unspent_reservation`
+- `PinRestart.test_repin_then_restart_preserves_historical_assignment_and_dispatches_unrelated_dm`
+- `PinRestart.test_worker_heartbeats_before_start_then_syncs_on_next_cycle_once`
+- `PinRestart.test_writer_rechecks_authorization_after_reading_the_epoch`
+- `PinRestart.test_wrong_worker_cannot_replace_or_remove_active_approval`
+
+### `test_cloud_portal_reads.py`
+
+- `PortalReads.test_warm_projections_have_one_checkout_and_always_read_the_header`
+- `PortalReads.test_workspace_releases_before_shared_voice_funding_check`
+
+### `test_cloud_portal_requests.py`
+
+- `PortalRequests.test_allowance_preserves_zero_and_shared_and_cannot_reuse_a_revision`
+- `PortalRequests.test_browser_submission_reaches_only_the_bound_prompt`
+- `PortalRequests.test_check_run_requirements_has_no_effect_and_uses_the_same_split_as_saving`
+- `PortalRequests.test_invalid_grants_do_not_start_the_team_or_change_limits`
+- `PortalRequests.test_nested_values_do_not_replace_owner_or_confirmation_checks`
+- `PortalRequests.test_owner_research_scope_is_versioned_before_any_session_is_enabled`
+- `PortalRequests.test_owner_target_survives_the_wire_or_is_rejected_before_retry_lookup`
+- `PortalRequests.test_portal_start_is_pinned_and_replays_once`
+
+### `test_cloud_profiles.py`
+
+- `NativeProfiles.test_all_profiles_issue_to_5_receipts_and_private_review`
+- `NativeProfiles.test_compilation_and_setup_errors_cannot_count_as_reproduction`
+- `NativeProfiles.test_fresh_snapshot_allows_one_new_assignment_for_a_historical_private_patch`
+- `NativeProfiles.test_no_shell_or_environment_supplied_commands`
+
+### `test_cloud_provider.py`
+
+- `HostedProvider.test_ambiguous_result_is_distinct_from_a_definite_refusal`
+- `HostedProvider.test_astra_reuses_guidance_on_lookup_and_answer_without_caching_messages_or_images`
+- `HostedProvider.test_combined_optional_actions_are_explicit_on_wire_only`
+- `HostedProvider.test_error_receipts_are_not_discarded_or_replayed`
+- `HostedProvider.test_fixed_destination_gate_order_request_and_key_rotation`
+- `HostedProvider.test_gate_can_abort_after_preparation_without_a_request`
+- `HostedProvider.test_group_dependency_is_explicit_on_the_wire_without_breaking_old_receipts`
+- `HostedProvider.test_local_configuration_rejected_before_key_or_send`
+- `HostedProvider.test_local_tls_setup_failure_is_unspent_but_send_failure_is_unknown`
+- `HostedProvider.test_no_credential_and_vault_failure_never_authorize`
+- `HostedProvider.test_no_relaunch_or_refund_on_uncertain_transport`
+- `HostedProvider.test_only_completed_final_after_progress_is_used`
+- `HostedProvider.test_overlapping_group_actions_reach_provider_and_decode_leaving_the_right_room`
+- `HostedProvider.test_pacing_write_failure_keeps_successful_remote_receipt`
+- `HostedProvider.test_real_manager_schema_with_group_actions_stays_strict`
+- `HostedProvider.test_refusal_incomplete_or_malformed_answer_retains_charged_usage`
+- `HostedProvider.test_study_choice_is_required_on_wire_but_old_receipts_still_decode`
+- `HostedProvider.test_unknown_usage_distinct_from_explicit_zero`
+- `HostedProvider.test_visible_media_survives_search_without_original_files_or_urls`
+- `HostedProvider.test_worker_commits_real_role_schema_receipt_and_observes_budget`
+- `HostedProvider.test_worker_stop_during_key_load_does_not_send`
+
+### `test_cloud_pull.py`
+
+- `Draft.test_app_checks_and_merge_tag_ancestry_are_independent`
+- `Draft.test_branch_movement_stops_before_any_write`
+- `Draft.test_branch_substitution_cannot_replace_retained_approval`
+- `Draft.test_changed_patch_or_receipt_stops_before_claim`
+- `Draft.test_changed_then_restored_pin_cannot_revive_queued_write`
+- `Draft.test_ci_failure_reaches_engineers_and_revision_uses_a_new_branch`
+- `Draft.test_commit_mismatch_ends_publication_before_ref`
+- `Draft.test_confirmed_prewrite_refusal_allows_private_reassignment_after_snapshot_change`
+- `Draft.test_confirmed_prewrite_refusal_survives_owner_revision_and_private_reassignment`
+- `Draft.test_exhausted_write_budget_cannot_be_replayed`
+- `Draft.test_full_chain_receipt_and_observed_release`
+- `Draft.test_identical_owner_acceptance_preserves_deliverable`
+- `Draft.test_local_acceptance_does_not_clear_an_uncertain_draft_on_registration_change`
+- `Draft.test_local_and_remote_facts_stay_distinct_for_case_recall`
+- `Draft.test_lost_creation_receipt_reconciles_exact_branch_once_across_restart`
+- `Draft.test_missing_policy_does_not_retroactively_enable_publication`
+- `Draft.test_new_registration_cannot_duplicate_an_uncertain_draft`
+- `Draft.test_no_standing_permission_at_assignment_means_no_later_send`
+- `Draft.test_owner_stop_prevents_writes_after_restart`
+- `Draft.test_policy_is_independently_pinned`
+- `Draft.test_previously_queued_duplicate_case_cannot_publish_even_after_revision`
+- `Draft.test_real_daemon_uses_injected_transport_without_running_any_other_service`
+- `Draft.test_remote_branch_drift_after_create_ref_holds_pull_request`
+- `Draft.test_renewed_permission_cannot_inherit_queued_publication`
+- `Draft.test_revision_ignores_failures_that_passed_before_review`
+- `Draft.test_revision_ignores_failures_when_latest_poll_timed_out_before_review`
+- `Draft.test_revision_keeps_confirmed_check_names_after_draft_is_held`
+- `Draft.test_revision_request_does_not_clear_an_uncertain_draft_on_registration_change`
+- `Draft.test_revocation_before_claim_and_during_publication`
+- `Draft.test_same_grant_id_new_revision_holds_writes_and_follow_up`
+- `Draft.test_source_change_or_stop_is_not_a_delivery`
+- `Draft.test_stale_or_unrelated_remote_head_does_not_certify_new_code`
+- `Draft.test_tree_must_match_even_after_paired_patch_checksum_change`
+- `Draft.test_unknown_delivery_blocks_another_publication_of_the_case`
+- `Draft.test_worker_loss_before_acknowledgement_does_not_publish_again`
+
+### `test_cloud_query_locks.py`
+
+- `Search.test_direct_long_question_uses_same_search_as_packet`
+- `Search.test_direct_newer_question_aborts_before_paid_turn`
+- `Search.test_direct_private_suffix_prevents_remote_search`
+- `Search.test_direct_rechecks_results_and_replay_does_not_repeat_lookup`
+- `Search.test_direct_withdrawal_during_answer_rechecks_same_vector`
+- `Search.test_rotation_during_meet_search_still_accepts_the_final_meter_only`
+
+### `test_cloud_repair_checks.py`
+
+- `Formation.test_fresh_evidence_after_approval_keeps_the_previous_team_until_reapproved`
+- `Formation.test_only_new_receipts_change_the_approved_material`
+- `OlderWorkspace.test_first_committed_writer_qualifies_exact_guards_once_and_holds_constants`
+
+### `test_cloud_resources.py`
+
+- `Resources.test_limited_model_readings_and_role_scope`
+
+### `test_cloud_revision.py`
+
+- `Revision.test_approval_changed_before_last_read`
+- `Revision.test_base_moved_after_upload`
+- `Revision.test_interrupted_new_check_page`
+- `Revision.test_learning_keeps_permissions_distinct`
+- `Revision.test_lost_update_receipt`
+- `Revision.test_pause_before_dispatch`
+- `Revision.test_pause_during_object_upload`
+- `Revision.test_previous_app_changed`
+- `Revision.test_previous_author_changed`
+- `Revision.test_previous_head_changed`
+- `Revision.test_prior_approval_and_private_review_never_grant_revision`
+- `Revision.test_process_dies_during_update`
+- `Revision.test_replayed_original_run_does_not_prove_success`
+- `Revision.test_repository_replaced`
+- `Revision.test_rerun_with_same_failing_check`
+- `Revision.test_same_draft_independent_readback`
+- `Revision.test_wait_for_active_poll`
+- `Revision.test_wrong_app_cannot_prove_green`
+- `Revision.test_wrong_head_after_update`
+
+### `test_cloud_routes.py`
+
+- `RouteTests.test_actor_grant_does_not_follow_a_manager_replacement`
+- `RouteTests.test_adapter_goes_offline_after_first_request`
+- `RouteTests.test_adapter_timeout_after_send_is_not_replayed_on_restart`
+- `RouteTests.test_all_42_keep_default_and_absent_config_does_no_lookup`
+- `RouteTests.test_blank_route_and_no_new_approval_preserve_parent`
+- `RouteTests.test_changed_adapter_before_final_is_held`
+- `RouteTests.test_changed_grants_during_child_keep_usage_but_disallow_final`
+- `RouteTests.test_disabled_target_during_last_response_preserves_usage_and_suppresses_memory`
+- `RouteTests.test_engineering_child_keeps_engineering_credentials_and_actor_only_scope`
+- `RouteTests.test_explicit_notes_only_and_unsupported_inherited_effort_selects_low`
+- `RouteTests.test_key_rotation_between_child_preparation_and_send`
+- `RouteTests.test_missing_adapter_unavailable_actor_or_wrong_team_never_proposed`
+- `RouteTests.test_missing_adapter_usage_is_unconfirmed`
+- `RouteTests.test_no_route_if_only_two_slots_remain`
+- `RouteTests.test_offered_enum_cannot_be_overridden_with_destination_model_or_unsupported_effort`
+- `RouteTests.test_official_sdk_roundtrip_preserves_all_three_request_shapes`
+- `RouteTests.test_openai_uses_original_team_key_and_restores_parent_model`
+- `RouteTests.test_other_adapter_gets_only_authorized_plain_fields_and_one_metered_slot`
+- `RouteTests.test_over_limit_reply_is_held_with_cost`
+- `RouteTests.test_owned_reviewed_model_never_crosses_to_a_colleague`
+- `RouteTests.test_owner_stop_after_final_response_blocks_memory_commit`
+- `RouteTests.test_owner_stop_during_adapter_keeps_usage_and_holds`
+- `RouteTests.test_private_helper_does_not_change_the_reviewed_parent`
+- `RouteTests.test_proposals_need_owner_approval_each_start`
+- `RouteTests.test_real_environment_loader_only_accepts_a_typed_catalog`
+- `RouteTests.test_replacing_the_provider_before_send_suppresses_child`
+- `RouteTests.test_review_permits_one_durable_model_choice_and_no_automatic_upgrade`
+- `RouteTests.test_same_registry_cold_open_retains_scope_but_worker_without_adapter_cannot_forward`
+- `RouteTests.test_settings_and_control_roundtrip_authorize_exact_subset_and_replay_once`
+- `RouteTests.test_stale_approval_rolls_back_start`
+- `RouteTests.test_unknown_name_is_rejected_without_a_fallback_provider`
+- `RouteTests.test_unsupported_model_cannot_use_default_key_on_expired_approval`
+- `RouteTests.test_valid_approval_without_invocation_costs_one`
+- `RouteTests.test_withdrawn_approval_before_save_cannot_change_the_future_model`
+
+### `test_cloud_runtime.py`
+
+- `HostedRuntime.test_api_setting_alone_and_enabled_codex_database_cannot_authorize_hosted_calls`
+- `HostedRuntime.test_bounded_start_and_durable_handoff_with_actual_model_and_effort`
+- `HostedRuntime.test_final_gate_rechecks_paid_usage`
+- `HostedRuntime.test_last_call_ignores_ineligible_private_message`
+- `HostedRuntime.test_last_call_never_replaces_an_authorized_send`
+- `HostedRuntime.test_last_call_yields_to_other_members_private_voice_work`
+- `HostedRuntime.test_last_call_yields_to_same_member_dm_before_authorization`
+- `HostedRuntime.test_local_improvement_permission_neither_offered_nor_consumed`
+- `HostedRuntime.test_no_desktop_surface_or_inherited_charges`
+- `HostedRuntime.test_preflight_rechecks_pin_and_stop`
+- `HostedRuntime.test_preparing_dm_holds_last_call_until_send_or_refusal`
+- `HostedRuntime.test_safe_diagnostics_unknown_usage_and_three_charged_failures_stop`
+- `HostedRuntime.test_stop_in_flight_retains_usage_and_start_cannot_reset_rolling_limit`
+- `HostedRuntime.test_unspent_holds_expire_and_allow_parallel_work_up_to_the_limit`
+- `HostedRuntime.test_unspent_refusals_back_off_through_restart_then_reset_at_success`
+- `HostedRuntime.test_wrong_model_epoch_budget_or_provider_blocks_resume_without_fallback`
+
+### `test_cloud_servers.py`
+
+- `Monitoring.test_controlled_dispatch_backpressure_and_receipt`
+- `Monitoring.test_declined_job_withdraws_the_offer_until_a_new_sample`
+- `Monitoring.test_durable_alert_delivered_once_and_cleared_on_recovery`
+- `Monitoring.test_lost_recheck_does_not_restore_an_old_offer`
+- `Monitoring.test_overlap_can_confirm_recovery_without_repeating_a_job`
+- `Monitoring.test_report_committed_before_refusal_must_be_rechecked`
+
+### `test_cloud_session_api.py`
+
+- `Managed.test_changed_session_metadata_never_unlocks_helper_data`
+- `Managed.test_closing_allowance_during_helper_list_blocks_the_next_read`
+- `Managed.test_cost_or_capacity_can_change_between_two_reads`
+- `Managed.test_disabling_studio_during_the_last_read_withholds_the_answer`
+- `Managed.test_discovery_uses_current_turn_and_replays_without_an_extra_poll`
+- `Managed.test_exact_example_uses_current_session_and_hides_setup`
+- `Managed.test_failed_read_cannot_change_to_a_local_search_with_same_call_id`
+- `Managed.test_foreign_parent_turn_page_is_not_delivered`
+- `Managed.test_helper_items_are_bound_to_the_listed_turn_and_preserve_unknown_exits`
+- `Managed.test_independent_remote_read_ceiling_survives_polls`
+- `Managed.test_key_removed_during_session_poll_permits_only_cancellation`
+- `Managed.test_late_rotation_keeps_unconfirmed_marker_and_no_delivery`
+- `Managed.test_list_and_turn_routes_share_bounded_pages_and_reveal_only_final_metadata`
+- `Managed.test_local_history_is_actor_only_bounded_and_allows_one_older_task`
+- `Managed.test_lost_create_is_bound_by_metadata_before_first_read`
+- `Managed.test_lost_tool_result_uses_same_outputs_and_key_across_cold_worker`
+- `Managed.test_managed_task_history_uses_search_only_and_respects_its_saved_note`
+- `Managed.test_maximum_spend_blocks_helper_reads_even_when_root_waits`
+- `Managed.test_mixed_batch_may_reorder_but_cannot_change_its_other_call`
+- `Managed.test_mixed_history_only_projects_the_parent_and_avoids_pagination`
+- `Managed.test_no_following_next_page_and_no_guessing_a_placeholder`
+- `Managed.test_no_helper_task_has_no_tool_and_an_invented_call_never_reads`
+- `Managed.test_no_lookup_when_actor_retires_after_root_receipt`
+- `Managed.test_no_other_session_data_even_when_sdk_replies_with_the_requested_id`
+- `Managed.test_no_result_for_foreign_or_unadvertised_turn`
+- `Managed.test_nonexistent_turn_is_never_requested_and_unrelated_items_are_not_evidence`
+- `Managed.test_other_or_ambiguous_helpers_cannot_be_selected`
+- `Managed.test_parent_receipts_keep_tool_status_without_arguments_or_bodies`
+- `Managed.test_rate_limited_read_observes_backoff_and_never_repeats_an_unknown_get`
+- `Managed.test_reclaimed_lease_never_submits_a_result_with_the_old_token`
+- `Managed.test_rotated_key_during_helper_lookup_cancels_without_further_reads`
+- `Managed.test_shared_voice_and_simulations_never_receive_personal_task_receipts`
+- `Managed.test_stop_while_inspecting_an_earlier_turn_prevents_the_items_request`
+- `Managed.test_successful_get_with_project_limit_prevents_immediate_detail_request`
+- `Managed.test_task_history_requires_a_current_same_sector_member_and_configured_workspace`
+- `Managed.test_tasks_disappear_on_withdrawal_or_changed_project_scope`
+- `Managed.test_tool_inventory_cap_duplicate_and_reused_call_ids`
+- `Managed.test_unknown_parent_turn_does_not_reach_the_sdk`
+
+### `test_cloud_session_outcomes.py`
+
+- `ManagedOutcomes.test_a_native_pass_and_helper_count_alone_are_not_evidence`
+- `ManagedOutcomes.test_acknowledged_successor_requires_a_matching_direction_in_that_turn`
+- `ManagedOutcomes.test_awaiting_revision_at_spending_limit_stops_without_recreating`
+- `ManagedOutcomes.test_bounded_recovery_and_final_evidence_across_cold_restart`
+- `ManagedOutcomes.test_evaluation_visible_before_the_matching_answer_waits_across_restart`
+- `ManagedOutcomes.test_explicit_steer_then_an_evaluator_revision_retains_both_receipts`
+- `ManagedOutcomes.test_failed_evaluation_still_returns_a_readable_answer_without_credit`
+- `ManagedOutcomes.test_final_needs_revision_blocks_credit_and_another_retry`
+- `ManagedOutcomes.test_idle_root_cannot_finish_before_a_helper_only_turn`
+- `ManagedOutcomes.test_immutable_evaluation_receipt_and_no_reposts_on_disagreement`
+- `ManagedOutcomes.test_late_session_get_can_only_raise_the_reservation`
+- `ManagedOutcomes.test_mismatched_outcome_or_root_never_confers_approval`
+- `ManagedOutcomes.test_native_pass_with_an_unopened_citation_keeps_partial_work_uncredited`
+- `ManagedOutcomes.test_revision_does_not_extend_its_original_deadline`
+- `ManagedOutcomes.test_revoked_allowance_while_waiting_for_revision_cancels_in_place`
+- `ManagedOutcomes.test_root_opens_cannot_replace_the_helpers_own_evidence`
+- `ManagedOutcomes.test_session_usage_survives_lost_helper_history_and_unknown_final_cost`
+- `ManagedOutcomes.test_stop_at_idle_during_evaluation_waits_for_clear_and_releases_once`
+- `ManagedOutcomes.test_stop_during_terminal_check_retains_usage_without_a_pass_or_note`
+- `ManagedOutcomes.test_supported_negative_is_a_finding_and_can_earn_independent_credit`
+- `ManagedOutcomes.test_unrelated_message_during_native_revision_cannot_be_attributed`
+- `ManagedOutcomes.test_zero_based_iterations_and_equivalent_text_input`
+
+### `test_cloud_session_services.py`
+
+- `SessionServices.test_changed_call_cannot_repeat_a_settled_request_or_obtain_its_result`
+- `SessionServices.test_detached_stores_invalidate_pending_service_work`
+- `SessionServices.test_exhausted_hosted_session_cannot_claim_service_funds`
+- `SessionServices.test_helper_turn_cannot_authorize_its_own_service_request`
+- `SessionServices.test_legacy_grant_stays_local_and_write_never_acquires_managed_scope`
+- `SessionServices.test_lost_service_receipt_keeps_hold_never_resends`
+- `SessionServices.test_malformed_arguments_do_not_queue_or_echo_hidden_context`
+- `SessionServices.test_managed_compute_waits_for_receipt_and_joins_after_worker_loss`
+- `SessionServices.test_mixed_batch_queues_nothing`
+- `SessionServices.test_ordinary_and_managed_turn_cannot_commission_the_same_request`
+- `SessionServices.test_projection_cannot_republish_session_ids_in_member_receipts`
+- `SessionServices.test_real_grant_limit_binds_before_dispatch`
+- `SessionServices.test_real_sdk_discovers_only_bounded_signatures_and_can_reuse_a_recipe`
+- `SessionServices.test_recovery_binds_the_provider_session_before_queuing_once`
+- `SessionServices.test_revocation_before_commit_or_regrant_never_inherits_authority`
+- `SessionServices.test_revocation_between_settlement_and_delivery_suppresses_replay`
+- `SessionServices.test_revoke_during_dispatch_preserves_spend_and_withholds_data`
+- `SessionServices.test_rotation_between_queue_and_dispatch_releases_the_unsent_reservation`
+- `SessionServices.test_second_worker_joins_an_inflight_attempt_without_a_second_send`
+- `SessionServices.test_shared_assignments_cannot_inherit_a_private_offer`
+- `SessionServices.test_stop_before_queued_service_dispatch_refunds_only_the_service`
+
+### `test_cloud_sessions.py`
+
+- `Sessions.test_acknowledgement_does_not_authorize_an_unrelated_answer`
+- `Sessions.test_another_identity_cannot_be_injected_by_a_tool_argument`
+- `Sessions.test_declined_session_releases_capacity_without_guessing_on_transport_errors`
+- `Sessions.test_deferred_author_followups_rotate_across_restarts`
+- `Sessions.test_direction_crosses_turn_boundary_use_newest_confirmed_root`
+- `Sessions.test_durable_owner_scope_spend_and_answer`
+- `Sessions.test_escalation_keeps_the_success_criterion_and_evidence`
+- `Sessions.test_execution_is_not_a_pass_and_followup_cannot_exceed_manager_mandate`
+- `Sessions.test_hosted_browser_lost_response_never_resubmits`
+- `Sessions.test_hosted_browser_site_signin_then_finish`
+- `Sessions.test_hosted_browser_stale_provider_and_stopped`
+- `Sessions.test_joint_workflow_revisions_preserve_the_new_dependency`
+- `Sessions.test_lost_creation_and_worker_loss_during_cancel_preserve_discovered_id`
+- `Sessions.test_lost_creation_reconciles_by_nonce_never_reposts`
+- `Sessions.test_lost_steer_ack_after_restart_reuses_key_and_does_not_start_a_new_task`
+- `Sessions.test_lost_steer_ack_then_idle_never_retried`
+- `Sessions.test_managed_result_and_verified_workflow_are_available_to_private_voice`
+- `Sessions.test_manager_can_steer_own_reports_no_peer_access_or_private_input`
+- `Sessions.test_manager_needs_real_evidence_and_one_result_cannot_be_credited_twice`
+- `Sessions.test_member_can_steer_own_task_from_a_new_observation`
+- `Sessions.test_missing_final_cost_is_unknown_even_if_creation_reported_zero`
+- `Sessions.test_native_session_can_request_scoped_recall_and_rechecks_before_saving`
+- `Sessions.test_no_second_job_over_committed_window`
+- `Sessions.test_no_worker_permission_no_delegation`
+- `Sessions.test_owner_can_ask_aster_about_another_members_numbered_task`
+- `Sessions.test_owner_can_steer_active_task_and_normal_dm_never_forwards`
+- `Sessions.test_persistent_deadline_cannot_be_reset_by_polling_or_restart`
+- `Sessions.test_persistent_parallel_check_lives_through_restart_and_returns_to_member`
+- `Sessions.test_persistent_requires_a_check_and_cannot_spend_on_repeated_rejections`
+- `Sessions.test_persistent_work_honors_stop_mid_session`
+- `Sessions.test_provisional_overrun_still_holds_budget_when_final_cost_is_unavailable`
+- `Sessions.test_queue_revision_prevents_sending`
+- `Sessions.test_requested_helper_without_finished_answer_is_not_independent_evidence`
+- `Sessions.test_rotating_the_provider_key_requires_a_new_allowance`
+- `Sessions.test_same_member_across_workers_different_member_gets_distinct_stores`
+- `Sessions.test_short_max_task_does_not_extend_30_min_window`
+- `Sessions.test_stop_after_poll_before_steering_does_not_post_owner_update`
+- `Sessions.test_stop_mid_create_cancels_and_never_applies_text`
+- `Sessions.test_task_already_idle_never_restarts_on_late_direction`
+- `Sessions.test_two_dispatchers_one_reservation`
+- `Sessions.test_uncapped_session_is_durable_before_cancel_and_retries_only_cancel`
+- `Sessions.test_unreconciled_command_failure_does_not_earn_verified_credit`
+- `Sessions.test_withdrawing_result_hides_it_from_the_reviewing_manager`
+- `Sessions.test_withdrawn_task_result_is_absent_from_briefing_and_member_context`
+- `Sessions.test_workflow_written_in_session_reaches_same_members_fresh_sandbox_and_search`
+
+### `test_cloud_signup.py`
+
+- `HostedSignup.test_aster_choice_is_strict_on_the_wire_and_used_only_once`
+- `HostedSignup.test_declining_offer_keeps_permission_unsent`
+- `HostedSignup.test_generic_key_paths_stay_closed_while_reserved`
+- `HostedSignup.test_manager_queue_cold_dispatch_and_human_steps_only_once`
+- `HostedSignup.test_maximum_envelope_only_for_well_formed_member_agentmail_slot`
+- `HostedSignup.test_named_member_can_act_without_chat_after_restart`
+- `HostedSignup.test_reporting_change_during_turn_expires_permission`
+- `HostedSignup.test_revoked_during_turn_replaces_claim_and_never_queues`
+- `HostedSignup.test_unrelated_member_does_not_see_the_offer`
+- `HostedSignup.test_view_and_unapproved_turn_leave_no_settings_or_external_work`
+
+### `test_cloud_signup_late.py`
+
+- `LateSignup.test_cleared_slot_is_not_the_original_empty_slot`
+- `LateSignup.test_competing_key_is_never_replaced`
+- `LateSignup.test_durable_expiry_beats_slightly_slower_dispatch_clock`
+- `LateSignup.test_durable_expiry_between_reads_stops_inbox_lookup`
+- `LateSignup.test_expiry_during_attachment_readback_stops_second_read_and_write`
+- `LateSignup.test_finished_unknown_is_not_a_sibling_expiry`
+- `LateSignup.test_invalid_response_is_not_stored`
+- `LateSignup.test_local_deadline_alone_stops_inbox_lookup`
+- `LateSignup.test_only_the_original_claim_can_seal_after_expiry`
+- `LateSignup.test_other_private_provider_wins`
+- `LateSignup.test_permission_expires_after_dispatch`
+- `LateSignup.test_revoked_then_reapproved_does_not_accept_unsent_claim`
+- `LateSignup.test_rollback_before_dispatch_time_grants_no_reads`
+- `LateSignup.test_rotated_slot_stops_inbox_lookup`
+- `LateSignup.test_stop_between_reads_stops_inbox_lookup`
+- `LateSignupReturn.test_lease_expiry_returns_exactly_one_unconfirmed_status`
+
+### `test_cloud_skill_tools.py`
+
+- `CloudSkillTools.test_direct_call_preserves_hosted_search_and_reasoning`
+- `CloudSkillTools.test_managed_pins_retries_and_revocation`
+- `CloudSkillTools.test_official_managed_sdk_round_trip_on_mock_transport`
+- `CloudSkillTools.test_official_responses_sdk_preserves_program_call_and_deferred_schema`
+- `CloudSkillTools.test_one_call_budget_withholds_all_paid_continuations`
+- `CloudSkillTools.test_rollback_before_commit_interrupts_the_answer_but_preserves_usage`
+- `CloudSkillTools.test_search_and_skill_calls_use_the_same_completed_commentary_rules`
+- `CloudSkillTools.test_two_call_budget_keeps_one_answer_and_no_extra_program`
+- `CloudSkillTools.test_two_program_pauses_then_final_have_three_individual_usage_receipts`
+
+### `test_cloud_slots.py`
+
+- `CloudSlots.test_deployment_maximum_eight_workers`
+- `CloudSlots.test_duplicate_key_not_copied_between_slots`
+- `CloudSlots.test_global_revision_all_routes_and_legacy_default`
+- `CloudSlots.test_only_fresh_owner_can_change_or_reveal_team_key`
+- `CloudSlots.test_parallel_start_and_team_edit_cannot_both_commit`
+- `CloudSlots.test_parallel_team_saves_use_one_revision`
+- `CloudSlots.test_reveal_never_returns_a_concurrent_replacement`
+- `CloudSlots.test_slot_and_revision_are_checked_before_reveal_or_write`
+- `CloudSlots.test_stale_route_revision_blocks_save_reveal_and_start`
+- `CloudSlots.test_start_concurrency_uses_positive_integers_within_worker_limit`
+- `CloudSlots.test_start_requires_default_even_with_team_key`
+- `CloudSlots.test_stopped_but_outstanding_turn_blocks_team_credentials`
+
+### `test_cloud_source.py`
+
+- `CloudCheckout.test_exact_historical_commit_yields_independent_patch_source_and_cleans_up`
+- `CloudCheckout.test_refuses_links_gitlinks_and_non_commit_objects`
+- `CloudCheckout.test_resource_limits_and_cleanup_on_caller_failure`
+- `CloudRegistry.test_changed_or_removed_pin_revokes_only_affected_leases`
+- `CloudRegistry.test_invalid_configuration_keeps_active_approval_intact`
+- `CloudRegistry.test_postgres_restart_keeps_same_workspace_revision`
+
+### `test_cloud_sponsor.py`
+
+- `Funding.test_builder_change_to_another_engineer_stops_before_spend`
+- `Funding.test_builder_charge_is_the_assigned_engineer`
+- `Funding.test_child_claim_cannot_switch_model_during_credential_load`
+- `Funding.test_inference_and_answer_keep_the_actual_operator_without_extra_sends`
+- `Funding.test_owner_grant_must_still_match_at_spend`
+- `Funding.test_preparing_claim_cannot_switch_to_a_colleague_in_the_same_sector`
+- `Funding.test_retirement_before_spend_is_unspent`
+- `Funding.test_sector_change_after_send_retains_usage_without_committing_reply`
+- `Funding.test_sector_change_before_spend_is_unspent`
+- `Funding.test_shared_funding_needs_a_member_and_cannot_fall_back`
+- `Funding.test_stopped_direct_replies_use_distinct_operators_in_the_same_sector`
+- `Funding.test_stopped_direct_reply_rechecks_the_exact_turn_before_spend`
+- `Funding.test_two_concurrent_members_share_one_sector_without_overwriting_identity`
+
+### `test_cloud_step_diagnostic.py`
+
+- `StepDiagnostic.test_arbitrary_legacy_result_does_not_become_a_diagnostic`
+- `StepDiagnostic.test_cutoff_output`
+- `StepDiagnostic.test_declined_output`
+- `StepDiagnostic.test_final_reply_failure_identifies_the_parent_not_the_private_check`
+- `StepDiagnostic.test_late_output`
+- `StepDiagnostic.test_private_timeout_does_not_retain_exception_text`
+- `StepDiagnostic.test_rate_limit_preserves_hold_and_unknown_usage`
+- `StepDiagnostic.test_rate_limit_with_measured_tokens_keeps_usage`
+- `StepDiagnostic.test_rate_limit_with_no_error_document`
+- `StepDiagnostic.test_same_model_private_check_is_not_the_final_reply`
+
+### `test_cloud_tools.py`
+
+- `MemoryTools.test_changed_roster_before_lookup_receipt_holds_the_first_send`
+- `MemoryTools.test_cross_language_retrieval_survives_restart_and_withdrawal`
+- `MemoryTools.test_four_calls_fund_two_lookups_and_two_answers`
+- `MemoryTools.test_last_two_calls_go_to_two_answers`
+- `MemoryTools.test_lost_followup_cannot_repeat_a_paid_lookup`
+- `MemoryTools.test_model_cannot_choose_someone_elses_scope`
+- `MemoryTools.test_no_tool_when_one_call_left`
+- `MemoryTools.test_old_workspace_interrupted_between_lookup_and_followup`
+- `MemoryTools.test_pacing_leaves_an_answer_in_the_last_ordinary_slot`
+- `MemoryTools.test_search_spans_two_receipts_and_records_a_scoped_continuation`
+- `MemoryTools.test_search_uses_decoded_length_for_escaped_unicode`
+- `MemoryTools.test_stop_before_followup`
+- `MemoryTools.test_three_calls_fund_one_lookup_and_two_answers`
+- `MemoryTools.test_waiting_conversation_gets_the_other_slot_before_dispatch`
+- `MemoryTools.test_withdrawal_after_continuation_keeps_usage_and_discards_copy`
+- `MemoryTools.test_withdrawal_before_continuation_stops_second_send`
+
+### `test_cloud_understand.py`
+
+- `Understanding.test_audio_is_inline_only`
+- `Understanding.test_audio_magic_and_legacy_mime_limits`
+- `Understanding.test_audio_stays_private_by_default`
+- `Understanding.test_authorized_text_primary_does_not_inherit_group_recording`
+- `Understanding.test_default_still_only`
+- `Understanding.test_different_provider_with_same_model_name_does_not_inherit_consent`
+- `Understanding.test_drop_during_upload`
+- `Understanding.test_effective_model_audio_at_consent`
+- `Understanding.test_effective_model_audio_queued_change`
+- `Understanding.test_effective_model_video_at_consent`
+- `Understanding.test_effective_model_video_queued_change`
+- `Understanding.test_failed_worker_upload_waits_for_owner_without_global_hold`
+- `Understanding.test_failed_worker_validation_holds_one_paid_analysis`
+- `Understanding.test_filtered_and_hidden_messages_expose_no_receipts`
+- `Understanding.test_group_changed_after_upload_has_no_paid_send`
+- `Understanding.test_group_per_recipient_media_and_receipts`
+- `Understanding.test_late_or_changed_consent_never_sends_original`
+- `Understanding.test_markers_are_observed_not_requested`
+- `Understanding.test_missing_frames_diagnostics_and_deletion_uncertain`
+- `Understanding.test_multiple_reads_sort_by_observed_time_and_metadata`
+- `Understanding.test_multiple_selected_clips_wait_for_distinct_turns`
+- `Understanding.test_older_request_without_recipient_pin_requires_fresh_permission`
+- `Understanding.test_private_removal_in_flight_charges_but_suppresses_answer`
+- `Understanding.test_provider_id_cannot_be_saved_in_member_reply`
+- `Understanding.test_route_changed_never_sends_original`
+- `Understanding.test_route_pin_changed_same_model_with_original_queued`
+- `Understanding.test_stop_while_uploading`
+- `Understanding.test_stopped_one_receipt_and_cleanup`
+- `Understanding.test_timeout_inference_cleanup_and_no_repost`
+- `Understanding.test_timeout_upload_not_repeated`
+- `Understanding.test_unknown_model_cannot_select_extra_spend`
+- `Understanding.test_worker_group_current_recipients`
+- `Understanding.test_worker_private_once`
+- `Understanding.test_worker_removal_in_flight_does_not_commit_or_replay`
+
+### `test_cloud_voice.py`
+
+- `Live.test_anam_takes_only_the_current_style_for_private_and_shared_calls`
+- `Live.test_call_sends_one_chat_message_immediately_even_when_stopped_and_no_echo`
+- `Live.test_directory_every_member_sees_current_manager_and_owner_chart_with_no_old_memory`
+- `Live.test_every_member_carries_their_own_habits_and_lessons_across_channels`
+- `Live.test_explicit_refresh_rotates_past_unreachable_hosts_without_faking_freshness`
+- `Live.test_final_capture_can_arrive_at_expiry_without_new_conversation`
+- `Live.test_greet_by_relationship_and_leave_reconnect_open_to_the_caller`
+- `Live.test_held_hire_closes_only_its_own_voice_request_across_workers`
+- `Live.test_live_sdk_function_schema_matches_execution_and_rejects_duplicate_keys`
+- `Live.test_meet_cannot_implicitly_turn_speech_into_studio_work`
+- `Live.test_meet_has_no_private_work_or_server_refresh_and_no_model_selected_member`
+- `Live.test_meet_reads_latest_habits_on_admission`
+- `Live.test_member_leaves_this_call_once_and_only_terminal_words_and_usage_can_follow`
+- `Live.test_mid_call_unicode_message_is_complete_searchable_and_still_unread_for_work`
+- `Live.test_new_dm_updates_running_private_call_once_without_triggering_speech`
+- `Live.test_newest_memory_and_team_lesson_visible_excluding_unrelated_private_notes`
+- `Live.test_no_meet_chat_delivery_and_no_personal_inbox_in_group`
+- `Live.test_no_unapproved_send_retries_or_other_member_tool_identity`
+- `Live.test_one_persisted_index_across_worker_direct_call_and_meet`
+- `Live.test_out_of_order_audio_preserves_who_said_what_through_restart_and_rejects_conflict`
+- `Live.test_oversized_tool_inputs_do_not_lose_the_voice_turn`
+- `Live.test_parallel_browser_tabs_one_speaker_and_one_followup_receipt`
+- `Live.test_private_explicit_quote_survives_live_delivery_and_redial`
+- `Live.test_private_voice_refresh_reads_paired_capacity_once_without_dispatch`
+- `Live.test_private_work_is_per_member_and_arrival_during_a_turn_waits_for_the_next`
+- `Live.test_private_work_uses_one_normal_turn_after_start_and_links_to_its_report`
+- `Live.test_promises_during_an_existing_turn_survive_restart_until_actually_seen`
+- `Live.test_reader_private_search_and_next_text_turn_share_personal_follow_up`
+- `Live.test_resume_voice_only_wakes_member_after_cooldown_without_extra_authorization`
+- `Live.test_retired_member_settles_usage_without_tools_or_new_speech`
+- `Live.test_running_owner_question_includes_chart_and_private_lookup_uses_current_reporting_path`
+- `Live.test_saving_a_note_and_requesting_work_leave_the_current_mood_alone`
+- `Live.test_simultaneous_dm_ack_and_later_speech_preserve_both_orders`
+- `Live.test_speaking_fades_and_delayed_transcript_does_not_jump_a_new_dm`
+- `Live.test_studio_to_voice_to_cold_text_and_another_call`
+- `Live.test_voice_assignment_wakes_one_member_without_advancing_routine_work`
+- `Live.test_voice_inbox_status_follows_the_private_receipt_across_redial`
+
+### `test_cohort_successor.py`
+
+- `CohortSuccessor.test_scheduled_tutorial_then_voluntary_repeat_and_withdrawal`
+
+### `test_department_funding.py`
+
+- `DepartmentFunding.test_explicit_actor_can_use_only_the_approved_child_after_placement`
+- `DepartmentFunding.test_independent_member_has_neither_blanket_nor_named_hosted_grants`
+- `DepartmentFunding.test_missing_default_does_not_try_another_credential`
+- `DepartmentFunding.test_only_explicit_member_routes_follow_new_labels_and_stale_approval_drops`
+- `DepartmentFunding.test_real_placement_and_hosted_dispatch_keep_seat_and_use_default_slot`
+- `DepartmentFunding.test_same_shared_slot_but_changed_department_interrupts_before_send`
+- `DepartmentFunding.test_vault_and_event_routes_cannot_be_named_by_a_new_department`
+
+### `test_department_sessions.py`
+
+- `DepartmentLimits.test_coordinator_can_plan_and_reassign_without_creating_or_resetting_limits`
+- `DepartmentLimits.test_corrupt_or_unbound_cap_fails_closed_and_owner_can_correct_it`
+- `DepartmentLimits.test_departure_and_return_cannot_restore_an_old_grant_even_during_launch`
+- `DepartmentLimits.test_independent_members_cannot_use_a_managed_team_cap`
+- `DepartmentLimits.test_legacy_allowance_rolls_forward_without_funding_a_new_department`
+- `DepartmentLimits.test_new_department_needs_a_limit_even_with_available_shared_funds`
+- `DepartmentLimits.test_new_external_binding_prevents_steering_without_refunding_a_live_task`
+- `DepartmentLimits.test_original_charge_stays_with_the_department_after_move_and_restart`
+- `DepartmentLimits.test_replacing_a_lead_during_review_needs_a_new_confirmation`
+- `DepartmentPortal.test_http_confirmation_tracks_current_lead_and_plain_unicode_keys`
+
+### `test_developer_fortnight.py`
+
+- `DeveloperFortnight.test_better_setup_fewer_returns`
+- `DeveloperFortnight.test_improved_returns`
+
+### `test_developer_outcomes.py`
+
+- `Cohorts.test_aster_adopts_then_rejects_a_failed_independent_repeat`
+
+### `test_engineering_pilot.py`
+
+- `Pilot.test_repair_verifies_locally_without_second_publication`
+
+### `test_engineering_revision.py`
+
+- `DraftRevision.test_base_move_cannot_advance_draft`
+- `DraftRevision.test_grant_unused_when_initial_commit_passes`
+- `DraftRevision.test_lost_ack_and_interrupted_page_two_reconcile_once`
+- `DraftRevision.test_missing_publication_is_held_without_another_dispatch`
+- `DraftRevision.test_no_standing_authority`
+- `DraftRevision.test_peer_changed_between_readback_pages`
+- `DraftRevision.test_peer_moved_before_revision`
+- `DraftRevision.test_permission_withdrawn_during_preflight`
+- `DraftRevision.test_permission_withdrawn_immediately_before_ref_swap`
+- `DraftRevision.test_scoped_fast_forward_and_fresh_results`
+
+### `test_engineering_search.py`
+
+- `AdaptivePilot.test_real_negative_reproduction_and_repair_from_later_ci`
+- `AdaptivePilot.test_visible_padded_input_changes_first_edit_and_avoids_unused_grant`
+
+### `test_expense_reconciliation.py`
+
+- `Reconciliation.test_new_price_before_send`
+- `Reconciliation.test_new_price_mid_answer`
+- `Reconciliation.test_reported_prices_are_private_and_only_guard_relevant_questions`
+
+### `test_external_worker.py`
+
+- `ExternalWorker.test_busy_actor_and_slow_dispatch_do_not_starve_or_duplicate_work`
+- `ExternalWorker.test_changed_pin_after_reservation_prevents_identity_request`
+- `ExternalWorker.test_expired_reservation_recovered_once_while_stopped`
+- `ExternalWorker.test_expired_review_held_without_reading_credentials_again`
+- `ExternalWorker.test_idle_stopped_and_ungranted_need_only_the_scheduler_read`
+- `ExternalWorker.test_inspection_failure_is_isolated_from_another_ledger`
+- `ExternalWorker.test_no_credential_reads_on_stale_pin_or_provider_wait`
+- `ExternalWorker.test_one_failed_worker_does_not_interrupt_peers_or_retry_an_ambiguous_send`
+- `ExternalWorker.test_recheck_authorization_after_identity_before_submission`
+- `ExternalWorker.test_revoked_review_held_without_reading_credentials_again`
+- `ExternalWorker.test_stop_settles_queued_jobs_without_dispatch`
+- `ExternalWorker.test_three_real_ledgers_and_exhausted_read_grant`
+
+### `test_generated_tool_turn.py`
+
+- `Demonstration.test_run_repairs_by_keeping_release_after_negative_revision`
+- `Hosted.test_authored_wat_and_tests_go_through_actual_worker_schema`
+- `Hosted.test_group_turn_does_not_disclose_private_or_authoring_material`
+- `Hosted.test_hosted_lookup_and_exact_revision_without_author_test_cases`
+- `Hosted.test_large_output_receipt_bound_to_caller_and_withdrawal`
+- `Hosted.test_no_unoffered_or_cross_member_source_access`
+- `Hosted.test_upstream_manager_inspects_source_and_requests_revision`
+- `Hosted.test_withdrawal_at_paid_second_call_drops_stale_use`
+
+### `test_github_pages.py`
+
+- `Pages.test_draft_holds_on_partial_evidence_then_uses_page_two_after_restart`
+- `Pages.test_exact_draft_rechecked_after_multipage_failure`
+- `Pages.test_missing_final_read_rechecks_the_whole_suite_after_restart`
+- `Pages.test_moved_head_cannot_certify_a_multipage_pass`
+- `Pages.test_page_two_timeout_leaves_unconfirmed_and_rechecks_same_draft_after_restart`
+- `Pages.test_unchanged_draft_can_still_use_failure_at_end_of_page_three`
+- `Pages.test_withdrawn_permission_between_pages_blocks_next_request`
+
+### `test_group_vote_batch.py`
+
+- `VoteBatch.test_duplicate_vote_preserves_independent_owner_answer`
+- `VoteBatch.test_final_vote_concludes_once_and_prior_packet_stays_stale`
+- `VoteBatch.test_membership_change_even_when_voter_stays_in_room`
+- `VoteBatch.test_new_post_between_votes_still_requires_fresh_agreement`
+- `VoteBatch.test_other_failed_delivery_is_still_reported`
+- `VoteBatch.test_repeats_do_not_expand_message_limit`
+- `VoteBatch.test_unrelated_room_gets_its_own_vote`
+- `VoteBatch.test_vote_already_saved_outside_the_batch_is_still_rejected`
+
+### `test_hosted_enrollment.py`
+
+- `Hosting.test_changed_enrollment_before_and_after`
+- `Hosting.test_expiry_at_commit`
+- `Hosting.test_paused_profiles_and_cold_receipt`
+- `Hosting.test_read_only_and_viewer`
+- `Hosting.test_reader_and_preview_change`
+- `Hosting.test_released_lease_and_concurrent_rollover`
+- `Hosting.test_stopped_host_and_revocation`
+
+### `test_idle_maintenance.py`
+
+- `IdleMaintenance.test_connected_inbox_checks_on_startup_and_when_due`
+- `IdleMaintenance.test_creation_request_wakes_mail_without_a_connected_inbox`
+- `IdleMaintenance.test_failed_queue_check_preserves_poll_and_skips_other_empty_queues`
+- `IdleMaintenance.test_idle_after_initial_configuration_only_runs_monitors_on_heartbeat`
+- `IdleMaintenance.test_mail_deadline_crossed_between_snapshot_and_dispatch`
+- `IdleMaintenance.test_stop_still_reconciles_an_expired_session_without_resend`
+
+### `test_independent_voice.py`
+
+- `IndependentVoice.test_independent_calls_need_both_consents_and_shared_funding`
+- `IndependentVoice.test_private_followup_reaches_the_original_worker_and_returns_to_the_same_call`
+
+### `test_independent_voice_mail.py`
+
+- `VoiceMail.test_previous_private_call_speech_returns_to_its_worker_only`
+- `VoiceMail.test_private_call_to_signed_reply_and_back_with_worker_memory`
+
+### `test_library_citations.py`
+
+- `Composer.test_catalog_change_precedes_direct_registration_and_meet_queue`
+- `Composer.test_supported_steer_rechecks_before_enqueuing_then_deduplicates`
+
+### `test_meet_dialogue.py`
+
+- `Running.test_group_question_does_not_request_personal_dialogue`
+- `Running.test_no_other_member_speech`
+- `Running.test_rejoin_reveals_no_prior_or_new_visit_speech`
+- `Running.test_restricted_history_does_not_add_transcript`
+- `Running.test_voice_continues_while_replying`
+- `Stopped.test_chat_burst_keeps_current_exchange_within_window`
+- `Stopped.test_context_survives_many_new_results`
+- `Stopped.test_legacy_private_voice_correction_still_cancels`
+- `Stopped.test_legacy_speaker_correction_still_cancels`
+- `Stopped.test_legacy_withdrawn_line_still_cancels`
+- `Stopped.test_new_result_does_not_displace_personal_lookup`
+- `Stopped.test_real_relay_holds_partial_then_replies_before_departure`
+- `Stopped.test_stale_heartbeat_has_no_current_speech`
+- `Stopped.test_voice_continues_before_send`
+- `Stopped.test_voice_continues_on_same_topic`
+- `Stopped.test_voice_continues_while_replying`
+
+### `test_meet_duplex.py`
+
+- `Duplex.test_private_start_has_recent_chat_and_quiet_update_carries_new_message_once`
+
+### `test_meet_queue.py`
+
+- `MeetQueue.test_reply_including_an_earlier_chat_only_question_stays_out_of_meet`
+- `MeetQueue.test_stale_visit_before_first_call_still_saves_the_dm`
+- `MeetQueue.test_stopped_direct_dm_keeps_its_separate_private_reply`
+
+### `test_meet_stage.py`
+
+- `Visit.test_each_visible_camera_notices_a_turn_once_and_clears_it_on_stop`
+- `Visit.test_gestures_follow_separate_cameras_during_concurrent_presentations`
+- `Visit.test_only_played_audio_drives_levels_under_the_same_authorized_lease`
+- `Visit.test_pcm_uses_the_queue_not_the_quiet_tail_and_never_replays_on_stop`
+- `Visit.test_playout_uses_the_current_sound_at_different_volumes`
+- `Visit.test_refreshes_keep_the_time_of_the_participants_turn`
+
+### `test_meet_text.py`
+
+- `MeetText.test_explicit_speaker_question_in_spanish_still_rechecks_a_first_name`
+- `MeetText.test_explicit_speaker_question_still_rechecks_a_first_name`
+- `MeetText.test_first_name_before_send_does_not_cancel_a_private_answer`
+- `MeetText.test_first_name_during_lookup_answer_does_not_block_later_mail`
+- `MeetText.test_named_person_still_rechecks_a_first_name`
+- `MeetText.test_recalled_meet_quote_keeps_its_own_source_check`
+- `MeetText.test_request_to_speak_is_independent_of_a_participant_name`
+- `MeetText.test_semantic_match_also_keeps_its_own_source_check`
+- `MeetText.test_splitting_one_line_across_two_speakers_still_interrupts`
+- `MeetText.test_visible_speaker_correction_still_interrupts`
+- `MeetText.test_visible_speaker_removal_still_interrupts`
+- `MeetText.test_voice_identification_rechecks_a_first_name`
+
+### `test_member_schedule.py`
+
+- `MemberSchedule.test_owner_messages_on_every_page_only_for_editable_members`
+
+### `test_operations.py`
+
+- `Rollouts.test_candidate_change_during_decision_or_after_queue_cannot_cross_the_pin`
+- `Rollouts.test_controller_declared_unknown_is_charged_without_inventing_success`
+- `Rollouts.test_crash_retains_confirmed_stages_and_expired_lease_never_redispatches`
+- `Rollouts.test_disabled_and_invalid_deployments_never_expose_or_touch_nodes`
+- `Rollouts.test_either_unhealthy_slot_blocks_fresh_and_stale_decisions_without_a_claim`
+- `Rollouts.test_exact_non_engineering_member_can_choose_or_decline_without_editing_the_plan`
+- `Rollouts.test_exact_scope_survives_only_the_approved_registrations`
+- `Rollouts.test_exhausted_budget_offers_no_more_changes_for_the_pair`
+- `Rollouts.test_expired_dispatch_after_replacement_reports_unconfirmed_outcome_to_owner`
+- `Rollouts.test_fleet_gap_during_isolation_does_not_block_checked_rollback`
+- `Rollouts.test_health_expiring_after_preflight_blocks_drain`
+- `Rollouts.test_manager_change_does_not_transfer_a_queued_rollout`
+- `Rollouts.test_plan_withdrawal_between_preflight_and_drain_prevents_launch`
+- `Rollouts.test_queued_rollout_rechecks_health_before_starting_the_controller`
+- `Rollouts.test_replacement_after_drain_still_blocks_a_change`
+- `Rollouts.test_retirement_after_rollback_refusal_keeps_single_notice_until_reconciliation`
+- `Rollouts.test_retirement_after_verified_rollout_needs_no_owner_notice`
+- `Rollouts.test_retirement_during_drain_surfaces_owner_notice_without_transferring_access`
+- `Rollouts.test_revocation_after_drain_holds_pair_instead_of_applying`
+- `Rollouts.test_shutdown_and_pinned_api_epoch_are_rechecked`
+- `Rollouts.test_shutdown_during_lease_cannot_start_a_change`
+- `Rollouts.test_standby_cannot_hold_a_valid_rollout`
+- `Rollouts.test_stop_after_preflight_prevents_drain`
+- `Rollouts.test_success_is_verified_after_traffic_and_no_second_worker_can_launch`
+- `Rollouts.test_uncertain_primary_holds_the_standby_even_for_a_separate_permission`
+- `Rollouts.test_unknown_delivery_is_not_retried_and_needs_operator_proof_to_release_pair`
+- `Rollouts.test_unresolved_notice_stays_visible_ahead_of_newer_projects_after_plan_removal`
+- `Rollouts.test_verified_rollback_records_real_cost_and_failed_candidate`
+
+### `test_operator_voice.py`
+
+- `OperatorVoice.test_vault_approval_cannot_expand_to_new_operator`
+
+### `test_ops_maintenance.py`
+
+- `LocalAutomatic.test_two_outages_one_grant_and_independent_retry`
+- `Refusals.test_coincident_recovery_prevents_restart`
+- `Refusals.test_different_failure_does_not_select_alternate`
+- `Refusals.test_edited_mandate_after_preflight_leaves_primary_untouched`
+- `Refusals.test_failure_of_both_services_never_triggers_recovery`
+- `Refusals.test_grant_is_visible_to_scheduler_only`
+- `Refusals.test_lost_change_receipt_holds_pair_and_funds`
+- `Refusals.test_lost_restart_receipt_does_not_restore_traffic_or_relaunch`
+- `Refusals.test_manifest_change_after_drain_blocks_application_and_retry`
+- `Refusals.test_new_notice_after_recovery_and_hard_stop_after_two`
+- `Refusals.test_no_authority_from_operator_or_older_permit`
+- `Refusals.test_policy_edit_expiry_and_registration_change`
+- `Refusals.test_remaining_lifetime_budget_must_cover_retry`
+- `Refusals.test_restart_requires_independent_offline_evidence`
+- `Refusals.test_rollout_and_retry_share_the_daily_budget`
+- `Refusals.test_stop_or_revocation_prevents_work`
+- `Refusals.test_unknown_becomes_confirmed_failure_on_an_existing_incident`
+- `Refusals.test_unknown_or_stale_telemetry_is_not_a_crash`
+
+### `test_ops_pilot.py`
+
+- `LocalMaintenance.test_active_incident_clears_only_after_service_restart`
+- `LocalMaintenance.test_fresh_isolated_workspace_and_no_provider_turns`
+- `LocalMaintenance.test_grants_and_confirmed_step_replay_use_only_two_claims`
+- `LocalMaintenance.test_same_developer_queries_measure_real_sqlite_work_and_space`
+- `LocalMaintenance.test_wrong_hash_cannot_pass_a_successful_http_response`
+
+### `test_org_access.py`
+
+- `MemberAccess.test_autonomous_allocation_uses_existing_handoff_and_preserves_exact_scope`
+- `MemberAccess.test_cold_http_owner_then_no_message_worker_and_reopened_owner_receipt`
+- `MemberAccess.test_departed_grantee_does_not_get_an_invented_pause_receipt`
+- `MemberAccess.test_dispatching_rpc_pause_is_held_to_allow_verified_rollback`
+- `MemberAccess.test_group_lookup_never_offers_private_permission_changes`
+- `MemberAccess.test_managed_member_receives_the_same_read_only_answer_after_ack_loss`
+- `MemberAccess.test_no_implicit_pause_by_guessing_a_valid_id`
+- `MemberAccess.test_one_page_can_only_authorize_its_own_visible_ids`
+- `MemberAccess.test_owner_replacement_during_the_paid_answer_cannot_be_paused`
+- `MemberAccess.test_pause_stops_pending_dispatch_and_retains_reservation_until_settlement`
+- `MemberAccess.test_private_patch_approval_cannot_imply_publication_and_pause_expires_its_queue`
+- `MemberAccess.test_private_staff_reply_survives_unrelated_revocation`
+- `MemberAccess.test_revoke_before_access_continuation_stops_the_send`
+- `MemberAccess.test_revoke_during_access_continuation_keeps_usage_only`
+- `MemberAccess.test_stop_between_lookup_and_decision_prevents_pause`
+
+### `test_org_access_decisions.py`
+
+- `AccessDecisions.test_budget_hold_keeps_the_owner_question`
+- `AccessDecisions.test_departure_and_private_answer_stay_out_of_the_aster_question`
+- `AccessDecisions.test_distinct_clauses_in_decisions_use_the_same_punctuation_rules`
+- `AccessDecisions.test_draft_waiting_for_review_never_becomes_an_approved_decision_claim`
+- `AccessDecisions.test_invalid_study_does_not_suppress_a_separate_question`
+- `AccessDecisions.test_mixed_claim_and_question_still_cannot_reach_aster`
+- `AccessDecisions.test_private_words_in_other_words_do_not_hold_a_separate_question`
+- `AccessDecisions.test_queued_writes_never_become_completed_decision_claims`
+- `AccessDecisions.test_refused_task_labels_only_the_selected_study_and_rollout`
+- `AccessDecisions.test_rollout_removed_during_inference_cannot_run`
+- `AccessDecisions.test_short_private_answer_does_not_swallow_a_queued_decision`
+- `AccessDecisions.test_stale_public_approval_keeps_only_the_independent_question`
+
+### `test_org_active_history.py`
+
+- `ActiveChanges.test_before_first_commit`
+- `ActiveChanges.test_before_first_send`
+- `ActiveHistory.test_batched_dm_and_colleague_question_do_not_mix`
+- `ActiveHistory.test_batched_dm_and_new_group_post_do_not_mix`
+- `ActiveHistory.test_cold_worker_keeps_a_middle_statement_without_an_extra_call`
+- `ActiveHistory.test_exact_recall_recovers_original_speaker`
+- `ActiveHistory.test_natural_topic_can_recall_without_an_explicit_id`
+- `ActiveHistory.test_newly_recalled_source_checked_before_commit`
+- `ActiveHistory.test_newly_recalled_source_checked_before_followup_send`
+- `ActiveHistory.test_on_demand_review_quote_carries_its_source_to_new_memory`
+- `ActiveHistory.test_shared_room_does_not_gain_private_history_or_exact_lookup`
+- `ActiveHistory.test_spoken_statement_and_typed_correction_hide_superseded_detail`
+- `ActiveHistory.test_task_requested_in_meet_cannot_recall_private_dialogue`
+- `ActiveHistory.test_task_requested_in_private_call_has_one_anchored_response`
+- `ActiveHistory.test_unread_correction_is_present_only_in_current_mail`
+- `ActiveHistory.test_unrelated_arrival_does_not_discard_paid_reply`
+
+### `test_org_activity.py`
+
+- `Activity.test_coding_outcome_tracks_checked_patch_and_owner_decision`
+- `Activity.test_hosted_job_requires_the_exact_approved_registration`
+
+### `test_org_agenda.py`
+
+- `AgendaTests.test_scheduled_reader_wakes_after_early_mail_then_passes`
+
+### `test_org_agent_history.py`
+
+- `Mixed.test_legacy_start_only_and_current_only_preference`
+
+### `test_org_agent_library.py`
+
+- `Legacy.test_start_without_shared_resources_current_only_and_hosted_actor`
+
+### `test_org_allocations.py`
+
+- `Allocation.test_an_amendment_cannot_move_required_runs_to_new_subjects`
+- `Allocation.test_assignment_cannot_lose_an_allocation_on_an_unrelated_edit`
+- `Allocation.test_independent_manager_sets_terms_before_compute`
+- `Allocation.test_measure_actual_distinct_executions_and_reopen`
+- `Allocation.test_omission_never_infers_reading_and_edits_keep_explicit_null`
+- `Allocation.test_partial_historical_approval_uses_original_receipts_and_one_owner_decision`
+
+### `test_org_approval_delivery.py`
+
+- `ApprovalDelivery.test_backlog_delegate`
+- `ApprovalDelivery.test_backlog_owner`
+- `ApprovalDelivery.test_bound_delegate_limit`
+- `ApprovalDelivery.test_bound_delegate_limit_with_reversed_questions`
+- `ApprovalDelivery.test_bound_owner_limit`
+- `ApprovalDelivery.test_existing_private_answer_has_one_failure_receipt`
+- `ApprovalDelivery.test_one_delegated_question_and_its_handoff_in_one_dm`
+- `ApprovalDelivery.test_one_dm_gets_its_handoff_failure_without_a_second_alert`
+- `ApprovalDelivery.test_successful_handoffs_do_not_add_a_receipt`
+- `ApprovalDelivery.test_unavailable_contact_does_not_change_aster_decision_or_repeat_failure`
+
+### `test_org_approval_receipts.py`
+
+- `ApprovalReceipts.test_decider_sees_actual_outcome_before_a_question_that_assumes_success`
+- `ApprovalReceipts.test_duplicate_guide_never_swallows_a_decision_or_repeats_an_accepted_task`
+- `ApprovalReceipts.test_long_delegated_question_does_not_displace_the_private_answer`
+- `ApprovalReceipts.test_mixed_claim_and_single_dm_do_not_create_a_decision`
+- `ApprovalReceipts.test_multiline_private_answer_is_not_repeated_under_owner_question`
+- `ApprovalReceipts.test_offered_but_unused_task_does_not_drop_a_private_answer`
+- `ApprovalReceipts.test_refused_execution_skips_other_proposals_and_reports_both_outcomes`
+- `ApprovalReceipts.test_single_dm_and_held_skill`
+- `ApprovalReceipts.test_standalone_questions_keep_language_and_version_punctuation`
+- `ApprovalReceipts.test_task_itself_exceeds_allowance`
+- `ApprovalReceipts.test_unavailable_contribution`
+- `ApprovalReceipts.test_unrelated_delivery_failure_does_not_forward_private_answer`
+
+### `test_org_arrival_recall.py`
+
+- `Recall.test_changed_current_only_preference_blocks_recall_including_the_new_message`
+
+### `test_org_assembly_review.py`
+
+- `TeamReview.test_claim_requires_single_authorized_live_turn`
+- `TeamReview.test_demotion_returns_open_referral_to_aster_for_fresh_assessment`
+- `TeamReview.test_independent_manager_cannot_receive_or_keep_a_hosted_referral`
+- `TeamReview.test_lost_reply_waits_for_an_explicit_new_request`
+- `TeamReview.test_new_arrival_before_dispatch_cancels_an_unspent_offer`
+- `TeamReview.test_new_arrival_in_flight_requires_a_fresh_chart`
+- `TeamReview.test_new_owner_question_before_send_keeps_application_pending`
+- `TeamReview.test_older_invitation_submitted_after_newer_review`
+- `TeamReview.test_only_active_assembly_and_available_coordinator`
+- `TeamReview.test_owner_first_then_explicit_ordinary_review_and_reconsideration`
+- `TeamReview.test_reconsideration_can_move_an_independent_member_without_changing_identity`
+- `TeamReview.test_request_and_verified_work_are_visible_during_the_actual_chart_review`
+- `TeamReview.test_staffing_paused_after_dispatch_keeps_the_original_team`
+- `TeamReview.test_stop_after_dispatch_suppresses_application_and_repeat`
+- `TeamReview.test_stop_prevents_dispatch_and_drops_old_explicit_request`
+- `TeamReview.test_unchanged_manager_keeps_the_same_referral`
+- `TeamReview.test_withdrawn_measured_credit_invalidates_the_whole_offer`
+- `TeamReview.test_worker_chooses_roles_may_defer_and_does_not_inherit_credit`
+
+### `test_org_attendance.py`
+
+- `Attendance.test_a_manager_following_up_for_the_owner_does_not_create_a_private_alert`
+- `Attendance.test_a_second_room_already_waiting_keeps_its_wake_after_a_hold`
+- `Attendance.test_another_private_voice_check_only_after_the_first_result`
+- `Attendance.test_calendar_reissue_waits_for_queued_message_then_allows_unrelated_status`
+- `Attendance.test_calendar_replacement_during_the_owner_leave_turn_cannot_allow_readmission`
+- `Attendance.test_cancelled_or_stale_return_does_not_accelerate_unrelated_work`
+- `Attendance.test_current_status_and_unrelated_answer_survive_departure`
+- `Attendance.test_declined_return_persists_on_calendar_reissue_until_invited_back`
+- `Attendance.test_departure_reaches_the_colleague_who_requested_a_status_update`
+- `Attendance.test_disruption_is_a_choice_on_one_paced_turn_and_peers_are_visible`
+- `Attendance.test_distinct_attendance_checks_accept_the_same_current_status`
+- `Attendance.test_duplicate_hire_cannot_roll_back_a_private_departure`
+- `Attendance.test_earlier_group_cannot_reverse_newer_owner_return`
+- `Attendance.test_fresh_owner_group_check_after_completed_report`
+- `Attendance.test_group_hold_discloses_unlaunched_work_without_personnel_details`
+- `Attendance.test_group_leave_keeps_the_refused_task_and_demo_answer`
+- `Attendance.test_group_leave_survives_a_separate_hold_without_private_staffing_details`
+- `Attendance.test_group_leave_then_late_disconnect_and_restart`
+- `Attendance.test_group_status_and_coaching_keep_the_refused_task_and_demo_answer`
+- `Attendance.test_held_replacement_cannot_roll_back_a_private_departure`
+- `Attendance.test_late_leave_still_protects_privacy`
+- `Attendance.test_later_question_does_not_renew_superseded_attendance_command`
+- `Attendance.test_meet_dm_does_not_replace_a_separate_answer_to_a_colleague`
+- `Attendance.test_new_calendar_id_while_processing_leave_outlives_first_invitation`
+- `Attendance.test_new_owner_dm_supersedes_a_pending_return_but_removal_alone_cannot`
+- `Attendance.test_older_group_leave_and_later_role_do_not_reverse_owner_rejoin`
+- `Attendance.test_one_status_check_cannot_generate_two_replies_by_changing_the_text`
+- `Attendance.test_privacy_request_wins_during_agent_decision`
+- `Attendance.test_privacy_survives_admission_and_speaker_return_but_not_later_owner_reversal`
+- `Attendance.test_private_arrival_during_a_rejected_group_proposal_wakes_immediately`
+- `Attendance.test_private_attendance_reply_does_not_capture_an_unrelated_owner_answer`
+- `Attendance.test_private_request_then_rejoin_uses_new_ticket_and_keeps_original_cutoff`
+- `Attendance.test_reconnection_decision_expired_in_flight_does_not_repeat_after_poll`
+- `Attendance.test_refused_task_after_succession_stays_off_separate_status_reply`
+- `Attendance.test_reissued_calendar_item_keeps_a_pending_leave_but_not_old_entry_authority`
+- `Attendance.test_split_owner_requests_get_separate_receipts_in_one_turn`
+- `Attendance.test_status_answer_describes_departure_after_deciding_against_a_return`
+- `Attendance.test_status_with_zero_change_id_answers_the_other_dm_once`
+- `Attendance.test_tag_during_a_rejected_group_proposal_wakes_immediately`
+- `Attendance.test_unlaunched_review_is_disclosed_without_a_separate_approval_signal`
+- `Attendance.test_unmatched_status_with_multiple_questions_defers_instead_of_guessing`
+
+### `test_org_candidates.py`
+
+- `Candidates.test_departed_reviewer_returns_to_aster_without_transferring_the_offer`
+- `Candidates.test_duplicate_role_and_capacity_loss_hold_placement_without_binding`
+- `Candidates.test_intake_cannot_supply_an_actor_authority_credentials_or_history`
+- `Candidates.test_manager_may_decline_but_not_claim_or_elevate_a_seat`
+- `Candidates.test_permission_cooldown_and_uncertain_dispatch_are_rechecked_at_review`
+- `Candidates.test_private_referral_and_manager_chosen_role_commit_once_across_restarts`
+- `Candidates.test_review_profile_accepts_project_evidence_and_omits_personal_contact`
+- `Candidates.test_rollback_preserves_referral_and_declining_the_next_ticket_is_independent`
+- `Candidates.test_submission_and_repeat_create_no_identity_or_turn_and_offer_only_to_aster`
+- `Placement.test_failed_placement_leaves_independent_owner_dm_pending`
+- `Placement.test_manager_places_a_new_member_after_referral`
+- `Placement.test_placement_obeys_disabled_staffing`
+- `Placement.test_placement_obeys_stop_in_flight`
+
+### `test_org_chat.py`
+
+- `Chats.test_agent_opens_group_and_returns_checked_answer_to_the_owners_question`
+- `Chats.test_blocked_copy_gets_a_private_engineering_answer_via_its_manager`
+- `Chats.test_community_member_can_reply_without_disclosing_private_context`
+- `Chats.test_cross_team_staff_exchange_stays_in_group_and_private_messages_stay_private`
+- `Chats.test_group_and_private_drafts_stay_on_the_latest_visible_answer_only`
+- `Chats.test_group_invitation_allows_a_deliberate_read_and_a_later_reply`
+- `Chats.test_manager_creates_group_and_another_manager_enlarges_and_replies`
+- `Chats.test_old_report_is_labeled_as_activity_without_guessing_a_reply_id`
+- `Chats.test_owner_group_tag_targets_staff_and_uses_a_separate_public_answer`
+- `Chats.test_remove_during_preparation_and_in_flight`
+- `Chats.test_reply_ids_and_conversation_survive_concurrent_mail_retry_and_restart`
+- `Chats.test_second_group_and_a_dm_back_to_the_asker_do_not_lose_the_owners_answer`
+- `Chats.test_staff_cannot_edit_membership_or_reply_after_leaving`
+- `Chats.test_staff_relay_only_to_manager_and_next_turn_keeps_both_sides`
+- `Chats.test_undelivered_handoff_corrects_group_answer_and_drops_its_proposed_memory`
+
+### `test_org_chat_cleanup.py`
+
+- `InboxNoise.test_count_and_translated_assignment_in_an_existing_room`
+- `InboxNoise.test_empty_message_slot_preserves_a_direct_count_answer`
+- `InboxNoise.test_independent_assignment_without_sentence_punctuation`
+- `InboxNoise.test_interrupted_provisioning_is_not_a_request_for_help`
+- `InboxNoise.test_local_count_cannot_open_a_poll_or_swallow_an_unrelated_assignment`
+- `InboxNoise.test_local_count_uses_the_question_language_when_a_poll_is_refused`
+- `InboxNoise.test_mixed_request_delivers_an_independent_build_check_and_returns_to_the_owner`
+- `InboxNoise.test_owner_asks_for_counts_and_tagged_survey_never_wakes_the_leads`
+- `InboxNoise.test_owner_setup_request_stays_quiet_until_access_changes_without_swallowing_real_work`
+- `InboxNoise.test_provider_state_is_not_a_request_for_a_new_survey`
+- `InboxNoise.test_shared_conversational_phrase_is_not_a_request_for_a_group`
+- `InboxNoise.test_simple_confirmation_is_not_a_second_task`
+- `InboxNoise.test_single_dm_with_two_requests_keeps_the_count_and_the_technical_handoff`
+- `InboxNoise.test_translated_assignment_can_name_the_requested_recipients_without_repeating_the_question`
+
+### `test_org_checkins.py`
+
+- `Support.test_blocker_reaches_the_right_manager_when_older_than_the_top_four_projects`
+- `Support.test_idle_overview_uses_one_spare_turn_and_preserves_the_regular_schedule`
+- `Support.test_later_assignment_cannot_be_named_as_the_cause_of_an_older_blocker`
+- `Support.test_low_capacity_and_nearby_manager_turn_never_buy_an_extra_check`
+- `Support.test_preparation_must_still_match_all_reports`
+- `Support.test_priority_owner_turn_wins_and_real_activity_is_owner_only`
+- `Support.test_resolution_during_inference_preserves_usage_but_cancels_obsolete_followup`
+- `Support.test_resolved_before_continuation_costs_only_the_confirmed_lookup`
+- `Support.test_search_continuation_remains_one_operational_check`
+- `Support.test_staggered_teams_get_one_overview_and_quiet_descendants_roll_up`
+- `Support.test_stop_cooldown_current_activity_and_member_holds_are_respected`
+
+### `test_org_ci_followup.py`
+
+- `Followup.test_accepting_original_locally_does_not_certify_remote_checks`
+- `Followup.test_changed_draft_before_review_and_restoring_it_cannot_revive_the_offer`
+- `Followup.test_changed_scope_or_source_before_a_model_call_does_not_spend`
+- `Followup.test_decline_deduplicates_repeated_poll_and_cannot_be_reopened`
+- `Followup.test_explicit_revision_of_private_case_cannot_inherit_original_publication`
+- `Followup.test_failed_private_repair_honours_one_attempt_and_never_requeues`
+- `Followup.test_fresh_ci_review_returns_after_a_newer_team_proposal_is_declined`
+- `Followup.test_full_private_job_headroom_required_before_review_can_commit`
+- `Followup.test_grant_revocation_before_dispatch_cancels_without_an_extra_charge`
+- `Followup.test_green_check_during_independent_review_cannot_queue`
+- `Followup.test_incomplete_cancelled_pending_or_changed_base_cannot_trigger`
+- `Followup.test_lost_paid_review_needs_explicit_resume_and_deduplicates`
+- `Followup.test_no_retroactive_access_for_a_new_private_grant`
+- `Followup.test_no_review_from_an_expired_check_observation`
+- `Followup.test_no_vm_spend_on_unchanged_failing_patch`
+- `Followup.test_owner_requests_revision_during_review_holds_both_receipts`
+- `Followup.test_owner_revision_supersedes_the_private_proposal`
+- `Followup.test_private_grant_revocation_after_work_begins_stops_before_another_sandbox`
+- `Followup.test_private_repair_uses_fresh_budget_and_review_without_publication`
+- `Followup.test_revoke_original_grant_holds_both_receipts`
+- `Followup.test_stop_and_start_retire_the_old_proposal`
+- `Followup.test_teammates_private_grant_cannot_follow_up_on_my_draft`
+- `Followup.test_unknown_original_waits_for_exact_read_only_reconciliation`
+- `Followup.test_unsettled_or_mismatched_publication_proof_cannot_be_reused`
+
+### `test_org_clean_start.py`
+
+- `CleanStart.test_active_call_and_lease_cannot_be_dropped`
+- `CleanStart.test_arrival_ddl_does_not_import_unrelated_tables_or_triggers`
+- `CleanStart.test_boundary_rechecks_and_pending_correspondence`
+- `CleanStart.test_claims_and_contact_numbers_are_never_reused`
+- `CleanStart.test_compute_limits_and_old_observations`
+- `CleanStart.test_host_and_grant_pins_survive_without_reviving_old_access`
+- `CleanStart.test_inbox_choice_is_queued_even_before_dispatch`
+- `CleanStart.test_managed_limits_withdrawn_sources_and_delayed_peak`
+- `CleanStart.test_old_study_costs_are_not_silently_forgotten`
+- `CleanStart.test_operator_inventory_stays_sealed_under_the_original_identity`
+- `CleanStart.test_real_roster_and_application_stamp_survive_placement`
+- `CleanStart.test_revoked_portable_access_keeps_publication_idempotent`
+- `CleanStart.test_settings_and_no_previous_team_output`
+- `CleanStart.test_settings_are_bound_to_the_original_identity`
+- `CleanStart.test_stale_paid_attempt_keeps_resume_and_limit`
+- `CleanStart.test_stopped_is_necessary_but_does_not_cancel_open_work`
+- `CleanStart.test_voice_accounting_preserves_missing_usage_but_never_transcripts`
+
+### `test_org_coding_arrivals.py`
+
+- `AssignedEngineer.test_changed_worker_after_claim_cannot_open_a_paid_turn`
+- `AssignedEngineer.test_failed_draft_review_skips_mailbox_lead_after_restart`
+- `AssignedEngineer.test_filter_before_shortlist_and_avoid_self_review`
+- `AssignedEngineer.test_last_builder_leaves_before_submission_no_claim`
+- `AssignedEngineer.test_last_builder_leaves_during_review_wait_for_another_hosted_builder`
+- `AssignedEngineer.test_mailbox_staff_cannot_build_for_the_only_reviewer`
+- `AssignedEngineer.test_no_retarget_of_previously_issued_private_grant`
+- `AssignedEngineer.test_only_independent_engineer_refuses_before_assignment`
+- `AssignedEngineer.test_only_mailbox_manager_offers_no_private_review`
+- `AssignedEngineer.test_preserves_staff_priority_and_separate_reviewer`
+- `AssignedEngineer.test_prior_queued_selection_is_stale_before_checkout_and_can_be_reassigned`
+- `AssignedEngineer.test_reader_after_queue_prevents_pickup_until_available_again`
+- `AssignedEngineer.test_reader_after_reservation_blocks_the_first_paid_request`
+- `AssignedEngineer.test_signed_visitor_does_not_displace_hosted_lead`
+- `AssignedEngineer.test_simultaneous_invitation_and_review_cannot_assign_a_reader`
+- `AssignedEngineer.test_two_hosted_managers_can_review_and_build_separately`
+
+### `test_org_cohorts.py`
+
+- `HostedBudget.test_two_week_developer_goal_across_restarts_joined_before_start_confirmed_free_after_close`
+
+### `test_org_compute.py`
+
+- `NumericTrials.test_cache_has_one_origin_one_memory_and_fixed_expiry_across_restart`
+- `NumericTrials.test_complete_validated_vector_in_dashboard_member_memory_and_reuse`
+- `NumericTrials.test_exact_day_expires_and_repeated_turn_never_requeues`
+- `NumericTrials.test_failed_late_stopped_and_unclaimed_have_no_measurements`
+- `NumericTrials.test_fine_decimal_output_does_not_become_zero_or_lose_its_fraction`
+- `NumericTrials.test_fixed_benchmark_rejects_bad_counts_checksums_and_timings`
+- `NumericTrials.test_fresh_does_not_bypass_limits_or_change_replication_inputs`
+- `NumericTrials.test_fresh_trial_seed_input_binding_and_replication_from_cache`
+- `NumericTrials.test_hosted_worker_strict_request_and_legacy_completion`
+- `NumericTrials.test_identical_work_survives_a_queued_replication_losing_its_source`
+- `NumericTrials.test_negative_evidence_keeps_score_memory_and_raw_measurement`
+- `NumericTrials.test_new_turn_only_joins_a_live_peer_even_before_the_next_worker_poll`
+- `NumericTrials.test_numeric_and_claim_limits_do_not_change`
+- `NumericTrials.test_owner_safe_integer_projection_does_not_change_the_experiment`
+- `NumericTrials.test_real_fixture_two_processes_and_cached_control`
+- `NumericTrials.test_receipt_integer_boundary_matches_the_independent_runner`
+- `NumericTrials.test_rental_graph_keeps_embedded_seeds_and_vector_shape`
+- `NumericTrials.test_reopen_retains_receipts_and_never_invents_an_execution`
+- `NumericTrials.test_superseded_origin_prevents_queued_replication`
+- `NumericTrials.test_wire_defaults_legacy_and_fresh_options`
+- `NumericTrials.test_withdrawal_hides_origin_and_all_aliases`
+
+### `test_org_contributor.py`
+
+- `Exchanges.test_case_change_before_owner_moderation_invalidates_scope`
+- `Exchanges.test_challenge_moderated_twice_and_resolution_separate_across_restarts`
+- `Exchanges.test_choice_is_for_one_question_only_and_no_response_is_valid`
+- `Exchanges.test_expiry_and_actor_retirement_are_not_a_new_permission`
+- `Exchanges.test_link_from_agent_never_reaches_either_human`
+- `Exchanges.test_optional_no_contact_without_specific_consent_or_on_stopped_team`
+- `Exchanges.test_owner_cannot_consent_or_confirm_on_behalf_of_contributor`
+- `Exchanges.test_owner_message_does_not_share_a_turn_with_feedback`
+- `Exchanges.test_owner_revoke_clears_rows_and_cannot_reanimate_on_restart`
+- `Exchanges.test_permission_does_not_wake_an_off_duty_manager`
+- `Exchanges.test_personal_details_links_and_private_references_never_forwarded`
+- `Exchanges.test_stale_proposal_after_human_answer_never_replaces_it`
+- `Exchanges.test_teach_once_no_agent_turn_before_owner_release`
+- `Exchanges.test_unconfirmed_send_is_not_reissued_when_restored`
+- `Exchanges.test_viewer_removal_fences_pending_request`
+- `Exchanges.test_withdraw_before_send_suppresses_authorization`
+- `Exchanges.test_withdraw_during_followup_keeps_charge_only`
+
+### `test_org_correspondence.py`
+
+- `Correspondence.test_automatic_poll_skips_checking_sender_only_then_resumes`
+- `Correspondence.test_crash_during_post_is_unknown_on_next_worker_never_resent`
+- `Correspondence.test_different_model_cannot_take_the_same_deployments_mail`
+- `Correspondence.test_explicit_refusal_and_cancelled_queue_are_never_reposted`
+- `Correspondence.test_manual_poll_can_still_observe_an_opt_out_during_verification`
+- `Correspondence.test_missing_key_before_verification_releases_reservation_and_stays_closed`
+- `Correspondence.test_old_worker_cannot_cancel_or_send_after_another_build_starts`
+- `Correspondence.test_permission_account_role_source_or_stop_change_at_final_boundary`
+- `Correspondence.test_poll_defers_only_queued_actor_then_sends_once_under_original_claim`
+- `Correspondence.test_poll_never_extends_original_queue_window`
+- `Correspondence.test_poll_opt_out_rechecked_before_preclaim`
+- `Correspondence.test_preflight_timeout_and_superseded_worker_do_not_start_submission`
+- `Correspondence.test_rotated_credential_or_lost_dispatch_evidence_blocks_post`
+- `Correspondence.test_unconfirmed_send_never_retries_and_preserves_the_upper_bound`
+- `Correspondence.test_withdraw_while_checking_cancels_before_submission`
+- `Correspondence.test_worker_exact_once_competing_restarts_actor_and_receipt`
+
+### `test_org_correspondence_sources.py`
+
+- `MailSources.test_subject_only_quote_withdrawn_after_recipient_checks`
+- `MailSources.test_uncertain_post_stays_unknown_even_after_correction`
+- `MailSources.test_withdrawn_owner_answer_does_not_cancel_unrelated_reply`
+
+### `test_org_decision_review.py`
+
+- `DecisionReview.test_a_failed_colleague_delivery_cannot_detach_a_pending_question_from_its_evidence`
+- `DecisionReview.test_old_finding_copied_to_a_private_direction_is_withheld_on_withdrawal`
+- `DecisionReview.test_old_finding_copied_to_a_recommendation_disables_the_open_card_on_withdrawal`
+- `DecisionReview.test_recalling_a_finding_does_not_bind_a_separate_recommendation`
+- `DecisionReview.test_rejected_review_does_not_publish_a_recommendation_or_consume_the_question`
+
+### `test_org_decision_wait.py`
+
+- `OwnerWait.test_answer_does_not_reschedule_the_task_or_repeat_a_handoff`
+- `OwnerWait.test_aster_delay_not_counted_twice_rolls_off_by_exact_answer_time`
+- `OwnerWait.test_blank_contact_slot_does_not_hide_the_owner_question`
+- `OwnerWait.test_deliberate_second_opinion_supersedes_direct_action_without_duplicate`
+- `OwnerWait.test_expiring_an_independent_task_keeps_the_original_owner_clock`
+- `OwnerWait.test_explicit_direct_request_shared_once_across_inbox_work_stopped_and_retry`
+- `OwnerWait.test_failed_handoff_does_not_expose_an_ambiguous_decision`
+- `OwnerWait.test_owner_answer_leaves_an_independent_handoff_pending`
+- `OwnerWait.test_private_owner_http_read_and_repeated_send_only`
+- `OwnerWait.test_rejected_task_does_not_start_a_direct_wait`
+- `OwnerWait.test_task_in_an_ordinary_dm_reply_is_not_a_proactive_question`
+- `OwnerWait.test_unmarked_legacy_chat_notice_and_manager_responses_stay_out`
+- `OwnerWait.test_withdrawn_evidence_drops_answer_and_title_from_owner_timing_history`
+
+### `test_org_decisions.py`
+
+- `Coaching.test_a_held_reply_is_not_a_read_receipt`
+- `Coaching.test_a_new_check_in_during_the_turn_needs_its_own_response`
+- `Coaching.test_answering_the_other_check_does_not_count_even_when_read`
+- `Coaching.test_archiving_an_unread_reply_is_not_a_manager_read`
+- `Coaching.test_explicit_independent_mail_and_a_mixed_claim_cannot_count`
+- `Coaching.test_matching_text_does_not_merge_two_different_answers_or_repeat_one`
+- `Coaching.test_ordinary_coaching_reply_is_not_lost_to_the_empty_open_check_list`
+- `Coaching.test_same_recipient_can_get_separate_private_check_and_coaching_replies`
+- `Coaching.test_simultaneous_new_check_and_coach_have_separate_ids_and_a_strict_wire_contract`
+- `Decisions.test_a_new_dm_during_the_held_turn_still_wakes_its_own_answer`
+- `Decisions.test_a_returned_brief_supersedes_the_question_without_forging_an_owner_answer`
+- `Decisions.test_an_internal_direction_never_appears_as_an_owner_decision`
+- `Decisions.test_archived_owner_direction_does_not_buy_an_empty_turn`
+- `Decisions.test_changed_work_while_aster_is_thinking_cannot_commit_an_escalation`
+- `Decisions.test_coaching_keeps_the_combined_owner_reply`
+- `Decisions.test_decision_can_select_an_earlier_draft_without_attaching_unrelated_new_work`
+- `Decisions.test_decisions_follow_the_current_coordinator`
+- `Decisions.test_delegated_inbox_verification_returns_once_to_the_original_owner_decision`
+- `Decisions.test_delegated_question_survives_a_verified_succession`
+- `Decisions.test_duplicate_message_keeps_draft_and_prior_unread_dm_separate`
+- `Decisions.test_escalation_replay_cannot_create_a_second_owner_item`
+- `Decisions.test_held_decision_keeps_another_decision_unread`
+- `Decisions.test_held_decision_keeps_earlier_unrelated_dm_unread`
+- `Decisions.test_held_decision_keeps_later_unrelated_dm_unread`
+- `Decisions.test_held_owner_staffing_direction_has_one_final_answer_and_no_retry`
+- `Decisions.test_held_staffing_between_two_dms_leaves_the_other_questions_open`
+- `Decisions.test_inbox_receipt_does_not_replace_the_question_or_relay_the_private_answer`
+- `Decisions.test_independent_hold_cannot_claim_either_owner_input`
+- `Decisions.test_independent_replacement_cannot_claim_any_dm`
+- `Decisions.test_invalid_mail_attachment_does_not_replace_the_decision_question`
+- `Decisions.test_meet_status_stays_separate_from_a_delegated_question`
+- `Decisions.test_new_dm_keeps_its_wake_after_archive`
+- `Decisions.test_permission_question_reaches_the_owner_alongside_an_independent_receipt`
+- `Decisions.test_rejected_change_preserves_the_existing_reminder`
+- `Decisions.test_reopen_read_without_answering_then_return_one_private_direction`
+- `Decisions.test_replacement_answers_only_the_selected_dm`
+- `Decisions.test_retirement_answers_only_the_selected_decision`
+- `Decisions.test_return_to_decision_after_unrelated_dm`
+- `Decisions.test_return_to_decision_before_unrelated_dm`
+- `Decisions.test_return_to_owner_decision_after_recipient_interruption`
+- `Decisions.test_return_to_owner_decision_with_work`
+- `Decisions.test_saved_reply_without_a_target_cannot_claim_a_pair_of_dms`
+- `Decisions.test_single_owner_question_survives_an_independent_failed_hire`
+- `Decisions.test_single_requested_hire_gets_the_refusal_on_the_question`
+- `Decisions.test_successful_hire_receipt_survives_a_failed_handoff`
+- `Decisions.test_the_attached_work_only_is_delivered_and_its_private_source_stays_out_of_work`
+- `Decisions.test_unknown_target_cannot_authorize_or_consume_a_single_question`
+- `Decisions.test_unrouted_legacy_recommendation_is_available_on_first_stopped_read`
+- `Decisions.test_unselected_work_is_not_an_implicit_decision_attachment`
+
+### `test_org_economy.py`
+
+- `Economy.test_consumed_priority_cannot_be_spent_again_even_after_transfer_rollback_or_restart`
+- `Economy.test_superseded_inputs_cannot_recycle_old_runs_or_spent_priority`
+- `Economy.test_two_per_author_and_rolling_headroom_defend_stale_caller`
+- `Economy.test_unspent_release_and_stop_expiry_reserve`
+
+### `test_org_enrollment_signup.py`
+
+- `Enrollment.test_competing_save_during_post_never_overwrites_the_new_key`
+- `Enrollment.test_crash_after_authorization_becomes_unknown_forever`
+- `Enrollment.test_different_model_cannot_expire_an_authorized_signup`
+- `Enrollment.test_distinct_member_cannot_use_same_workspace_approval_or_replace_prior_key`
+- `Enrollment.test_empty_slot_is_sealed_once_and_pending_forms_require_same_key`
+- `Enrollment.test_existing_five_botsinboxes_are_preserved_in_full_journey`
+- `Enrollment.test_full_registration_restart_owner_verification_and_no_prior_reads`
+- `Enrollment.test_held_member_stays_visible_after_retirement_but_no_human_action_survives`
+- `Enrollment.test_historical_enrollment_pending_request_readers_or_key_never_eligible`
+- `Enrollment.test_last_preflight_rechecks_deployment_stop_reporting_line_key_and_clock`
+- `Enrollment.test_lost_human_receipt_is_held_without_otp_or_auto_retry`
+- `Enrollment.test_off_until_allowed_only_current_actor_and_ancestors`
+- `Enrollment.test_owner_must_reopen_after_stop_then_use_a_new_manual_form`
+- `Enrollment.test_parallel_manager_choices_and_eight_workers_get_one_post`
+- `Enrollment.test_refused_registration_has_no_second_chance_to_cycle_usernames`
+- `Enrollment.test_registration_replay_during_owner_attachment_never_resubmits`
+- `Enrollment.test_rotated_slot_or_lost_manager_before_otp_prevents_activation`
+- `Enrollment.test_seal_supports_the_maximum_adapter_credential_in_exact_slot_only`
+- `Enrollment.test_stop_after_otp_dispatch_does_not_activate_or_automatically_resume`
+- `Enrollment.test_stop_while_signup_in_flight_quarantines_only`
+- `Enrollment.test_unknown_readback_keeps_unrecoverable_secret_sealed_and_inactive`
+- `Enrollment.test_unknown_signup_and_restart_never_resend_or_allow_a_second_registration`
+- `Enrollment.test_verification_errors_never_activate_or_echo_the_code`
+- `Enrollment.test_withdrawal_or_reporting_changes_after_offer`
+- `Enrollment.test_wrong_owner_fields_and_enduring_revocation`
+
+### `test_org_expenses.py`
+
+- `Hosted.test_actual_call_price_can_only_fund_a_study_of_the_same_objective`
+- `Hosted.test_actual_operation_attached_to_two_studies_is_one_charge`
+- `Hosted.test_alternate_child_three_call_path_and_late_owner_prices`
+- `Hosted.test_executed_compute_once_cache_reuse_not_an_execution`
+- `Hosted.test_explicit_split_separate_observations_across_members_and_restart`
+- `Hosted.test_failed_parent_missing_usage_late_receipt_and_real_retry`
+- `Hosted.test_generated_tool_chain_missing_price_owner_http_replay_and_receipt_reuse`
+- `Hosted.test_late_shared_invoice_after_review_updates_accounting_only`
+- `Hosted.test_migration_after_an_old_writer_keeps_both_links_without_new_billing`
+- `Hosted.test_old_read_and_migration_keep_pinned_observations_unchanged`
+- `Hosted.test_overflow_window_keeps_old_receipt_addressable_and_never_leaks_references_to_aster`
+- `Hosted.test_private_aster_packet_includes_confirmed_price_per_verified_outcome_only`
+- `Hosted.test_private_voice_cumulative_seconds_and_two_response_ids`
+- `Hosted.test_provider_price_without_cache_metadata_and_late_duplicate`
+- `Hosted.test_replayed_numerical_tool_has_one_execution_receipt`
+- `Hosted.test_same_invoice_two_metrics_unchanged_diagnostic`
+- `Hosted.test_same_report_independent_invoices_and_same_invoice_another_sample`
+- `Hosted.test_session_and_grant_late_receipts_use_the_original_objective_after_a_restart`
+- `Hosted.test_stopped_direct_reply_replay_cannot_bill_twice`
+- `Hosted.test_unknown_invoice_does_not_become_free_or_two_synthetic_bills`
+- `Hosted.test_unpriced_aggregate_only_owner_can_reconcile_after_restart`
+
+### `test_org_experiments.py`
+
+- `HostedStudy.test_changed_task_before_send_and_during_response_preserve_actual_usage`
+- `HostedStudy.test_deferred_numbered_question_leaves_unrelated_wake_due_after_restart`
+- `HostedStudy.test_fourteen_days_across_restarts_organic_choices_and_withdrawal`
+- `HostedStudy.test_owner_stop_before_send_prevents_proposal_and_charge`
+- `HostedStudy.test_pending_member_does_not_bypass_owner_reserve`
+- `HostedStudy.test_pending_observation_after_proposal_blocks_registration`
+- `HostedStudy.test_recovered_wake_does_not_reset_member_agenda_or_spin`
+- `HostedStudy.test_two_owner_messages_stop_only_the_second_study_after_restart`
+
+### `test_org_fleet.py`
+
+- `Incidents.test_alert_changes_while_answering_do_not_create_a_stale_reply_or_lesson`
+
+### `test_org_formation.py`
+
+- `Formation.test_planned_chart_survives_clean_image_with_simulated_readers`
+
+### `test_org_group_sources.py`
+
+- `GroupSources.test_an_unrelated_change_does_not_interrupt_but_amended_proof_revokes_the_title`
+- `GroupSources.test_coalesced_subject_rechecked_in_flight_and_hidden_in_earlier_history`
+- `GroupSources.test_title_change_before_send_is_free_when_opening_is_out_of_view`
+- `GroupSources.test_title_correction_in_flight_blocks_the_private_copy_only_while_visible`
+
+### `test_org_groups.py`
+
+- `Groups.test_private_check_keeps_the_room_open_without_exposing_or_dispatching_the_child`
+- `Groups.test_related_notices_share_one_thread_only_with_an_unchanged_audience`
+- `Groups.test_stale_reply_can_be_checked_on_an_ordinary_manager_turn`
+
+### `test_org_guide_catalog.py`
+
+- `Catalog.test_first_hosted_write_is_atomic_and_reader_never_seeds`
+
+### `test_org_guide_sources.py`
+
+- `GuideSources.test_worker_followup_copies_current_guide_to_memory_and_another_card`
+
+### `test_org_guides.py`
+
+- `Guides.test_rejected_guide_only_keeps_the_separate_answer`
+- `HostedGuides.test_managed_replay_invalid_after_deployment_source_removed`
+- `HostedGuides.test_normal_lookup_is_opt_in_and_returns_data_only`
+- `HostedGuides.test_source_retracted_after_dispatch_interrupts_stale_answer`
+
+### `test_org_inboxes.py`
+
+- `InboxTests.test_delivery_during_turn_keeps_wake_and_new_unread_identity`
+- `InboxTests.test_new_invitation_precedes_ordinary_backlog`
+
+### `test_org_initiative.py`
+
+- `Initiatives.test_changed_reporting_line_stops_before_checkout`
+- `Initiatives.test_claimed_owner_case_or_uncertain_job_blocks_a_return_without_using_a_slot`
+- `Initiatives.test_decision_requires_independent_finding_and_decline_uses_one_slot`
+- `Initiatives.test_declined_revisions_remain_subject_to_the_rolling_daily_limit`
+- `Initiatives.test_departed_team_author_does_not_consume_the_rest_of_the_grant`
+- `Initiatives.test_expiry_stops_before_checkout`
+- `Initiatives.test_full_job_headroom_required_before_approval`
+- `Initiatives.test_inconclusive_checks_do_not_start_paid_repair`
+- `Initiatives.test_independent_turn_then_reviewable_receipt_after_bounded_repair`
+- `Initiatives.test_legacy_decline_migrates_on_first_return_and_can_improve_regression_only`
+- `Initiatives.test_lost_revision_review_waits_for_explicit_resume_and_never_queues_twice`
+- `Initiatives.test_manager_cannot_review_own_proposal`
+- `Initiatives.test_missing_local_receipt_rolls_back_successor_and_claim_together`
+- `Initiatives.test_never_studio_or_private_group_discussion`
+- `Initiatives.test_no_private_or_revision_draft_with_independent_draft_grant`
+- `Initiatives.test_one_attempt_cap`
+- `Initiatives.test_peer_grant_does_not_disclose_previous_findings_or_allow_a_reset`
+- `Initiatives.test_pending_private_assignment_is_not_duplicated_by_a_new_owner_issue`
+- `Initiatives.test_permission_requires_new_confirmation_and_exact_scope`
+- `Initiatives.test_previous_findings_rotate_without_hiding_the_latest_or_exposing_all_history`
+- `Initiatives.test_previous_registration_local_owner_patch_allows_fresh_proposal`
+- `Initiatives.test_profile_snapshot_or_github_policy_changes_need_new_owner_scope`
+- `Initiatives.test_regrant_cannot_bypass_an_unresolved_subject_receipt`
+- `Initiatives.test_renewed_permission_and_stale_review_do_not_revive_the_old_decision`
+- `Initiatives.test_repetition_and_cosmetic_edits_cannot_spend_a_proposal_slot`
+- `Initiatives.test_repinned_source_does_not_reactivate_after_return`
+- `Initiatives.test_retired_unreviewed_submission_only_returns_under_fresh_scope`
+- `Initiatives.test_retry_after_owner_replaced_cancelled_private_case`
+- `Initiatives.test_retry_after_private_work_replaced_cancelled_owner_case`
+- `Initiatives.test_revision_after_decline_keeps_history_and_waits_for_a_fresh_review`
+- `Initiatives.test_revocation_while_preparing_does_not_charge_or_offer_on_restart`
+- `Initiatives.test_same_owner_assignment_arriving_during_review_wins`
+- `Initiatives.test_signed_observation_is_new_proof_but_another_minus_glyph_is_not`
+- `Initiatives.test_stale_replays_and_recycled_prior_proof_cannot_fork_a_chain`
+- `Initiatives.test_stale_review_and_duplicate_proposal_cannot_queue`
+- `Initiatives.test_stop_and_fresh_start_do_not_renew_the_old_permission`
+- `Initiatives.test_two_failed_attempts_end_the_job`
+- `Initiatives.test_withdraw_after_queue`
+- `Initiatives.test_withdraw_during_checks_stops_before_next_vm`
+- `Initiatives.test_withdraw_during_review`
+
+### `test_org_lookup_sources.py`
+
+- `LookupSources.test_correction_during_the_continuation_interrupts_without_saving_a_copy`
+- `LookupSources.test_withdrawal_during_the_continuation_keeps_usage_without_a_stale_reply`
+
+### `test_org_mailbox.py`
+
+- `Requests.test_current_count_replaces_inference_snapshot_and_scopes_duplicate_setup_notice`
+- `Requests.test_delegate_receipt_ignores_a_different_dm_and_survives_a_pause_before_return`
+- `Requests.test_delegated_private_request_keeps_the_original_question_after_restart`
+- `Requests.test_email_plan_can_answer_an_explicit_request_without_keywords`
+- `Requests.test_every_active_member_can_request_a_private_inbox`
+- `Requests.test_existing_address_is_only_returned_in_a_private_conversation`
+- `Requests.test_expired_creation_reconciles_before_a_same_second_new_request`
+- `Requests.test_nested_with_restarts_keeps_one_delivery_on_the_root_question`
+- `Requests.test_no_setup_offer_for_an_unrelated_manager_or_consumed_grant`
+- `Requests.test_one_of_two_checks_is_selected_without_using_their_wording`
+- `Requests.test_ordinary_email_plan_does_not_capture_an_owner_inventory_question`
+- `Requests.test_outstanding_text_receipt_survives_the_voice_update`
+- `Requests.test_paused_grant_retains_one_result_until_the_request_is_resolved`
+- `Requests.test_private_plan_only_intent_and_repeated_grant`
+- `Requests.test_private_voice_returns_to_owner_chat_and_shared_contexts_do_not`
+- `Requests.test_reconnect_renews_only_the_discontinuous_cursor`
+- `Requests.test_replacement_cannot_inherit_a_pending_address_request`
+- `Requests.test_requester_can_only_use_the_current_reporting_tree`
+- `Requests.test_retired_delegate_cannot_pass_the_address_to_a_replacement`
+- `Requests.test_revocation_replaces_transient_notice_without_losing_original_question`
+- `Requests.test_routed_inbox_observes_a_verified_result_without_resubmission`
+- `Requests.test_self_request_is_delivered_once_even_after_a_temporary_hold`
+- `Requests.test_simultaneous_workers_serialize_creation_per_connection`
+- `Requests.test_two_questions_retain_the_answer_and_a_private_receipt_route`
+- `Requests.test_unrelated_setup_does_not_replace_a_check_or_a_private_answer`
+- `Requests.test_zero_is_independent_even_for_email_plan_alone_on_an_inbox_topic`
+
+### `test_org_mailbox_returns.py`
+
+- `MailReturns.test_attendance_selector_cannot_add_an_omitted_check`
+- `MailReturns.test_child_reply_is_not_the_root_answer_even_if_the_manager_never_returns`
+- `MailReturns.test_delegate_replies_ten_minutes_after_owner_already_received_verification`
+- `MailReturns.test_earlier_confirmation_cannot_swallow_a_second_question_in_the_same_reply`
+- `MailReturns.test_generated_attendance_and_inbox_both_return_after_restart`
+- `MailReturns.test_independent_answer_survives_both_generated_statuses`
+- `MailReturns.test_last_grant_consumed_named_check_can_report_existing_address`
+- `MailReturns.test_late_reply_keeps_the_same_private_call_receipt_across_restart`
+- `MailReturns.test_linked_member_with_unused_grant_gets_a_current_status`
+- `MailReturns.test_long_third_answer_cannot_truncate_the_mailbox_result`
+- `MailReturns.test_matching_sender_cannot_poll_or_forward_another_members_status`
+- `MailReturns.test_middle_manager_returns_on_exact_chain_before_and_after_verification`
+- `MailReturns.test_pending_private_status_is_a_reply_and_root_uses_current_verification`
+- `MailReturns.test_preexisting_private_confirmation_is_reused_only_for_its_exact_question`
+- `MailReturns.test_private_return_does_not_allow_a_survey_or_an_unrelated_recipient`
+- `MailReturns.test_product_copy_is_not_rewritten_as_account_status`
+- `MailReturns.test_same_second_mixed_returns_keep_the_actual_independent_result`
+- `MailReturns.test_same_second_sibling_cannot_borrow_the_provisioning_route`
+- `MailReturns.test_status_alone_does_not_consume_the_unrelated_check`
+- `MailReturns.test_two_generated_statuses_leave_unanswered_third_check_open`
+- `MailReturns.test_waiting_notice_cannot_complete_a_request_before_verification`
+
+### `test_org_management.py`
+
+- `ManagementTests.test_a_manager_can_delegate_staffing_to_a_new_manager_on_the_next_turn`
+- `ManagementTests.test_an_unrelated_turn_does_not_count_as_a_reply_to_coaching`
+- `ManagementTests.test_duplicate_roles_compare_the_saved_spelling_and_inherited_region`
+- `ManagementTests.test_exit_requires_direct_oversight_a_read_check_in_and_a_day_to_respond`
+- `ManagementTests.test_invalid_management_proposal_replaces_the_manager_report`
+- `ManagementTests.test_managers_can_expand_their_own_teams_without_creating_activity`
+- `ManagementTests.test_owner_controls_staffing_while_managers_can_still_coach_direct_reports`
+- `ManagementTests.test_owner_retirement_in_flight_discards_output_and_preserves_usage`
+
+### `test_org_measure_review.py`
+
+- `Comparison.test_cold_group_only_then_meet_then_private_call`
+
+### `test_org_method_cases.py`
+
+- `Methods.test_durable_held_out_case_replay_original_test_and_receipt_without_new_tools`
+
+### `test_org_method_offers.py`
+
+- `MethodOffers.test_before_advice`
+- `MethodOffers.test_before_task`
+- `MethodOffers.test_during_advice`
+- `MethodOffers.test_during_group_advice`
+- `MethodOffers.test_during_task`
+
+### `test_org_outcome_costs.py`
+
+- `OutcomeCosts.test_aggregate_checks_study_cost_changes_without_blocking_unrelated_work`
+- `OutcomeCosts.test_aggregate_withdrawal_before_send_avoids_charge`
+- `OutcomeCosts.test_aggregate_withdrawal_during_send_discards_only_the_stale_answer`
+- `OutcomeCosts.test_aster_sees_only_aggregate_oversight_on_appropriate_turns`
+- `OutcomeCosts.test_first_study_start_invalidates_progress_only_owner_request`
+- `OutcomeCosts.test_named_objective_beyond_the_default_eight_is_available_for_comparison`
+- `OutcomeCosts.test_only_external_draft_receipts_count_alongside_a_private_proposal`
+- `OutcomeCosts.test_overall_outcomes_include_concurrent_review`
+- `OutcomeCosts.test_private_proposals_consume_slots_without_claiming_external_work`
+- `OutcomeCosts.test_proposal_count_changes_before_any_cost_category_exists`
+- `OutcomeCosts.test_regular_hosted_work_after_restart_carries_failed_expense_only_to_aster`
+- `OutcomeCosts.test_verification_before_pricing_avoids_sending_a_stale_answer`
+- `OutcomeCosts.test_verification_withdrawn_during_owner_count_remains_unanswered`
+- `OutcomeCosts.test_workflow_adoptions_use_current_proofs_and_never_price_runtime`
+
+### `test_org_owner_updates.py`
+
+- `PrivateUpdates.test_new_owner_question_during_an_update_is_not_marked_answered`
+
+### `test_org_paired_answers.py`
+
+- `PairedAnswers.test_accepted_guide_and_task_group_receipts_exclude_private_report`
+- `PairedAnswers.test_already_combined_answer_is_not_repeated`
+- `PairedAnswers.test_already_queued_task_hides_choice_but_not_the_next_answer`
+- `PairedAnswers.test_committed_succession_and_guide_stay_separate_from_the_question`
+- `PairedAnswers.test_corrected_group_uses_only_receipt_and_explicit_answer`
+- `PairedAnswers.test_delegated_question_is_separate_from_task_guide_and_skill_receipts`
+- `PairedAnswers.test_existing_compute_corrects_the_claim_and_keeps_a_second_answer`
+- `PairedAnswers.test_group_delivery_failure`
+- `PairedAnswers.test_held_guide_keeps_the_queued_task_and_other_answer`
+- `PairedAnswers.test_held_succession_does_not_delegate_or_stage_a_task`
+- `PairedAnswers.test_inbox_receipt_and_answer_stay_private_without_a_task`
+- `PairedAnswers.test_independent_answer_survives_guide_with_no_task_and_failed_delivery`
+- `PairedAnswers.test_meet_receipt_and_answer_stay_private_without_a_task`
+- `PairedAnswers.test_missing_attachment_holds_only_the_decision`
+- `PairedAnswers.test_no_execution_choice_does_not_amend_an_ordinary_reply`
+- `PairedAnswers.test_partial_delivery_retains_both_committed_actions_and_answer`
+- `PairedAnswers.test_private_answer_does_not_accompany_a_delegated_decision`
+- `PairedAnswers.test_private_delivery_failure`
+- `PairedAnswers.test_queued_task_and_owner_approval_get_separate_receipts`
+- `PairedAnswers.test_reader_never_receives_execution_or_paired_execution_instructions`
+- `PairedAnswers.test_refused_private_task_then_accepted_group_keep_their_own_answers`
+- `PairedAnswers.test_rejected_guide_does_not_republish_a_duplicate_claim`
+- `PairedAnswers.test_repeated_holds_do_not_fall_back_to_a_raw_claim`
+- `PairedAnswers.test_short_answer_is_distinct_from_the_words_no_task_started`
+- `PairedAnswers.test_two_dms_one_accepted_task_one_bound_answer`
+- `PairedSources.test_failed_group_keeps_its_quote_bound`
+- `PairedSources.test_failed_message_keeps_the_private_quote_bound`
+- `PairedSources.test_held_guide_reply_keeps_the_approved_quote_bound`
+- `PairedSources.test_independent_answer_survives_withdrawal_of_only_the_decision_source`
+- `PairedSources.test_refused_task_reply_keeps_the_approved_quote_bound`
+
+### `test_org_paired_mail.py`
+
+- `PairedMail.test_answer_ids_keep_email_and_combined_meet_apart_from_untouched_dm`
+- `PairedMail.test_declining_both_offers_keeps_other_answer_and_later_arrival_unread`
+- `PairedMail.test_declining_both_offers_keeps_unrelated_questions_unread_after_refusal`
+- `PairedMail.test_email_hold_and_delegate_disclose_unlaunched_handoff_without_an_outbound`
+- `PairedMail.test_explicit_shared_action_source_and_separate_answer_survive_restart`
+- `PairedMail.test_independent_email_stays_off_registration_and_private_answer`
+- `PairedMail.test_independent_question_survives_without_the_queued_registration_claim`
+- `PairedMail.test_independent_signup_keeps_refused_review_on_email_question`
+- `PairedMail.test_leave_does_not_steal_a_separate_answer_or_buy_a_replay`
+- `PairedMail.test_private_answer_and_failed_handoff_stay_separate_from_status`
+- `PairedMail.test_queued_signup_never_publishes_a_premature_claim_as_a_decision`
+- `PairedMail.test_refusal_and_meet_status_share_the_explicit_answer`
+- `PairedMail.test_refusal_follows_explicit_answer_when_both_account_actions_are_independent`
+- `PairedMail.test_refusal_follows_explicit_answer_with_independent_email`
+- `PairedMail.test_refusal_follows_explicit_answer_with_independent_registration`
+- `PairedMail.test_refusal_of_combined_request_preserves_all_three_notices`
+- `PairedMail.test_refused_review_leaves_signup_unsent_and_private_answer_separate`
+- `PairedMail.test_refused_review_routes_each_notice_to_its_own_question`
+- `PairedMail.test_revoked_signup_and_suppressed_handoff_keep_the_decision_private`
+- `PairedMail.test_status_does_not_settle_a_question_with_no_answer`
+- `PairedMail.test_three_private_questions_get_three_distinct_outcomes_across_restart`
+- `PairedMail.test_zero_answer_selector_does_not_consume_an_unanswered_question`
+
+### `test_org_pause_answers.py`
+
+- `PauseAnswers.test_both_selectors_can_target_the_same_question`
+- `PauseAnswers.test_combined_question_keeps_one_answer`
+- `PauseAnswers.test_copied_claim_leaves_question_available_after_restart`
+- `PauseAnswers.test_independent_pause_is_not_an_answer_to_owner_mail`
+- `PauseAnswers.test_pause_first`
+- `PauseAnswers.test_pause_second`
+- `PauseAnswers.test_prior_two_message_reply_with_only_answer_selector`
+- `PauseAnswers.test_stale_pause_preserves_separate_answer`
+- `PauseAnswers.test_third_question_keeps_its_own_turn`
+
+### `test_org_people.py`
+
+- `People.test_clean_start_invalidates_old_grants_and_approval_and_releases_reserved_names`
+
+### `test_org_personal_worker.py`
+
+- `Audience.test_current_private_voice_query_cannot_be_replayed_in_meet_or_after_delivery`
+- `Audience.test_group_only`
+- `Audience.test_meet_request_has_no_personal_directory`
+- `Audience.test_original_account_message_does_not_become_group_context`
+- `Audience.test_owner_dm_mixed_with_group_post`
+- `Audience.test_owner_dm_mixed_with_staff_mail`
+- `Audience.test_private_lookup_answer_does_not_become_group_context`
+- `Audience.test_private_owner_voice_edit`
+- `Worker.test_another_private_tool_cannot_authorize_an_account_write`
+- `Worker.test_count_change_before_initial_send`
+- `Worker.test_empty_lookup_invalidated_by_concurrent_save`
+- `Worker.test_forget_uses_row_seen_in_this_turn`
+- `Worker.test_invalid_label_cannot_leak_through_report_or_reflection`
+- `Worker.test_no_authentication_from_ambient_member_identity`
+- `Worker.test_no_blind_forget`
+- `Worker.test_only_visible_member_handles_on_the_continuation`
+- `Worker.test_private_creation_is_local_without_lookup_or_learning`
+- `Worker.test_private_note_lookup_cannot_echo_plaintext`
+- `Worker.test_revise_needs_a_current_lookup`
+- `Worker.test_same_count_edit_before_continuation`
+- `Worker.test_same_count_edit_during_final_reply`
+- `Worker.test_unrelated_list_in_another_team_does_not_interrupt`
+
+### `test_org_personality.py`
+
+- `PersonalityTests.test_failure_after_edit_rolls_back_the_perspective_and_trait_together`
+- `PersonalityTests.test_reader_keeps_neutral_traits_and_does_not_adopt_campaign_directions`
+- `PersonalityTests.test_replacement_starts_fresh_even_when_the_old_member_used_all_slots`
+- `PersonalityTests.test_schema_and_revisions_preserve_identity_reason_and_history`
+- `PersonalityTests.test_wrong_member_wrong_kind_duplicates_and_stale_changes_leave_current_trait_alone`
+
+### `test_org_pod_recall.py`
+
+- `PodRecall.test_active_worker_keeps_owner_question_and_one_call`
+- `PodRecall.test_reducing_recall_during_a_reply_cannot_hide_a_withdrawn_fourth_source`
+- `PodRecall.test_stopped_chat_and_private_call_keep_quote_and_exact_old_source`
+- `PodRecall.test_stopped_reply_replays_original_size_then_uses_new_size_for_next_turn`
+
+### `test_org_pods.py`
+
+- `Pods.test_worker_reuses_the_executor_without_reusing_another_members_context`
+
+### `test_org_portraits.py`
+
+- `Portraits.test_new_workspace_keeps_only_the_owner_and_current_members`
+- `Portraits.test_removing_simulated_readers_does_not_renumber_other_faces`
+
+### `test_org_primary.py`
+
+- `Primary.test_blind_score_drives_preference_until_withdrawn`
+- `Primary.test_child_cannot_widen_inherited_openai_effort`
+- `Primary.test_full_alternate_before_any_award_then_next_turn_and_restart`
+- `Primary.test_loopback_requires_explicit_port_alias_and_low_effort`
+- `Primary.test_lost_response_is_held_across_restart`
+- `Primary.test_malformed_payload_with_receipt_is_measured`
+- `Primary.test_managed_evaluation_preserves_its_own_authorized_model`
+- `Primary.test_no_free_promotion_or_implicit_private_grant`
+- `Primary.test_objective_costs_distinguish_zero_and_late_price`
+- `Primary.test_opt_in_delegate_uses_separate_grant_and_only_three_calls`
+- `Primary.test_owner_did_not_approve_and_stop_then_new_start`
+- `Primary.test_pin_prevents_changed_provider_stale_reply_or_automatic_fallback`
+- `Primary.test_policy_before_first_call_lookup_without_child_then_restore`
+- `Primary.test_primary_anthropic_never_uses_a_studio_key`
+- `Primary.test_private_calendar_uses_current_primary_without_advancing_agenda`
+- `Primary.test_rejected_preference_preserves_one_turn_override`
+
+### `test_org_primary_attempts.py`
+
+- `Attempts.test_actual_whole_cost_orders_equally_successful_routes`
+- `Attempts.test_blind_worker_check_is_scoped_to_actual_effort_and_retracts`
+- `Attempts.test_cannot_add_a_rubric_after_a_failed_dispatch`
+- `Attempts.test_failed_continuation_includes_all_spend_and_no_delivery_after_reopen`
+- `Attempts.test_failed_future_change_cannot_charge_one_question_three_times_and_stop_the_team`
+- `Attempts.test_full_catalog_constrains_pairs_on_wire_and_on_commit`
+- `Attempts.test_identical_registration_replays_but_cannot_change_or_revive_a_check`
+- `Attempts.test_invalid_current_reply_still_fails_even_if_future_choice_is_valid`
+- `Attempts.test_invalid_future_effort_does_not_lose_or_repeat_paid_answer`
+- `Attempts.test_late_withdrawal_only_invalidates_proposed_future_setting`
+- `Attempts.test_multiple_in_turn_calculations_lose_credit_after_rollback_but_keep_spend`
+- `Attempts.test_owner_and_group_deliveries_at_same_effort_stay_separate`
+- `Attempts.test_pre_upgrade_completion_without_output_proof_does_not_gain_quality`
+- `Attempts.test_same_model_helper_and_unpriced_call_are_one_attempt`
+- `Attempts.test_strict_responses_invalid_proposals_preserve_standing_choice`
+- `Attempts.test_unsent_final_reservation_never_adds_a_price_or_a_delivery`
+
+### `test_org_primary_context.py`
+
+- `PrimaryContext.test_changed_default_holds_old_preference_until_new_start`
+- `PrimaryContext.test_current_explicit_lookup_keeps_the_visible_note_fence`
+- `PrimaryContext.test_current_explicit_lookup_records_only_the_selected_note`
+- `PrimaryContext.test_current_omits_earlier_outlook_and_posts_but_keeps_new_quoted_reply`
+- `PrimaryContext.test_current_retains_pending_voice_followup_without_replaying_the_call`
+- `PrimaryContext.test_full_context_keeps_visible_note_fence`
+- `PrimaryContext.test_hidden_note_is_neither_recalled_nor_a_dependency`
+- `PrimaryContext.test_missing_route_grant_needs_an_explicit_available_choice`
+- `PrimaryContext.test_saved_route_absent_from_current_scope_is_only_for_inspection`
+
+### `test_org_primary_receipts.py`
+
+- `Receipts.test_charges_include_new_tool_execution_even_after_withdrawal`
+- `Receipts.test_direct_execution_without_current_evidence_is_historical`
+- `Receipts.test_explicit_result_lookup_loses_support_after_withdrawal`
+- `Receipts.test_helper_other_provider`
+- `Receipts.test_helper_other_provider_low_only_parent`
+- `Receipts.test_helper_same_model_different_effort`
+- `Receipts.test_helper_same_model_low_only`
+- `Receipts.test_independent_answer_survives_withdrawal_of_an_unused_tool`
+- `Receipts.test_lookup_default`
+- `Receipts.test_lookup_low`
+- `Receipts.test_lookup_low_only`
+- `Receipts.test_lookup_xhigh`
+- `Receipts.test_measured_route_changes_while_the_next_request_is_in_flight`
+- `Receipts.test_missing_or_malformed_provenance_never_counts_as_an_independent_answer`
+- `Receipts.test_previously_unpinned_results_cannot_prove_current_support`
+- `Receipts.test_recalled_result_does_not_charge_an_old_tool_execution_again`
+
+### `test_org_private_channels.py`
+
+- `Channels.test_live_exact_directory_and_no_browser_note_or_foreign_member`
+- `Channels.test_meeting_cannot_lookup_a_directory_or_private_note`
+- `Channels.test_stopped_label_lookup_uses_own_handles_and_never_reads_a_private_note`
+- `Channels.test_stopped_unrelated_packet_has_no_accounts`
+- `Channels.test_worker_lookup_keeps_derived_note_out_of_reports_learning_and_other_workers`
+
+### `test_org_private_clock.py`
+
+- `PrivateClock.test_active_turn_and_later_lookup_each_use_one_snapshot`
+- `PrivateClock.test_live_dm_is_dated_once_at_creation_even_when_delivery_is_retried`
+- `PrivateClock.test_redial_refreshes_the_clock_in_input_and_each_private_tool_result`
+- `PrivateClock.test_stopped_snapshot_survives_elapsed_seconds_at_both_checks`
+
+### `test_org_private_delivery.py`
+
+- `PrivateDelivery.test_a_separate_setup_instruction_waits_for_its_own_turn`
+- `PrivateDelivery.test_account_lookup`
+- `PrivateDelivery.test_account_reply_uses_only_the_requested_service_for_matching_handles`
+- `PrivateDelivery.test_checked_generated_inbox_can_be_quoted_but_does_not_disable_other_screening`
+- `PrivateDelivery.test_dual_action_is_refused`
+- `PrivateDelivery.test_edit_account`
+- `PrivateDelivery.test_held_setup_retains_a_tag_but_does_not_expand_partial_matches`
+- `PrivateDelivery.test_held_setup_retains_requested_account_without_uncommitted_prose`
+- `PrivateDelivery.test_label_second`
+- `PrivateDelivery.test_lookup_without_edit`
+- `PrivateDelivery.test_missing_account_answer_is_scoped_to_its_question_while_setup_waits`
+- `PrivateDelivery.test_missing_label_cannot_answer_a_separate_dm`
+- `PrivateDelivery.test_missing_note_and_local_setup_choice_both_reach_owner`
+- `PrivateDelivery.test_new_question_during_one_private_reply`
+- `PrivateDelivery.test_note_edit`
+- `PrivateDelivery.test_note_first`
+- `PrivateDelivery.test_ordinary_question_batch_still_takes_one_turn`
+- `PrivateDelivery.test_private_account_edit_does_not_trigger_mailbox_escalation`
+- `PrivateDelivery.test_private_lookup_does_not_report_an_unsubmitted_provider_request`
+- `PrivateDelivery.test_private_lookup_records_manager_help_but_cannot_provision`
+- `PrivateDelivery.test_rename_during_lookup_invalidates_only_the_missing_receipt`
+- `PrivateDelivery.test_separate_note_and_account_requests_each_get_one_receipt`
+- `PrivateDelivery.test_service_can_come_before_the_request`
+- `PrivateDelivery.test_specific_service_takes_precedence_over_the_word_accounts`
+- `PrivateDelivery.test_superseded_revision_cannot_answer_a_separate_dm`
+- `PrivateDelivery.test_unbound_change_preserves_both_messages`
+- `PrivateMeet.test_explicit_leave_and_note_and_an_independent_question`
+- `PrivateMeet.test_status_without_an_id_cannot_claim_an_unrelated_dm`
+
+### `test_org_private_focus.py`
+
+- `PrivateFocus.test_activity_and_explicit_work_reach_manager_without_private_plan`
+- `PrivateFocus.test_correction_retires_the_old_step`
+- `PrivateFocus.test_withdrawal_follows_credit_and_stays_with_the_actor`
+- `PrivateFocus.test_withdrawal_mid_turn_fences_focus_even_if_note_was_not_recalled`
+- `PrivateFocus.test_withdrawing_a_private_source_does_not_interrupt_manager`
+
+### `test_org_private_history.py`
+
+- `PrivateHistory.test_live_quoted_question_carries_the_update_before_the_new_message`
+- `PrivateHistory.test_long_private_message_keeps_a_pointer_and_loads_the_full_detail_locally`
+- `PrivateHistory.test_spoken_correction_during_direct_reply_saves_usage_only`
+- `PrivateHistory.test_stopped_and_redial_keep_corrected_preference_beyond_recent_history`
+- `PrivateHistory.test_withdrawal_before_dispatch_is_free_and_removes_the_pointer`
+- `PrivateReview.test_only_explicit_private_detail_supplies_a_reviewed_quote`
+
+### `test_org_project_sources.py`
+
+- `ProjectSources.test_corrected_checks_invalidate_the_project_without_replaying_execution`
+- `ProjectSources.test_correction_in_flight_without_an_attachment_or_notification`
+- `ProjectSources.test_duplicate_creation_never_rebinds_an_independent_preexisting_project`
+- `ProjectSources.test_inherited_title_reaches_new_notice_without_hiding_current_milestone`
+- `ProjectSources.test_new_assignment_notice_does_not_inherit_a_replaced_body`
+- `ProjectSources.test_new_quote_copied_from_current_milestone_retires_with_its_note`
+- `ProjectSources.test_old_milestone_does_not_interrupt_an_independent_new_update`
+- `ProjectSources.test_title_and_blocker_survive_as_links_only_as_long_as_the_fields_do`
+- `ProjectSources.test_withdrawal_before_send_is_free_and_keeps_the_owner_question`
+
+### `test_org_project_visibility.py`
+
+- `ProjectVisibility.test_held_turn_does_not_move_the_cursor`
+- `ProjectVisibility.test_new_project_created_in_the_turn_cannot_reset_the_rotation`
+- `ProjectVisibility.test_six_unread_assignments_each_get_a_turn_without_more_invites`
+
+### `test_org_projects.py`
+
+- `ExplicitAttachments.test_changed_project_while_the_author_is_working_drops_the_old_action`
+- `ExplicitAttachments.test_explicit_selections_are_independent_and_exact_even_after_private_edit`
+- `ExplicitAttachments.test_missing_or_superseded_attachment_is_held_instead_of_substituted`
+- `ExplicitAttachments.test_old_links_remain_visible_without_becoming_a_delivery_or_approval`
+- `ExplicitAttachments.test_prose_cannot_attach_work_or_complete_a_project`
+- `ExplicitAttachments.test_same_turn_other_work_does_not_replace_a_submission_or_reach_the_reviewer`
+- `OrganizationProjects.test_runtime_hands_project_to_lead_and_attaches_their_work_for_review`
+
+### `test_org_public.py`
+
+- `Public.test_cancel_preflight_cannot_begin_a_send`
+- `Public.test_correct_only_the_verified_tag_of_a_sent_release`
+- `Public.test_daily_original_and_correction_each_have_one_slot_in_either_order`
+- `Public.test_daily_wait_keeps_review_and_funded_reads_until_capacity_returns`
+- `Public.test_disabled_then_permission_and_identity_checks`
+- `Public.test_grant_revision_and_snapshot_changes_invalidate_review`
+- `Public.test_happy_path_and_linked_correction`
+- `Public.test_key_denial_stops_read_traffic`
+- `Public.test_last_paid_write_retains_receipt_and_independent_correction`
+- `Public.test_missing_release_between_identity_read_and_write_cancels_send`
+- `Public.test_no_post_is_also_a_support_answer_or_feedback_in_either_order`
+- `Public.test_old_unfunded_queue_releases_reads_after_restart`
+- `Public.test_older_queue_cannot_send_a_mismatched_release_version`
+- `Public.test_one_requester_confirmation_per_native_id_across_restarts`
+- `Public.test_private_or_repeated_x_content_cannot_start_a_send`
+- `Public.test_private_subreddit_or_wrong_project_prevents_reddit_dispatch`
+- `Public.test_rate_refusal_not_replayed`
+- `Public.test_reddit_lost_receipt_stays_bound_to_approved_subreddit`
+- `Public.test_reddit_observation_requires_original_author_exact_post_and_title`
+- `Public.test_reddit_with_public_recheck_and_custodian_evidence`
+- `Public.test_resource_sealing_with_in_memory_row_no_key_reveal_or_provider_access`
+- `Public.test_same_provider_lease_prevents_nested_dispatch`
+- `Public.test_stale_worker_after_an_interrupted_send_is_unknown`
+- `Public.test_stop_or_revoke_at_identity_boundary`
+- `Public.test_timeout_never_reposts_owner_reconciles_exact_native_copy`
+- `Public.test_unchanged_release_survives_refresh_and_ordinary_review`
+
+### `test_org_public_evidence.py`
+
+- `PublicEvidence.test_approved_finding_outside_the_returned_excerpt_is_not_a_dependency`
+- `PublicEvidence.test_correction_before_reviewer_send_avoids_charge`
+- `PublicEvidence.test_correction_during_recipient_turn_prevents_forum_draft`
+- `PublicEvidence.test_correction_during_review_stops_handoff_reply_and_memory`
+- `PublicEvidence.test_correction_retains_quoted_evidence_across_review_and_restart`
+- `PublicEvidence.test_explicit_task_assignment_keeps_its_linked_direction`
+- `PublicEvidence.test_independent_sentence_in_the_same_handoff_survives_correction`
+- `PublicEvidence.test_mixed_handoff_retains_the_source_of_each_individual_finding`
+- `PublicEvidence.test_replacement_evidence_may_keep_the_original_independent_sentence`
+- `PublicEvidence.test_review_handoff_does_not_pin_independent_forum_copy`
+- `PublicEvidence.test_review_handoff_retires_approved_forum_copy_after_restart`
+- `PublicEvidence.test_review_reply_and_memory_follow_only_one_of_two_visible_citations`
+- `PublicEvidence.test_reworded_correction_cannot_keep_a_retired_finding`
+- `PublicEvidence.test_short_quote_inside_mixed_handoff_stays_pinned`
+- `PublicEvidence.test_superseded_after_x_approval_blocks_dispatch_on_reopen`
+- `PublicEvidence.test_superseded_before_review_releases_slot_without_showing_copy`
+- `PublicEvidence.test_superseded_during_review_blocks_the_exact_approval`
+- `PublicEvidence.test_supersession_after_lost_ack_cannot_authorize_resend`
+- `PublicEvidence.test_two_reflections_pin_only_the_repeated_finding`
+- `PublicEvidence.test_uncited_neighboring_sentence_in_review_remains_independent`
+- `PublicEvidence.test_unrelated_copy_from_same_lookup_survives_correction`
+- `PublicEvidence.test_valid_quote_survives_restart`
+- `PublicEvidence.test_withdrawal_between_reddit_community_check_and_submit`
+- `PublicEvidence.test_withdrawn_after_reddit_approval`
+
+### `test_org_public_references.py`
+
+- `References.test_member_selects_a_different_source_in_one_hosted_turn`
+
+### `test_org_public_safeguards.py`
+
+- `Safeguards.test_held_copy_keeps_independent_private_reply_and_no_post`
+
+### `test_org_public_support.py`
+
+- `Support.test_auto_draft_needs_no_owner_intervention`
+- `Support.test_autonomous_private_safe_offer_and_authority_recheck`
+- `Support.test_exact_hosted_wire_schema_and_local_receipt`
+- `Support.test_reddit_checked_top_level_comment_spanish`
+- `Support.test_x_real_turn_zero_writes_and_owner_followup`
+
+### `test_org_quality.py`
+
+- `WorkerJourney.test_deferral_cannot_claim_approval_of_the_same_pending_task`
+- `WorkerJourney.test_live_scheduler_and_session_receipt_across_restart_with_non_astra_helper`
+- `WorkerJourney.test_new_owner_question_arrives_during_the_recovery_turn`
+- `WorkerJourney.test_partial_vote_without_outcome_is_not_a_deferral`
+- `WorkerJourney.test_rejected_vote_does_not_consume_a_directed_group_question`
+- `WorkerJourney.test_separate_owner_question_survives_a_rejected_review_and_restart`
+- `WorkerJourney.test_unrecorded_approval_never_reaches_private_chat_or_decision_queue`
+- `WorkerJourney.test_withdrawal_removes_a_review_based_escalation_and_invalidates_old_detail`
+
+### `test_org_readers.py`
+
+- `IndividualWork.test_blind_reading_is_one_task_and_retains_its_label`
+- `IndividualWork.test_every_member_has_ordinary_context_and_can_request_tools`
+- `ReaderTests.test_invited_reader_can_inspect_story_update_or_return_responsibility`
+- `ReaderTests.test_passing_on_a_split_review_stops_continuation_until_new_owner_mail`
+- `ReaderTests.test_runtime_recall_acknowledgement_and_disengagement_through_restart`
+
+### `test_org_recall.py`
+
+- `RecallTests.test_dormant_memory_keeps_source_and_regains_detail_on_a_match`
+- `RecallTests.test_new_group_question_retrieves_team_lesson_without_replaying_own_or_read_posts`
+- `RecallTests.test_old_private_reflection_survives_crowded_shared_results_and_recall_rolls_back`
+- `RecallTests.test_persisted_vectors_recover_an_older_outlook_without_sharing_it_as_a_profile`
+- `RecallTests.test_reader_memory_requires_own_authorship_and_neutral_content`
+- `RecallTests.test_reader_reflection_tracks_one_visible_project_without_guessing_between_two`
+- `RecallTests.test_reflection_uses_committed_project_and_avoids_guessing_between_cards`
+- `RecallTests.test_revisions_and_inflight_withdrawal_remove_old_recall_after_restart`
+
+### `test_org_repair_checks.py`
+
+- `Checks.test_arithmetic_checks_are_independent_of_names_and_display_text`
+- `Checks.test_empty_check_storage_preserves_an_existing_preview`
+
+### `test_org_repair_revisions.py`
+
+- `Revisions.test_first_writer_retains_old_votes_recovers_missing_revision_and_holds_wrong_default`
+
+### `test_org_repairs.py`
+
+- `Repairs.test_reviewed_repair_with_project_pin_survives_nested_staffing_query`
+
+### `test_org_reply_origins.py`
+
+- `ReplyOrigins.test_explicit_answer_wins_over_a_single_owner_question`
+- `ReplyOrigins.test_fresh_group_checks_can_return_the_same_build`
+- `ReplyOrigins.test_independent_private_note_does_not_hold_up_group_answer`
+- `ReplyOrigins.test_nested_member_request_has_no_owner_priority_when_paced`
+- `ReplyOrigins.test_one_check_cannot_be_answered_twice_with_changed_wording`
+- `ReplyOrigins.test_reply_is_not_a_new_check_on_a_different_owner_dm`
+- `ReplyOrigins.test_second_interruption_does_not_keep_waking_the_member`
+- `ReplyOrigins.test_unanswered_check_gets_one_ordinary_delivery_after_owner_question`
+- `ReplyOrigins.test_unanswered_child_bounds_next_wake_even_after_an_interruption_and_restart`
+
+### `test_org_request_sources.py`
+
+- `ServiceSources.test_correction_after_enqueue_holds_the_quoted_request`
+- `ServiceSources.test_independent_recipe_survives_correction`
+- `ServiceSources.test_receipt_after_later_correction_preserves_cost_without_reoffering_response`
+- `ServiceSources.test_shared_recipe_follows_only_quoted_evidence`
+- `ServiceSources.test_source_withdrawn_during_dispatch_keeps_receipt_but_withholds_response`
+- `ServiceSources.test_unknown_write_is_never_replayed_after_source_correction`
+- `ServiceSources.test_unrelated_request_still_runs`
+
+### `test_org_requests.py`
+
+- `Requests.test_bad_receipt_and_network_never_create_a_result`
+- `Requests.test_expired_worker_cannot_replace_newer_receipt_or_settlement`
+- `Requests.test_late_delivery_only_reconciles_billing`
+- `Requests.test_late_pending_cost_holds_remainder_and_fences_queued_overrun`
+- `Requests.test_late_receipts_after_stop_do_not_wake_twice_or_deliver_data`
+- `Requests.test_one_signed_result_only_to_requester_and_explicit_owner_dm`
+- `Requests.test_overrun_retains_actual_charge_and_declined_attempt_is_not_success`
+- `Requests.test_parallel_ticks_missing_cost_and_no_unrequested_dm`
+- `Requests.test_pending_charge_needs_a_valid_receipt_and_keeps_the_daily_slot`
+- `Requests.test_private_notice_and_its_reporting_path_after_restart`
+- `Requests.test_private_notice_is_scoped_again_at_delivery`
+- `Requests.test_private_result_from_the_delivered_batch_survives_newer_requests`
+- `Requests.test_revoke_during_send_keeps_spend_and_withholds_results`
+- `Requests.test_stale_grants_and_daily_limit`
+- `Requests.test_standby_cannot_consume_a_current_grant`
+- `Requests.test_stop_role_change_revoked_grant_and_changed_contract_prevent_launch`
+- `Requests.test_unknown_crash_is_charged_at_the_ceiling_and_never_replayed`
+- `Requests.test_worker_revocation_before_authorization_or_before_commit`
+
+### `test_org_research_routes.py`
+
+- `RoutedAssignment.test_owner_version_is_required_even_when_worker_chooses_another_kind`
+
+### `test_org_research_scope.py`
+
+- `IndependentReview.test_agent_proposal_then_independent_enumeration_and_execution_across_restart`
+- `IndependentReview.test_deferral_rotates_two_independent_proposals_without_authorizing_either`
+- `IndependentReview.test_pre_send_and_in_flight_scope_change_never_launch_old_version`
+- `IndependentReview.test_self_foreign_role_and_stale_review_cannot_set_scope`
+- `IndependentReview.test_unfunded_assignment_does_not_wake_the_member_or_start_a_task`
+- `IndependentReview.test_withdrawn_proposal_input_retires_the_offer_before_commit`
+
+### `test_org_result_visibility.py`
+
+- `Results.test_practice_correction_before_authorization_stays_unspent`
+- `Results.test_practice_correction_during_reply_discards_progress_and_memory`
+- `Results.test_practice_keeps_answer_on_feedback_and_unrelated_progress`
+- `Results.test_practice_source_withdrawal_during_reply_discards_progress_and_memory`
+
+### `test_org_retirement.py`
+
+- `Retirement.test_authorized_ordinary_response_is_billed_and_ignored`
+- `Retirement.test_helper_cancel_after_restart_settles_only_on_receipt`
+- `Retirement.test_manager_retires_before_claim`
+- `Retirement.test_meeting_can_only_settle`
+- `Retirement.test_queued_and_claimed_before_authorization`
+- `Retirement.test_replacement_inherits_neither_history_nor_reputation`
+- `Retirement.test_retired_during_creation_cancels_known_session`
+- `Retirement.test_retired_during_lookup_no_duplicate_lease_or_late_result`
+- `Retirement.test_studio_call_can_only_settle`
+- `Retirement.test_unclaimed_compute_and_background_work`
+- `Retirement.test_unknown_session_reconciles_by_original_nonce_once`
+- `Retirement.test_voluntary_departure_of_simulated_reader`
+
+### `test_org_review_handoff.py`
+
+- `Handoffs.test_after_owner_answer_only_reviewed_assignment_and_stale_quote_retire`
+- `Handoffs.test_amended_execution_checks_revalidate_the_exact_receipt_without_trial_replay`
+- `Handoffs.test_an_approved_quote_without_a_number_keeps_its_source_binding`
+- `Handoffs.test_author_rereading_a_brief_cannot_revive_its_evidence`
+- `Handoffs.test_before_first_group_read_no_unavailable_question_is_offered`
+- `Handoffs.test_copy_from_read_private_history_inherits_only_the_shown_result`
+- `Handoffs.test_correcting_a_brief_during_delivery_blocks_the_derived_answer`
+- `Handoffs.test_correction_in_flight_blocks_commit_not_independent_mail`
+- `Handoffs.test_delivered_answer_and_memory_leave_voice_and_worker_recall_after_correction`
+- `Handoffs.test_dependent_thought_and_private_answer_inherit_the_origin`
+- `Handoffs.test_group_finding_copied_to_a_private_message_retires_independently`
+- `Handoffs.test_in_flight_unrelated_withdrawal_does_not_interrupt_the_turn`
+- `Handoffs.test_independent_note_and_owner_answer_survive_mixed_handoff`
+- `Handoffs.test_no_extra_task_access_from_an_unoffered_number`
+- `Handoffs.test_only_stale_pending_handoff_restores_the_previous_wake`
+- `Handoffs.test_only_the_attachment_title_contains_the_finding`
+- `Handoffs.test_only_the_subject_contains_the_finding`
+- `Handoffs.test_open_check_is_the_only_remaining_copy_of_a_finding`
+- `Handoffs.test_pending_group_and_group_answer_carry_the_same_check`
+- `Handoffs.test_private_finding_copied_into_an_independent_group_answer`
+- `Handoffs.test_private_updates_count_only_current_evidence_in_work_and_inbox`
+- `Handoffs.test_quote_recalled_from_an_earlier_review_stays_linked_after_restart`
+- `Handoffs.test_reviewer_can_assign_after_restart_without_reloading_private_evidence`
+- `Handoffs.test_reviewer_cannot_send_a_previously_retired_result`
+- `Handoffs.test_shared_topic_alone_is_not_a_dependency`
+- `Handoffs.test_short_approved_finding_is_distinct_from_a_reference_to_the_brand`
+- `Handoffs.test_shorter_reply_inherits_the_exact_finding_inside_a_formatted_brief`
+- `Handoffs.test_unseen_portion_of_a_result_cannot_control_an_independent_reply`
+- `Handoffs.test_withdrawal_before_send_is_free_and_reoffers_other_inputs`
+- `Handoffs.test_withdrawn_attachment_keeps_the_owner_decision_and_unrelated_mail`
+- `Handoffs.test_work_reference_and_repeated_report_retain_the_original_source`
+
+### `test_org_review_memory.py`
+
+- `ReviewMemory.test_author_retry_binds_the_original_after_return_was_already_read`
+- `ReviewMemory.test_completed_result_reaches_author_and_requesting_coordinator`
+- `ReviewMemory.test_deduplication_does_not_adopt_old_notes_as_new_derivatives`
+- `ReviewMemory.test_deferred_review_does_not_bind_unrelated_notes`
+- `ReviewMemory.test_explicit_reference_to_an_open_task_survives_only_while_current`
+- `ReviewMemory.test_literal_finding_also_retires_when_thought_cites_the_request`
+- `ReviewMemory.test_message_evidence_stays_independent_of_simultaneous_review`
+- `ReviewMemory.test_review_withdrawal_reaches_cold_manager_and_team_recall`
+- `ReviewMemory.test_superseding_original_hides_old_interpretations_only`
+- `ReviewMemory.test_thought_can_cite_a_different_visible_review`
+- `ReviewMemory.test_verified_milestone_carries_the_original_result`
+- `ReviewMemory.test_withdrawal_during_review_never_pins_a_stale_answer`
+
+### `test_org_reviews.py`
+
+- `Reviews.test_expert_hire_changes_the_floor_and_replacement_starts_fresh`
+
+### `test_org_runtime.py`
+
+- `OrganizationRuntime.test_an_unrelated_work_number_in_peer_text_is_not_a_handoff`
+- `OrganizationRuntime.test_completed_appointment_is_durable_across_stop_and_start`
+- `OrganizationRuntime.test_compute_receipt_corrects_group_success_when_not_launched`
+- `OrganizationRuntime.test_contending_workers_never_claim_the_same_or_a_second_turn`
+- `OrganizationRuntime.test_daily_allowance_rechecked_at_send_and_rolling_boundary_survives_restart`
+- `OrganizationRuntime.test_direct_question_only_wakes_its_recipient_during_routine_spacing`
+- `OrganizationRuntime.test_empty_private_message_slots_cannot_pause_ordinary_work`
+- `OrganizationRuntime.test_expired_sent_attempt_does_not_publish_on_late_return_or_block_its_successor`
+- `OrganizationRuntime.test_explicit_budget_spaces_out_calls`
+- `OrganizationRuntime.test_group_reply_stops_when_a_member_outside_reporting_line_retires`
+- `OrganizationRuntime.test_handoffs_are_readable_but_only_current_own_work_can_be_revised`
+- `OrganizationRuntime.test_historical_work_rejections_offer_safe_specific_repair`
+- `OrganizationRuntime.test_local_rejection_does_not_hide_an_unspent_provider_pause`
+- `OrganizationRuntime.test_local_work_failure_allows_another_worker_before_send`
+- `OrganizationRuntime.test_local_work_failure_preserves_parallel_provider_hold`
+- `OrganizationRuntime.test_member_repair_does_not_turn_pacing_into_a_provider_failure`
+- `OrganizationRuntime.test_message_cap_counts_real_actions_and_reports_overflow`
+- `OrganizationRuntime.test_missing_post_send_receipt_cannot_bypass_a_one_call_budget`
+- `OrganizationRuntime.test_neutral_heading_does_not_copy_private_report_to_another_member`
+- `OrganizationRuntime.test_new_heartbeat_between_claim_and_preparation_is_available_to_the_same_turn`
+- `OrganizationRuntime.test_ordinary_manager_rechecks_direct_report_email_before_send_and_before_commit`
+- `OrganizationRuntime.test_own_rejection_guides_next_attempt_without_leaking_draft`
+- `OrganizationRuntime.test_owner_first_then_unserved_member_beats_busy_branch`
+- `OrganizationRuntime.test_owner_stop_after_preparation_discards_work_before_the_commit`
+- `OrganizationRuntime.test_partial_results_rollback_and_post_send_failure_still_counts`
+- `OrganizationRuntime.test_provider_contention_does_not_invent_or_replace_repair_instructions`
+- `OrganizationRuntime.test_provider_limit_is_distinct_from_invalid_work`
+- `OrganizationRuntime.test_rejected_session_cannot_broadcast_or_learn_a_launch`
+- `OrganizationRuntime.test_repeated_start_supersedes_only_the_older_control_messages`
+- `OrganizationRuntime.test_replacing_manager_mid_turn_transfers_only_group_memories`
+- `OrganizationRuntime.test_reporting_line_memory_boundaries_and_work_handoff_survive_restart`
+- `OrganizationRuntime.test_stop_and_resume_during_model_records_exactly_one_receipt_without_any_actions`
+- `OrganizationRuntime.test_stop_during_preparation_retains_the_question_without_a_charge`
+- `OrganizationRuntime.test_three_charged_provider_failures_pause_even_after_restart`
+- `OrganizationRuntime.test_three_consecutive_work_rejections_pause_without_provider_wait`
+- `OrganizationRuntime.test_unseen_owner_group_messages_keep_only_the_manager_due`
+- `OrganizationRuntime.test_unspent_provider_rejection_never_costs_a_call_or_a_member_failure`
+- `OrganizationRuntime.test_work_field_rejections_are_private_and_the_retry_keeps_the_complete_item`
+- `OrganizationRuntime.test_work_instructions_cover_all_roles_and_kinds`
+
+### `test_org_setup.py`
+
+- `Onboarding.test_autonomous_reach_and_reply`
+- `Onboarding.test_connection_change_during_reply`
+- `Onboarding.test_existing_inbox_permission_works_without_owner_message`
+- `Onboarding.test_external_attachment_stays_local`
+- `Onboarding.test_external_poll_and_reply`
+- `Onboarding.test_no_ambient_contact`
+
+### `test_org_shared_skills.py`
+
+- `SharedSkills.test_provider_continuation_invalidated_by_withdrawal`
+- `SharedSkills.test_worker_review_reuse_credit_and_eligible_turn_across_restarts`
+
+### `test_org_signoffs.py`
+
+- `IndependentReceipts.test_coach_and_other_check_keep_their_ids_across_restart`
+- `IndependentReceipts.test_explicit_submission_97_survives_unrelated_new_revision_99`
+- `IndependentReceipts.test_legacy_escalation_has_its_own_receipt_even_without_peer_or_work`
+- `IndependentReceipts.test_same_turn_work_only_reaches_explicit_recipient`
+- `IndependentReceipts.test_storyboard_keeps_each_caption_and_source`
+- `Signoffs.test_combined_signoff_and_proposal_receive_both_outcomes`
+- `Signoffs.test_failed_migration_does_not_leave_only_one_role_bound`
+- `Signoffs.test_fresh_revision_submitted_to_same_project_gets_a_distinct_review`
+- `Signoffs.test_later_submitted_revision_and_different_project_cannot_substitute_for_original_pin`
+- `Signoffs.test_legacy_unconfirmed_attachment_cannot_support_manager_vote`
+- `Signoffs.test_missing_latest_submission_does_not_fall_back_or_commission_a_specialist`
+- `Signoffs.test_missing_pin_needs_new_submission_signoff_and_independent_promotion`
+- `Signoffs.test_new_research_scope_can_wait_for_review_alongside_a_reconfirmation`
+- `Signoffs.test_new_research_scope_can_wait_for_review_alongside_a_signoff`
+- `Signoffs.test_pinned_legacy_migration_has_read_only_preview_and_no_duplicate_receipts`
+- `Signoffs.test_practice_in_flight_rechecks_the_original_submission_before_commit`
+- `Signoffs.test_proposal_before_unconfirmed_signoff_survives_restart`
+- `Signoffs.test_ranking_and_model_eligibility_drop_together_for_an_unsupported_award`
+- `Signoffs.test_same_second_duplicate_legacy_approvals_are_never_resolved_from_prose`
+- `Signoffs.test_separate_task_accepted_once`
+- `Signoffs.test_separate_task_rejected_above_cap_does_not_void_reconfirmation`
+- `Signoffs.test_separate_task_rejected_above_cap_does_not_void_signoff`
+- `Signoffs.test_superseded_private_revision_cannot_be_resubmitted_from_an_old_link`
+- `Signoffs.test_title_source_follows_the_signed_off_title_only`
+- `Signoffs.test_unconfirmed_signoff_cannot_consume_a_preapproved_scope`
+- `Signoffs.test_unconfirmed_signoff_cannot_queue_a_paid_review`
+- `Signoffs.test_unconfirmed_signoff_discloses_refused_proposal`
+- `Signoffs.test_unconfirmed_signoff_still_records_independent_proposal`
+
+### `test_org_skill_discovery.py`
+
+- `Discovery.test_active_project`
+- `Discovery.test_current_task_title_after_recall`
+- `Discovery.test_due_agenda`
+- `Discovery.test_group_native_function_returns_value_before_final_reply`
+- `Discovery.test_group_only`
+- `Discovery.test_lookup_runs_on_final_reply_without_replaying_request_or_enabling_tools`
+- `Discovery.test_quiet_focus`
+- `Discovery.test_rollback_during_lookup_reply_interrupts_answer`
+- `Discovery.test_scheduled_study_after_assignment`
+- `Discovery.test_wrong_topic_cannot_run_unoffered_skill`
+
+### `test_org_skill_measurements.py`
+
+- `SkillInputs.test_catalogue_without_a_run_rechecks_sharing`
+- `SkillInputs.test_external_withdrawal_does_not_revoke_the_team_calculation`
+- `SkillInputs.test_same_trial_id_with_an_intervening_rollback_is_stale`
+- `SkillInputs.test_stale_measurement_alone_holds_answer_until_cold_retry`
+- `SkillInputs.test_withdrawn_review_without_any_measurement_suppresses_stale_claim`
+
+### `test_org_study_resume.py`
+
+- `ResumeStudy.test_closed_study_before_confirmation`
+- `ResumeStudy.test_earlier_workspace_does_not_guess_the_invitation`
+- `ResumeStudy.test_eligibility_must_be_current_at_resume`
+- `ResumeStudy.test_exact_review_only_after_confirmation_and_restart`
+- `ResumeStudy.test_paid_search_transfers_assignment_to_held_answer`
+- `ResumeStudy.test_reassigned_review_keeps_the_new_revision_and_reviewer`
+- `ResumeStudy.test_replacement_counts_towards_member_limit_until_original_expires`
+- `ResumeStudy.test_reserve_still_applies_and_resume_does_not_reset_agenda`
+- `ResumeStudy.test_unrelated_lost_reply_does_not_restore_a_deferred_review`
+- `ResumeStudy.test_withdrawal_between_resume_and_send`
+- `ResumeStudy.test_workspace_can_fill_during_preparation_of_a_routine_turn`
+
+### `test_org_study_team.py`
+
+- `TeamJourney.test_staff_chooses_a_lead_and_teammate_across_cold_workers`
+
+### `test_org_subject_learning.py`
+
+- `OwnerSubjects.test_cold_hosted_turns_choose_different_evidence_without_starting_work`
+
+### `test_org_support_history.py`
+
+- `PublicHistory.test_exact_spend_cap_preserves_the_read_but_revocation_invalidates_it`
+- `PublicHistory.test_final_daily_read_can_produce_one_local_draft`
+
+### `test_org_tag_recovery.py`
+
+- `TagRecovery.test_a_rejoined_member_cannot_recover_an_old_tag`
+- `TagRecovery.test_inactive_seat_also_disqualifies_legacy_tag`
+- `TagRecovery.test_new_routed_message_is_never_assigned_twice`
+- `TagRecovery.test_no_replay_after_even_an_unquoted_response`
+- `TagRecovery.test_old_ambiguous_or_untagged_messages_cannot_generate_work`
+- `TagRecovery.test_one_public_reply_to_the_actual_tag_after_restart`
+- `TagRecovery.test_short_tag_is_not_reinterpreted_when_another_matching_member_leaves`
+- `TagRecovery.test_stop_and_reserved_calls_still_win`
+- `TagRecovery.test_unambiguous_full_name_survives_another_seat_leaving`
+
+### `test_org_trial_approval.py`
+
+- `Approved.test_an_approved_count_needs_distinct_work_without_an_available_pool`
+- `Approved.test_explicit_target_binds_launch_review_credit_and_withdrawal`
+- `Approved.test_failed_comparison_cannot_be_overturned_by_a_positive_vote`
+- `Approved.test_independent_proposal_can_be_confirmed_with_a_stronger_owner_measurement`
+- `Approved.test_intentional_negative_keeps_credit_after_reopen`
+- `Approved.test_owner_choice_survives_old_clients_and_requires_a_deliberate_replacement`
+- `Approved.test_owner_rejects_partial_and_incompatible_requirements_at_intake`
+- `Approved.test_pending_vote_cannot_replace_the_approved_comparison`
+- `Approved.test_target_retry_keeps_original_comparator_and_approvals`
+- `Approved.test_unclear_legacy_assignment_waits_for_owner_amendment`
+- `Approved.test_unscoped_text_does_not_grant_covert_compute_on_its_own`
+- `Approved.test_v4_replay_retires_bad_credit_before_writes_and_preserves_audit`
+- `OwnerRequests.test_research_api_preserves_owner_choice_and_editable_error`
+
+### `test_org_trial_counts.py`
+
+- `Counts.test_explicit_total_cannot_replace_a_missing_sample`
+- `Counts.test_lowering_one_subject_needs_an_explicit_amendment`
+- `Counts.test_old_disjoint_award_keeps_the_vote_and_spend_but_loses_standing`
+- `Counts.test_older_unallocated_assignment_requires_confirmation_before_launch`
+- `Counts.test_reopen_preserves_approved_counts_before_any_worker_reservation`
+- `Counts.test_short_split_is_enforced_before_reservation_and_after_restart`
+- `Counts.test_split_requirement_cannot_be_fulfilled_by_an_extra_rpc_run`
+- `Counts.test_title_requires_receipts_even_if_the_worker_retitles_the_task`
+- `Counts.test_unchanged_criterion_preserves_both_names_and_counts_on_revision`
+- `Counts.test_unlabelled_mixed_units_need_separate_comparisons`
+
+### `test_org_trial_objectives.py`
+
+- `Objectives.test_each_run_must_have_the_required_identity_metric_and_unit`
+- `Objectives.test_extra_trial_cannot_broaden_the_owner_subject`
+- `Objectives.test_observing_a_threshold_does_not_require_meeting_it`
+- `Objectives.test_pending_vote_cannot_ignore_the_numeric_bound_after_restart`
+- `Objectives.test_prior_wrong_fixture_credit_is_held_without_rewriting_the_expense_or_vote`
+- `Objectives.test_retitling_cannot_hide_the_approved_objective`
+- `Objectives.test_rewritten_retry_brief_does_not_erase_a_fixture_requirement`
+- `Objectives.test_wrong_benchmark_cannot_reserve_and_scope_stays_open`
+
+### `test_org_trial_rules.py`
+
+- `TrialRules.test_amended_brief_increases_the_minimum_and_invalidates_the_first_offer`
+- `TrialRules.test_approved_rule_prevents_downgrade_before_reservation_and_at_review`
+- `TrialRules.test_count_without_comparison_requires_receipts_even_before_first_compute_job`
+- `TrialRules.test_earlier_release_with_approved_condition_rechecks_approved_raise`
+- `TrialRules.test_earlier_unlinked_promotion_loses_credit_but_preserves_vote_and_invoice`
+- `TrialRules.test_incomplete_selections_never_reserve_and_mistaken_pass_stays_pending`
+- `TrialRules.test_legacy_retry_with_new_instructions_must_still_match_the_original_brief`
+- `TrialRules.test_measurement_survives_proposal_confirmation_and_retry`
+- `TrialRules.test_old_equal_results_keep_their_award_until_withdrawal`
+- `TrialRules.test_old_queued_downgrade_is_held_before_dispatch`
+- `TrialRules.test_old_unsupported_raise_and_cost_retire_without_rewriting_audit`
+- `TrialRules.test_only_the_approved_rule_applies_to_a_multi_part_request`
+- `TrialRules.test_owner_assignment_keeps_its_requirement_and_failed_launch_leaves_it_open`
+- `TrialRules.test_public_execution_counts_are_not_local_measurement_requests`
+- `TrialRules.test_published_count_used_as_a_local_reproduction_target`
+- `TrialRules.test_unrelated_wording_and_open_negative_observations_remain_eligible`
+
+### `test_org_update_requests.py`
+
+- `UpdateRequests.test_approval_and_unrelated_status_survive_restart_independently`
+- `UpdateRequests.test_bare_headings_are_not_commands_in_the_body`
+- `UpdateRequests.test_direct_and_polite_requests_belong_on_the_decision_route`
+- `UpdateRequests.test_existing_grants_negations_and_work_on_permission_errors_are_news`
+- `UpdateRequests.test_facts_do_not_turn_into_access_requests`
+- `UpdateRequests.test_factual_update_can_accompany_a_separate_approval`
+- `UpdateRequests.test_past_date_in_requested_item_does_not_turn_an_ask_into_news`
+- `UpdateRequests.test_permission_question_in_subject_does_not_create_a_decision`
+- `UpdateRequests.test_polite_request_cannot_duplicate_a_decision`
+- `UpdateRequests.test_recovery_heading_keeps_news_and_a_separate_decision`
+- `UpdateRequests.test_reported_action_and_requested_action_have_different_subjects`
+- `UpdateRequests.test_request_echo_does_not_displace_the_real_decision`
+- `UpdateRequests.test_requests_are_recognized_by_wording_independently_of_service`
+
+### `test_peer_dialogue.py`
+
+- `HostedRead.test_correction_is_checked_again_on_commit_even_if_message_text_is_unchanged`
+- `HostedRead.test_live_queued_question_is_not_a_private_management_request`
+- `HostedRead.test_only_private_coordinator_work_can_request_a_page`
+- `HostedRead.test_private_answer_is_not_forwarded_or_recalled_automatically`
+- `HostedRead.test_removal_after_lookup_interrupts_before_sending`
+- `HostedRead.test_removal_in_flight_blocks_reply`
+- `HostedRead.test_subsequent_withdrawal_holds_the_answer_too`
+- `HostedRead.test_unrelated_room_cleanup_does_not_interrupt_selected_pair`
+- `HostedRead.test_voluntary_private_recommendation_on_scheduled_check`
+- `HostedRead.test_withdrawn_group_heading_is_not_read_from_an_unrelated_post`
+- `Wire.test_provider_receives_only_explicit_results_and_no_other_owner_dm`
+
+### `test_peer_founder.py`
+
+- `Founder.test_explicit_demo_and_clean_schema_leave_existing_members_alone`
+- `Founder.test_invalid_first_choice_rolls_back_and_existing_workspace_ignores_setting`
+- `Founder.test_minimal_seed_stays_stopped_and_preserves_later_hires`
+- `Founder.test_new_hosted_workspaces_default_to_an_unclaimed_coordinator`
+- `Founder.test_signed_first_leader_then_report_and_deferral_without_demo_formation`
+
+### `test_peer_oversight.py`
+
+- `Oversight.test_activity_before_an_early_check_preserves_the_spare_call`
+- `Oversight.test_check_survives_restart_and_progress_starts_a_new_interval`
+- `Oversight.test_progress_during_a_routine_turn_cancels_obsolete_help`
+- `Oversight.test_progress_on_a_second_assignment_does_not_refresh_the_first`
+- `Oversight.test_quiet_assignment_is_shown_on_a_routine_turn`
+
+### `test_peer_participation.py`
+
+- `Hosted.test_accepted_work_history_is_not_a_mixed_hosted_prompt`
+- `Hosted.test_interest_is_not_an_appointment_and_review_is_never_automatic`
+- `Hosted.test_manager_invites_worker_without_changing_role_or_forcing_acceptance`
+- `Hosted.test_manager_question_author_reply_then_duplicate_or_reopen`
+- `Hosted.test_only_explicitly_shared_direction_may_be_title`
+- `Hosted.test_oversight_can_ask_the_author_but_cannot_contribute_or_relay`
+- `Hosted.test_superseded_task_choice_cannot_cancel_an_unrelated_handoff`
+- `Hosted.test_team_task_text_cannot_be_shared_studio_wide`
+
+### `test_peer_review.py`
+
+- `Review.test_direct_request_staff_and_unrelated_branch_receive_no_review`
+- `Review.test_handoff_can_guide_without_copying_private_intent_to_the_board`
+- `Review.test_new_job_or_role_change_holds_only_the_restriction`
+- `Review.test_role_move_back_does_not_revive_prior_restriction_choice`
+- `Review.test_stopped_supervisor_alert_follows_existing_incident_window`
+- `Review.test_stressed_host_and_one_voluntary_restriction_without_repeat`
+- `Review.test_strict_request_has_only_offered_target_and_no_program`
+
+### `test_peer_services.py`
+
+- `SignedServices.test_no_old_team_implicit_write_or_private_grants`
+
+### `test_peer_signoffs.py`
+
+- `PeerReview.test_hosted_review_queue_exposes_only_current_manager_and_exact_version`
+
+### `test_peer_standing.py`
+
+- `Standing.test_distinct_known_operators_and_unattributed_use_survive_restart`
+- `Standing.test_external_author_and_sibling_share_an_operator`
+- `Standing.test_guide_and_skill_consumer_counts_once_and_review_remains_separate`
+- `Standing.test_hosted_use_in_review_preserves_local_credit_without_independent_evidence`
+- `Standing.test_operator_change_invalidates_prior_offer_even_when_usage_is_unchanged`
+- `Standing.test_reassignment_removes_use_and_cannot_restore_old_grant`
+
+### `test_peer_turns.py`
+
+- `PeerTurns.test_changed_owner_lookup_interrupts_stale_reply`
+- `PeerTurns.test_idle_board_churn_does_not_cancel_progress`
+- `PeerTurns.test_lookup_never_enables_forwarding_the_returned_material`
+- `PeerTurns.test_lost_scope_and_owner_stop_before_commit`
+- `PeerTurns.test_manager_owner_lookup_stays_read_only_across_clock_change`
+- `PeerTurns.test_manager_read_requires_the_current_private_owner_thread`
+- `PeerTurns.test_manager_suggests_and_sends_ordinary_support_without_assigning`
+- `PeerTurns.test_no_copy_of_reviewed_evidence_outside_its_withdrawal_path`
+- `PeerTurns.test_no_offer_in_protected_contexts`
+- `PeerTurns.test_opportunity_on_one_regular_staff_turn_no_additional_wake`
+- `PeerTurns.test_private_memory_and_previous_dm_cannot_be_republished`
+- `PeerTurns.test_schema_and_bounded_view_in_real_provider_adapter`
+- `PeerTurns.test_short_private_label_and_team_only_text_stay_private`
+- `PeerTurns.test_stale_publication_cannot_steal_a_message_or_leak_its_error`
+- `PeerTurns.test_unformed_and_direct_owner_replies_unchanged`
+- `PeerTurns.test_unlisted_and_exclusive_target_held`
+
+### `test_peer_turns_formed.py`
+
+- `FormedTurns.test_an_unrelated_addition_does_not_displace_a_chosen_target`
+- `FormedTurns.test_closed_opportunity_does_not_cancel_an_independent_handoff_or_retry`
+- `FormedTurns.test_current_only_and_blind_reader_keep_normal_recall_limits`
+- `FormedTurns.test_demo_has_no_implicit_offer`
+- `FormedTurns.test_first_quiet_staff_recall_follows_new_direction_without_copying_private_notes`
+- `FormedTurns.test_owner_can_ask_aster_about_shared_work_across_clock_change`
+- `FormedTurns.test_staff_can_read_more_shared_work_without_publishing_the_lookup`
+- `FormedTurns.test_volunteer_and_improvement_without_coordinator_or_new_inference`
+
+### `test_pg_dispatch.py`
+
+- `SharedDispatch.test_daemon_drain_commits_reply_once_but_never_sends_again`
+- `SharedDispatch.test_daemon_heartbeat_shutdown_and_restart_honor_one_call`
+- `SharedDispatch.test_existing_workspace_preserves_unfinished_send_across_start`
+- `SharedDispatch.test_expired_preparation_cannot_spend_after_the_other_pool_reclaims_it`
+- `SharedDispatch.test_first_preparing_dm_holds_final_call_across_pools_and_restart`
+- `SharedDispatch.test_idle_worker_checks_small_revision_before_loading_new_work`
+- `SharedDispatch.test_lost_worker_holds_only_its_member_until_explicit_resume`
+- `SharedDispatch.test_member_drawer_reopens_for_the_same_workspace_and_person_only`
+- `SharedDispatch.test_other_workers_provider_stop_cannot_replay_a_paid_dm`
+- `SharedDispatch.test_reply_at_deadline_before_reaper_cannot_restart_member`
+- `SharedDispatch.test_stop_after_send_keeps_usage_only`
+- `SharedDispatch.test_stop_before_send`
+- `SharedDispatch.test_timeout_resume_preserves_throttle_and_wakes_queued_dm`
+- `SharedDispatch.test_two_concurrent_sends_share_charges_and_reopen_role_state`
+- `SharedDispatch.test_uncertain_send_is_visible_only_to_affected_chats_without_resubmission`
+- `SharedDispatch.test_wrong_model_and_replaced_epoch_cannot_send`
+
+### `test_pg_first_claim.py`
+
+- `FirstClaim.test_explicit_demo_is_preserved_when_default_changes`
+
+### `test_pg_invitation_check.py`
+
+- `InvitationCheck.test_an_old_result_cannot_cross_stop_and_a_new_deployment_start`
+- `InvitationCheck.test_standby_does_not_read_a_running_teams_calendar`
+- `InvitationCheck.test_two_stopped_deployments_cannot_starve_one_another`
+
+### `test_pg_workspace.py`
+
+- `PostgresWorkspaceTest.test_idle_worker_poll_reads_one_header_without_blocks_or_provider_calls`
+- `PostgresWorkspaceTest.test_repeated_owner_settings_reads_load_workspace_blocks_only_once`
+- `PostgresWorkspaceTest.test_simultaneous_start_seeds_one_complete_read_only_workspace`
+
+### `test_placement_departments.py`
+
+- `Departments.test_hosted_formation_starts_fresh_and_reopens_with_its_chosen_departments`
+- `Departments.test_hosted_review_can_rename_an_existing_department_and_place_a_new_applicant`
+- `Departments.test_unfilled_plan_survives_hosted_activation_without_creating_a_role`
+
+### `test_project_distribution.py`
+
+- `LocalFeed.test_cancel_expiry_and_restart`
+- `LocalFeed.test_daily_limit_no_second_submission`
+- `LocalFeed.test_identical_goal_cannot_rewrite_copy`
+- `LocalFeed.test_independent_permissions_and_sources`
+- `LocalFeed.test_lost_local_provision_recovers_by_read`
+- `LocalFeed.test_native_grant_revoke_after_connector_authorization`
+- `LocalFeed.test_no_creation_without_both_checks`
+- `LocalFeed.test_pilot_without_encoder_leaves_exact_handoff`
+- `LocalFeed.test_replaced_video_is_not_verified`
+- `LocalFeed.test_restored_agents_reconcile_one_approved_grant_without_rebilling`
+- `LocalFeed.test_reviewer_approval_and_ledger`
+- `LocalFeed.test_video_held_or_changed`
+- `LocalFeed.test_wrong_objective_never_reserves_a_grant`
+- `PilotEvidence.test_replication_changes_both_tracks_guide_and_reviewed_answer`
+- `PilotEvidence.test_supported_rewordings_and_reversed_order`
+- `PilotEvidence.test_unsupported_findings_stop_before_any_operation`
+- `ProjectBot.test_accepted_then_measured_and_corrected`
+- `ProjectBot.test_connector_media_waits_for_existing_upload_only`
+- `ProjectBot.test_connector_permission_change_during_identity_read`
+- `ProjectBot.test_connector_unknown_status_manual_reconciliation_and_replay`
+- `ProjectBot.test_edited_question_blocks_reply`
+- `ProjectBot.test_identity_rotated_after_verification`
+- `ProjectBot.test_lost_read_permission_blocks_a_second_read_and_submission`
+- `ProjectBot.test_lost_receipt_and_exact_reconciliation`
+- `ProjectBot.test_media_async_reopen_and_verify`
+- `ProjectBot.test_media_conflict_holds_same_claim_until_positive_match`
+- `ProjectBot.test_media_processing_mismatch_cannot_bypass_revocation`
+- `ProjectBot.test_media_processing_mismatch_is_bounded_across_restarts`
+- `ProjectBot.test_no_private_or_unaddressed_questions`
+- `ProjectBot.test_no_signup_or_public_writes_for_ineligible_accounts`
+- `ProjectBot.test_permission_revoked_after_read`
+- `ProjectBot.test_portable_media_conflict_replays_without_upload_or_poll`
+- `ProjectBot.test_reply_consent_and_authority`
+- `ProjectBot.test_revoked_consent_blocks_reply`
+- `ProjectBot.test_stop_after_upload_prevents_submission`
+- `ProjectBot.test_text_only_grant_cannot_post_a_reply`
+
+### `test_public_cooldown.py`
+
+- `Cooldown.test_changed_connection_does_not_inherit_waiting_write`
+- `Cooldown.test_correction_resumes_once_even_with_one_slot_and_no_extra_budget`
+- `Cooldown.test_identity_verified_again_after_reopening`
+- `Cooldown.test_last_funded_sample_resumes_without_losing_a_retry`
+- `Cooldown.test_owner_cancellation_during_wait_is_final`
+- `Cooldown.test_poll_only_moves_cursor_on_delivery`
+- `Cooldown.test_preflight_wait_without_any_request_can_settle_at_zero`
+- `Cooldown.test_reconciliation_keeps_the_selected_native_id_without_resubmitting`
+- `Cooldown.test_resumed_submission_with_missing_receipt_is_never_replayed`
+- `Cooldown.test_revocation_during_wait_prevents_resumption`
+- `Cooldown.test_stop_retires_wait_and_holds_unknown_preflight_cost`
+- `Cooldown.test_worker_already_reading_can_record_a_valid_sample`
+- `Cooldown.test_worker_already_sending_settles_once`
+- `Reddit.test_cooldown_arrives_during_required_community_check`
+
+### `test_public_measurements.py`
+
+- `Observations.test_cost_hold_survives_reopen_and_prevents_an_unfunded_read`
+- `Observations.test_expired_permission_blocks_retry_even_on_reopen`
+- `Observations.test_expired_read_lease_retries_without_republishing`
+- `Observations.test_expiry_between_identity_and_metrics_prevents_lookup`
+- `Observations.test_followup_has_an_independent_retry_budget`
+- `Observations.test_identity_rate_limit_uses_later_reset_and_checks_identity_again`
+- `Observations.test_late_429_after_sibling_recovery`
+- `Observations.test_late_503_after_sibling_recovery`
+- `Observations.test_late_rate_limit_cannot_cross_stop`
+- `Observations.test_late_rate_limit_cannot_follow_a_reconnected_account`
+- `Observations.test_late_rate_limit_cannot_follow_replaced_grant`
+- `Observations.test_late_rate_limit_cannot_shorten_newer_cooldown`
+- `Observations.test_late_result_cannot_replace_newer_sample`
+- `Observations.test_metric_response_one_second_before_expiry_is_current`
+- `Observations.test_more_than_one_day_http_date_and_stopped_retry`
+- `Observations.test_no_metrics_does_not_invent_zeroes`
+- `Observations.test_old_receipt_without_a_schedule_is_missing_and_cannot_start_new_work`
+- `Observations.test_retry_first_read_once_then_follow_up_from_success`
+- `Observations.test_same_account_reconnect_does_not_clear_the_provider_cooldown`
+- `Observations.test_three_attempt_bound_survives_restart_and_does_not_replace_missing_with_zero`
+- `Observations.test_without_sibling_expired_metric_response_remains_retryable`
+- `Observations.test_without_sibling_late_identity_does_not_fetch_counters`
+- `Observations.test_wrong_author_is_permanent_and_missing_counters_are_distinct_from_zero`
+
+### `test_public_readings.py`
+
+- `Readings.test_default_stopped_shutdown_and_permission_changes_make_no_requests`
+
+### `test_regression_work_description.py`
+
+- `WorkDescriptionLimit.test_appended_prose_never_selects_a_field_cause`
+- `WorkDescriptionLimit.test_different_lengths_share_the_exact_field_cause`
+
+### `test_service_receipts.py`
+
+- `Receipts.test_worker_recalls_a_consumed_result_without_another_service_dispatch`
+
+### `test_service_replay.py`
+
+- `ServiceReplay.test_private_voice_and_stopped_reply_do_not_rebroadcast_service_results`
+
+### `test_session_budgets.py`
+
+- `TeamLimits.test_actual_send_rechecks_when_an_earlier_receipt_arrives`
+- `TeamLimits.test_browser_observed_overrun_counts_before_the_worker_polls_again`
+- `TeamLimits.test_browser_rechecks_team_after_site_validation`
+- `TeamLimits.test_browser_valid_within_reservation_approves_once`
+- `TeamLimits.test_changed_model_needs_new_managed_approval_at_offer_and_stage`
+- `TeamLimits.test_cold_restart_keeps_team_reservation_and_unconfirmed_terminal_zero_separate`
+- `TeamLimits.test_direction_claimed_just_before_expiry_is_checked_again_before_send`
+- `TeamLimits.test_global_overrun_before_dispatch_does_not_consume_another_team`
+- `TeamLimits.test_key_rotation_between_preparation_and_dispatch`
+- `TeamLimits.test_late_peak_survives_stop_restart_without_moving_the_answer_or_extending_on_echo`
+- `TeamLimits.test_late_site_receipt_extends_only_the_cost_hold`
+- `TeamLimits.test_legacy_plan_upgrade_is_idempotent_and_old_rows_remain_charged`
+- `TeamLimits.test_lookup_finishing_at_deadline_never_reopens_the_turn`
+- `TeamLimits.test_lost_creation_never_reposts_unresolved_stays_reserved`
+- `TeamLimits.test_member_move_and_retirement_at_three_boundaries`
+- `TeamLimits.test_new_approval_while_creating_session_preserves_charge_and_stops`
+- `TeamLimits.test_new_team_overrun_during_get_blocks_steer_and_later_offers`
+- `TeamLimits.test_offer_stage_and_global_limit_across_members`
+- `TeamLimits.test_only_explicit_current_grants_and_integer_caps`
+- `TeamLimits.test_overrun_followed_by_unknown_never_becomes_a_zero_cost`
+- `TeamLimits.test_owner_stop_or_reapproval_cannot_reuse_an_old_offer`
+- `TeamLimits.test_pending_task_cost_and_helpers_match_for_chat_search_and_work`
+- `TeamLimits.test_real_scheduler_preserves_original_team_model_usage_zero_and_expiry`
+- `TeamLimits.test_revoked_grant_while_get_in_progress_never_posts_tool_output`
+- `TeamLimits.test_rotated_key_after_remote_lookup_prevents_tool_output`
+- `TeamLimits.test_team_overrun_stops_claim_and_other_team_can_dispatch`
+- `TeamLimits.test_tool_can_run_within_exact_reservation_then_stops_at_remote_limit`
+- `TeamLimits.test_two_offers_contend_for_one_remaining_team_reservation`
+
+### `test_shared_work.py`
+
+- `SharedWork.test_independent_exchange_survives_host_stop_pause_rotates_both_grants`
+- `SharedWork.test_legacy_formation_follows_host_until_explicit_switch`
+- `SharedWork.test_pending_formation_keeps_its_own_consent`
+- `SharedWork.test_start_with_different_goal_pauses_until_fresh_approval_even_after_return`
+
+### `test_signup_returns.py`
+
+- `SignupReturns.test_archived_original_question_gets_no_late_delivery`
+- `SignupReturns.test_cold_return_does_not_consume_other_dm_or_create_extra_work`
+- `SignupReturns.test_competing_pending_request_does_not_create_grant`
+- `SignupReturns.test_crash_after_authorization_does_not_reissue`
+- `SignupReturns.test_lost_verification_response_resolves_as_unknown_without_another_send`
+- `SignupReturns.test_nested_handoff_settles_only_its_own_chain`
+- `SignupReturns.test_private_call_origin_stays_with_same_work_item`
+- `SignupReturns.test_provider_refusal`
+- `SignupReturns.test_reassigned_target_cannot_continue_the_old_human_step`
+- `SignupReturns.test_receipt_does_not_reopen_on_repeat_request_before_verification`
+- `SignupReturns.test_second_check_same_sender_is_not_closed_or_enrolled`
+- `SignupReturns.test_slow_dispatch_reserves_check_even_on_next_ordinary_turn`
+- `SignupReturns.test_two_direct_questions_only_selected_one_gets_receipt`
+- `SignupReturns.test_unanswered_other_question_remains_unread`
+- `SignupReturns.test_verification_held_has_only_one_checkpoint_and_no_activation`
+- `SignupReturns.test_withdrawal_revokes_old_route_even_if_new_permission_is_issued`
+
+### `test_storyboard.py`
+
+- `Corrections.test_hold_during_review_fences_that_turn_even_after_clearance`
+- `Hosted.test_zero_message_receipt_with_restart`
+
+### `test_studio_apps.py`
+
+- `Apps.test_clean_start_keeps_request_ids_and_no_old_answer_or_guest_prefs`
+
+### `test_study_deployment.py`
+
+- `Deployment.test_independent_member_repeats_only_the_offered_deployment_method_after_restart`
+- `Deployment.test_loaned_deployment_is_not_independent_evidence_from_its_author`
+- `Deployment.test_open_or_tag_alone_and_an_unrelated_role_cannot_propose`
+- `Deployment.test_real_observation_chain_to_measured_comparison_and_withdrawal`
+- `Deployment.test_receipt_ledger_drift_blocks_review_even_before_tick`
+- `Deployment.test_repeated_matching_observation_preserves_version_and_policy_revocation_withholds_it`
+- `Deployment.test_retag_before_proposal_rejects_stale_offer`
+- `Deployment.test_screened_deployment_method_cannot_be_selected_by_guess`
+- `Deployment.test_visible_lesson_is_not_general_deployment_permission`
+- `Deployment.test_withheld_deployment_never_updates_shared_outcomes_or_weekly_priorities`
+- `Deployment.test_worker_checks_before_provider_authorization`
+- `Deployment.test_worker_checks_before_saving_the_proposal`
+- `Deployment.test_worker_proposal_after_restart`
+
+### `test_team_measurement.py`
+
+- `MissionMeasurements.test_costs_and_unknown_prices`
+- `MissionMeasurements.test_exact_threshold_and_two_verified_negative_trials`
+- `MissionMeasurements.test_genuinely_incomplete_registration`
+- `MissionMeasurements.test_hold_keeps_reservation_until_reconciled_overrun`
+- `MissionMeasurements.test_independent_evidence_is_required_per_method`
+- `MissionMeasurements.test_measured_totals_and_rejection`
+- `MissionMeasurements.test_rejected_parser_must_reproduce_actual_failures`
+- `MissionMeasurements.test_repair_requires_charged_turns_and_current_ci`
+- `MissionMeasurements.test_trial_stages_and_rolling_day`
+- `MissionMeasurements.test_unavailable_encoder_still_charges_the_text_inference`
+
+### `test_team_pilot.py`
+
+- `MissionJourney.test_changed_input_does_not_trigger_an_assignment`
+- `MissionJourney.test_concurrent_snapshot_cannot_replace_later_progress`
+- `MissionJourney.test_durable_acceptance_cannot_override_a_pause`
+- `MissionJourney.test_inconclusive_report_charges_the_true_overrun`
+- `MissionJourney.test_initial_board_only_reads_receipts_from_its_confirmed_roster`
+- `MissionJourney.test_local_acceptance_without_receipt_does_not_start_worker`
+- `MissionJourney.test_one_objective_restarts_and_closes_with_no_active_advice_after_withdrawal`
+- `MissionJourney.test_paused_reviewer_resumes_original_result`
+- `MissionJourney.test_preflight_sees_pause_during_input_review`
+- `MissionJourney.test_recover_result_on_disk_without_repeating_work_or_messages`
+- `MissionJourney.test_rejected_measurement_must_still_match_its_receipt`
+- `MissionJourney.test_restart_after_rejection_finds_a_different_collaborator`
+- `MissionJourney.test_reuse_needs_fresh_directory_or_explicit_resume`
+- `MissionJourney.test_revocation_on_assignment_prevents_dispatch`
+- `MissionJourney.test_unconfirmed_attempt_keeps_its_reservation`
+- `MissionJourney.test_unresolved_final_answer_cannot_become_a_fresh_start`
+
+### `test_team_postgres.py`
+
+- `TeamStorage.test_complete_postgres_rehearsal`
+- `TeamStorage.test_encrypted_roster_and_first_handoff`
+- `TeamStorage.test_external_profiles_preserve_negative_then_compare`
+- `TeamStorage.test_no_host_settings_in_activity_process`
+
+### `test_unspent_status.py`
+
+- `UnspentStatus.test_charged_error_and_normal_spacing_are_not_unspent`
+- `UnspentStatus.test_long_provider_pause_preserves_its_cause_without_inflating_count`
+- `UnspentStatus.test_missing_receipt_does_not_borrow_another_epoch`
+- `UnspentStatus.test_preparation_error_persists_until_retry_and_preserves_backoff`
+- `UnspentStatus.test_simultaneous_refusals_identify_the_last_receipt_without_shortening_a_hold`
+- `UnspentStatus.test_untrusted_error_and_unknown_codes_stay_generic`
+
+### `test_vercel_http.py`
+
+- `VercelHTTP.test_concurrent_start_and_key_change_have_one_winner`
+- `VercelHTTP.test_confirmed_start_and_explicit_stop_across_services`
+- `VercelHTTP.test_hosted_boot_requires_production_and_a_release_id`
+- `VercelHTTP.test_owner_changes_only_one_member_across_cold_instances`
+- `VercelHTTP.test_owner_confirmation_and_key_lifetime`
+- `VercelHTTP.test_resume_needs_a_fresh_owner_and_a_real_held_turn`
+- `VercelHTTP.test_start_requires_matching_daemon_deployment_model_and_capacity`
+- `VercelHTTP.test_stop_available_after_worker_heartbeat_expires`
+- `VercelHTTP.test_stopped_owner_message_is_private_and_idempotent`
+
+### `test_voice_followup.py`
+
+- `Followup.test_aged_speech_and_expired_request_are_not_authority`
+- `Followup.test_another_private_lookup_is_never_replayed_to_voice`
+- `Followup.test_different_utterance_cannot_be_rewritten_by_model`
+- `Followup.test_direct_resource_return_needs_unchanged_shared_authorization`
+- `Followup.test_disabled_sharing_never_queues_and_idle_voice_remains_usable`
+- `Followup.test_late_transcript_and_socket_replay`
+- `Followup.test_matching_older_request_after_newer_speech_is_held`
+- `Followup.test_movement_of_shared_grant_cancels_pending`
+- `Followup.test_newer_dm_prevents_pending_commit`
+- `Followup.test_older_cancelled_speech_in_same_late_packet_never_resumes`
+- `Followup.test_ordinary_recent_dm_keeps_the_voice_resource_return`
+- `Followup.test_original_words_cold_worker_and_lost_answer_ack`
+- `Followup.test_pending_replaced_by_cancellation_and_ordinary_messages_keep_flowing`
+- `Followup.test_recalled_speech_keeps_the_resource_reply_in_dm`
+- `Followup.test_resource_answer_with_prior_explicit_anchor_stays_in_dm`
+- `Followup.test_resource_reply_after_hangup_cannot_enter_the_next_call`
+- `Followup.test_resource_return_does_not_outlive_source`
+- `Followup.test_split_utterance_reassembles_in_speech_order`
+- `Followup.test_tool_then_out_of_order_owner_fragments_across_two_batches`
+- `Followup.test_typed_update_between_speech_and_tool_blocks_a_stale_request`
+- `Followup.test_withdrawal_between_poll_and_delivery`
+- `ResourceFollowup.test_cold_signed_operator_capacity_request_and_live_result`
+- `ResourceFollowup.test_voice_originates_operator_launch_and_coordinator_reviews_placements`
+
+### `test_voice_language.py`
+
+- `VoiceLanguage.test_draft_is_private_context_after_redial_and_never_spoken_evidence`
+- `VoiceLanguage.test_new_private_call_retains_earlier_sources_without_assigning_them_to_today`
+
+### `test_voice_reminder_reply.py`
+
+- `Reminder.test_correction_of_the_new_request_after_worker_delivery`
+- `Reminder.test_correction_of_the_worker_answer_before_voice_receipt`
+- `Reminder.test_followup_crossing_a_restart_cannot_become_input_to_the_next_call`
+- `Reminder.test_followup_with_a_separate_lookup_stays_in_the_dm`
+- `Reminder.test_new_private_media_marker_closes_the_receipt`
+- `Reminder.test_one_extra_signed_owner_reference_cannot_expand_startup_affirmation`
+- `Reminder.test_operator_cannot_extend_the_approved_ids_in_its_receipt`
+- `Reminder.test_prior_correction_after_signed_worker_delivery`
+- `Reminder.test_same_objective_after_revocation_is_a_new_grant`
+- `Reminder.test_spoken_answer_rechecks_exact_sources_once_before_return`
+- `Reminder.test_typed_during_the_call_receives_the_answer_too`
+- `Reminder.test_unacknowledged_startup_context_keeps_answer_private`
+- `Reminder.test_unrelated_message_does_not_hide_the_answer`
+- `Reminder.test_withdrawal_of_the_spoken_request_before_voice_delivery`
+
+### `test_worker_memory.py`
+
+- `IdleWorker.test_idle_scheduler_releases_last_failed_turn_before_shutdown`
+
+### `test_worker_push.py`
+
+- `Push.test_voice_followup_is_owner_mail_without_unauthorized_live_speech`

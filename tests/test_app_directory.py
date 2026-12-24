@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 from unittest import TestCase
 
-from studio import agent_apps, agent_arrival, app_native, cloud_apps, org_apps, org_clean_start, org_store as store
+from studio import agent_apps, agent_arrival, app_native, cloud_apps, org_apps, org_store as store
 from tests import test_studio_apps as setup
 
 
@@ -417,23 +417,20 @@ class SharedApps(TestCase):
         with self.p.db() as db:
             self.assertEqual([tuple(r) for r in db.execute("SELECT * FROM org_app_results ORDER BY id")], original)
 
-    def test_workspace_clean_start_preserves_removal_and_original_receipt(self):
-        install = self.plan()
-        saved = self.api(install)
-        self.api(dict(setup.CALL, **self.open()))
-        self.api(self.plan(False, request=_REQUEST+"remove"))
+    def test_cold_workspace_preserves_removal_and_original_receipt(self):
+        install=self.plan()
+        saved=self.api(install)
+        self.api(dict(setup.CALL,**self.open()))
+        self.api(self.plan(False,request=_REQUEST+"remove"))
         with self.p.db() as db:
-            image = org_clean_start.build(db, self.p.now)
-        self.p.path.write_bytes(image)
+            original=tuple(db.execute("SELECT state,summary,data FROM org_app_results").fetchone())
         self.reopen()
-        self.assertEqual(self.api(install), saved)
+        self.assertEqual(self.api(install),saved)
         self.assertFalse(self.api(_CATALOG)["items"])
         with self.p.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_app_installations").fetchone()[0], 2)
-            self.assertEqual(tuple(db.execute("SELECT state,summary,data FROM org_app_results").fetchone()),
-                             ("withheld", "", "null"))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_installations").fetchone()[0],2)
+            self.assertEqual(tuple(db.execute("SELECT state,summary,data FROM org_app_results").fetchone()),original)
             self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
-
     def test_invalid_config_flags_fail_closed(self):
         for flags in (dict(managed=1), dict(coordinator="yes"), dict(managed=False,coordinator=True)):
             self.entry.update(managed=True,coordinator=True)

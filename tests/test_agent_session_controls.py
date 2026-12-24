@@ -457,7 +457,7 @@ class Owner(_Wire,TestCase):
 
     def test_fresh_owner_messages_steer_same_payer_without_extra_dispatch(self):
         from studio import client_provider, org_store
-        from tests import test_cloud_provider as http
+        from tests import provider_fixtures as http
         self.agent.prefer(pool.MODEL)
         prompt = "Can you verify this arithmetic in an isolated sandbox?"
         revise = "While that task runs, also check subtraction."

@@ -55,7 +55,7 @@ class PeerBuild(TestCase):
 
         self.assertEqual(result["review"], dict(simulated_signatures=True, tool_calls=1, executions=2))
         self.assertEqual(build.call_count, 13)
-        self.assertEqual(result["hosted_setup"]["model_calls"], 2)
+        self.assertEqual(result["hosted_setup"]["model_calls"], 0)
         self.assertEqual(result["hosted_calls_after_placement"], 0)
         self.assertTrue(result["author"]["first_answer_missed"])
         self.assertEqual(result["author"]["verified"], 1)

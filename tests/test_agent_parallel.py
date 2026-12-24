@@ -11,7 +11,7 @@ from unittest.mock import patch
 from studio import agent_cloud, agent_inference as ai, agent_local, agent_models
 from studio import agent_parallel, agent_store, agent_worker, cloud_usage
 from studio.agent import Agent
-from tests.test_assembly_journey import _Pool
+from tests.independent_fixtures import _Pool
 
 
 A, B = "openai:gpt-6.3-astra", "anthropic:claude-sonnet-5-5"

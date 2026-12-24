@@ -226,11 +226,6 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #rent-enable label{margin-top:14px}
 #resource-body>div{min-width:0}
 dialog{color:inherit;background:#13241f;border:1px solid #416652;border-radius:18px;width:min(95vw,560px);max-height:92dvh;padding:26px}
-.site-request{overflow-wrap:anywhere}
-.site-request strong{display:block;color:var(--mint);margin:12px 0}
-.site-request .buttons{margin-top:20px;flex-wrap:wrap}
-.site-request label{display:grid;gap:6px;margin-top:12px}
-.site-request input,.site-request select{min-width:0;width:100%}
 dialog::backdrop{background:#040d0ba6;backdrop-filter:blur(4px)}
 dialog h2{margin:15px 0 0}
 .sub{margin:8px 6px 0 0;padding:6px 10px}
@@ -257,7 +252,6 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .viewpoint small{display:block;margin-top:.4rem;line-height:1.45}
 #call-bar{justify-content:flex-start;flex-wrap:wrap;gap:.6rem;margin-block:1rem}
 #call-bar:not(.live):has(#call-status:empty):has(#hangup[hidden]){display:none}
-#task-option{gap:.7rem;margin:0}#steer{flex:none}
 #call-status{flex:1 1 125px}
 #call-bar.live #call-status{color:var(--mint)}
 #call-bar.live #call-status::before{content:"";display:inline-block;width:.55rem;height:.55rem;background:currentColor;border-radius:50%;margin-right:.5rem}
@@ -323,7 +317,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #detail #call{background:#213b31;min-height:38px}
 #person-more{overflow:auto;max-height:37%;flex:none;padding:14px 20px;border-bottom:1px solid var(--hair);background:#142720}
 #person-more h3{font-size:15px;margin-top:8px}
-#member-schedule,#member-meet,#member-voice-note{display:block;margin-top:6px;white-space:pre-line;line-height:1.5}
+#member-meet,#member-voice-note{display:block;margin-top:6px;white-space:pre-line;line-height:1.5}
 #member-voice-note{margin-bottom:6px}
 #calendar-invite{margin:10px 0;line-height:1.4}
 #calendar-invite .row{flex-wrap:wrap;gap:6px}
@@ -365,7 +359,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #meet-dismiss{flex:none;white-space:nowrap}
 #meet-warning{min-width:0;overflow-wrap:anywhere}
 #meet-warning,#former-note{color:#eccb85}
-#detail.former :is(#task-option,#direct-mode,#send button,#emoji-tray,#mentions,.reply-action){display:none}
+#detail.former :is(#send button,#emoji-tray,#mentions,.reply-action){display:none}
 #detail.former #draft{grid-column:1/-1}
 #meet-bar{display:grid;grid-template-columns:minmax(0,1fr) 62px 62px;gap:6px}
 #meet-status{min-width:0;overflow-wrap:anywhere;color:var(--mint)}
@@ -414,7 +408,6 @@ article p{white-space:pre-wrap;color:var(--fg)}
  @keyframes chatPulse{50%{opacity:.38}}
  #typing::before,.person[data-phase] .time::before{animation:chatPulse 1.4s ease-in-out infinite}
 }
-#task-option button{padding:6px 9px}
 #direct-mode{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px 10px;margin:0 6px}
 #direct-mode label,#direct-mode a,#direct-ask{font-size:13px}
 #direct-mode label{display:flex;align-items:center;gap:7px;color:var(--muted);margin:0}
@@ -435,8 +428,6 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #detail #attach{font-size:26px}
 #post{width:38px;height:38px;flex:none;border:0;border-radius:50%;padding:0;display:flex;align-items:center;justify-content:center;font-size:0}
 #post::before{content:"";height:20px;width:20px;background:currentColor;clip-path:polygon(50% 1%,95% 46%,85% 56%,57% 28%,57% 97%,43% 97%,43% 28%,15% 56%,5% 46%)}
-#send.steering #post{width:auto;padding:0 12px;font-size:13px;border-radius:20px}
-#send.steering #post::before{display:none}
 #receipt{font-size:12px;margin:0 10px}
 #reply-hold{font-size:13px;line-height:1.35;overflow-wrap:anywhere}
 #receipt:empty,#reply-hold:empty{display:none}
@@ -500,7 +491,6 @@ article p{white-space:pre-wrap;color:var(--fg)}
  #profile-toggle{font-size:16px}
  #messages article{max-width:94%}
  #chat-filter button{font-size:12px}
- #task-option button{font-size:12px}
  .contact .copy strong{font-size:14px}
 }
 @media(max-height:510px){#person-more{max-height:25%}.chat-head{padding-block:4px}#chat{overflow-y:auto}#messages{min-height:75px}}

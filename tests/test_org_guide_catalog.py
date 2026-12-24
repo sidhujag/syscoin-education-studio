@@ -1,4 +1,5 @@
 """Local and hosted workspace upgrades, then reference reads for real signed seats."""
+from tests import seeded_roster
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -7,7 +8,7 @@ from unittest.mock import patch
 from studio import agent_arrival, agent_resources, guide_sources, org_coordination, org_founder
 from studio import org_guide_catalog as catalog, org_guides as guides, org_lineage, org_store as store, pg_workspace
 from tests import test_peer_placement
-from tests.test_assembly_journey import _Pool, _Workspace
+from tests.independent_fixtures import _Pool, _Workspace
 
 
 NOW = 1_800_000_000
@@ -29,7 +30,7 @@ class Catalog(TestCase):
 
     def previous(self):
         with patch.object(catalog, "upgrade"):
-            store.init(self.path, NOW)
+            seeded_roster.init(self.path, NOW)
         with store.database(self.path, write=True) as db:
             self.assertIn("Shared Studio", share(db, "auxpow", "First steps"))
             self.assertIsNone(catalog._head(db))
@@ -37,7 +38,7 @@ class Catalog(TestCase):
 
     def test_init_preserves_existing_authored_card_and_its_exact_source(self):
         member = self.previous()
-        store.init(self.path, NOW)
+        seeded_roster.init(self.path, NOW)
         with store.database(self.path) as db:
             revision, stamp = catalog._head(db)
             self.assertEqual((revision, len(stamp)), (catalog.REVISION, 64))
@@ -56,17 +57,17 @@ class Catalog(TestCase):
 
     def test_higher_revision_wins_through_rollback_and_forward_deploy(self):
         member = self.previous()
-        store.init(self.path, NOW)
+        seeded_roster.init(self.path, NOW)
         original = self.path.read_bytes()
         version = catalog.REVISION + 1
         newer = dict(FIRST, version="2")
         with patch.object(guide_sources, "OFFICIAL", (newer,)), patch.object(catalog, "REVISION", version):
             with patch.object(org_coordination, "upgrade", side_effect=InterruptedError), \
                  self.assertRaises(InterruptedError):
-                store.init(self.path, NOW)
+                seeded_roster.init(self.path, NOW)
             self.assertEqual(self.path.read_bytes(), original)
-            store.init(self.path, NOW)
-        store.init(self.path, NOW)  # Older installer runs after the newer one.
+            seeded_roster.init(self.path, NOW)
+        seeded_roster.init(self.path, NOW)  # Older installer runs after the newer one.
         with store.database(self.path) as db:
             stamp = tuple(catalog._head(db))
             self.assertEqual(stamp[0], version)
@@ -76,14 +77,13 @@ class Catalog(TestCase):
             self.assertFalse(guides.current(db, [("rpc", member["official"])], NOW))
             self.assertFalse(any(c.get("author") for c in guides._visible(db, store.member(db, "rpc"), NOW)))
         with patch.object(guide_sources, "OFFICIAL", (newer,)), patch.object(catalog, "REVISION", version):
-            store.init(self.path, NOW)
+            seeded_roster.init(self.path, NOW)
             with store.database(self.path) as db:
                 self.assertEqual(tuple(catalog._head(db)), stamp)
 
-    def test_first_hosted_write_is_atomic_and_reader_never_seeds(self):
+    def test_first_historical_workspace_write_is_atomic_and_reader_never_seeds(self):
         member = self.previous()
-        with patch.object(pg_workspace, "_bootstrap", return_value=self.path.read_bytes()):
-            pool = _Pool()
+        pool = _Pool(workspace_image=self.path.read_bytes())
         self.addCleanup(pool.db.close)
         with store.database(_Workspace(pool)) as db:
             self.assertEqual(list(guides._official(NOW, db)), list(guides._official(NOW)))
@@ -100,7 +100,7 @@ class Catalog(TestCase):
             self.assertEqual(dict(db.execute("SELECT * FROM org_guides").fetchone()), member)
 
     def test_runtime_removal_revokes_pins_without_mutating_catalog_or_member_rows(self):
-        store.init(self.path, NOW)
+        seeded_roster.init(self.path, NOW)
         with store.database(self.path, write=True) as db:
             share(db, "auxpow", "Pinned link")
             who = store.member(db, "rpc")
@@ -114,9 +114,9 @@ class Catalog(TestCase):
             self.assertEqual(list(guides._visible(db, who, NOW)), [official, member])
 
     def test_changed_package_without_a_revision_cannot_overwrite_published_rows(self):
-        store.init(self.path, NOW)
+        seeded_roster.init(self.path, NOW)
         with patch.object(guide_sources, "OFFICIAL", ()):
-            store.init(self.path, NOW)
+            seeded_roster.init(self.path, NOW)
         with store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT title FROM org_guide_catalog").fetchone()[0], FIRST["title"])
             self.assertEqual(list(guides._official(NOW, db)), list(guides._official(NOW)))

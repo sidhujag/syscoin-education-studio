@@ -27,6 +27,9 @@ def output(data):
 
 class Visuals(TestCase):
     def setUp(self):
+        # Explicit retained built-in portrait scenario, not a new canonical face.
+        from studio import org_appearance
+        self.enterContext(patch.object(org_appearance,"enabled",return_value=False))
         self.f = private.LiveVideo()
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
@@ -45,29 +48,27 @@ class Visuals(TestCase):
             data.update({k:current[k] for k in ("camera","present","binding","revision")}, **edits)
         return voice.route(self.service,data)
 
-    def test_default_performances_do_not_start_the_camera_or_grant_meet_permission(self):
-        with patch.dict(os.environ,clear=True):
+    def test_default_static_portraits_do_not_start_or_grant_meet_permission(self):
+        with patch.dict(os.environ, clear=True):
             for key in org_portraits.CHOICES:
-                self.assertEqual(call_media.motion(key),dict(
-                    portrait=key,articulation=f"/motion/{key}-articulation.webm"))
-            self.assertIsNone(call_media.motion("p00"))
-            self.assertEqual(call_media.clips(),("team-portraits",))
-            options = self.options()
-            self.assertFalse(options["camera"] or options["present"])
-            reply = self.start()
-            self.assertEqual(reply["motion"],call_media.motion("p01"))
-            self.assertFalse(reply.get("agent_camera"))
-            self.assertNotIn("presentation",reply)
+                self.assertEqual(call_media.camera_source("coordinator", key), {"portrait": key})
+            self.assertIsNone(call_media.camera_source("coordinator", "p00"))
+            self.assertEqual(call_media.clips(), ("team-portraits",))
+        options = self.options()
+        self.assertFalse(options["camera"] or options["present"])
+        reply = self.start()
+        self.assertEqual(reply["motion"], {"portrait":"p01"})
+        self.assertFalse(reply.get("agent_camera"))
+        self.assertNotIn("presentation",reply)
+        self.assertIn("audio-only portrait",self.f.requests[0][2]["session"]["instructions"])
 
-    def test_an_explicit_empty_selection_removes_all_videos(self):
-        for setting in ("STUDIO_MOTION_PORTRAITS","STUDIO_ARTICULATED_PORTRAITS"):
-            with self.subTest(setting=setting), patch.dict(os.environ,{setting:"",
-                    "STUDIO_PRESENTATION_CLIPS":""},clear=True):
-                self.assertIsNone(call_media.motion("p01"))
-                self.assertEqual(call_media.clips(),())
+    def test_clip_opt_out_removes_footage_without_changing_portrait_identity(self):
+        with patch.dict(os.environ,{"STUDIO_PRESENTATION_CLIPS":""},clear=True):
+            self.assertEqual(call_media.camera_source("coordinator","p01"),{"portrait":"p01"})
+            self.assertEqual(call_media.clips(),())
 
     def test_real_sdk_and_replayed_response_no_second_effect(self):
-        self.enterContext(patch.dict(os.environ,STUDIO_MOTION_PORTRAITS=""))
+        self.enterContext(patch.object(call_media,"camera_source",return_value=None))
         reply = self.start()
         self.assertNotIn("motion",reply)
         profile=self.f.requests[0][2]["session"]
@@ -123,35 +124,29 @@ class Visuals(TestCase):
             self.options(partial,camera=True)
         self.assertFalse(self.f.requests)
 
-    def test_motion_opt_in_is_bound_to_approved_identity(self):
-        with patch.dict(os.environ,STUDIO_MOTION_PORTRAITS="p01,p04,invalid"):
-            self.assertIsNone(call_media.motion("invalid"))
-            self.assertIsNone(call_media.motion("p02"))
-            self.assertEqual(self.start()["motion"],dict(portrait="p01",
-                listening="/motion/p01-listening.webm",speaking="/motion/p01-speaking.webm"))
+    def test_static_portrait_is_the_original_approved_identity(self):
+        self.assertEqual(self.start()["motion"],{"portrait":"p01"})
+        self.assertIsNone(call_media.camera_source("coordinator","invalid"))
+        with patch.object(call_media,"camera_source",return_value=None):
+            self.assertIn("error",output(self.step(request({"camera":True},"no_picture"))))
 
-    def test_gesture_follows_the_camera_request_and_never_enables_it_alone(self):
-        self.enterContext(patch.dict(os.environ,STUDIO_ARTICULATED_PORTRAITS="p01"))
+    def test_removed_gesture_never_controls_static_or_live_camera(self):
         self.start()
-        for i, payload in enumerate([{"gesture":"glance"},{"gesture":"glance","camera":False},
-                                     {"gesture":"", "camera":True},{"gesture":2, "camera":True}]):
-            reply = self.step(request(payload, f"bad_{i}"))
+        for i,payload in enumerate([{"gesture":"glance"},{"gesture":"glance","camera":False},
+                                    {"gesture":"", "camera":True},{"gesture":"glance", "camera":True}]):
+            reply = self.step(request(payload,f"bad_{i}"))
             self.assertIn("error",output(reply))
             self.assertNotIn("agent_camera",reply)
-            self.assertNotIn("agent_gesture",reply)
-        on = request({"camera":True,"gesture":"glance"},"turn")
+        on = request({"camera":True},"turn")
         first = self.step(on)
         self.assertTrue(first["agent_camera"])
-        self.assertEqual(first["agent_gesture"],2)
+        self.assertIn("static audio-only portrait",output(first)["status"])
         self.assertEqual(self.step(on),first)
-        with self.assertRaises(store.Conflict):
-            self.step(request({"camera":True,"gesture":"focus"},"turn"))
         self.assertFalse(self.step(request({"camera":False},"stop"))["agent_camera"])
-        self.assertNotIn("agent_gesture",self.step(on))
+        self.assertNotIn("agent_camera",self.step(on))
 
     def test_camera_and_deck_keep_independent_receipts_on_late_retries(self):
-        self.enterContext(patch.dict(os.environ,STUDIO_ARTICULATED_PORTRAITS="p01"))
-        self.assertEqual(self.start()["motion"]["articulation"],"/motion/p01-articulation.webm")
+        self.assertEqual(self.start()["motion"],{"portrait":"p01"})
         on, show = request({"camera":True},"camera_on"), request(DECK,"show")
         off, stop = request({"camera":False},"camera_off"), request({},"stop")
         first = self.step(on,show)
@@ -178,7 +173,7 @@ class Visuals(TestCase):
         self.assertEqual(len(self.f.requests),1)
 
     def test_camera_unavailable_does_not_block_presenting_or_departure(self):
-        self.enterContext(patch.dict(os.environ, STUDIO_MOTION_PORTRAITS=""))
+        self.enterContext(patch.object(call_media,"camera_source",return_value=None))
         self.assertNotIn("motion",self.start())
         result = self.step(request({"camera":True},"camera_on"),request())
         self.assertIn("error",output(result))
@@ -227,7 +222,7 @@ class Meeting(TestCase):
 
     def test_new_camera_assets_or_clip_menu_require_fresh_approval(self):
         self.enterContext(patch.dict(os.environ,STUDIO_CANONICAL_APPEARANCE="0",
-                                     STUDIO_MOTION_PORTRAITS="p01",STUDIO_PRESENTATION_CLIPS="demo"))
+                                     STUDIO_PRESENTATION_CLIPS="demo"))
         visit,_ = self.f.admitted()
         saved = self.change(True,camera=True)
 
@@ -246,9 +241,10 @@ class Meeting(TestCase):
         first = show(stage)
         self.assertTrue(first["agent_camera"])
         self.assertEqual(first["presentation"],{"clip":"demo"})
-        for change in ({"STUDIO_ARTICULATED_PORTRAITS":"p01"},{"STUDIO_PRESENTATION_CLIPS":"demo,tour"}):
-            with self.subTest(change=change):
-                self.enterContext(patch.dict(os.environ,change))
+        for source in (patch.object(call_media,"camera_source",return_value={"stream":"new-renderer"}),
+                       patch.dict(os.environ,STUDIO_PRESENTATION_CLIPS="demo,tour")):
+            with self.subTest(source=str(source)):
+                self.enterContext(source)
                 denied = show(stage)
                 self.assertNotIn("agent_camera",denied)
                 self.assertNotIn("presentation",denied)
@@ -262,6 +258,31 @@ class Meeting(TestCase):
                 self.assertEqual(show(stage),denied)
                 stage = ready_stage()
                 self.assertEqual(show(stage),first)
+
+    def test_old_prerecorded_visual_grant_is_not_reinterpreted(self):
+        self.f.admitted()
+        with patch.object(call_media,"camera_source",return_value={
+                "portrait":"p01","articulation":"/motion/p01-articulation.webm"}):
+            previous=self.change(True,camera=True)
+        current=voice.route(self.service,dict(action="visuals",member=signed.ACTOR))
+        self.assertNotEqual(previous["binding"],current["binding"])
+        self.assertFalse(current["camera"] or current["present"])
+        with self.assertRaises(store.Conflict):
+            voice.route(self.service,dict(action="visuals",member=signed.ACTOR,
+                revision=current["revision"],binding=previous["binding"],camera=True,present=True))
+        approved=self.change(True,camera=True)
+        self.assertTrue(approved["camera"] and approved["present"])
+
+    def test_existing_exact_live_renderer_binding_is_unchanged(self):
+        from studio import client_live, org_appearance
+        self.f.admitted()
+        media=dict(avatar_id="fixture-live",voice_id="fixture-voice")
+        with patch.object(call_media,"camera_source",return_value={"stream":client_live.media_id(media)}):
+            previous=self.change(True,camera=True)
+        with patch.object(org_appearance,"persona",return_value=media):
+            current=voice.route(self.service,dict(action="visuals",member=signed.ACTOR))
+        self.assertEqual(current,previous)
+        self.assertTrue(current["camera"] and current["present"])
 
     def test_independent_profile_includes_only_reviewed_functions(self):
         profile=call_media.offer(self.f.private())
@@ -298,7 +319,13 @@ class DisplayBoundaries(TestCase):
         portal = Discussion()
         self.addCleanup(portal.doCleanups)
         portal.setUp()
-        portal.service.config.deployment = "test"
+        from tests.meet_fixtures import signed_workspace
+        from studio import org_appearance
+        self.enterContext(patch.object(org_appearance,"enabled",return_value=False))
+        team,_=signed_workspace(self)
+        team.now=portal.now
+        portal.service.swarm.db_path=team.path
+        portal.service.config.deployment=team.service.config.deployment
         owner = replace(portal.user, fresh_until=portal.now+60)
         auth = portal.service.identity
         def request(data):

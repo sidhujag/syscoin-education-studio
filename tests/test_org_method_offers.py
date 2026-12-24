@@ -1,8 +1,8 @@
-"""Check guide advice in real worker turns even if no managed task is requested."""
+"""Check historical guide offer pins without any hosted model dispatch."""
 from unittest import TestCase
 
-from studio import org_quality
-from tests import test_org_method_cases as cases, test_org_quality as q, test_org_runtime as runtime
+from studio import org_quality, org_sessions, org_store as store
+from tests import test_org_method_cases as cases, test_org_quality as q
 
 
 QUESTION = "Which baseline is available for this check?"
@@ -16,78 +16,31 @@ class MethodOffers(TestCase):
         self.addCleanup(self.m.doCleanups)
         self.m.setUp()
 
-    def restart(self, f):
-        f.restart()
-        f.swarm.org_cloud_engineering=True
-        f.swarm.org_api_model=q.ASTRA
-        f.update("UPDATE org_api_start SET model=?",q.ASTRA)
+    def test_withdrawn_baseline_no_longer_current_without_any_provider_call(self):
+        m=self.m
+        context,_=m.offer()
+        self.assertTrue(org_quality.current(m.db,context,q.NOW))
+        m.g.card("withdraw",1)
+        self.assertFalse(org_quality.current(m.db,context,q.NOW))
+        self.assertNotIn(cases.BASE,m.choices())
+        self.assertFalse(m.db.execute("SELECT 1 FROM org_sessions").fetchone())
 
-    def worker(self):
-        m = self.m
-        m.db.commit()
-        f = runtime.OrganizationRuntime()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-        f.path,f.now = m.g.t.path,q.NOW+20
-        self.restart(f)
-        return f
-
-    def withdraw(self, when, *, choose=False, group=False):
-        grant = q.assigned(self.m.db) if choose else {}
-        f = self.worker()
-        if group:
-            name = f.one("SELECT name FROM org_members WHERE id=?",q.AUTHOR)[0]
-            room = f.owner_action("create_group",title="Check",members=[q.AUTHOR,"marketing"])["group_id"]
-            message = f.owner_action("group_message",group_id=room,revision=1,body=f"@{name} {QUESTION}")["event_id"]
-        else:
-            message = f.ask(q.AUTHOR,QUESTION)
-
-        def revoke():
-            self.m.g.t.now=f.now
-            self.m.g.card("withdraw",1)
-            self.m.db.commit()
-
-        task = self.m.task(effort="",helpers=0,**grant) if choose else dict(SKIP,method="")
-        reply = dict(group_reply=CLAIM) if group else {}
-        self.assertTrue(f.tick(task=task,report=CLAIM,memory=CLAIM,**reply,**{when:revoke}))
-        self.assertEqual(len(f.sent),int(when=="during"))
-        if f.sent:
-            self.assertEqual(f.sent[0]["method_choices"],[dict(method=cases.BASE,phase="baseline",title="Word counts")])
-        self.assertEqual(tuple(f.one("SELECT member_id,status,charged FROM org_turns ORDER BY id DESC LIMIT 1")),
-                         (q.AUTHOR,"interrupted",int(when=="during")))
-        self.assertFalse(f.rows("SELECT id FROM org_sessions"))
-        self.assertFalse(f.rows("SELECT 1 FROM org_notes WHERE instr(body,?)",CLAIM))
-        self.assertFalse(f.rows("SELECT 1 FROM org_events WHERE instr(body,?)",CLAIM))
-        self.assertFalse(f.rows("SELECT 1 FROM org_chat_answers WHERE message=?",message))
-        self.restart(f)
-        idle = dict(SKIP,scope_id=0,scope_revision=0) if choose else SKIP
-        self.assertTrue(f.tick(after=301,task=idle,report="No current baseline."))
-        self.assertNotIn("method_choices",f.sent[-1])
-        self.assertEqual(len(f.rows("SELECT 1 FROM org_chat_answers WHERE message=?",message)),1)
-        self.assertFalse(f.rows("SELECT id FROM org_sessions"))
-
-    def test_before_advice(self):
-        self.withdraw("before")
-
-    def test_during_advice(self):
-        self.withdraw("during")
-
-    def test_during_group_advice(self):
-        self.withdraw("during",group=True)
-
-    def test_before_task(self):
-        self.withdraw("before",choose=True)
-
-    def test_during_task(self):
-        self.withdraw("during",choose=True)
+    def test_withdrawn_baseline_cannot_create_a_historical_queued_task(self):
+        m=self.m
+        grant=q.assigned(m.db)
+        context,_=m.offer()
+        m.g.card("withdraw",1)
+        with self.assertRaises(store.Conflict):
+            org_sessions.stage(m.db,store.member(m.db,q.AUTHOR),99,q.NOW,context,
+                               m.task(effort="",helpers=0,**grant))
+        self.assertFalse(m.db.execute("SELECT 1 FROM org_sessions").fetchone())
 
     def test_current_selection_queues_the_offered_baseline(self):
-        grant = q.assigned(self.m.db)
-        f = self.worker()
-        f.ask(q.AUTHOR,QUESTION)
-        self.assertTrue(f.tick(task=self.m.task(effort="",helpers=0,**grant)))
-        self.assertEqual(tuple(f.one("SELECT state,artifact FROM org_sessions JOIN org_method_cases ON job=id")),
-                         ("queued",cases.BASE))
+        m=self.m
+        job=m.send()
+        self.assertEqual(tuple(m.db.execute(
+            "SELECT state,artifact FROM org_sessions JOIN org_method_cases ON job=id WHERE id=?",(job,)
+        ).fetchone()),("queued",cases.BASE))
 
     def test_revised_candidate_invalidates_advice_even_if_baseline_stays(self):
         m = self.m

@@ -8,7 +8,7 @@ from unittest.mock import patch
 from studio import agent_decisions, agent_inference as ai, agent_models, agent_tools
 from studio.agent import Agent
 from tests.test_agent_tools import module
-from tests.test_cloud_provider import reply
+from tests.provider_fixtures import reply
 
 
 LOCAL = "llama:tool-writer"

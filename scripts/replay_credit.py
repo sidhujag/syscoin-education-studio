@@ -12,6 +12,7 @@ if __name__=="__main__":
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 
 from studio import org_economy as economy, org_skill_comparison as compare, org_skills, org_store as store
+from tests import seeded_roster
 
 NOW = 1_800_000_000
 
@@ -24,7 +25,7 @@ def _scripted(steps, values):
 def replay(*,scripted=False):
     with TemporaryDirectory() as tmp:
         path = Path(tmp)/"credit.db"
-        store.init(path,NOW)
+        seeded_roster.init(path,NOW)
         with store.database(path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1,budget=8")
 

@@ -16,6 +16,7 @@ if not find_spec("psycopg") or not find_spec("cryptography"):
 from studio import cloud_servers as servers, cloud_ssh as ssh, org_capacity, org_compute, org_fleet
 from studio import org_peer_compute as jobs, org_shared_work, org_store as store
 from tests import test_peer_compute as fixture
+from tests import seeded_roster
 
 
 class Dispatch(TestCase):
@@ -25,7 +26,7 @@ class Dispatch(TestCase):
             self.addCleanup(guard.assert_not_called)
         self.now=fixture.NOW
         self.path=Path(self.enterContext(TemporaryDirectory()))/"test.db"
-        store.init(self.path,self.now)
+        seeded_roster.init(self.path,self.now)
         self.swarm=SimpleNamespace(db_path=self.path,org_shutdown=Event(),org_deployment="fixture")
         self.service=SimpleNamespace(swarm=self.swarm)
         self.info=dict(unit="rpc.service",jobs=True,host="offline",username="worker",label="Test",
@@ -293,7 +294,7 @@ class Dispatch(TestCase):
         self.swarm.org_deployment="fixture"
         self.assertTrue(self.claim())
 
-    def test_sponsored_queue_keeps_priority_and_its_own_stop_gate(self):
+    def test_retired_sponsored_queue_never_dispatches_over_signed_peer(self):
         self.submit()
         self.swarm.model_provider="api"
         self.swarm.org_api_model="fixture"
@@ -311,14 +312,12 @@ class Dispatch(TestCase):
         servers.tick(self.service,self.runners)
         self.runners.submit.assert_called_once()
         args=self.runners.submit.call_args.args[2:]
-        self.assertEqual(args[-1]["program"],"print(42)")
-        self.assertFalse(args[-1].get("peer"))
-        self.runners.reset_mock()
-        self.assertEqual(self.receipt()["state"],"queued")
-        with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=0")
+        self.assertEqual(args[-1]["program"],fixture.PROGRAM)
+        self.assertTrue(args[-1].get("peer"))
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_compute WHERE state='running'").fetchone()[0],0)
         servers._execute(self.service,*args)
-        self.assertEqual(len(self.log),1)
+        self.assertEqual(len(self.log),2)
         self.swarm.org_api_request.assert_not_called()
 
     def manager_alert(self):
@@ -342,7 +341,7 @@ class Dispatch(TestCase):
         self.assertIsNone(self.manager_alert())
         self.now+=1
         servers.refresh(self.service)
-        store.init(self.path,self.now)
+        seeded_roster.init(self.path,self.now)
         expected=dict(issue="Low available memory, Sustained CPU load",since=fixture.NOW,checked=self.now)
         self.assertEqual(self.manager_alert(),expected)
         self.assertEqual(self.manager_alert(),expected)

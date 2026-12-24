@@ -194,12 +194,12 @@ function runPreview({api,button,form,fields,evidence,item,decision,registry,curr
     if(stale){changed();result.scrollIntoView({block:"nearest"});return;}
     clear();
     const draft={decision};
-    for(const name of item?["brief","criterion"]:["title","brief","criterion"]){
+    for(const name of ["brief","criterion"]){
       const control=form.elements.namedItem(name);
       if(!control.reportValidity())return;
       draft[name]=control.value.trim();
     }
-    if(item)Object.assign(draft,{member_id:item.author,scope_id:item.scope_id,scope_revision:item.scope_revision});
+    Object.assign(draft,{member_id:item.author,scope_id:item.scope_id,scope_revision:item.scope_revision});
     if(!evidence.apply(draft))return;
     const job=request=new AbortController();
     // Keep keyboard focus on the control. The request guard also covers
@@ -254,12 +254,12 @@ function runPreview({api,button,form,fields,evidence,item,decision,registry,curr
 
 // Work is polled. Keep edits and the exact request for an unconfirmed save
 // outside the refreshed list. A newer version can never inherit an old vote.
-export function researchPanel({api,refresh,ready,members,version,memberName}){
-  let dialog,shown,benchmarks=[],registry;
+export function researchPanel({api,refresh,ready,version,memberName}){
+  let dialog,receiptDialog,shown,benchmarks=[],registry;
   const outdated=new Map();
   const panel=$("research-scopes");
   function clear(){
-    shown=null;benchmarks=[];registry=null;
+    shown=null;receiptDialog=null;benchmarks=[];registry=null;
     outdated.clear();
     if(dialog){dialog.close();dialog.remove();dialog=null;}
     panel.hidden=true;
@@ -273,9 +273,9 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
     // A dialog closes synchronously, but the browser can fire its close
     // event after the next activation of the button on the board.
     if(dialog&&!dialog.open){dialog.remove();dialog=null;}
-    if(dialog||!ready())return;
-    const assign=decision==="assign",amend=decision==="amend",decline=decision==="decline",verify=decision==="verify";
-    const caption={assign:"Assign research",confirm:"Confirm subjects",amend:"Save new version",decline:"Close assignment",verify:"Confirm original terms"}[decision];
+    if(dialog||!ready()||!item)return;
+    const amend=decision==="amend",decline=decision==="decline",verify=decision==="verify";
+    const caption={confirm:"Confirm subjects",amend:"Save new version",decline:"Close assignment",verify:"Confirm original terms"}[decision];
     const modal=dialog=node("dialog","learn review-editor research-editor"),form=node("form"),fields=node("fieldset");
     const body=node("div","review-body"),title=node("h2","",caption);
     body.addEventListener("focusin",e=>{
@@ -301,16 +301,7 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
       wrap.append(el);fields.append(wrap);
       return el;
     }
-    if(assign){
-      const people=field("Researcher","member_id",0,"","select");
-      people.append(new Option("Choose a member",""));
-      for(const person of members()){
-        if(!items.some(row=>row.decision!=="verify"&&row.author===person.id))
-          people.append(new Option(person.name+" · "+person.role,person.id));
-      }
-      field("Assignment title","title",100,"","input");
-    }
-    if(assign||amend){
+    if(amend){
       field("Public brief","brief",2000,item?.brief);
       field("Success criterion","criterion",300,item?.criterion);
     }
@@ -319,7 +310,7 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
       if(amend)fields.append(node("small","","If removing a subject, update the brief or criterion to match."));
     }
     const evidence=!decline&&evidenceEditor(fields,item,amend,benchmarks,registry);
-    if(!assign)field("Reason for this decision","reason",350);
+    field("Reason for this decision","reason",350);
     const status=node("p","learn-message"),save=node("button","primary",caption),buttons=node("div","buttons");
     status.setAttribute("role","status");
     save.type="submit";
@@ -335,13 +326,14 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
     fields.addEventListener("input",()=>{if(!pending)status.textContent="";});
     modal.onclose=()=>{
       modal.remove();
+      if(receiptDialog===modal)receiptDialog=null;
       if(dialog!==modal)return;
       dialog=null;
       if(document.activeElement===document.body)restore(decision+"-"+(item?.scope_id||0));
     };
     modal.oncancel=e=>{if(waiting)e.preventDefault();};
     const at=version();
-    if(assign||amend){
+    if(amend){
       const clear=runPreview({api,button,form,fields,evidence,item,decision,registry,
         changed(){
           // The owner can still read and copy the draft. Never put it on a
@@ -381,8 +373,9 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
           }
           if(!evidence.apply(body))return;
         }
-        if(!assign)Object.assign(body,{member_id:item.author,scope_id:item.scope_id,scope_revision:item.scope_revision});
+        Object.assign(body,{member_id:item.author,scope_id:item.scope_id,scope_revision:item.scope_revision});
         pending={...body,decision,version:at,request_id:crypto.randomUUID()};
+        receiptDialog=modal;
       }
       waiting=fields.disabled=save.disabled=cancel.disabled=true;
       status.textContent="Saving…";
@@ -407,7 +400,7 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
             "The assignment changed. Close this form and review the latest version.";
           refresh();
         }else if(error.status===400){
-          pending=null;fields.disabled=save.disabled=false;save.textContent=caption;
+          pending=null;receiptDialog=null;fields.disabled=save.disabled=false;save.textContent=caption;
           if(evidence&&error.code==="trial_rule"){
             status.textContent="";
             evidence.explain(error.message,error.field);
@@ -428,7 +421,16 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
     (action||panel.querySelector("summary"))?.focus({preventScroll:true});
   }
   function draw(items,names=benchmarks,measurements=registry){
-    if(!items)return clear();
+    if(!items?.length){
+      // The last historical review may disappear on refresh before its exact
+      // receipt arrives (or while the owner reads an accepted/uncredited result).
+      // Hide the empty board, but keep only that pending/result dialog. Explicit
+      // navigation/role/session reset still calls clear and closes everything.
+      if(!dialog?.open||receiptDialog!==dialog||!ready())return clear();
+      shown=null;benchmarks=[];registry=null;outdated.clear();
+      panel.hidden=true;panel.replaceChildren();
+      return;
+    }
     benchmarks=names;registry=measurements;
     shown=items;
     for(const [id,revision] of outdated){
@@ -442,11 +444,8 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
     }
     const review=items.filter(v=>v.decision==="propose"||v.decision==="verify").length;
     panel.hidden=false;
-    const heading=node("summary","","Research assignments"+(review?" · "+review+" awaiting review":""));
+    const heading=node("summary","","Earlier research assignments"+(review?" · "+review+" awaiting review":""));
     heading.dataset.action="heading";panel.replaceChildren(heading);
-    const actions=node("div","buttons");
-    actions.append(action("Assign public research","assign"));
-    panel.append(actions);
     for(const item of items){
       const row=node("article","initiative"),buttons=node("div","buttons");
       row.append(node("strong","",item.title),
@@ -469,7 +468,7 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
       }else{
         const proposed=item.decision==="propose";
         if(!item.trial_rule_error)row.append(node("small","needed",proposed?"Awaiting independent scope review":
-          item.waiting||"Ready for a test plan"));
+          item.waiting||"Earlier assignment · review or close"));
         row.append(node("p","",item.brief),node("p","","Success criterion · "+item.criterion),
           node("p","",(proposed?"Proposed":"Required")+" subjects · "+item.subjects.join(", ")));
         researchEvidence(row,item,registry);

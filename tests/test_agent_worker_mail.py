@@ -1,4 +1,5 @@
 """Personal worker mail against signed independent placements with no hosted turns."""
+from tests import seeded_roster
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
@@ -14,7 +15,7 @@ from studio import organization
 from studio.agent import Agent
 from tests import test_peer_placement as setup
 from tests.test_arrival_mail import QUESTION
-from tests.test_assembly_journey import _Pool
+from tests.independent_fixtures import _Pool
 
 
 class IndependentMail(TestCase):
@@ -191,7 +192,7 @@ class IndependentMail(TestCase):
         return event
 
     def cold_wake(self):
-        store.init(self.p.path, now=self.p.now)
+        seeded_roster.init(self.p.path, now=self.p.now)
         self.fleet = agent_cloud.Fleet(self.fleet._pool, self.fleet._key)
         self.a = Agent(self.fleet.slot("agent"))
         return self.wake()

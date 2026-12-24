@@ -1,4 +1,27 @@
-import {callVideo} from "./presence.js";
+// A static host can serve a complete WebM with no HTTP range support.
+// Make the approved local asset seekable on every browser. Keep one copy
+// for this call only. A failed or cancelled download leaves audio alone.
+async function callVideo(url,signal){
+  const limit=8*1024*1024;
+  const response=await fetch(url,{signal,credentials:"omit",mode:"same-origin",redirect:"error"});
+  if(response.status!==200||!response.body||Number(response.headers.get("content-length"))>limit)
+    throw Error("Call visual unavailable");
+  let size=0;
+  const reader=response.body.getReader(),chunks=[];
+  try{
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>limit)throw Error("Call visual too large");
+      chunks.push(value);
+    }
+  }finally{
+    reader.releaseLock();
+  }
+  return new Blob(chunks,{type:"video/webm"});
+}
+
 
 // One screen per call. A display request never supplies a URL or opens a device.
 export const STEP_SECONDS=8, CLIP_SECONDS=80, CLIP_TIMEOUT=8000;

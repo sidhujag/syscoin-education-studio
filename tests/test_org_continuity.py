@@ -5,6 +5,7 @@ from unittest import TestCase
 
 from studio import org_chat, org_continuity as dialogue, org_decisions, org_knowledge, org_spoken
 from studio import org_store as store
+from tests import seeded_roster
 
 
 MEMBER="engineering"
@@ -14,7 +15,7 @@ NOW=1_800_000_000
 class PrivateContinuity(TestCase):
     def setUp(self):
         self.path=Path(self.enterContext(TemporaryDirectory()))/"studio.db"
-        store.init(self.path,NOW)
+        seeded_roster.init(self.path,NOW)
         self.db=self.enterContext(store.database(self.path,write=True))
         self.now=NOW
 

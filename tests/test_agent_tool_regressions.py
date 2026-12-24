@@ -7,11 +7,11 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from scripts import replay_agent_tools as demo
 from studio import agent_tools as tools, agent_wasm, org_capacity, org_store
 from studio import source_ref
 from studio.agent import Agent
 from tests.test_agent_tools import NOW, copy_tool, module
+from tests import seeded_roster
 
 
 def log(lane, crate, code):
@@ -243,44 +243,3 @@ class Replacement(TestCase):
         item = log("e", "cipher", "N9")
         goal = changed.goal("diagnostics", tool=first["id"], **source_ref.record(item["input"]))
         self.assertEqual(changed.run(goal=goal, steps=3)["text"], item["output"])
-
-
-class HostedReplacement(TestCase):
-    def test_narrow_draft_passes_every_fresh_test_but_never_replaces_a_working_parser(self):
-        path = Path(self.enterContext(TemporaryDirectory())) / "workspace"
-        org_store.init(path, NOW)
-        with org_store.database(path, write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1,budget=192,goal=?", (demo.GOAL,))
-            org_capacity.start(db, 1, NOW, deployment="", ceiling=1)
-            db.execute("CREATE TABLE org_api_start(id INTEGER PRIMARY KEY,epoch,model,budget)")
-            db.execute("INSERT INTO org_api_start SELECT 1,epoch,'local-policy',budget FROM org_control")
-        trace, item = [], log("e", "cipher", "N9")
-
-        def worker(actor, cases=()):
-            demo._worker(path, actor, NOW + 10 * (len(trace) + 1), cases, trace)
-
-        for training, fresh in ((TRAIN, REVIEW), (NARROW, FRESH)):
-            worker(demo.AUTHOR, training)
-            worker(demo.AUTHOR)
-            worker(demo.CHECKER, fresh)
-            if training is TRAIN:
-                worker(demo.CHECKER)
-                worker("engineering")
-                worker("coordinator")
-            worker(demo.USER, [dict(input=item["input"])])
-        org_store.init(path, NOW + 200)
-        with org_store.database(path) as db:
-            rejected, current = tools.versions(db, demo.AUTHOR)
-            self.assertEqual((rejected["state"], rejected["passed"], rejected["personal"]), ("rejected", 3, False))
-            self.assertEqual((current["state"], current["personal"], current["shared"]), ("approved", True, True))
-            check = rejected["evaluation"]
-            self.assertEqual((check["passed"], check["total"], check["baseline"]["passed"]), (2, 2, 2))
-            self.assertEqual((check["regression"]["passed"], check["regression"]["total"]), (0, 5))
-            self.assertFalse(tools.versions(db, demo.CHECKER, review=True))
-            self.assertIn("0/5", trace[-2]["receipt"])
-            self.assertIn("Version 1", trace[-2]["receipt"])
-            results = [json.loads(r[0]) for r in db.execute(
-                "SELECT result FROM agent_tool_runs WHERE actor=? AND phase='run'", (demo.USER,))]
-            self.assertEqual([(r["version"], r["value"]) for r in results], [(1, "cipher|N9")] * 2)
-            original = tools.implementation(db, demo.AUTHOR, current["id"], 1)["manifest"]
-            self.assertEqual(tools._measure(original, TRAIN + REVIEW)["passed"], 4)

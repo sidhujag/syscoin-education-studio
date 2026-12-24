@@ -1,99 +1,69 @@
-"""Exercise work description limits through offline organization turns."""
+"""No provider execution: exact text limit plus historical rejection projections."""
 from unittest import TestCase
 
-from studio import cloud_briefing, cloud_view, org_improve, org_runtime as runtime, org_store
-from tests import test_org_runtime as scripted
-
+from studio import cloud_briefing, cloud_view, org_store as store, org_work
+from tests import historical_workspace_fixture as fixture
 
 CAUSE = "The work description exceeds 4500 characters."
 
 
 class WorkDescriptionLimit(TestCase):
     def setUp(self):
-        self.f = scripted.OrganizationRuntime()
+        self.f = fixture.History()
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
-        self.f.ask("engineering")
 
     def reject(self, body):
-        f = self.f
-        with self.assertLogs(runtime.LOG, "WARNING") as logged:
-            self.assertTrue(f.tick(deliverable=dict(scripted.BRIEF, body=body)))
-        turn = f.one("SELECT status,result FROM org_turns")
-        self.assertEqual(turn["status"], "failed")
+        f=self.f
+        with self.assertRaises(store.TextLengthError) as caught:
+            org_work.prepare(dict(fixture.BRIEF,body=body,fixture="",revision_of=0),None)
+        err=caught.exception
+        self.assertEqual((err.label,err.limit,err.length),("work description",4500,len(body.strip())))
+        self.assertNotIn(body.strip()[:40],str(err))
+        # Prior stored count/cause only. No call or rejected private bytes are
+        # necessary to render the earlier interruption.
+        with store.database(f.path,write=True) as db:
+            key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,sent_at,
+                finished_at,input_tokens,output_tokens,result,charged)
+                VALUES('engineering',1,?,?,?,'failed',?,?,1,1,?,1)""",
+                (f.now,f.now+60,"historical",f.now,f.now,f"Turn rejected. {CAUSE} No changes applied.")).lastrowid
+            db.execute("""CREATE TABLE IF NOT EXISTS org_work_lengths(
+                turn INTEGER PRIMARY KEY REFERENCES org_turns(id),field TEXT NOT NULL,measured INTEGER NOT NULL,maximum INTEGER NOT NULL)""")
+            db.execute("INSERT INTO org_work_lengths VALUES(?,?,?,?)",(key,err.label,err.length,err.limit))
         self.assertFalse(f.rows("SELECT id FROM org_work"))
-        state = cloud_view.snapshot(f.swarm, now=f.now)
-        self.assertEqual(state["activity"][0]["kind"], "interruption")
-        self.assertNotIn("body",state["activity"][0])
-        notice, = [r["title"] for r in cloud_briefing.read(f.swarm,now=f.now)["items"]
+        notices=[r["title"] for r in cloud_briefing.read(f.swarm,now=f.now)["items"]
                    if r["category"]=="Turn" and r["lead_id"]=="engineering"]
-        self.assertEqual(turn["result"], f"Turn rejected. {CAUSE} No changes applied.")
-        self.assertIn(CAUSE, notice)
-        self.assertNotIn(body.strip()[:40], notice)
-        self.assertNotIn(body.strip()[:40], "\n".join(logged.output))
-        self.assertEqual(f.one("SELECT failures FROM org_control")[0],1)
-        self.assertTrue(state["enabled"])
-        return notice
+        self.assertEqual(len(notices),1)
+        self.assertNotIn(body.strip()[:40],notices[0])
+        f.request.assert_not_called()
+        return notices[0]
 
     def test_one_character_over_then_exactly_at_limit(self):
-        body = "word " * 899 + "draft!"
-        self.assertEqual(len(body), 4501)
-        notice = self.reject(body)
-        self.assertIn("work description", notice)
-        self.assertIn("4500", notice)
-        self.assertIn("4501", notice)
-        self.assertIn("Remove 1 character.", notice)
-
-        f = self.f
+        f=self.f
+        body="word " * 899 + "draft!"
+        self.assertEqual(len(body),4501)
+        self.assertIn("Received 4501 characters. Remove 1 character.",self.reject(body))
+        f.now+=900
         f.restart()
-        self.assertTrue(f.tick(after=900, deliverable=dict(scripted.BRIEF, body=body[:-1])))
-        instructions = f.request.call_args.args[4]
-        self.assertIn(CAUSE, instructions)
-        self.assertIn("Check both deliverable.title and deliverable.body", instructions)
-        self.assertNotIn("Received 4501", instructions)
-        self.assertEqual(f.one("SELECT body FROM org_work")[0], body[:-1])
-        self.assertEqual(f.one("SELECT count(*) FROM org_turns WHERE status='completed'")[0], 1)
-        self.assertEqual(f.usage()["calls"], 2)
+        spec=org_work.prepare(dict(fixture.BRIEF,body=body[:-1],fixture="",revision_of=0),None)
+        with store.database(f.path,write=True) as db:
+            org_work.save(db,f.now,store.member(db,"engineering"),spec,[])
+            db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
+                VALUES('engineering',1,?,?,?,'completed',?)""",(f.now,f.now+60,"historical",f.now))
+        self.assertEqual(f.one("SELECT body FROM org_work")[0],body[:-1])
         self.assertFalse([r for r in cloud_briefing.read(f.swarm,now=f.now)["items"] if r["category"]=="Turn"])
 
     def test_count_uses_trimmed_characters_and_reports_full_excess(self):
-        body = "  " + "écho " * 899 + "draft!!  "
-        self.assertEqual(len(body.strip()), 4502)
-        notice = self.reject(body)
-        self.assertIn("4502", notice)
-        self.assertIn("Remove 2 characters.", notice)
+        body="  " + "écho " * 899 + "draft!!  "
+        self.assertEqual(len(body.strip()),4502)
+        self.assertIn("Received 4502 characters. Remove 2 characters.",self.reject(body))
 
-    def test_different_lengths_share_the_exact_field_cause(self):
-        f = self.f
-        with self.assertLogs(runtime.LOG, "WARNING"):
-            for after, length in ((0, 4501), (900, 12000)):
-                self.assertTrue(f.tick(after=after, deliverable=dict(scripted.BRIEF, body="x" * length)))
-        with org_store.database(f.path) as db:
-            issues = org_improve._opportunities(db, f.now, org_improve._causes(), {}, set())
-        issue, = issues
-        self.assertEqual((issue["signal"], issue["count"]), ("turn:field: " + CAUSE, 2))
-        self.assertNotIn("Received", issue["title"])
-
-        f.restart()
-        notices = [item["title"] for item in cloud_briefing.read(f.swarm, now=f.now)["items"]
-                   if item["category"] == "Turn"]
-        self.assertEqual(notices, [f"{CAUSE} Received 12000 characters. Remove 7500 characters."])
-        activity = cloud_view.snapshot(f.swarm, now=f.now)["activity"]
-        self.assertEqual(len(activity), 2)
+    def test_latest_rejection_has_only_counts_and_fixed_public_fields(self):
+        self.reject("x"*4501)
+        self.f.now+=900
+        title=self.reject("y"*12000)
+        self.assertEqual(title,f"{CAUSE} Received 12000 characters. Remove 7500 characters.")
+        self.f.restart()
+        activity=cloud_view.snapshot(self.f.swarm,now=self.f.now)["activity"]
         for entry in activity:
-            self.assertEqual(set(entry), {"id", "member_id", "kind", "at"})
-
-    def test_appended_prose_never_selects_a_field_cause(self):
-        f = self.f
-        with self.assertLogs(runtime.LOG, "WARNING"):
-            self.assertTrue(f.tick(deliverable=dict(scripted.BRIEF, body="x" * 4501)))
-        for detail in ("private note", "Received 4501 characters. Remove 42 characters.",
-                       "Received 4501 characters. Remove 1 character."):
-            forged = f"Turn rejected. {CAUSE} {detail} No changes applied."
-            f.update("UPDATE org_turns SET result=?", forged)
-            self.assertNotIn(forged, org_improve._causes())
-            with org_store.database(f.path) as db:
-                hint = runtime._repair_hint(db, "engineering", 500)
-            self.assertNotIn(CAUSE, hint)
-            self.assertNotIn(detail, hint)
-            self.assertNotIn("Check both deliverable.title and deliverable.body", hint)
+            self.assertEqual(set(entry),{"id","member_id","kind","at"})

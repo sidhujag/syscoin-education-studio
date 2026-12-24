@@ -9,7 +9,7 @@ from unittest.mock import patch
 from studio import agent_arrival, agent_cloud, agent_inference, agent_initiative as initiative, agent_models
 from studio import client_provider
 from studio.agent_peers import Client
-from tests import test_cloud_provider as http, test_peer_records as board
+from tests import provider_fixtures as http, test_peer_records as board
 from tests.peer_workspace import peer_workspace
 
 

@@ -23,20 +23,13 @@ LOG = logging.getLogger(__name__)
 
 
 def _initial_image(sources):
-    # Only the first creation under the workspace lock reads this setting.
-    # Team formation also uses _bootstrap for its empty schema.
-    roster = os.getenv("STUDIO_INITIAL_ROSTER", "").strip().lower()
-    if roster in ("", "independent"):
-        from . import org_founder
-        return org_founder.initial(sources)
-    if roster not in ("demo", "founder"):
-        raise ValueError("Choose demo, founder or independent for STUDIO_INITIAL_ROSTER.")
-    return _bootstrap(sources, founder_only=roster=="founder")
+    # A fresh workspace has one unclaimed independent coordinator seat.
+    from . import org_founder
+    return org_founder.initial(sources)
 
 
-def _bootstrap(sources, *, founder_only=False, pending_founder=False):
-    # Even a new seed now contains the private workspace caption key.
-    return org_store.init(":memory:", founder_only=founder_only, pending_founder=pending_founder)
+def _bootstrap(sources):
+    return org_store.init(":memory:")
 
 
 def _persist(pg, prior, image, revision, *, prior_digest=None):
@@ -230,11 +223,10 @@ class Workspace:
                 from . import org_app_forms, org_discussions, org_repairs
                 org_app_forms.install(db)
                 org_discussions.upgrade(db)
-                # Qualify legacy repair receipts once on the first committed
-                # writer. The serialized read-only path remains untouched.
+                # Install empty check storage on a writer only. Never derive
+                # evidence by opening or upgrading a historical workspace.
                 if not org_repairs.installed(db):
-                    import time
-                    org_repairs.upgrade(db, int(time.time()))
+                    org_repairs.install(db)
                 try:
                     watched = org_updates.watch(db)
                 except Exception:

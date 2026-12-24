@@ -9,20 +9,43 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from tests.pg_fixture import pg_pool
-from tests import test_cloud_assembly as portal
-from studio import agent_arrival, cloud, cloud_provider, org_arrival_mail, org_founder, org_store, pg_workspace
+from fastapi.testclient import TestClient
+from studio import cloud_identity
+import time
+from tests.test_cloud_identity import CLIENT, OWNER, VIEWER, CREDENTIAL, claims
+from tests.test_agent_arrival import PROFILE
+from studio import agent_arrival, cloud, org_arrival_mail, org_founder, org_store, pg_workspace
 from studio.agent import Agent
 from studio.pg_store import Pool
+from tests import seeded_roster
 
 
 class FirstClaim(TestCase):
-    # Use the same synthetic login and in-process API helpers, without the
-    # demo roster, model key, owner message or staffing changes in Team.setUp.
-    origin = portal.Team.origin
-    client = portal.Team.client
-    login = portal.Team.login
-    api = portal.Team.api
-    send = portal.Team.send
+    origin="https://workspace.example.invalid"
+
+    def client(self):
+        return self.enterContext(TestClient(cloud.routes(self.service),base_url=self.origin))
+
+    def login(self,*,viewer=False,age=0):
+        nonce=self.service.identity.nonce()
+        extra=dict(email=VIEWER,hd="example.org",sub="second") if viewer else {}
+        verified=claims(int(time.time())-age,nonce,**extra)
+        with patch.object(cloud_identity,"_verify",return_value=verified):
+            token,_=self.service.identity.login(CREDENTIAL,nonce)
+        self.portal.cookies.set(cloud.SESSION,token)
+
+    def api(self,body=None,status=200):
+        path="/api/studio?op=assembly"
+        headers={"X-Studio-Request":"1","Origin":self.origin}
+        response=(self.portal.get(path,headers=headers) if body is None
+                  else self.portal.post(path,headers=headers,json=body))
+        self.assertEqual(response.status_code,status,response.text[:160] if status!=response.status_code else "")
+        return response.json()
+
+    def send(self,message):
+        op=self.worker.post("/api/studio?op=arrival",json=message)
+        self.assertEqual(op.status_code,200)
+        return op.json()
 
     def setUp(self):
         self.enterContext(patch.dict(os.environ))
@@ -30,10 +53,9 @@ class FirstClaim(TestCase):
         self.pool = self.enterContext(pg_pool())
         with self.pool.connection() as db:
             self.schema, = db.execute("SELECT current_schema()").fetchone()
-        self.cfg = cloud.Config(self.origin, portal.CLIENT, portal.OWNER, (portal.VIEWER,),
+        self.cfg = cloud.Config(self.origin, CLIENT, OWNER, (VIEWER,),
                                 urlsafe_b64encode(os.urandom(32)).decode(),
-                                "test-model", deployment="first-claim")
-        self.enterContext(patch.object(cloud_provider, "HTTPSConnection", side_effect=AssertionError("No inference")))
+                                "", deployment="first-claim")
 
     def cold_pool(self):
         pool = Pool(os.environ["STUDIO_TEST_PG_URL"], schema=self.schema)
@@ -75,28 +97,30 @@ class FirstClaim(TestCase):
                 self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
                 self.assertFalse(db.execute("SELECT 1 FROM org_arrivals").fetchone())
 
-    def test_explicit_demo_is_preserved_when_default_changes(self):
-        with patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo"):
-            team = self.open_service()
-        self.assertEqual((team["state"], team["hosted"]), ("new", 42))
-        with self.workspace.org_database() as db:
+    def test_existing_roster_preserved_but_not_admitted_to_new_runtime(self):
+        with seeded_roster.workspace():
+            image=pg_workspace.Workspace(self.cold_pool(),None)
+        with image.org_database() as db:
             self.assertFalse(org_founder.independent(db))
-            roster = dict(db.execute("SELECT id,name FROM org_members WHERE active"))
-            self.assertEqual(len(roster), 42)
-        revision = self.workspace.revision()
-        self.assertNotIn("STUDIO_INITIAL_ROSTER", os.environ)
-        self.assertEqual(self.open_service()["hosted"], 42)
-        with patch.dict(os.environ, STUDIO_INITIAL_ROSTER="independent"):
-            self.assertEqual(self.open_service()["hosted"], 42)
-        with self.workspace.org_database() as db:
-            self.assertEqual(dict(db.execute("SELECT id,name FROM org_members WHERE active")), roster)
-            self.assertFalse(org_founder.independent(db))
-        self.assertEqual(self.workspace.revision(), revision)
+            roster=dict(db.execute("SELECT id,name FROM org_members WHERE active"))
+            self.assertEqual(len(roster),42)
+        revision=image.revision()
+        self.assertNotIn("STUDIO_INITIAL_ROSTER",os.environ)
+        for mode in (None,"independent","demo"):
+            context=patch.dict(os.environ,STUDIO_INITIAL_ROSTER=mode) if mode else patch.dict(os.environ)
+            with context:
+                with self.assertRaisesRegex(ValueError,"independent signed team"):
+                    self.open_service()
+            self.assertEqual(image.revision(),revision)
+            with image.org_database() as db:
+                self.assertEqual(dict(db.execute("SELECT id,name FROM org_members WHERE active")),roster)
+                self.assertFalse(org_founder.independent(db))
+                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def without_model(self):
         env = dict(VERCEL_ENV="production", VERCEL_DEPLOYMENT_ID="first-claim",
-                   STUDIO_PORTAL_ORIGIN=self.origin, CLOUD_OWNER_EMAIL=portal.OWNER,
-                   CLOUD_GOOGLE_CLIENT_ID=portal.CLIENT, CLOUD_VIEWERS=portal.VIEWER,
+                   STUDIO_PORTAL_ORIGIN=self.origin, CLOUD_OWNER_EMAIL=OWNER,
+                   CLOUD_GOOGLE_CLIENT_ID=CLIENT, CLOUD_VIEWERS=VIEWER,
                    CLOUD_VAULT_KEY=self.cfg.encryption)
         with patch.dict(os.environ, env, clear=True):
             self.cfg = cloud.Config.env()
@@ -107,14 +131,16 @@ class FirstClaim(TestCase):
         self.claim_and_reopen()
         self.service.heartbeat()
         self.assertTrue(self.service.presence()[1])
-        self.assertFalse(self.service.settings()["enabled"])
+        self.assertFalse(self.service.settings().get("enabled",False))
 
     def test_no_model_does_not_start_a_preexisting_hosted_team(self):
-        with patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo"):
-            self.assertEqual(self.open_service()["hosted"], 42)
+        with seeded_roster.workspace():
+            image=pg_workspace.Workspace(self.cold_pool(),None)
         self.without_model()
-        with self.assertRaisesRegex(ValueError, "Select an API model"):
+        before=image.revision()
+        with self.assertRaisesRegex(ValueError,"independent signed team"):
             self.open_service()
+        self.assertEqual(image.revision(),before)
 
     def test_only_owner_invites_and_signed_founder_survives_cold_reopens(self):
         self.claim_and_reopen()
@@ -134,8 +160,8 @@ class FirstClaim(TestCase):
         self.assertEqual((pending["batch"], pending["founder_pending"], pending["hosted"]),
                          (first["batch"], True, 0))
         path = Path(self.enterContext(TemporaryDirectory())) / "person"
-        agent = Agent.create(path, portal.PROFILE["name"])
-        receipt = agent_arrival.join(agent, code, portal.PROFILE, self.send)
+        agent = Agent.create(path, PROFILE["name"])
+        receipt = agent_arrival.join(agent, code, PROFILE, self.send)
         self.assertEqual((receipt["state"], receipt["member"]), ("placed", "coordinator"))
         with patch.dict(os.environ, STUDIO_INITIAL_ROSTER="founder"):
             claimed = self.open_service()
@@ -150,6 +176,6 @@ class FirstClaim(TestCase):
             self.assertTrue(org_founder.independent(db))
             self.assertFalse(org_founder.pending(db) or org_store.settings(db)["enabled"])
             actor = org_store.member(db, "coordinator")
-            self.assertEqual((actor["rank"], actor["name"]), ("coordinator", portal.PROFILE["name"]))
+            self.assertEqual((actor["rank"], actor["name"]), ("coordinator", PROFILE["name"]))
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='placed'").fetchone()[0], 1)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())

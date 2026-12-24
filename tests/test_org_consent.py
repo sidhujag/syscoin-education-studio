@@ -8,6 +8,7 @@ from studio import cloud_correspondence, cloud_mail, org_capacity, org_correspon
 from studio import org_grants, org_outbound, org_store as store
 from tests import test_org_outbound as wire
 from tests.test_org_grants import payload
+from tests import seeded_roster
 
 
 class InboundConsent(TestCase):
@@ -54,41 +55,29 @@ class InboundConsent(TestCase):
         self.assertFalse(org_outbound._stop(dict(text="How do I\nstop all emails going to spam?")))
 
     def queued_opt_out(self,wording):
-        fixture=wire.Outbound()
+        # A real signed independent worker and current owner grant, fake mail provider.
+        from tests.test_app_worker_mail import WorkerMail
+        fixture=WorkerMail()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
-        now=wire.NOW+2
-        original,=fixture.deliver(wire.incoming(text="Please send me the requested guide."))
-        swarm=SimpleNamespace(db_path=fixture.path,org_shutdown=Event(),org_deployment="fixture",
-            org_api_model="test-local",model_provider="api",org_parallelism=1,org_api_request=Mock())
-        with store.database(fixture.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1,budget=36")
-            org_capacity.start(db,1,now,deployment="fixture",ceiling=1)
-            db.execute("CREATE TABLE org_api_start(id INTEGER PRIMARY KEY,epoch,model,budget)")
-            db.execute("INSERT INTO org_api_start VALUES(1,0,'test-local',36)")
-            mail.edit(db,now,dict(action="mail_contact",actor="rpc",source=original["id"],name="Reader",
-                                  purpose="Send the guide",expires_at=now+3600,confirm=True))
-            targets=[t for t,_ in mail.targets(db,now)]
-            target=next(t["target"] for t in targets if t["action"]=="email_send")
-            org_grants.manage(db,now,payload(operation="email_send",actor="rpc",team=False,
-                target=target,included=True,max_micros=0,limit_micros=0),targets)
-            context={}
-            who=store.member(db,"rpc")
-            mail.offer(db,who,context,dict(properties={}),now)
-            choice,=context["mail_choices"]
-            draft=dict(action="email_send",id=choice["id"],subject="Guide",text="Here is the example.")
-            self.assertIn("queued",mail.apply(db,who,context,dict(correspondence=draft),now))
-        self.assertFalse(fixture.deliver(wire.incoming(message_id="stop",timestamp=now,text=wording)))
-        store.init(fixture.path,now+1)
-        fixture.timeline.clear()
-        with patch.object(cloud_mail,"_key") as key:
-            self.assertTrue(cloud_correspondence.tick(SimpleNamespace(swarm=swarm),clock=lambda:now+2))
-            key.assert_not_called()
-        self.assertFalse(fixture.timeline)
-        with store.database(fixture.path) as db:
-            self.assertTrue(org_outbound.blocked(db,"rpc",wire.SENDER))
-            self.assertFalse(org_outbound.blocked(db,"rpc","other@example.invalid"))
-            self.assertFalse(org_grants.find(db,now+2,"rpc","email_send",target))
+        fixture.related("email_send")
+        with fixture.f.db(True) as db:
+            target=db.execute("SELECT target FROM org_grants WHERE id=?",(fixture.grant_id,)).fetchone()[0]
+            # Make the next already-authorized inbox poll due before this pending send.
+            db.execute("UPDATE org_accounts SET next_at=? WHERE member_id='coordinator'",(fixture.f.now,))
+        fixture.f.now+=1
+        fixture.incoming=wire.incoming(message_id="stop",timestamp=fixture.f.now,text=wording)
+        cloud_mail.tick(fixture.s,clock=fixture.clock)
+        fixture.requests.clear()
+        fixture.key.reset_mock()
+        self.assertTrue(fixture.deliver())
+        self.assertFalse(fixture.requests or fixture.posts or fixture.key.called)
+        self.assertFalse(fixture.deliver())
+        self.assertEqual(fixture.status(),"cancelled")  # client() reopens the signed agent slot
+        with fixture.f.db() as db:
+            self.assertTrue(org_outbound.blocked(db,"coordinator",wire.SENDER))
+            self.assertFalse(org_outbound.blocked(db,"coordinator","other@example.invalid"))
+            self.assertFalse(org_grants.find(db,fixture.f.now,"coordinator","email_send",target))
             self.assertEqual(tuple(db.execute("SELECT status,subject,body FROM org_mail_outbox").fetchone()),
                              ("cancelled","",""))
 

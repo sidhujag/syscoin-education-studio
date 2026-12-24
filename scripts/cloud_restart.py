@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from scripts.local_choices import OBJECTIVES
 from studio import agent_cloud, agent_decisions, agent_inference, org_store
+from tests import seeded_roster
 from studio.agent import Agent
 from studio.agent_connector import Studio
 
@@ -78,7 +79,7 @@ def run(alias, port):
         root = Path(directory)
         shared = root / "studio.sqlite"
         storage = agent_cloud.Fleet(pool, key).slot(MEMBER)
-        org_store.init(shared, NOW)
+        seeded_roster.init(shared, NOW)
         actor = Agent.migrate(storage, shared, MEMBER)
         lead = Agent.migrate(root / "coordinator", shared, "coordinator")
         with actor.store(write=True) as db:

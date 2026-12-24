@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from studio import cloud_view, org_cases, org_coordination, org_projects, org_store, org_work
 from tests.hosted_fixture import hosted
+from tests import seeded_roster
 
 
 NOW = 1_800_000_000
@@ -22,7 +23,7 @@ class CloudView(TestCase):
             self.enterContext(patch(method, side_effect=AssertionError("Snapshot must stay offline.")))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "test.db"
         self.swarm = hosted(self.path, Path(__file__).resolve().parents[1] / "sources")
-        org_store.init(self.path, NOW)
+        seeded_roster.init(self.path, NOW)
 
     def read(self):
         data = cloud_view.snapshot(self.swarm, NOW)

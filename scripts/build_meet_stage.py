@@ -24,6 +24,18 @@ def build(root):
             from scripts import stage_fonts
             stage_fonts.stage(Path(source), fonts)
         stage_call_assets.stage(root / "portal", stage)
+        # Use precisely the public portraits already published in the portal.
+        for name in ("p01.png", "team.png"):
+            source = root / "portal" / name
+            if (source.parent.is_symlink() or source.is_symlink() or not source.is_file()
+                    or not 0 < source.stat().st_size <= 8 * 1024 * 1024):
+                raise SystemExit(f"Missing or linked static portrait: {name}")
+            data = source.read_bytes()
+            if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise SystemExit(f"Expected a PNG portrait: {name}")
+            target = stage / name
+            target.write_bytes(data)
+            target.chmod(0o644)
         # The renderer runs as an unprivileged user.
         stage.chmod(0o755)
         stage.rename(output)

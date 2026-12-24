@@ -113,7 +113,7 @@ def connect(db_path):
     return db
 
 
-def init(path, now=None, *, founder_only=False, pending_founder=False):
+def init(path, now=None):
     """Initialize a local database or return a fresh in-memory workspace image."""
     now = int(time.time() if now is None else now)
     from . import org_app_forms, org_chat, org_decisions, org_departments, org_guide_catalog, org_signoffs
@@ -137,12 +137,12 @@ def init(path, now=None, *, founder_only=False, pending_founder=False):
         org_improve.upgrade(db)
         org_coding.reconcile_failures(db,now)
         db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
-        roster.bootstrap(db, now, founder_only=founder_only, pending_founder=pending_founder)
+        roster.bootstrap(db, now)
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")
         org_chat.upgrade(db)
         org_signoffs.upgrade(db,now)
         from . import org_repairs
-        org_repairs.upgrade(db,now)
+        org_repairs.install(db)
         from . import org_cost_sources, org_evidence, org_study_expenses
         org_evidence.upgrade_claims(db)
         org_cost_sources.recover(db)

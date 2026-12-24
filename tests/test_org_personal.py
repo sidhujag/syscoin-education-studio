@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 
 from studio import cloud_calendar, org_personal as directory, org_public, org_store as store
+from tests import seeded_roster
 
 
 MEMO=dict(action="remember",id=0,revision=0,channel="email",label="Design",
@@ -21,7 +22,7 @@ class PersonalDirectory(TestCase):
     def setUp(self):
         folder=self.enterContext(TemporaryDirectory())
         self.path=Path(folder)/"org"
-        store.init(self.path,self.now)
+        seeded_roster.init(self.path,self.now)
         self.db=self.enterContext(store.database(self.path,write=True))
         self.who=store.member(self.db,"rpc")
         self.context={"you":{"id":"rpc"}}
@@ -80,7 +81,7 @@ class PersonalDirectory(TestCase):
                                     ("x","@design"),("x","tester"),("reddit","design"),("social","other")):
             self.saved(dict(MEMO,channel=channel,identifier=identifier,label="Diseño"))
         self.db.commit()
-        store.init(self.path,self.now+100)
+        seeded_roster.init(self.path,self.now+100)
         with store.database(self.path) as db:
             db.execute("PRAGMA query_only=ON")
             result=directory.lookup(db,store.member(db,"rpc"),"@accounts",SimpleNamespace(personal_views=[]),

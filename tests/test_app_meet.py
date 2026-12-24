@@ -117,7 +117,7 @@ class Attendance(TestCase):
                     with f.db(True) as db:
                         c = owner(f.service, db, f.f.now)
                         offered = tools(c)
-                        view, = offered["attendance"].handler(c, {"member": scenarios.ACTOR}).data["items"]
+                        view, = offered["attendance"].handler(c, {"member": f.actor}).data["items"]
                         self.assertEqual(view["reference"], current["reference"])
                         self.assertIn(action, view["actions"])
                         request = dict(member=view["member"], reference=view["reference"], intent=action)
@@ -127,13 +127,13 @@ class Attendance(TestCase):
                 self.assertEqual(receipt, f.view())
                 receipts.append(receipt)
             self.assertEqual(len(f.f.rows("SELECT ticket FROM org_calls")), 1)
-            runs.append(receipts)
+            runs.append([{k:v for k,v in receipt.items() if k != 'reference'} for receipt in receipts])
         self.assertEqual(*runs)
 
     def test_old_visit_wrong_member_and_guest_cannot_act(self):
         f = self.fixture()
         ref = f.view()["reference"]
-        request = dict(member=scenarios.ACTOR, reference=ref, intent="leave")
+        request = dict(member=f.actor, reference=ref, intent="leave")
         with f.db(True) as db:
             c = owner(f.service, db, f.f.now)
             action = tools(c)["attend"].handler
@@ -141,7 +141,7 @@ class Attendance(TestCase):
             with self.assertRaises(PermissionError):
                 action(guest, request)
             with self.assertRaises(store.Conflict):
-                action(c, dict(request, member=scenarios.PEER))
+                action(c, dict(request, member=f.peer))
             action(c, request)
         f.f.restart()
         with f.db(True) as db:
@@ -153,14 +153,14 @@ class Attendance(TestCase):
 
     def test_stale_invitation_can_leave_but_never_enter_or_outlive_its_expiry(self):
         f = self.fixture()
-        request = dict(member=scenarios.ACTOR, reference=f.view()["reference"])
+        request = dict(member=f.actor, reference=f.view()["reference"])
         with f.db(True) as db:
             c = owner(f.service, db, f.f.now + org_attendance.FRESH)
             action = tools(c)["attend"].handler
             with self.assertRaises(store.Conflict):
                 action(c, dict(request, intent="join"))
             self.assertIsNone(action(c, dict(request, intent="leave")).data["meet"])
-            current = org_attendance.view(db, scenarios.ACTOR, f.f.now)
+            current = org_attendance.view(db, f.actor, f.f.now)
             expired = replace(c, now=current["ends"])
             with self.assertRaises(store.Conflict):
                 action(expired, dict(request, reference=current["reference"], intent="leave"))
@@ -173,7 +173,7 @@ class Attendance(TestCase):
             c = owner(f.service, db, f.f.now)
             offered = Offered.current(app_meet.APP, c)
             version = offered.tools["attend"].describe()["version"]
-            args = dict(member=scenarios.ACTOR, reference=before["reference"], intent="leave")
+            args = dict(member=f.actor, reference=before["reference"], intent="leave")
             request = dict(request_id=c.request_id, tool="attend", arguments=args, version=version)
             with self.assertRaises(app_mcp.Rejected):
                 offered.execute(dict(request, arguments=dict(args, owner=True)), None)
@@ -186,11 +186,11 @@ class Attendance(TestCase):
         before = f.view()
         with self.assertRaisesRegex(RuntimeError, "rollback"), f.db(True) as db:
             c = owner(f.service, db, f.f.now)
-            partial = store.member(db, scenarios.ACTOR)["name"][:-1]
+            partial = store.member(db, f.actor)["name"][:-1]
             with self.assertRaises(ValueError):
                 tools(c)["attendance"].handler(c, {"member": partial})
             stamp = app_meet.changes(c)
-            tools(c)["attend"].handler(c, dict(member=scenarios.ACTOR, reference=before["reference"], intent="leave"))
+            tools(c)["attend"].handler(c, dict(member=f.actor, reference=before["reference"], intent="leave"))
             self.assertNotEqual(stamp, app_meet.changes(c))
             raise RuntimeError("rollback")
         self.assertEqual(f.view(), before)

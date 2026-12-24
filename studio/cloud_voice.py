@@ -1,5 +1,4 @@
 """One Live configuration and member notebook for browser WebRTC and the Meet worker."""
-from contextlib import nullcontext
 from functools import lru_cache
 from hashlib import sha256
 import json
@@ -7,10 +6,10 @@ import re
 from threading import Lock
 import time
 
-from . import (cloud_memory, cloud_sponsor, cloud_tools, org_attendance, org_continuity, org_recall, org_episodes, org_lineage,
+from . import (cloud_memory, cloud_tools, org_attendance, org_continuity, org_recall, org_episodes, org_lineage,
                org_meet_memory, org_readers, org_sessions, org_spoken, org_store as store)
 from . import call_media, client_live, org_pods, org_voice_access
-from .client_live import LENGTH, MODEL, _offer, sdk
+from .client_live import LENGTH, MODEL, _offer
 
 FINAL_RECEIPT_GRACE = org_attendance.RECEIPT_GRACE
 _GUIDE = """Speak as yourself in this new call. Take the initiative when you have something
@@ -25,10 +24,11 @@ Use your history discreetly. A profile isn't proof of an earlier exchange.
 Delegate lookups and actions while listening. Only report results you have.
 Respect confidences. Be candid about being an AI colleague when asked.
 A performance represents you. Never invent physical surroundings."""
-_LOOKUP = """You are the same member continuing the live conversation.
+_SPEAKER_LANGUAGE = """You are the same member continuing the live conversation.
 Follow the current speaker's language or explicit interpretation request even when
 the retrieved material is in another language. Help the speaker
-with the actual request and use the latest correction. For older history or personal context
+with the actual request and use the latest correction. """
+_LOOKUP = _SPEAKER_LANGUAGE + """For older history or personal context
 use search_studio. For current external facts search the web using only the public question.
 Never put private history or account details in a web query."""
 _BACKEND = _LOOKUP + """ Use remember_next for a concrete
@@ -228,7 +228,7 @@ def setup(db, who, now, model, *, shared=False, swarm=None, screen=False, privat
                   "and accounts stay separate. You can look up shared knowledge and the roster. "
                   "Never request credentials or claim to have started work.")
         guide+=boundary
-        instructions=(("Use only public search terms in shared Studio tools. Keep private speech "
+        instructions=((_SPEAKER_LANGUAGE + "Use only public search terms in shared Studio tools. Keep private speech "
                        "and personal memory on your worker. ") if private_transcript else _LOOKUP)+boundary
         status["description"]="Check your profile and own attendance. Set refresh_servers to false."
         tools[1]["description"]="Find people or shared knowledge."+("" if shared or private_transcript else " Recall your owner dialogue.")
@@ -258,7 +258,11 @@ def setup(db, who, now, model, *, shared=False, swarm=None, screen=False, privat
     instructions+=attendance
     if not shared:
         tools.append(cloud_toolkit.schema(cloud_toolkit.send_studio_message))
-        instructions+=_DIALOGUE if independent else _PRIVATE
+        if private_transcript:
+            instructions+=("\nStudio does not supply private history in this call. Use your own available "
+                           "local context and keep private details out of shared tools.")
+        else:
+            instructions+=_DIALOGUE if independent else _PRIVATE
         if getattr(swarm,"org_calendar",None):
             calendar_guide=org_lineage.CALENDAR_GUIDE+" Use studio_status to refresh the snapshot."
             guide+=calendar_guide
@@ -315,25 +319,22 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None, sc
     from . import cloud_toolkit
     if not isinstance(ticket,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{20,96}",ticket):
         raise ValueError("Missing call ID.")
-    key=service.vault.metadata()
+    revision=service.vault.metadata()["revision"]
     with store.database(service.swarm.db_path,write=True) as db:
         now=int(time.time())
         who=store.member(db,actor)
         meeting=bool(room or invitation)
         pin=org_voice_access.require(db,actor,service.config.deployment,meeting=meeting)
-        funding=org_voice_access.funding(db,actor,service,meeting=meeting) if pin else "studio"
-        if not funding:
+        funding=org_voice_access.funding(db,actor,service,meeting=meeting)
+        if not pin or funding!="operator":
             raise ValueError("Check this worker's approved voice connection.")
         _worker_media(db,actor,service,funding,pin,meeting=meeting)
-        if funding=="studio" and not key["configured"]:
-            raise ValueError("Configure an API key first.")
-        if pin:
-            if room or invitation:
-                from . import cloud_calendar
-                if (not invitation or not room or invitation.actor!=actor or invitation.ticket!=ticket
-                        or invitation.room!=room):
-                    raise store.Conflict("Check the current Meet invitation.")
-                cloud_calendar.verify(db,actor,invitation.address,config=service.config)
+        if room or invitation:
+            from . import cloud_calendar
+            if (not invitation or not room or invitation.actor!=actor or invitation.ticket!=ticket
+                    or invitation.room!=room):
+                raise store.Conflict("Check the current Meet invitation.")
+            cloud_calendar.verify(db,actor,invitation.address,config=service.config)
         org_spoken.install(db)
         ends=min(expiry or now+LENGTH, now+LENGTH)
         # The client sends a heartbeat while connected. Only reclaim private
@@ -353,21 +354,18 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None, sc
         if invitation:
             org_attendance.claim(db,invitation,now)
             org_attendance.follow_host(db,ticket,invitation.end,ends)
-        private_transcript=bool(not meeting and pin and funding=="operator" and
-                                org_voice_access.worker(db,actor,service.config.deployment))
-        if not room and not private_transcript:
-            from . import org_dialogue_index
-            org_dialogue_index.prepare(db,actor)
-        model="" if funding=="operator" else service.config.model
-        profile=None if room else setup(db,who,now,model,swarm=service.swarm,screen=screen,
+        # All new private operator calls keep speech out of Studio. A
+        # direct browser/provider audio path need not have a local archive.
+        private_transcript=not meeting
+        profile=None if room else setup(db,who,now,"",swarm=service.swarm,screen=screen,
                                        private_transcript=private_transcript)
         call=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
             deployment,room,usage_final,dm_cursor) VALUES(?,?,?,?,?,?,'opening',?,?,?,?,
             (SELECT coalesce(max(event_id),0) FROM org_chat_log WHERE thread=?))""",
-            (ticket,actor,"Meet" if room else "Studio call",who["sector"],now,ends,key["revision"],
+            (ticket,actor,"Meet" if room else "Studio call",who["sector"],now,ends,revision,
              service.config.deployment,room,0 if room else None,"dm:"+actor))
         from . import org_expenses
-        org_voice_access.bind(db,call.lastrowid,pin,operator=funding=="operator",
+        org_voice_access.bind(db,call.lastrowid,pin,operator=True,
                               private_transcript=private_transcript)
         from . import org_appearance
         org_appearance.bind_call(db,call.lastrowid,actor)
@@ -446,20 +444,17 @@ def preflight(service,ticket,*,address=None,admitted=False,expected=None):
             org_attendance.check(db,ticket,now)
             cloud_calendar.verify(db,who["id"],address,config=service.config)
         pin=org_voice_access.pinned(db,call)
-        funding=org_voice_access.funding(db,who["id"],service,meeting=bool(call["room"])) if pin else "studio"
-        if not funding:
+        funding=org_voice_access.funding(db,who["id"],service,meeting=bool(call["room"]))
+        if (not pin or funding!="operator" or not org_voice_access.operator_call(db,call)
+                or not org_voice_access.private_transcript(db,call)):
             raise store.Conflict("This worker's voice connection changed.")
         _worker_media(db,who["id"],service,funding,pin,meeting=bool(call["room"]))
-        if funding=="operator":
-            from . import cloud_operator_live
-            if admitted and call["remote"]:
-                raise store.Conflict("This voice session has already been requested.")
-            identity=cloud_operator_live.binding(db,call,who,service,address=address)
-            if not isinstance(identity,cloud_operator_live.Binding):
-                raise store.Conflict("Check the signed voice connection.")
-        else:
-            # A shared vault grant does not confer a department credential.
-            identity=cloud_sponsor.Member(who["id"],"studio" if pin else who["sector"])
+        from . import cloud_operator_live
+        if admitted and call["remote"]:
+            raise store.Conflict("This voice session has already been requested.")
+        identity=cloud_operator_live.binding(db,call,who,service,address=address)
+        if not isinstance(identity,cloud_operator_live.Binding):
+            raise store.Conflict("Check the signed voice connection.")
         if expected is not None and identity!=expected:
             raise store.Conflict("The operator binding changed.")
         if admitted:
@@ -467,16 +462,13 @@ def preflight(service,ticket,*,address=None,admitted=False,expected=None):
             # can still cost money. Keep the attempt visible through a restart.
             db.execute("UPDATE org_calls SET remote='pending' WHERE id=?",(call["id"],))
             if call["room"]:
-                return setup(db,who,now,"" if funding=="operator" else service.config.model,shared=True)
+                return setup(db,who,now,"",shared=True)
         return identity
 
 
 def credential(service,ticket,*,address=None):
-    """Resolve funding outside the workspace lock, only for the current opening call."""
-    member=preflight(service,ticket,address=address)
-    if isinstance(member,cloud_sponsor.Member):
-        return cloud_sponsor.credential(member,service.vault.for_sector)
-    return member
+    """Return only the current authenticated operator binding, never a provider key."""
+    return preflight(service,ticket,address=address)
 
 
 def operator_binding(value):
@@ -559,56 +551,42 @@ def start(service,data,*,session_end=None,session_scope=None):
                      expiry=session_end-30 if session_end is not None else None,
                      **({"transport":transport} if transport else {}))
     creating=False
-    operator=False
     from . import org_appearance, cloud_operator_live
     try:
         if bool(media)!=(config["model"]=="anam") or media and config["audio"]["output"]["voice"]!=client_live.media_id(media):
             raise store.Conflict("The appearance changed before opening.")
         if data.get("demos"):
-            from . import org_arrival_mail, org_portraits
+            from . import org_portraits
             with store.database(service.swarm.db_path) as db:
                 motion=call_media.camera_source(data["member"],org_portraits.current(db,data["member"]),db=db)
-                worker=data["member"] in org_arrival_mail.external(db)
         key=credential(service,ticket)
-        operator=operator_binding(key)
-        if media and (not operator or key.route!=cloud_operator_live.WORKER):
-            raise store.Conflict("The agent's own renderer connection changed.")
+        if not operator_binding(key) or media and key.route!=cloud_operator_live.WORKER:
+            raise store.Conflict("The agent's own voice connection changed.")
         if data.get("demos"):
-            if operator:
-                config["_display"]=dict(camera=bool(motion))
-            else:
-                call_media.offer(config,camera=bool(motion),worker=worker)
-        with nullcontext() if operator else sdk(key) as client:
-            if operator:
-                worker_turn=cloud_ice.worker_grant(service,data["member"],ticket,*transport) if transport else None
-                preflight(service,ticket,admitted=True,expected=key)
-                creating=True
-                reply=cloud_operator_live.private(key,config,sdp,worker_turn=worker_turn) if transport else (
-                    cloud_operator_live.private(key,config,sdp))
-            else:
-                preflight(service,ticket,admitted=True)
-                creating=True
-                reply=client.create(session=config,transport={"type":"webrtc","sdp":sdp})
-            creating=False
-            if reply.transport.type!="webrtc" or not reply.transport.sdp.startswith("v=0"):
-                raise ValueError("Bad answer.")
-            if transport:
-                from . import client_turn
-                client_turn.sanitize(reply.transport.sdp,relay,strip=False)
-            source=getattr(reply,"owner_sources",None) if operator else None
-            if org_appearance.enabled():
-                expires,portrait=mark_live(service,ticket,reply.session.id,owner_sources=source,include_portrait=True)
-                answer=dict(sdp=reply.transport.sdp,expires=expires,portrait=portrait)
-            else:
-                expires=mark_live(service,ticket,reply.session.id,owner_sources=source)
-                answer=dict(sdp=reply.transport.sdp,expires=expires)
-            answer["private_transcript"]=bool(operator and key.route==cloud_operator_live.WORKER)
-            if data.get("demos") and motion:
-                answer["motion"]=motion
-            return answer
+            config["_display"]=dict(camera=bool(motion))
+        worker_turn=cloud_ice.worker_grant(service,data["member"],ticket,*transport) if transport else None
+        preflight(service,ticket,admitted=True,expected=key)
+        creating=True
+        reply=cloud_operator_live.private(key,config,sdp,worker_turn=worker_turn) if transport else (
+            cloud_operator_live.private(key,config,sdp))
+        creating=False
+        if reply.transport.type!="webrtc" or not reply.transport.sdp.startswith("v=0"):
+            raise ValueError("Bad answer.")
+        if transport:
+            from . import client_turn
+            client_turn.sanitize(reply.transport.sdp,relay,strip=False)
+        if org_appearance.enabled():
+            expires,portrait=mark_live(service,ticket,reply.session.id,include_portrait=True)
+            answer=dict(sdp=reply.transport.sdp,expires=expires,portrait=portrait)
+        else:
+            expires=mark_live(service,ticket,reply.session.id)
+            answer=dict(sdp=reply.transport.sdp,expires=expires)
+        answer["private_transcript"]=True
+        if data.get("demos") and motion:
+            answer["motion"]=motion
+        return answer
     except Exception as error:
-        if creating and (isinstance(error,cloud_operator_live.Refused) if operator else
-                         getattr(error,"status_code",None) in (400,401,403,404,422,429)):
+        if creating and isinstance(error,cloud_operator_live.Refused):
             refused_start(service,ticket,"Studio call")
         end(service,ticket,failed=True)
         raise RuntimeError("The voice session could not open.") from None
@@ -1096,7 +1074,6 @@ def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=Fa
             result.pop("presentation_id",None)
             result.pop("agent_camera",None)
             result.pop("agent_camera_id",None)
-            result.pop("agent_gesture",None)
         if not independent and (progress:=_progress(db,call,who,now)):
             result["progress"]=progress
         if message_id:

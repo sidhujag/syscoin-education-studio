@@ -1,9 +1,10 @@
 """An owner-visible service answer must not become fresh authority for a model."""
 from unittest import TestCase
 
-from studio import cloud_direct, cloud_voice, org_chat, org_coordination, org_delivery
+from studio import cloud_voice, org_chat, org_coordination, org_delivery, org_requests
 from studio import org_dialogue, org_spoken, org_store as store
 from tests import test_org_requests as fixture
+from tests import seeded_roster
 
 
 class ServiceReplay(TestCase):
@@ -14,12 +15,19 @@ class ServiceReplay(TestCase):
         f.permit()
         q=f.ask()
         self.assertIn("queued",f.submit(f.offer(messages=[q]),question=q["id"]))
-        self.assertTrue(f.tick())
+        # Explicitly settle a prior persisted receipt; never revive the old
+        # hosted queue or perform a provider call to reconstruct it.
+        with store.database(f.path,write=True) as db:
+            db.execute("UPDATE org_service_requests SET state='dispatch',deadline=?",(f.now+300,))
+            row=db.execute("SELECT * FROM org_service_requests").fetchone()
+            org_requests.report(db,row,f.now,"succeeded",spent=25,receipt="a"*64,
+                response=store.compact({"state":"private-result"}))
+            db.execute("UPDATE org_control SET enabled=0")
         self.report=f.rows("SELECT report FROM org_service_requests")[0][0]
         self.actor=fixture.ACTOR
         self.thread="dm:"+self.actor
         f.now+=3
-        store.init(f.path,f.now)
+        seeded_roster.init(f.path,f.now)
         with store.database(f.path,write=True) as db:
             org_spoken.install(db)
             # A matching title does not make another event a service result.
@@ -49,9 +57,9 @@ class ServiceReplay(TestCase):
                           org_dialogue.rows(db,self.actor,f.now,direct=True)):
                 self.assertNotIn("private-result",str(field))
                 self.assertIn("Blue orchid.",str(field))
-        self.assertEqual(f.calls,1)
+        self.assertEqual(f.calls,0)
 
-    def test_private_voice_and_stopped_reply_do_not_rebroadcast_service_results(self):
+    def test_private_voice_and_historical_read_do_not_rebroadcast_service_results(self):
         f=self.f
         # Even with the original grant, voice and general history are not result channels.
         call=dict(id=1,actor=self.actor,room="",dm_cursor=self.report-1)
@@ -65,13 +73,12 @@ class ServiceReplay(TestCase):
         f.update("UPDATE org_control SET enabled=0")
         with store.database(f.path) as db:
             who=store.member(db,self.actor)
-            live=cloud_voice.setup(db,who,f.now,cloud_voice.MODEL)
-            _,direct=cloud_direct._packet(db,f.swarm,self.actor,self.follow,f.now,own_notes=0)
-            for packet in (direct,live):
-                self.assertNotIn("private-result",str(packet))
-                self.assertIn("Blue orchid.",str(packet))
-                self.assertIn("Can I read it?",str(packet))
+            live=cloud_voice.setup(db,who,f.now,cloud_voice.MODEL,private_transcript=True)
+            # A new private call may receive explicitly addressed updates via
+            # its own current channel, not a central transcript reconstruction.
+            for text in ("private-result","Blue orchid.","Can I read it?"):
+                self.assertNotIn(text,str(live))
             for shared in (False,True):
                 lookup=cloud_voice._memory(db,who,"private-result",f.now,None,shared)
                 self.assertNotIn("private-result",str(lookup))
-        self.assertEqual(f.calls,1)
+        self.assertEqual(f.calls,0)

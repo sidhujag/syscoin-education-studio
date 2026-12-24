@@ -6,6 +6,7 @@ from threading import Barrier
 from unittest import TestCase
 
 from studio import org_grants as grants, org_store as store
+from tests import seeded_roster
 
 
 NOW = 1_800_000_000
@@ -35,7 +36,7 @@ def reserve(db, key="try-1", actor="rpc", when=NOW, **changes):
 class StandingPermissions(TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "workspace.sqlite"
-        store.init(self.path, NOW-1)
+        seeded_roster.init(self.path, NOW-1)
 
     def write(self):
         return store.database(self.path, write=True)

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from studio import agent_arrival_mail, agent_local, agent_recall, agent_store, agent_tools, source_ref
 from studio.agent import Agent
-from tests import test_agent_connector, test_agent_decisions, test_agent_migration, test_arrival_mail
+from tests import test_agent_connector, test_agent_decisions, test_arrival_mail
 
 
 NOW = 1_800_000_000
@@ -194,16 +194,6 @@ class Recall(TestCase):
         self.assertEqual({i["source"] for i in items}, {"work", "practice"})
         self.assertNotIn("i32.store", str(items))
         self.assertNotIn("input", str(items))
-
-    def test_transfer_only_explicitly_migrated_self_authored_notes(self):
-        fixture = test_agent_migration.Migration()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
-        a = Agent.migrate(fixture.person, fixture.workspace, "engineering", notes=[fixture.own])
-        item, = self.lookup(agent=a)["items"]
-        self.assertEqual(item["source"], "transferred note")
-        self.assertIn("I prefer a clean checkout.", item["text"])
-        self.assertNotIn("personal-note:", str(item))
 
     def test_studio_selection_revocation_and_its_derived_answer_disappear(self):
         f = test_agent_connector.Connector()

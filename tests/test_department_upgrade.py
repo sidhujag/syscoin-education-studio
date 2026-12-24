@@ -1,4 +1,5 @@
 """Local files and format-3 workspace blocks with the two shipped sector checks."""
+from tests import seeded_roster
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -10,7 +11,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from studio import org_coordination, org_departments, org_knowledge, org_peer_access
 from studio import org_private_records, org_roster, org_store as store, pg_workspace
-from tests.test_assembly_journey import _Pool, _Workspace
+from tests.independent_fixtures import _Pool, _Workspace
 
 
 NOW = 1_800_000_000
@@ -37,7 +38,7 @@ class Departments(unittest.TestCase):
         with patch.object(org_roster, "SCHEMA", org_roster.SCHEMA.replace(CURRENT, members)), \
              patch.object(org_knowledge, "SCHEMA", org_knowledge.SCHEMA.replace(CURRENT, notes)), \
              patch.object(org_departments, "upgrade"):
-            store.init(self.path, NOW)
+            seeded_roster.init(self.path, NOW)
         with store.database(self.path) as db:
             self.assertIn(members, tables(db)["org_members"])
             self.assertIn(notes, tables(db)["org_notes"])
@@ -48,7 +49,7 @@ class Departments(unittest.TestCase):
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
     def test_fresh_and_extended_schemas_need_no_rebuild_or_reference_scan(self):
-        store.init(self.path, NOW)
+        seeded_roster.init(self.path, NOW)
         with store.database(self.path, write=True) as db:
             self.assert_current(db)
             db.execute("ALTER TABLE org_notes ADD COLUMN future TEXT")
@@ -80,7 +81,7 @@ class Departments(unittest.TestCase):
             queries = ["SELECT rowid,* FROM org_members ORDER BY rowid", "SELECT * FROM org_notes ORDER BY id",
                        "SELECT * FROM org_authors ORDER BY note_id", "SELECT * FROM org_note_terms ORDER BY term,note_id"]
             rows = [db.execute(query).fetchall() for query in queries]
-        store.init(self.path, NOW+2)
+        seeded_roster.init(self.path, NOW+2)
         with store.database(self.path, write=True) as db:
             self.assert_current(db)
             self.assertEqual(schema, objects(db))
@@ -185,9 +186,9 @@ class Departments(unittest.TestCase):
         self.old()
         before = self.path.read_bytes()
         with patch.object(org_coordination, "upgrade", side_effect=InterruptedError), self.assertRaises(InterruptedError):
-            store.init(self.path, NOW+1)
+            seeded_roster.init(self.path, NOW+1)
         self.assertEqual(self.path.read_bytes(), before)
-        store.init(self.path, NOW+2)
+        seeded_roster.init(self.path, NOW+2)
         with store.database(self.path) as db:
             self.assert_current(db)
 
@@ -198,8 +199,7 @@ class Departments(unittest.TestCase):
             records.put_note(db, "auxpow", "plan", 0, "Review", "Only this member")
         image = self.path.read_bytes()
         self.assertNotIn(b"Only this member", image)
-        with patch.object(pg_workspace, "_bootstrap", return_value=image):
-            pool = _Pool()
+        pool = _Pool(workspace_image=image)
         self.addCleanup(pool.db.close)
         work = _Workspace(pool)
         with store.database(work) as db:

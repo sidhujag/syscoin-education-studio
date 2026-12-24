@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import call, patch
 
 from studio import agent_arrival, agent_arrival_mail as mail, agent_history
-from studio import org_chat, org_knowledge, org_meet_chat, org_personal, org_primary
+from studio import org_chat, org_knowledge, org_meet_chat, org_personal
 from studio import org_review_links, org_store as store
 from studio.agent import Agent
 from studio.agent_store import digest
@@ -232,17 +232,24 @@ class Recall(TestCase):
         self.f.call(self.bob, "leave", {})
         denied()
 
-    def test_changed_current_only_preference_blocks_recall_including_the_new_message(self):
-        source = self.ask()
-        _, reply = self.recall(source, [source["event"]])
+    def test_changed_role_blocks_old_recall_including_the_new_message(self):
+        from tests.independent_fixtures import current
+        source=self.ask()
+        _,reply=self.recall(source,[source["event"]])
+        # The original receipt binds assignment ancestry. A new signed role
+        # requires a fresh source before even the same message can be read.
+        view=self.p.preview()
+        plan=current(view["packet"])
         with self.p.db() as db:
-            db.execute("UPDATE org_control SET enabled=1")
-            org_primary.install(db, [], "trial")
-            db.execute("""INSERT INTO org_primary_preferences(epoch,actor,context,scope,checks)
-                VALUES(?,?,'current','next','[]')""", (store.settings(db)["epoch"], self.f.b))
-        self.assertRaises(ValueError, self.recall, source, [source["event"]])
-        self.assertRaises(ValueError, self.deliver, reply)
-        self.deliver(dict(source, body="I can check that."))
+            name=store.member(db,self.f.b)["name"]
+        plan[name]["role"]="Independent verifier"
+        self.assertEqual(self.p.call(dict(action="apply",grant=view["grant"],stamp=view["stamp"],
+            operation="changed-role",plan=dict(placements=list(plan.values()))))["changed"],1)
+        self.assertRaises(ValueError,self.recall,source,[source["event"]])
+        self.assertRaises(ValueError,self.deliver,reply)
+        fresh=self.f.request(self.bob,source["event"])
+        self.assertNotEqual(source,fresh)
+        self.deliver(dict(fresh,body="I can check that."))
 
     def test_rollback_and_lost_success_receipt_are_idempotent_after_reopen(self):
         _, event = self.f.pair()

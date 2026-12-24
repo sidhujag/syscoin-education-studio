@@ -1,10 +1,11 @@
 """Withdrawals follow exact reviewed excerpts without revoking independent tools."""
 from unittest import TestCase
-from unittest.mock import Mock
 
-from studio import cloud_provider, cloud_tools, cloud_voice, org_guides, org_knowledge, org_lineage, org_skills, org_store as store
-from tests import test_org_paired_answers as paired, test_org_review_memory as reviews, test_org_skills as tools
-from tests.test_org_runtime import mail
+from studio import cloud_tools, cloud_voice, org_guides, org_knowledge, org_lineage, org_skills, org_reference_sources, org_store as store
+from tests import test_org_review_memory as reviews, test_org_skills as tools
+
+GUIDE=dict(action="share",id=0,revision=0,source_note=0,title="Samples",summary="Compare two public samples.",
+           url="https://docs.example.invalid/samples",example="")
 
 
 class GuideSources(TestCase):
@@ -14,14 +15,23 @@ class GuideSources(TestCase):
         t.setUp()
         self.f=t.f
         self.job,self.note=t.result()
-        t.turn(t.boss,quality=reviews.q.vote(self.job),
-               messages=[mail("auxpow","Prepare a public example. "+reviews.FACT)])
+        body="Prepare a public example. "+reviews.FACT
+        event=t.handoff(self.job,"auxpow",body)
+        self.context=t.message(event,body)
 
     def share(self,action="share_studio",**fields):
-        packet=self.t.turn("auxpow","Share your public reference.",
-                           guide=dict(paired.GUIDE,action=action,**fields))
-        self.assertIn(reviews.FACT,str(packet["messages"]))
-        self.assertNotIn("_reference_sources",packet)
+        with store.database(self.f.path,write=True) as db:
+            reply=org_guides.apply(db,store.member(db,"auxpow"),self.context,
+                                   dict(guide=dict(GUIDE,action=action,**fields)),self.f.now)
+            self.assertIn("Shared",reply)
+
+    def skill(self,action):
+        with store.database(self.f.path,write=True) as db:
+            who=store.member(db,"auxpow")
+            context=dict(self.context)
+            org_skills.offer(db,who,context,{"properties":{}},self.f.now)
+            reply=org_skills.apply(db,who,context,dict(skill=action),self.f.now)
+            self.assertIn("awaits",reply)
 
     def lookup(self,actor="rpc",key=1,inputs=None):
         with store.database(self.f.path) as db:
@@ -58,7 +68,7 @@ class GuideSources(TestCase):
         def save(**fields):
             with store.database(self.f.path,write=True) as db:
                 return org_guides.apply(db,store.member(db,"auxpow"),{},
-                                      dict(guide=dict(paired.GUIDE,**fields)),self.f.now)
+                                      dict(guide=dict(GUIDE,**fields)),self.f.now)
         self.assertIn("Shared",save(title="Unrelated"))
         self.assertIn("Shared",save(id=1,revision=1,action="replace",summary="Example. "+reviews.FACT))
         self.assertIn(reviews.FACT,self.lookup()[0]["summary"])
@@ -76,7 +86,7 @@ class GuideSources(TestCase):
     def test_unseen_part_of_review_cannot_invalidate_independent_guide(self):
         independent=reviews.q.EVIDENCE[2]["quote"]
         self.share(summary=independent)
-        self.assertNotIn(independent,str(self.f.sent[-1]))
+        self.assertNotIn(independent,str(self.context))
         self.t.withdraw(self.note)
         self.f.restart()
         self.assertEqual(self.lookup("marketing")[0]["summary"],independent)
@@ -102,27 +112,18 @@ class GuideSources(TestCase):
                 self.assertEqual(db.execute("SELECT withdrawn_at IS NULL FROM org_notes WHERE id=?",
                                             (note,)).fetchone()[0],live)
 
-    def test_worker_followup_copies_current_guide_to_memory_and_another_card(self):
+    def test_current_guide_only_links_the_observed_excerpt_to_another_card(self):
         self.share(summary=reviews.FACT)
-        steps=[]
-        def lookup(*args,**kwargs):
-            self.assertNotIn("_reference_sources",args[2])
-            steps.append("continuation" in kwargs)
-            if "continuation" not in kwargs:
-                self.assertTrue(kwargs["lookup"])
-                kwargs["before_send"]()
-                return cloud_tools.Search("@guides:1","call_1",[]),reviews.scripted.USAGE
-            reply=kwargs["continuation"][1]
-            self.assertIn(reviews.FACT,str(reply))
-            self.assertNotIn("protocol-research",str(reply))
-            self.assertNotIn("_reference_sources",str(reply))
-            return self.f.provider(*args,**kwargs)
-        self.f.request=Mock(spec=cloud_provider.Provider,side_effect=lookup)
-        self.f.request.routed.return_value=self.f.request
-        self.t.turn("marketing","Read guide one. Share the example with your team.",
-                    guide=dict(paired.GUIDE,example=reviews.FACT))
-        self.t.turn("operations","Recall the example from guide one.",memory=reviews.NOTE)
-        self.assertEqual(steps,[False,True,False,True])
+        inputs=org_lineage.Inputs()
+        self.assertTrue(self.lookup("marketing",inputs=inputs))
+        with store.database(self.f.path,write=True) as db:
+            context=dict(_reference_sources=org_reference_sources.relay(inputs))
+            who=store.member(db,"marketing")
+            self.assertIn("Shared",org_guides.apply(db,who,context,
+                          dict(guide=dict(GUIDE,action="share",example=reviews.FACT)),self.f.now))
+            note=store.remember(db,self.f.now,who["id"],"personal",who,"note","Example",
+                                reviews.NOTE,"Guide")
+            org_knowledge.depends_on(db,note,org_reference_sources.dependencies(db,inputs,reviews.NOTE))
         self.assertTrue(self.t.active(reviews.NOTE))
         self.assertIn(reviews.FACT,str(self.lookup("marketing",2)))
         self.t.withdraw(self.note)
@@ -132,7 +133,7 @@ class GuideSources(TestCase):
 
     def test_withdrawal_changes_only_private_skill_label_and_preserves_approval(self):
         proposal=tools.action(**dict(tools.PROPOSE,action="propose_studio",intent=reviews.FACT))
-        self.t.turn("auxpow","Propose a calculation.",skill=proposal)
+        self.skill(proposal)
         now=self.f.now
         job=dict(id=88,actor="rpc",title="Source words",brief="Compare two source word counts.")
         with store.database(self.f.path,write=True) as db:
@@ -170,12 +171,17 @@ class GuideSources(TestCase):
 
     def test_pending_skill_review_rechecks_the_team_description(self):
         proposal=tools.action(**dict(tools.PROPOSE,intent=reviews.FACT))
-        self.t.turn("auxpow","Propose a private team calculation.",skill=proposal)
-        packet=self.t.turn("protocol","Check the pending skill.",memory=reviews.NOTE,
-                           during=lambda:self.t.withdraw(self.note))
-        self.assertIn(reviews.FACT,str(packet["skill_review"]))
-        self.assertEqual(self.f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"interrupted")
-        self.assertFalse(self.t.active(reviews.NOTE))
-        pending=self.t.turn("protocol","Check the pending skill again.")["skill_review"]
-        self.assertTrue(pending)
-        self.assertNotIn(reviews.FACT,str(pending))
+        self.skill(proposal)
+        with store.database(self.f.path,write=True) as db:
+            who=store.member(db,"protocol")
+            context={}
+            org_skills.offer(db,who,context,{"properties":{}},self.f.now)
+            self.assertIn(reviews.FACT,str(context["skill_review"]))
+            self.assertTrue(org_skills.offer_current(db,self.f.now,who["id"],context))
+        self.t.withdraw(self.note)
+        with store.database(self.f.path,write=True) as db:
+            self.assertFalse(org_skills.offer_current(db,self.f.now,who["id"],context))
+            current={}
+            org_skills.offer(db,who,current,{"properties":{}},self.f.now)
+            self.assertTrue(current["skill_review"])
+            self.assertNotIn(reviews.FACT,str(current["skill_review"]))

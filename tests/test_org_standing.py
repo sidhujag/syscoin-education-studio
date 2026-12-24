@@ -4,8 +4,8 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_knowledge, org_standing, org_store as store, org_worklog
-from tests import test_cloud_portal_requests as web, test_org_economy as economy
-from tests import test_org_repairs as repairs, test_org_reviews as reviews, test_peer_tasks as tasks
+from tests import test_library_citations as composer, test_org_economy as economy
+from tests import test_org_quality as quality, test_org_reviews as reviews, test_peer_tasks as tasks
 from tests import test_peer_records as records
 
 
@@ -143,12 +143,13 @@ class Standing(TestCase):
                     economy.eco.withdraw(db, "rpc", economy.NOW, use["id"], "Replaced")
 
     def test_manager_review_withdrawn_proof_requires_reassessment(self):
-        c = self.fixture(repairs.Repairs)
-        actor, manager, now = repairs.ACTOR, repairs.MANAGER, repairs.NOW
+        c = self.fixture(quality.Quality)
+        actor, manager, now = quality.AUTHOR, c.boss, quality.NOW+10
         with store.database(c.path, write=True) as db:
-            original = repairs.save(db, ok=False)
-            source, handoff = c.reviewed_handoff(db)
-            repairs.save(db, original, repairs.FIXED, repairs.ONE, context=handoff, title=repairs.FACT)
+            job=c.launch(db)
+            source=c.finish(db,job)
+            self.assertEqual(c.review(db,quality.vote(job)),"met")
+            db.execute("UPDATE org_minds SET review_at=? WHERE id=?",(now,manager))
             context = reviews.packet(db, manager, now)
             item = next(r for r in context["review_cycle"]["reports"] if r["id"] == actor)
             reviews.submit(db, manager, now, context, [reviews.assess(item, "advance")])
@@ -159,25 +160,36 @@ class Standing(TestCase):
         with store.database(c.path) as db:
             view = org_standing.view(db, actor, now+10)
             self.assertEqual((view["advances"], view["reassessment"]), (0, 1))
-            self.assertNotIn(repairs.FACT, str(view))
+            self.assertNotIn(quality.EVIDENCE[0]["quote"], str(view))
 
     def test_profile_is_an_owner_only_read_with_no_simulated_or_retired_members(self):
-        c = self.fixture(web.PortalRequests)
-        url = web.API+"member-standing&member="
-        self.assertTrue(c.client.get(web.API+"session").json()["standing"])
-        before = c.state()
-        self.assertEqual(c.client.get(url+"rpc").json()["member"], "rpc")
-        self.assertEqual(c.state(), before)
-        for query in ("", "rpc&member=rpc", "rpc&page=1", "group:1"):
-            self.assertEqual(c.client.get(url+query).status_code, 400)
-        with store.database(c.service.swarm.db_path, write=True) as db:
-            db.execute("INSERT INTO org_reading VALUES('rpc',NULL)")
-            store.retire(db, reviews.NOW, store.member(db, "auxpow"), "Replaced", True, owner=True)
-        for member in ("rpc", "auxpow"):
-            self.assertEqual(c.client.get(url+member).status_code, 409)
-        with patch.object(org_standing, "view", side_effect=AssertionError("No viewer read")):
-            c.service.identity.validate.return_value = replace(c.owner, role="viewer")
-            self.assertNotIn("standing", c.client.get(web.API+"session").json())
-            self.assertEqual(c.client.get(url+"engineering").status_code, 403)
-        c.service.identity.validate.side_effect = [c.owner, None]
-        self.assertEqual(c.client.get(url+"engineering").status_code, 401)
+        c = self.fixture(composer.Composer)
+        f = c.f
+        owner = c.user
+        actor = f.actor
+        other = f.f.d
+        lead = f.ada
+        def get(op):
+            return c.client.get("/api/studio?op="+op,headers=c.http)
+        url = "member-standing&member="
+        self.assertTrue(get("session").json()["standing"])
+        def snapshot():
+            with f.p.db() as db:
+                return [tuple(row) for row in db.execute("SELECT * FROM org_events ORDER BY id")]
+        before = snapshot()
+        self.assertEqual(get(url+actor).json()["member"],actor)
+        self.assertEqual(snapshot(),before)
+        for query in ("",actor+"&member="+actor,actor+"&page=1","group:1"):
+            self.assertEqual(get(url+query).status_code,400)
+        with f.p.db() as db:
+            # Historical simulated/retired rows remain unreadable by the owner panel.
+            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(actor,))
+        f.f.call(f.f.dan,"leave",{})
+        for member in (actor,other):
+            self.assertEqual(get(url+member).status_code,409)
+        with patch.object(org_standing,"view",side_effect=AssertionError("No viewer read")):
+            c.user=replace(owner,role="viewer")
+            self.assertNotIn("standing",get("session").json())
+            self.assertEqual(get(url+lead).status_code,403)
+        c.service.identity.validate.side_effect=[owner,None]
+        self.assertEqual(get(url+lead).status_code,401)

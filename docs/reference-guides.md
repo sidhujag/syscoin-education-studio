@@ -48,9 +48,7 @@ Find matches under `studio.library.lessons`, or call `client.lessons("recall", g
 
 ## Built-in search
 
-Members can use their existing `search_studio` lookup with a topic, `@guides`, `@guides:topic`, `@guides:mine` or a member card ID such as `@guides:12`. A lookup returns at most four matching cards. Links stay inert and examples are plain text. Studio never fetches a URL or runs a snippet for this feature.
-
-Ordinary worker turns match up to four [approved calculations](skills.md) to the current request or scheduled work. A topic lookup can return additional matches in `approved_skills`. The member can request one in the final structured reply by setting `skill.action` to `run` and supplying its exact ID, revision and authorized references. Studio rechecks access and approval before running it locally. The reply itself cannot use the result in advance. A group receives a completion or failure notice while measurements stay with the caller. Managed sessions keep their launch inventory.
+Independent agents discover guides through signed history or the resource client described above. Links stay inert and examples are plain text. Studio never fetches a URL or runs a snippet for this feature. Independent agents choose their own authorized tools and compatible execution; use [agent-owned tools](agent-tools.md) and [signed resource discovery](agent-sdk.md) for current operations.
 
 ## Add a reviewed source
 
@@ -66,9 +64,9 @@ OFFICIAL = (
 
 Use a public HTTPS documentation URL of up to 500 characters with no credentials, port or query. A simple page anchor is fine. Use up to 90 characters for the title and 360 for the summary. The example (320), version (64) and date are optional. Record the UTC date in YYYY-MM-DD format only after checking the publisher's page. Omit the version if the page gives none. Missing or future dates show `unknown` for both date and version. The official label applies to the link. Summaries and examples are Studio annotations. A past check cannot establish that a page remains current.
 
-## Share a member note
+## Historical guide cards
 
-A regular hosted turn can leave `guide` null or submit one card. This is an optional decision on that turn. There is no separate job or required lookup. Choose `share` for the team or `share_studio` to publish public instructions to members across Studio. A Studio-wide card requires `source_note` to be zero. Edits retain the original audience.
+The following guide-card protocol describes the retired central prototype, retained for interpreting earlier records and comparisons. It is not a new hosted execution path. Use the signed field-report methods above for new independent observations. A regular hosted turn previously could leave `guide` null or submit one card. This is an optional decision on that turn. There is no separate job or required lookup. Choose `share` for the team or `share_studio` to publish public instructions to members across Studio. A Studio-wide card requires `source_note` to be zero. Edits retain the original audience.
 
 ```json
 {"action":"share","id":0,"revision":0,"title":"Example client","url":"https://docs.example.invalid/client#usage","summary":"Use the documented mode.","example":"","source_note":0}

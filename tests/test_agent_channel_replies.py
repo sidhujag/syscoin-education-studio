@@ -6,6 +6,7 @@ from studio import agent_arrival, agent_arrival_mail as mail, agent_models
 from studio.agent_store import digest
 from studio import org_people_view, org_replies, org_store as store
 from tests import test_org_people_chat as chat
+from tests import seeded_roster
 
 
 class Replies(TestCase):
@@ -119,7 +120,7 @@ class Replies(TestCase):
         query = dict(delivered=event,checksum=digest(dict(event=event,source=offer["source"],body=body)))
         def receipt():
             return agent_arrival.call(h.t.a,"poll",query,h.p.exchange)["result"]["event"]
-        store.init(h.p.path,now=h.p.now)
+        seeded_roster.init(h.p.path,now=h.p.now)
         self.assertEqual(receipt(),sent["event"])
         self.assertEqual(mail.deliver(h.t.a,event,body,h.p.exchange)["result"],sent)
         with h.p.db() as db:
@@ -138,12 +139,12 @@ class Withdrawal(TestCase):
         now = case.f.now+5
         with store.database(case.f.path,write=True) as db:
             room = view.create(db,"Checks")
-            root = view.post(db,room,handoff.CLAIM,now=now)
+            root = view.post(db,room,"Use the approved result. "+handoff.fixture.FACT,now=now)
             org_review_links.bind(db,root,{case.job})
             child = view.post(db,room,"Compare the versions.",parent=root,now=now)
             question = view.post(db,room,"@Aster Is that current?",parent=child,now=now)
             self.assertIn(question,[r["event"] for r in org_replies.pending(db,now,actor="coordinator")])
-        case.correct()
+        case.t.withdraw(case.source)
         with store.database(case.f.path) as db:
             self.assertNotIn(question,[r["event"] for r in org_replies.pending(db,now,actor="coordinator")])
 

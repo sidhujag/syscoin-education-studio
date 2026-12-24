@@ -9,6 +9,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from studio import cloud_voice, org_personal, org_private_notes as notes, org_private_records as records
 from studio import org_spoken, org_store as store
+from tests import seeded_roster
 
 
 NOW=1_800_000_000
@@ -34,7 +35,7 @@ def proof():
 class PrivateNotes(TestCase):
     def setUp(self):
         self.path=Path(self.enterContext(TemporaryDirectory()))/"notes.db"
-        store.init(self.path,NOW)
+        seeded_roster.init(self.path,NOW)
         self.db=self.enterContext(store.database(self.path,write=True))
         self.who=store.member(self.db,A)
         self.key=AESGCM.generate_key(bit_length=256)
@@ -107,7 +108,7 @@ class PrivateNotes(TestCase):
         self.assertNotIn(TEXT,receipt)
         self.assertNotIn(LABEL,receipt)
         self.db.commit()
-        store.init(self.path,NOW+1)
+        seeded_roster.init(self.path,NOW+1)
         with store.database(self.path) as db:
             db.execute("PRAGMA query_only=ON")
             (row,)=notes.lookup(db,self.who,"@private",proof(),NOW+1,self.context,records=self.reopen())["private_notes"]

@@ -1,4 +1,4 @@
-"""Bounded, member-selected discovery on the existing hosted lookup."""
+"""Bounded member-selected discovery."""
 import re
 
 from . import org_knowledge, org_store as store
@@ -12,14 +12,6 @@ If offered, search_studio accepts a topic, @roster, @examples (funding and outre
 @setup or @setup:<member-id> for private onboarding, inbox options and connection status,
 @core, @shared, @sector, @team, @personal, @reflections, @preferences or @notes:12,34.
 Choose only what helps. Use the current question and evidence first."""
-
-
-def available(db, swarm, who, now):
-    """Do not drop the ordinary fallback when this role cannot request a lookup."""
-    from . import cloud_provider, cloud_tools, org_sessions
-    return bool(getattr(swarm,"org_cloud_engineering",False) and org_sessions.eligible(who)
-                and isinstance(getattr(swarm,"org_api_request",None),cloud_provider.Provider)
-                and cloud_tools.eligible(db,now,{}))
 
 
 def reduce(context):

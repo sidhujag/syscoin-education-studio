@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 
 from studio import (cloud_briefing,org_briefs,org_coordination,org_delivery,org_projects,
                     org_store as store,org_storyboard as media,org_work)
+from tests import seeded_roster
 
 
 NOW=1700000000
@@ -34,7 +35,7 @@ class Board(unittest.TestCase):
         tmp=TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.swarm=SimpleNamespace(db_path=Path(tmp.name)/"studio.db")
-        store.init(self.swarm.db_path,NOW)
+        seeded_roster.init(self.swarm.db_path,NOW)
         self.project=None
         self.work=0
 
@@ -362,30 +363,28 @@ class Board(unittest.TestCase):
 
 
 class Corrections(unittest.TestCase):
-    """Drive actor selection, actual work saves, project updates and cold owner reads."""
+    """Historical project revisions use the retained atomic source/read and review rules."""
     def setUp(self):
-        from tests import test_org_runtime as runtime
-        self.t=t=runtime.OrganizationRuntime()
+        from tests.historical_workspace_fixture import History
+        self.t=t=History()
         self.addCleanup(t.doCleanups)
         t.setUp()
-        t.update("UPDATE org_minds SET next_at=?,review_at=0",t.now+2*store.DAY)
-        self.turn("engineering-team","Assign an installer guide to RPC.",
-                  project=dict(action="create",id=0,title="Installer guide",lead_id="rpc",
-                               status="active",body="Prepare a bilingual illustrated guide."))
-        self.turn("rpc",read="media")
+        with self.db(True) as db:
+            self.assertEqual(org_projects.apply(db,store.member(db,"engineering-team"),t.now,
+                dict(action="create",id=0,title="Installer guide",lead_id="rpc",
+                     status="active",body="Prepare a bilingual illustrated guide.")),1)
 
-    def turn(self,actor,body="",**answer):
-        t=self.t
-        if body:
-            t.owner_action("message",member_id=actor,body=body)
-        self.assertTrue(t.tick(after=5,**answer))
-        self.assertEqual(t.sent[-1]["you"]["id"],actor)
-        t.restart()
-        return t.sent[-1]
+    def db(self,write=False):
+        return store.database(self.t.path,write=write)
+
+    def packet(self,actor):
+        with self.db() as db:
+            messages,work,projects=org_delivery.packet(db,actor,now=self.t.now)
+            return dict(you={"id":actor},messages=messages,my_work=work,projects=projects)
 
     def update(self,**changes):
         return dict(dict(action="update",id=1,title="",lead_id="",status="",
-                         body="Checked the installer.",attach_work=-1),**changes)
+                         body="Checked the installer."),**changes)
 
     def draft(self,previous=0,**changes):
         story=dict(lesson(),**changes)
@@ -396,58 +395,73 @@ class Corrections(unittest.TestCase):
     def current(self):
         return cloud_briefing.details(self.t.swarm,"project:1",self.t.now)
 
-    def submit(self,read=""):
-        self.turn("rpc","Attach the storyboard to Project #1.",project=self.update(),
-                  deliverable=self.draft(),read=read)
+    def apply(self,actor,*,project=None,deliverable=None,links=(),attach=None,context=None):
+        # Populate an explicitly identified historical work/review record by the
+        # actual retained pure writers, in one transaction. No provider/turn.
+        from studio import org_signoffs
+        self.t.now+=5
+        if context is None:
+            context=self.packet(actor)
+        with self.db(True) as db:
+            who=store.member(db,actor)
+            work=None
+            if deliverable:
+                spec=org_work.prepare(deliverable,{})
+                links=org_work.story_sources(db,actor,spec,context,project or {},
+                                              -1 if attach==-1 else 0,list(links))
+                work=org_work.save(db,self.t.now,who,spec,links)
+            if project:
+                key=org_projects.apply(db,who,self.t.now,project,
+                                       work if attach==-1 else attach,context=context)
+                org_signoffs.capture(db,who,self.t.now,key)
+        self.t.restart()
+
+    def submit(self):
+        reading=org_work.observe(self.t.swarm,{"id":"rpc"},"media","",self.t.now)
+        sources=org_work.sources(reading)
+        self.assertTrue(media.evidence(sources))
+        self.apply("rpc",project=self.update(),deliverable=self.draft(),links=sources,attach=-1)
         return self.current()["work"]
 
     def test_source_numbers_stay_pinned_until_explicit_switch(self):
-        first=self.submit(read="developers")
-        packet=self.turn("rpc","Correct Work #1 in Project #1.",project=self.update(),read="developers",
-                         deliverable=self.draft(1))
+        first=self.submit()
+        self.apply("rpc",project=self.update(),deliverable=self.draft(1),links=[RELEASE],attach=-1)
         revised=self.current()["work"]
-        self.assertNotEqual(first["sources"],packet["last_read"]["sources"])
+        self.assertNotEqual(first["sources"],[RELEASE])
         self.assertEqual(revised["sources"],first["sources"])
-        with store.database(self.t.path) as db:
+        with self.db() as db:
             output=media.export(db,self.t.now,1,2,revised["media"]["pin"],"es")
         self.assertEqual(output["source"]["sources"],first["sources"])
-        packet=self.turn("rpc","Use the new guide for Work #2 on Project #1.",
-                         project=self.update(),deliverable=self.draft(2,citation_source="last_read"))
+        self.apply("rpc",project=self.update(),deliverable=self.draft(2,citation_source="last_read"),
+                   links=[RELEASE],attach=-1)
         changed=self.current()["work"]
-        self.assertEqual(changed["sources"],packet["last_read"]["sources"])
+        self.assertEqual(changed["sources"],[RELEASE])
         self.assertNotEqual(changed["sources"],first["sources"])
         self.assertNotIn("citation_source",changed["story"])
 
     def test_unavailable_replacement_preserves_reviewed_preview_and_render(self):
-        first=self.submit(read="activity")
+        first=self.submit()
         fields={k:first["media"][k] for k in ("project_id","work_id","pin","review_id")}
         media.action(self.t.swarm,dict(fields,action="approve",rights=True,claims=True),self.t.now)
         before=self.current()
-        self.turn("rpc","Replace sources on Work #1 in Project #1.",project=self.update(),
-                  deliverable=self.draft(1,citation_source="last_read"))
+        with self.assertRaisesRegex(ValueError,"replacement sources"):
+            self.apply("rpc",project=self.update(),deliverable=self.draft(1,citation_source="last_read"),attach=-1)
         self.assertEqual(self.current(),before)
         self.assertEqual(self.t.one("SELECT count(*) FROM org_work")[0],1)
         self.assertEqual(self.t.one("SELECT count(*) FROM org_story_renders")[0],2)
-        self.assertIn("replacement sources",self.t.one(
-            "SELECT body FROM org_events WHERE kind='blocked' ORDER BY id DESC LIMIT 1")[0])
 
     def test_reassignment_failed_old_writer_then_successful_new_lead(self):
         first=self.submit()
-        self.turn("engineering-team","Transfer Project #1 to operations.",
-                  project=self.update(lead_id="operations",attach_work=0))
+        self.apply("engineering-team",project=self.update(lead_id="operations"))
         before=self.current()
-        self.turn("rpc","Correct Work #1 in Project #1.",project=self.update(),deliverable=self.draft(1),
-                  report="The correction was attached.",memory="I attached a correction.",
-                  messages=[dict(to="engineering-team",subject="Corrected",body="Replacement.",attach_work=-1)])
+        with self.assertRaisesRegex(ValueError,"project you manage or lead"):
+            self.apply("rpc",project=self.update(),deliverable=self.draft(1),attach=-1)
         self.assertEqual(self.current(),before)
         self.assertEqual(self.t.one("SELECT count(*) FROM org_work")[0],1)
         self.assertEqual(self.t.one("SELECT count(*) FROM org_story_renders")[0],2)
-        self.assertEqual(self.t.one("SELECT count(*) FROM org_events WHERE title='Corrected'")[0],0)
-        self.assertIn("Project change not applied",self.t.one(
-            "SELECT body FROM org_events WHERE kind='blocked' ORDER BY id DESC LIMIT 1")[0])
-        packet=self.turn("operations","Create your own corrected storyboard from Work #1 in Project #1.",
-                         project=self.update(),deliverable=self.draft())
+        packet=self.packet("operations")
         self.assertNotIn("Private planning only.",json.dumps(packet))
+        self.apply("operations",project=self.update(),deliverable=self.draft(),attach=-1,context=packet)
         fresh=self.current()["work"]
         self.assertEqual((fresh["id"],fresh["version"],fresh["media"]["author"]),(2,1,"operations"))
         self.assertIsNone(fresh["media"]["supersedes"])
@@ -456,100 +470,59 @@ class Corrections(unittest.TestCase):
 
     def test_stale_submission_cannot_earn_signoff_until_attached(self):
         self.submit()
-        self.turn("rpc","Save a private correction to Work #1.",deliverable=self.draft(1))
+        self.apply("rpc",deliverable=self.draft(1))
         self.assertIn("out of date",self.current()["work_notice"])
         for body in ("Reviewed the installer.","Approve media #1\nEvery claim checked."):
-            packet=self.turn("engineering-team","Review Project #1.",
-                             project=self.update(body=body,status="done",attach_work=0))
+            packet=self.packet("engineering-team")
             self.assertTrue(packet["projects"][0]["stale_media"])
             seen=packet["my_work"]["inspect"]
             self.assertTrue(seen["stale_media"])
             self.assertNotIn("current_for",seen)
             self.assertEqual(seen["historical_for"],[1])
             self.assertNotIn("Private planning only.",json.dumps(packet))
+            with self.assertRaises(ValueError):
+                self.apply("engineering-team",project=self.update(body=body,status="done"),context=packet)
             self.assertEqual(self.current()["status"],"active")
             self.assertFalse(self.t.rows("SELECT id FROM org_milestones WHERE kind IN ('accepted','review')"))
-        self.turn("rpc","Submit Work #2 to Project #1.",project=self.update(attach_work=2))
-        self.turn("engineering-team","Review Project #1 again.",project=self.update(
-            status="done",body="Approve media #2\nI checked both languages.",attach_work=0))
+        self.apply("rpc",project=self.update(),attach=2)
+        self.apply("engineering-team",project=self.update(
+            status="done",body="Approve media #2\nI checked both languages."))
         self.assertEqual(self.current()["status"],"done")
         self.assertEqual(self.current()["work"]["media"]["review"],"manager")
         approvals=self.t.rows("SELECT kind,work_id FROM org_milestones WHERE kind IN ('accepted','review')")
         self.assertCountEqual([tuple(row) for row in approvals],[("accepted",2),("review",2)])
 
-    def test_hold_during_review_fences_that_turn_even_after_clearance(self):
+    def test_hold_during_review_fences_that_snapshot_even_after_clearance(self):
         self.submit()
         def decide(action):
             view=self.current()["work"]["media"]
             fields={k:view[k] for k in ("project_id","work_id","pin","review_id")}
             media.action(self.t.swarm,dict(fields,action=action),self.t.now)
-        def review(during=None):
-            return self.turn("engineering-team","Check Work #1 on Project #1.",during=during,
-                             project=self.update(body="I checked the captions.",status="done",attach_work=0))
-        seen=review(lambda:decide("hold"))
+        def review(packet):
+            self.apply("engineering-team",project=self.update(body="I checked the captions.",status="done"),
+                       context=packet)
+        seen=self.packet("engineering-team")
+        decide("hold")
+        with self.assertRaises(ValueError):
+            review(seen)
         self.assertNotIn("media_review",seen["my_work"]["inspect"])
         self.assertEqual(self.current()["work"]["media"]["review"],"held")
         self.assertEqual(self.current()["status"],"active")
-        held=review(lambda:decide("release"))
+        held=self.packet("engineering-team")
         self.assertEqual(held["my_work"]["inspect"]["media_review"],"held")
+        decide("release")
+        with self.assertRaises(ValueError):
+            review(held)
         self.assertEqual(self.current()["work"]["media"]["review"],"pending")
         self.assertEqual(self.current()["status"],"active")
-        review(lambda:(decide("hold"),decide("release")))
+        seen=self.packet("engineering-team")
+        decide("hold")
+        decide("release")
+        with self.assertRaises(ValueError):
+            review(seen)
         self.assertEqual(self.current()["status"],"active")
         self.assertFalse(self.t.rows("SELECT id FROM org_milestones WHERE kind IN ('accepted','review')"))
-        review()
+        review(self.packet("engineering-team"))
         self.assertEqual(self.current()["status"],"done")
-        # Internal completion never grants publication clearance.
         self.assertEqual(self.current()["work"]["media"]["review"],"pending")
-
-
-class Hosted(unittest.TestCase):
-    def test_zero_message_receipt_with_restart(self):
-        """Normal scheduling. Only the decisions are scripted. No owner input or browser."""
-        from tests import test_org_runtime as runtime
-        t=runtime.OrganizationRuntime()
-        t.setUp()
-        self.addCleanup(t.doCleanups)
-        t.tick(project=dict(action="create",id=0,title="Batch data",lead_id="marketing",status="active",
-                            body="Teach the batch size example in English and Spanish."))
-        t.tick(after=5,read="media",messages=[runtime.mail("coordinator","Two languages?")])
-        t.tick(after=5,messages=[runtime.mail("marketing","Yes, both please.")])
-        t.restart()
-        story=lesson()
-        for frame,text in zip(story["frames"],["Example with 5 MiB of data.",
-                "The encoder adds 31 bytes and makes three blobs.",
-                "Three 32-byte identifiers take 96 bytes, before other costs."]):
-            frame.update(caption=text,stage="educational")
-        story["subtitles"]={"es":["Ejemplo con 5 MiB de datos.",
-             "El codificador añade 31 bytes y forma tres blobs.",
-             "Tres identificadores de 32 bytes ocupan 96 bytes, sin otros costes."]}
-        t.tick(after=5,project=dict(action="update",id=1,title="",lead_id="",status="",body="Primer ready.",attach_work=-1),
-            messages=[dict(runtime.mail("coordinator","Please check all three frames."),attach_work=-1)],
-            deliverable=dict(kind="storyboard",title="Batch data",body="One example.",fixture=json.dumps(story)))
-        self.assertEqual(t.one("SELECT count(*) FROM org_story_renders")[0],2)
-        t.restart()
-        def respond(name,model,context,*args,**kwargs):
-            if context["you"]["id"]=="coordinator":
-                t.answer["project"]=dict(action="update",id=1,title="",lead_id="",status="done",
-                    body="Approve media #1\nThe identifiers take 96 bytes in both tracks. Other overhead is separate.")
-            return t.provider(name,model,context,*args,**kwargs)
-        t.request.side_effect=respond
-        for _ in range(10):
-            t.tick(after=305)
-            if t.sent[-1]["you"]["id"]=="coordinator":
-                break
-        received=t.sent[-1]["my_work"]["inspect"]
-        self.assertIn("96 bytes",received["media_evidence"][0])
-        self.assertEqual(received["story"]["subtitles"],story["subtitles"])
-        self.assertEqual(t.one("SELECT count(*) FROM org_events WHERE member_id='owner'")[0],0)
-        t.restart()
-        work=cloud_briefing.details(t.swarm,"project:1",t.now)["work"]
-        info=work["media"]
-        self.assertEqual(info["review"],"manager")
-        with store.database(t.path) as db:
-            args=(db,t.now,1,1,info["pin"])
-            self.assertFalse(media.readiness(*args)["ready"])
-            self.assertTrue(media.readiness(*args,allow_manager=True)["ready"])
-            packet=media.export(*args,"es",for_publication=True,allow_manager=True)
-            self.assertIn("96 bytes",packet["vtt"])
-            self.assertIn("EDUCACIÓN",packet["svg"])
+        self.assertFalse(self.t.rows("SELECT id FROM org_turns"))

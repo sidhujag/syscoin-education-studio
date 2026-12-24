@@ -173,7 +173,10 @@ def groups(db, now, ids=None, *, owner_chat=False):
     # room. Never name the other party, expose the check or schedule it twice.
     enabled = store.settings(db)["enabled"]
     paused = {r["member_id"] for r in org_dispatch.held(db, now)} if enabled else set()
-    for r in org_replies.pending(db, now, include_waiting=True, group_status=True):
+    # A single-room view also needs nested requests returning to that room,
+    # but unrelated rooms do not require repeated lineage checks.
+    for r in org_replies.pending(db, now, include_waiting=True, group_status=True,
+                                 rooms=rooms if ids is not None else None):
         for key in {r["room"], r["return_room"]}:
             g = rooms.get(key)
             actor = r["actor"] if key == r["room"] else r["sender"]

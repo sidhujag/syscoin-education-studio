@@ -6,11 +6,12 @@ its own grants. This may spend more than a single turn. Decisions, tool
 continuations and peer work still get at most one poll per named slot.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import json
 import os
 from pathlib import Path
+from threading import Lock
 
 from . import agent_cloud
 from .agent_store import identifier
@@ -61,6 +62,43 @@ def _advance(fleet, slot, args, answer=None):
     return "check slot"
 
 
+def _overlap(fleet, slot, args, answers):
+    """Per-actor maintenance on the same bounded worker lanes as its answers."""
+    ready = Future()
+    lock = Lock()
+    remaining = len(answers)
+
+    def run(index, answer):
+        nonlocal remaining
+        if index == 0:
+            # The first submitted lane performs the shared receipt check.
+            # Every sibling waits for it, but other actors can start normally.
+            ok = False
+            try:
+                agent_cloud._reconcile_receipts(answer.agent)
+                ok = True
+            except Exception:
+                pass
+            finally:
+                ready.set_result(ok)
+        if not ready.result():
+            return "check slot"
+        state = _advance(fleet, slot, args, answer)
+        with lock:
+            remaining -= 1
+            last = not remaining
+        if last:
+            try:
+                # Only the last finished lane captures private input, once.
+                agent_cloud._between_turns(answer.agent,
+                    mail=(args.mail or args.mail_tools) and slot not in args.pending)
+            except Exception:
+                if state != "unknown":
+                    state = "check slot"
+        return state
+    return run
+
+
 def _parallel(fleet, slots, args):
     from . import agent_parallel
     from .agent import Agent
@@ -78,7 +116,11 @@ def _parallel(fleet, slots, args):
                     groups.append([])
                     continue
             spare -= max(0, len(answers) - 1)
-            groups.append([pool.submit(_advance, fleet, slot, args, answer) for answer in answers or [None]])
+            if answers:
+                run = _overlap(fleet, slot, args, answers)
+                groups.append([pool.submit(run, index, answer) for index, answer in enumerate(answers)])
+            else:
+                groups.append([pool.submit(_advance, fleet, slot, args)])
     # Preserve the private one-status-per-slot interface. An uncertain call
     # or a hold must not be hidden by a sibling's successful completion.
     priority = ("unknown", "check slot", "interrupted", "failed", "help", "held", "queued",

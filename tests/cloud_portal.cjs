@@ -14469,3 +14469,79 @@ for(const changed of ["revision","revoked","moved"])test("Email invitation · ba
   else assert.equal(await p.locator("#email-invitations button:focus").count(),0);
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Work controls · current authorized conversation action retains focus after refresh at "+width,async t=>{
+  const {p,start,handlers,posts,reads}=await chatDesk(t,width);
+  const entry={id:44,member_id:"eng",title:"Sam",thread:"dm:eng",body:"Test on Android",created_at:now-60};
+  const base=handlers.worklog;
+  handlers.worklog=(...args)=>({...base(...args),links:{items:[entry]}});
+  handlers.conversation=thread=>({thread,items:[entry]});
+  handlers.messages=(member,b)=>({member,items:b?[entry]:[],before:b?null:60});
+  await start();if(width<500)await p.click("#rail-tasks");
+  await p.click("#rail-board .task-card");await p.click("#rail-board .task-conversation");
+  const action=p.locator("#rail-board .task-open");
+  await action.focus();
+  const old=await action.elementHandle(), priorReads=reads.filter(op=>op==="messages").length;
+  const top=(await action.boundingBox()).y;
+  entry.body="Test on Android and iOS";
+  await p.clock.fastForward(18000);
+  await p.waitForSelector("#rail-board:has-text('Test on Android and iOS')");
+  assert.ok(!await old.evaluate(el=>el.isConnected));
+  assert.ok(await action.evaluate(el=>document.activeElement===el));
+  assert.ok(Math.abs((await action.boundingBox()).y-top)<2);
+  assert.equal(reads.filter(op=>op==="messages").length,priorReads);
+  assert.deepEqual(posts,[]);
+  await p.keyboard.press("Enter");await p.waitForSelector("#messages [data-message='44']:focus");
+  assert.deepEqual(posts,[]);
+});
+
+for(const mode of ["held","moved"])test("Work controls · no stale conversation action focus after "+mode,async t=>{
+  const {p,start,handlers,posts,reads}=await chatDesk(t,320);
+  const entry={id:44,member_id:"eng",title:"Sam",thread:"dm:eng",body:"Test on Android",created_at:now-60};
+  const base=handlers.worklog;
+  handlers.worklog=(...args)=>({...base(...args),links:{items:[entry]}});
+  handlers.conversation=thread=>({thread,items:[entry]});
+  await start();await p.click("#rail-tasks");
+  await p.click("#rail-board .task-card");await p.click("#rail-board .task-conversation");
+  await p.focus("#rail-board .task-open");
+  const before=reads.filter(op=>op==="messages").length;
+  if(mode==="held"){
+    entry.held=true;
+    await p.clock.fastForward(18000);
+    await p.waitForSelector("#rail-board:has-text('This message is no longer available')");
+    assert.equal(await p.locator("#rail-board .task-open").count(),0);
+    assert.ok(await p.isVisible("#rail-board .task-refresh:focus"));
+  }else{
+    const hold=Promise.withResolvers(),started=Promise.withResolvers();
+    handlers.conversation=thread=>{started.resolve();return hold.promise;};
+    const delayed=p.clock.fastForward(18000);await started.promise;
+    await p.focus("#rail-close");
+    entry.body="New source";
+    hold.resolve({thread:"dm:eng",items:[entry]});await delayed;
+    await p.waitForSelector("#rail-board:has-text('New source')");
+    assert.ok(await p.isVisible("#rail-close:focus"));
+  }
+  assert.equal(reads.filter(op=>op==="messages").length,before);
+  assert.deepEqual(posts,[]);
+});
+
+test("Work controls · same Back and replaced pagination cursor retain safe navigation",async t=>{
+  const {p,start,handlers,posts,reads}=await chatDesk(t,390);
+  const base=handlers.worklog;let before=42,summary="Original";
+  handlers.worklog=(member,b,job,q)=>q.has("item")?{...base(member,b,job,q),summary}:
+    {...base(member,b,job,q),before};
+  await start();await p.click("#rail-tasks");
+  const older=p.locator("#rail-board").getByRole("button",{name:"Earlier tasks"});
+  await older.focus();
+  const old=await older.elementHandle();
+  before=43;await p.clock.fastForward(18000);
+  await p.waitForFunction(el=>!el.isConnected,old);
+  assert.ok(await p.isVisible("#rail-board .task-refresh:focus"));
+  await p.click("#rail-board .task-card");
+  await p.focus("#rail-board .task-back");
+  summary="Updated";await p.clock.fastForward(18000);
+  await p.waitForSelector("#rail-board:has-text('Updated')");
+  assert.ok(await p.isVisible("#rail-board .task-back:focus"));
+  await p.keyboard.press("Enter");await p.waitForSelector("#rail-board .task-card:focus");
+  assert.deepEqual(posts,[]);
+});

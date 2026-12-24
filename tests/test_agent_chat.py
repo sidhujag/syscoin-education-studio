@@ -174,6 +174,48 @@ class Scenarios:
         self.assertFalse(mentions(self.bob))
         self.assertNotIn("Check the current build.",self.texts(self.bob))
 
+    def test_single_room_status_only_revalidates_its_direct_and_return_routes(self):
+        from studio import org_groups,org_replies
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        other=self.ada.chat.create("Other discussion",operation="other-room")["group_id"]
+        self.join(other,self.ada,self.bob,"other-bob")
+        self.join(other,self.ada,self.cam,"other-cam")
+        root=self.ada.chat.post(self.ada.chat.get(room),"Root request.",operation="root-request",
+                                mentions=[self.ids["Bob"]])["event_id"]
+        now=self.team.now
+        revision=self.ada.chat.get(other)["revision"]
+        with self.team.db() as db:
+            # Actual existing route author and original question bind the
+            # nested check back to the selected room despite another room's
+            # current audience. Most synthetic pending routes are unrelated.
+            child=org_chat.post(db,now,dict(group_id=other,revision=revision,
+                body="Nested check.",mentions=[self.ids["Cam"]]),actor=self.ids["Bob"],
+                question=dict(event=root))["event_id"]
+            db.executemany("""INSERT INTO org_events(member_id,kind,title,body,created_at)
+                VALUES('owner','group','Synthetic unrelated',?,?)""",((f"Unrelated request {i}",now) for i in range(300)))
+            db.execute("""INSERT INTO org_chat_log(event_id,thread) SELECT id,? FROM org_events
+                WHERE kind='group' AND title='Synthetic unrelated'""",(f"group:{other}",))
+            db.execute("""INSERT INTO org_chat_routes(event,member,room) SELECT id,?,? FROM org_events
+                WHERE kind='group' AND title='Synthetic unrelated'""",(self.ids["Cam"],other))
+            def compare():
+                all_routes=org_replies.pending(db,now,include_waiting=True,group_status=True)
+                expected=[r for r in all_routes if room in (r["room"],r["return_room"])]
+                actual=org_replies.pending(db,now,include_waiting=True,group_status=True,rooms=[room])
+                self.assertEqual([dict(r) for r in actual],[dict(r) for r in expected])
+                full=org_groups.groups(db,now)
+                with patch.object(org_replies,"authority",wraps=org_replies.authority) as ancestry:
+                    scoped=org_groups.groups(db,now,[room])
+                self.assertEqual(scoped,{room:full[room]})
+                self.assertEqual({c.args[1] for c in ancestry.call_args_list},{root,child})
+                return {r["event"] for r in actual}
+            self.assertEqual(compare(),{root,child})
+            # Exact source correction still excludes the root and its child.
+            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            org_chat.post(db,now,dict(group_id=room,revision=revision,body="Revised context.",
+                supersedes=root),actor=self.ids["Ada"],passive=True)
+            self.assertEqual(compare(),set())
+
     def test_native_conversation_and_exact_attention_while_shared_work_paused(self):
         room=self.create()
         self.join(room,self.ada,self.bob)

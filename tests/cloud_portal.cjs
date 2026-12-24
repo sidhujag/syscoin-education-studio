@@ -2664,6 +2664,7 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
   };
   await open();
   await p.click('[data-member="coordinator"]');
+  await p.waitForFunction(()=>/OpenAI Live.*transcript/.test(document.getElementById("call").title));
   const tooltip=await p.getAttribute("#call","title");
   assert.match(tooltip,/OpenAI Live.*transcript/);
   assert.doesNotMatch(tooltip,/paid|price|cost|[$¢]/i);
@@ -2748,6 +2749,7 @@ for(const mode of ["settle","bad pair","stale generation","hangup"])test("Render
     return {events:[]};
   };
   await open();await p.click('[data-member="coordinator"]');
+  await p.waitForFunction(()=>/Anam.*transcript/.test(document.getElementById("call").title));
   await p.click("#call");
   await p.waitForFunction(()=>relayProbe.ready&&relayProbe.reads>0);
   assert.equal(await p.evaluate(()=>relayProbe.config.iceTransportPolicy),"relay");
@@ -2756,29 +2758,37 @@ for(const mode of ["settle","bad pair","stale generation","hangup"])test("Render
     assert.equal(await p.evaluate(()=>relayProbe.reads),1);
     assert.ok(await p.isHidden("#hangup"));
   }else{
-    assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled,relayProbe.reads,relayProbe.plays]),[false,false,false,1,0]);
+    assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled,relayProbe.plays]),[false,false,false,0]);
     assert.ok(await p.isHidden("#mute"));
+    // Stats also power the separate audio meter. Measure duplicate event
+    // coalescing synchronously, not a global read count over wall-clock time.
+    assert.ok(await p.evaluate(()=>{
+      const {peer,reads}=relayProbe;
+      peer.onconnectionstatechange();peer.oniceconnectionstatechange();
+      return relayProbe.reads===reads;
+    }));
     if(mode==="hangup"){
       await p.click("#hangup");
       await p.evaluate(async()=>{relayProbe.resolveOld();await Promise.resolve();});
       await p.clock.runFor(110);
       assert.ok(await p.isHidden("#hangup"));
-      assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.stops,relayProbe.reads]),[false,1,1]);
+      assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.stops,relayProbe.peers]),[false,1,1]);
     }else{
       if(mode==="stale generation"){
         await p.evaluate(async()=>{
-          const {peer}=relayProbe;
+          const {peer,reads}=relayProbe;
           peer.iceConnectionState="checking";peer.oniceconnectionstatechange();
           peer.iceConnectionState="connected";peer.oniceconnectionstatechange();peer.onconnectionstatechange();
+          relayProbe.newGenerationCoalesced=relayProbe.reads===reads+1;
           relayProbe.resolveOld();await Promise.resolve();await Promise.resolve();
         });
-        assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.reads]),[false,false,2]);
+        assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled,relayProbe.newGenerationCoalesced]),[false,false,false,true]);
         assert.ok(await p.isHidden("#mute"));
-      }else await p.evaluate(()=>{relayProbe.peer.onconnectionstatechange();relayProbe.peer.oniceconnectionstatechange();});
+      }
       await p.evaluate(()=>{relayProbe.state="succeeded";});
       await p.clock.runFor(110);
       await p.waitForSelector("#mute");
-      assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled,relayProbe.reads]),[true,true,true,mode==="stale generation"?3:2]);
+      assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled]),[true,true,true]);
       if(mode==="settle"){
         // The first qualified audio attempt may be blocked by the browser.
         await p.waitForSelector("#hear");

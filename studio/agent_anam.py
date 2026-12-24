@@ -120,6 +120,7 @@ class Conversation:
         self.camera = self.closing = False
         self.ready = asyncio.Event()
         self.tasks, self.seen = set(), set()
+        self.user_chunks = {}  # bounded in-progress messages; final IDs use the existing seen set
         self.spoken = []
         self.caption = None
         self.quiet_ms = 0
@@ -133,6 +134,7 @@ class Conversation:
         self.near, self.far = _Speech(), _Speech()
         for name, callback in (
             ("SESSION_READY", self._ready), ("MESSAGE_RECEIVED", self._message),
+            ("MESSAGE_STREAM_EVENT_RECEIVED", self._user_chunk),
             ("USER_SPEECH_STARTED", self._speaking), ("USER_SPEECH_ENDED", self._ended),
             ("TALK_STREAM_INTERRUPTED", self._interrupted), ("CONNECTION_CLOSED", self._lost),
             ("MESSAGE_DELIVERY_FAILED", self._lost), ("ERROR", self._lost)
@@ -238,6 +240,69 @@ class Conversation:
         if self.playback and self.playback == key:
             self._cancel()
 
+    async def _user_complete(self, key, value):
+        if not value.strip():
+            return
+        self._cancel()
+        turn = self.turn
+        end = self.ended or self._ms()
+        start = self.heard if self.heard is not None else end
+        self.heard = self.ended = self.onset = None
+        self.history.append([dict(role="user",content=value)])
+        from . import agent_call_memory
+        await self.queue.put(_caption(agent_call_memory.INPUT_COMPLETE,key,value,start,end))
+        if turn == self.turn:
+            self.answer()
+
+    async def _user_chunk(self,event):
+        """Normalize authenticated Anam USER chunks, not the SDK's append-only history."""
+        import anam
+        if (self.closing or self.shutdown or not self.session or event.role!=anam.MessageRole.USER
+                or not isinstance(event.id,str) or not event.id or len(event.id)>512 or event.id in self.seen):
+            return
+        key=event.id
+        chunks=self.user_chunks.get(key)
+        index=event.content_index
+        value=event.content
+        final=event.end_of_speech
+        def reject():
+            self.user_chunks.pop(key,None)
+            self.seen.add(key)  # Never qualify a later aggregate after a gap or conflict.
+        if (not key.lower().startswith("user::") or not key[6:]
+                or type(index) is not int or not 0<=index<256 or not isinstance(value,str)
+                or type(final) is not bool or type(event.interrupted) is not bool):
+            reject();return
+        if chunks is None:
+            if index!=0 or len(self.user_chunks)>=32:
+                reject();return
+            chunks=[]
+            self.user_chunks[key]=chunks
+        if index<len(chunks):
+            if chunks[index]!=(value,final):
+                reject()
+            return
+        if index!=len(chunks):
+            reject();return
+        chunks.append((value,final))
+        text="".join(part for part,_ in chunks)
+        try:
+            fits=len(text.encode())<=8192
+        except UnicodeError:
+            fits=False
+        if not fits:
+            reject();return
+        if final and not event.interrupted:
+            self.user_chunks.pop(key,None)
+            self.seen.add(key)
+            await self._user_complete(key,text)
+        elif text.strip():
+            # Incremental events have no provider timing. Same message ID
+            # updates the one actor-local observation; no new reasoning turn.
+            from . import agent_call_memory
+            await self.queue.put(_caption(agent_call_memory.INPUT_PARTIAL,key,text,0,0))
+        if event.interrupted:
+            reject()
+
     async def _message(self, msg):
         import anam
         if self.closing or self.shutdown or not self.session or not msg.id or msg.id in self.seen:
@@ -247,15 +312,11 @@ class Conversation:
         if not value:
             return
         if msg.role == anam.MessageRole.USER:
-            self._cancel()
-            turn = self.turn
-            end = self.ended or self._ms()
-            start = self.heard if self.heard is not None else end
-            self.heard = self.ended = self.onset = None
-            self.history.append([dict(role="user", content=value)])
-            await self.queue.put(_caption("session.input_transcript.delta", msg.id, value, start, end))
-            if turn == self.turn:
-                self.answer()
+            # The pinned SDK emits the stream event first. A complete-only
+            # trusted callback remains usable if no stream state was seen.
+            if (msg.id.lower().startswith("user::") and msg.id[6:]
+                    and self.user_chunks.pop(msg.id,None) is None):
+                await self._user_complete(msg.id,value)
         elif msg.role == anam.MessageRole.ASSISTANT and self.stream:
             if self.directed:
                 value = _CUE.sub("", value).strip()

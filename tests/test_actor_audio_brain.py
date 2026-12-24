@@ -158,8 +158,12 @@ class ActorAudio(IsolatedAsyncioTestCase):
         for _ in range(20):
             try:
                 return agent_messages.catch_up(self.agent,transport)
-            except agent_arrival.Superseded:
-                time.sleep(.02) # Concurrent signed observer may win the receipt sequence.
+            except ValueError as exc:
+                # The actor-local or Studio side can reject a stale sequence
+                # when the concurrent signed observer wins. Re-read only.
+                if not isinstance(exc,agent_arrival.Superseded) and str(exc)!="Retry from the original agent with a fresh signature.":
+                    raise
+                time.sleep(.02)
         self.fail("Local event replay did not regain its signed sequence.")
 
     async def cancel(self,task):
@@ -252,8 +256,8 @@ class ActorAudio(IsolatedAsyncioTestCase):
         await until(lambda: UPDATE in str(self.provider.commands),duration=8)
         self.assertEqual(self.calls,1)
         # The next actual text decision while the call is still open must
-        # access current speech from the same private agent store. It is
-        # tentative until the native terminal receipt, never public context.
+        # access speech from the same local memory. Timed native fragments
+        # are observations, not complete utterances.
         self.owner("What did you hear about Birch just now and how does Maple relate?")
         self.catch()
         from studio import agent_arrival_mail,client_dialogue
@@ -273,7 +277,7 @@ class ActorAudio(IsolatedAsyncioTestCase):
             self.assertIn("source",visible)
             self.assertIn(client_dialogue.MEMORY_DISCRETION,visible)
             fields=(kw.get("schema") or {}).get("properties",{})
-            self.assertNotIn("reflection",fields) # incomplete speech cannot be a durable lesson
+            self.assertIn("fragment",visible) # native stream does not prove utterance completion
             if fields:
                 return json.dumps(dict(action="answer",text="I'm following the current conversation.")),(20,15)
             return "I'm following the current conversation.",(20,15)
@@ -307,22 +311,49 @@ class ActorAudio(IsolatedAsyncioTestCase):
             agent_live.reserve(self.hiring.fleet,self.live_fixture.cfg,self.record,packet=self.packet)
         self.assertEqual(self.calls,1)
 
-    async def test_provider_loss_disposes_unqualified_memory_and_stays_single_session(self):
+    def speech(self, text):
+        # The ordinary history index and exact observation loader must agree
+        # on source identity while the call is live and after losing billing.
+        rows=[row for row in Agent(self.agent.path).history("Birch")["personal"]["items"]
+              if row["source"]=="studio_calls" and text in row["text"]]
+        if not rows:
+            return None
+        self.assertEqual(len(rows),1)
+        item,=self.agent.open_observations([rows[0]["id"]])["items"]
+        self.assertEqual(item["text"],text)
+        self.assertEqual(item["speech"],"fragment")
+        return rows[0]["id"]
+
+    async def test_provider_loss_retains_received_input_and_stays_single_session(self):
         await self.open()
-        await self.provider.transcript("unqualified-line",USER)
+        await self.provider.transcript("actual-fragment",USER)
+        await self.provider.transcript("actual-fragment",USER)
+        await self.provider.transcript("context-echo",CONTEXT_ECHO,start=80,end=80)
+        await self.provider.draft()
+        await until(lambda:self.speech(USER),duration=6)
+        source=self.speech(USER)
+        self.assertIsNotNone(source)
+        self.assertNotIn(CONTEXT_ECHO,str(self.agent.history("Maple")))
         self.provider.lost=True
         await self.close()
         with self.agent.store() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE ticket=?",(self.grant.ticket,)).fetchone())
+            rows=db.execute("SELECT event,role FROM agent_private_captions WHERE ticket=?",(self.grant.ticket,)).fetchall()
+            self.assertEqual([tuple(row) for row in rows],[("actual-fragment","user")])
             self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(self.grant.ticket,)).fetchone()[0],"unknown")
-        self.assertNotIn(USER,str(self.agent.history("Birch")))
+            self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls WHERE ticket=?",(self.grant.ticket,)).fetchone()),(None,0))
+        self.assertEqual(self.speech(USER),source)
+        self.assertNotIn(HEARD,str(self.agent.history("Synthetic")))
+        self.assertNotIn(USER,str(self.received))
+        self.assertNotIn(USER,str(self.hiring.sent))
         with self.assertRaises(ValueError):
             agent_live.reserve(self.hiring.fleet,self.live_fixture.cfg,self.record,packet=self.packet)
         self.assertEqual(self.calls,1)
 
-    async def test_current_authority_revoked_during_pcm_disposes_unqualified_source(self):
+    async def test_current_authority_revoked_during_pcm_preserves_prior_source_only(self):
         await self.open()
         await self.provider.transcript("before-revoke",USER)
+        await until(lambda:self.speech(USER),duration=6)
+        source=self.speech(USER)
         for attempt in range(3):
             try:
                 decision=agent_arrival.voice(self.agent,self.hiring.send,enabled=False)
@@ -331,6 +362,8 @@ class ActorAudio(IsolatedAsyncioTestCase):
                 if attempt==2: raise
                 await asyncio.sleep(.05)
         self.assertFalse(decision["enabled"])
+        # This is the same local signer, which has now received an exact
+        # acknowledged withdrawal. It must fence capture before heartbeat.
         await self.provider.transcript("after-revoke","Alder late unqualified speech.")
         async with asyncio.timeout(8):
             while self.provider.close_count==0:
@@ -338,8 +371,28 @@ class ActorAudio(IsolatedAsyncioTestCase):
         await self.browser.close()
         await asyncio.wait_for(self.runner,4)
         with self.agent.store() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE ticket=?",(self.grant.ticket,)).fetchone())
-        self.assertNotIn(USER,str(self.agent.history("Birch")))
+            self.assertEqual([tuple(row) for row in db.execute("SELECT event FROM agent_private_captions WHERE ticket=?",(self.grant.ticket,))],[("before-revoke",)])
+        self.assertEqual(self.speech(USER),source)
+        self.assertNotIn("Alder late unqualified speech.",str(self.agent.history("Alder")))
+        self.assertEqual(self.calls,1)
+
+    async def test_known_local_pause_cannot_capture_later_input(self):
+        await self.open()
+        await self.provider.transcript("before-pause",USER)
+        await until(lambda:self.speech(USER),duration=6)
+        source=self.speech(USER)
+        self.assertTrue(self.agent.pause()["paused"])
+        await self.provider.transcript("after-pause","Alder late locally revoked speech.")
+        async with asyncio.timeout(8):
+            while self.provider.close_count==0:
+                await asyncio.sleep(.02)
+        await self.browser.close()
+        await asyncio.wait_for(self.runner,4)
+        with self.agent.store() as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT event FROM agent_private_captions WHERE ticket=?",(self.grant.ticket,))],[("before-pause",)])
+        self.assertFalse(self.agent.resume()["paused"])
+        self.assertEqual(self.speech(USER),source)
+        self.assertNotIn("Alder late locally revoked speech.",str(self.agent.history("Alder")))
         self.assertEqual(self.calls,1)
 
     async def test_browser_cannot_inject_context_or_dispatch_a_model(self):

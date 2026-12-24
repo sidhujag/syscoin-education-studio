@@ -106,6 +106,15 @@ def _call_body(original):
     # A caption is local, source-scoped and attributed, not a verified fact.
     # Never turn timing metadata or unconfirmed output into authority.
     body={k:original[k] for k in ("id","channel","role","start","end","text")}
+    if body["role"] in ("user","user_complete","user_partial"):
+        body["speech"]="complete" if body["role"]=="user_complete" else "fragment"
+        if body["role"] in ("user_complete","user_partial") and body["end"]==body["start"]:
+            body["timing"]="unobserved"
+        body["role"]="user"
+    elif body["role"]=="draft":
+        body["speech"]="playback_unconfirmed"
+    elif body["role"]=="context":
+        body["speech"]="context_sent"
     if not _safe_prose([body["text"]]) or len(agent_store.encode(body).encode())>_MAX_BYTES-512:
         return dict(id=original["id"],withheld=True)
     return body
@@ -125,7 +134,7 @@ def _projection(original,source):
     return _call_body(original) if source in _CALL_CHANNELS else _body(original,source)
 
 
-def _source_rows(db,agent,config,scope,source,*,pending=True,exact=None):
+def _source_rows(db,agent,config,scope,source,*,pending=True,exact=None,recent=None,received_only=False,exclude_ticket=None):
     from . import agent_messages as events
     if source=="personal_mail":
         from . import agent_mailbox
@@ -135,7 +144,8 @@ def _source_rows(db,agent,config,scope,source,*,pending=True,exact=None):
             yield row["id"],original,original.get("observed",original["at"]),bool(row["pending"])
     elif source in _CALL_CHANNELS:
         from . import agent_call_memory as calls
-        for row in calls._select(db,agent,_CALL_CHANNELS[source],pending_only=pending is True,key=exact):
+        for row in calls._select(db,agent,_CALL_CHANNELS[source],pending_only=pending is True,key=exact,
+                                 recent=recent,retained_only=pending is False,received_only=received_only,exclude_ticket=exclude_ticket):
             if pending is None or (row["retained"] is None)==pending:
                 yield row["id"],calls._original(row),row["observed"],row["retained"] is None
     elif events._has_observations(db):
@@ -186,11 +196,11 @@ def _chronological(item):
     return (item["body"]["at"],item["observed"],item["source"],item["source_id"],item["id"])
 
 
-def _items(db,agent,config,*,pending=True,exact=None):
+def _items(db,agent,config,*,pending=True,exact=None,recent=None,received_only=False,exclude_ticket=None):
     for source in sources(config):
         if not (binding:=_source_scope(db,agent,source)):
             continue
-        for key,original,observed,is_pending in _source_rows(db,agent,config,binding,source,pending=pending,exact=exact):
+        for key,original,observed,is_pending in _source_rows(db,agent,config,binding,source,pending=pending,exact=exact,recent=recent,received_only=received_only,exclude_ticket=exclude_ticket):
             yield dict(_item(source,binding,key,original,observed),pending=is_pending)
 
 
@@ -325,13 +335,13 @@ def _dispose(db,agent,item,retain,*,discard_retained=False):
             (*item["scope"],event))
 
 
-def iter_observations(db,agent,approved,*,retained=None):
+def iter_observations(db,agent,approved,*,retained=None,recent=None,received_only=False,exclude_ticket=None):
     """One current-source iterator; do not silently cap old searchable history."""
     return _items(db,agent,dict(observation_sources=list(approved)),
-                  pending=None if retained is None else not retained)
+                  pending=None if retained is None else not retained,recent=recent,received_only=received_only,exclude_ticket=exclude_ticket)
 
 
-def observations(db,agent,approved,query="",limit=20,retained=None):
+def observations(db,agent,approved,query="",limit=20,retained=None,*,received_only=False,exclude_ticket=None):
     """Generic source-labelled local recall. No provider, network or shared projection."""
     from heapq import nlargest
     from . import client_terms
@@ -349,7 +359,7 @@ def observations(db,agent,approved,query="",limit=20,retained=None):
                        *(str(v) for v in values.values() if type(v) in (str,int,float,bool))])
         words=terms_of(text,index=True)
         return len(terms & words)
-    items=iter_observations(db,agent,approved,retained=retained)
+    items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,received_only=received_only,exclude_ticket=exclude_ticket)
     if terms:
         items=(i for i in items if not i["body"].get("withheld") and relevance(i))
     return nlargest(limit,items,key=lambda i:(relevance(i),_chronological(i)))

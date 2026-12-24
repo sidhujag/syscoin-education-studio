@@ -10,6 +10,7 @@ import contextlib
 import os
 import re
 import secrets
+import time
 
 from . import agent_model_pool, agent_store, client_dialogue, client_live, client_media
 
@@ -249,14 +250,15 @@ class _Relay:
                        worker is not None or grant.context=="meet" or grant.context=="private"
                        and getattr(grant,"anam_account",None)) else None)
 
-    def _caption(self,data):
+    async def _caption(self,data):
         if self.captions is None:
             return
-        if self.captions.full():
-            # A slow local database must not block direct live media. Keep
-            # bounded recent context even during a temporary store outage.
-            self.captions.get_nowait()
-        self.captions.put_nowait(data.copy())
+        observed=int(time.time())
+        if self.draining or self.authority_lost or not await asyncio.to_thread(self.grant.current):
+            return
+        # Bound only the in-flight buffer; never evict an already received
+        # caption merely because the encrypted local writer is slower.
+        await self.captions.put((observed,data.copy()))
 
     async def _remember(self):
         while True:
@@ -271,12 +273,8 @@ class _Relay:
                     end=True
                     break
                 batch.append(item)
-            try:
-                await asyncio.to_thread(self.grant.remember_captions,self.session,batch)
-            except Exception:
-                # Local retention is best effort if the encrypted store is
-                # unavailable. Never forward to Studio or retry the provider.
-                pass
+            times,events=zip(*batch)
+            await asyncio.to_thread(self.grant.remember_captions,self.session,list(events),admitted=True,observed_times=times)
             if end:
                 return
 
@@ -326,7 +324,7 @@ class _Relay:
                     # sends; do not content-dedupe legitimate repeated text.
                     # This is not a spoken turn or a provider acknowledgment.
                     from .agent_call_memory import MEET_TEXT
-                    self._caption(dict(type=MEET_TEXT,event_id=event.get("event_id") or secrets.token_hex(16),
+                    await self._caption(dict(type=MEET_TEXT,event_id=event.get("event_id") or secrets.token_hex(16),
                         start_ms=0,end_ms=0,delta=event["content"]))
 
     async def delegation(self,event):
@@ -470,21 +468,27 @@ class _Relay:
                 if self.worker is not None:
                     await self.worker.output_pcm(b64decode(data["delta"],validate=True),start_ms=data.get("start_ms"))
                     continue
-            elif kind in ("session.input_transcript.delta","session.output_transcript.delta",client_live.OUTPUT_DRAFT):
+            elif kind in ("session.input_transcript.delta","session.output_transcript.delta",client_live.OUTPUT_DRAFT,"local.input_transcript.complete","local.input_transcript.partial"):
                 _require(type(event.start_ms) is type(event.end_ms) is int
                          and 0<=event.start_ms<=event.end_ms<=86400000)
                 data.update(event_id=_id(event.event_id),start_ms=event.start_ms,end_ms=event.end_ms,
                             delta=agent_store.text(event.delta,8192,empty=True))
                 _bounded(data,_keys(self.grant))
-                if self.worker is not None:
-                    if event.start_ms==event.end_ms:
-                        continue  # Context appends are not authenticated speech.
-                    if kind=="session.output_transcript.delta":
-                        # Provider output is not proof the browser actually played it.
-                        data["type"]=client_live.OUTPUT_DRAFT
-                self._caption(data)
+                from . import agent_call_memory
+                if kind in (agent_call_memory.INPUT_COMPLETE,agent_call_memory.INPUT_PARTIAL):
+                    _require(bool(getattr(self.grant,"media",None)))
+                if kind=="session.input_transcript.delta" and event.start_ms==event.end_ms:
+                    continue  # Context echoes are not received speech.
+                capture=dict(data)
+                if kind=="session.output_transcript.delta":
+                    capture["type"]=client_live.OUTPUT_DRAFT  # No local playback proof.
+                await self._caption(capture)
                 if self.worker is not None:
                     continue
+                if kind==agent_call_memory.INPUT_PARTIAL:
+                    continue  # Only complete messages travel the existing Meet relay wire.
+                if kind==agent_call_memory.INPUT_COMPLETE:
+                    data["type"]="session.input_transcript.delta"  # Existing Meet relay wire.
             elif kind=="session.thinking.appended" and getattr(event,"client_event_id",None):
                 data["client_event_id"] = _id(event.client_event_id)
             elif kind=="error":
@@ -607,7 +611,9 @@ class _Relay:
         tasks = (reader,writer,authority)
         notes=asyncio.create_task(self._remember()) if self.captions is not None else None
         try:
-            done,_ = await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+            done,_ = await asyncio.wait((*tasks,*((notes,) if notes else ())),return_when=asyncio.FIRST_COMPLETED)
+            if notes in done:
+                notes.result()  # Never silently acknowledge uncommitted memory.
             if reader in done:
                 return reader.result()
             self.authority_lost = authority in done
@@ -623,7 +629,7 @@ class _Relay:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)
-            if notes:
+            if notes and not notes.done():
                 # Final bounded batch can finish after provider receipt or
                 # browser disconnect. It never opens a provider session.
                 try:
@@ -701,7 +707,8 @@ class _PCM:
 
 async def _worker_audio(grant,config,packet,names,receive,send,dispatch,*,transport):
     from . import agent_camera,client_turn
-    config=dict(config)
+    # _profile already made this an isolated provider config. Keep the
+    # same object the dispatch-time local authorization callback updates.
     config.pop("client",None)
     config["audio"]=dict(config["audio"],format={"type":"audio/pcm","rate":24000})
     async with agent_camera.answer(packet["sdp"],transport=transport,camera=False) as (speaker,answer):
@@ -749,8 +756,21 @@ def _dispatch(grant, config):
     # waiting for confirmation. Take one snapshot for this session.
     if mood := grant.dispatch():
         style=mood.get("performance")
-        if style is not None and getattr(grant,"media",None):
-            config["performance"]=client_dialogue.performance_style(style)
+        if style is not None:
+            direction=client_dialogue.performance_style(style)
+            if not any(key in agent_store.encode(direction) for key in _keys(grant)):
+                media=getattr(grant,"media",None)
+                # The same self-chosen directions apply to the capabilities
+                # of each medium; the model decides how to express them.
+                guide="\nYour own preferred speaking/listening performance. Adapt naturally to the available medium; do not recite these directions. "
+                if media:
+                    config["performance"]=direction
+                else:
+                    guide += "This call is audio-only; never claim visible gestures or emit written performance tags. "
+                guide+=agent_store.encode(direction)
+                config["instructions"]+=guide
+                if not media:
+                    config["delegation"]["responses"]["instructions"]+=guide
         mood={k:v for k,v in mood.items() if k!="performance"}
         if mood:
             config["instructions"] += "\nYour recent mood (context only) " + agent_store.encode(mood)

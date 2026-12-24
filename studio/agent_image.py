@@ -8,6 +8,7 @@ import re
 from time import monotonic_ns
 
 from . import agent_inference as ai, agent_local, agent_store, client_expenses
+from . import agent_model_pool as pools
 
 _LIMIT = 4_500_000
 _REPLY = _LIMIT * 4 // 3 + 65536
@@ -53,7 +54,7 @@ def approved(db, actor, route):
     grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=? AND private=1",
                      (actor,route)).fetchone()
     if (not grant or "image_generation" not in json.loads(grant["tools"])
-            or grant["key_env"].startswith("~") or not ai._ready(db,grant)):
+            or pools.separate(grant["pin"]) or not ai._ready(db,grant)):
         return None
     return dict(profile,generation=grant["generation"])
 
@@ -194,14 +195,23 @@ def generate(agent, prompt, *, operation, objective, capability, before_send=Non
             return ai._hold(route,"Check the current approved image tool and payer.")
         grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(agent.actor,route)).fetchone()
         keys,pin=ai._credentials(db,grant["key_env"],route)
-        if len(keys)!=1 or pin!=grant["pin"] or keys[0] in prompt:
+        if not keys or pin!=grant["pin"] or any(k in prompt for k in keys):
+            return ai._hold(route,"Check the approved image credential.")
+        ref="personal:"+ai._digest([agent.actor,operation])
+        if grant["key_env"].startswith("~"):
+            from .agent_postgres import Postgres
+            if (not isinstance(agent.path,Postgres) or pools.separate(pin)
+                    or not (key:=pools.select(db,agent.actor,ref,keys))):
+                return ai._hold(route,"Use the approved encrypted same-project credential pool.")
+        elif len(keys)==1:
+            key=keys[0]
+        else:
             return ai._hold(route,"Check the approved image credential.")
         # Bound retained local outputs in the same encrypted personal store.
         _assets(db)
         if db.execute("SELECT coalesce(sum(length(bytes)),0) FROM agent_image_assets").fetchone()[0]>16*_LIMIT-_LIMIT:
             return ai._hold(route,"The local image asset store is full.")
         epoch=db.execute("SELECT epoch FROM person").fetchone()[0]
-        ref="personal:"+ai._digest([agent.actor,operation])
         start=agent_local.now()
         db.execute("""INSERT INTO agent_model_runs(actor,request_id,digest,objective,kind,payer,route,effort,
             scope,tools,delegate,factors,usage_ref,started,state,reason,reserve)
@@ -227,7 +237,7 @@ def generate(agent, prompt, *, operation, objective, capability, before_send=Non
         try:
             from . import agent_activity
             with agent_activity.working(agent.actor):
-                raw,counts=_provider(capability,prompt,keys[0])
+                raw,counts=_provider(capability,prompt,key)
             if (not isinstance(counts,tuple) or len(counts)!=2
                     or any(type(v) is not int or not 0<=v<=client_expenses.MAX for v in counts)):
                 counts=None

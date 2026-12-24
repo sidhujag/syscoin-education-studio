@@ -251,7 +251,10 @@ def _source(client,target):
 
 def reconcile(client, body, proposal):
     """Inspect only, after an unusable mutation reply; never rerun inference."""
-    chosen=client.status(body["application"])["candidate"]
+    view=client.status(body["application"])
+    if view.get("retired") is True:
+        return dict(appearance_superseded=True)
+    chosen=view["candidate"]
     action=proposal["action"]
     prior=body["candidate"]
     entry,renderer=_selected(body,action)
@@ -309,12 +312,17 @@ def generate(client,body,proposal,*,operation,objective,current):
     except ValueError:
         return dict(appearance_unavailable=True)
     target=body["application"]
-    chosen=client.status(target)["candidate"]
+    view=client.status(target)
+    chosen=view["candidate"]
     source=_source(client,target)
     with client.agent.store() as db:
         existing=agent_inference.receipt(db,client.agent.actor,operation)
         if not current(db):
             return dict(appearance_superseded=True)
+    if view.get("retired") is True:
+        if existing and existing["state"]=="completed":
+            agent_image.discard(client.agent,existing)
+        return dict(appearance_superseded=True)
     if chosen and (not existing or existing["state"]!="completed"
             or chosen["sha256"]!=existing["text"] or chosen["source"]!=source or chosen["revision"]!=1 or chosen["rights"]!="synthetic"):
         if existing and existing["state"]=="completed":

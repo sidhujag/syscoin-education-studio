@@ -400,7 +400,7 @@ PNG with the signed appearance SDK. The reference worker also exposes a generic
 local `agent.images` tool. No Studio credential or paid capability is inherited
 from being a founder, manager, or member.
 
-To enable this optional tool, grant a private single-credential OpenAI route
+To enable this optional tool, grant a private OpenAI route (one credential or same-project keys pool)
 with the additional `--image-generation` flag. On that worker set
 `AGENT_IMAGE_GENERATION` to an approved profile list, for example:
 
@@ -415,7 +415,7 @@ provider pricing and grants (the provider itself does not offer an absolute
 invoice cap for this request). A known higher-than-approved estimate or unknown
 charge holds the existing receipt; a successful call retains its reserve until
 the exact price is imported. It counts toward the original payer's same
-rolling call and dollar allowance. No pool credential failover, additional
+rolling call and dollar allowance. Same-project keys pools use the existing request distribution and exact grant pin, with one dispatch and no fallback or retry. Separate-account pools are not enabled for images. No additional
 provider, external URL, image edits, arbitrary tool invocation or automatic
 retry is enabled by this profile.
 

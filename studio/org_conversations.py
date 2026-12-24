@@ -55,7 +55,7 @@ def _rooms(db, before):
         native = (" OR EXISTS(SELECT 1 FROM org_agent_channels c WHERE c.room=h.id)"
                   if org_peer_access.installed(db,"org_agent_channels") else "")
         where.append(f"""(SELECT a.action FROM org_group_actions a
-            WHERE a.room=h.id AND ((a.revision=h.revision AND a.after_event=h.last){native})
+            WHERE a.room=h.id AND (a.after_event=h.last{native})
               AND a.action IN ('archived','restored') ORDER BY a.id DESC LIMIT 1) IS NOT 'archived'""")
     if org_chat_cleanup.installed(db):
         where.append("NOT EXISTS(SELECT 1 FROM org_closed_chats c WHERE c.id=h.id)")

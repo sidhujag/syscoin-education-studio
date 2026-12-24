@@ -10148,9 +10148,15 @@ test("Live chat · a stalled save falls back to HTTP reads and sign-out ends the
   await p.waitForSelector("#messages:has-text('Once only')");
   assert.equal(await p.inputValue("#draft"),"Once only");
   assert.equal(requests("message").length,1);assert.deepEqual(posts,[]);
+  // The allowed reconnect may start before sign-out on a slower runner.
+  // Deliberately allow it, then prove it has not replayed the uncertain save.
+  await p.clock.fastForward(1000);await until(()=>links.length===2);
+  assert.equal(requests("message").length,1);assert.deepEqual(posts,[]);
   p.once("dialog",d=>d.accept());await p.click("#close");await p.click("#logout");
-  await p.waitForURL("**/signin.html");await p.waitForSelector("#google button");await p.clock.fastForward(30000);
-  assert.deepEqual(posts.map(x=>x.op),["logout","nonce"]);assert.equal(links.length,1);
+  await p.waitForURL("**/signin.html");await p.waitForSelector("#google button");
+  await until(()=>links.every(x=>x.closed));await p.clock.fastForward(30000);
+  assert.deepEqual(posts.map(x=>x.op),["logout","nonce"]);assert.equal(links.length,2);
+  assert.equal(requests("message").length,1);
 });
 
 for(const socket of [false,true])test("Live chat · first history bar keeps the latest reply visible on mobile "+(socket?"WS":"HTTP"),async t=>{

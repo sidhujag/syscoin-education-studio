@@ -171,36 +171,65 @@ def _signals(scope, offer, standing):
 
 
 def _brief(packet):
-    """Fit long intake prose without dropping a person, role, relationship or observation."""
+    """Bound the display while keeping exact identities and full signed details."""
+    people=packet["applications"]
+    current=[dict(application=p["application"],role=p["role"],**p["assignment"])
+             for p in people if p["current"]]
+    # The signed request has its own smaller limit. Do not make the model
+    # repeat a large unchanged chart even when its display fits the prompt.
+    if packet["rules"].get("partial") and len(encode(current).encode())>24000:
+        packet=dict(packet,rules=dict(packet["rules"],partial_required=True))
     if len(encode(packet).encode()) <= 64000:
         return packet
-    people=packet["applications"]
     # The full original remains available by the same stamped reference.
     # Share the space fairly across long fields, including multibyte names.
-    def excerpt(item, n):
+    def excerpt(item, n, labels):
         brief=deepcopy(item)
         if item["current"]:
             task=brief["evidence"].get("task_work",{})
             fields=((task,"interest"),(task,"volunteer"),(task.get("review",{}),"body"))
         else:
             fields=((brief,"qualifications"),(brief,"introduction"))
+        if labels:
+            # Display fields are not authority; full signed profiles remain
+            # available by the original reference. Preserve exact existing
+            # roles if practical, and always preserve assignment departments.
+            fields+=((brief,"name"),(brief,"region"))
+            if not item["current"] or labels>=2:
+                fields+=((brief,"role"),)
+            if labels==3 and item["current"]:
+                past=brief["evidence"].get("past_public_work")
+                if past:
+                    brief["evidence"]["past_public_work_count"]=len(past)
+                    del brief["evidence"]["past_public_work"]
+                    brief["excerpt"]=True
         for source,field in fields:
             value=source.get(field,"")
             if len(value)>n:
                 source[field]=value[:n//2]+" … "+value[-(n-n//2):]
                 brief["excerpt"]=True
+                if item["current"] and field=="role" and source is brief:
+                    brief["role_excerpt"]=True
         return brief
-    lo,hi=1,1200
-    bounded=None
-    while lo<=hi:
-        n=(lo+hi)//2
-        trial=dict(packet,applications=[excerpt(p,n) for p in people])
-        if len(encode(trial).encode())<=64000:
-            bounded=trial
-            lo=n+1
-        else:
-            hi=n-1
-    return bounded or trial
+    # Prefer full display fields when trimming long prose is sufficient.
+    # With many multilingual applicants, their labels alone can otherwise
+    # exceed the entire model input limit even after prose truncation.
+    for labels in (0,1,2,3):
+        lo,hi=1,1200
+        bounded=None
+        while lo<=hi:
+            n=(lo+hi)//2
+            trial=dict(packet,applications=[excerpt(p,n,labels) for p in people])
+            if any(p.get("role_excerpt") for p in trial["applications"]):
+                trial["rules"]=dict(packet["rules"],partial_required=True)
+            if len(encode(trial).encode())<=64000:
+                bounded=trial
+                lo=n+1
+            else:
+                hi=n-1
+        if bounded:
+            return bounded
+    raise store.Conflict("The current placement review is too large; review fewer applications.")
 
 
 def _preview(db, now, row, standing):
@@ -212,7 +241,7 @@ def _preview(db, now, row, standing):
     scope = org_peer_access.Scope(db, now, row["member"])
     # Keep the same chart and opaque references as the hosted review. Only
     # the server-side mapping can associate an entry with its current author.
-    offer = org_formation._snapshot(db, row["batch"], now, True)
+    offer = org_formation._snapshot(db, row["batch"], now, True, bounded=True)
     evidence, notices = _signals(scope, offer, standing)
     grants = [list(r) for r in db.execute("""SELECT id,revision,status,expires_at,expires_at>?
         FROM org_grants ORDER BY id""", (now,))] if org_grants.installed(db) else []
@@ -285,7 +314,20 @@ def exchange(db, now, row, data, state):
         current = _preview(db, now, row, standing)
         if any(data[field] != current[field] for field in ("grant", "stamp")):
             raise store.Conflict("The review changed. Request fresh placements.")
-        outcome = org_formation.apply(db, row["batch"], now, data["plan"], reorganize=True)
+        # A displayed role excerpt is not an exact assignment value. The
+        # full signed profile remains available for an intentional edit.
+        displayed = _brief(current["packet"])
+        role_excerpts = {p["application"]:p["role"] for p in displayed["applications"]
+                         if p.get("role_excerpt")}
+        plan=data["plan"]
+        if (isinstance(plan,dict) and
+                (displayed["rules"].get("partial_required") and plan.get("partial") is not True
+                 or isinstance(plan.get("placements"),list) and any(
+                     role_excerpts.get(p.get("application")) == p.get("role")
+                     for p in plan["placements"] if isinstance(p,dict)
+                     and isinstance(p.get("application"),str) and p["application"] in role_excerpts))):
+            raise store.Conflict("Use a partial plan or open the complete role before editing.")
+        outcome = org_formation.apply(db, row["batch"], now, data["plan"], reorganize=True, bounded=True)
     except ValueError:
         # The same operation cannot turn into a new placement if access is
         # reopened or an applicant later returns to the reviewed role.

@@ -439,13 +439,13 @@ class _Relay:
                             value=dict(value,ui_delivery=status) if isinstance(value,dict) else dict(result=value,ui_delivery=status)
                         if item["name"]=="local_recall" and isinstance(value,dict) and value.get("items"):
                             from . import agent_observation_turn as attention
-                            sources={record.get("source") for record in value["items"]
-                                     if record.get("source") in attention.SOURCES}
-                            if not await asyncio.to_thread(self.grant.context_access,sources):
-                                value={"error":"Local memory authority changed before delivery."}
-                            else:
+                            value=await asyncio.to_thread(self.grant.current_recall,value,result["pins"],result["shared"])
+                            if self.draining or value is None:
+                                continue
+                            if value.get("items"):
                                 self.recalled=True
-                                self.recall_sources.update(sources)
+                                self.recall_sources.update(record["source"] for record in value["items"]
+                                                           if record["source"] in attention.SOURCES)
                         output=value if item["name"]=="view_screen" or isinstance(value,str) else agent_store.encode(value)
                         response=dict(type="function_call_output",call_id=call,output=output)
                         _result(response,item["name"]=="view_screen")
@@ -641,7 +641,7 @@ class _Relay:
         if self.draining or not await asyncio.to_thread(self.grant.current):
             self._context_read=None
             return
-        if context:
+        if context and not renderer:
             # The final voice observer RPC or a timed-out read can outlive the
             # signed audience page. Reopen each newly exposed shared body
             # before publication; this validation is not cached across wakes.
@@ -658,7 +658,25 @@ class _Relay:
             sources={ident.partition(":")[0] for ident in seen}
             # Unlike an ongoing native provider, the renderer's next model
             # request can omit a withdrawn cache without ending media.
-            self.live.private_context=lambda _query:context if context and self.grant.context_access(sources,pins=seen) else ""
+            shared={ident:stamp for ident,stamp in seen.items()
+                    if ident.partition(":")[0] in ("studio_chat","studio_callbacks") and stamp!="withdrawn"}
+            def current_context(_query):
+                if not context or self.draining:
+                    return ""
+                if not self.grant.current():
+                    raise ValueError("Check the current call authority.")
+                # Cached text is not exposed until an actual renderer turn.
+                # Reopen shared audience authority here, not when caching it.
+                if shared:
+                    visible=self.grant.context_fresh(shared)
+                    if not self.grant.observer_current():
+                        raise ValueError("Check the current call authority.")
+                    if not visible:
+                        return ""
+                if self.draining or not self.grant.current():
+                    raise ValueError("Check the current call authority.")
+                return context if self.grant.context_access(sources,pins=seen) else ""
+            self.live.private_context=current_context
             self._context_read=None
             return
         # Keep the independently rechecked key order even when there was

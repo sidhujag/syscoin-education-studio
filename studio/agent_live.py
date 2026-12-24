@@ -389,7 +389,36 @@ class Grant:
             result["items"]=[item for item in result["items"] if item.get("source") not in attention.SOURCES or item["source"] in approved]
             _,keys=_source(db,self._agent,self._cfg)
             _require(not any(key in encode(result) for key in (*keys,*((self._anam.key,) if self._anam else ()))))
-        return {"result":result}
+            pins={item["id"]:agent_recall.record_pin(db,item["id"],self._agent) for item in result["items"]}
+            shared_ids=[key for key in pins if key.partition(":")[0] in ("studio_chat","studio_callbacks")]
+            shared={item["id"]:item["body_stamp"] for item in (attention.open_ids(db,self._agent,shared_ids) if shared_ids else ())}
+        # Local metadata stays in the relay; only the selected result travels.
+        return {"result":result,"pins":pins,"shared":shared}
+
+    def current_recall(self,value,pins,shared):
+        from . import agent_call_memory,agent_observation_turn as attention,agent_recall
+        unavailable={"error":"Local memory authority changed before delivery."}
+        if not self.current():
+            return None
+        visible=agent_call_memory.shared_context_visible(self,shared)
+        # Shared audience lookup can outlive the original voice observer.
+        # Reopen that receipt once; private-only recall adds no signed read.
+        if shared and not self.observer_current():
+            return None
+        if not self.current():
+            return None
+        with self._agent.store() as db:
+            authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
+            if not authority:
+                return unavailable
+            def allowed(item):
+                ident,source=item["id"],item["source"]
+                if source in attention.SOURCES and source not in authority[1]:
+                    return False
+                if source in ("studio_chat","studio_callbacks") and ident not in visible:
+                    return False
+                return bool(pins.get(ident) and agent_recall.record_pin(db,ident,self._agent)==pins[ident])
+            return dict(value,items=[item for item in value["items"] if allowed(item)])
 
     def live_tool(self,name,call_id,arguments):
         if name=="local_recall":

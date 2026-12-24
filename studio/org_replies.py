@@ -37,13 +37,26 @@ def _save(db, event, member, group, question):
                                          (question or {}).get("note")))
 
 
+def authorities(db, events):
+    """Exact private direction per root, including nested delegations."""
+    result={event:{event} for event in events}
+    if not result or not _installed(db):
+        return result
+    keys=list(result)
+    # Bound each batch without capping the total roots or ancestry depth.
+    # UNION deduplicates each root's own links, including cycles.
+    for start in range(0,len(keys),256):
+        for root,link in db.execute("""WITH RECURSIVE origins(root,id) AS (
+            SELECT value,value FROM json_each(?) UNION
+            SELECT o.root,r.question FROM origins o JOIN org_chat_routes r ON r.event=o.id
+            WHERE r.question IS NOT NULL) SELECT root,id FROM origins""",
+            (store.compact(keys[start:start+256]),)):
+            result[root].add(link)
+    return result
+
+
 def authority(db, event):
-    """Exact private direction behind a route, including nested delegations."""
-    if not _installed(db):
-        return {event}
-    return {r[0] for r in db.execute("""WITH RECURSIVE origins(id) AS (
-        VALUES (?) UNION SELECT r.question FROM origins o JOIN org_chat_routes r ON r.event=o.id
-        WHERE r.question IS NOT NULL) SELECT id FROM origins""", (event,))}
+    return authorities(db,(event,))[event]
 
 
 def questions(context):
@@ -398,7 +411,7 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         visible = visible_branches(db,now,branches)
         rows = [r for r in rows if not r["parent_post"] or
                 r["parent_post"] in visible[r["room"],r["joined_after"]]]
-    directions={r["event"]:authority(db,r["event"]) for r in rows}
+    directions=authorities(db,{r["event"] for r in rows})
     ids={k for r in rows for k in (r["event"],r["answer"],r["question"]) if k}
     ids.update(k for sources in directions.values() for k in sources)
     held=org_chat._held(db,now,ids)

@@ -229,6 +229,29 @@ def load(db,goal,step):
         return db.execute("SELECT * FROM agent_studio_turn WHERE goal=? AND step=?",(goal,step)).fetchone()
 
 
+def defer_receipt(db,goal,step):
+    """Bound receipt-only retries; never clear the dispatched-operation fence.
+
+    The value of an unconfirmed row is otherwise unused until a real receipt
+    replaces it. Keep the retry count device-local with the exact operation.
+    """
+    row=load(db,goal,step)
+    if not row or row["state"]!="unknown":
+        return 0
+    try:
+        count=json.loads(row["value"])["receipt_checks"] if row["value"] else 0
+    except (KeyError,TypeError,ValueError):
+        return 0
+    if type(count) is not int or not 0<=count<4:
+        return 0
+    count+=1
+    if not db.execute("""UPDATE agent_studio_turn SET value=? WHERE goal=? AND step=?
+                        AND state='unknown' AND value=?""",
+                      (encode(dict(receipt_checks=count)),goal,step,row["value"])).rowcount:
+        return 0
+    return 30*(2**count) if count<4 else 0
+
+
 def _record(saved):
     return dict(kind=json.loads(saved["plan"])["studio"],plan=json.loads(saved["plan"]),
                 value=json.loads(saved["value"]))

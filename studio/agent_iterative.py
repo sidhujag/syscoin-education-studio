@@ -1048,13 +1048,23 @@ class Iterative(agent_local.Personal):
             prior=studio_turn.load(db,self.goal,step.key)
         try:
             return studio_turn.execute(self.agent,self.goal,step.key,plan,config,route,current=current)
-        except (ValueError,OSError,KeyError,TypeError):
-            with self.agent.store() as db:
+        except (ValueError,OSError,KeyError,TypeError) as error:
+            delay=0
+            with self.agent.store(write=True) as db:
                 pending=studio_turn.load(db,self.goal,step.key)
+                if pending and pending["state"]=="unknown":
+                    if not prior or prior["state"]!="unknown":
+                        delay=30  # First uncertain dispatch, including a previously prepared row.
+                    elif isinstance(error,OSError) and current(db):
+                        # An interrupted exact signed read is not evidence
+                        # that the original operation failed. Retry only its
+                        # receipt, under a durable bounded backoff.
+                        delay=studio_turn.defer_receipt(db,self.goal,step.key)
             if pending and pending["state"]=="unknown":
-                if prior:
-                    raise _Wait("unknown","The original signed Studio operation is not confirmed; no new invocation.")
-                raise _Wait("ready","Reconcile the original signed Studio operation; no new invocation.",retry_at=agent_local.now()+30)
+                if delay:
+                    raise _Wait("ready","Reconcile the original signed Studio operation; no new invocation.",
+                                retry_at=agent_local.now()+delay)
+                raise _Wait("unknown","The original signed Studio operation is not confirmed; no new invocation.")
             raise _Wait("held","Check the original Studio capability and inputs.") from None
 
     def observe(self, step):

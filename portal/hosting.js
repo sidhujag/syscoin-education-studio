@@ -38,6 +38,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   const say=message=>text("assembly-message",message);
   const address=$("invite-address"), suggestion=$("invite-proposal"), invitations=$("email-invitations");
   const message=$("invite-message"), send=$("email-send");
+  const invitationAction=new WeakMap();
   const mail=()=>team?.state==="active"&&team.batch&&Array.isArray(team.email?.invites)?team.email:null;
   const emailPending=()=>founder()&&mail()?.invites.some(i=>i.state==="pending");
   const maySend=()=>mayInvite()&&mail()?.enabled===true&&!manualPending();
@@ -110,6 +111,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     function button(action,title,question){
       const b=node("button",action==="email_revoke"?"danger":"",title);
       b.type="button";
+      invitationAction.set(b,{ref:item.ref,revision:item.revision,action});
       b.onclick=()=>{
         if(ready()&&source===mail()&&confirm(question))
           sendMail(action,{ref:item.ref,revision:item.revision});
@@ -424,9 +426,31 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     target.focus({preventScroll:true});
     (expired?$("hosting-confirm"):team?$("assembly"):target).scrollIntoView({block:"start"});
   }
+  // Delivery pulses may disable and replace the currently focused row. Only
+  // restore the same reviewed action if the user has not moved on.
+  function captureInvitationFocus(){
+    const prior=document.activeElement,action=invitationAction.get(prior);
+    if(!action)return ()=>{};
+    let moved=false;
+    const interact=()=>{moved=true;};
+    const focused=e=>{if(e.target!==prior&&e.target!==document.body)moved=true;};
+    for(const type of ["pointerdown","keydown"])document.addEventListener(type,interact,true);
+    document.addEventListener("focusin",focused,true);
+    return current=>{
+      for(const type of ["pointerdown","keydown"])document.removeEventListener(type,interact,true);
+      document.removeEventListener("focusin",focused,true);
+      if(!current||moved||!recent()||!settings()||document.activeElement!==document.body)return;
+      const target=[...invitations.querySelectorAll("button:not(:disabled)")].find(b=>{
+        const next=invitationAction.get(b);
+        return next?.ref===action.ref&&next.revision===action.revision&&next.action===action.action;
+      });
+      target?.focus({preventScroll:true});
+    };
+  }
   async function request(kind="read",body=null){
     if(!active()||inFlight)return;
     const call=++generation, last=selected(), full=kind==="read";
+    const restore=kind==="pulse"?captureInvitationFocus():null;
     // Polls lock every action but keep a current inspection open. Inspect
     // itself already cleared the old view before capturing its request ID.
     if(kind!=="pulse"&&body?.action!=="compute_inspect")cpu.clear();
@@ -520,6 +544,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
         if(full&&active())focusSetup();
         if(active()&&(host?.slot||watching()))timer=setTimeout(()=>request("pulse"),15000);
       }
+      restore?.(call===generation&&active());
     }
   }
   toggle.onclick=()=>{

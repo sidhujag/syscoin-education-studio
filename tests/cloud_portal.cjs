@@ -14433,3 +14433,39 @@ for(const size of [100,301])for(const width of [320,1180])test("Team projection 
   await p.waitForSelector("#people [data-member=lead-0] .time:text-is('Activity unknown')");
   assert.ok(await p.locator('#filters [data-group=""]').evaluate(el=>document.activeElement===el));
 });
+
+for(const width of [320,1180])test("Email invitation · delivery pulse retains only the same authorized focused action at "+width,async t=>{
+  const f=await emailPage(t,{width,invites:[{...pendingEmail,delivery:"queued"}]}),{p,email,posts}=f;
+  const revoke=p.locator("#email-invitations").getByRole("button",{name:"Revoke"});
+  await revoke.focus();
+  assert.ok(await revoke.evaluate(el=>document.activeElement===el));
+  email.invites[0].delivery="sent";await p.clock.fastForward(15100);
+  await p.locator("#email-invitations").filter({hasText:"Invitation sent"}).waitFor();
+  await revoke.filter({visible:true}).waitFor();
+  assert.ok(await revoke.evaluate(el=>document.activeElement===el));
+  assert.deepEqual(posts,[]);
+  f.submit=()=>{email.invites[0].state="revoked";return f.submitReceipt();};
+  p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");
+  await p.locator("#email-invitations").filter({hasText:"Revoked"}).waitFor();
+  assert.deepEqual(emailWrites(posts),[{action:"email_revoke",ref:inviteRef,revision:1}]);
+});
+
+for(const changed of ["revision","revoked","moved"])test("Email invitation · background pulse does not focus after "+changed,async t=>{
+  const f=await emailPage(t,{width:320,invites:[{...pendingEmail,delivery:"queued"}]}),{p,email,posts,handlers}=f;
+  const revoke=p.locator("#email-invitations").getByRole("button",{name:"Revoke"});
+  await revoke.focus();
+  if(changed==="revision")email.invites[0].revision++;
+  if(changed==="revoked")email.invites[0].state="revoked";
+  email.invites[0].delivery="sent";
+  if(changed==="moved"){
+    const read=handlers.assembly,hold=Promise.withResolvers(),started=Promise.withResolvers();
+    handlers.assembly=body=>{if(body)return read(body);started.resolve();return hold.promise;};
+    const timing=p.clock.fastForward(15100);await started.promise;
+    await p.focus("#sharing-title");
+    hold.resolve(f.team);await timing;
+  }else await p.clock.fastForward(15100);
+  await p.locator("#email-invitations").filter({hasText:changed==="revoked"?"Revoked":"Invitation sent"}).waitFor();
+  if(changed==="moved")assert.ok(await p.isVisible("#sharing-title:focus"));
+  else assert.equal(await p.locator("#email-invitations button:focus").count(),0);
+  assert.deepEqual(posts,[]);
+});

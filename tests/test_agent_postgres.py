@@ -291,6 +291,60 @@ class PersonalStore(TestCase):
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
             self.assertEqual(list(db.execute("SELECT * FROM data")),[])
 
+    def test_changed_block_comparison_matches_original_cold_and_warm_growth(self):
+        for warm in (False,True):
+            with self.subTest(warm=warm):
+                writer=Postgres(self.pool,f"comparison-{warm}",self.key,
+                    cache_bytes=4*1024*1024 if warm else 0)
+                self.create(writer,size=storage._BLOCK*3+111)
+                def snapshot():
+                    heads,blocks=self.state()
+                    return next(h for h in heads if h[0]==writer._slot),{
+                        b[1]:b for b in blocks if b[0]==writer._slot}
+                original=writer._save
+                for sql,args in (
+                    ("UPDATE person SET edits=1",()),
+                    ("UPDATE data SET payload=zeroblob(?)",(storage._BLOCK*9+321,)),
+                    ("DELETE FROM data",()),
+                    ("UPDATE person SET edits=1",()),
+                ):
+                    prior_head,prior_blocks=snapshot()
+                    observed=[]
+                    def save(pg,prior,image):
+                        _,old,versions=prior
+                        self.assertIsInstance(old,bytes if warm else bytearray)
+                        # Reproduce the previous exact memoryview comparison
+                        # across every original, grown, shrunk and final block.
+                        before=memoryview(old)
+                        changed={pos//storage._BLOCK for pos in range(0,len(image),storage._BLOCK)
+                                 if before[pos:pos+storage._BLOCK]!=image[pos:pos+storage._BLOCK]}
+                        observed.append((changed,len(image)))
+                        return original(pg,prior,image)
+                    with patch.object(writer,"_save",side_effect=save):
+                        with writer.transaction(write=True) as db:
+                            db.execute(sql,args)
+                    changed,size=observed[0]
+                    head,blocks=snapshot()
+                    self.assertEqual(head[3],size)
+                    self.assertEqual(head[2],prior_head[2]+bool(changed))
+                    self.assertEqual(set(blocks),set(range((size+storage._BLOCK-1)//storage._BLOCK)))
+                    for pos,block in blocks.items():
+                        if pos in changed:
+                            self.assertEqual(block[2],head[2])
+                        else:
+                            self.assertEqual(block,prior_blocks[pos])
+                    if not changed:
+                        self.assertEqual((head,blocks),(prior_head,prior_blocks))
+                before=snapshot()
+                with self.assertRaisesRegex(ValueError,"rollback"),writer.transaction(write=True) as db:
+                    db.execute("UPDATE person SET edits=99")
+                    raise ValueError("rollback")
+                self.assertEqual(snapshot(),before)
+                self.assertEqual(self.read(writer),("sample",1))
+                with writer.transaction() as db:
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+                    self.assertEqual(list(db.execute("SELECT * FROM data")),[])
+
     def test_interrupted_block_writes_roll_back_header_and_every_changed_block(self):
         class Stopped(BaseException):
             pass

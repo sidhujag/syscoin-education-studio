@@ -8,8 +8,8 @@ from studio import cloud_provider, org_store
 from tests import test_agent_mail_context as mail
 
 
-def offer(reply="I'll check that.", *, topic="compiler", lesson="", used=(), action="answer", importance="normal", feeling=""):
-    return json.dumps(dict(action=action,text=reply,reflection=dict(topic=topic,insight=lesson,feeling=feeling,
+def offer(reply="I'll check that.", *, topic="compiler", lesson="", used=(), action="answer", importance="normal", feeling="", performance=None):
+    return json.dumps(dict(action=action,text=reply,reflection=dict(topic=topic,insight=lesson,feeling=feeling,performance=performance,
                       summary=lesson[:50],used=list(used),parents=[],importance=importance))), (20,15)
 
 
@@ -54,7 +54,7 @@ class OwnerMemory(TestCase):
                 fields = options["schema"]["properties"]["reflection"]["properties"]
                 self.assertIn("identity", fields["aspect"]["enum"])
                 draft = dict(topic="Access", insight=f"My approach after visit {revision}.", summary="",
-                             importance="high", aspect="identity", feeling="", replaces=prior[0] if prior else 0,
+                             importance="high", aspect="identity", feeling="", performance=None, replaces=prior[0] if prior else 0,
                              used=[], parents=[numbers[x] for x in lessons])
                 return json.dumps(dict(action="answer", text="I can review access.",
                                        reflection={k:draft[k] for k in fields})), (21,13)
@@ -457,6 +457,35 @@ class OwnerMemory(TestCase):
             self.wake()
             self.assertIn('"feeling":"warm"', self.model.call_args.kwargs["instructions"])
             self.assertEqual(saved(), original)
+
+    def test_performance_reflection_commits_only_on_matching_reply_without_sharing_private_context(self):
+        first=dict(speaking=["warm smile","gentle head nods"],listening=["attentive"],expressivity=.8)
+        second=dict(first,expressivity=.2)
+        def style():
+            with self.c.actor.store() as db:
+                return agent_memory.performance(db)
+        self.ask()
+        self.model.return_value=offer(performance=first)
+        def lose_response(packet):
+            result=self.p.exchange(packet)
+            if packet["action"]=="deliver":
+                raise TimeoutError
+            return result
+        self.wake("check slot",lose_response)
+        self.assertIsNone(style())
+        self.wake("idle")
+        self.assertEqual(style(),dict(speaking="warm smile, gentle head nods",listening="attentive",expressivity=.8))
+        self.assertNotIn("gentle head nods",str(self.p.sent))
+        self.ask()
+        self.model.return_value=offer(performance=second)
+        self.wake()
+        self.assertEqual(style(),dict(speaking="warm smile, gentle head nods",listening="attentive",expressivity=.2))
+        self.ask()
+        self.model.return_value=offer(performance=dict(second,speaking=["like when Chloe’s cancer returned"]))
+        self.wake()
+        self.assertEqual(style(),dict(speaking="warm smile, gentle head nods",listening="attentive",expressivity=.2))
+        self.c.actor.memory(enabled=False)
+        self.assertIsNone(style())
 
     def test_mood_is_a_receipted_local_hint_across_audiences(self):
         from studio import agent_local

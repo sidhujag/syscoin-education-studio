@@ -273,6 +273,7 @@ def influence(db, actor, turn, now, focus, trace, *, team_lesson=None, work=None
         return
     from . import org_affect
     org_affect.save(db,actor,turn,now,focus["feeling"])
+    org_affect.save_performance(db,actor,turn,focus.get("performance"))
     origin = focus["inspired_by"]
     if not origin or not focus["step"].strip() or not any(
             family=="note" and ref==origin for family,ref,*_ in trace):

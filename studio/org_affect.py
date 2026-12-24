@@ -4,7 +4,9 @@ Only categorical delivery cues persist. There is no transcript or private ration
 in this table and no attempt to infer a person's emotional state from their voice.
 """
 
+from . import client_dialogue
 from .client_dialogue import FEELINGS, MOOD_UPDATES, recent_mood
+import json
 
 
 WORK = """
@@ -12,13 +14,14 @@ For focus, give a short next step. If a remembered idea shaped the step, use
 the object with step and inspired_by set to the note ID you actually used.
 Use 0 for no link. Leave feeling empty to let your mood fade naturally.
 Update it when it changes, or use neutral to clear it. Keep personal
-interpretations separate from the general lesson you choose to share."""
+interpretations separate from the general lesson you choose to share."""+client_dialogue.PERFORMANCE_GUIDE
 
 
 def focus_schema():
     from .org_brain import _choice, _object
     text = {"type":"string"}
-    return {"anyOf":[text,_object(step=text,inspired_by={"type":"integer"},feeling=_choice(*MOOD_UPDATES))]}
+    fields=dict(step=text,inspired_by={"type":"integer"},feeling=_choice(*MOOD_UPDATES))
+    return {"anyOf":[text,_object(**fields),_object(**fields,performance=client_dialogue.performance_schema())]}
 
 
 def save(db, actor, turn, now, feeling):
@@ -38,6 +41,28 @@ def save(db, actor, turn, now, feeling):
                   SELECT id,member_id,?,?,coalesce((SELECT max(id) FROM org_notes),0)
                   FROM org_turns WHERE id=? AND member_id=?""",
                (now,feeling,turn,actor))
+
+
+def save_performance(db, actor, turn, supplied):
+    if supplied is None:
+        return
+    try:
+        style=client_dialogue.automatic_performance(supplied)
+    except ValueError:
+        return  # An invalid optional preference never invalidates accomplished work.
+    from .agent_store import encode
+    db.execute("""CREATE TABLE IF NOT EXISTS org_member_performance(
+        member_id TEXT PRIMARY KEY REFERENCES org_members(id),turn_id INTEGER REFERENCES org_turns(id),style TEXT NOT NULL)""")
+    db.execute("""INSERT INTO org_member_performance SELECT member_id,id,? FROM org_turns WHERE id=? AND member_id=?
+        ON CONFLICT(member_id) DO UPDATE SET turn_id=excluded.turn_id,style=excluded.style
+        WHERE excluded.turn_id>turn_id""",(encode(style),turn,actor))
+
+
+def performance(db,actor):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_member_performance'").fetchone():
+        row=db.execute("SELECT style FROM org_member_performance WHERE member_id=?",(actor,)).fetchone()
+        if row:
+            return client_dialogue.performance_style(json.loads(row["style"]))
 
 
 def _installed(db):
@@ -68,3 +93,5 @@ def attach(db, actor, now, context):
                 row=recent
     if row and (mood := recent_mood(row["feeling"], now-row["at"])):
         context["recent_mood"] = mood
+    if (style:=performance(db,actor)) is not None:
+        context["performance"]=style

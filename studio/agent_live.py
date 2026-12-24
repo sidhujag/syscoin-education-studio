@@ -243,7 +243,10 @@ class Grant:
                  "personal:" + digest([actor, request]), now, "Awaiting the Live receipt."))
             ai._record(db, actor, request)
             # Read the optional delivery style in the transaction that authorizes this use.
-            return agent_memory.recent_mood(db, now)
+            mood=agent_memory.recent_mood(db, now)
+            if self.media and (style:=agent_memory.performance(db)) is not None:
+                return dict(mood or {},performance=style)
+            return mood
 
     async def confirm(self, receive, send, *, background=False):
         """Require a fresh Studio decision for this opening and specific action."""

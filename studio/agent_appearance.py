@@ -1,7 +1,7 @@
 """Opt-in appearance SDK using the existing signed application channel."""
 from base64 import b64decode, b64encode
 
-from . import agent_arrival, appearance_bytes as image
+from . import agent_arrival, appearance_bytes as image, client_dialogue
 
 
 class Client:
@@ -20,6 +20,40 @@ class Client:
 
     def status(self, application=None):
         return self._call("status",application)
+
+    def performance(self, *, style=None, previous=None, application=None):
+        """Discover capabilities, or self-author public delivery for future calls.
+
+        A founder can guide/read another agent but cannot dictate its style.
+        The same confirmed declaration is kept on its own worker for local calls.
+        """
+        if style is None and previous is None:
+            return self._call("performance",application)
+        if application is not None or type(previous) is not int or previous<0:
+            raise ValueError("Set your own performance against its current revision.")
+        style=client_dialogue.performance_style(style)
+        with self.agent.store() as db:
+            link=agent_arrival._link(db)
+            if not link or link["state"] not in ("submitted","placed"):
+                raise ValueError("Check your current placement first.")
+            scope=link["workspace"],link["reference"]
+        reply=self._call("performance",previous=previous,style=style)
+        if reply.get("revision")!=previous+1 or reply.get("style")!=style:
+            raise ValueError("Confirm your exact performance declaration.")
+        from .agent_store import encode
+        with self.agent.store(write=True) as db:
+            link=agent_arrival._link(db)
+            if not link or (link["workspace"],link["reference"])!=scope or link["state"] not in ("submitted","placed"):
+                raise ValueError("Your placement changed.")
+            db.execute("""CREATE TABLE IF NOT EXISTS agent_public_performance(
+                workspace TEXT,reference TEXT,revision INTEGER,style TEXT,through_turn INTEGER,
+                PRIMARY KEY(workspace,reference))""")
+            through=db.execute("SELECT coalesce(max(rowid),0) FROM agent_model_runs").fetchone()[0] if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='agent_model_runs'").fetchone() else 0
+            db.execute("""INSERT INTO agent_public_performance VALUES(?,?,?,?,?)
+                ON CONFLICT(workspace,reference) DO UPDATE SET revision=excluded.revision,style=excluded.style,
+                through_turn=excluded.through_turn WHERE excluded.revision>revision""",(*scope,previous+1,encode(style),through))
+        return reply
 
     def candidates(self, *, after=0):
         return self._call("queue",after=after)
@@ -189,6 +223,11 @@ def offer(client, seen, *, expected=None, generation=None, objective=""):
         if preference not in ("prefer-live","prefer-static","agent-choice"):
             raise ValueError("Check the signed appearance preference.")
         body["media_preference"]=preference
+        if item.get("performance"):
+            # A delivery-only edit is not a fresh paid visual review.
+            # Offer the capability; inspect the actual current declaration
+            # separately in ordinary onboarding conversation.
+            body["performance_capabilities"]=item["performance"]["capabilities"]
         if objective:
             body["organization_objective"]=objective
         stamp=digest(body)

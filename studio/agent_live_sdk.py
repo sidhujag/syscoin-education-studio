@@ -12,7 +12,7 @@ import os
 import re
 import secrets
 
-from . import agent_model_pool, agent_store, client_live, client_media
+from . import agent_model_pool, agent_store, client_dialogue, client_live, client_media
 
 MAX_PACKET = 2**20
 _CLIENT = ["response.item.create","response.create","session.close","session.input_audio.mute",
@@ -83,6 +83,9 @@ def _profile(grant,packet,meet):
     if not meet:
         expected.add("client")
     media = getattr(grant, "media", None)
+    if media and "performance" in config:
+        _require(config["performance"]==client_dialogue.performance_style(config["performance"]))
+        expected.add("performance")
     _require(set(config)==expected and config["model"]==("anam" if media else client_live.MODEL)
              and config["store"] is False)
     _require(config["speech_eagerness"]==("low" if meet else "medium"))
@@ -112,6 +115,10 @@ def _profile(grant,packet,meet):
     names = _tools(backend["tools"],meet)
     _require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}",grant.model))
     config = dict(config,delegation=dict(delegate,responses=dict(backend,model=grant.model)))
+    # The independent media host owns its own public style declaration. A
+    # remote workspace hint (even well-formed) is not permission to export
+    # this direction to the worker's provider. Dispatch takes a local snapshot.
+    config.pop("performance",None)
     if not meet:
         sdp = packet["sdp"]
         _require(any(client_live._offer(sdp,screen,camera=bool(media)) for screen in (False,True)))
@@ -452,9 +459,14 @@ def _dispatch(grant, config):
     # Voice consent and the worker's memory settings can change while
     # waiting for confirmation. Take one snapshot for this session.
     if mood := grant.dispatch():
-        config["instructions"] += "\nYour recent mood (context only) " + agent_store.encode(mood)
-        if getattr(grant, "media", None):
-            config["delivery"] = mood["feeling"]
+        style=mood.get("performance")
+        if style is not None and getattr(grant,"media",None):
+            config["performance"]=client_dialogue.performance_style(style)
+        mood={k:v for k,v in mood.items() if k!="performance"}
+        if mood:
+            config["instructions"] += "\nYour recent mood (context only) " + agent_store.encode(mood)
+            if getattr(grant, "media", None):
+                config["delivery"] = mood["feeling"]
 
 
 async def run(grant,receive,send):

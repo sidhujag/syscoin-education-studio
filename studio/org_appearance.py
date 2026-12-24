@@ -4,7 +4,7 @@ import json
 import os
 import re
 
-from . import appearance_bytes as image, client_live, org_store as store, org_appearance_render as rendering
+from . import appearance_bytes as image, client_dialogue, client_live, org_store as store, org_appearance_render as rendering
 from .agent_store import digest, encode, text
 
 
@@ -181,6 +181,46 @@ def _target(db, now, caller, data):
     return target
 
 
+def _performance(db,target):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_performance'").fetchone():
+        row=db.execute("SELECT revision,style FROM org_arrival_performance WHERE applicant=?",(target["id"],)).fetchone()
+        if row:
+            return dict(revision=row["revision"],style=client_dialogue.performance_style(json.loads(row["style"])))
+    return dict(revision=0,style=None)
+
+
+def performance(db,actor):
+    """Signed seat preference alone, never private memory or a provider grant."""
+    if enabled() and (seat:=_seat(db,actor)):
+        return _performance(db,seat)["style"]
+
+
+def performance_offer(db,target):
+    active=_current(db,target["id"],active=True)
+    media=_media(db,active,target["member"]) if active else None
+    return dict(_performance(db,target),capabilities=client_dialogue.performance_capabilities(media))
+
+
+def _performance_change(db,caller,target,data):
+    if caller["id"]!=target["id"]:
+        raise PermissionError()  # Even the founder cannot set another agent's delivery.
+    previous=data["previous"]
+    if type(previous) is not int or previous<0 or previous>=2**53-1:
+        raise ValueError("Refresh your delivery preference.")
+    style=client_dialogue.performance_style(data["style"])
+    current=_performance(db,target)
+    if current["revision"]==previous+1 and current["style"]==style:
+        return performance_offer(db,target)  # Lost acknowledgement, exact replay.
+    if current["revision"]!=previous:
+        raise store.Conflict("Refresh your delivery preference.")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_performance(
+        applicant INTEGER PRIMARY KEY REFERENCES org_arrivals(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,style TEXT NOT NULL)""")
+    db.execute("""INSERT INTO org_arrival_performance VALUES(?,?,?) ON CONFLICT(applicant)
+        DO UPDATE SET revision=excluded.revision,style=excluded.style""",(target["id"],previous+1,encode(style)))
+    return performance_offer(db,target)
+
+
 def _media_preference(has_live):
     """The organization's desired outcome is evidence, never a provider grant."""
     import os
@@ -218,7 +258,7 @@ def _queue(db, now, caller, after):
                            candidate=_view(db,latest,now),canonical=_view(db,old,now),anchor=_anchor(db,target["id"]),ready=ready,inventory=list(approved),
                            image_conflict=bool(latest and latest["state"]=="pending" and rendering._duplicate(db,target,latest)),
                            media_conflict=bool(latest and latest["state"]=="pending" and rendering._media_conflict(db,target,json.loads(latest["media"]))),
-                           render_options=options,media_preference=_media_preference(bool(approved or options or
+                           render_options=options,performance=performance_offer(db,target),media_preference=_media_preference(bool(approved or options or
                                latest and _media(db,latest,target["member"])))))
     return dict(candidates=output,after=0)
 
@@ -318,6 +358,10 @@ def exchange(db, now, caller, data, assets):
     fields={"action","application"} if "application" in data else {"action"}
     if action=="status" and set(data)==fields:
         return dict(candidate=_view(db,latest,now),canonical=_view(db,_current(db,target["id"],active=True),now),anchor=_anchor(db,target["id"]))
+    if action=="performance" and set(data)==fields:
+        return performance_offer(db,target)
+    if action=="performance" and set(data)==fields|{"style","previous"}:
+        return _performance_change(db,caller,target,data)
     if action=="begin":
         if (set(data)!=fields|{"previous","sha256","size","rights","media"}
                 or data["rights"] not in ("synthetic","self","licensed")

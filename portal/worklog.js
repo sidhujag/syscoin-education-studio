@@ -242,6 +242,9 @@ function browser({root,api,name,openChat,current,changed}){
     // Move focus only if the user hasn't moved on during the request.
     const focusPage=!!next.back||(!page&&!!next.item)||origin?.matches("button:focus-visible");
     const previous=page;
+    // Opening Work also loads its embedded task index. A first list read
+    // is not a request to move the workspace viewport or keyboard focus.
+    const firstIndex=embedded&&!previous&&!next.item&&!next.message&&!next.back;
     page=next;busy=true;
     if(!quiet){
       root.replaceChildren(showProgress(node("p","task-caption"),"Loading…","Still loading…"));
@@ -274,7 +277,7 @@ function browser({root,api,name,openChat,current,changed}){
       if(quiet&&!active){
         root.scrollTop=top;
         if(focus?.matches(".task-refresh")&&!focus.isConnected)box.querySelector(".task-refresh").focus({preventScroll:true});
-      }else if(quiet||focus===origin||focus===document.body)position(box,active||at,focusPage);
+      }else if(!firstIndex&&(quiet||focus===origin||focus===document.body))position(box,active||at,focusPage);
       signature=mark;
     }catch(e){
       if(valid()){
@@ -282,7 +285,7 @@ function browser({root,api,name,openChat,current,changed}){
         root.replaceChildren(node("p","task-caption",e.status?e.message:"Couldn’t refresh this view."),
           button("Retry",()=>load(next,false,at)),
           next.parent?backButton(next):button("Tasks",()=>{selection=null;load(home());}));
-        if(!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(root,null,focusPage);
+        if(!firstIndex&&!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(root,null,focusPage);
       }
     }finally{
       if(valid()){busy=false;root.removeAttribute("aria-busy");}

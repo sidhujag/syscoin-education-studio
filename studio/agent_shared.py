@@ -21,7 +21,8 @@ def _catalog(agent, transport, public):
     catalog = client.catalog()
     if "services" in catalog["resources"]:
         try:
-            hosts = client.resource(dict(action="hosts"))["hosts"]
+            hosts = [h for page in client.host_pages(grant=catalog["resources"]["services"])
+                     for h in page["hosts"]]
         except (ValueError, OSError):
             hosts = []
         for h in hosts:
@@ -98,6 +99,32 @@ def menu(agent, transport=None, *, public=True, owner=False):
         from . import agent_session_controls as controls
         choices.extend(controls.menu(agent,public=False))
     return choices
+
+
+def fit_menu(entries, budget, *, query=""):
+    """Fit whole authorized entries; rank by the requested topic only on overflow."""
+    entries=list(entries)
+    costs=[len(encode(entry).encode()) for entry in entries]
+    if sum(costs)+max(0,len(entries)-1)<=budget:
+        return entries
+    indexed=list(zip(entries,costs))
+    if query:
+        from . import client_terms
+        terms=set(client_terms._terms(query))
+        def relevance(item):
+            entry=item[0]
+            labels=set(client_terms._terms(" ".join(str(entry.get(k,"")) for k in ("method","server")),
+                                          index=True,subphrases=True))
+            words=set(client_terms._terms(str(entry.get("description","")),index=True,subphrases=True))
+            return len(terms & (labels | words)),len(terms & labels)
+        indexed.sort(key=relevance,reverse=True)
+    result=[]
+    for entry,size in indexed:
+        cost=size+int(bool(result))
+        if cost<=budget:
+            result.append(entry)
+            budget-=cost
+    return result
 
 
 def _pin(agent, transport, entry, purpose, arguments, operation, current):

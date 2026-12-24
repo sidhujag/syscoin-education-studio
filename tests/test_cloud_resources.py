@@ -73,6 +73,67 @@ class Resources(TestCase):
             self.assertEqual(self.edit(action,"runpod",1).status_code,428)
         self.assertEqual(self.edit("save","runpod",1,value=self.code).status_code,428)
 
+    def test_resource_secret_and_mutation_require_original_fresh_session_at_lock(self):
+        self.login()
+        self.assertEqual(self.edit("save","runpod",value=self.code).status_code,200)
+        token=self.client.cookies[cloud.SESSION]
+        edit=resources.edit
+        def delayed(service,data,**kwargs):
+            service.identity.logout(token)
+            self.assertIsNone(service.identity.validate(token))
+            return edit(service,data,**kwargs)
+        with patch.object(resources,"edit",side_effect=delayed):
+            reply=self.edit("reveal","runpod",1)
+        self.assertEqual(reply.status_code,428)
+        self.assertNotIn(self.code,reply.text)
+
+        self.login()
+        token=self.client.cookies[cloud.SESSION]
+        report=resources._report
+        def revoke_after_report(*args,**kwargs):
+            result=report(*args,**kwargs)
+            with ThreadPoolExecutor(1) as worker:
+                worker.submit(self.service.identity.logout,token).result(timeout=5)
+            return result
+        with patch.object(resources,"_report",side_effect=revoke_after_report):
+            reply=self.edit("reveal","runpod",1)
+        self.assertEqual(reply.status_code,428)
+        self.assertNotIn(self.code,reply.text)
+        self.assertIsNone(self.service.identity.validate(token))
+
+        self.login()
+        original=self.service.identity.validate(self.client.cookies[cloud.SESSION],fresh=True)
+        clock=[original.fresh_until-1]
+        def expire_after_report(*args,**kwargs):
+            result=report(*args,**kwargs)
+            clock[0]=original.fresh_until
+            return result
+        with patch.object(self.service.identity,"_clock",side_effect=lambda:clock[0]), \
+                patch.object(resources,"_report",side_effect=expire_after_report):
+            reply=self.edit("save","runpod",1,value=self.code+"new")
+        self.assertEqual(reply.status_code,428)
+        # The revision and original secret survived the aborted mutation.
+        self.login()
+        self.assertEqual(self.inventory().json()["providers"]["runpod"]["revision"],1)
+        self.assertEqual(self.edit("reveal","runpod",1).json()["value"],self.code)
+
+    def test_resource_check_revoked_after_key_lookup_never_calls_provider(self):
+        self.login()
+        self.assertEqual(self.edit("save","runpod",value=self.code).status_code,200)
+        token=self.client.cookies[cloud.SESSION]
+        locked=resources._locked
+        def revoke_after_lookup(*args,**kwargs):
+            row=locked(*args,**kwargs)
+            with ThreadPoolExecutor(1) as worker:
+                worker.submit(self.service.identity.logout,token).result(timeout=5)
+            return row
+        with patch.object(resources,"_locked",side_effect=revoke_after_lookup), \
+                patch.object(resources,"_probe") as probe:
+            reply=self.edit("check","runpod",1)
+        self.assertEqual(reply.status_code,428)
+        probe.assert_not_called()
+        self.assertNotIn(self.code,reply.text)
+
     def test_pair_report_expire_rotate_revoke_and_restart(self):
         self.assertEqual(self.send("sr_"+"a"*43).status_code,403)
         self.login()

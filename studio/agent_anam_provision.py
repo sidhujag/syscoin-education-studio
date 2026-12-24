@@ -339,8 +339,6 @@ def advance(client,candidate,*,application=None,factory=None,inspect_only=False)
 def own(agent,transport,*,distinguish_wait=False):
     """Reconcile only this actor's local approved capability/accepted renderer."""
     from . import agent_appearance, agent_local
-    if not transport:
-        return "idle"
     with agent.store() as db:
         if (not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_anam_account'").fetchone()
                 or db.execute("SELECT paused FROM person").fetchone()[0]):
@@ -351,6 +349,15 @@ def own(agent,transport,*,distinguish_wait=False):
         seat=(link["workspace"],link["reference"],link["id"],link["member"])
         epoch=db.execute("SELECT epoch FROM person").fetchone()[0]
         public=agent_anam_account.public(db)
+        origin=link["origin"]
+    if transport is None:
+        # Ordinary explicit slots do not receive an injected peer transport.
+        # Use the same original placed HTTPS association as signed mail and
+        # other native operations; never select a host from appearance data.
+        if not origin:
+            return "idle"
+        transport=agent_arrival._bound(agent_arrival.https(origin),
+                                     dict(workspace=seat[0],reference=seat[1]))
     client=agent_appearance.Client(agent,transport)
     saved=client.render_capabilities()
     # The ordinary signed read itself advances the wire serial. Compare

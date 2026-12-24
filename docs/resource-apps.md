@@ -41,7 +41,10 @@ a fresh request ID before each operation. Never include account secrets.
   Choose a method and call `preview` with its grant, permission ID, revision,
   target, method, arguments and purpose. Review the maximum cost. Send the
   identical fields plus the returned digest to `request` only after approval.
-- For **Worker hosts**, use `list` to select the host and grant. Send an offered
+- For **Worker hosts**, use `list` to select the host and grant. If the page
+  includes a nonempty `after`, pass it with the returned page `grant` to
+  `list` again to read the next complete host offers. A changed inventory
+  invalidates the continuation; start a fresh list. Send an offered
   method, arguments and purpose to `request`. A launch can submit applicants
   or queue invitations. The placement decision is separate.
 - For **Shared CPU**, use `status` to find a current grant with capacity. Call

@@ -14,6 +14,21 @@ from .agent import Agent
 
 def _members(fleet, args, slots, host):
     """Derive the audience from this operator's current configuration, never an incoming frame."""
+    children = {}
+    if host:
+        try:
+            from . import agent_hiring as team
+            parent = Agent(fleet.slot(host.parent))
+            team._parent(parent, host)
+            with parent.store() as db:
+                for row in team._slots(db):
+                    if (row["state"] == "placed" and row["slot"] not in slots
+                            and row["terms"] == team._terms(host) and host.grants):
+                        children[row["slot"]] = row
+        except Exception:
+            # A failed host cannot authorize its children or voice socket.
+            # Explicit independent slots still use their own local grants.
+            host, children = None, {}
     eligible = {name: None for name in slots if name not in args.pending and
                 (args.mail or args.mail_tools or args.participate != 0 or getattr(args, "live_route", None) or
                  host and name == host.parent)}
@@ -30,16 +45,8 @@ def _members(fleet, args, slots, host):
                         eligible[name]=None
             except (OSError,ValueError,agent_cloud.StoreError):
                 continue
-    if host:
-        from . import agent_hiring as team
-        parent = Agent(fleet.slot(host.parent))
-        team._parent(parent, host)
-        with parent.store() as db:
-            for row in team._slots(db):
-                if (row["state"] == "placed" and row["slot"] not in slots
-                        and row["terms"] == team._terms(host) and host.grants):
-                    eligible[row["slot"]] = row
-    return eligible
+    eligible.update(children)
+    return eligible, host
 
 
 def _answer(fleet, name, row, area, args, host, *, links=None):
@@ -146,31 +153,33 @@ class Inbox:
     def sync(self, fleet, args, slots, host):
         options = {}
         try:
-            seats = _members(fleet, args, slots, host)
+            seats, host = _members(fleet, args, slots, host)
             names = list(seats)
             if args.live_route:
                 names += [n for n in slots if n not in seats and n not in args.pending]
             for name in names:
-                child = seats.get(name)
-                caps = []
-                if child is not None:
-                    from . import agent_hiring as team
-                    try:
+                try:
+                    child = seats.get(name)
+                    caps = []
+                    if child is not None:
+                        from . import agent_hiring as team
                         parent = Agent(fleet.slot(host.parent))
                         team._start(team._child(fleet, parent, child), host, child)
-                    except Exception:
-                        continue
-                if child is not None or args.mail_tools or args.mail:
-                    caps.append("inbox")
-                    if child is not None or args.mail_tools:
-                        from . import agent_memory
-                        with Agent(fleet.slot(name)).store() as db:
-                            if agent_memory.settings(db):
-                                caps.append("context")
-                if (args.live_route or host and host.voice_socket and
-                        (host.parent == name or child is not None and dict(child).get("voice_socket"))):
-                    caps.append("voice")
-                options[name] = tuple(sorted(caps))
+                    if child is not None or args.mail_tools or args.mail:
+                        caps.append("inbox")
+                        if child is not None or args.mail_tools:
+                            from . import agent_memory
+                            with Agent(fleet.slot(name)).store() as db:
+                                if agent_memory.settings(db):
+                                    caps.append("context")
+                    if (args.live_route or host and host.voice_socket and
+                            (host.parent == name or child is not None and dict(child).get("voice_socket"))):
+                        caps.append("voice")
+                    options[name] = tuple(sorted(caps))
+                except Exception:
+                    # An unreadable actor loses only its own connection.
+                    # Other admitted calls and signed event streams remain live.
+                    continue
         except Exception:
             options = {}
         self.links.sync(fleet, list(options), capabilities=options)
@@ -191,7 +200,7 @@ class Inbox:
                             link = wire._link(db)
                             if not link or link["origin"] != plan.origin or link["state"] != "placed":
                                 args.pending.add(name)
-            seats = _members(fleet, args, slots, host)
+            seats, host = _members(fleet, args, slots, host)
 
             def advance(name):
                 try:

@@ -314,3 +314,83 @@ class Host(TestCase):
             self.assertEqual({e["reference"]:e["state"] for e in reviews},
                              {-peer["id"]:"failed",normal["id"]:"succeeded"})
         self.assertEqual(self.result(a,host,service.request["operation"])["state"],"failed")
+
+
+class Directory(TestCase):
+    def test_large_signed_host_inventory_pages_keep_complete_current_methods(self):
+        import os
+        from studio import sdk, org_arrivals, agent_shared, agent_store
+        from tests.test_peer_placement import Placement,PROFILE
+        from tests.independent_fixtures import place
+        p=Placement(); p.setUp()
+        self.addCleanup(p.doCleanups)
+        if os.getenv("STUDIO_TEST_PG_URL"):
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
+                p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        providers=[]
+        for i in range(21):
+            with p.db() as db:
+                code=org_arrivals.invite(db,p.now,batch=p.batch)
+            candidate=sdk.Client.create(p.root/f"provider{i}",p.exchange)
+            self.assertEqual(candidate.join(code,dict(PROFILE,name=f"Provider {i:02d}"))["state"],"submitted")
+            providers.append(candidate)
+        founder=Client(p.agent,p.exchange)
+        view=founder.placements()
+        refs={v["name"]:v["application"] for v in view["packet"]["applications"]}
+        placements=[place(refs[f"Provider {i:02d}"],manager="founder" if i in (0,10) else
+            refs[f"Provider {0 if i<10 else 10:02d}"],rank="manager" if i in (0,10) else "staff")
+            for i in range(21)]
+        self.assertEqual(founder.place(view,dict(placements=placements),operation="providers")["placed"],21)
+        requester=agent_arrival.public_key(p.agent)
+        methods=[dict(name=f"tool-{i:02d}",description="𠮷"*240) for i in range(16)]
+        def offer(i,version):
+            audience=[requester] if i<20 else [providers[i].public_key]
+            return providers[i].work.resource(dict(action="host_offer",label=f"Host {i}",audience=audience,
+                                              methods=methods,version=version))
+        expected=[offer(i,"a"*64)["host"] for i in range(20)]
+        invisible=offer(20,"a"*64)["host"]
+        pages=list(founder.host_pages(grant=founder.catalog()["resources"]["services"]))
+        self.assertGreater(len(pages),1)
+        received=[h for page in pages for h in page["hosts"]]
+        self.assertGreater(len(agent_store.encode(dict(hosts=received)).encode()),262144)
+        self.assertEqual([h["host"] for h in received],expected)
+        self.assertTrue(all(h["methods"]==methods for h in received))
+        self.assertTrue(all(len(agent_store.encode(page).encode())<17000 for page in pages))
+        self.assertNotIn(invisible,{h["host"] for h in received})
+        first=pages[0]
+        cursor=dict(grant=first["grant"],after=first["after"])
+        cold=Client(Agent(p.agent.path),p.exchange)
+        self.assertEqual(cold.hosts(**cursor),pages[1])
+        # An unrelated hidden provider's own offer does not change this list.
+        offer(20,"b"*64)
+        self.assertEqual(cold.hosts(**cursor),pages[1])
+        with self.assertRaises(ValueError):
+            providers[20].work.hosts(**cursor)
+        # Read failures stay visible to SDK callers; no partial list silently
+        # claims to be the complete inventory.
+        def lose(packet):
+            if packet["data"].get("action")=="hosts" and packet["data"].get("after"):
+                raise TimeoutError
+            return p.exchange(packet)
+        partial=Client(Agent(p.agent.path),lose).host_pages()
+        self.assertEqual(next(partial),first)
+        with self.assertRaises(TimeoutError):
+            next(partial)
+        menu=agent_shared.menu(p.agent,p.exchange)
+        self.assertEqual(sum(row.get("server","").startswith("Host ") for row in menu),20*16)
+        # A visible offer revision invalidates the original continuation and
+        # its old method grant, even when that host was on another page.
+        changed=offer(19,"b"*64)["host"]
+        with self.assertRaises(ValueError):
+            cold.hosts(**cursor)
+        fresh=[h for page in cold.host_pages() for h in page["hosts"]]
+        self.assertEqual([h["host"] for h in fresh],expected[:-1]+[changed])
+        old=received[-1]
+        with self.assertRaises(ValueError):
+            cold.resource(dict(action="host_request",host=old["host"],grant=old["grant"],
+                operation="stale-method",method=methods[0]["name"],purpose="Check original",arguments={}))
+        with p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],0)

@@ -87,7 +87,7 @@ def _sample(db, slot, rev, info, now, result, *, probe=None):
     return accepted
 
 
-def edit(service, data):
+def edit(service, data, *, authorize=None):
     from . import cloud_ssh
     slot,action,rev=(data.get(k) for k in ("slot","action","revision"))
     expected={"slot","action","revision"}
@@ -100,9 +100,13 @@ def edit(service, data):
     if set(data)!=expected | fields[action] or new and action=="update":
         raise ValueError("Check the server details.")
     with vault._database(service) as (pg,cipher):
+        vault._authorize(authorize)
         prev={} if new else _select(pg,cipher,slot,rev)
     if action=="identify":
-        return cloud_ssh.identity(data["host"])
+        vault._authorize(authorize)
+        result=cloud_ssh.identity(data["host"])
+        vault._authorize(authorize)
+        return result
     name=label(data["label"])
     if action=="connect":
         info=cloud_ssh.profile(data)
@@ -113,8 +117,10 @@ def edit(service, data):
         info={**prev,"unit":data["unit"],"jobs":data["jobs"]}
     info["label"]=name
     # No database lock during SSH. A replaced login cannot commit stale state.
+    vault._authorize(authorize)
     result=cloud_ssh.call(info)
     with vault._database(service) as (pg,cipher):
+        vault._authorize(authorize)
         if new:
             slot="server-"+secrets.token_hex(8)
         else:
@@ -131,7 +137,9 @@ def edit(service, data):
         with org_store.database(service.swarm.db_path,write=True) as db:
             org_fleet.configure(db,slot,rev+1,name,now)
             _sample(db,slot,rev+1,info,now,result)
-        return {**vault._report(service,pg,cipher),"selected":slot}
+        response={**vault._report(service,pg,cipher),"selected":slot}
+        vault._authorize(authorize)
+        return response
 
 
 def can_prepare(db, entry, item, now):
@@ -149,7 +157,7 @@ def can_prepare(db, entry, item, now):
     return True
 
 
-def prepare(service,data):
+def prepare(service,data,*,authorize=None):
     """Reserve one owner-confirmed download, never a job or a standing grant."""
     from . import cloud_ssh
     slot,rev,observed=(data.get(k) for k in ("slot","revision","observed"))
@@ -159,6 +167,7 @@ def prepare(service,data):
         raise ValueError("Confirm CPU setup for a current server.")
     swarm=service.swarm
     with vault._database(service) as (pg,cipher):
+        vault._authorize(authorize)
         info=_select(pg,cipher,slot,rev)
         if "private" not in info or info.get("jobs") is not True:
             raise Conflict("Choose a connected SSH server sharing spare CPU.")
@@ -179,7 +188,16 @@ def prepare(service,data):
             db.execute("""CREATE TABLE IF NOT EXISTS org_cpu_preparations(
                 slot TEXT PRIMARY KEY, started INTEGER NOT NULL)""")
             db.execute("INSERT OR REPLACE INTO org_cpu_preparations VALUES(?,?)",(slot,now))
+        vault._authorize(authorize)
     # Neither a workspace lock nor a connection to Postgres spans either call.
+    if authorize is not None and not authorize():
+        # No dispatch took place. Clear only our still-current reservation;
+        # any intervening probe/replacement keeps the ordinary bounded cooldown.
+        with vault._database(service):
+            with org_store.database(swarm.db_path,write=True) as db:
+                if org_fleet.current_probe(db,slot,rev,probe):
+                    db.execute("DELETE FROM org_cpu_preparations WHERE slot=? AND started=?",(slot,now))
+        raise PermissionError("Confirm your current owner session.")
     try:
         result=cloud_ssh.prepare(info)
     except (ValueError,OSError):
@@ -201,8 +219,17 @@ def prepare(service,data):
                     # Neither overlapping sample establishes current capacity.
                     probe=_withhold(db,slot,rev)
                     recheck=bool(result and not attempt and probe is not None)
+            if authorize is not None and not authorize():
+                # Settle the original attempt, not a new health probe or
+                # current inventory read under a withdrawn browser session.
+                return {"selected":slot,"preparation":state}
             if not recheck:
-                return {**vault._report(service,pg,cipher),"selected":slot,"preparation":state}
+                report=vault._report(service,pg,cipher)
+                if authorize is not None and not authorize():
+                    return {"selected":slot,"preparation":state}
+                return {**report,"selected":slot,"preparation":state}
+        if authorize is not None and not authorize():
+            return {"selected":slot,"preparation":"unconfirmed"}
         try:
             result=cloud_ssh.call(info,timeout=8)
         except (ValueError,OSError):

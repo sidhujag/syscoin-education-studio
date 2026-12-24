@@ -51,17 +51,26 @@ def _current(db, application, *, active=False):
             AND (?=0 OR state='active') ORDER BY revision DESC LIMIT 1""",(application,int(active))).fetchone()
 
 
-def _seat(db, actor):
+def _seats(db, actors):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrivals'").fetchone():
-        return None
+        return {}
     from . import cloud_assembly
     team=cloud_assembly.current(db)
     if not team:
-        return None
-    rows=db.execute("""SELECT a.* FROM org_arrivals a JOIN org_members m ON m.id=a.member
-                    WHERE a.member=? AND a.sponsor='' AND a.state='placed' AND m.active AND a.batch=?""",
-                     (actor,team["batch"])).fetchall()
-    return rows[0] if len(rows)==1 else None
+        return {}
+    seats, ambiguous = {}, set()
+    for row in db.execute("""SELECT a.* FROM org_arrivals a JOIN org_members m ON m.id=a.member
+                    WHERE a.member IN (SELECT value FROM json_each(?)) AND a.sponsor='' AND a.state='placed'
+                    AND m.active AND a.batch=?""", (encode(list(actors)),team["batch"])):
+        actor = row["member"]
+        if actor in seats:
+            ambiguous.add(actor)
+        seats[actor] = row
+    return {actor:row for actor,row in seats.items() if actor not in ambiguous}
+
+
+def _seat(db, actor):
+    return _seats(db,(actor,)).get(actor)
 
 
 def _view(db,row,now=None):
@@ -86,15 +95,37 @@ def portrait(db, actor):
     return ("a"+row["asset"]) if (row:=_current(db,seat["id"],active=True)) else ""
 
 
-def progress(db,actor):
-    if enabled() and (seat:=_seat(db,actor)):
-        row=_current(db,seat["id"])
-        if render:=rendering.view(db,row,int(__import__("time").time())):
-            if row["state"]=="active":
-                return "Agent-managed appearance" if render["state"]=="ready" else "Appearance renderer unavailable"
-            return {"requested":"Awaiting approved avatar","busy":"Waiting for avatar capacity",
-                    "unknown":"Awaiting provider confirmation","pending":"Registering avatar",
-                    "ready":"Awaiting activation","blocked":"Avatar setup blocked"}[render["state"]]
+def _progress(db,row,now):
+    if render:=rendering.view(db,row,now):
+        if row["state"]=="active":
+            return "Agent-managed appearance" if render["state"]=="ready" else "Appearance renderer unavailable"
+        return {"requested":"Awaiting approved avatar","busy":"Waiting for avatar capacity",
+                "unknown":"Awaiting provider confirmation","pending":"Registering avatar",
+                "ready":"Awaiting activation","blocked":"Avatar setup blocked"}[render["state"]]
+
+
+def portraits(db, actors):
+    """One current roster projection; never return an ambiguous or former seat."""
+    if not enabled() or not actors or not (seats:=_seats(db,actors)):
+        return {}
+    result={actor:("",None) for actor in seats}
+    if not _installed(db):
+        return result
+    members={seat["id"]:actor for actor,seat in seats.items()}
+    latest = "null AS job"
+    if rendering.installed(db):
+        latest = """(SELECT j.applicant FROM org_arrival_render_jobs j
+            WHERE j.applicant=p.applicant AND j.revision=p.revision) AS job"""
+    now=int(__import__("time").time())
+    for row in db.execute(f"""SELECT p.applicant,p.revision,p.state,active.asset,{latest}
+        FROM org_arrival_appearance p
+        LEFT JOIN org_arrival_appearance active ON active.applicant=p.applicant AND active.state='active'
+        WHERE p.applicant IN (SELECT value FROM json_each(?))
+        AND p.revision=(SELECT max(q.revision) FROM org_arrival_appearance q WHERE q.applicant=p.applicant)""",
+        (encode(list(members)),)):
+        result[members[row["applicant"]]]=(("a"+row["asset"]) if row["asset"] is not None else "",
+                                          _progress(db,row,now) if row["job"] is not None else None)
+    return result
 
 
 def binding(db, actor):

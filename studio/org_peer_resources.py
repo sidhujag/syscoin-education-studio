@@ -93,6 +93,30 @@ def _record(db, scope, resource, signed, purpose, summary, result, reference=0, 
     return row[0]
 
 
+def inventory_page(entries, grant, namespace, data, field, *, start=None):
+    """One signed snapshot of complete authorized resource descriptions."""
+    snapshot = digest([grant, namespace, entries])
+    after = data.get("after", "")
+    if (type(after) is not str or data.get("grant", grant) != grant
+            or after and data.get("grant") != grant):
+        raise store.Conflict(_CHANGED)
+    if start is None:
+        start = 0
+        if after:
+            start = next((i for i in range(1,len(entries)) if digest([snapshot,i])==after), None)
+            if start is None:
+                raise store.Conflict(_CHANGED)
+    page, size = [], 2
+    for i in range(start,len(entries)):
+        item = entries[i]
+        cost = len(encode(item).encode()) + int(bool(page))
+        if page and size+cost>16384:
+            return dict(grant=grant, **{field:page}, after=digest([snapshot,i]))
+        page.append(item)
+        size += cost
+    return dict(grant=grant, **{field:page}, after="")
+
+
 def _purpose(value):
     purpose = store.clean(value,240,"purpose")
     if "join1_" in purpose or purpose!=value:

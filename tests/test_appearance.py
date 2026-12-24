@@ -230,6 +230,60 @@ class Appearance(TestCase):
             agent_arrival.portrait(self.staff,self.team.exchange,choice="p01",previous="")
         self.assertEqual(self.aster.activate(candidate,application=self.application),result)
 
+    def test_roster_batch_keeps_active_face_latest_progress_and_exact_seats(self):
+        from studio import org_arrivals
+        self.team._large_chart_backend()
+        member=self.place()
+        first=self.client.propose(self.first,rights="synthetic",previous=0)
+        self.assertEqual(self.approve(first)["state"],"active")
+        self.worker_voice()
+        grant=dict(id="local",operator=agent_arrival.public_key(self.staff),
+                   organization="own-organization",voices=["voice"],models=["cara-4.1-express"],
+                   scope="worker",limit=3,expires=self.team.now+600)
+        self.declare(policy=grant)
+        next_face=self.client.propose(self.second,rights="synthetic",previous=1)
+        offered=next(r for r in self.aster.opportunities() if r["application"]==self.application)
+        choice,=offered["render_options"]
+        self.assertEqual(self.aster.review(next_face,application=self.application,
+                         decision="accept",renderer=choice)["state"],"accepted")
+        ids=[member,"coordinator","absent"]
+        def projection(db):
+            expected={actor:(code,org_appearance._progress(db,org_appearance._current(
+                          db,org_appearance._seat(db,actor)["id"]),self.team.now))
+                      for actor in ids if (code:=org_appearance.portrait(db,actor)) is not None}
+            self.assertEqual(org_appearance.portraits(db,ids),expected)
+            rows=[{"id":actor} for actor in ids]
+            org_portraits.members(db,rows)
+            for row in rows:
+                if row["id"] in expected:
+                    code,status=expected[row["id"]]
+                    self.assertEqual(row["portrait"],code)
+                    self.assertTrue(row["appearance_managed"])
+                    self.assertEqual(row.get("appearance_status"),status)
+                    self.assertLessEqual(row.keys(),{"id","portrait","appearance_managed","appearance_status"})
+                else:
+                    self.assertNotIn("appearance_managed",row)
+            return expected
+        with patch("time.time",return_value=self.team.now),self.team.db() as db:
+            result=projection(db)
+            self.assertEqual(result[member],("a"+first["asset"],"Awaiting approved avatar"))
+            # A revoked local renderer only changes the latest status, never the old active face.
+        self.declare()
+        with patch("time.time",return_value=self.team.now),self.team.db() as db:
+            self.assertEqual(projection(db)[member],("a"+first["asset"],"Avatar setup blocked"))
+            # Even if storage contains two placed rows, neither may convey this portrait.
+            org_arrivals.invite(db,self.team.now,batch=self.team.batch)
+            duplicate=db.execute("SELECT max(id) FROM org_arrivals").fetchone()[0]
+            db.execute("UPDATE org_arrivals SET member=?,state='placed',identity='ambiguous' WHERE id=?",
+                       (member,duplicate))
+            self.assertNotIn(member,projection(db))
+            db.execute("UPDATE org_arrivals SET state='left' WHERE id=?",(duplicate,))
+            self.assertIn(member,projection(db))
+            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?",(self.team.now,member))
+            self.assertNotIn(member,projection(db))
+        with patch.dict(os.environ,{"STUDIO_CANONICAL_APPEARANCE":"0"}),self.team.db() as db:
+            self.assertEqual(projection(db),{})
+
     def test_agent_proposal_beats_founder_fallback_and_revision(self):
         member=self.place()
         fallback=self.aster.propose(self.first,rights="licensed",previous=0,application=self.application)

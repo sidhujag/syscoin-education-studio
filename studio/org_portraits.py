@@ -70,12 +70,14 @@ def successor(db, actor, previous):
 def members(db, rows):
     portraits = _agents(db)
     from . import org_appearance
+    rows=list(rows)
+    managed=org_appearance.portraits(db,{person["id"] for person in rows})
     for person in rows:
-        code = org_appearance.portrait(db,person["id"])
-        if code is not None:
+        if person["id"] in managed:
+            code,status=managed[person["id"]]
             person["portrait"] = code
             person["appearance_managed"] = True
-            if status:=org_appearance.progress(db,person["id"]):
+            if status:
                 person["appearance_status"]=status
         elif code := portraits.get(person["id"]):
             person["portrait"] = code

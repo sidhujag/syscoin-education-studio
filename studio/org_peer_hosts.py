@@ -259,7 +259,9 @@ def exchange(db, now, row, data, signed):
     action=data["action"]
     confirming=action=="host_finish" and "outcome" in data
     fields="host id state outcome" if confirming else _FIELDS[action]
-    if (set(data)!={"action",*fields.split()} or "join1_" in encode(data)
+    allowed = (set(data)<={"action","grant","after"} if action=="hosts"
+               else set(data)=={"action",*fields.split()})
+    if (not allowed or "join1_" in encode(data)
             or "host" in data and not org_arrivals._hex(data["host"],64)):
         raise ValueError("Use the exact fields of one server operation.")
     _check(data)
@@ -289,7 +291,7 @@ def exchange(db, now, row, data, signed):
                 and next(_jobs(db, now, offer), None) is None)
         return dict(idle=idle)
     if action=="hosts":
-        return dict(hosts=list(offers(scope,row,binding)))
+        return uses.inventory_page(list(offers(scope,row,binding)),binding,"peer-hosts",data,"hosts")
     if action=="host_pull":
         if not offer or offer["provider"]!=row["id"]:
             raise store.Conflict(_CHANGED)

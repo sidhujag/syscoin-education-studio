@@ -137,6 +137,39 @@ def _connect(origin):
                   open_timeout=10, close_timeout=1, ping_interval=20, ping_timeout=20)
 
 
+def _connect_mailbox(key):
+    from websockets.asyncio.client import connect
+
+    class Direct(connect):
+        def process_redirect(self,exc):
+            return exc
+
+    # Provider-owned outbound connection; no public listener or shared key.
+    return Direct("wss://ws.agentmail.to/v0",additional_headers={"Authorization":"Bearer "+key},
+                  proxy=None,compression=None,logger=_QUIET,max_size=65536,
+                  open_timeout=10,close_timeout=1,ping_interval=20,ping_timeout=20)
+
+
+async def _mailbox_read(socket,inbox,wake):
+    """Provider payload is only a hint. Do not retain/forward its contents."""
+    import json
+    await socket.send(json.dumps(dict(type="subscribe",inbox_ids=[inbox],event_types=["message.received"])))
+    async with asyncio.timeout(10):
+        packet=json.loads(await socket.recv())
+        if (packet.get("type")!="subscribed" or packet.get("inbox_ids")!=[inbox]
+                or packet.get("pod_ids") or packet.get("event_types") not in (None,["message.received"])):
+            raise ValueError("Check mailbox subscription.")
+    wake()
+    while True:
+        packet=json.loads(await socket.recv())
+        if packet.get("type")=="error":
+            raise ValueError("Check mailbox subscription.")
+        if (packet.get("type")=="event" and packet.get("event_type")=="message.received"
+                and isinstance(packet.get("message"),dict) and packet["message"].get("inbox_id")==inbox):
+            wake()
+        packet=None
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class Mail:
     """A single signed inbox view. Never retain the agent, store, or private key."""
@@ -273,6 +306,7 @@ class Connections:
         self._started = threading.Event()
         self._thread = threading.Thread(target=self._run, name="Studio connections", daemon=True)
         self._slots = {}
+        self._mailboxes = {}
         self._sessions = {}
         self._tasks = set()
 
@@ -294,6 +328,7 @@ class Connections:
         self._started.set()
         await self._stop.wait()
         await self._sync({})
+        await self._sync_mailboxes({})
         await asyncio.gather(*self._tasks, return_exceptions=True)
 
     def sync(self, fleet, slots, *, capabilities=None):
@@ -310,6 +345,47 @@ class Connections:
                 # Missing, paused, departed and unreadable slots lose the stream.
                 continue
         self.activate(links)
+
+    def mailboxes(self,fleet,slots):
+        """Use the same I/O thread for optional agent-owned provider hints."""
+        from .agent import Agent
+        from . import agent_mailbox
+        links={}
+        for slot in dict.fromkeys(slots):
+            try:
+                links[slot]=agent_mailbox.socket_settings(Agent(fleet.slot(slot)))
+            except Exception:
+                continue
+        asyncio.run_coroutine_threadsafe(self._sync_mailboxes(links),self._loop).result()
+
+    async def _sync_mailboxes(self,links):
+        for slot,(settings,task) in list(self._mailboxes.items()):
+            if links.get(slot)!=settings:
+                task.cancel()
+                del self._mailboxes[slot]
+        for slot,settings in links.items():
+            if slot not in self._mailboxes:
+                task=asyncio.create_task(self._listen_mailbox(slot,settings))
+                self._mailboxes[slot]=(settings,task)
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
+
+    async def _listen_mailbox(self,slot,settings):
+        delay=1
+        current=(settings,asyncio.current_task())
+        while self._mailboxes.get(slot)==current:
+            started=self._loop.time()
+            try:
+                async with _connect_mailbox(settings.key) as socket:
+                    await _mailbox_read(socket,settings.inbox,lambda:self.wake(slot,"personal-mail"))
+            except Exception:
+                pass  # No provider errors, mail bodies, or keys go to logs.
+            if self._mailboxes.get(slot)!=current:
+                return
+            if self._loop.time()-started>=60:
+                delay=1
+            await asyncio.sleep(delay*random.uniform(1,1.2))
+            delay=min(60,delay*2)
 
     def activate(self, links):
         """Replace the set of signed placements without keeping a database open."""

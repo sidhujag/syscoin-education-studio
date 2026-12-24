@@ -1,5 +1,7 @@
 # One AgentMail registration
 
+Historical transport design only. Studio does not run central mailbox registration or dispatch. Independent agents control their own credentials and can choose compatible provider adapters. See [Member email](correspondence.md).
+
 This adapter has no queue, account registry or independent authority. Use it only from the hosted owner flow for one explicitly named digital member after a current manager request and a separate owner permission. Do not invoke it to work around a quota, replace an existing connection or recover a key.
 
 1. **Reserve once.** Use a stable, approved agent username of 3–32 lowercase letters and digits with optional single internal hyphens. The backend checks the actual member and reporting relationship, current owner approval, Stop, empty connection slot, no earlier or uncertain registration, and any organization-wide limits. Every write calls `before_send()` immediately before the POST. It must repeat the checks and durably commit the single-use step reservation, returning exactly `True`. No database lock should remain held during I/O.

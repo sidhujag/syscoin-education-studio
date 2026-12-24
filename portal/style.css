@@ -200,12 +200,6 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
 #resource-body>div>label{display:block;margin:19px 0 6px}
 #resource-status{color:var(--mint)}
-#mail-signup{margin:14px 0;padding:12px 0;border-block:1px solid var(--hair)}
-#mail-signup[open]:not([hidden])+#compute{display:none}
-#mail-signup summary{font-size:16px}
-#mail-signup p,#mail-signup button{margin-top:10px}
-#signup-field{display:block;margin-top:10px}
-#signup-entry{margin-top:5px}
 #project-accounts{margin:12px 0;border-block:1px solid var(--hair)}
 #project-accounts[open]{padding-bottom:18px}
 #project-accounts>summary{padding-block:12px}
@@ -361,7 +355,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #meet-dismiss{flex:none;white-space:nowrap}
 #meet-warning{min-width:0;overflow-wrap:anywhere}
 #meet-warning,#former-note{color:#eccb85}
-#detail.former :is(#send button,#emoji-tray,#mentions,.reply-action){display:none}
+#detail.former :is(#send button,#emoji-tray,#mentions,.reply-action,.correction-action){display:none}
 #detail.former #draft{grid-column:1/-1}
 #meet-bar{display:grid;grid-template-columns:minmax(0,1fr) 62px 62px;gap:6px}
 #meet-status{min-width:0;overflow-wrap:anywhere;color:var(--mint)}
@@ -396,8 +390,10 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .mine .message-head{justify-content:flex-end}
 .message-head strong{color:#b3d4c5;font-weight:550}
 .message-head time{font-size:11px}
-.reply-action{background:none;border:0;font-size:17px;line-height:1;padding:4px 6px;color:var(--muted)}
-@media(hover:hover){.reply-action{opacity:0}article:hover .reply-action,.reply-action:focus-visible{opacity:1}}
+:is(.reply-action,.correction-action){background:none;border:0;font-size:17px;line-height:1;padding:4px 6px;color:var(--muted)}
+@media(hover:hover){:is(.reply-action,.correction-action){opacity:0}article:hover :is(.reply-action,.correction-action),:is(.reply-action,.correction-action):focus-visible{opacity:1}}
+.correction-action{font-size:12px}
+.correction-reference{background:none;border:0;color:var(--mint);padding:4px 0;font-size:12px;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 .bubble{font-size:16px;line-height:1.52;overflow-wrap:anywhere}
 .mine .bubble{background:#244539;border-radius:20px 20px 5px 20px;padding:10px 15px}
 .bubble a.citation{font-weight:400;color:var(--mint);text-underline-offset:2px}
@@ -1058,7 +1054,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 }
 @media(hover:none){
  .message-post .message-head button:first-of-type{margin-left:auto}
- #messages .message-post :is(.reply-action,.link-to-task,.thread-open){
+ #messages .message-post :is(.reply-action,.correction-action,.link-to-task,.thread-open){
   display:inline-flex;align-items:center;justify-content:center;width:30px;min-height:32px;
   margin-block:-4px;padding:0;color:#8a9f96;line-height:1}
  #messages .message-post .thread-open{gap:0;font-size:0}

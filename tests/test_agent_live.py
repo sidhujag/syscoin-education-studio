@@ -90,7 +90,7 @@ class Live(TestCase):
         sent = [m for m in self.f.sent if "ticket" in m["data"]]
         self.assertEqual([(m["action"], m["data"]) for m in sent], [("voice", {"ticket": call.ticket})])
         [receipt], [run] = self.rows(), self.rows("agent_model_runs")
-        self.assertEqual((receipt["state"], receipt["seconds"], receipt["final"]), ("ended", 25, 1))
+        self.assertEqual((receipt["state"], receipt["seconds"], receipt["final"]), ("ended", None, 0))
         self.assertEqual((run["state"], run["cost"], run["dispatches"]), ("completed", None, 1))
         self.assertFalse(call.current())
         self.assertTrue(self.reserve().current())
@@ -513,12 +513,12 @@ class Live(TestCase):
         self.outside(call.ticket, state="live", seconds=37)
         self.now += 1799
         self.assertEqual(live.reconcile(self.agent, self.f.send), 0)
-        self.assertEqual(self.rows()[0]["seconds"], 37)
+        self.assertIsNone(self.rows()[0]["seconds"])
         with self.f.db() as db:
             db.execute("UPDATE org_calls SET status='ended',live_seconds=38")
         self.now += 60
         self.assertEqual(live.reconcile(Agent(self.agent.path), self.f.send), 1)
-        self.assertEqual(self.rows()[0]["seconds"], 38)
+        self.assertIsNone(self.rows()[0]["seconds"])
 
     def test_lost_private_observation_does_not_incur_another_admission(self):
         call = self.open()

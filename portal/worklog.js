@@ -159,6 +159,7 @@ function browser({root,api,name,openChat,current,changed}){
       go.dataset.source=m.thread+":"+m.id;
       const by=node("div","task-byline");
       by.append(node("strong","",m.title),time(m.created_at,now));
+      if(m.superseded_by||m.superseded)by.append(node("small","","Amended · historical discussion"));
       go.append(by,node("span","task-sample",display(names,m.member_id)+" · "+m.body));
       row.append(go);
       if(m.explicit){

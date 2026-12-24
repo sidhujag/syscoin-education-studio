@@ -75,20 +75,6 @@ class History(TestCase):
         self.assertEqual(self.ids(person="Bob", actor=self.ada), [])
         self.assertEqual(self.ids(direct_only=True, person=self.ada), [])
 
-    def test_correction_supersedes_original_and_its_answer_even_on_an_older_page(self):
-        old = self.dm("The Cypress budget is 0.250 SYS.")
-        source = self.f.request(self.f.bob, old)
-        answer = self.f.call(self.f.bob, "deliver", dict(source, body="Cypress has 0.250 SYS."))["event"]
-        self.assertEqual(self.ids("Cypress"), [answer, old])
-        update = self.dm("Use 0.125 SYS instead.", reply_to=old)
-        self.assertEqual(self.ids("Cypress"), [update])
-        self.assertEqual(self.ids(before=update), [])
-        self.assertEqual(self.ids(exclude=update), [])
-        self.assertNotIn("0.250", str(self.page()))
-        current = self.dm("The Cypress budget is now 0.075 SYS.")
-        store.init(self.p.path, self.p.now)
-        self.assertEqual(self.ids("Cypress"), [current])
-        self.assertEqual(self.ids("0.125"), [])
 
     def test_group_membership_and_author_filter_even_for_coordinator(self):
         room = self.room()
@@ -110,79 +96,9 @@ class History(TestCase):
         self.assertEqual(self.ids(group=str(room), person=self.ada), [])
         self.assertEqual(self.ids(group=str(room), direct_only=True), [])
 
-    def test_buried_technical_amendment_rechecked_on_read_only_upgrade_and_first_write(self):
-        from studio import org_continuity, org_dialogue_index as index
-        old = self.dm("Token metadata covers 12 fields.")
-        original = self.f.request(self.f.bob, old)
-        self.f.call(self.f.bob, "deliver", dict(original, body="I will check the 12 fields."))
-        for i in range(14):
-            self.dm(f"Is the opening slide {i} ready?")
-        latest = self.dm("Correction, token metadata covers 14 fields.", reply_to=old)
-        for i in range(14):
-            self.dm(f"Is the demo {i} ready?")
-        def verify():
-            self.assertEqual(self.ids("token metadata",person="owner"),[latest])
-            self.assertEqual(self.ids("12 fields",before=latest),[])
-            self.assertEqual(self.ids("12 fields",direction="sent"),[])
-            with self.p.db() as db:
-                visible,_ = org_continuity.lookup(db,self.bob,self.p.now,f"@dialogue:dm:{old}",direct=True)
-                self.assertEqual(visible,[])
-        verify()
-        with self.p.db() as db:
-            db.execute("DELETE FROM org_dialogue_terms WHERE tag IN (?,?)",
-                       (index._tag(self.bob,"participant:ready"),index._tag(self.bob,f"participant:r:{old}")))
-        verify()
-        self.dm("Remember the new slide schedule.")
-        with self.p.db() as db:
-            self.assertTrue(index._indexed(db,self.bob,participant=True))
-        verify()
 
-    def test_restatement_of_a_technical_field_after_the_owner_messages_leave_the_window(self):
-        for i in range(14):
-            self.dm(f"Was request {i} sent?")
-        old = self.dm("The token supply is 80 SYS.")
-        new = self.dm("The token supply is 92 SYS.")
-        for i in range(14):
-            self.dm(f"Is the build for test {i} available?")
-        self.assertEqual(self.ids("token supply"),[new])
-        self.assertEqual(self.ids("supply",before=new),[])
-        self.assertNotIn(old,self.ids("80 SYS"))
 
-    def test_separate_correction_keeps_old_sent_and_received_lookups_invalid_after_restart(self):
-        from studio import agent_history
-        f = self.f
-        def exchange(question,answer):
-            event = self.dm(question)
-            f.call(f.bob,"deliver",dict(f.request(f.bob,event),body=answer))
-        exchange("Token metadata covers 12 fields.","I will check all 12 fields.")
-        ask = f.ask(f.bob,"Which fields should we test?")
-        receipts = []
-        for direction in ("sent","received"):
-            lookup = agent_history.selector("12 fields",person="owner",direction=direction)
-            page,delivery = f.read(f.bob,ask,lookup)
-            self.assertEqual(len(page["items"]),1)
-            receipts.append(delivery)
-        exchange("Correction, token metadata covers 14 fields.","I will check all 14 fields.")
-        self.assertFalse(self.ids("12 fields"))
-        for i in range(8):
-            exchange(f"Is slide {i} ready?",f"Slide {i} is ready.")
-        store.init(self.p.path,self.p.now)
-        self.assertFalse(self.ids("12 fields"))
-        self.assertEqual(len(self.ids("14 fields")),2)
-        for reply in receipts:
-            self.assertRaises(ValueError,f.call,f.bob,"deliver",dict(reply,body="Test all 12 fields."))
 
-    def test_unquoted_change_distinguishes_two_technical_subjects_beyond_the_window(self):
-        other = self.dm("Token metadata displays 8 languages.")
-        old = self.dm("Token metadata covers 12 fields.")
-        for i in range(15):
-            self.dm(f"Can you review slide {i}?")
-        new = self.dm("Correction, token metadata covers 14 fields.")
-        for i in range(15):
-            self.dm(f"Is chart {i} ready?")
-        self.assertEqual(self.ids("token metadata"),[new,other])
-        self.assertNotIn(old,self.ids("12 fields"))
-        self.assertEqual(self.ids("languages"),[other])
 
     def test_never_inherit_a_technical_subject_from_a_private_or_other_member_message(self):
         old = self.dm("My private token metadata is 117.")

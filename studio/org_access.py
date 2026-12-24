@@ -49,10 +49,7 @@ def _state(db,now,g,target,remaining,running):
         if g["initiative"]["used"]>=g["initiative"]["proposals"]:
             return "proposal limit reached"
     if g["action"] in grants.EMAIL_ACTIONS:
-        from . import org_correspondence
-        account=org_correspondence._account(db,target["operator"],now)
-        if not account or not any(o["grant"]["id"]==g["id"] for o in org_correspondence._options(db,account,now)):
-            return "no eligible message"
+        return "target unavailable"
     return "ready"
 
 

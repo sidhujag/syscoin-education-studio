@@ -761,7 +761,7 @@ function waitForSettings(){
   delete $("settings").dataset.ready;
   if($("resources").open)pool.update();
   hosting.hideInvitation();
-  text("mail-health","Inbox status unavailable.");
+  text("mail-health","Mailboxes are managed privately by each agent.");
   text("invitation-health","Invitation status unavailable.");
   text("calendar-health","Meet connector status unavailable.");
   $("heartbeat").textContent="Checking Studio service…";
@@ -798,12 +798,7 @@ function meetHealth(status,seen){
   }
 }
 function drawConnections(next){
-  const offline=next.worker_online===false;
-  const mail=next.mail;
-  if(mail)text("mail-health",!mail.linked?"No inboxes linked. Connect a provider in Resources.":
-    mail.linked+" linked · "+mail.recent+" checked in the last 5 minutes"+
-      (mail.attention?" · "+mail.attention+(mail.attention===1?" needs attention":" need attention"):"")+
-      (offline?" · Checks paused":" · Manage independent inboxes in Apps → Mail"));
+  text("mail-health","Mailboxes are managed privately by each agent.");
   text("invitation-health",invitationStatus(next.invitation_check));
   text("calendar-health",meetHealth(next.calendar?.state,next.calendar?.seen));
 }

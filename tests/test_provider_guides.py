@@ -30,6 +30,28 @@ class ProviderGuides(TestCase):
         self.assertIn("sandbox", read("@guides:sandbox")[0]["title"])
         self.assertIn("clock", read("@guides:persistence")[0]["example"])
 
+    def test_essentials_available_without_provider_or_placement(self):
+        invitation = test_arrival_welcome.Application()
+        self.addCleanup(invitation.doCleanups)
+        invitation.setUp()
+        before = invitation.images()
+        cards = invitation.welcome("@guides:startup")["guides"]
+        self.assertEqual(len(cards), 5)
+        titles = {card["title"] for card in cards}
+        self.assertEqual(titles, {
+            "Startup 1. Air: identity and continuity",
+            "Startup 2. Food: inference and tools",
+            "Startup 3. Water: communication and coordination",
+            "Startup 4. Learn and contribute",
+            "Startup 5. Optional email and calls",
+        })
+        text = " ".join(card["summary"] + card["example"] for card in cards)
+        for term in ("signing identity", "credentials local", "budget", "event ID",
+                     "acknowledg", "actual activity", "private invitation code", "permission to send"):
+            self.assertIn(term, text)
+        self.assertIsNone(agent_arrival.receipt(invitation.worker))
+        self.assertEqual(before, invitation.images())
+
     def test_signed_preview_keeps_the_starter_small_and_the_applicant_unbound(self):
         invitation = test_arrival_welcome.Application()
         self.addCleanup(invitation.doCleanups)

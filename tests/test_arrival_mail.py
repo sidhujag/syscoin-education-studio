@@ -142,7 +142,7 @@ class Mail(TestCase):
         with self.agent.store(write=True) as db:
             agent_inference.grant(db, self.agent.actor, route="llama:test", private=True)
         def amend(*args, **kwargs):
-            self.owner("Use 0.125 SYS instead.", reply_to=original)
+            self.owner("Use 0.125 SYS instead.", reply_to=original, supersedes=original)
             return "The budget is 0.250 SYS.", (4, 7)
         with patch.object(agent_models, "complete", side_effect=amend):
             self.assertEqual(mail.run_one(self.agent, self.exchange, route="llama:test")["state"], "held")
@@ -252,9 +252,30 @@ class Mail(TestCase):
         inbox = self.messages()
         self.assertEqual([m["id"] for m in inbox], [check])
         self.assertNotIn("Cypress", str(inbox))
-        self.owner("Use 0.125 SYS instead.", member_id="engineering", reply_to=original)
+        self.owner("Use 0.125 SYS instead.", member_id="engineering", reply_to=original, supersedes=original)
         self.assertRaises(ValueError, mail.deliver, self.agent, check, "First chart", self.exchange)
         self.assertEqual(self.messages(), [])
+
+    def test_nested_private_origin_correction_retires_pending_and_receipt(self):
+        original = self.owner("Secret Cypress budget is 0.250 SYS.", member_id="engineering")
+        with store.database(self.path, write=True) as db:
+            upstream = store.event(db, self.now, "engineering", "handoff", "Budget", "First question?",
+                                   peer="coordinator", notify=True)
+            org_replies._save(db, upstream, "coordinator", None, {"event": original})
+            check = store.event(db, self.now, "coordinator", "handoff", "Chart", "Which chart?",
+                                peer=self.actor, notify=True)
+            org_replies._save(db, check, self.actor, None, {"event": upstream})
+        self.assertEqual([m["id"] for m in self.messages()], [check])
+        self.assertNotIn("Cypress", str(self.messages()))
+        result = mail.deliver(self.agent, check, "First chart", self.exchange)["result"]["event"]
+        with store.database(self.path) as db:
+            self.assertIn(check, [r["event"] for r in org_replies.pending(db, self.now, actor="coordinator")])
+        self.owner("Use 0.125 SYS instead.", member_id="engineering", supersedes=original)
+        with store.database(self.path) as db:
+            self.assertNotIn(check, [r["event"] for r in org_replies.pending(db, self.now, actor="coordinator")])
+            self.assertEqual(db.execute("SELECT answer FROM org_chat_routes WHERE event=?", (check,)).fetchone()[0], result)
+        self.assertRaises(ValueError, mail.deliver, self.agent, check, "First chart", self.exchange)
+        self.assertNotIn("Cypress", str(self.requests))
 
     def test_no_new_destination_after_leave_and_rejoin_during_inference(self):
         self.owner()

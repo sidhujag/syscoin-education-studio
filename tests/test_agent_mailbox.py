@@ -1,0 +1,413 @@
+"""Local assigned mailbox: real sealed-slot fixture, synthetic provider transport."""
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_mailbox as local, agent_cloud, client_agentmail as org_mail, agent_local
+from tests import test_agent_live as fixture
+
+
+KEY="am_us_scoped_test_fixture_123456"
+INBOX="worker@agentmail.to"
+KEY_ID="key-1"
+PURPOSE="Respond to approved build correspondence"
+CONTACT="maintainer@example.org"
+
+
+class Mailbox(TestCase):
+    def setUp(self):
+        self.f=fixture.Live()
+        self.f.setUp()
+        self.addCleanup(self.f.doCleanups)
+        self.agent=self.f.agent
+        self.meta=dict(type="bearer",api_key_id=KEY_ID,inbox_id=INBOX,prefix=KEY[:12],
+                       permissions={k:True for k in (*local._BASE,"message_send")})
+        self.requests=[]
+        self.listed=[dict(inbox_id=INBOX,email=INBOX,status="active")]
+        self.sent=[]
+        self.lost=False
+        self.change=None
+        self.candidate=None
+        self.native=None
+        self.enterContext(patch.object(org_mail,"_request",side_effect=self.provider))
+        self.enterContext(patch.object(agent_local,"now",side_effect=lambda:self.f.now))
+
+    def provider(self,host,key,path,*,params=None,body=None,before_send=None):
+        self.assertEqual(host,org_mail.HOST)
+        self.assertEqual(key,KEY)
+        self.requests.append(path)
+        if path=="/v0/inboxes":
+            return dict(inboxes=self.listed)
+        if path=="/v0/auth/me":
+            data=dict(scope_type="inbox",scope_id=self.meta["inbox_id"],inbox_id=self.meta["inbox_id"],
+                      api_key_id=self.meta["api_key_id"],permissions=[k for k,v in self.meta["permissions"].items() if v])
+            if self.meta.get("personal"):
+                data.update(scope_type="organization",scope_id="self-org",organization_id="self-org")
+            return data
+        if path.endswith("/messages"):
+            return dict(messages=[self.native] if self.native else [])
+        if path.endswith("/messages/native"):
+            return self.native
+        if path.endswith("/messages/sent-lost"):
+            return self.candidate
+        if path.endswith("/send") or path.endswith("/reply"):
+            if self.change:
+                self.change()
+            before_send()
+            self.sent.append(body)
+            if self.lost:
+                raise OSError("simulated lost response")
+            return dict(message_id="sent-1",thread_id="thread-1",inbox_id=INBOX)
+        return dict(inbox_id=INBOX,email=INBOX,status="active")
+
+    def configure(self,**changes):
+        options=dict(inbox=INBOX,key_id=KEY_ID,address=INBOX,value=KEY,purpose=PURPOSE,
+                     recipients=[CONTACT],daily=1,confirmed=True,included=True,history_reviewed=True)
+        return local.configure(self.agent,"mail",**dict(options,**changes))
+
+    def send(self,operation="first",**changes):
+        fields=dict(purpose=PURPOSE,to=CONTACT,subject="Build",text="The build passed.")
+        return self.agent.mailbox.send(operation,**dict(fields,**changes))
+
+    def test_exact_scope_standing_read_send_and_no_replay(self):
+        self.configure()
+        self.assertEqual(self.agent.mailbox.read(purpose=PURPOSE)["items"],[])
+        self.assertEqual(self.send()["state"],"accepted")
+        self.assertEqual(self.send()["state"],"accepted")
+        self.assertEqual(len(self.sent),1)
+        with self.assertRaises(ValueError):
+            self.send("another")
+        with self.assertRaises(ValueError):
+            self.send(text="Different message")
+        with self.assertRaises(ValueError):
+            self.send("other",to="elsewhere@example.org")
+        self.f.now+=86401
+        self.assertEqual(self.send("tomorrow")["state"],"accepted")
+        self.assertEqual(len(self.sent),2)
+        self.assertNotIn(KEY,str(self.agent.mailbox.status()))
+        self.assertNotIn(KEY,str(self.agent.mailbox.receipt("first")))
+
+    def test_wrong_scope_and_unrestricted_key_rejected_before_store(self):
+        self.meta["inbox_id"]="other@agentmail.to"
+        with self.assertRaises(ValueError):
+            self.configure()
+        self.meta["inbox_id"]=INBOX
+        self.meta["permissions"]["api_key_create"]=True
+        with self.assertRaises(ValueError):
+            self.configure()
+        self.meta["permissions"].pop("api_key_create")
+        self.meta["api_key_id"]="different-key-id"
+        with self.assertRaises(ValueError):
+            self.configure()
+        with self.agent.store() as db:
+            self.assertFalse(agent_cloud._read(db,"mail","agentmail"))
+
+    def test_uncertain_send_holds_new_request_across_same_mailbox_reconfiguration(self):
+        self.configure()
+        self.lost=True
+        self.assertEqual(self.send()["state"],"unknown")
+        self.assertEqual(self.send()["state"],"unknown")
+        self.configure(replace=True)
+        with self.assertRaises(ValueError):
+            self.send("later")
+        self.assertEqual(len(self.sent),1)
+
+    def test_positive_original_provider_receipt_recovers_without_sending(self):
+        self.configure()
+        self.lost=True
+        self.assertEqual(self.send()["state"],"unknown")
+        self.candidate=dict(inbox_id=INBOX,message_id="sent-lost",labels=["sent"],to=[CONTACT],
+                            subject="Build",text="The build passed.",timestamp=self.f.now,**{"from":INBOX})
+        fields=dict(purpose=PURPOSE,to=CONTACT,subject="Build",text="The build passed.",
+                    candidate="sent-lost",confirmed=True)
+        self.candidate["to"]=["other@example.org"]
+        with self.assertRaises(ValueError):
+            self.agent.mailbox.recover("first",**fields)
+        self.candidate["to"]=[CONTACT]
+        self.assertEqual(self.agent.mailbox.recover("first",**fields)["state"],"accepted")
+        self.assertEqual(self.send()["state"],"accepted")
+        self.assertEqual(len(self.sent),1)
+
+    def test_local_stop_at_dispatch_prevents_send(self):
+        self.configure()
+        self.change=self.agent.mailbox.stop
+        self.assertEqual(self.send()["state"],"refused")  # known local refusal before dispatch
+        self.assertEqual(self.sent,[])
+        with self.assertRaises(ValueError):
+            self.agent.mailbox.read(purpose=PURPOSE)
+
+    def test_read_only_account_cannot_send_and_stale_seat_cannot_read(self):
+        self.meta["permissions"].pop("message_send")
+        self.configure(recipients=[],daily=0,placement_bound=True)
+        self.assertEqual(self.agent.mailbox.read(purpose=PURPOSE)["items"],[])
+        with self.assertRaises(ValueError):
+            self.send()
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE arrival_link SET reference='changed'")
+        with self.assertRaises(ValueError):
+            self.agent.mailbox.read(purpose=PURPOSE)
+        self.assertFalse(self.sent)
+
+    def test_sender_optout_record_cannot_be_lost_on_reapproval(self):
+        self.configure()
+        from studio import org_outbound
+        row=dict(id="optout",at=self.f.now,redacted=True,sender="",title="Private",text="Withheld",
+                 _optout=org_outbound._hash(INBOX,CONTACT))
+        with patch.object(org_mail,"read",return_value=dict(account_id=INBOX,handle=INBOX,items=[row])):
+            self.agent.mailbox.read(purpose=PURPOSE)
+        self.configure(replace=True)
+        with self.assertRaises(ValueError):
+            self.send()
+        self.assertFalse(self.sent)
+
+    def test_worker_polls_locally_without_inference_then_explicit_attention(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from studio import agent_inference,agent_models,agent_observation_turn,agent_cloud
+        self.meta["permissions"].pop("api_key_read")  # Aster's actual three-name effective scope.
+        self.configure(recipients=[],daily=0)  # Optional provider send bit does not widen local policy.
+        self.f.now+=1
+        body="Jasper build finished."
+        incoming=dict(id="native-message",source="a"*64,at=self.f.now,redacted=False,
+                      sender=CONTACT,title="Review complete",text=body)
+        sent_before=len(self.f.f.sent)
+        path=self.agent.path
+        class Fleet(agent_cloud.Fleet):
+            def slot(_,name): return path
+        route="llama:mail-attention"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        with patch.object(org_mail,"read",return_value=dict(account_id=INBOX,handle=INBOX,items=[incoming])) as read, \
+             patch.object(agent_models,"complete") as model, \
+             patch("studio.agent_peer_work.advance",return_value="idle"), \
+             patch("studio.agent_placement.idle",return_value="idle"), \
+             patch("studio.agent_anam_provision.coordinator",return_value="idle"), \
+             patch("studio.agent_initiative.idle",return_value="idle"):
+            fleet=Fleet(None,None)
+            self.assertEqual(fleet.tick(["agent"])["agent"],"idle")
+            self.assertEqual(read.call_count,1)
+            model.assert_not_called()
+            self.f.now+=121
+            self.assertEqual(fleet.tick(["agent"])["agent"],"idle")
+            with self.agent.store() as db:
+                self.assertEqual(len(local.pending(db,self.agent)),1)
+            self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+                         observation_sources=["personal_mail"],observation_wake=True))
+            def decide(route,prompt,**kw):
+                packet=json.loads(prompt)
+                self.assertEqual(packet["local_observations"][0]["text"],body)
+                self.assertNotIn(CONTACT,prompt)
+                return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                    consider=[dict(id=packet["local_observations"][0]["id"],retain=True)])),(40,12)
+            model.side_effect=decide
+            self.assertEqual(agent_observation_turn.wake(self.agent),"ready")
+            self.assertEqual(self.agent.run()["state"],"completed")
+            self.assertEqual(model.call_count,1)
+            self.assertEqual(agent_observation_turn.wake(self.agent),"idle")
+            with self.agent.store() as db:
+                self.assertFalse(local.pending(db,self.agent))
+            with TemporaryDirectory() as directory:
+                archive=Path(directory)/"copy"
+                self.agent.export(archive)
+                self.assertNotIn(body,archive.read_text())
+        self.assertFalse(any(body in str(m) for m in self.f.f.sent[sent_before:]))
+        self.assertFalse(self.sent)
+
+    def test_explicit_model_reply_is_isolated_and_not_a_portable_draft(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from studio import agent_inference,agent_models,agent_observation_turn
+        self.configure(recipients=[],reply_inbound=True,daily=1)
+        self.f.now+=1
+        # Standing authenticated inbound reply permits no unsolicited sends.
+        with self.assertRaises(ValueError):
+            self.send()
+        reply="The next example uses Juniper."
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
+                         labels=["received"],to=[INBOX],subject="Build question",text="Which example applies here?",
+                         authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
+        self.assertEqual(self.agent.mailbox.poll(),"observed")
+        route="llama:reply-attention"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+                         observation_sources=["personal_mail"],observation_wake=True))
+        self.assertEqual(agent_observation_turn.wake(self.agent),"ready")
+        self.agent.memory(enabled=True,profile="Sensitive notebook profile.")
+        def choose(route,prompt,**kw):
+            data=json.loads(prompt)
+            self.assertNotIn("Sensitive notebook profile.",prompt)
+            self.assertNotIn(CONTACT,prompt)
+            item,=data["local_observations"]
+            self.assertTrue(item["reply_allowed"])
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=item["id"],retain=True)],mail_reply=dict(id=item["id"],text=reply))),(40,12)
+        with patch.object(agent_models,"complete",side_effect=choose):
+            self.assertEqual(self.agent.run()["state"],"completed")
+        self.assertFalse(self.sent)
+        with self.agent.store() as db:
+            row=db.execute("SELECT body,state FROM personal_mail_replies").fetchone()
+            self.assertEqual(tuple(row),(reply,"ready"))
+            self.assertNotIn(reply,str([tuple(r) for r in db.execute("SELECT text,proposed FROM agent_model_runs")]))
+        with TemporaryDirectory() as directory:
+            archive=Path(directory)/"copy"
+            self.agent.export(archive)
+            self.assertNotIn(reply,archive.read_text())
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"accepted")
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual(self.sent[0]["to"],[CONTACT])
+        self.assertEqual(self.sent[0]["text"],reply)
+        self.assertFalse(any(reply in str(m) for m in self.f.f.sent))
+
+    def test_changed_screened_source_withdraws_pending_and_committed_reply(self):
+        import json
+        from studio import agent_inference,agent_models,agent_observation_turn
+        self.configure(recipients=[],reply_inbound=True,daily=1)
+        self.f.now+=1
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
+                         labels=["received"],to=[INBOX],subject="Build question",text="Which example applies here?",
+                         authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
+        self.assertEqual(self.agent.mailbox.poll(),"observed")
+        route="llama:source-change"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+                         observation_sources=["personal_mail"],observation_wake=True))
+        self.assertEqual(agent_observation_turn.wake(self.agent),"ready")
+        def choose(route,prompt,**kw):
+            item,=json.loads(prompt)["local_observations"]
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=item["id"],retain=True)],mail_reply=dict(id=item["id"],text="The next example uses Juniper."))),(40,12)
+        with patch.object(agent_models,"complete",side_effect=choose):
+            self.assertEqual(self.agent.run()["state"],"completed")
+        self.native["extracted_code"]="private"
+        self.f.now+=121
+        self.assertEqual(self.agent.mailbox.poll(),"idle")
+        with self.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT pending,payload FROM personal_mail_observations").fetchone()),(0,None))
+            self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("held",None))
+        # The provider can no longer resurrect that source by showing an older copy.
+        del self.native["extracted_code"]
+        self.f.now+=121
+        self.assertEqual(self.agent.mailbox.poll(),"idle")
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
+        self.assertFalse(self.sent)
+
+    def test_private_answer_cannot_be_copied_to_portable_model_result(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from studio import agent_inference,agent_models,agent_observation_turn
+        self.configure(recipients=[],daily=0)
+        self.f.now+=1
+        private="A unique private mailbox answer."
+        item=dict(id="source",source="b"*64,at=self.f.now,redacted=False,
+                  sender=CONTACT,title="Build",text=private)
+        with patch.object(org_mail,"read",return_value=dict(account_id=INBOX,handle=INBOX,items=[item])):
+            self.assertEqual(self.agent.mailbox.poll(),"observed")
+        route="llama:mail-private"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+                         observation_sources=["personal_mail"],observation_wake=True))
+        self.assertEqual(agent_observation_turn.wake(self.agent),"ready")
+        def choose(route,prompt,**kw):
+            row,=json.loads(prompt)["local_observations"]
+            return json.dumps(dict(action="answer",text=private,next="keep",
+                consider=[dict(id=row["id"],retain=True)])),(40,12)
+        with patch.object(agent_models,"complete",side_effect=choose):
+            self.assertEqual(self.agent.run()["state"],"failed")
+        with TemporaryDirectory() as directory:
+            archive=Path(directory)/"copy"
+            self.agent.export(archive)
+            self.assertNotIn(private,archive.read_text())
+        self.assertFalse(self.sent)
+
+    def test_changed_pending_source_withdraws_on_manual_read_before_inference(self):
+        self.configure(recipients=[],daily=0)
+        self.f.now+=1
+        item=dict(id="source",source="a"*64,at=self.f.now,redacted=False,
+                  sender=CONTACT,title="Build",text="Original private email.")
+        response=dict(account_id=INBOX,handle=INBOX,items=[item])
+        with patch.object(org_mail,"read",return_value=response):
+            self.assertEqual(self.agent.mailbox.poll(),"observed")
+            with self.agent.store() as db:
+                self.assertEqual(len(local.pending(db,self.agent)),1)
+            item.update(redacted=True,text="Withheld")
+            self.agent.mailbox.read(purpose=PURPOSE,since=item["at"])
+            with self.agent.store() as db:
+                self.assertFalse(local.pending(db,self.agent))
+                self.assertEqual(tuple(db.execute("SELECT pending,payload FROM personal_mail_observations").fetchone()),(0,None))
+
+    def test_provider_socket_frames_are_hints_not_message_imports(self):
+        import asyncio,json
+        from studio import agent_stream
+        events=[
+            dict(type="subscribed",inbox_ids=[INBOX]),
+            dict(type="event",event_type="message.received",message=dict(inbox_id="wrong",text="other body")),
+            dict(type="event",event_type="message.received",message=dict(inbox_id=INBOX,text="private body")),
+        ]
+        seen=[]
+        class Socket:
+            async def recv(self):
+                if not events:
+                    raise EOFError
+                return json.dumps(events.pop(0))
+            async def send(self,raw):
+                self.assertion=json.loads(raw)
+        socket=Socket()
+        with self.assertRaises(EOFError):
+            asyncio.run(agent_stream._mailbox_read(socket,INBOX,lambda:seen.append("hint")))
+        self.assertEqual(socket.assertion,dict(type="subscribe",inbox_ids=[INBOX],event_types=["message.received"]))
+        self.assertEqual(seen,["hint","hint"])
+        self.assertFalse(self.requests)
+
+    def test_unplaced_agent_can_consider_local_mail_without_studio(self):
+        import json
+        from studio import agent_inference,agent_models,agent_observation_turn
+        self.configure(recipients=[],daily=0)
+        self.f.now+=1
+        item=dict(id="mail-local",source="f"*64,at=self.f.now,redacted=False,
+                  sender=CONTACT,title="Review complete",text="The build finished.")
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE arrival_link SET state='left'")
+        with patch.object(org_mail,"read",return_value=dict(account_id=INBOX,handle=INBOX,items=[item])):
+            self.assertEqual(self.agent.mailbox.poll(),"observed")
+        route="llama:independent-mail"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+                             observation_sources=["personal_mail"],observation_wake=True))
+        self.assertEqual(agent_observation_turn.wake(self.agent),"ready")
+        def choose(route,prompt,**kw):
+            data=json.loads(prompt)
+            self.assertEqual(data["local_observations"][0]["text"],item["text"])
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                   consider=[dict(id=data["local_observations"][0]["id"],retain=True)])),(40,12)
+        with patch.object(agent_models,"complete",side_effect=choose):
+            self.assertEqual(self.agent.run()["state"],"completed")
+        self.assertFalse(self.sent)
+
+    def test_self_owned_single_inbox_independent_of_studio_placement(self):
+        self.meta["personal"]=True
+        self.configure(self_owned=True,key_id=None,recipients=[],daily=0)
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE arrival_link SET state='left'")
+        self.assertEqual(self.agent.mailbox.read(purpose=PURPOSE)["items"],[])
+        self.listed.append(dict(inbox_id="second@agentmail.to",email="second@agentmail.to"))
+        with self.assertRaises(ValueError):
+            self.agent.mailbox.read(purpose=PURPOSE)
+
+    def test_revoked_provider_metadata_rejected(self):
+        self.configure()
+        self.meta["permissions"]["message_send"]=False
+        with self.assertRaises(ValueError):
+            self.send()
+        self.assertEqual(self.sent,[])

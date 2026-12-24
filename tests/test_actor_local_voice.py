@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import agent_arrival, agent_appearance, cloud_appearance, cloud_operator_live as paired, cloud_voice, cloud_ice, client_turn, org_store, org_voice_access, org_appearance, org_spoken, org_continuity
+from studio import agent_arrival, agent_appearance, cloud_appearance, cloud_operator_live as paired, cloud_voice, cloud_ice, client_turn, org_store, org_voice_access, org_appearance, org_spoken
 from tests import test_peer_placement, test_appearance
 
 
@@ -164,7 +164,7 @@ class ActorLocalCalls(TestCase):
                     patch.object(paired,"operator",return_value=agent_arrival.public_key(self.agents[0])):
                 agent_arrival.voice(self.agents[0],self.team.exchange,enabled=False)
                 self.assertTrue(self.consent(0)["enabled"])
-                with self.assertRaises(org_store.Conflict):
+                with self.assertRaises(ValueError):
                     cloud_voice.reserve(self.service,self.members[0],self.data(0)["ticket"])
             direct.assert_not_called()
             relay.assert_not_called()
@@ -338,8 +338,7 @@ class ActorLocalCalls(TestCase):
         # call cannot request it through startup or hidden private lookup.
         with self.team.db() as db:
             org_store.event(db,self.team.now,"owner","message","Old shared chat","old-shared-fixture",peer=actor)
-        with patch.object(org_spoken,"history",side_effect=AssertionError("Do not load old shared history")), \
-                patch.object(org_continuity,"lookup",side_effect=AssertionError("No shared dialogue")):
+        with patch.object(org_spoken,"history",side_effect=AssertionError("Do not load old shared history")):
             config,_=cloud_voice.reserve(self.service,actor,ticket)
         self.assertNotIn("old-shared-fixture",str(config))
         self.assertNotIn("studio_work",{t.get("name") for t in config["delegation"]["responses"]["tools"]})

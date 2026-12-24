@@ -2,7 +2,7 @@
 import json
 from unittest import TestCase
 
-from studio import cloud_mail, cloud_voice, org_attendance, org_chat, org_invited, org_store as store
+from studio import agent_arrival, cloud_mail, cloud_voice, org_attendance, org_chat, org_invited, org_store as store
 from tests import test_org_attendance as meeting
 
 
@@ -51,17 +51,20 @@ class Calendar(TestCase):
             t.action("join")
         if change=="verify":
             f.update("UPDATE org_accounts SET issue='Recheck' WHERE member_id=?",actor)
+        elif change=="disconnect":
+            cloud_mail.disconnect(f.path,"agentmail",2,f.now)
         else:
-            cloud_mail.configure(f.path,"agentmail",2,change=="rotate",f.now)
+            # A retained alias had lost its verification across an earlier
+            # revision. Seed that metadata; no ordinary provider is called.
+            f.update("UPDATE org_accounts SET issue='Recheck' WHERE member_id=?",actor)
         self.assertEqual(t.view()["state"],"return" if reversal else "leaving")
         with t.db() as db:
             self.assertFalse(org_attendance.allowed(db,ticket,f.now))
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         f.restart()
         f.now+=6
-        if change=="disconnect":
-            cloud_mail.configure(f.path,"agentmail",3,True,f.now)
-        f.update("UPDATE org_accounts SET issue='',checked_at=? WHERE member_id=?",f.now,actor)
+        if change!="disconnect":
+            f.update("UPDATE org_accounts SET issue='',checked_at=? WHERE member_id=?",f.now,actor)
         self.assertNotIn(actor,t.sync())
         with t.db() as db:
             self.assertFalse(org_attendance.allowed(db,ticket,f.now))
@@ -85,6 +88,7 @@ class Calendar(TestCase):
 
     def test_private_call_and_status_use_same_member_and_fresh_snapshot(self):
         t=self.fixture()
+        self.assertTrue(agent_arrival.voice(t.f.team.agent,t.f.team.exchange,enabled=True,worker=True,meet=True)["enabled"])
         ticket="private"*4
         profile,_=cloud_voice.reserve(t.service,t.peer,ticket)
         self.assertIn(TITLE,str(profile["input"]))

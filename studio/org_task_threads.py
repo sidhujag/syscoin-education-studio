@@ -6,7 +6,7 @@ every read, including reverse lookups used to decorate a page of chat.
 from collections import defaultdict
 import re
 
-from . import org_chat as chat, org_chat_cleanup, org_continuity, org_coordination
+from . import org_chat as chat, org_chat_cleanup, org_coordination
 from . import org_group_sources, org_lineage, org_peer_dialogue, org_people, org_review_links, org_store as store
 
 
@@ -190,11 +190,6 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
             if sender=="owner":
                 if peer!=person or kind not in ("message","decision"):
                     continue
-                if not owner:
-                    _,stamp = (history(event) if history else
-                               org_continuity.lookup(db,person,now,f"@dialogue:dm:{event}",direct=True))
-                    if event in stamp.replaced_events:
-                        continue
             elif sender!=person or peer not in (None,"owner"):
                 continue
             title = names[person]
@@ -225,6 +220,9 @@ def _change(db, now, actor, key, thread, event, adding):
     if not message or message["thread"]!=thread:
         raise store.Conflict(_CHANGED)
     if adding:
+        from . import org_chat_sources
+        if event in org_chat_sources.replaced(db,[event]):
+            raise store.Conflict("This message has been amended. Choose its current replacement.")
         db.execute("""CREATE TABLE IF NOT EXISTS org_task_threads(
             task TEXT NOT NULL, event INTEGER NOT NULL REFERENCES org_chat_log(event_id) ON DELETE CASCADE,
             thread TEXT NOT NULL, actor TEXT NOT NULL, created INTEGER NOT NULL,
@@ -396,15 +394,19 @@ def linked(db, now, actor, key, before=0):
     records = _records(db,now,actor,key=key)
     ids = sorted((i for i in records if not before or i<before),reverse=True)
     items = []
+    def page(before):
+        from . import org_chat_sources
+        org_chat_sources.annotate(db,now,actor,items,task=True)
+        return dict(items=items,before=before)
     for start in range(0,len(ids),64):
         batch = ids[start:start+64]
         visible = _messages(db,now,actor,batch)
         for event in batch:
             if event in visible:
                 if len(items)==PAGE:
-                    return dict(items=items,before=items[-1]["id"])
+                    return page(items[-1]["id"])
                 items.append(dict(visible[event],explicit=records[event][key]))
-    return dict(items=items,before=0)
+    return page(0)
 
 
 def keys(db, now, actor, thread, events):

@@ -45,6 +45,7 @@ The following former hosted-response cases have been archived; current shared ch
 - `test_placement_departments`: explicitly archived central hosted-only method(s): `test_hosted_formation_starts_fresh_and_reopens_with_its_chosen_departments`, `test_hosted_review_can_rename_an_existing_department_and_place_a_new_applicant`, `test_unfilled_plan_survives_hosted_activation_without_creating_a_role`. Pure current/old receipt readers and signed placement tests remain.
 
 - `test_org_runtime.py` (all 39 methods), `test_org_personality.py`, `test_org_candidates.py`, `test_org_assembly_review.py`, `test_assembly_journey.py`, `test_cloud_arrival_host.py`, `test_cloud_assembly.py`, `test_cloud_slots.py`, `test_hosted_enrollment.py`, `test_peer_turns.py`, `test_peer_turns_formed.py`, `test_org_checkins.py`, `test_org_tag_recovery.py`, `test_cohort_successor.py`: former central dispatcher, automatic intake/provisioning, paid model-driven placement/formation, global managed keys/roster, central agent personality/scheduler, legacy tag redispatch and fixed community program. New signed founder/placement/independent first claim, agent-local personality/evaluation/recall, shared evidence and role/status, durable exact budget/receipt, and explicit signed message replay/response tests remain.
+- Further disconnected code removed: hosted check-in scheduler (`org_checkins`), central private model-context projection and remote-store detachment (`cloud_memory`), and the unused local RPC subprocess adapter (`cloud_rpc_runner`). Their retired scheduler/adapter-only assertions were removed from `test_peer_oversight`, `test_member_schedule` and `test_rpc_runbook`; central-model-only assertions were removed from `test_org_role_briefs` and `test_org_result_visibility`. Current signed-member activity, guidance/voice privacy, evidence withdrawal and independent typed runbook validation remain checked, as does underlying lineage focus invalidation.
 
 - `test_org_formation.Formation.test_planned_chart_survives_clean_image_with_simulated_readers`: old destructive clean-image simulation. Signed current department plan/reorganization survives durable actual placements (see `test_placement_departments`).
 
@@ -71,18 +72,7 @@ The following former hosted-response cases have been archived; current shared ch
 
 ### Historical correspondence diagnostics
 
-The previous positive-epoch hosted dispatch scenarios below are retired. Actual signed worker delivery is retained, with distinct approval, exact source/recipient binding, unknown receipt reconciliation, no resend, and busy-inbox expiry in `test_app_worker_mail` (39 guarded tests). Historical source policy and prior accounting remain in `test_org_correspondence` and `test_app_mail`; saved attempts are explicitly seeded, not dispatched.
-
-- `tests.test_org_correspondence.Correspondence.test_automatic_poll_skips_checking_sender_only_then_resumes`
-- `tests.test_org_correspondence.Correspondence.test_different_model_cannot_take_the_same_deployments_mail`
-- `tests.test_org_correspondence.Correspondence.test_manual_poll_can_still_observe_an_opt_out_during_verification`
-- `tests.test_org_correspondence.Correspondence.test_missing_key_before_verification_releases_reservation_and_stays_closed`
-- `tests.test_org_correspondence.Correspondence.test_old_worker_cannot_cancel_or_send_after_another_build_starts`
-- `tests.test_org_correspondence.Correspondence.test_permission_account_role_source_or_stop_change_at_final_boundary`
-- `tests.test_org_correspondence.Correspondence.test_poll_defers_only_queued_actor_then_sends_once_under_original_claim`
-- `tests.test_org_correspondence.Correspondence.test_poll_opt_out_rechecked_before_preclaim`
-- `tests.test_org_correspondence.Correspondence.test_preflight_timeout_and_superseded_worker_do_not_start_submission`
-- `tests.test_org_correspondence.Correspondence.test_rotated_credential_or_lost_dispatch_evidence_blocks_post`
+All ordinary central mailbox provision, poll, read, reply and dispatch paths are retired. Their dedicated tests (test_app_worker_mail, test_app_mail_actions/read/scale, test_cloud_mail/claims, test_org_correspondence/sources, and test_app_mail) are removed with the implementation, not skipped. The previous revision preserves those tests. Current test_mail_retirement covers no new central provider admission, exact historical revocation, cancellation, unknown accounting, late receipt preservation and owner-only history. Reusable outbound/provider parsing and consent recognition remain in test_org_outbound and test_org_consent, and transactional invitation authentication and Calendar/Meet are independent.
 
 ### Retired fixed RPC rollout demonstration
 
@@ -111,3 +101,12 @@ Phase 2 removes the unreachable central speech-to-work/referral writers, old cen
 The provider snapshot, evaluation listing and usage extraction helpers in `cloud_session_outcomes` had no remaining call sites. The exact historical criteria and linked turn/receipt validation remain available; no saved assessment, expense, session, authorization, or workspace schema changes.
 
 `org_initiative` no longer contains the unreachable central proposal or review admission bodies. `targets` returns no offers; `offer` explicitly returns nothing and `authorize` rejects. Prior grant/source checks used for outstanding coding settlement, immutable private case provenance, review/decline lineage and historical permissions are unchanged and tested in `tests/test_org_initiative`, `tests/test_org_ci_followup`, and `tests/test_service_plane_receipts`.
+
+
+### Central semantic correction removal
+
+The old `org_continuity` and `org_dialogue_index` prototype derived a mutable fact set from word patterns in chat/transcripts. Both modules, their unused lineage/index hooks, and signed-history semantic inference have been removed. Chat now retains raw messages and explicit, same-author signed correction/source links rather than guessing authority from wording. Historical conversation does not automatically establish a shared current claim. Source/evidence withdrawal, private lookup isolation, exact signed receipt revalidation, group membership boundaries, and actor-local voice privacy remain tested.
+
+Retired central-fact diagnostics: `test_org_continuity`, `test_org_dialogue_index`, `test_org_active_history`, `test_org_private_history`, `test_org_pod_recall`; semantic-only cases in `test_org_agent_history`, `test_arrival_earlier`, `test_org_episodes`, `test_org_private_clock`, and `test_agent_speech_history` tested guessed correction rules rather than explicit authority. Current raw conversation, correction/quote distinction, same-author/audience validation, stale signed delivery, exact source metadata, and raw audit retention are tested in `test_chat_corrections`, `test_agent_chat`, and the updated signed history/recall suites. No schema migration or legacy correction mode is introduced.
+
+The unused keyword-driven central inbox setup, survey dispatch and account registration model workflows are also removed. The historical fixture no longer creates central email-related model inputs. Tests of the old inbox survey audience parser were retired with that parser; signed group/DM authorization and historical mailbox receipt/cleanup tests remain. Setup status tests now deny a fresh mailbox offer even when old provider grants exist.

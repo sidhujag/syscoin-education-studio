@@ -1,4 +1,4 @@
-"""Current paired private calls against real disposable PG; provider transport synthetic."""
+"""Current worker private calls against real disposable PG; provider transport synthetic."""
 import json
 import secrets
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +20,7 @@ def call(name="search_studio",**args):
 
 class Live(TestCase):
     def setUp(self):
-        self.f,self.route=paired(self)
+        self.f,self.route=paired(self,worker=True)
         self.path=self.f.owner.swarm.db_path
         self.now=self.f.now
         self.actor="coordinator"
@@ -33,7 +33,7 @@ class Live(TestCase):
         self.assertIsInstance(binding,cloud_operator_live.Binding)
         self.assertEqual(binding,cloud_voice.preflight(self.f.owner,binding.ticket))
         self.assertEqual(binding.actor,self.actor)
-        self.assertEqual(binding.route,"pg-paired-operator")
+        self.assertEqual(binding.route,cloud_operator_live.WORKER)
         self.assertEqual(sdp,"v=0\r\nm=audio 9")
         self.assertEqual(profile["delegation"]["responses"]["model"],"")
         self.assertNotIn("private phrase",str(profile))

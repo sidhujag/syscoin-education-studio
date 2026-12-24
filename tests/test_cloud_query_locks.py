@@ -20,7 +20,7 @@ class Search(TestCase):
     query="When does the airport shuttle leave?"
 
     def setUp(self):
-        self.f,self.route=paired(self)
+        self.f,self.route=paired(self,worker=True)
         f=self.f
         self.service=f.owner
         self.path=f.owner.swarm.db_path

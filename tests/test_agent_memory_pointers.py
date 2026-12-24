@@ -77,7 +77,7 @@ class Pointers(MixedMemory):
 
     def test_correcting_a_lookup_parent_retires_the_derived_claim(self):
         earlier, _ = self.teach()
-        self.f.f.owner(body="Use violet for the Orion launch instead.", reply_to=earlier)
+        self.f.f.owner(body="Use violet for the Orion launch instead.", reply_to=earlier,supersedes=earlier)
         self.f.model.return_value = owner.offer("Violet now.")
         self.f.wake()
         self.exchange("What did we decide for the compiler?")
@@ -89,7 +89,7 @@ class Pointers(MixedMemory):
         self.f.ask("What is the compiler target?")
 
         def correct(*args, **kwargs):
-            self.f.f.owner(body="Use Cherry for the compiler instead.", reply_to=learned)
+            self.f.f.owner(body="Use Cherry for the compiler instead.", reply_to=learned,supersedes=learned)
             return owner.offer("Magnolia.", lesson="Keep looking for Flowerpot.")
 
         self.f.model.side_effect = correct
@@ -107,7 +107,7 @@ class Pointers(MixedMemory):
         self.assertNotIn("sundial", str(self.f.packet()))
 
     def correct_observatory(self):
-        self.f.f.owner(body="Correction, use a clock at the observatory.", reply_to=self.observatory)
+        self.f.f.owner(body="Correction, use a clock at the observatory.", reply_to=self.observatory,supersedes=self.observatory)
         self.f.model.return_value = owner.offer("Clock now.")
         self.f.wake()
 
@@ -162,7 +162,7 @@ class LivePointers(MixedMemory):
         if legacy:
             self.old_merge(self.f.f.agent, earlier)
         if correction:
-            self.f.ask("Correction, use a clock at the observatory.", reply_to=self.observatory)
+            self.f.ask("Correction, use a clock at the observatory.", reply_to=self.observatory,supersedes=self.observatory)
         self.f.ask("Please discuss compiler testing.")
         call = self.f.call
         call.start()

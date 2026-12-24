@@ -354,7 +354,12 @@ class TaskThreads(TestCase):
         event = self.dm("The Cypress budget is 0.25 SYS.")
         self.bind(event,thread=DM)
         self.assertEqual(self.ids("auxpow"),[event])
-        self.dm("Correction: the Cypress budget is 0.12 SYS.",reply_to=event)
+        amended=self.dm("The Cypress budget is 0.12 SYS.",reply_to=event)
+        from studio import org_chat_sources
+        org_chat_sources.add(self.db,NOW,"owner",amended,event)
         self.reopen()
-        self.assertFalse(self.ids("auxpow"))
-        self.assertFalse(self.keys([event],"auxpow",DM))
+        self.assertEqual(self.ids("auxpow"),[event])  # retained discussion, not live evidence
+        self.assertEqual(self.items("auxpow")[0]["superseded_by"],amended)
+        self.assertEqual(self.keys([event],"auxpow",DM),{event:[TASK]})
+        with self.assertRaises(store.Conflict):
+            self.bind(event,"auxpow",DM,key="peer:24")

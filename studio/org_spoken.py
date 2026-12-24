@@ -435,9 +435,6 @@ def write(db, call, who, payload, now, *, accepted=None, cursors=None):
         after=(cursors or {}).get(position,call["dm_cursor"])
         db.execute("INSERT INTO org_spoken VALUES(?,?,?,?,?,?,?,?)",
                    (call["id"],event,role,start,end,key,digest,after))
-        if role=="user" and call["channel"]=="Studio call":
-            from . import org_continuity
-            org_continuity.observe(db,who["id"],"note",key,now)
         if accepted is not None:
             accepted.append(position)
         count+=1

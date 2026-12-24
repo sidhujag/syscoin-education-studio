@@ -9,7 +9,7 @@ import time
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_apps, agent_arrival, cloud_identity, cloud_mail, org_inboxes
+from studio import agent_apps, agent_arrival, cloud_identity
 from studio.agent import Agent
 from tests import test_app_mcp, test_pg_first_claim
 from tests.test_agent_arrival import PROFILE
@@ -41,7 +41,7 @@ class Apps(TestCase):
         self.assertEqual(response.status_code, status, response.text[:160])
         return response.json()
 
-    def test_builtin_permissions_and_inbox_commit_survive_restart(self):
+    def test_builtin_permissions_and_retired_inbox_withdrawal_survive_restart(self):
         f = self.f
         client = self.claim()
         self.assertIsNone(f.service.apps.path)
@@ -64,47 +64,31 @@ class Apps(TestCase):
         self.assertEqual(self.owner(action="cancel_pending", **ref)["item"]["state"], "cancelled")
         self.assertEqual(client.receipt(meet, key)["state"], "succeeded")
 
-        # Queue local enrollment only. No provider key, inbox poller or mail delivery.
-        slot = "agentmail:coordinator"
-        cloud_mail.configure(f.workspace, slot, 1, True, int(time.time()))
+        # Seed one retained historical approval, not a provider connection.
+        with f.workspace.org_database(write=True) as db:
+            db.execute("""CREATE TABLE org_worker_inboxes(id INTEGER PRIMARY KEY,actor TEXT,closed INTEGER)""")
+            db.execute("INSERT INTO org_worker_inboxes VALUES(1,'coordinator',NULL)")
         mail = next(a for a in self.owner(action="catalog")["items"] if a["id"] == "studio.mail")
         app = dict(app=mail["id"], revision=mail["revision"])
-        tools = {t["name"]: t["version"] for t in self.owner(action="tools", **app)["items"]}
-        options = self.owner(action="call", **app, tool="inboxes", version=tools["inboxes"],
-                             arguments={}, request_id=agent_apps.request_id())["item"]["data"]["items"]
-        choice, = options
-        request = dict(**app, request_id=agent_apps.request_id())
-        approve = dict(action="call", **request, tool="open_inbox", version=tools["open_inbox"],
-                       arguments=dict(selection=choice["selection"], confirm=True))
-        with patch.object(f.service.identity, "_clock", return_value=time.time()+cloud_identity.FRESH_SECONDS+1):
-            self.owner(428, **approve)
-        # A dropped request and a lost cancellation response survive different
-        # pool lifetimes. The late original cannot provision a second inbox.
-        retired = dict(request, request_id=agent_apps.request_id())
-        self.assertEqual(self.owner(action="receipt", **retired)["item"]["state"], "not_recorded")
-        with patch.object(org_inboxes, "request", wraps=org_inboxes.request) as queue:
-            cancelled = self.owner(action="cancel_pending", **retired)["item"]
-            f.open_service()
-            self.assertEqual(cancelled["state"], "cancelled")
-            self.assertEqual(self.owner(action="cancel_pending", **retired)["item"], cancelled)
-            self.owner(409, **dict(approve, **retired))
-            queue.assert_not_called()
-        with patch.object(org_inboxes, "request", wraps=org_inboxes.request) as queue:
-            self.owner(**approve)  # Drop the first response after commit.
-            f.open_service()
-            receipt = self.owner(action="receipt", **request)["item"]
-            self.assertEqual(receipt["state"], "succeeded")
-            self.assertNotIn("data", receipt)
-            self.assertEqual(self.owner(action="cancel_pending", **request)["item"], receipt)
-            self.assertEqual(self.owner(**approve)["item"], receipt)
-            queue.assert_called_once()
-        with f.workspace.org_database() as db:
-            self.assertEqual(db.execute("SELECT plan FROM org_enrollment WHERE member_id='coordinator'").fetchone()[0], slot)
-        worker = agent_apps.Client(Agent(self.agent.path), f.send)
-        tools = {t["name"]: t for t in worker.tools(mail)["items"]}
+        tools = {t["name"]:t["version"] for t in self.owner(action="tools", **app)["items"]}
         self.assertNotIn("open_inbox", tools)
-        status = worker.call(mail, tools["mail_status"], {}, request_id=agent_apps.request_id())["data"]
-        self.assertEqual((status["status"], status["permissions"]), ("checking", []))
+        self.assertNotIn("grant_mail", tools)
+        request=dict(**app,request_id=agent_apps.request_id())
+        stop=dict(action="call",**request,tool="stop_inbox",version=tools["stop_inbox"],
+                  arguments=dict(id=1,confirm=True))
+        with patch.object(f.service.identity, "_clock", return_value=time.time()+cloud_identity.FRESH_SECONDS+1):
+            self.owner(428, **stop)
+        self.owner(**stop)
+        f.open_service()
+        receipt=self.owner(action="receipt", **request)["item"]
+        self.assertEqual(receipt["state"],"succeeded")
+        self.assertNotIn("data",receipt)
+        self.assertEqual(self.owner(**stop)["item"],receipt)
+        with f.workspace.org_database() as db:
+            self.assertIsNotNone(db.execute("SELECT closed FROM org_worker_inboxes WHERE id=1").fetchone()[0])
+            self.assertFalse(db.execute("SELECT 1 FROM org_enrollment").fetchone())
+        worker=agent_apps.Client(Agent(self.agent.path),f.send)
+        self.assertFalse(any(a["id"]=="studio.mail" for a in worker.catalog()["items"]))
 
     @skipUnless(find_spec("mcp") and find_spec("httpx2"), "Install the hosted MCP dependencies")
     def test_external_lost_reply_and_disable_across_pools(self):

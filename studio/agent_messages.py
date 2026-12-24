@@ -39,7 +39,7 @@ def _remember(db, reference, messages):
         ((reference, item["id"], item["source"]) for item in messages))
 
 
-def deliver(agent, event, body, transport, *, source=None):
+def deliver(agent, event, body, transport, *, source=None, supersedes=None):
     """Reply to one event or acknowledge an eligible delivery without posting."""
     with agent.store() as db:
         row = None
@@ -57,12 +57,16 @@ def deliver(agent, event, body, transport, *, source=None):
         if source != row["source"]:
             raise ValueError("The message changed. Review the current message before replying.")
     data = dict(event=event, body=body, source=source)
+    if supersedes is not None:
+        data["supersedes"]=supersedes
     return agent_arrival.call(agent, "deliver", data, agent_arrival._bound(transport, row))
 
 
-def post(agent, to, body, transport, *, operation, subject="", needs_reply=False):
+def post(agent, to, body, transport, *, operation, subject="", needs_reply=False, supersedes=None):
     """Start a private contact. Reuse operation on every retry of that message."""
     data = dict(to=to, body=body, operation=operation, subject=subject, needs_reply=needs_reply)
+    if supersedes is not None:
+        data["supersedes"]=supersedes
     return agent_arrival.call(agent, "post", data, transport)
 
 
@@ -351,7 +355,7 @@ def observe_inbox(agent,db,link,inbox):
                   title=msg["subject"],text=msg["body"])
         # These are actor-scoped reply hints, not a copy of images or previews.
         item.update({k:msg[k] for k in ("source","can_reply","role_brief","reply_to",
-                                       "manual_only","can_acknowledge","revision") if k in msg})
+                                       "manual_only","can_acknowledge","revision","supersedes","superseded_by","superseded","superseded_sources") if k in msg})
         items.append(item)
     _store_observations(db,scope,items)
 

@@ -83,7 +83,7 @@ class OperatorOnly(TestCase):
             if org_spoken.installed(db):
                 self.assertFalse(db.execute("SELECT 1 FROM org_calls").fetchone())
 
-    def test_private_paired_or_worker_uses_signed_operator_and_no_transcript(self):
+    def test_private_requires_worker_and_paired_only_still_has_meet_consent(self):
         from studio import cloud
         for worker in (False,True):
             if not worker:
@@ -91,13 +91,22 @@ class OperatorOnly(TestCase):
             grant=self.consent(worker=worker)
             self.assertTrue(grant["enabled"])
             projection=json.loads(cloud.Service.owner_action(self.service,"messages",{},ACTOR).body)
-            self.assertTrue(projection["voice"])
+            self.assertEqual(projection["voice"],worker)
+            if not worker:
+                # A historical paired-only grant remains separately useful for
+                # Meet, but cannot open an unobserved private audio call.
+                with self.db() as db:
+                    self.assertEqual(access.funding(db,ACTOR,self.service,meeting=True),"operator")
+                with patch.object(paired,"private") as send:
+                    self.assertRaises(ValueError,self.start)
+                    send.assert_not_called()
+                continue
             self.assertTrue(projection["private_transcript"])
             ticket=TICKET+("worker" if worker else "paired")
             def start(binding,config,sdp):
                 self.assertIsInstance(binding,paired.Binding)
                 self.assertEqual(binding,voice.preflight(self.service,ticket))
-                self.assertEqual(binding.route,paired.WORKER if worker else "authorized-paired-host")
+                self.assertEqual(binding.route,paired.WORKER)
                 self.assertEqual(config["delegation"]["responses"]["model"],"")
                 return Box(session=Box(id="session"+str(worker)),transport=Box(type="webrtc",sdp=OFFER))
             with patch.object(paired,"private",side_effect=start) as send:

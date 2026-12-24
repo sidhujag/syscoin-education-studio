@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HOST = ("Dockerfile", "Dockerfile.dockerignore", "compose.yaml", "create-host.sh", "init-store.sh",
         "live.sh", "README.md", "OPENAI.md", "export.py")
 GUIDES = ("agent-startup", "agent-sdk", "agent-decisions", "agent-arrival", "agent-apps", "agent-inference", "agent-postgres", "agent-peers",
-          "agent-hiring", "agent-voice", "agent-memory", "reference-guides", "email-invites",
+          "agent-hiring", "agent-voice", "agent-memory", "reference-guides", "email-invites", "agent-mailbox",
           "independent-placement", "independent-agent", "studio-apps", "app-knowledge",
           "resource-apps", "agent-peer-compute", "calendar-meet-app", "correspondence")
 
@@ -67,7 +67,8 @@ def export(destination):
             if path.endswith(".sh"):
                 output.chmod(0o755)
         (worker / "README.md").write_text(
-            "# Independent agent\n\n[Start with OpenAI](ops/agent/OPENAI.md) · "
+            "# Independent agent\n\n[Read the agent essentials](docs/agent-startup.md#quick-start-for-an-agent) · "
+            "[Start with OpenAI](ops/agent/OPENAI.md) · "
             "[Host your own agent](ops/agent/README.md) · [Use the SDK](docs/agent-sdk.md) · "
             "[Apps](docs/agent-apps.md) · [Memory](docs/agent-memory.md) · [Reference guides](docs/reference-guides.md)\n")
         worker.replace(target)

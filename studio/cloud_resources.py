@@ -16,9 +16,8 @@ from .cloud_vault import Conflict, VaultError, _cipher, _metadata
 
 
 SERVERS = ("sequencer", "faucet", "explorer")
-MAIL = ("agentmail", "botsinbox")
 PUBLIC = ("project:x","project:reddit")
-PROVIDERS = ("runpod", "clore", *MAIL)
+PROVIDERS = ("runpod", "clore")
 _INVALID = "Cannot authenticate the saved resource inventory."
 _DENIED = "Invalid resource enrollment."
 _TOKEN = re.compile(r"sr_[A-Za-z0-9_-]{43}")
@@ -80,9 +79,6 @@ def _database(service, *, reporter=False):
                 initialize = SERVERS + PROVIDERS
             else:
                 initialize = ()
-                if not reporter and not db.execute(
-                        "SELECT 1 FROM studio_resources WHERE slot=ANY(%s)", (list(MAIL),)).fetchone():
-                    initialize = MAIL
             for slot in initialize:
                 db.execute("""INSERT INTO studio_resources(slot,revision,updated_at,nonce,sealed)
                                   VALUES(%s,0,0,%s,%s) ON CONFLICT DO NOTHING""",
@@ -108,6 +104,10 @@ def _inventory(db, cipher):
             servers[slot] = dict(**hosts.metadata(slot,value),configured=bool(value), revision=revision, updated_at=updated,
                                  last_seen=seen, hostname=hostname, online=bool(value and online),
                                  metrics=_metrics(metrics) if value and online else {})
+        elif org_inboxes.provider_name(slot):
+            # Historical owner cleanup exposes no provider-key suffix or metadata.
+            if value:
+                providers[slot] = dict(configured=True,revision=revision,updated_at=updated,hint="",retired=True)
         else:
             providers[slot] = _metadata(value.decode("ascii") or None, revision, updated)
     if not set(SERVERS) <= servers.keys() or not set(PROVIDERS) <= providers.keys():
@@ -126,10 +126,6 @@ def _report(service, db, cipher):
     result = _inventory(db,cipher)
     with org_store.database(service.swarm.db_path) as org:
         from . import org_fleet
-        for slot, in org.execute("SELECT provider FROM org_mail_pool WHERE enabled=?",
-                               (org_inboxes.EXISTING_ONLY,)):
-            if slot in result["providers"]:
-                result["providers"][slot]["existing_only"]=True
         now=int(time.time())
         from . import org_enrollment_signup, org_public
         result["registration"] = org_enrollment_signup.view(org,now,result["providers"])
@@ -189,16 +185,6 @@ def capacity(service):
 
 def _probe(slot, key):
     # A single fixed read. Never relay account metadata, keys, headers, URLs or response bodies.
-    if slot in MAIL:
-        from . import org_botsinbox, org_mail
-        try:
-            if slot=="botsinbox":
-                accounts,_=org_botsinbox._inboxes(key)
-                return {"status":"ok","count":sum(bool(v) for v in accounts.values())}
-            page=org_mail._request(org_mail.HOST,key,"/v0/inboxes",params={"limit":50})
-            return {"status":"ok","count":len(page["inboxes"]),"more":bool(page.get("next_page_token"))}
-        except (ValueError, OSError, TypeError, KeyError):
-            return {"status":"unavailable"}
     if slot == "runpod":
         host, path, name = "api.runpod.io", "/v2/pods", "pods"
         headers = {"Authorization":"Bearer "+key}
@@ -228,15 +214,6 @@ def _probe(slot, key):
     return {"status":"unavailable"}
 
 
-def _available(service,slot):
-    """Under the resource lock, keep an unverified registration key sealed."""
-    if org_inboxes.provider_name(slot)=="agentmail" and ":" in slot:
-        from . import org_enrollment_signup, org_store
-        with org_store.database(service.swarm.db_path) as org:
-            if org_enrollment_signup.reserved(org,slot):
-                raise Conflict("Finish or review the registration for this member first.")
-
-
 def edit(service, data):
     """Called only after the portal verifies a fresh owner session."""
     from . import cloud_signup
@@ -246,46 +223,36 @@ def edit(service, data):
     if action=="prepare_cpu":
         return hosts.prepare(service,data)
     mail=org_inboxes.provider_name(slot)
+    if mail and action!="remove":
+        raise ValueError("Mailboxes and credentials belong to each independent agent. Remove only a saved retired connection.")
     if action in ("identify","connect","update"):
         return hosts.edit(service,data)
     actions = ("pair", "revoke") if hosts.server(slot) else ("save", "remove", "reveal", "check")
     fields = {"slot", "action", "revision"}
     if action == "save":
         fields.add("value")
-        if mail=="botsinbox" and "reconnect" in data:
-            fields.add("reconnect")
     if action=="pair" and "label" in data:
         fields.add("label")
     if (not (hosts.server(slot) or slot in PROVIDERS or mail) or action not in actions or type(revision) is not int
             or revision < 0 or set(data) != fields):
         raise ValueError("Choose a resource, action and current revision.")
-    extra, value, links = {}, b"", None
+    extra, value = {}, b""
     if action == "save":
         key = data["value"]
         if (not isinstance(key, str) or not _KEY.fullmatch(key)
                 or key.startswith(("-----", "ssh-", "sr_", "sk-", "b3BlbnNzaC1rZXkt"))):
             raise ValueError("Provide one provider API key.")
         value = key.encode("ascii")
-        if "reconnect" in data:
-            from . import cloud_mail
-            links=cloud_mail.verify_links(key,data["reconnect"])
-            extra["reconnected"]=len(links)
     if action == "check":
         with _database(service) as (db, cipher):
-            _available(service,slot)
             row = _locked(db,slot)
             if revision != row[1] or not (key := _open(cipher,row)):
                 raise Conflict("Refresh and choose a saved key.")
         extra["check"] = _probe(mail or slot,key.decode("ascii"))
     with _database(service) as (db, cipher):
-        _available(service,slot)
-        if mail and ":" in slot and action=="save" and revision==0:
-            db.execute("""INSERT INTO studio_resources(slot,revision,updated_at,nonce,sealed)
-                          VALUES(%s,0,0,%s,%s) ON CONFLICT DO NOTHING""",
-                       (slot,*_seal(cipher,slot,0,0,b"")))
         row = _locked(db, slot)
         current = _open(cipher, row)
-        if revision != row[1]:
+        if revision != row[1] or mail and not current:
             raise Conflict("The resource changed. Refresh before trying again.")
         if action == "reveal":
             return {**_report(service, db, cipher), "value": current.decode("ascii") or None}
@@ -306,7 +273,7 @@ def edit(service, data):
                       sealed=%s, last_seen=NULL, hostname='', metrics='{}' WHERE slot=%s""", (updated, *sealed, slot))
         if mail:
             from . import cloud_mail
-            cloud_mail.configure(service.swarm.db_path,slot,revision+1,bool(value),updated,links=links)
+            cloud_mail.disconnect(service.swarm.db_path,slot,revision+1,updated)
         if slot in ("clore","runpod"):
             from . import cloud_rental
             cloud_rental.key_changed(service,slot)

@@ -134,11 +134,13 @@ class Recall(TestCase):
         items, reply = self.recall(source, ids)
         self.assertEqual(len(items), 2)
         def correct(packet):
-            self.f.owner("message", member_id=self.f.b, body="Use 0.125 SYS instead.", reply_to=old["event"])
+            self.f.owner("message", member_id=self.f.b, body="Use 0.125 SYS instead.", reply_to=old["event"],supersedes=old["event"])
             return self.p.exchange(packet)
         self.assertRaises(ValueError, agent_arrival.call, self.bob.agent, "deliver", reply, correct)
         store.init(self.p.path, self.p.now)
-        self.assertEqual(self.recall(source, ids)[0], [])
+        raw=self.recall(source,ids)[0]
+        self.assertEqual(raw[0]["superseded_sources"],[old["event"]])
+        self.assertIn("superseded_by",raw[1])
         self.assertRaises(ValueError, self.deliver, reply)
         self.assertEqual(self.f.request(self.bob, source["event"]), source)
 
@@ -187,7 +189,7 @@ class Recall(TestCase):
         for text in ("See Work #3.", "Try bob@example.test.", "Call 555-123-4567.", "A private note says amber."):
             self.assertRaises(ValueError, self.deliver, dict(reply, body=text))
         self.assertEqual(self.f.request(self.bob, source["event"]), source)
-        self.f.owner("message", member_id=self.f.b, reply_to=source["event"],
+        self.f.owner("message", member_id=self.f.b, reply_to=source["event"],supersedes=source["event"],
                      body="Correction: Check the Lime release instead.")
         self.assertRaises(ValueError, self.deliver, reply)
         self.assertEqual(self.f.request(self.bob, other["event"]), other)
@@ -323,7 +325,7 @@ class Recall(TestCase):
         self.p.share(False)
         self.assertEqual(self.receipt(reply), 0)
         self.p.share(True)
-        self.f.owner("message", member_id=self.f.b, body="Use 0.125 SYS instead.", reply_to=source["event"])
+        self.f.owner("message", member_id=self.f.b, body="Use 0.125 SYS instead.", reply_to=source["event"],supersedes=source["event"])
         self.assertEqual(self.receipt(reply), 0)
 
 

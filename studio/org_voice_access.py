@@ -174,8 +174,10 @@ def funding(db, actor, service, *, meeting=False):
     if not active:
         return ""
     row, mode, route = active
-    if mode and not meeting:
-        return "operator"
+    if not meeting:
+        # A private call requires its own outbound worker session. Paired
+        # SSH approval remains a valid Meet transport, not an audio fallback.
+        return "operator" if mode else ""
     if not route:
         return ""
     from . import cloud_operator_live

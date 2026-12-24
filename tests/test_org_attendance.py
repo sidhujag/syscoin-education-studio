@@ -18,7 +18,7 @@ def tool(action,reference="here",name="meet_attendance"):
 
 class Attendance(TestCase):
     def setUp(self):
-        self.f=f=SignedServiceHistory(self)
+        self.f=f=SignedServiceHistory(self,worker=True)
         self.actor,self.peer=f.actor,f.peer
         self.service=f.service
         self.events={a:event(a,f.now) for a in (self.actor,self.peer)}

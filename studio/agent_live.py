@@ -599,12 +599,10 @@ def reconcile(agent, transport=None):
         if call["state"] not in ("unknown", "open"):
             return 0
         now = int(time.time())
-        # Where the worker has its own trusted live sideband, central
-        # browser reports are only termination hints, not final provider usage.
-        from . import agent_call_memory
-        observer=agent_call_memory.direct_observer(db,ticket)
-        _duration(db, call, now, None if observer else result["seconds"],
-                  ended=ended, final=False if observer else result["final"])
+        # A central browser report is only a termination hint. The same
+        # local provider relay/observer owns accounting for private audio
+        # and video; an unavailable receipt must remain unpriced.
+        _duration(db, call, now, None, ended=ended, final=False)
         if ended:
             _record(db, agent.actor, call, now)
     return int(ended)

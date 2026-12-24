@@ -41,20 +41,18 @@ def _study(report,db=None):
     return item
 
 
-def _targets(db,now,*,mail=None):
+def _targets(db,now):
     """Only capabilities with a current signed/paired independent consumer."""
-    from . import cloud_services, org_correspondence
-    offers=[(t,t["target"]) for t in cloud_services.targets(db,now)]
-    offers.extend(mail.targets if mail is not None else org_correspondence.targets(db,now))
-    return offers
+    from . import cloud_services
+    return [(t,t["target"]) for t in cloud_services.targets(db,now)]
 
 
-def _scope(db,now,*,deployment="",mail=None):
+def _scope(db,now,*,deployment=""):
     roster=[dict(r,simulated=bool(r["simulated"])) for r in db.execute("""
         SELECT id,name,role,rank,parent_id AS manager_id,
                EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id) AS simulated
         FROM org_members m WHERE active ORDER BY id""")]
-    offers=_targets(db,now,mail=mail)
+    offers=_targets(db,now)
     changes=(list(map(tuple,db.execute("SELECT id,revision FROM org_grants ORDER BY id")))
              if org_grants.installed(db) else [])
     # The display name alone does not identify a checkout, account revision or rollout plan.
@@ -191,14 +189,13 @@ def decide(db,now,data,*,deployment=""):
 def view(db,now,*,deployment=""):
     """Always read current state, including after a retry of an older decision."""
     from . import org_correspondence, org_cost_sources, org_outcome_costs, org_service_receipts
-    mail=org_correspondence.owner_mail(db,now)
-    board=_scope(db,now,deployment=deployment,mail=mail)
+    board=_scope(db,now,deployment=deployment)
     objectives=[]
     receipts=org_cost_sources.ReceiptWindow()
     studies,costs=org_outcome_costs.snapshot(db,now,members=True,objectives=objectives,receipts=receipts)
     return dict(now=now,**board,actions=list(org_grants.ACTIONS),costs=costs,
                 objectives=objectives,**receipts.view(),
                 progress=org_outcome_costs.progress(db,now,studies),
-                mail=org_correspondence.view(db,now,mail),service_reviews=org_service_receipts.reviews(db),
+                mail=org_correspondence.view(db,now),service_reviews=org_service_receipts.reviews(db),
                 studies=[_study(s,db) for s in org_learning.view(db,now)],
                 grants=_permissions(db,now,board["targets"]),outcomes=list(_outcomes(db,now,studies)))

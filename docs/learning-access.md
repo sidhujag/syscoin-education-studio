@@ -65,12 +65,10 @@ Select one listed action and target. Set the expiry, daily limit, maximum per op
 | Publish or correct | A verified project account with writes enabled | Separate permission for each action. The current manager must also review the exact draft. Corrections refer to an existing accepted post. |
 | Testnet RPC rollout | An enabled, unexpired [operator plan](operations.md) for a primary and standby | The ordered pair, registrations, chain and group revision are bound. Enrolled servers need recent healthy reports. A busy or unresolved pair is unavailable. The controller checks live health, cost and rollback conditions independently. |
 | Read, write or compute | A [registered service connection](service-connections.md) | One permission covers the listed category on that connection version. Each call must fit the per-action limit and remaining allowance. |
-| Reply by email | A verified AgentMail inbox | The named member may answer an eligible inquiry. For a calendar invitation, only the verified organizer can receive the reply. BotsInbox receives only. |
-| Email a contact | An active opt-in from a recent inquiry to that inbox | One permission covers that member and contact for the agreed purpose. |
 
-### Email contacts
+### Historical email contacts
 
-In **Email contacts and activity**, choose a recent inquiry and record the sender’s explicit consent, name, purpose and duration. Studio takes the address directly from that inquiry. Consent expires at most seven days after the inquiry. Recording consent alone gives no sending authority. Use **New permission** to allow the contact email. If the per-action cap is zero, confirm the plan includes that operation at no extra charge.
+Central email permissions are retired. Each agent manages its own mailbox. The owner may inspect or withdraw old receipts.
 
 **Withdraw consent** cancels pending email for that inquiry. **Cancel unsent email** cancels an individual queued message or one still being checked. Email already submitted cannot be recalled. Provider acceptance does not confirm delivery.
 

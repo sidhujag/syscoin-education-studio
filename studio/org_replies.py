@@ -37,6 +37,15 @@ def _save(db, event, member, group, question):
                                          (question or {}).get("note")))
 
 
+def authority(db, event):
+    """Exact private direction behind a route, including nested delegations."""
+    if not _installed(db):
+        return {event}
+    return {r[0] for r in db.execute("""WITH RECURSIVE origins(id) AS (
+        VALUES (?) UNION SELECT r.question FROM origins o JOIN org_chat_routes r ON r.event=o.id
+        WHERE r.question IS NOT NULL) SELECT id FROM origins""", (event,))}
+
+
 def questions(context):
     return [m["id"] for m in context.get("messages",()) if m.get("sender")=="owner"
             and m.get("kind") in ("message","decision") and m.get("body") and not m.get("held_event")]
@@ -412,11 +421,16 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         visible = visible_branches(db,now,branches)
         rows = [r for r in rows if not r["parent_post"] or
                 r["parent_post"] in visible[r["room"],r["joined_after"]]]
-    ids=[k for r in rows for k in (r["event"],r["answer"],r["question"]) if k]
+    directions={r["event"]:authority(db,r["event"]) for r in rows}
+    ids={k for r in rows for k in (r["event"],r["answer"],r["question"]) if k}
+    ids.update(k for sources in directions.values() for k in sources)
     held=org_chat._held(db,now,ids)
+    from . import org_chat_sources
+    amended=org_chat_sources.replaced(db,ids)
     from . import org_lineage, org_people_chat
     hidden=org_lineage.Inputs().filter(db,now,"note",[r["voice"] for r in rows if r["voice"]])
-    return [r for r in rows if r["voice"] not in hidden and not held.intersection((r["event"],r["question"],r["answer"]))
+    return [r for r in rows if r["voice"] not in hidden and not held.intersection(directions[r["event"]] | {r["answer"]})
+            and not amended.intersection(directions[r["event"]])
             and (not r["sender"].startswith("human-") or org_people_chat.current(db,r["sender"],r["event"]))
             and (not r["reader"] or org_readers._neutral(r["body"]))]
 

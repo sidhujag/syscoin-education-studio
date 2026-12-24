@@ -59,7 +59,7 @@ class Channels(TestCase):
         self.addCleanup(c.doCleanups)
         c.setUp()
         c.pair()
-        self.assertTrue(c.consent()["enabled"])
+        self.assertTrue(c.consent(worker=True)["enabled"])
         with c.db() as db:
             save(db,ACTOR,c.now)
             records=org_private_records.Records(AESGCM(AESGCM.generate_key(bit_length=256)),namespace="test")

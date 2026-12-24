@@ -86,7 +86,7 @@ def binding(db, call, who, service, *, address=None):
     applicant = db.execute("SELECT * FROM org_arrivals WHERE id=? AND member=?", (pin[0],who["id"])).fetchone()
     outbound = (call["channel"] == "Studio call" and applicant
                 and org_voice_access.worker(db, who["id"], service.config.deployment))
-    if not outbound and not available(db,applicant,service):
+    if not outbound and (call["channel"]=="Studio call" or not available(db,applicant,service)):
         raise org_store.Conflict(_UNAVAILABLE)
     return Binding(service,call["ticket"],who["id"],call["channel"],WORKER if outbound else route(),pin,address)
 
@@ -284,11 +284,11 @@ async def meeting(identity, *, authorize=None, channel=None):
                       handoffs=hello.get("handoffs") is True)
 
 
-async def _private(identity,profile,sdp,*,channel=None,connected=None,worker_turn=None):
+async def _private(identity,profile,sdp,*,channel,worker_turn=None):
     stream = None
     try:
-        async with asyncio.timeout(18) as opening:
-            async with (meeting(identity,channel=channel) if channel is not None else meeting(identity)) as stream:
+        async with asyncio.timeout(18):
+            async with meeting(identity,channel=channel) as stream:
                 # The internal offer crosses only the Studio mailbox. Select
                 # tools before signing so a voice-only installation can answer.
                 if "_display" in profile:
@@ -343,12 +343,6 @@ async def _private(identity,profile,sdp,*,channel=None,connected=None,worker_tur
                     raise RuntimeError(_UNAVAILABLE)
                 answer = SimpleNamespace(transport=SimpleNamespace(type="webrtc",sdp=result["sdp"]),
                                          session=SimpleNamespace(id=result["id"]),owner_sources=owner_sources)
-                if connected:
-                    # A paired operator hosting its own peer needs this
-                    # command to remain alive until the peer disconnects.
-                    opening.reschedule(None)
-                    connected(answer)
-                    await stream.read()
                 return answer
     except Refused:
         raise
@@ -359,9 +353,7 @@ async def _private(identity,profile,sdp,*,channel=None,connected=None,worker_tur
 
 
 def private(identity,profile,sdp,*,worker_turn=None):
-    if identity.route == WORKER:
-        from . import cloud_ring
-        return asyncio.run(cloud_ring.request(identity,profile,sdp,worker_turn=worker_turn))
-    if worker_turn is not None:
+    if identity.route != WORKER:
         raise Refused(_UNAVAILABLE)
-    return asyncio.run(_private(identity,profile,sdp))
+    from . import cloud_ring
+    return asyncio.run(cloud_ring.request(identity,profile,sdp,worker_turn=worker_turn))

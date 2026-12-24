@@ -73,6 +73,23 @@ class Scenarios:
     def callbacks(self,client):
         return [e for e in self.typed(client) if e["coordination"]["type"]=="card.response"]
 
+    def test_amendment_cannot_reveal_prejoin_message_or_replace_another_author(self):
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        view=self.ada.chat.get(room)
+        first=self.ada.chat.post(view,"Prior conversation.",operation="first")["event_id"]
+        self.assertRaises(ValueError,self.bob.chat.post,self.bob.chat.get(room),"Wrong author.",
+                          operation="wrong",supersedes=first)
+        second=self.ada.chat.post(view,"Revised conversation.",operation="second",supersedes=first)["event_id"]
+        raw={e["id"]:e for e in self.bob.events(after=0)["events"]}
+        self.assertEqual(raw[first]["superseded_by"],second)
+        self.assertEqual(raw[second]["supersedes"],first)
+        self.join(room,self.ada,self.cam,"cam")
+        new=self.ada.chat.get(room)
+        self.assertRaises(ValueError,self.ada.chat.post,new,"Wrong interval.",operation="invalid",supersedes=second)
+        self.assertNotIn(first,{e["id"] for e in self.cam.events(after=0)["events"]})
+        self.assertNotIn(second,{e["id"] for e in self.cam.events(after=0)["events"]})
+
     def test_explicit_attention_is_private_to_exact_recipient_stay_and_retry_safe(self):
         room=self.create()
         self.join(room,self.ada,self.bob)

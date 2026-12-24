@@ -24,9 +24,9 @@ def words(text, start, end, who="output"):
 FRAME=b64encode(b"\1\2"*480).decode()
 
 
-def signed_meet(case,*,child=False,now=None,room="fixture"):
+def signed_meet(case,*,child=False,worker=False,now=None,room="fixture"):
     now=int(time.time()) if now is None else now
-    team,actor=meet_fixtures.signed_workspace(case,child=child)
+    team,actor=meet_fixtures.signed_workspace(case,child=child,worker=worker)
     team.now=now
     email="invited@example.invalid"
     with org_store.database(team.path,write=True) as db:
@@ -1230,7 +1230,7 @@ class Departures(IsolatedAsyncioTestCase):
             self.assertEqual(org_improve.voice_signals(db,now)["recent"]["counts"].get("unavailable",0),0)
 
     def test_legacy_calls_and_private_voice_keep_their_usage_semantics(self):
-        path,service,invite,now=signed_meet(self)
+        path,service,invite,now=signed_meet(self,worker=True)
         with org_store.database(path,write=True) as db:
             org_spoken.install(db)
             db.execute("ALTER TABLE org_calls DROP COLUMN usage_final")

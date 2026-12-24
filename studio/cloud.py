@@ -148,14 +148,13 @@ class Service:
 
     def settings(self):
         from . import org_shared_work, org_founder
-        from . import cloud_usage, org_inboxes, cloud_invitation_reader
+        from . import cloud_usage, cloud_invitation_reader
         with org_store.database(self.swarm.db_path) as db:
             ctl=org_store.settings(db)
             shared_work=org_shared_work.summary(db,ctl)
             founder_pending=org_founder.pending(db)
             now=int(time.time())
             usage=cloud_usage.summary(db,now)
-            mail=org_inboxes.health(db,now)
             reader=getattr(self,"calendar_reader",None)
             invitations=reader.status(db,now) if reader else None
         with self.pool.connection() as pg:
@@ -164,7 +163,7 @@ class Service:
                  {cloud_invitation_reader.MEET_STATE_SQL}
                  FROM studio_calendar_check WHERE id=1""",(self.config.deployment,)).fetchone()
             last_seen,online=self.presence()
-        return dict(media=media,last_seen=last_seen,worker_online=online,usage=usage,mail=mail,
+        return dict(media=media,last_seen=last_seen,worker_online=online,usage=usage,
                     **({"invitation_check":invitations} if invitations else {}),
                     calendar=dict(seen=calendar[0],state=calendar[1]) if calendar else dict(seen=None,state="unknown"),
                     version=ctl["version"],goal=ctl["goal"],staffing=bool(ctl["staffing"]),
@@ -342,7 +341,7 @@ class Service:
             if op in ("message","group-message") and "citations" in data:
                 fields.add("citations")
             if op in ("message","group-message"):
-                fields.update(k for k in ("reply_to","media") if k in data)
+                fields.update(k for k in ("reply_to","media","supersedes") if k in data)
             if op=="message":
                 fields.update(k for k in ("meet_reference",) if k in data)
             if op=="message":

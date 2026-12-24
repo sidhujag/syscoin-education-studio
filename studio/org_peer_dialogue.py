@@ -146,7 +146,8 @@ def read(db, actor, now, data):
         page = org_task_threads.linked(db,now,actor,key,data.get("before",0))
         names = view._names([],links=page["items"][:PAGE])
         items = [dict(thread=m["thread"],title=m["title"],id=m["id"],at=m["created_at"],
-                      sender=m["member_id"],name=names[m["member_id"]],text=m["body"])
+                      sender=m["member_id"],name=names[m["member_id"]],text=m["body"],
+                      **{k:m[k] for k in ("supersedes","superseded_by","superseded") if k in m})
                  for m in page["items"][:PAGE]]
         return dict(thread=data["thread"],items=items,
                     before=items[-1]["id"] if len(page["items"])>PAGE else page["before"])

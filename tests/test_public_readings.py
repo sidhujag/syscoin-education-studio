@@ -277,7 +277,7 @@ class Readings(TestCase):
                 return original(service,clock=lambda:self.f.now)
             finally:
                 done.set()
-        for module in ("cloud_mail","cloud_servers","cloud_email_invites"):
+        for module in ("cloud_servers","cloud_email_invites"):
             self.enterContext(patch(f"studio.{module}.tick",return_value=False))
         self.enterContext(patch.object(sampler,"tick",side_effect=complete))
         self.enterContext(patch.object(cloud_daemon,"_wait",side_effect=finish))

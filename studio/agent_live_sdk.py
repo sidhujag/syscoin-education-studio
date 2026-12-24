@@ -179,12 +179,6 @@ async def _append_context(grant,side,receive,send,relay=None):
             pending.discard(event.client_event_id)
 
 
-async def _personalize(grant,session,receive,send):
-    """A brief optional hint. Never put it into a config returned in a session snapshot."""
-    async with _sideband(grant,session) as side:
-        await _append_context(grant,side,receive,send)
-
-
 async def _context(grant,receive,send):
     """Check any insight sources before opening the private hint channel."""
     original = grant
@@ -200,17 +194,6 @@ async def _context(grant,receive,send):
         # the first send. The original profile has no Studio-derived material.
         grant = original
     return grant
-
-
-async def _background(grant,sid,receive,send):
-    grant = await _context(grant,receive,send)
-    if grant.instructions:
-        await _personalize(grant,sid,receive,send)
-        # All parts must be acknowledged before the same call can receive
-        # a worker answer based on those lessons. Never pass the lessons back.
-        if sources := getattr(grant,"verified_sources",()):
-            if await grant.confirm(receive,send,background=True) and await asyncio.to_thread(grant.current):
-                return sources
 
 
 def _seconds(event):
@@ -396,6 +379,9 @@ class _Relay:
         self.draining = True
         _require(getattr(getattr(event,"session",None),"id",None if self.observing else self.session)==self.session)
         _require(event.reason in ("close_requested","remote_hangup","expired","content","connection_lost"))
+        if event.reason=="connection_lost" or getattr(event,"local_terminal",True) is not True:
+            # A local adapter teardown is not evidence of a confirmed call end.
+            self.authority_lost=True
         seconds = _seconds(event)
         await asyncio.to_thread(self.grant.settle,{"seconds":seconds} if seconds is not None else {"closed":True},final=True)
         self.closed = True
@@ -477,36 +463,43 @@ class _Relay:
                     await self.live.send(dict(type="session.close"))
                     await self.outgoing(notify=False)
 
+    async def finish_observer(self):
+        """Qualify the exact local terminal on either private media route."""
+        try:
+            await self.abort()
+        finally:
+            qualified=False
+            if self.closed and not self.authority_lost:
+                with contextlib.suppress(Exception):
+                    qualified=await asyncio.to_thread(self.grant.observer_current,ended=True)
+            await asyncio.to_thread(self.grant.end_observer,self.session,closed=qualified)
+
     async def authorized(self):
-        until = asyncio.get_running_loop().time()+client_live.LENGTH
-        while asyncio.get_running_loop().time()<until:
-            await asyncio.sleep(1)
+        deadline=asyncio.get_running_loop().time()+client_live.LENGTH
+        next_check=0
+        failures=0
+        while asyncio.get_running_loop().time()<deadline:
             if not await asyncio.to_thread(self.grant.current):
                 return
+            # The private media relay and the direct audio observer both
+            # live beyond the signaling response and need this same check.
+            if self.grant.context=="private" and asyncio.get_running_loop().time()>=next_check:
+                next_check=asyncio.get_running_loop().time()+5
+                try:
+                    if not await asyncio.to_thread(self.grant.observer_current):
+                        return
+                except Exception:
+                    failures+=1
+                    if failures>=3:
+                        return
+                else:
+                    failures=0
+            await asyncio.sleep(1)
 
     async def observe(self):
         """Listen on the already-open direct session; no audio or tool output goes to Studio."""
-        async def current():
-            deadline=asyncio.get_running_loop().time()+client_live.LENGTH
-            next_check=0
-            failures=0
-            while asyncio.get_running_loop().time()<deadline:
-                if not await asyncio.to_thread(self.grant.current):
-                    return
-                if asyncio.get_running_loop().time()>=next_check:
-                    next_check=asyncio.get_running_loop().time()+5
-                    try:
-                        if not await asyncio.to_thread(self.grant.observer_current):
-                            return
-                    except Exception:
-                        failures+=1
-                        if failures>=3:
-                            return
-                    else:
-                        failures=0
-                await asyncio.sleep(1)
         reader=asyncio.create_task(self.outgoing(notify=False))
-        authority=asyncio.create_task(current())
+        authority=asyncio.create_task(self.authorized())
         notes=asyncio.create_task(self._remember())
         try:
             done,_=await asyncio.wait((reader,authority),return_when=asyncio.FIRST_COMPLETED)
@@ -545,11 +538,15 @@ class _Relay:
             done,_ = await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
             if reader in done:
                 return reader.result()
+            self.authority_lost = authority in done
             self.draining = True
             writer.cancel()
             async with asyncio.timeout(2):
                 await self.live.send(dict(type="session.close"))
                 await reader
+        except asyncio.CancelledError:
+            self.authority_lost=True
+            raise
         finally:
             for task in tasks:
                 task.cancel()
@@ -587,9 +584,12 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
         _require(first.type=="session.started")
         sid = _id(first.session.id)
         relay = _Relay(grant,live,speaker.send if private else send,names,sid)
+        attached=False
         try:
             await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
             if private:
+                await asyncio.to_thread(grant.begin_observer,sid)
+                attached=True
                 grant = relay.grant = await _context(grant, receive, send)
                 result = dict(type="private",id=sid,sdp=answer)
                 if grant.instructions:
@@ -607,7 +607,10 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
             else:
                 await relay.pump(receive)
         finally:
-            await relay.abort()
+            if attached:
+                await relay.finish_observer()
+            else:
+                await relay.abort()
 
 
 def _dispatch(grant, config):
@@ -624,7 +627,7 @@ def _dispatch(grant, config):
                 config["delivery"] = mood["feeling"]
 
 
-async def run(grant,receive,send,*,observe=False):
+async def run(grant,receive,send):
     """Serve one authenticated operation using decoded JSON. Never retry a paid start."""
     dispatched = rejected = observed = False
 
@@ -674,43 +677,31 @@ async def run(grant,receive,send,*,observe=False):
             answer = dict(type="private",id=sid,sdp=reply.transport.sdp)
             _bounded(answer,_keys(grant),256*1024)
             await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
-            if observe:
-                # The outbound worker ring retains this handler after returning
-                # the SDP, just as for Anam. Media stays browser-to-provider.
-                await asyncio.to_thread(grant.begin_observer,sid)
-                qualified=False
-                try:
-                    async with _sideband(grant,sid) as side:
-                        relay=_Relay(grant,side,None,names,sid,observing=True)
-                        try:
-                            with contextlib.suppress(Exception):
-                                async with asyncio.timeout(2):
-                                    selected=await _context(grant,receive,send)
-                                    if selected.instructions:
-                                        await _append_context(selected,side,receive,send,relay)
-                                        if sources:=selected.verified_sources:
-                                            if await selected.confirm(receive,send,background=True) and await asyncio.to_thread(selected.current):
-                                                answer["sources"]=list(sources)
-                            _require(not relay.closed and await asyncio.to_thread(grant.current))
-                            await send(answer)
-                            await relay.observe()
-                        finally:
-                            if not relay.closed and not relay.draining:
-                                await relay.abort()
-                            if relay.closed and not relay.authority_lost:
-                                with contextlib.suppress(Exception):
-                                    qualified=await asyncio.to_thread(grant.observer_current,ended=True)
-                finally:
-                    # A failed attach cannot fall back to an unauthenticated browser receipt.
-                    await asyncio.to_thread(grant.end_observer,sid,closed=qualified)
-                return
-            with contextlib.suppress(Exception):
-                async with asyncio.timeout(2):
-                    if await asyncio.to_thread(grant.current):
-                        if sources := await _background(grant,sid,receive,send):
-                            answer["sources"] = list(sources)
-            _require(await asyncio.to_thread(grant.current))
-            await send(answer)
+            # The outbound worker ring retains this handler after returning
+            # the SDP, just as for Anam. Media stays browser-to-provider.
+            await asyncio.to_thread(grant.begin_observer,sid)
+            relay=None
+            try:
+                async with _sideband(grant,sid) as side:
+                    relay=_Relay(grant,side,None,names,sid,observing=True)
+                    try:
+                        with contextlib.suppress(Exception):
+                            async with asyncio.timeout(2):
+                                selected=await _context(grant,receive,send)
+                                if selected.instructions:
+                                    await _append_context(selected,side,receive,send,relay)
+                                    if sources:=selected.verified_sources:
+                                        if await selected.confirm(receive,send,background=True) and await asyncio.to_thread(selected.current):
+                                            answer["sources"]=list(sources)
+                        _require(not relay.closed and await asyncio.to_thread(grant.current))
+                        await send(answer)
+                        await relay.observe()
+                    finally:
+                        await relay.finish_observer()
+            finally:
+                # A failed attach cannot fall back to an unauthenticated browser receipt.
+                if relay is None:
+                    await asyncio.to_thread(grant.end_observer,sid,closed=False)
             return
         async with client_live.meeting_sdk(grant.api_key) as live:
             async with asyncio.timeout(10):

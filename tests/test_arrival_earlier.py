@@ -2,7 +2,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_history, org_agent_history, org_chat, org_continuity
+from studio import agent_arrival, agent_history, org_agent_history, org_chat
 from studio import org_knowledge, org_meet_chat, org_personal
 from studio import org_review_links, org_store as store
 from studio.agent_store import digest, encode
@@ -16,10 +16,11 @@ class Earlier(TestCase):
         self.r.setUp()
         self.f, self.p = self.r.f, self.r.p
 
-    def ask(self, body, parent=None):
+    def ask(self, body, parent=None, *, supersedes=None):
         if parent is None:
             return self.r.ask(body)
-        key = self.f.owner("message", member_id=self.f.b, body=body, reply_to=parent)["event_id"]
+        key = self.f.owner("message", member_id=self.f.b, body=body, reply_to=parent,
+                           **({"supersedes":supersedes} if supersedes is not None else {}))["event_id"]
         return self.f.request(self.f.bob, key)
 
     def early(self, source):
@@ -89,41 +90,26 @@ class Earlier(TestCase):
         _, pending = self.early(source)
 
         def correct(packet):
-            self.f.owner("message", member_id=self.f.b, body="Use 0.125 SYS instead.", reply_to=old)
+            self.f.owner("message", member_id=self.f.b, body="Use 0.125 SYS instead.", reply_to=old,supersedes=old)
             return self.p.exchange(packet)
 
         self.assertRaises(ValueError, agent_arrival.call, self.f.bob.agent, "deliver", pending, correct)
         self.assertEqual(self.f.request(self.f.bob, source["event"]), source)
-        self.assertEqual(self.early(source)[0], [])
+        self.assertTrue(any(i.get("superseded_sources") for i in self.early(source)[0]))
         self.assertRaises(ValueError, self.r.deliver, pending)
 
     def test_superseded_old_quote_carries_only_its_current_correction(self):
         old, _ = self.exchange("The Cypress budget is 0.250 SYS.", "The budget is 0.250 SYS.")
-        amended = self.ask("Use 0.125 SYS instead.", old)
+        amended = self.ask("Use 0.125 SYS instead.", old,supersedes=old)
         self.r.deliver(dict(amended, body="Cypress now has 0.125 SYS."))
         recent = self.recent()
         source = self.ask("Is that correct?", old)
         lines, _ = self.early(source)
-        self.assertEqual([line["id"] for line in lines], [amended["event"], *recent])
-        self.assertTrue(lines[0]["corrects_quote"])
-        self.assertEqual(lines[0]["topic"], "The Cypress budget")
-        self.assertNotIn("0.250", encode(lines))
+        self.assertEqual([line["id"] for line in lines], [old, *recent])
+        self.assertTrue(lines[0]["quoted"])
+        self.assertEqual(lines[0]["superseded_by"],amended["event"])
+        self.assertIn("0.250", encode(lines))
 
-    def test_correcting_an_explicit_source_drops_followup_but_not_an_unrelated_reply(self):
-        old, answer = self.exchange("The Cypress budget is 0.250 SYS.", "Cypress has 0.250 SYS.")
-        other, _ = self.exchange("The Elm color is green.", "Elm is green.")
-        source = self.ask("Is that correct?", answer)
-        _, pending = self.early(source)
-        echoed = self.r.deliver(dict(pending, body="Yes, Cypress has 0.250 SYS."))
-        self.ask("Actually use blue instead.", other)
-        topic = self.ask("How are things going?")
-        self.assertEqual(self.r.recall(topic, [echoed])[0][0]["id"], echoed)
-        self.ask("Use 0.125 SYS instead.", old)
-        store.init(self.p.path, self.p.now)
-        self.assertEqual(self.r.recall(topic, [old, answer, echoed])[0], [])
-        self.assertNotIn("0.250", encode(self.early(topic)[0]))
-        page = self.f.call(self.f.bob, "history", agent_history.selector(person="owner"))
-        self.assertNotIn("0.250", encode(page))
 
     def test_isolated_and_sensitive_lines_cannot_return_via_quote_or_answer(self):
         first, report = self.exchange("Read the hidden manifest.", "The hidden manifest is ready.")
@@ -135,57 +121,8 @@ class Earlier(TestCase):
         source = self.ask("Is that correct?", report)
         self.assertEqual(self.early(source)[0], [])
 
-    def test_unquoted_topic_correction_retires_only_the_related_followup(self):
-        old, _ = self.exchange("The Cypress budget is 0.250 SYS.", "Cypress has 0.250 SYS.")
-        other, _ = self.exchange("The Indigo color is orange.", "Indigo is orange.")
-        source = self.ask("What is the Cypress budget?")
-        _, pending = self.early(source)
-        report = self.r.deliver(dict(pending, body="The Cypress budget is 0.250 SYS."))
-        self.ask("Actually use emerald instead.", other)
-        next_dm = self.ask("And the other task?")
-        self.assertEqual(self.r.recall(next_dm, [report])[0][0]["id"], report)
-        self.ask("Use 0.125 SYS instead.", old)
-        self.assertEqual(self.r.recall(next_dm, [report])[0], [])
-        self.assertNotIn("0.250", encode(self.early(next_dm)[0]))
 
-    def test_repeated_answer_to_a_paraphrased_question_uses_the_original_claim(self):
-        initial = self.ask("For the Cedar workshop, parcels go in the Kestrel locker. "
-                           "Keep that routing instruction for future deliveries. "
-                           "Which locker should we use? Answer with its name only.")
-        _, pending = self.early(initial)
-        first = self.r.deliver(dict(pending, body="Kestrel locker"))
-        question = ("Which locker takes Cedar workshop parcels? "
-                    "Give only the locker name or UNKNOWN if you have no record.")
-        repeated = self.ask(question)
-        _, pending = self.early(repeated)
-        second = self.r.deliver(dict(pending, body="Kestrel locker"))
-        amended = self.ask("Use the Topaz locker for the Cedar workshop instead.", initial["event"])
-        store.init(self.p.path, self.p.now)
-        current = self.ask(question, initial["event"])
-        lines, _ = self.early(current)
-        self.assertEqual([line["id"] for line in lines], [repeated["event"], amended["event"]])
-        self.assertTrue(lines[-1]["corrects_quote"])
-        self.assertIn("Topaz", encode(lines))
-        self.assertNotIn("Kestrel", encode(lines))
-        self.assertEqual(self.r.recall(current, [initial["event"], first, second])[0], [])
-        for options in ({}, dict(direction="sent"), dict(before=amended["event"])):
-            lookup = agent_history.selector("Kestrel", person="owner", **options)
-            self.assertEqual(self.f.call(self.f.bob, "history", lookup)["items"], [])
 
-    def test_same_quantity_does_not_link_two_distinct_subjects(self):
-        sources = {}
-        for title in ("Cedar", "Indigo"):
-            old, report = self.exchange(f"The {title} allowance is 12 SYS. "
-                                        "Please record it. What is the allowance?", "12 SYS")
-            again = self.ask(f"What is the {title} allowance?")
-            _, pending = self.early(again)
-            echoed = self.r.deliver(dict(pending, body="12 SYS"))
-            sources[title] = [old, report, again["event"], echoed]
-        self.ask("Use 14 SYS instead.", sources["Cedar"][0])
-        current = self.ask("What do we have left?")
-        items, _ = self.r.recall(current, sources["Cedar"] + sources["Indigo"])
-        self.assertEqual([item["id"] for item in items], [sources["Cedar"][2], *sources["Indigo"]])
-        self.assertIn(sources["Indigo"][-1], [line["id"] for line in self.early(current)[0]])
 
     def lookup_correction(self, lookup):
         initial, answer = self.exchange("For the Cedar workshop, parcels go in the Kestrel locker. "
@@ -193,21 +130,18 @@ class Earlier(TestCase):
         repeated = self.ask("Which locker takes Cedar workshop parcels?")
         _, pending = self.early(repeated)
         echo = self.r.deliver(dict(pending, body="Kestrel locker"))
-        corrected = self.ask("Use the Topaz locker for the Cedar workshop instead.", initial)
+        corrected = self.ask("Use the Topaz locker for the Cedar workshop instead.", initial,supersedes=initial)
         _, pending = self.early(corrected)
         _, reply = self.f.read(self.f.bob, corrected, lookup)
         private = self.r.deliver(dict(pending, **reply))
         store.init(self.p.path, self.p.now)
         check = self.ask("Which locker takes Cedar workshop parcels?", initial)
         lines, _ = self.early(check)
-        self.assertNotIn("Kestrel", encode(lines))
-        self.assertIn("Topaz", encode(lines))
-        self.assertEqual([row["id"] for row in lines if row.get("corrects_quote")], [corrected["event"]])
+        self.assertTrue(any(row.get("superseded_by")==corrected["event"] for row in lines))
         ids = [initial, answer, echo, corrected["event"], private]
-        self.assertEqual([item["id"] for item in self.r.recall(check, ids)[0]], [corrected["event"]])
-        for body in ("Kestrel", reply["body"]):
-            selector = agent_history.selector(body, person="owner")
-            self.assertEqual(self.f.call(self.f.bob, "history", selector)["items"], [])
+        self.assertEqual([item["id"] for item in self.r.recall(check, ids)[0]], ids[:-1])
+        selector = agent_history.selector(reply["body"], person="owner")
+        self.assertEqual(self.f.call(self.f.bob, "history", selector)["items"], [])
 
     def test_corrected_owner_statement_survives_signed_history_read_but_its_reply_is_private(self):
         self.lookup_correction(agent_history.selector("Workshop"))
@@ -224,37 +158,11 @@ class Earlier(TestCase):
         items, _ = self.r.recall(check, [initial, asked["event"], private])
         self.assertEqual([item["id"] for item in items], [initial])
 
-    def test_explicit_correction_to_member_reply_holds_its_references(self):
-        _, answer = self.exchange("Which locker takes Cedar parcels?", "Kestrel locker.")
-        source = self.ask("Is that correct?", answer)
-        _, pending = self.early(source)
-        echo = self.r.deliver(dict(pending, body="Yes, the Kestrel locker."))
-        change = self.ask("Use the Topaz locker for Cedar instead.", answer)
-        current = self.ask("Is that correct?", answer)
-        lines, _ = self.early(current)
-        self.assertNotIn("Kestrel", encode(lines))
-        self.assertEqual([line["id"] for line in lines if line.get("corrects_quote")], [change["event"]])
-        self.assertEqual(self.r.recall(current, [answer, echo])[0], [])
-        lookup = agent_history.selector("Kestrel", person="owner", direction="sent")
-        self.assertEqual(self.f.call(self.f.bob, "history", lookup)["items"], [])
 
-    def test_identical_technical_answer_reopens_its_confirmed_source(self):
-        old, first = self.exchange("Token metadata covers 12 fields.", "12 fields")
-        source = self.ask("How many fields does token metadata cover?")
-        _, pending = self.early(source)
-        repeated = self.r.deliver(dict(pending, body="12 fields"))
-        change = self.ask("Correction, token metadata covers 14 fields.", old)
-        current = self.ask("Is that correct?", old)
-        lines, _ = self.early(current)
-        self.assertNotIn("12 fields", encode(lines))
-        self.assertIn(change["event"], [i["id"] for i in lines if i.get("corrects_quote")])
-        self.assertEqual(self.r.recall(current, [old, first, repeated])[0], [])
-        lookup = agent_history.selector("12 fields", direction="sent", before=change["event"])
-        self.assertEqual(self.f.call(self.f.bob, "history", lookup)["items"], [])
 
     def test_held_quote_cannot_reopen_its_repeated_answer(self):
         first, report = self.exchange("Token metadata covers 12 fields.", "12 fields")
-        source = self.ask("How many fields does token metadata cover?")
+        source = self.ask("How many fields does token metadata cover?",report)
         _, pending = self.early(source)
         repeated = self.r.deliver(dict(pending, body="12 fields"))
         current = self.ask("Is that correct?", repeated)
@@ -267,37 +175,7 @@ class Earlier(TestCase):
         self.assertEqual([i["id"] for i in self.r.recall(current, [first, report, repeated])[0]], [first])
         self.assertEqual(self.f.request(self.f.bob, current["event"]), current)
 
-    def test_identical_answers_on_separate_technical_subjects_or_departments(self):
-        for first_name, second_name in (("Token metadata", "Token standards"),
-                                        ("Engineering token metadata", "Marketing token metadata"),
-                                        ("Token metadata for Engineering", "Token metadata for Marketing")):
-            with self.subTest(source=first_name):
-                old, _ = self.exchange(f"{first_name} covers 12 fields.", "12 fields")
-                source = self.ask(f"How many fields does {second_name} cover?")
-                _, pending = self.early(source)
-                report = self.r.deliver(dict(pending, body="12 fields"))
-                self.ask(f"Correction, {first_name} covers 14 fields.", old)
-                current = self.ask("Is that correct?", report)
-                lines, _ = self.early(current)
-                self.assertEqual([i["id"] for i in lines if i.get("quoted")], [report])
-                self.r.deliver(dict(current, body="I will check."))
 
-    def test_repeated_quoted_answers_cannot_launder_an_old_value(self):
-        original, answer = self.exchange("The Cypress budget is 0.250 SYS.", "Cypress has 0.250 SYS.")
-        responses = [answer]
-        for _ in range(3):
-            source = self.ask("Is that correct?", responses[-1])
-            _, pending = self.early(source)
-            responses.append(self.r.deliver(dict(pending, body="Yes, Cypress has 0.250 SYS.")))
-        check = self.ask("What is the amount?")
-        self.assertEqual([i["id"] for i in self.r.recall(check, responses)[0]], responses)
-        self.ask("Use 0.125 SYS instead.", original)
-        store.init(self.p.path, self.p.now)
-        later = self.ask("What is the budget now?")
-        self.assertEqual(self.r.recall(later, responses)[0], [])
-        lines, _ = self.early(later)
-        self.assertNotIn("0.250", encode(lines))
-        self.assertIn("0.125", encode(lines))
 
     def test_long_conversation_with_repeated_wording_keeps_latest_replies(self):
         old, first = self.exchange("The Cypress budget is 0.250 SYS.", "Cypress has 0.250 SYS.")
@@ -313,13 +191,12 @@ class Earlier(TestCase):
         store.init(self.p.path, self.p.now)
         check = self.ask("What did you just check?")
         self.assertEqual([i["id"] for i in self.early(check)[0]], recent[-4:])
-        self.ask("Use 0.125 SYS instead.", old)
+        corrected=self.ask("Use 0.125 SYS instead.", old,supersedes=old)
         later = self.ask("Is that correct?", old)
-        self.assertEqual([i["id"] for i in self.r.recall(later, [old, first, *recent[-4:]])[0]],
-                         recent[-4:])
-        latest = self.early(later)[0]
-        self.assertNotIn("0.250", encode(latest))
-        self.assertIn("0.125", encode(latest))
+        archived=self.r.recall(later, [old, first, *recent[-4:]])[0]
+        self.assertEqual([i["id"] for i in archived],[old, first,*recent[-4:]])
+        self.assertEqual(archived[0]["superseded_by"],corrected["event"])
+        self.assertEqual(archived[1]["superseded_sources"],[old])
 
     def test_deep_quotation_limit_is_per_answer_and_does_not_prevent_delivery(self):
         _, report = self.exchange("Check the packaging.", "Packaging checked.")
@@ -349,12 +226,10 @@ class Earlier(TestCase):
             replies.append(reply)
         current = self.ask("Is that correct?", events[0])
         events.append(current["event"])
-        with patch.object(org_continuity, "participant_dm", wraps=org_continuity.participant_dm) as read:
-            items, _ = self.r.recall(current, events)
+        items, _ = self.r.recall(current, events)
         self.assertEqual([item["id"] for item in items], events)
         self.assertEqual([i["id"] for i in items if "earlier" in i], events[-1:])
         self.assertEqual([i["id"] for i in items if "earlier_check" in i], events[1:])
-        self.assertCountEqual([args[3] for args, _ in read.call_args_list], events + replies)
         self.assertLessEqual(len(encode(items).encode()), 54000)
 
     def test_withdrawal_after_a_followup_still_holds_that_reply(self):

@@ -28,10 +28,11 @@ def direct_observer(db,ticket):
 
 
 def begin_direct(db,record,session):
-    """One actor-local sideband attached to the exact already-open WebRTC call."""
+    """One actor-local relay or sideband for the exact opened private call."""
     call=db.execute("SELECT * FROM agent_live_calls WHERE ticket=?",(record["ticket"],)).fetchone()
     if (not call or call["binding"]!=digest(record) or call["session"]!=digest(session)
-            or call["channel"]!="Studio call" or call["model"]!=client_live.MODEL or call["state"]!="open"):
+            or call["channel"]!="Studio call" or not (call["model"]==client_live.MODEL
+                    or call["model"].startswith("anam-")) or call["state"]!="open"):
         raise ValueError("Check the original local call receipt.")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_direct_observers(
         ticket TEXT PRIMARY KEY REFERENCES agent_live_calls(ticket), session TEXT NOT NULL,
@@ -62,8 +63,8 @@ def remember(db,record,session,events,*,now,keys):
     call=db.execute("SELECT * FROM agent_live_calls WHERE ticket=?",(record["ticket"],)).fetchone()
     if (not call or call["binding"]!=digest(record) or call["session"]!=digest(session)
             or call["channel"]!=channel
-            or not (call["model"].startswith("anam-") or call["model"]==client_live.MODEL
-                    and (channel=="Meet" or _direct_current(db,record["ticket"],session)))
+            or not (call["model"].startswith("anam-") or call["model"]==client_live.MODEL)
+            or channel=="Studio call" and not _direct_current(db,record["ticket"],session)
             or call["state"] not in ("open","ended")):
         raise ValueError("Check the original local call receipt.")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_private_captions(
@@ -116,12 +117,11 @@ def remember(db,record,session,events,*,now,keys):
 
 
 def _receipt_filter(db):
-    # Actor-local direct WebRTC observations require the provider terminal
-    # event, never an inferred browser close or a central usage total.
-    direct="(c.channel='Studio call' AND c.model=?)"
+    # Both actor-local private media routes require the original local
+    # provider terminal, never an inferred browser close or usage total.
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_direct_observers'").fetchone():
-        return " AND (NOT "+direct+" OR EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket AND d.session=c.session AND d.state='closed'))"
-    return " AND NOT "+direct
+        return " AND (c.channel!='Studio call' OR EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket AND d.session=c.session AND d.state='closed'))"
+    return " AND c.channel!='Studio call'"
 
 
 def context(db,record,*,keys,budget=_CONTEXT_BYTES,source="Studio call"):
@@ -149,7 +149,7 @@ def context(db,record,*,keys,budget=_CONTEXT_BYTES,source="Studio call"):
             JOIN agent_live_calls c ON c.ticket=o.ticket AND c.channel=?
             WHERE o.scope=? AND o.ticket!=? AND o.body!='' AND c.state='ended'"""+_receipt_filter(db)+
             " ORDER BY o.rowid DESC LIMIT 64",
-            (source,scope(record),record["ticket"],client_live.MODEL)):
+            (source,scope(record),record["ticket"])):
         if any(key in row["body"] for key in keys):
             continue
         item=dict(role=row["role"],text=row["body"])
@@ -189,7 +189,7 @@ def _select(db,agent,channel,*,pending_only=False,key=None):
         """ FROM agent_private_captions o JOIN agent_live_calls c ON c.ticket=o.ticket"""+join+
         """ WHERE c.channel=? AND c.state='ended' AND o.scope=? AND o.body!=''
             AND c.session IS NOT NULL AND c.session!=''"""+conditions+_receipt_filter(db)+
-            " ORDER BY o.rowid LIMIT ?",(*args,client_live.MODEL,_LIMIT))
+            " ORDER BY o.rowid LIMIT ?",(*args,_LIMIT))
 
 
 def _original(row):

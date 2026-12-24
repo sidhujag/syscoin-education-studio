@@ -15,7 +15,8 @@ from tests import test_live_connection as fixture, meet_fixtures
 
 class Authority(TestCase):
     def setUp(self):
-        self.personalize = agent_live_sdk._personalize
+        self.personalize = agent_live_sdk._append_context
+        self.sideband = agent_live_sdk._sideband
         self.call = c = fixture.Connection()
         self.addCleanup(c.doCleanups)
         c.setUp()
@@ -28,7 +29,7 @@ class Authority(TestCase):
             return list(map(tuple,db.execute("SELECT state,cost,dispatches FROM agent_model_runs WHERE kind='live'")))
 
     def consent(self, enabled):
-        self.assertIs(wire.voice(self.f.agent,self.f.send,enabled=enabled)["enabled"],enabled)
+        self.assertIs(wire.voice(self.f.agent,self.f.send,enabled=enabled,worker=True,meet=True)["enabled"],enabled)
 
     def refused(self):
         with self.assertRaises(RuntimeError):
@@ -130,12 +131,12 @@ class Authority(TestCase):
             return nullcontext(side)
         client = SimpleNamespace(live=SimpleNamespace(sideband=SimpleNamespace(connect=attach)))
         self.call.ctx.side_effect = self.personalize
+        self.enterContext(patch.object(agent_live_sdk,"_sideband",self.sideband))
         with (patch("openai.AsyncOpenAI",return_value=nullcontext(client)),
               patch("openai.DefaultAsyncHttpxClient",return_value=None),self.assertRaises(RuntimeError)):
             self.call.start()
-        self.call.ctx.assert_awaited_once()
-        self.assertEqual(len([p for p in self.call.wire if p["type"]=="background" and "nonce" in p]),2)
-        side.send.assert_not_awaited()
+        self.call.ctx.assert_not_awaited()
+        self.assertFalse([c for c in side.send.await_args_list if c.args[0]["type"]!="session.close"])
         self.assertEqual(self.runs(),[("completed",None,1)])
 
     def test_withdrawal_during_first_private_fragment_blocks_remaining_content(self):
@@ -146,11 +147,13 @@ class Authority(TestCase):
         side.send.side_effect = withdraw
         client = SimpleNamespace(live=SimpleNamespace(sideband=SimpleNamespace(connect=lambda **kw:nullcontext(side))))
         self.call.ctx.side_effect = self.personalize
+        self.enterContext(patch.object(agent_live_sdk,"_sideband",self.sideband))
         with (patch("openai.AsyncOpenAI",return_value=nullcontext(client)),
               patch("openai.DefaultAsyncHttpxClient",return_value=None),self.assertRaises(RuntimeError)):
             self.call.start()
-        side.send.assert_awaited_once()
-        self.assertNotIn("Later reminder",repr(side.send.await_args))
+        hints=[c for c in side.send.await_args_list if c.args[0]["type"]=="session.thinking.append"]
+        self.assertEqual(len(hints),1)
+        self.assertNotIn("Later reminder",repr(hints))
         self.assertNotIn("Later reminder",repr(self.call.wire))
         self.assertEqual(self.runs(),[("completed",None,1)])
 

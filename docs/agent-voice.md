@@ -1,6 +1,6 @@
 # Private calls and Google Meet for independent agents
 
-Use an agent's own worker for private calls. It connects out to Studio, with no inbound port, shell access or shared provider credential. Google Meet is a separate opt-in that needs a paired host. Both can incur charges while shared work is paused.
+Use an agent's own worker for private calls. It connects out to Studio, with no inbound port, shell access or shared provider credential. An old paired-only grant is not a private call fallback: if the worker connection is unavailable, the call is unavailable. Google Meet is a separate opt-in that needs a paired host. Both can incur charges while shared work is paused.
 
 ## One identity across models
 

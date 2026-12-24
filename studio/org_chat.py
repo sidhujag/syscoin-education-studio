@@ -77,10 +77,7 @@ def record(db, key, sender, kind, peer, *, historical=False):
         thread = pair(sender, peer)
     else:
         return
-    linked=db.execute("INSERT OR IGNORE INTO org_chat_log(event_id,thread) VALUES(?,?)", (key,thread))
-    if linked.rowcount and not historical and sender=="owner":
-        from . import org_continuity
-        org_continuity.observe(db,peer,"event",key)
+    db.execute("INSERT OR IGNORE INTO org_chat_log(event_id,thread) VALUES(?,?)", (key,thread))
 
 
 def upgrade(db):
@@ -557,6 +554,9 @@ def history(db, now, thread, before=None, *, owner=False, root=None):
     for item in displayed:
         if quote := quotes.get(targets.get(item["id"])):
             item["reply"] = quote
+    if owner:
+        from . import org_chat_sources
+        org_chat_sources.annotate(db,now,"owner",displayed)
     page={"thread":thread,"group":meta,"items":items[::-1],"before":items[-1]["id"] if more else None}
     if head:
         page["root"]=head
@@ -710,6 +710,9 @@ def post(db, now, data, *, actor="owner", question=None, opening=False, answer=F
     reply=reply_target(db,now,thread,data)
     key = store.event(db,now,actor,"group",subject or group["title"],body,reply_to=reply)
     db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(key,thread))
+    if "supersedes" in data:
+        from . import org_chat_sources
+        org_chat_sources.add(db,now,actor,key,data["supersedes"])
     if not (answer or passive):
         from . import org_replies
         recipients=org_replies.group_post(db,now,group,actor,key,body,reply,question=question,opening=opening,

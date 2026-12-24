@@ -347,7 +347,7 @@ def _mutation(db, now, applicant, scope, data):
         db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=?",(room,))
         org_chat.membership(db,now,room,actor,"removed" if action=="remove" else "left",[member])
         return dict(group_id=room,revision=view["revision"]+1)
-    if action=="post" and room_fields|{"body"}<=data.keys()<=room_fields|{"body","reply_to","attachment","mentions"}:
+    if action=="post" and room_fields|{"body"}<=data.keys()<=room_fields|{"body","reply_to","attachment","mentions","supersedes"}:
         group,view=_current(db,now,applicant,scope,data)
         _open(view)
         room=group["id"]
@@ -366,6 +366,10 @@ def _mutation(db, now, applicant, scope, data):
             if not org_replies.visible_parent(db,now,room,target,max(m["after"] for m in all_members)):
                 raise store.Conflict("Choose a message visible to the whole current audience.")
             send["reply_to"]=target
+        if "supersedes" in data:
+            if "attachment" in data:
+                raise ValueError("Use a plain message to amend conversation.")
+            send["supersedes"]=data["supersedes"]
         mentions={}
         if "mentions" in data:
             requested=data["mentions"]

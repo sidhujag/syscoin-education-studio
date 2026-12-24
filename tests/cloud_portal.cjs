@@ -1120,17 +1120,17 @@ test("Expired owner confirmation returns to Settings without starting or replayi
   assert.deepEqual(posts.map(m=>m.op),["nonce","login"]);
 });
 
-test("Email and calendar health are independent of the coordination daemon",async t=>{
+test("Agent-local mailbox and calendar status are independent of the coordination daemon",async t=>{
   const {p,config,open,posts}=await portal(t,{width:320});
   config.mail={linked:5,attention:0,recent:4};
   config.calendar={state:"unknown",seen:null};
   await open("/#settings");
   assert.match(await p.textContent("#heartbeat"),/Studio service online/);
-  assert.match(await p.textContent("#mail-health"),/5 linked.*4 checked.*Manage independent inboxes/);
+  assert.match(await p.textContent("#mail-health"),/Mailboxes are managed privately by each agent/);
   assert.match(await p.textContent("#calendar-health"),/Meet unavailable.*never checked in/);
   config.worker_online=false;await p.clock.fastForward(5100);
   await p.getByText(/Studio service offline/).waitFor();
-  assert.match(await p.textContent("#mail-health"),/Checks paused/);
+  assert.match(await p.textContent("#mail-health"),/Mailboxes are managed privately by each agent/);
   assert.match(await p.textContent("#calendar-health"),/Meet unavailable.*never checked in/);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(posts,[]);
@@ -3288,135 +3288,6 @@ test("Historical unverified private build cannot restore automatic execution",as
   assert.deepEqual(posts,[]);
 });
 
-test("A provider key enables member inbox requests without showing rental controls",async t=>{
-  const {p,code}=await resourcesPage(t,{width:390});
-  for (const slot of ["agentmail","botsinbox"]){
-    await p.selectOption("#provider",slot);
-    assert.equal(await p.textContent("#compute-save"),"Save and enable inboxes");
-    assert.equal(await p.isVisible("#rent"),false);
-    await p.fill("#compute-key",code);
-    await p.click("#compute-save");
-    await p.waitForSelector("#compute-check");
-    assert.equal(await p.inputValue("#compute-key"),"");
-    assert.equal(await p.textContent("#compute-secret"),"");
-    await p.click("#compute-check");
-    await p.waitForSelector("#resource-status:has-text('3 inboxes')");
-  }
-});
-test("A dedicated mail connection stays scoped across service switches and refresh",async t=>{
-  const {p,inventory,posts,handlers,code}=await resourcesPage(t,{width:320});
-  assert.equal(await p.isVisible("#mail-member"),false);
-  await p.selectOption("#provider","botsinbox");
-  assert.equal(await p.inputValue("#mail-member"),"");
-  await p.selectOption("#mail-member","dev-1");
-  const slot="botsinbox:dev-1";
-  const original=handlers.resource;
-  handlers.resource=data=>{
-    assert.equal(data.slot,slot);
-    inventory.providers[slot]??={revision:0,configured:false};
-    return original(data);
-  };
-  await p.fill("#compute-key",code);
-  assert.equal(await p.isDisabled("#mail-member"),true);
-  await p.click("#compute-save");
-  await p.waitForSelector("#compute-check");
-  assert.equal(await p.inputValue("#mail-member"),"dev-1");
-  assert.equal(posts[0].body.slot,slot);
-  assert.equal(posts[0].body.revision,0);
-  await p.selectOption("#mail-member","eng");
-  assert.equal(await p.isVisible("#compute-show"),false);
-  await p.selectOption("#provider","agentmail");
-  assert.equal(await p.inputValue("#mail-member"),"");
-  await p.selectOption("#provider","botsinbox");
-  assert.equal(await p.isVisible("#compute-show"),false);
-  await p.selectOption("#mail-member","dev-1");
-  await p.click("#compute-check");
-  await p.waitForSelector("#resource-status:has-text('3 inboxes')");
-  assert.doesNotMatch(await p.textContent("#resource-status"), / · Saved/);
-  assert.equal(posts[1].body.revision,1);
-  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-});
-test("Mail scope stays personal if a member leaves before a key is entered",async t=>{
-  const {p,posts,handlers}=await resourcesPage(t,{width:320});
-  await p.selectOption("#provider","agentmail");
-  await p.selectOption("#mail-member","dev-1");
-  const before=handlers.snapshot();
-  handlers.snapshot=()=>({...before,version:8,members:before.members.filter(m=>m.id!=="dev-1")});
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#provider-help:has-text('left')");
-  await p.click("#resource-refresh");
-  await p.waitForFunction(()=>document.querySelector("#mail-member").selectedOptions[0].text.includes("Former member"));
-  assert.equal(await p.inputValue("#mail-member"),"dev-1");
-  assert.ok(await p.isDisabled("#compute-key"));
-  assert.ok(await p.isDisabled("#compute-save"));
-  assert.equal(posts.length,0);
-  await p.selectOption("#mail-member","eng");
-  assert.ok(await p.isEnabled("#compute-key"));
-});
-test("Mail check clears its success on an automatic refresh after revocation",async t=>{
-  const {p,inventory,handlers}=await resourcesPage(t,{width:320});
-  const slot="botsinbox:dev-1";
-  inventory.servers.sequencer.configured=true;
-  inventory.providers[slot]={configured:true,revision:1,hint:"saved"};
-  handlers.resource=()=>({...inventory,check:{status:"ok",count:1,more:false}});
-  await p.selectOption("#server","sequencer");
-  await p.click("#resource-refresh");
-  await p.waitForSelector("#resource-refresh:enabled");
-  await p.selectOption("#provider","botsinbox");
-  await p.selectOption("#mail-member","dev-1");
-  await p.click("#compute-check");
-  await p.waitForSelector("#resource-status:has-text('1 inbox')");
-  assert.match(await p.textContent("#resource-status"),/Developer connected · 1 inbox$/);
-  inventory.providers[slot]={configured:false,revision:2};
-  await p.clock.fastForward(31000);
-  await p.waitForSelector("#provider-state:has-text('No key saved')");
-  assert.equal(await p.textContent("#resource-status"),"");
-});
-test("Reconnect uses only selected BotsInbox metadata and never uploads an unrelated file",async t=>{
-  const {p,code,posts,handlers}=await resourcesPage(t,{width:390});
-  const original=handlers.resource;
-  handlers.resource=data=>({...original(data),reconnected:JSON.parse(data.reconnect).length});
-  const row={member_id:"eng",name:"Sam",account_id:"one",address:"sam@botsinbox.com"};
-  const file=rows=>p.setInputFiles("#inbox-file",{name:"links.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(rows))});
-  assert.equal(await p.isVisible("#inbox-file"),false);
-  await p.selectOption("#provider","botsinbox");
-  await file([row]);
-  await p.selectOption("#provider","agentmail");
-  assert.equal(await p.inputValue("#inbox-file"),"");
-  await p.selectOption("#provider","botsinbox");
-  await file([{...row,other:"unrelated"}]);
-  await p.fill("#compute-key",code);await p.click("#compute-save");
-  await p.waitForSelector("#resource-status:has-text('Choose a Studio reconnect file')");
-  assert.equal(posts.length,0);
-  await file([row]);
-  assert.equal(await p.textContent("#compute-save"),"Verify and reconnect");
-  await p.click("#compute-save");
-  await p.waitForSelector("#resource-status:has-text('Reconnected 1 inbox.')");
-  assert.equal(await p.inputValue("#inbox-file"),"");
-  assert.equal(await p.inputValue("#compute-key"),"");
-  assert.equal(posts.length,1);
-});
-test("A token file with a reconnect selection only reconnects the selected existing inboxes",async t=>{
-  const {p,posts,handlers,code:key}=await resourcesPage(t,{width:320});
-  const original=handlers.resource;
-  handlers.resource=data=>({...original(data),reconnected:JSON.parse(data.reconnect).length});
-  const rows=[{member_id:"eng",name:"Sam",account_id:"one",address:"sam@botsinbox.com"}];
-  const choose=(selector,name,text)=>p.setInputFiles(selector,{name,mimeType:"text/plain",buffer:Buffer.from(text)});
-  await p.selectOption("#provider","botsinbox");
-  assert.equal(await p.isVisible("#inbox-token"),true);
-  await choose("#inbox-file","links.json",JSON.stringify(rows));
-  await choose("#inbox-token","notes.txt",key);
-  await p.click("#compute-save");
-  await p.waitForSelector("#resource-status:has-text('.token file')");
-  assert.equal(posts.length,0);
-  await choose("#inbox-token","synthetic.token",key+"\n");
-  assert.equal(await p.isDisabled("#compute-key"),true);
-  await p.click("#compute-save");
-  await p.waitForSelector("#resource-status:has-text('Reconnected 1 inbox.')");
-  assert.equal(posts.length,1);
-  for(const id of ["inbox-token","inbox-file","compute-key"])assert.equal(await p.inputValue("#"+id),"");
-  assert.equal((await p.textContent("body")).includes(key),false);
-});
 test("Provider token files use the selected key-save scope without reconnect or reveal",async t=>{
   const {p,posts,handlers,inventory,code}=await resourcesPage(t,{width:320});
   const original=handlers.resource;
@@ -3424,57 +3295,31 @@ test("Provider token files use the selected key-save scope without reconnect or 
     inventory.providers[data.slot]??={revision:0,configured:false};
     return original(data);
   };
-  for(const provider of ["agentmail","botsinbox","runpod","clore"]){
-    const mail=["agentmail","botsinbox"].includes(provider);
+  for(const provider of ["runpod","clore"]){
     const count=posts.length;
     await p.selectOption("#provider",provider);
-    if(mail)await p.selectOption("#mail-member","coordinator");
     assert.ok(await p.isVisible("#inbox-token"));
-    assert.equal(await p.inputValue("#inbox-file"),"");
     await p.setInputFiles("#inbox-token",{name:"synthetic.token",mimeType:"text/plain",buffer:Buffer.from(code+"\n")});
     assert.equal(posts.length,count);
-    for(const id of ["provider","mail-member","compute-key","compute-show","compute-check","resource-refresh"])
+    for(const id of ["provider","compute-key","compute-show","compute-check","resource-refresh"])
       assert.ok(await p.isDisabled("#"+id),id);
     assert.equal(await p.inputValue("#compute-key"),"");
     assert.equal((await p.textContent("body")).includes(code),false);
     await p.click("#compute-save");
     await p.waitForSelector("#resource-status:has-text('Key saved.')");
     assert.equal(posts.length,count+1);
-    assert.deepEqual(posts[count],{op:"resource",body:{action:"save",slot:provider+(mail?":coordinator":""),revision:0,value:code}});
-    for(const id of ["inbox-token","inbox-file","compute-key"])assert.equal(await p.inputValue("#"+id),"");
+    assert.deepEqual(posts[count],{op:"resource",body:{action:"save",slot:provider,revision:0,value:code}});
+    for(const id of ["inbox-token","compute-key"])assert.equal(await p.inputValue("#"+id),"");
     assert.equal(await p.textContent("#compute-secret"),"");
     assert.equal((await p.textContent("body")).includes(code),false);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   }
 });
-test("A token-only key save is canceled if the selected member retires during the file read",async t=>{
-  const {p,posts,handlers,code}=await resourcesPage(t,{width:320});
-  await p.selectOption("#provider","agentmail");
-  await p.selectOption("#mail-member","dev-1");
-  await p.setInputFiles("#inbox-token",{name:"demo.token",mimeType:"text/plain",buffer:Buffer.from(code)});
-  await p.evaluate(()=>{
-    const read=File.prototype.text;
-    File.prototype.text=async function(){
-      if(this.name==="demo.token")await new Promise(resolve=>window.completeRead=resolve);
-      return read.call(this);
-    };
-  });
-  await p.click("#compute-save");
-  await p.waitForFunction(()=>!!window.completeRead);
-  const before=handlers.snapshot();
-  handlers.snapshot=()=>({...before,version:8,members:before.members.filter(m=>m.id!=="dev-1")});
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#provider-help:has-text('left')");
-  await p.evaluate(()=>window.completeRead());
-  await p.waitForSelector("#resource-status:has-text('Nothing was sent')");
-  assert.equal(posts.length,0);
-  assert.equal(await p.inputValue("#inbox-token"),"");
-});
 test("An unreadable provider token or lost key receipt cannot be retried implicitly",async t=>{
   const {p,posts,handlers,code}=await resourcesPage(t,{width:320});
   const original=handlers.resource;
   handlers.resource=data=>{original(data);return "drop";};
-  await p.selectOption("#provider","agentmail");
+  await p.selectOption("#provider","runpod");
   await p.setInputFiles("#inbox-token",{name:"unsafe.token",mimeType:"text/plain",buffer:Buffer.from("a private note")});
   await p.click("#compute-save");
   await p.waitForSelector("#resource-status:has-text('.token file')");
@@ -3488,51 +3333,6 @@ test("An unreadable provider token or lost key receipt cannot be retried implici
   assert.equal(posts.length,1);
   assert.equal(await p.inputValue("#inbox-token"),"");
   assert.ok(await p.isDisabled("#compute-save"));
-});
-test("Lost reconnect receipt checks the saved scope without resending or granting provisioning",async t=>{
-  const {p,posts,handlers,code}=await resourcesPage(t,{width:320});
-  const original=handlers.resource;
-  handlers.resource=data=>{
-    original(data).providers.botsinbox.existing_only=true;
-    return "drop";
-  };
-  const choose=(selector,name,text)=>p.setInputFiles(selector,{name,mimeType:"text/plain",buffer:Buffer.from(text)});
-  await p.selectOption("#provider","botsinbox");
-  await choose("#inbox-file","links.json",JSON.stringify([{member_id:"eng",name:"Sam",account_id:"one",address:"sam@botsinbox.com"}]));
-  await choose("#inbox-token","demo.token",code);
-  await p.click("#compute-save");
-  await p.waitForSelector("#resource-status:has-text('No confirmation')");
-  await p.click("#resource-refresh");
-  await p.waitForSelector("#resource-status:has-text('Check the linked addresses')");
-  for(const id of ["inbox-token","inbox-file","compute-key"])assert.equal(await p.inputValue("#"+id),"");
-  assert.equal(await p.isDisabled("#compute-save"),true);
-  assert.match(await p.textContent("#provider-state"),/Existing inboxes only/);
-  assert.equal(posts.length,1);
-});
-test("A retirement while opening a reconnect file cancels cleanly",async t=>{
-  const {p,posts,handlers,code}=await resourcesPage(t,{width:320});
-  await p.selectOption("#provider","botsinbox");
-  await p.selectOption("#mail-member","dev-1");
-  const row={member_id:"dev-1",name:"Alex Reed",account_id:"one",address:"alex@botsinbox.com"};
-  await p.setInputFiles("#inbox-file",{name:"links.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify([row]))});
-  await p.setInputFiles("#inbox-token",{name:"demo.token",mimeType:"text/plain",buffer:Buffer.from(code)});
-  await p.evaluate(()=>{
-    const read=File.prototype.text;
-    File.prototype.text=async function(){
-      if(this.name==="demo.token")await new Promise(resolve=>window.completeRead=resolve);
-      return read.call(this);
-    };
-  });
-  await p.click("#compute-save");
-  await p.waitForFunction(()=>!!window.completeRead);
-  const before=handlers.snapshot();
-  handlers.snapshot=()=>({...before,version:8,members:before.members.filter(m=>m.id!=="dev-1")});
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#provider-help:has-text('left')");
-  await p.evaluate(()=>window.completeRead());
-  await p.waitForSelector("#resource-status:has-text('Nothing was sent')");
-  assert.equal(posts.length,0);
-  assert.equal(await p.inputValue("#inbox-token"),"");
 });
 test("A member's invite address appears in their private chat only",async t=>{
   const {p,handlers,open,posts}=await portal(t,{width:390});
@@ -4647,26 +4447,6 @@ for(const width of [320,1180]){
     assert.ok(await p.isEditable("#draft"));assert.equal(await p.inputValue("#draft"),"");
   });
 }
-
-test("Mail selector follows hires without server polling or disturbing a scoped draft",async t=>{
-  const {p,handlers,reads,posts,code}=await resourcesPage(t,{width:320});
-  await p.selectOption("#provider","botsinbox");await p.selectOption("#mail-member","eng");
-  const snapshot=handlers.snapshot();
-  const resources=reads.filter(x=>x==="resources").length;
-  await p.evaluate(()=>window.checkedOption=document.querySelector("#mail-member").selectedOptions[0]);
-  await p.clock.fastForward(5100);
-  await p.waitForTimeout(75);
-  assert.equal(await p.evaluate(()=>window.checkedOption===document.querySelector("#mail-member").selectedOptions[0]),true);
-  await p.fill("#compute-key",code);
-  handlers.snapshot=()=>({...snapshot,members:[...snapshot.members,{...snapshot.members[2],name:"Rita",id:"new-hire"}]});
-  await p.clock.fastForward(5100);
-  await p.waitForSelector('#mail-member option[value="new-hire"]',{state:"attached"});
-  assert.equal(await p.inputValue("#mail-member"),"eng");
-  assert.equal(await p.inputValue("#compute-key"),code);assert.ok(await p.isDisabled("#mail-member"));
-  await p.fill("#compute-key","");await p.selectOption("#mail-member","new-hire");
-  assert.equal(await p.inputValue("#mail-member"),"new-hire");
-  assert.equal(reads.filter(x=>x==="resources").length,resources);assert.deepEqual(posts,[]);
-});
 
 async function storyboardPage(t,width,existing){
   const page=existing||await portal(t,{width}),{user,handlers}=page;
@@ -6315,178 +6095,16 @@ test("Owner surface · saved methods and provider outcomes stay separate from si
   assert.equal(posts.length,0);
 });
 
-const mailTarget={action:"email_reply",operator:"dev-1",label:"dev-1 · operator@example.invalid",
-  target:"agentmail:"+"a".repeat(64),minimum_micros:0};
-const inquiry={id:12,actor:"dev-1",sender:"example@example.invalid",at:now-7*86400+3600};
-const mailContact={id:8,actor:"dev-1",source:12,address:inquiry.sender,name:"June",purpose:"Answer the setup question",
-  status:"active",expires_at:now+3600};
-const mailSend={...mailTarget,action:"email_send",label:mailTarget.label+" → June",target:mailTarget.target+":8"};
-const contactFields="#correspondence form ",grantFields="#permissions form:has([name=target]) ";
 async function mailPage(t,width,setup=()=>{}){
   return learningPage(t,width,"settings",board=>{
-    board.mail={contacts:[],items:[],inquiries:[inquiry]};
-    board.actions.push("email_reply","email_send");
-    board.targets=[mailTarget];
+    board.mail={contacts:[],items:[],inquiries:[]};
+    board.targets=[];
     setup(board);
   });
-}
-async function consentForm(page){
-  await page.inspect("Email contacts");await page.inspect("Record a contact");
-  const {p}=page;
-  await p.selectOption(contactFields+"[name=source]","12");
-  await p.fill(contactFields+"[name=name]",mailContact.name);
-  await p.fill(contactFields+"[name=purpose]",mailContact.purpose);
-}
-function activateConsent(board){
-  board.mail.inquiries=[];board.mail.contacts=[{...mailContact}];
-  board.targets.push(mailSend);board.scope="after contact";
 }
 function mailResult(board,b,id,status){
   return {...board,request_id:b.request_id,result:{id,status}};
 }
-
-for(const width of [320,1180]){
-  test("Correspondence · one opt-in, exact contact permission and withdrawal "+width,async t=>{
-    const page=await mailPage(t,width);
-    const {p,handlers,data,posts,click,inspect,response}=page;
-    await consentForm(page);
-    assert.ok(await p.isDisabled(contactFields+"button"));
-    assert.match(await p.innerText(contactFields),/example@example.invalid.*Alex Reed/);
-    assert.equal(await p.locator(contactFields+"[name=address]").count(),0);
-    await p.check(contactFields+"[name=consent]");
-    await p.fill(contactFields+"[name=hours]","168");
-    assert.ok(!await p.isChecked(contactFields+"[name=consent]"));
-    await p.check(contactFields+"[name=consent]");
-    p.once("dialog",d=>d.dismiss());await click(contactFields+"button");
-    assert.equal(posts.length,0);
-    const questions=[];
-    p.on("dialog",d=>{questions.push(d.message());return d.accept();});
-    handlers.learning_action=b=>{
-      activateConsent(data);return mailResult(data,b,8,"active");
-    };
-    await click(contactFields+"button");await p.getByText(/Opt-in recorded/).waitFor();
-    assert.equal(posts.length,1);
-    assert.deepEqual(posts[0].body,{action:"mail_contact",actor:"dev-1",source:12,name:mailContact.name,
-      purpose:mailContact.purpose,expires_at:now+3600,confirm:true,request_id:posts[0].body.request_id});
-    assert.ok(!JSON.stringify(posts).includes(inquiry.sender));
-    assert.match(questions[0],/June.*example@example.invalid/);
-    assert.ok(questions[0].includes(mailContact.purpose));
-    assert.ok(await p.isHidden(contactFields+"button"));
-    // Contact is current owner consent, but sending approval is a separate
-    // exact inbox action in Apps → Mail, never this generic hosted form.
-    assert.equal(await p.locator(grantFields).count(),0);
-    await inspect("June · active");
-    handlers.learning_action=b=>{
-      data.mail.contacts[0].status="withdrawn";data.targets=[mailTarget];
-      return mailResult(data,b,8,"withdrawn");
-    };
-    await click('#correspondence button:text-is("Withdraw consent")');
-    await p.getByText(/Consent withdrawn/).waitFor();
-    assert.deepEqual(posts[1].body,{action:"mail_withdraw",id:8,request_id:posts[1].body.request_id});
-    assert.ok(await p.isHidden("#correspondence button:has-text('Withdraw consent')"));
-    assert.equal(await p.locator(grantFields).count(),0);
-    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  });
-  test("Correspondence · included pricing remains an exact prior inbox receipt "+width,async t=>{
-    const page=await mailPage(t,width,board=>{
-      board.grants=[grantReceipt({operation:"email_reply",actor:"dev-1",team:false,target:mailTarget.target,
-        evidence:"Keep receipt",remedy:"Pause replies",day_limit:1,expires_at:now+3600,
-        max_micros:0,limit_micros:0},["dev-1"],{included:true})];
-    });
-    const {p,inspect,click,posts,data,response,handlers}=page;
-    await inspect("#3 · Reply");
-    assert.match(await p.innerText("#permissions"),/Included email pricing confirmed/);
-    assert.match(await p.innerText("#permissions"),/Approved people.*1 person · dev-1/s);
-    assert.equal(await p.locator(grantFields).count(),0);
-    handlers.learning_action=b=>{
-      assert.equal(b.action,"revoke");assert.equal(b.id,3);assert.equal(b.revision,1);
-      Object.assign(data.grants[0],{status:"revoked",revision:2});return response(b);
-    };
-    p.once("dialog",d=>d.accept());await click('#permissions button:text-is("Revoke")');
-    await p.getByText(/Permission revoked/).waitFor();
-    assert.equal(posts.length,1);assert.equal(posts[0].body.action,"revoke");
-    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  });
-}
-
-test("Correspondence · receive-only providers, retired actors and simulations cannot opt in",async t=>{
-  const {p,posts}=await mailPage(t,390,board=>{
-    board.roster.find(m=>m.id==="dev-1").simulated=true;
-    board.targets=[mailTarget,{...mailTarget,target:"botsinbox:123",operator:"eng"},{...mailTarget,operator:"former"}];
-    // A historical grant may remain visible even when no target is current.
-    board.grants=[grantReceipt({operation:"email_reply",actor:"former",team:false,target:mailTarget.target,
-      evidence:"Prior receipt",remedy:"Withdraw",day_limit:1,expires_at:now+3600,
-      limit_micros:0,max_micros:0},["former"],{available:false,included:true})];
-  });
-  assert.ok(await p.isHidden("#correspondence"));
-  assert.equal(await p.locator(grantFields).count(),0);
-  await p.locator("#permissions summary").filter({hasText:"#3"}).click();
-  assert.match(await p.innerText("#permissions"),/Target unavailable/);
-  assert.equal(posts.length,0);
-});
-
-test("Correspondence · a prior manager’s inbox receipt stays with its operator",async t=>{
-  const {p,inspect,click,posts,data,response,handlers}=await mailPage(t,390,board=>{
-    board.targets=[{...mailTarget,operator:"eng"},mailSend];
-    board.mail.contacts=[mailContact];
-    board.grants=[grantReceipt({operation:"email_reply",actor:"eng",team:false,target:mailTarget.target,
-      evidence:"Keep receipt",remedy:"Pause replies",day_limit:1,expires_at:now+3600,
-      max_micros:0,limit_micros:0},["eng"],{included:true})];
-  });
-  await inspect("#3 · Reply");assert.match(await p.innerText("#permissions"),/1 person · eng/);
-  assert.equal(await p.locator(grantFields).count(),0);
-  handlers.learning_action=b=>{
-    assert.deepEqual([b.action,b.id,b.revision],["pause",3,1]);
-    Object.assign(data.grants[0],{status:"paused",revision:2});return response(b);
-  };
-  p.once("dialog",d=>d.accept());await click('#permissions button:text-is("Pause")');
-  await p.getByText(/Permission paused/).waitFor();assert.equal(posts.length,1);
-});
-
-test("Correspondence · a different inquiry clears consent and an expired inquiry cannot submit",async t=>{
-  const page=await mailPage(t,320,board=>board.mail.inquiries.push({...inquiry,id:13,sender:"new@example.invalid",at:now-7*86400+4}));
-  const {p,posts}=page;
-  await consentForm(page);await p.check(contactFields+"[name=consent]");
-  await p.selectOption(contactFields+"[name=source]","13");
-  for(const key of ["name","purpose"])assert.equal(await p.inputValue(contactFields+"[name="+key+"]"),"");
-  assert.ok(!await p.isChecked(contactFields+"[name=consent]"));
-  await p.fill(contactFields+"[name=name]","Second person");await p.fill(contactFields+"[name=purpose]","Help setup");
-  await p.check(contactFields+"[name=consent]");
-  assert.ok(await p.isEnabled(contactFields+"button"));
-  await p.clock.fastForward(5000);
-  await p.locator("#correspondence form").evaluate(form=>form.requestSubmit(form.querySelector("button")));
-  assert.match(await p.innerText(contactFields),/inquiry expired/);
-  assert.equal(posts.length,0);
-});
-
-test("Correspondence · lost consent, withdrawal and replay preserve current truth",async t=>{
-  const page=await mailPage(t,390);
-  const {p,data,handlers,click,posts}=page;
-  await consentForm(page);await p.check(contactFields+"[name=consent]");
-  handlers.learning_action=b=>{
-    if(posts.length===1){
-      activateConsent(data);data.mail.contacts[0].status="withdrawn";data.targets=[];return "drop";
-    }
-    return mailResult(data,b,8,"active");
-  };
-  p.on("dialog",d=>d.accept());await click(contactFields+"button");
-  await p.getByText(/No confirmation/).waitFor();await click('#permissions button:text-is("Refresh")');
-  await p.getByText(/Still awaiting/).waitFor();
-  await click('#permissions button:text-is("Retry same request")');await p.getByText(/Current state · withdrawn/).waitFor();
-  assert.deepEqual(posts,[posts[0],posts[0]]);
-  assert.doesNotMatch(await p.innerText("#permissions"),/Opt-in recorded/);
-});
-
-test("Correspondence · changing the original sender blocks an unresolved retry",async t=>{
-  const page=await mailPage(t,390);
-  const {p,data,handlers,click,posts}=page;
-  await consentForm(page);await p.check(contactFields+"[name=consent]");
-  handlers.learning_action=()=>{data.mail.inquiries=[{...inquiry,sender:"changed@example.invalid"}];return "drop";};
-  p.once("dialog",d=>d.accept());await click(contactFields+"button");
-  await p.getByText(/No confirmation/).waitFor();await click('#permissions button:text-is("Refresh")');
-  await p.getByText(/team or target changed/).waitFor();
-  assert.ok(await p.isDisabled('#permissions button:text-is("Retry same request")'));assert.equal(posts.length,1);
-});
 
 test("Correspondence · only queued or checking work can be cancelled, even on replay",async t=>{
   const states=["queued","checking","sending","accepted","unknown","failed","cancelled"];
@@ -6495,7 +6113,7 @@ test("Correspondence · only queued or checking work can be cancelled, even on r
     board.mail.items=states.map((status,i)=>({id:i+1,actor:"dev-1",action:i===1?"meeting":"email_reply",
       created:now-60,finished:i>2?now-1:null,receipt:i===3?"sample-receipt":"",max_micros:1000,issue:"",status}));
   });
-  await inspect("Email contacts");
+  await inspect("Historical email contacts");
   for(let i=1;i<=states.length;i++)await inspect("Email #"+i);
   const cancel='#correspondence button:text-is("Cancel unsent email")';
   assert.equal(await p.locator(cancel).count(),2);
@@ -6511,174 +6129,6 @@ test("Correspondence · only queued or checking work can be cancelled, even on r
   await p.getByText(/Email #1 cancelled before sending/).waitFor();
   assert.deepEqual(posts,[posts[0],posts[0]]);
   assert.deepEqual(posts[0].body,{action:"mail_cancel",id:1,request_id:posts[0].body.request_id});
-});
-
-async function registrationPage(t,width,status="available"){
-  const page=await resourcesPage(t,{width}),{inventory,p,handlers}=page;
-  const actor="dev-1",name="Alex Reed",slot="agentmail:"+actor;
-  const reg=inventory.registration={[actor]:{actor,name,revision:0,scope:"a".repeat(64)}};
-  const set=next=>{
-    const prior=reg[actor],revision=prior.revision+1;
-    reg[actor]={...prior,revision,status:next,username:next==="available"?"":"alex-qa",
-      scope:revision.toString(16).padStart(64,"0"),expires_at:now+3600,
-      can_approve:["available","revoked","expired"].includes(next)};
-    if(["receive_only","pending","verified","held"].includes(next))
-      inventory.providers[slot]={revision:1,configured:true,hint:"synthetic"};
-  };
-  const refresh=async()=>{
-    const done=p.waitForResponse(r=>r.url().endsWith("op=resources"));
-    await p.click("#resource-refresh");await done;
-    await p.waitForSelector("#resource-refresh:enabled");
-  };
-  set(status);
-  handlers.resource=body=>{
-    assert.equal(body.actor,actor);assert.equal(body.scope,reg[actor].scope);
-    assert.equal(body.revision,reg[actor].revision);assert.equal(body.confirm,true);
-    assert.equal(body.action,"revoke_registration");
-    set("revoked");
-    return inventory;
-  };
-  await refresh();await p.selectOption("#provider","agentmail");
-  assert.ok(await p.isHidden("#mail-signup"));
-  await p.selectOption("#mail-member",actor);
-  return {...page,set,refresh,actor,slot,row:()=>reg[actor]};
-}
-
-for(const width of [320,1180]){
-  test("AgentMail registration · no fresh setup and exact prior permission withdrawal "+width,async t=>{
-    const {p,posts,row,set,refresh}=await registrationPage(t,width);
-    assert.ok(await p.isHidden("#mail-signup"));assert.ok(await p.isVisible("#compute-key"));
-    set("allowed");await refresh();
-    await p.getByText("Prior registration approved",{exact:true}).waitFor();
-    assert.ok(await p.isHidden("#signup-entry")&&await p.isDisabled("#signup-entry"));
-    assert.ok(await p.isHidden("#compute-key"));
-    let prompt;
-    p.once("dialog",d=>{prompt=d.message();return d.dismiss();});await p.click("#signup-action");
-    assert.match(prompt,/Withdraw the prior registration approval for Alex Reed \(dev-1\)/);assert.deepEqual(posts,[]);
-    set("queued");await refresh();
-    const queued=row();await p.getByText("Registration queued").waitFor();
-    p.once("dialog",d=>d.accept());await p.click("#signup-action");
-    await p.getByText("Registration permission withdrawn").waitFor();
-    assert.deepEqual(posts,[{op:"resource",body:{action:"revoke_registration",actor:"dev-1",confirm:true,
-      scope:queued.scope,revision:queued.revision}}]);
-    assert.ok(await p.isVisible("#compute-key"));assert.equal(await p.inputValue("#signup-entry"),"");
-    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  });
-
-  test("AgentMail registration · prior verification states are read-only, never collect a code "+width,async t=>{
-    const {p,posts,set,refresh}=await registrationPage(t,width,"receive_only");
-    for(const [state,title] of [["receive_only","Receive only"],["pending","Verification needed"],["verifying","Checking verification"]]){
-      set(state);await refresh();await p.getByText(title,{exact:true}).waitFor();
-      assert.ok(await p.isHidden("#signup-entry")&&await p.isDisabled("#signup-entry"));
-      assert.ok(await p.isHidden("#signup-action")&&await p.isDisabled("#signup-action"));
-      assert.ok(await p.isHidden("#compute"));
-      assert.equal(await p.inputValue("#signup-entry"),"");
-    }
-    set("verified");await refresh();await p.getByText("Account verified",{exact:true}).waitFor();
-    assert.ok(await p.isVisible("#compute-show"));
-    assert.ok(await p.isHidden("#signup-entry")&&await p.isHidden("#signup-action"));
-    assert.deepEqual(posts,[]);
-    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  });
-}
-test("AgentMail registration · missing authority, existing keys, retired members and other providers stay out",async t=>{
-  const {p,inventory,actor,slot,posts,refresh,row,set,handlers}=await registrationPage(t,390);
-  assert.ok(await p.isHidden("#mail-signup"));
-  await p.selectOption("#provider","botsinbox");await p.selectOption("#mail-member",actor);
-  assert.ok(await p.isHidden("#mail-signup"));assert.equal(await p.inputValue("#signup-entry"),"");
-  await p.selectOption("#provider","agentmail");await p.selectOption("#mail-member","eng");
-  assert.ok(await p.isHidden("#mail-signup"));await p.selectOption("#mail-member",actor);
-  for(const key of [slot,"botsinbox:"+actor]){
-    inventory.providers[key]={revision:1,configured:true};await refresh();
-    assert.ok(await p.isHidden("#mail-signup"));delete inventory.providers[key];
-  }
-  set("allowed");await refresh();assert.ok(await p.isEnabled("#signup-action"));
-  const snapshot=handlers.snapshot();
-  handlers.snapshot=()=>({...snapshot,members:snapshot.members.filter(m=>m.id!==actor)});
-  await p.clock.fastForward(5100);await p.waitForSelector("#provider-help:has-text('left')",{state:"attached"});
-  assert.ok(await p.isDisabled("#signup-action")&&await p.isHidden("#signup-action"));
-  assert.equal(await p.inputValue("#signup-entry"),"");
-  // The next authoritative stopped/left-member view expires an old approval.
-  set("expired");await refresh();
-  assert.ok(await p.isHidden("#signup-action"));
-  assert.deepEqual(posts,[]);
-});
-test("AgentMail registration · an unconfirmed former member without a key is still visible and read-only",async t=>{
-  const {p,inventory,posts,actor,slot,refresh,handlers}=await registrationPage(t,320,"unknown");
-  await p.selectOption("#provider","botsinbox");
-  const snapshot=handlers.snapshot();
-  handlers.snapshot=()=>({...snapshot,members:snapshot.members.filter(m=>m.id!==actor)});
-  delete inventory.providers[slot];
-  await p.clock.fastForward(5100);
-  await refresh();
-  await p.selectOption("#provider","agentmail");
-  assert.match(await p.textContent("#provider-help"),/paused.*Alex Reed/);
-  await p.selectOption("#mail-member",actor);
-  assert.match(await p.textContent("#signup-title"),/unconfirmed/);
-  assert.match(await p.textContent("#provider-help"),/read-only/);
-  assert.ok(await p.isDisabled("#signup-action"));
-  assert.ok(await p.isHidden("#compute"));
-  await p.selectOption("#provider","botsinbox");
-  assert.equal(await p.locator("#mail-member option[value='dev-1']").count(),0);
-  assert.deepEqual(posts,[]);
-});
-
-test("AgentMail registration · unresolved withdrawal and prior verification never automatically retry",async t=>{
-  const {p,posts,handlers,refresh,set,inventory}=await registrationPage(t,390,"queued");
-  const waiting=Promise.withResolvers(),started=Promise.withResolvers();
-  handlers.resource=()=>{started.resolve();return waiting.promise;};
-  p.on("dialog",d=>d.accept());await p.click("#signup-action");await started.promise;
-  assert.ok(await p.isDisabled("#signup-action"));assert.equal(await p.inputValue("#signup-entry"),"");
-  assert.ok(await p.isDisabled("#mail-member"));
-  waiting.resolve("drop");await p.getByText(/Registration not confirmed/).waitFor();
-  await p.clock.fastForward(35000);assert.equal(posts.length,1);
-  for(const status of ["unknown","held","registering","attaching","verifying","pending"]){
-    set(status);await refresh();
-    assert.ok(await p.isHidden("#signup-action"));assert.ok(await p.isHidden("#compute-show"));
-    assert.ok(await p.isHidden("#signup-entry")&&await p.isDisabled("#signup-entry"));
-  }
-  assert.equal(posts.length,1);assert.equal(posts[0].body.action,"revoke_registration");
-});
-test("AgentMail registration · historical verification has no code input across member, close and expiry",async t=>{
-  const {p,user,actor,posts}=await registrationPage(t,320,"pending");
-  const field="#signup-entry";
-  const noCode=async()=>{
-    assert.ok(await p.isHidden(field)&&await p.isDisabled(field));
-    assert.equal(await p.inputValue(field),"");assert.ok(await p.isHidden("#signup-action"));
-  };
-  await noCode();await p.selectOption("#mail-member","eng");await p.selectOption("#mail-member",actor);
-  await noCode();await p.click("#signup-title");await p.click("#signup-title");await noCode();
-  user.fresh_until=now-1;await p.clock.fastForward(5100);await p.waitForSelector("#reauth");
-  await noCode();assert.deepEqual(posts,[]);
-});
-test("AgentMail registration · a delayed withdrawal stays with the selected member after reopening",async t=>{
-  const {p,actor,set,handlers,inventory,posts,row}=await registrationPage(t,390,"allowed");
-  const prior=row(),late=Promise.withResolvers(),started=Promise.withResolvers();
-  handlers.resource=async b=>{
-    assert.deepEqual(b,{action:"revoke_registration",actor,scope:prior.scope,revision:prior.revision,confirm:true});
-    started.resolve();await late.promise;set("revoked");return inventory;
-  };
-  p.once("dialog",d=>d.accept());await p.click("#signup-action");await started.promise;
-  assert.ok(await p.isDisabled("#provider")&&await p.isDisabled("#mail-member"));
-  await p.click("[data-view=team]");await p.waitForSelector("#team");
-  const finished=p.waitForResponse(r=>r.url().endsWith("op=resource"));late.resolve();await (await finished).finished();
-  await p.click("#prefs");await p.click("#resources summary");await p.waitForSelector("#resource-body");
-  assert.equal(await p.inputValue("#mail-member"),"");assert.ok(await p.isHidden("#mail-signup"));
-  await p.selectOption("#provider","agentmail");await p.selectOption("#mail-member","eng");assert.ok(await p.isHidden("#mail-signup"));
-  await p.selectOption("#mail-member",actor);await p.getByText("Registration permission withdrawn",{exact:true}).waitFor();
-  assert.ok(await p.isHidden("#signup-action"));assert.equal(posts.length,1);
-});
-test("AgentMail registration · withdrawn authority and eligibility changes fail closed",async t=>{
-  const {p,handlers,posts,refresh,set}=await registrationPage(t,320,"allowed");
-  handlers.resource=()=>({status:409,error:"Review the new scope."});
-  p.once("dialog",d=>d.accept());await p.click("#signup-action");
-  await p.getByText(/Registration not confirmed/).waitFor();
-  assert.equal(await p.inputValue("#signup-entry"),"");
-  // A provider request may already have occurred. Never turn that prior
-  // approval into an additional signup, verification or revoke dispatch.
-  set("registering");await refresh();
-  assert.ok(await p.isHidden("#signup-action")&&await p.isDisabled("#signup-action"));
-  assert.equal(posts.length,1);assert.equal(posts[0].body.action,"revoke_registration");
 });
 
 async function custodianPage(t,width){
@@ -11384,6 +10834,11 @@ for(const width of [320,1180]){
     assert.deepEqual(await p.locator("#rail-dms [data-thread]").evaluateAll(els=>els.map(e=>e.dataset.thread)),
       ["dm:eng","dm:coordinator","dm:dev-1"]);
     await deskActions(p,"#rail-close","#rail-inbox","#rail-new","#rail-tasks",channel,aster);
+    assert.equal(await p.getAttribute("#rail-search","placeholder"),"Find chats");
+    assert.equal(await p.textContent("#rail-tasks span"),"Tasks");
+    assert.equal(await p.textContent("#rail-history span"),"All work");
+    assert.ok(await p.locator("#rail-history span").evaluate(el=>el.scrollWidth<=el.clientWidth));
+
     assert.ok(await p.locator("#chat-rail").evaluate(el=>el.scrollWidth<=el.clientWidth));
     await p.click("#rail-inbox");await p.waitForSelector("#chat-inbox[open]");await p.click("#inbox-close");
     await p.click("#rail-new");await p.waitForSelector("#group-picker[open]");await p.click("#group-close");
@@ -14738,5 +14193,172 @@ test("Meet video · viewers cannot open or load an agent’s settings",async t=>
   user.voice=true;
   await open();await p.click("#branches button");await p.waitForSelector("#person-more");
   assert.ok(await p.isHidden("#meet-video"));
+  assert.deepEqual(posts,[]);
+});
+
+test("Retired central mailbox · no new provider configuration and only exact saved cleanup",async t=>{
+  const {p,inventory,handlers,posts}=await resourcesPage(t,{width:320});
+  inventory.providers["agentmail:eng"]={configured:true,revision:4,retired:true,hint:""};
+  handlers.resource=data=>{
+    assert.deepEqual(data,{action:"remove",slot:"agentmail:eng",revision:4});
+    delete inventory.providers["agentmail:eng"];
+    return inventory;
+  };
+  await p.click("#resource-refresh");
+  await p.waitForSelector("#retired-mail");
+  assert.deepEqual(await p.locator("#provider option").evaluateAll(nodes=>nodes.map(n=>n.value)),["runpod","clore"]);
+  assert.equal(await p.locator("#mail-member,#inbox-file,#mail-signup").count(),0);
+  await p.click("#retired-mail summary");
+  p.once("dialog",d=>d.accept());
+  await p.getByRole("button",{name:"Remove saved key",exact:true}).click();
+  await p.waitForSelector("#resource-status:has-text('Retired permission removed.')");
+  assert.ok(await p.isHidden("#retired-mail"));
+  assert.deepEqual(posts,[{op:"resource",body:{action:"remove",slot:"agentmail:eng",revision:4}}]);
+});
+
+test("Retired registration · old approval can be withdrawn without any provider",async t=>{
+  const {p,inventory,handlers,posts}=await resourcesPage(t,{width:320});
+  inventory.registration={"former":{actor:"former",name:"Former member",status:"allowed",revision:4,scope:"a".repeat(64)}};
+  handlers.resource=data=>{
+    assert.deepEqual(data,{action:"revoke_registration",actor:"former",revision:4,scope:"a".repeat(64),confirm:true});
+    inventory.registration.former.status="revoked";
+    return inventory;
+  };
+  await p.click("#resource-refresh");await p.waitForSelector("#retired-mail");
+  await p.click("#retired-mail summary");p.once("dialog",d=>d.accept());
+  await p.getByRole("button",{name:"Withdraw permission",exact:true}).click();
+  await p.waitForSelector("#resource-status:has-text('Retired permission removed.')");
+  assert.ok(await p.isHidden("#retired-mail"));
+  assert.equal(posts.length,1);
+});
+
+test("Live chat · Correct explicitly amends own message while Reply remains a quote",async t=>{
+  const {p,handlers,open,ready,requests,until}=await streamPortal(t);
+  const items=[{id:9,member_id:"owner",body:"Prior statement",created_at:now},
+    {id:10,member_id:"eng",body:"A colleague's reply",created_at:now+1}];
+  handlers.messages=member=>({member,items});
+  handlers.message=()=>({event_id:11});
+  await open();await ready();await p.click("#branches button");
+  await p.waitForSelector("#messages [data-message='9'] .correction-action");
+  assert.equal(await p.locator("#messages [data-message='10'] .correction-action").count(),0);
+  await p.click("#messages [data-message='9'] .reply-action");
+  await p.fill("#draft","A normal followup");await p.click("#post");
+  await until(()=>requests("message").length===1);
+  assert.equal(requests("message")[0].body.reply_to,9);
+  assert.equal(requests("message")[0].body.supersedes,undefined);
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  await p.click("#messages [data-message='9'] .correction-action");
+  await p.waitForSelector("#quote:has-text('Correcting your message')");
+  await p.fill("#draft","New statement");await p.click("#post");
+  await until(()=>requests("message").length===2);
+  assert.equal(requests("message")[1].body.supersedes,9);
+  assert.equal(requests("message")[1].body.reply_to,9);
+});
+
+for(const width of [320,390,1180])test("Correction qualification · visible text, keyboard and immutable audit at "+width,async t=>{
+  const {p,handlers,open,ready,requests,until}=await streamPortal(t,{width});
+  const items=[{id:9,member_id:"owner",body:"Prior statement",created_at:now},
+    {id:10,member_id:"eng",body:"A colleague's reply",created_at:now+1}];
+  handlers.messages=member=>({member,items});
+  handlers.message=body=>{
+    if(body.supersedes===9){
+      items[0].superseded_by=11;
+      items.push({id:11,member_id:"owner",body:body.body,created_at:now+2,
+        supersedes:9,reply:{id:9,member_id:"owner",body:"Prior statement"}});
+    }
+    return {event_id:11};
+  };
+  await open();const link=await ready();await p.click("#branches button");
+  const correct=p.locator("#messages [data-message='9'] .correction-action");
+  await correct.waitFor();
+  const fits=await correct.evaluate(el=>{
+    const text=document.createRange();text.selectNodeContents(el);
+    const b=el.getBoundingClientRect(),r=text.getBoundingClientRect();
+    return {fits:r.left>=b.left-1&&r.right<=b.right+1,b:b.width,r:r.width};
+  });
+  assert.ok(fits.fits,JSON.stringify(fits));
+  assert.equal(await p.locator("#messages [data-message='10'] .correction-action").count(),0);
+  await correct.focus();await p.keyboard.press("Enter");
+  await p.waitForSelector("#quote:has-text('Correcting your message')");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+  await p.fill("#draft","New statement");
+  await p.click("#post");
+  await until(()=>requests("message").length===1);
+  assert.equal(requests("message")[0].body.supersedes,9);
+  link.changed();
+  await p.waitForSelector("#messages [data-message='11']");
+  assert.match(await p.locator("#messages [data-message='9']").innerText(),/Amended/);
+  assert.match(await p.locator("#messages [data-message='9']").innerText(),/Prior statement/);
+  assert.match(await p.locator("#messages [data-message='11']").innerText(),/Correction/);
+  assert.equal(await p.locator("#messages [data-message='9'] .correction-action").count(),0);
+  assert.equal(await p.locator("#messages [data-message='11'] .correction-action").count(),1);
+  assert.ok(await p.locator("#messages").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await p.locator("#messages [data-message='9']").getByRole("button",{name:"Open correction"}).press("Enter");
+  await p.waitForSelector("#messages [data-message='11'].target-message:focus");
+  await p.locator("#messages [data-message='11']").getByRole("button",{name:"Open original message"}).press("Enter");
+  await p.waitForSelector("#messages [data-message='9'].target-message:focus");
+});
+
+for(const withdrawn of [false,true])test("Correction qualification · exact off-page marker and withdrawn source "+withdrawn,async t=>{
+  const {p,start,aster,handlers,posts}=await chatDesk(t,390);
+  const rows=Array.from({length:122},(_,i)=>({id:i+1,member_id:"coordinator",
+    body:"Release review "+(i+1),created_at:now+i})),reads=[];
+  rows[16].superseded_by=122;rows[121].supersedes=17;
+  handlers.messages=(member,before)=>{
+    reads.push([member,before]);
+    const page=rows.filter(item=>(!before||item.id<Number(before))&&(!withdrawn||item.id!==17));
+    return {member,items:page.slice(-40),before:page.length>40?page.at(-40).id:null};
+  };
+  await start();await p.click(aster);await p.fill("#draft","Keep my draft");
+  assert.equal(await p.locator("#messages [data-message='122'] button.quote").count(),0);
+  await p.locator("#messages [data-message='122']").getByRole("button",{name:"Open original message"}).press("Enter");
+  if(withdrawn){
+    await p.waitForSelector("#receipt:has-text('no longer available')");
+    assert.equal(await p.locator("#messages .target-message").count(),0);
+  }else{
+    await p.waitForSelector("#messages [data-message='17'].target-message:focus");
+    await p.locator("#messages [data-message='17']").getByRole("button",{name:"Open correction"}).press("Enter");
+    await p.waitForSelector("#messages [data-message='122'].target-message:focus");
+    assert.deepEqual(reads.at(-1),["coordinator","123"]);
+  }
+  assert.ok(reads.some(r=>r[1]==="18"));
+  assert.equal(await p.inputValue("#draft"),"Keep my draft");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Correction ACL · hidden forward amendment never links to visible predecessor at "+width,async t=>{
+  const {p,handlers,open,ready,requests}=await streamPortal(t,{width});
+  handlers.messages=member=>({member,items:[
+    {id:9,member_id:"owner",body:"First statement",created_at:now,superseded_by:10},
+    {id:10,member_id:"owner",body:"Intermediate statement",created_at:now+1,supersedes:9,superseded:true},
+    {id:11,member_id:"eng",body:"Separate statement",created_at:now+2}]});
+  await open();await ready();await p.click("#branches button");
+  const original=p.locator("#messages [data-message='9']"),intermediate=p.locator("#messages [data-message='10']");
+  await intermediate.waitFor();await original.getByRole("button",{name:"Open correction"}).press("Enter");
+  await p.waitForSelector("#messages [data-message='10'].target-message:focus");
+  assert.match(await intermediate.innerText(),/Intermediate statement/);
+  assert.match(await intermediate.innerText(),/Amended/);
+  assert.equal(await intermediate.locator(".correction-reference,.correction-action").count(),0);
+  assert.equal(await p.locator("#messages .correction-reference").count(),1);
+  assert.ok(await p.locator("#messages").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.deepEqual(requests("message"),[]);
+});
+
+for(const width of [320,1180])test("Correction ACL · retained task discussion stays historical and source-only at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  const worklog=handlers.worklog;
+  handlers.worklog=(...args)=>{
+    const data=worklog(...args);
+    if(data.card)data.links={items:data.links.items.map(m=>({...m,superseded:true,body:"Retained source only"}))};
+    return data;
+  };
+  await open();await p.click("#workspace-work");await p.waitForSelector("#directory-work .task-card");
+  await p.locator("#directory-work .task-card").press("Enter");
+  const row=p.locator("#directory-work .task-conversation");
+  await row.waitFor();
+  assert.match(await row.innerText(),/Amended · historical discussion/);
+  assert.match(await row.innerText(),/Retained source only/);
+  assert.equal(await row.locator(".correction-reference").count(),0);
+  assert.equal(await p.locator("#directory-work .task-conversation").count(),1);
+  assert.ok(await row.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   assert.deepEqual(posts,[]);
 });

@@ -4,7 +4,7 @@ import unicodedata
 
 from .client_dialogue import _LABEL_PRIVATE as _PRIVATE, account_label as _text
 
-from . import model, org_access, org_brain, org_inboxes, org_mail, org_public, org_replies, org_requests, org_store as store
+from . import model, org_access, org_brain, org_inboxes, client_agentmail as org_mail, org_public, org_replies, org_requests, org_store as store
 
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS org_personal_accounts(

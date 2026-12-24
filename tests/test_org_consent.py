@@ -1,14 +1,7 @@
 """Recipient opt-outs on synthetic inbound notifications and a local queued send."""
-from threading import Event
-from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, patch
 
-from studio import cloud_correspondence, cloud_mail, org_capacity, org_correspondence as mail
-from studio import org_grants, org_outbound, org_store as store
-from tests import test_org_outbound as wire
-from tests.test_org_grants import payload
-from tests import seeded_roster
+from studio import org_outbound
 
 
 class InboundConsent(TestCase):
@@ -53,42 +46,3 @@ class InboundConsent(TestCase):
     def test_standalone_request_between_greeting_and_signature(self):
         self.assertTrue(org_outbound._stop(dict(text="Hi Studio\r\nStop all emails\r\nJules")))
         self.assertFalse(org_outbound._stop(dict(text="How do I\nstop all emails going to spam?")))
-
-    def queued_opt_out(self,wording):
-        # A real signed independent worker and current owner grant, fake mail provider.
-        from tests.test_app_worker_mail import WorkerMail
-        fixture=WorkerMail()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
-        fixture.related("email_send")
-        with fixture.f.db(True) as db:
-            target=db.execute("SELECT target FROM org_grants WHERE id=?",(fixture.grant_id,)).fetchone()[0]
-            # Make the next already-authorized inbox poll due before this pending send.
-            db.execute("UPDATE org_accounts SET next_at=? WHERE member_id='coordinator'",(fixture.f.now,))
-        fixture.f.now+=1
-        fixture.incoming=wire.incoming(message_id="stop",timestamp=fixture.f.now,text=wording)
-        cloud_mail.tick(fixture.s,clock=fixture.clock)
-        fixture.requests.clear()
-        fixture.key.reset_mock()
-        self.assertTrue(fixture.deliver())
-        self.assertFalse(fixture.requests or fixture.posts or fixture.key.called)
-        self.assertFalse(fixture.deliver())
-        self.assertEqual(fixture.status(),"cancelled")  # client() reopens the signed agent slot
-        with fixture.f.db() as db:
-            self.assertTrue(org_outbound.blocked(db,"coordinator",wire.SENDER))
-            self.assertFalse(org_outbound.blocked(db,"coordinator","other@example.invalid"))
-            self.assertFalse(org_grants.find(db,fixture.f.now,"coordinator","email_send",target))
-            self.assertEqual(tuple(db.execute("SELECT status,subject,body FROM org_mail_outbox").fetchone()),
-                             ("cancelled","",""))
-
-    def test_english_stop_all_cancels_before_dispatch_after_restart(self):
-        self.queued_opt_out("Please stop all emails.")
-
-    def test_qualified_opt_out_cancels_the_requested_guide(self):
-        for wording in ("Please stop all emails about the guide.", "Please stop all emails from Studio.",
-                        "Please stop all emails to this email address.", "No quiero más correos sobre la guía."):
-            with self.subTest(wording=wording):
-                self.queued_opt_out(wording)
-
-    def test_spanish_team_opt_out_cancels_before_dispatch_after_restart(self):
-        self.queued_opt_out("Por favor, no me escriban más.")

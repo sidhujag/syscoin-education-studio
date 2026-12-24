@@ -65,28 +65,6 @@ class InboxNoise(TestCase):
 
 
 
-    def test_shared_surnames_and_short_names_never_widen_a_requested_audience(self):
-        f=self.f
-        with store.database(f.path,write=True) as db:
-            lead=store.member(db,"coordinator")
-            other=store.hire(db,f.now,lead,"manager",name="Jamie Soren",role="Documentation manager")
-            names="Ask Mika Soren and Suki Verne to check the release."
-            expected={"engineering","developers"}
-            self.assertEqual(org_inboxes._requested_people(db,names),expected)
-            self.assertEqual(org_inboxes._requested_people(db,"Mika and Suki"),expected)
-            store.hire(db,f.now,lead,"manager",name="Mika Tal",role="Training manager")
-            self.assertEqual(org_inboxes._requested_people(db,names),expected)
-            self.assertNotIn("engineering",org_inboxes._requested_people(db,"Mika and Suki"))
-            q=names+" How many inboxes are linked?"
-            msg=dict(members=["engineering",other],body="Revisen la publicación.")
-            self.assertFalse(org_inboxes._separate_work(db,q,msg))
-            self.assertTrue(org_inboxes._separate_work(db,q,dict(msg,members=list(expected))))
-            self.assertTrue(org_inboxes._separate_work(db,"How many inboxes? Verify the Pali build.",
-                                                        dict(msg,body="Test Pali.")))
-
-
-
-
     def test_direct_support_keeps_its_provenance_after_resolution(self):
         f=self.f
         with store.database(f.path,write=True) as db:

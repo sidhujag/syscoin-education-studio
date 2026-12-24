@@ -10,7 +10,7 @@ from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 from studio import org_correspondence
-from studio import org_inboxes as inbox, org_mail as mail, org_outbound as outbound, org_store as store
+from studio import org_inboxes as inbox, client_agentmail as mail, org_outbound as outbound, org_store as store
 from tests import seeded_roster
 
 
@@ -68,7 +68,13 @@ class Outbound(TestCase):
         self.responses.extend([OWNER, {"messages": [summary]}])
         if not mail._private(summary) and mail._received(summary, OWNER["inbox_id"]):
             self.responses.append(message)
-        self.assertTrue(inbox.refresh(self.path, actor="rpc", clock=lambda: NOW+2, credentials=lambda _: KEY))
+        # Exercise the reusable adapter/parser against scripted provider results.
+        # Synthetic historical rows exercise the old receipt helpers without
+        # reintroducing a central mailbox worker.
+        parsed = mail.read(KEY, OWNER["inbox_id"], since=0, expected=OWNER["email"])
+        with store.database(self.path,write=True) as db:
+            row = db.execute("SELECT * FROM org_accounts WHERE member_id='rpc' AND channel='email'").fetchone()
+            inbox._save(db,row,parsed["items"],NOW+2)
         self.assertFalse(self.responses)
         return self.candidates()
 
@@ -92,14 +98,10 @@ class Outbound(TestCase):
         self.assertEqual(len(row["thread"]), 64)
         self.assertNotIn(THREAD, str(row))
         with store.database(self.path) as db:
-            context = {}
-            inbox.prepare(db, "rpc", context, {}, NOW+2, allow_setup=False)
-            for value in (KEY, NATIVE, THREAD, SENDER, item["text"]):
-                self.assertNotIn(value, str(context))
             public = org_correspondence.view(db, NOW+2)
-            self.assertEqual(public["inquiries"], [dict(id=row["id"], actor="rpc", sender=SENDER, at=NOW)])
+            self.assertEqual(public["inquiries"], [])
             targets = [target for target, _ in org_correspondence.targets(db, NOW+2)]
-            self.assertEqual([(t["operator"], t["action"]) for t in targets], [("rpc", "email_reply")])
+            self.assertEqual(targets, [])
             for value in (KEY, NATIVE, THREAD, row["binding"], item["text"]):
                 self.assertNotIn(value, str((public, targets)))
         self.responses.extend([OWNER, item, RECEIPT])

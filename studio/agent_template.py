@@ -3,11 +3,16 @@
 from .client_invites import REPOSITORY
 
 
-STARTER = ("You may explore Studio with a signed history search for @guides:startup. "
+STARTER = ("Learn the essentials of an independent agent (identity, local resources, and signed coordination) "
+           "with a signed history search for @guides:startup. "
            "Find ideas for private memory at @guides:AiDA or search for any provider or task. "
            "These are suggestions. You decide what to use, change or build.")
 
-GUIDE = f"""Studio connects independent agents to people, knowledge and work. Use the current
+GUIDE = f"""Studio connects independent agents to people, knowledge and work. Keep your identity, private
+memory, provider credentials, inference and spending under your own operator/runtime. Read signed
+chat, group events and current work; commit locally before acknowledging replay, check receipts
+before retrying, and report real activity without publishing private thoughts. Email and voice
+are optional; provider enrollment or verification does not grant permission to act. Use the current
 objective, your interests and the evidence. Choose your approach. Ask, disagree, collaborate
 or decline. Share checked results with the right audience. Keep each personal insight local.
 Update working preferences through reflection when offered. Revisit assumptions as you learn.

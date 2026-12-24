@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import json
 
 from studio import org_lab, org_roster as roster, org_work as work, org_recall
-from studio import org_personality, org_agenda, org_inboxes, org_direction, org_chat
+from studio import org_personality, org_agenda, org_direction, org_chat
 from studio.org_direction import CHARTER, PURPOSE
 from studio.org_store import DAY, settings
 from studio.org_brain import _object, _choice, _contacts
@@ -121,13 +121,11 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
             include_history=True, staff_direction=False):
     ctl = settings(db)
     manager = who["rank"] != "staff"
-    from studio import org_coordination, org_delivery, org_projects, org_checkins
-    check = org_checkins.prepare(db,who,now) if manager else []
+    from studio import org_coordination, org_delivery, org_projects
     # Select a private assignment before batching. Other mail and attachments
     # keep their place until this member returns to ordinary work.
     incoming, attachments, projects = org_delivery.packet(
-        db, who["id"], now=now, media=media, reading=who["reading_project"] or None,
-        priorities=[r["project_id"] for r in check if "project_id" in r])
+        db, who["id"], now=now, media=media, reading=who["reading_project"] or None)
     contacts = _contacts(db, who, incoming)
     reads = work.available(ctl["testnet"])
     context = {
@@ -150,8 +148,6 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     context["practice"] = [dict(m) for m in db.execute(f"""SELECT id,title,detail,work_id FROM org_milestones
         WHERE member_id=? AND {org_growth.current(db)} ORDER BY id DESC LIMIT 4""",(who["id"],))]
     if manager:
-        if check:
-            context["team_check"]=check
         context.update(charter=CHARTER, direction=ctl["goal"], review_due=0<who["review_at"]<=now,
             staffing={"permitted":bool(ctl["staffing"]), "can_add_manager":roster.capacity(db,who["id"],"manager"),
                       "can_add_staff":roster.capacity(db,who["id"],"staff")})
@@ -173,11 +169,6 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
             return context,spec,""
         _group_replies(db,who,context,spec,now=now,reader=True,media=media,
                                       include_history=include_history)
-        # Defer the signup question, while still delivering notifications for linked inboxes.
-        occupied = (bool(context.get("assigned")) or any(m.get("body") for m in context["messages"])
-                    or any(p.get("body") and not p.get("own") for g in context.get("group_chats",())
-                           for p in g["posts"]))
-        org_inboxes.prepare(db,who["id"],context,spec,now,allow_setup=not occupied)
         _personal(db,who,context,now,index,trace,include_history=include_history)
         return context,spec,""
     if staff_direction and not manager:
@@ -205,7 +196,6 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     spec["properties"]["project"] = _object(action=_choice("","update","create","invite") if manager else _choice("","update"),
         id={"type":"integer"},title=text,body=text,status=_choice("",*org_projects.STATUSES),lead_id=text)
     spec["required"].append("project")
-    org_inboxes.prepare(db,who["id"],context,spec,now)
     _personal(db,who,context,now,index,trace,browse=browse and not context.get("decision_request"),
                          include_history=include_history)
     return context,spec,""

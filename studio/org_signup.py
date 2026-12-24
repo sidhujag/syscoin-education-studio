@@ -8,7 +8,7 @@ from hashlib import sha256
 import json
 import re
 
-from . import org_mail as mail, text_rules
+from . import client_agentmail as mail, text_rules
 
 
 class Refused(ValueError):

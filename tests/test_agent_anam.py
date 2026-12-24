@@ -226,13 +226,32 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
 
     async def test_final_duration_is_bound_to_the_session_after_close(self):
         await self.start()
+        sid=self.session.session_id
+        async def close():
+            self.session.session_id=None  # Anam SDK clears session info at local teardown.
+        self.session.client.close.side_effect=close
         self.live.duration=Mock(return_value=56)
         await self.live.send(dict(type="session.close"))
         self.session.client.close.assert_awaited_once()
-        self.live.duration.assert_called_once_with(self.session.session_id)
-        self.assertEqual((await self.live.recv()).usage.seconds,56)
+        self.live.duration.assert_called_once_with(sid)
+        terminal=await self.live.recv()
+        self.assertEqual((terminal.session.id,terminal.usage.seconds,terminal.local_terminal),(sid,56,True))
         await self.live.close()
         self.session.client.close.assert_awaited_once()
+
+    async def test_local_close_without_exact_provider_receipt_is_uncertain(self):
+        await self.start()
+        sid=self.session.session_id
+        async def close():
+            self.session.session_id=None
+        self.session.client.close.side_effect=close
+        self.live.duration=Mock(return_value=None)
+        await self.live.send(dict(type="session.close"))
+        terminal=await self.live.recv()
+        self.assertEqual(terminal.session.id,sid)
+        self.assertFalse(terminal.local_terminal)
+        self.assertFalse(hasattr(terminal,"usage"))
+        self.live.duration.assert_called_once_with(sid)
 
     async def test_late_whole_utterance_does_not_use_new_audio(self):
         await self.start()

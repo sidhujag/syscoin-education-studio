@@ -593,7 +593,7 @@ class Iterative(agent_local.Personal):
             # Public scoped and ordinary work never see the local inbox.
             local_page=attention.offer(db,self.agent,config) if config.get("local_attention") and not public else None
             if config.get("local_attention") and not local_page:
-                raise _Wait("help","No eligible local observations remain to consider.")
+                raise _Wait("help","The original local observation page changed or is no longer pending.")
             local_pin=attention.pin(local_page) if local_page else None
             if local_pin and config.get("attention_page")!=digest(local_pin):
                 raise _Wait("help","The offered local observation page changed before consideration.")

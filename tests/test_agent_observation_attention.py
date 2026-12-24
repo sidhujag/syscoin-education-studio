@@ -121,6 +121,111 @@ class Attention(TestCase):
         self.assertEqual(Agent(self.agent.path).run(goal=attention)["state"],"completed")
         self.assertEqual(self.model.call_count,before+1)
 
+    def _defer_page(self,ids):
+        def decide(route,prompt,**kw):
+            packet=json.loads(prompt)
+            if "local_observations" in packet:
+                self.assertEqual([item["id"] for item in packet["local_observations"]],ids)
+                return self.choice("answer","Local consideration complete.",consider=[])
+            self.assertIn("local_attention",kw["schema"]["properties"]["action"]["enum"])
+            return self.choice("local_attention")
+        self.model.side_effect=decide
+        before=self.model.call_count
+        ordinary=self.agent.goal("Independent ordinary objective")
+        self.assertEqual(self.agent.run(goal=ordinary,steps=1)["state"],"ready")
+        with self.agent.store() as db:
+            goal,=db.execute("""SELECT g.id FROM goals g JOIN agent_goal_loops l ON g.id=l.goal
+                WHERE json_extract(config,'$.local_attention')=1 AND g.state=?""",(agent_iterative.READY,)).fetchone()
+        return goal,before
+
+    def test_new_observations_behind_deferred_page_are_independently_eligible(self):
+        # First page alone is considered and deliberately left pending.
+        ids=[self.f.dm(f"Observation {i}.") for i in range(20)]
+        self.assertEqual(self.catch(),"caught_up")
+        attention,before=self._defer_page(ids)
+        self.assertEqual(self.agent.run(goal=attention)["state"],"completed")
+        self.assertEqual(self.model.call_count,before+2)
+        self.assertEqual(self.agent.observations()["pending"],20)
+        # A cold worker can consider later distinct pages without repeating
+        # payment for the first unchanged page or deleting any deferred row.
+        extra=[self.f.dm(f"New observation {i}.") for i in range(22)]
+        self.assertEqual(self.catch(),"caught_up")
+        self.agent=Agent(self.agent.path)
+        attention,before=self._defer_page(extra[:20])
+        self.assertEqual(self.agent.run(goal=attention)["state"],"completed")
+        self.assertEqual(self.model.call_count,before+2)
+        self.agent=Agent(self.agent.path)
+        attention,before=self._defer_page(extra[20:])
+        self.assertEqual(self.agent.run(goal=attention)["state"],"completed")
+        self.assertEqual(self.model.call_count,before+2)
+        self.assertEqual(self.agent.observations()["pending"],42)
+        # No exact page has changed; another ordinary decision receives no
+        # repeated attention action, even after a process restart.
+        def answer(route,prompt,**kw):
+            self.assertNotIn("local_attention",kw["schema"]["properties"]["action"]["enum"])
+            self.assertNotIn("local_observations",json.loads(prompt))
+            return self.choice("answer","Ordinary objective completed.")
+        self.model.side_effect=answer
+        self.agent=Agent(self.agent.path)
+        before=self.model.call_count
+        ordinary=self.agent.goal("Different ordinary objective")
+        self.assertEqual(self.agent.run(goal=ordinary)["state"],"completed")
+        self.assertEqual(self.model.call_count,before+1)
+        self.assertEqual(self.agent.observations()["pending"],42)
+        self.assertEqual(self.agent.consume_observations([ids[0]])["pending"],41)
+
+    def test_selected_later_page_does_not_dispatch_changed_page(self):
+        ids=[self.f.dm(f"Observation {i}.") for i in range(20)]
+        self.catch()
+        attention,_=self._defer_page(ids)
+        self.assertEqual(self.agent.run(goal=attention)["state"],"completed")
+        later=[self.f.dm(f"Later observation {i}.") for i in range(3)]
+        self.catch()
+        goal,before=self._defer_page(later)
+        # Removing an earlier pending row changes deterministic pagination.
+        # This cannot substitute a different page for the queued later page.
+        self.agent.consume_observations([ids[0]])
+        self.assertEqual(Agent(self.agent.path).run(goal=goal)["state"],"help")
+        self.assertEqual(self.model.call_count,before+1)
+        self.assertEqual(self.agent.observations()["pending"],22)
+
+    def test_later_page_cannot_disclose_after_original_placement_leaves(self):
+        from studio import agent_arrival
+        ids=[self.f.dm(f"Observation {i}.") for i in range(20)]
+        self.catch()
+        attention,_=self._defer_page(ids)
+        self.assertEqual(self.agent.run(goal=attention)["state"],"completed")
+        later=self.f.dm("A later observation.")
+        self.catch()
+        goal,before=self._defer_page([later])
+        self.assertEqual(agent_arrival.call(self.agent,"leave",{},self.f.team.exchange)["state"],"left")
+        self.assertEqual(Agent(self.agent.path).run(goal=goal)["state"],"held")
+        self.assertEqual(self.model.call_count,before+1)
+
+    def test_unknown_later_page_remains_single_unresolved_allocation(self):
+        ids=[self.f.dm(f"Observation {i}.") for i in range(20)]
+        self.catch()
+        attention,_=self._defer_page(ids)
+        self.assertEqual(self.agent.run(goal=attention)["state"],"completed")
+        later=self.f.dm("A later observation.")
+        self.catch()
+        goal,before=self._defer_page([later])
+        self.model.side_effect=KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.agent.run(goal=goal)
+        self.assertEqual(Agent(self.agent.path).run(goal=goal)["state"],"unknown")
+        self.assertEqual(self.model.call_count,before+2)
+        self.f.dm("One more observation.")
+        self.catch()
+        def answer(route,prompt,**kw):
+            self.assertNotIn("local_attention",kw["schema"]["properties"]["action"]["enum"])
+            return self.choice("answer","Ordinary private decision.")
+        self.model.side_effect=answer
+        ordinary=self.agent.goal("Independent objective after lost provider")
+        self.assertEqual(self.agent.run(goal=ordinary)["state"],"completed")
+        self.assertEqual(self.model.call_count,before+3)
+        self.assertEqual(self.agent.observations()["pending"],22)
+
     def test_changed_page_before_attention_dispatch_gets_no_paid_replacement(self):
         original=self.f.dm(SECRET)
         self.catch()

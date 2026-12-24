@@ -41,30 +41,44 @@ def scope(db):
     return agent_messages._scope(db)
 
 
-def offer(db,agent,config,*,byte_limit=_MAX_BYTES):
+def _pages(db,agent,config,*,byte_limit=_MAX_BYTES):
+    """Deterministic bounded pages; deferred rows stay available locally."""
     if "studio_chat" not in sources(config):
-        return None
+        return
     from . import agent_messages as events
     if not (scope:=events._scope(db)) or not events._active(db,agent,scope):
-        return None
+        return
     if not events._has_observations(db):
-        return None
+        return
     items=[]
+    def page():
+        return dict(source="studio_chat",scope=list(scope),items=items)
     for row in db.execute("""SELECT event,payload FROM arrival_observations WHERE workspace=? AND reference=?
-        AND member=? AND pending=1 AND payload IS NOT NULL ORDER BY event LIMIT 256""",scope):
+        AND member=? AND pending=1 AND payload IS NOT NULL ORDER BY event LIMIT 257""",scope):
         original=json.loads(row["payload"])
         body=_body(original)
         # Exact whole evidence or an explicit withheld marker; no truncation.
         item=dict(id=row["event"],stamp=agent_store.digest(original),body_stamp=agent_store.digest(body),body=body)
-        if len(agent_store.encode([*items,item]).encode())>min(_MAX_BYTES,byte_limit):
+        limit=min(_MAX_BYTES,byte_limit)
+        if len(agent_store.encode([*items,item]).encode())>limit:
             if items:
-                break
-            continue
+                yield page()
+                items=[]
+            if len(agent_store.encode([item]).encode())>limit:
+                continue
         items.append(item)
         if len(items)==_MAX_ITEMS:
-            break
-    return dict(source="studio_chat",scope=list(scope),items=items) if items else None
+            yield page()
+            items=[]
+    if items:
+        yield page()
 
+
+def offer(db,agent,config,*,byte_limit=_MAX_BYTES):
+    """Resolve only the exact page chosen for this private attention goal."""
+    wanted=config.get("attention_page")
+    return next((page for page in _pages(db,agent,config,byte_limit=byte_limit)
+                 if wanted==agent_store.digest(pin(page))),None)
 
 
 def pin(page):
@@ -152,21 +166,27 @@ def plan(db,agent,route,generation):
     active=loop._routes(db,agent.actor,base)
     if route not in active or base["route"] not in active:
         return None
-    page=offer(db,agent,base)
-    if not page:
+    placement=events._scope(db)
+    if not placement:
         return None
-    # A held or uncertain attention goal on this exact current standing
-    # placement is not another allocation; old retired seats do not block.
-    # An unchanged offered page that the model deliberately left pending
-    # also must not turn one deferred source into repeated paid attention.
-    fingerprint=agent_store.digest(pin(page))
-    if db.execute("""SELECT 1 FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
+    # An unresolved allocation for this exact current standing placement
+    # must settle first. Old retired seats do not block.
+    scope_key=agent_store.encode(list(placement))
+    prior="""SELECT 1 FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
        WHERE json_extract(l.config,'$.local_attention')=1 AND json_extract(l.config,'$.standing')=?
-       AND json_extract(l.config,'$.attention_scope')=? AND
-       (g.state NOT IN ('completed','help','failed') OR json_extract(l.config,'$.attention_page')=?)""",(saved["generation"],agent_store.encode(page["scope"]),fingerprint)).fetchone():
+       AND json_extract(l.config,'$.attention_scope')=? AND """
+    keys=(saved["generation"],scope_key)
+    if db.execute(prior+"g.state NOT IN ('completed','help','failed')",keys).fetchone():
         return None
-    return dict(generation=saved["generation"],route=route,scope=page["scope"],page=fingerprint,
-                count=events._pending(db,tuple(page["scope"])))
+    # A model may leave an entire page pending. Later observations still
+    # deserve an optional decision, without repeatedly paying for that page.
+    # Scan only the bounded local backlog, never the server history here.
+    for page in _pages(db,agent,base):
+        fingerprint=agent_store.digest(pin(page))
+        if db.execute(prior+"json_extract(l.config,'$.attention_page')=?",(*keys,fingerprint)).fetchone():
+            continue
+        return dict(generation=saved["generation"],route=route,scope=page["scope"],page=fingerprint,
+                    count=events._pending(db,tuple(page["scope"])))
 
 
 def queue(db,agent,run,key):

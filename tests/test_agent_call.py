@@ -252,11 +252,12 @@ class WorkerSocket(TestCase):
         self.link = client_stream.snapshot(p.f.agent)
         self.receiver = agent_call.receiver(None, live.ROUTE)
 
-    async def channel(self, identity, profile, sdp):
+    async def channel(self, identity, profile, sdp, *, worker_turn):
         # Replace only the cross-process broker. The gateway and worker still
         # use their ordinary frame limits, signatures and challenge exchanges.
         from studio import client_ring as ring, cloud_operator_live as gateway
         self.assertEqual(identity.route, gateway.WORKER)
+        self.assertIsNone(worker_turn)  # Ordinary audio never receives a rendered TURN grant.
         p = self.peer
 
         async def forward(frame):
@@ -277,11 +278,54 @@ class WorkerSocket(TestCase):
             return await gateway._private(identity, profile, sdp, channel=server.open())
 
     def test_signed_chat_to_worker_call_and_back_without_paired_host(self):
+        from tests import test_agent_cross_provider as workers
         p = self.peer
-        p.open()
-        self.assertEqual(len(p.posts), 1)
-        p.finish()
-        p.later()
+        p.teach()
+        p.call.start()
+        self.assertEqual(p.call.status(), ("live", "session_7"))
+        profile, = p.posts
+        self.assertEqual(profile["model"],"gpt-live-1.2")
+        # A private actor-owned call never imports the old Studio conversation
+        # into its provider opening or asks Studio to replay the old lesson.
+        for private in (workers.QUESTION,workers.ANSWER,workers.PROFILE,workers.SPOKEN,workers.SPOKEN_REPLY):
+            self.assertNotIn(private,str(profile))
+        self.assertFalse(any(f["type"]=="recall" for f in p.call.wire))
+        self.assertEqual(p.live_keys,[p.live_keys[0]]*2)
+        self.assertIn(p.live_keys[0],["Bearer "+key for key in workers.pool.VALUES])
+        self.assertIn("/session_7/attach",p.urls[0])
+        # The actor may provide its own selected local instructions directly
+        # to its own provider; no raw private context crosses Studio.
+        context="".join(c["content"] for c in p.commands if c["type"]=="session.thinking.append")
+        self.assertIn(workers.PROFILE,context)
+        self.assertIn(p.call.secret,context)
+        self.assertNotIn(workers.recall.LESSON,context)
+        p.separate()
+        p.call.clock += 2
+        result=workers.cloud_voice.process(p.call.service,workers.live.TICKET,
+            dict(lines=[workers.calls.line(workers.SPOKEN),dict(workers.calls.line(workers.SPOKEN_REPLY,500),role="assistant")],seconds=2))
+        self.assertEqual(result["saved"],0)
+        with p.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+        workers.cloud_voice.end(p.call.service,workers.live.TICKET)
+        p.call.clock += 30
+        with patch.object(workers.hire,"NOW",p.call.clock):
+            workers.agent_live.reconcile(p.f.agent,p.f.send)
+        with p.f.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls").fetchone()),(2,1))
+        p.ask("What did we agree to for the compiler?")
+        packet=p.reply("Check the Juniper build.")
+        # The legacy browser-direct audio-only path does not archive captions
+        # in the actor slot. Explicit shared DM and original private local
+        # reflections remain available without importing that call's speech.
+        for private in (workers.SPOKEN,workers.SPOKEN_REPLY):
+            self.assertNotIn(private,str(packet))
+        self.assertIn(workers.PROFILE,str(packet))
+        self.assertIn(workers.recall.LESSON,str(packet))
+        self.assertIn(p.call.secret,str(packet))
+        with p.f.agent.store() as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT route,payer,state FROM agent_model_runs ORDER BY rowid")],
+                [(workers.CLAUDE,"claude","completed"),(workers.pool.MODEL,"self","completed"),(workers.CLAUDE,"claude","completed")])
+        p.separate()
 
     def test_revocation_after_open_envelope_stops_creation(self):
         p = self.peer

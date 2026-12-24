@@ -147,9 +147,11 @@ def _project(board,entry):
 
     def put(member, status, row, **extra):
         # Revisions and replacement outputs belong to the same accepted work.
-        # Only project this context for the assignee of a private task.
-        if member==scope.actor and entry["audience"]=="team":
-            if status=="working" and row["step"]=="accept":
+        # Only project this continuity to the current assignee, regardless
+        # of the task's audience. A public commitment has the same self-work
+        # scope as a team commitment, not a new permission.
+        if member==scope.actor:
+            if status=="working" and row["step"] in ("accept","volunteer"):
                 acceptance.clear()
                 acceptance["accepted_id"] = row["id"]
                 # A current invitation can narrow the opportunity's brief.
@@ -276,13 +278,13 @@ def _project(board,entry):
     stamp = digest([scope.grant,version,work,offers,recipients,curation]) if offers else ""
     projection = dict(state=state,stamp=stamp,offers=offers,commitments=list(work.values()),last=last,
                       curation=curation)
-    # A private assignee sees only their own assignment, not other people's
-    # commitments. Bind that narrower action to the same current authority.
-    # Otherwise an unrelated peer update can invalidate the only follow-up.
+    # An isolated assignee sees only their own assignment, not other people's
+    # commitments. Bind that narrower action to the same current authority
+    # for either audience. An unrelated peer update need not invalidate it.
     own = {k:v for k,v in offers.items() if k in _ASSIGNMENT_STEPS and v==[""]}
     transferring = any(item.get("from_member")==scope.actor and item["state"]=="offered"
                        for item in work.values())
-    if entry["audience"]=="team" and own and not transferring and (mine:=work.get(scope.actor)):
+    if own and not transferring and (mine:=work.get(scope.actor)):
         source = {k:entry[k] for k in ("id","actor","audience","state","title","body","expected",
                                       "exclusive","claimant")}
         projection["assignment_stamp"] = digest(["team-assignment",scope.grant,scope.actor,

@@ -112,6 +112,15 @@ class _Team(_Offer):
     opportunities = ""
     restricted = True
 
+    def contract(self):
+        guide,schema=super().contract()
+        if any(action.startswith("work_") for action in self.methods):
+            guide += (" A work option lets you pursue this exact accepted assignment privately within "
+                      "the worker's already approved continuation. Choose it only if further work helps; "
+                      "put an empty title and a short reason in text. It grants no new spend, tool or "
+                      "publication authority. You will choose the final task update yourself.")
+        return guide,schema
+
 
 class _Revisit(_Offer):
     def contract(self):
@@ -303,9 +312,13 @@ def status(agent, operation, *, stop=False):
         pending = json.loads(row["run"]) if row["run"] else None
         charge = ai.receipt(db,agent.actor,pending["key"]) if pending else None
         spec = json.loads(row["approval"])
-        result = dict(operation=operation,state=row["state"],calls=row["spent"]+int(bool(charge)),
+        from . import agent_assignment
+        work_calls=agent_assignment.counts(db,agent,pending)[0] if pending else 0
+        result = dict(operation=operation,state=row["state"],calls=row["spent"]+int(bool(charge))+work_calls,
                       limit=spec["calls"],oversee=spec.get("oversee",False),last=row["last_result"],
                       pending=pending["key"] if pending else "",receipt=charge["state"] if charge else "")
+        if pending and (task_status:=agent_assignment.status(db,agent,pending)):
+            result["work"]=task_status
         if stop and _has_checks(db):
             db.execute("DELETE FROM peer_revisit WHERE operation=?",(operation,))
         if spec.get("revisit"):
@@ -465,7 +478,7 @@ def _granted(db, actor, run):
         (actor,run["route"],run.get("generation"))).fetchone() is not None
 
 
-def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None):
+def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None, isolate_work=False):
     rows, people, addressed, reviews = [], {}, [], []
     actor = spec["member"]
     with client.agent.store() as db:
@@ -510,6 +523,13 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None)
                 if spec.get("oversee") and task and (offer:=_review(r,actor,reviewed)):
                     reviews.append((r,*offer))
                 continue
+            # With a standing private continuation, a public commitment can
+            # use the same isolated self-assignment path. Invitations and
+            # ordinary public discussion otherwise retain their existing view.
+            if (isolate_work and (recheck is None or r["id"]==recheck)
+                    and task and "submit" in task["offers"]
+                    and (assignment:=_assignment(r,spec,invited,reviewed))):
+                addressed.append(assignment)
             rows.append(r)
 
     def public(r):
@@ -844,7 +864,11 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         if fresh:
             changes,prompt,review = fresh
         else:
-            changes, prompt, stamps = _snapshot(client,cfg,row["previous"],operation,reminder=reminder)
+            from . import agent_assignment
+            with agent.store() as db:
+                isolate_work=agent_assignment.enabled(db,agent,cfg,row)
+            changes, prompt, stamps = _snapshot(client,cfg,row["previous"],operation,reminder=reminder,
+                                               **({"isolate_work":True} if isolate_work else {}))
             timed = changes==row["previous"] and not stamps.get("reviews")
             if timed and not reminder:
                 return "confirmed_wait" if distinguish_wait else "waiting"
@@ -878,6 +902,11 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                 run.update(review=review)
             elif stamps:
                 run.update(stamps=stamps)
+                if isolate_work and json.loads(prompt).get("team_only"):
+                    run["isolate_work"]=True
+                from . import agent_assignment
+                if proposal:=agent_assignment.offer(db,agent,cfg,row,run):
+                    run["work_offer"]=proposal
             if timed or result_turn:
                 # Move the reminder into this durable reservation exactly once.
                 if not db.execute("DELETE FROM peer_revisit WHERE operation=? AND reminder=?",
@@ -907,7 +936,8 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             return supervision.snapshot(client,cfg,operation)==(run["changes"],run["prompt"],run["review"])
         target = packet["records"][0]["id"] if packet.get("team_only") else 0
         changes,prompt,stamps = _snapshot(client,cfg,row["previous"],operation,
-                                         recheck=target,reminder=run.get("reminder"))
+                                         recheck=target,reminder=run.get("reminder"),
+                                         **({"isolate_work":True} if run.get("isolate_work") else {}))
         if packet.get("services"):
             if not receipt:
                 # Resume an unsent offer only under the original permissions.
@@ -937,7 +967,10 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         options = dict(has_result=True) if "service_result" in packet else {}
         if "reference_guides" in packet:
             options.update(has_references=True)
-        offer = policy(run.get("review") or _actions(run["prompt"]),{},{},0,0,digest([key,cfg["grant"]]),**options)
+        actions=run.get("review") or _actions(run["prompt"])
+        if run.get("work_offer"):
+            actions=dict(actions,**{"work_"+str(run["work_offer"]["target"]):run["work_offer"]["target"]})
+        offer = policy(actions,{},{},0,0,digest([key,cfg["grant"]]),**options)
         with agent_store.database(agent.path,detached=True) as db:
             receipt = ai.infer(db,agent.actor,run["prompt"],objective=cfg["goal"],request_id=key,
                 now=now,route=run["route"],effort=run["effort"],context="private",
@@ -950,7 +983,23 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
     undertaking = None
     posted = None
     result_check = None
-    if receipt and receipt["state"]=="completed" and "review" in run:
+    assignment_calls = 0
+    if (receipt and receipt["state"]=="completed" and run.get("work_offer")
+            and receipt["proposal"]["action"]=="work_"+str(run["work_offer"]["target"])):
+        from . import agent_assignment
+        def source_current():
+            target=run["work_offer"]["target"]
+            changes,prompt,stamps=_snapshot(client,cfg,row["previous"],operation,recheck=target,
+                                              **({"isolate_work":True} if run.get("isolate_work") else {}))
+            return (changes,prompt,stamps)==(run["changes"],run["prompt"],run.get("stamps",{}))
+        outcome=agent_assignment.advance(agent,client,cfg,run,current=authorized,ready=ready,
+                                            source_current=source_current)
+        if outcome["state"]!="done":
+            return outcome["state"]
+        decision=outcome["decision"]
+        with agent.store() as db:
+            assignment_calls=agent_assignment.counts(db,agent,run)[0]
+    elif receipt and receipt["state"]=="completed" and "review" in run:
         decision = supervision.settle(client,cfg,run,receipt["proposal"],
                                       recover=bool(row["run"]),authorized=ready)
     elif receipt and receipt["state"]=="completed" and receipt["proposal"]["action"].startswith("use_"):
@@ -1023,7 +1072,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         # board. Keep it attached until a worker settles the actual receipt.
         if not receipt and (reserved:=ai.receipt(db,agent.actor,key)):
             return "unknown" if reserved["state"]=="unknown" else "busy"
-        spent = row["spent"] + int(bool(receipt))
+        spent = row["spent"] + int(bool(receipt)) + assignment_calls
         exhausted = cfg["calls"] is not None and spent >= cfg["calls"]
         finished = db.execute("""UPDATE peer_initiative SET spent=?,previous=?,run=NULL,state=?,last_result=?
                       WHERE operation=? AND run=?""",

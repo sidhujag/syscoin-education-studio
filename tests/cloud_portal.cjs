@@ -12175,7 +12175,15 @@ for(const width of [320,390,860,1320]){
   });
 
   test("Owner return · restore the exact refreshed Team entry after a direct open at "+width,async t=>{
-    const {p,open,posts}=await chatDesk(t,width);
+    const {p,open,posts,handlers}=await chatDesk(t,width);
+    const updating=handlers.snapshot().members.find(m=>m.id==="dev-1");
+    async function unchanged(source){
+      const first=await source.elementHandle(),stamp=await p.textContent("#sync");
+      await p.clock.fastForward(5200);
+      await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,stamp);
+      assert.ok(await first.evaluate(el=>el.isConnected));
+      assert.ok(await source.evaluate((el,prior)=>el===prior&&document.activeElement===el,first));
+    }
     await open();
     for(const selector of ['#people [data-member="eng"]','#branches [data-member="eng"]','#people .task-jump']){
       const source=p.locator(selector);
@@ -12183,11 +12191,16 @@ for(const width of [320,390,860,1320]){
       const top=(await source.boundingBox()).y,old=await source.elementHandle();
       await p.keyboard.press("Enter");
       await p.waitForSelector(selector.endsWith(".task-jump")?"#side-work .task-title":"#messages article");
+      // A visible change still rebuilds the Team while the direct chat is open.
+      updating.working=!updating.working;
       await p.clock.fastForward(5200);
       await p.waitForFunction(el=>!el.isConnected,old);
       assert.ok(!await old.evaluate(el=>el.isConnected));
       await p.click("#close");await p.waitForSelector(selector+":focus");
+      await unchanged(source);
+      assert.ok(Math.abs((await source.boundingBox()).y-top)<2);
       const first=await source.elementHandle();
+      updating.working=!updating.working;
       await p.clock.fastForward(5200);
       await p.waitForFunction(el=>!el.isConnected,first);
       assert.ok(await p.evaluate(s=>document.activeElement.matches(s),selector),selector);

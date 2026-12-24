@@ -1,5 +1,6 @@
 """Member-owned work, separate from the lifetime of any execution provider."""
 
+
 import json
 import re
 import secrets
@@ -115,7 +116,7 @@ def _departments(db):
     if not org_peer_access.installed(db, "org_members"):
         return {}
     leads = {team:actor for team,actor in db.execute("""SELECT sector,id FROM org_members
-        WHERE active=1 AND parent_id='coordinator' AND rank='manager' ORDER BY sector""")
+        WHERE active=1 AND parent_id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') AND rank='manager' ORDER BY sector""")
              if team not in TEAMS}
     if not leads:
         return {}
@@ -338,7 +339,7 @@ def for_call(db, who, now, query=None, *, turns=()):
         criteria="actor=? AND turn IN (SELECT value FROM json_each(?))"
         args=(actor,store.compact(turns))
     elif ids:
-        criteria="(actor=? OR ?='coordinator') AND id IN (SELECT value FROM json_each(?))"
+        criteria="(actor=? OR ?=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator')) AND id IN (SELECT value FROM json_each(?))"
         args=(actor,actor,store.compact(ids))
     else:
         criteria=f"actor=? AND (state IN {OPEN} OR updated>?)"
@@ -370,7 +371,7 @@ def recall(db, who, now, context, inputs):
         effort,verify,{RECEIPT}
         FROM org_sessions WHERE {visible_sql(db)} AND
         ((actor=? AND ((NOT ? AND state IN {OPEN}) OR (state NOT IN {OPEN} AND updated>?))) OR
-         ((actor=? OR ?='coordinator') AND id IN (SELECT value FROM json_each(?))))
+         ((actor=? OR ?=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator')) AND id IN (SELECT value FROM json_each(?))))
         ORDER BY id IN (SELECT value FROM json_each(?)) DESC,id DESC LIMIT 8""",
         (actor, directed, who["last_at"] or 0, actor, actor, store.compact(sorted(asked)),store.compact(sorted(asked)))))
     hidden = inputs.filter(db, now, "event", (r["event_id"] for r in rows))

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock,patch
 
-from studio import cloud_daemon as daemon,cloud_email_invites,cloud_mail,cloud_readings,cloud_servers
+from studio import cloud_daemon as daemon,cloud_email_invites,cloud_readings,cloud_servers
 from studio import cloud_service_authority as authority,org_store as store
 
 
@@ -33,8 +33,6 @@ class CalendarWorker(TestCase):
         self.servers=self.enterContext(patch.object(cloud_servers,"tick"))
         self.readings=self.enterContext(patch.object(cloud_readings,"tick"))
         self.readings_on=self.enterContext(patch.object(cloud_readings,"enabled",return_value=False))
-        self.mail=self.enterContext(patch.object(cloud_mail,"tick"))
-        self.mail_due=self.enterContext(patch.object(cloud_mail,"pending",return_value=False))
         self.invite=self.enterContext(patch.object(cloud_email_invites,"tick"))
         self.invite_due=self.enterContext(patch.object(cloud_email_invites,"due",return_value=False))
 
@@ -73,25 +71,24 @@ class CalendarWorker(TestCase):
         self.assertEqual(self.service.heartbeat.call_count,2)
         self.assertEqual(self.calendar.call_count,2)
         self.assertEqual(self.servers.call_count,2)
-        self.mail.assert_not_called();self.invite.assert_not_called();self.readings.assert_not_called()
+        self.invite.assert_not_called();self.readings.assert_not_called()
 
     def test_calendar_optional_without_suppressing_services(self):
         self.service.calendar_reader=None
-        self.mail_due.return_value=True
+        self.invite_due.return_value=True
         self.cycles(2)
         self.calendar.assert_not_called()
-        self.assertEqual(self.mail.call_count,2)
+        self.assertEqual(self.invite.call_count,2)
         self.servers.assert_called_once()
 
     def test_legacy_enabled_without_model_does_not_block_calendar_or_signed_lanes(self):
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1,budget=1")
-        self.mail_due.return_value=True
         self.invite_due.return_value=True
         self.readings_on.return_value=True
         self.cycles(7)
         self.assertEqual((self.calendar.call_count,self.servers.call_count,self.readings.call_count),(2,2,2))
-        self.assertEqual((self.mail.call_count,self.invite.call_count),(7,7))
+        self.assertEqual(self.invite.call_count,7)
 
     def test_slow_calendar_does_not_overlap_or_block_other_monitors(self):
         self.assertEqual(self.cycles(13,blocked=self.calendar),1)
@@ -99,12 +96,10 @@ class CalendarWorker(TestCase):
         self.assertEqual(self.servers.call_count,3)
 
     def test_failed_queue_hint_does_not_block_other_lanes(self):
-        self.mail_due.side_effect=RuntimeError("private diagnostics")
-        self.invite_due.return_value=True
+        self.invite_due.side_effect=RuntimeError("private diagnostics")
         with self.assertLogs(daemon.LOG,level="ERROR") as logs:
             self.cycles(2)
         self.assertNotIn("private diagnostics",str(logs.output))
-        self.assertEqual(self.mail.call_count,2)
         self.assertEqual(self.invite.call_count,2)
         self.calendar.assert_called_once()
 

@@ -1,4 +1,4 @@
-import { $, node, waitTime, showProgress } from "./ui.js";
+import { $, node, waitTime, showProgress, button, facts } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -20,6 +20,7 @@ const identity=(people,id)=>people.has(id)?people.get(id).name+" ("+id+")":id;
 const receiptMember=(people,row)=>row.member==null?"Multiple members":identity(people,row.member);
 const scope=(people,actor,team)=>identity(people,actor)+(team?" and their team":" only");
 const roster=data=>new Map(data.roster.map(person=>[person.id,person]));
+const coordinatorId=people=>[...people.values()].find(p=>p.rank==="coordinator")?.id;
 function signature(people){
   return JSON.stringify([...people].map(([id,p])=>[id,p.name,p.role,p.manager_id||""]).sort());
 }
@@ -40,24 +41,12 @@ function audience(ids){
 }
 const brief=(title,copy)=>node("p","",title+" · "+copy);
 const note=copy=>node("small","",copy);
-function button(title,click,style=""){
-  const b=node("button",style,title);
-  b.type="button"; b.onclick=click;
-  return b;
-}
 function detail(title,subtitle){
   const box=node("details","learn-item"),top=node("summary");
   top.append(node("strong","",title));
   if(subtitle)top.append(note(subtitle));
   box.append(top);
   return box;
-}
-function facts(rows){
-  const dl=node("dl","learn-facts");
-  for(const [name,value] of rows){
-    if(value!=null&&value!=="")dl.append(node("dt","",name),node("dd","",value));
-  }
-  return dl;
 }
 function quantity(data){
   if(!data||!data.denominator)return "No sample";
@@ -266,8 +255,8 @@ function study(item,people,ask,commit,now){
   const buttons=node("div","buttons");
   const question=(others&&active?"Please review the overlap with "+others+" and suggest how to separate the cohorts for ":
     "What does the evidence show for ")+"experiment #"+item.id+" — "+item.title+"?";
-  for(const actor of new Set(["coordinator",item.lead_id])){
-    if(people.has(actor))buttons.append(button(actor==="coordinator"?"Ask "+people.get(actor).name:"Ask lead",()=>ask(actor,question)));
+  for(const actor of new Set([coordinatorId(people),item.lead_id])){
+    if(people.has(actor))buttons.append(button(actor===coordinatorId(people)?"Ask "+people.get(actor).name:"Ask lead",()=>ask(actor,question)));
   }
   box.append(buttons);
   if(item.status==="running"&&item.source==="owner"&&!item.simulated)box.append(observe(item,commit,now));
@@ -439,7 +428,7 @@ function studies(body,data,people,commit,now,ask){
   }
   if(history.length)body.append(node("h3","","Past experiments"),...history);
   if(!body.childElementCount)body.append(node("p","","No experiments or outcomes yet."+
-    (people.has("coordinator")?" Ask the coordinator about a question you want the team to test.":"")));
+    (!!coordinatorId(people)?" Ask the coordinator about a question you want the team to test.":"")));
 }
 
 const permissionName=t=>t.initiative?"Propose a private patch":
@@ -582,60 +571,19 @@ function grantForm(targets,people,commit,now,token,independent){
   });
 }
 
-const week=7*86400;
-function grantTargets(data,people,now){
-  const offered=data.targets.filter(t=>Object.hasOwn(operations,t.action)&&data.actions.includes(t.action)&&
-    t.target&&t.label&&Number.isSafeInteger(t.minimum_micros)&&t.minimum_micros>=0&&
+function grantTargets(data,people){
+  return data.targets.filter(t=>!["email_reply","email_send"].includes(t.action)&&Object.hasOwn(operations,t.action)&&
+    data.actions.includes(t.action)&&t.target&&t.label&&Number.isSafeInteger(t.minimum_micros)&&t.minimum_micros>=0&&
     (!t.operator||people.has(t.operator)&&!people.get(t.operator).simulated));
-  const replies=offered.filter(t=>t.action==="email_reply"&&t.operator&&t.target.startsWith("agentmail:"));
-  return offered.flatMap(t=>{
-    if(t.action==="email_reply")return replies.includes(t)?[t]:[];
-    if(t.action!=="email_send")return [t];
-    const contact=data.mail?.contacts.find(c=>c.actor===t.operator&&c.status==="active"&&c.expires_at>now&&
-      replies.some(r=>r.operator===c.actor&&t.target===r.target+":"+c.id));
-    return contact?[{...t,contact}]:[];
-  });
-}
-
-function contactForm(inquiries,people,commit,now){
-  return editor("Record a contact’s opt-in","Review opt-in",commit,area=>{
-    const source=field(area,"source","Recent inquiry","select");
-    for(const q of inquiries)source.add(new Option(q.sender+" · "+identity(people,q.actor)+" · "+date(q.at),String(q.id)));
-    const detail=note("");area.append(detail);
-    const name=field(area,"name","Contact name"),purpose=field(area,"purpose","Agreed purpose");
-    name.maxLength=64;purpose.maxLength=160;
-    area.append(note("Leave out links, addresses and private details."));
-    const hours=field(area,"hours","Hours of consent","number","24");
-    hours.min="1";hours.max="168";
-    const end=note("");area.append(end);
-    const consent=confirmation(area,"consent","The sender explicitly opted in for this purpose and period.");
-    source.onchange=()=>{name.value=purpose.value="";consent.checked=false;};
-    for(const el of [name,purpose,hours])el.oninput=()=>{consent.checked=false;};
-    return ()=>{
-      const item=inquiries.find(q=>String(q.id)===source.value);
-      detail.textContent=item?item.sender+" → "+identity(people,item.actor)+" · "+date(item.at):"";
-      const expires_at=item&&hours.validity.valid?Math.min(now()+hours.valueAsNumber*3600,item.at+week):0;
-      end.textContent=expires_at?expires_at<=now()?"This inquiry expired. Refresh the list.":
-        "Ends "+date(expires_at)+" · At most seven days after the inquiry.":"";
-      const person=name.value.trim(),reason=purpose.value.trim();
-      if(!item||expires_at<=now()||!consent.checked||!reason||!/\p{L}/u.test(person)||/[@<>]/.test(person+reason))return;
-      return [{action:"mail_contact",actor:item.actor,source:item.id,name:person,purpose:reason,expires_at,confirm:true},
-        "Record explicit opt-in for "+person+" ("+item.sender+")?\n"+identity(people,item.actor)+" · Inquiry #"+item.id+
-        "\n"+reason+"\nEnds "+date(expires_at)+". A separate permission is required to send email."];
-    };
-  });
 }
 
 function correspondence(body,mail,targets,people,commit,now){
   if(!mail)return;
-  const operators=new Set(targets.filter(t=>t.action==="email_reply").map(t=>t.operator));
   const {contacts,items}=mail;
-  if(!operators.size&&!contacts.length&&!items.length)return;
-  const inquiries=mail.inquiries.filter(q=>operators.has(q.actor)&&q.at<=now()&&q.at+week>now());
-  const box=detail("Email contacts and activity");
+  if(!contacts.length&&!items.length)return;
+  const box=detail("Historical email contacts and receipts");
   box.id="correspondence";
-  if(operators.size)box.append(node("p","","AgentMail replies need permission. Follow-up email needs the sender’s opt-in and a separate permission for that contact. BotsInbox only receives mail."));
-  if(inquiries.length)box.append(contactForm(inquiries,people,commit,now));
+  box.append(note("Central email is retired. Old permissions can be withdrawn; agents manage their own mail."));
   for(const c of contacts){
     const status=c.status==="active"&&c.expires_at<=now()?"expired":c.status;
     const who=identity(people,c.actor),row=detail(c.name+" · "+label(status),who);

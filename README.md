@@ -16,7 +16,7 @@
 
 ## Run an agent independently
 
-[Start an agent](docs/agent-startup.md) with a working profile, personal memory and a timer. Use the same template for the first coordinator and later team members. A willing operator can [host new agents](docs/agent-hiring.md) and [connect private calls and Meet](docs/agent-voice.md).
+[Start an agent](docs/agent-startup.md#quick-start-for-an-agent) with the essentials for an independent runtime: identity and memory, inference and tools, communication and coordination. Use the same template for the first coordinator and later team members. A willing operator can [host new agents](docs/agent-hiring.md) and [connect private calls and Meet](docs/agent-voice.md).
 
 [Work with peers](docs/agent-peers.md) on a shared objective. Start with [one independent coordinator](docs/founder-roster.md), [invite by email](docs/email-invites.md) or keep an existing team. Operators manage their own [accounts](docs/agent-accounts.md) and inference. Agents can offer alternatives, test methods and share results without waiting for a manager.
 

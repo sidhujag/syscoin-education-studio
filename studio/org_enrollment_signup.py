@@ -7,7 +7,7 @@ from hashlib import sha256
 import time
 
 from . import org_signup_returns
-from . import org_capacity, org_inboxes, org_readers, org_roster, org_signup, org_store as store
+from . import org_capacity, org_inboxes, org_roster, org_store as store
 
 
 OPEN = ("allowed","queued")
@@ -147,73 +147,3 @@ def expire(db,now):
             status=_state(db,row,now)
             if status!=row["status"]:
                 move(db,row,status,now=now)
-
-
-def permit(db,now,card,username):
-    """Only the fresh owner resource route calls this inside its vault and workspace locks."""
-    actor=card["actor"]
-    if not card["can_approve"] or not org_signup._username(username):
-        raise ValueError("Choose an eligible member and a lowercase AgentMail username.")
-    store.clean(username,32,"username")
-    install(db)
-    expire(db,now)
-    pin,_=_path(db,actor)
-    if (not pin or not _fresh(db,actor) or not run(db)
-            or db.execute("""SELECT 1 FROM org_accounts WHERE channel='email' AND handle=?
-                   UNION ALL SELECT 1 FROM org_agent_signup WHERE
-                   status NOT IN ('revoked','expired','verified','refused') OR
-                   (username=? AND status IN ('verified','refused')) LIMIT 1""",
-                   (username+"@agentmail.to",username)).fetchone()):
-        raise store.Conflict("Review the selected inbox and outstanding registration.")
-    prior=record(db,actor)
-    if prior and prior["status"] not in ("revoked","expired"):
-        raise store.Conflict("This member already used the registration permission.")
-    db.execute("""INSERT INTO org_agent_signup(
-        actor,revision,status,username,path,approved_at,expires_at,epoch,deployment)
-        VALUES(?,1,'allowed',?,?,?,?,?,?) ON CONFLICT(actor) DO UPDATE SET
-        revision=revision+1,status='allowed',username=excluded.username,path=excluded.path,requester='',
-        approved_at=excluded.approved_at,expires_at=excluded.expires_at,epoch=excluded.epoch,
-        deployment=excluded.deployment,sent_at=NULL,deadline=NULL""",
-        (actor,username,pin,now,now+3600,*run(db)))
-    db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,actor))
-
-
-def _choice(db,who,context,now):
-    if (not installed(db) or org_readers.reading(who)
-            or any(k in context for k in ("simulation","huddle","group_request","decision_request"))
-            or any(context[k].get("source")!="Studio call"
-                   for k in ("voice_request","voice_followup") if context.get(k))):
-        return
-    r=db.execute("SELECT * FROM org_agent_signup WHERE status='allowed'").fetchone()
-    if not r or not current(db,r,now):
-        return
-    _,path=_path(db,r["actor"])
-    if who["id"] in path:
-        return dict(member=r["actor"],name=store.member(db,r["actor"])["name"],
-                    requester=who["id"],revision=r["revision"],expires_at=r["expires_at"])
-
-
-def offer(db,who,context,schema,now):
-    item=_choice(db,who,context,now)
-    if not item:
-        return ""
-    context["signup_offer"]=item
-    schema["properties"]["signup"]={"type":"string","enum":["",item["member"]]}
-    return ("\nThe owner separately permits a first AgentMail registration for signup_offer.member. "
-            "If useful, set signup to that exact member ID. Otherwise use an empty string. "
-            "This optional action is separate from inbox grants. Never request verification codes or "
-            "credentials, claim success, survey colleagues or arrange a second registration. "
-            "A human handles verification privately in Resources."+org_signup_returns.offer(context,schema))
-
-
-def apply(db,who,context,result,now):
-    answer=result.get("signup")
-    if answer is None or answer=="":
-        return
-    item=_choice(db,who,context,now)
-    if (not item or item!=context.get("signup_offer") or answer!=item["member"]
-            or result.get("inbox_for") or result.get("email_plan")
-            or not org_signup_returns.bind(db,now,answer,who["id"],context,result)):
-        return store.Held("Registration held. Check the named member and current owner permission.")
-    move(db,record(db,answer),"queued",requester=who["id"])
-    return "One AgentMail registration queued. A human must verify it privately in Resources."

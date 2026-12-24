@@ -107,16 +107,7 @@ def manage(db, now, data, targets):
     total = store.integer(data["limit_micros"], 0, _MAX, "total budget in USD micros")
     maximum = store.integer(data["max_micros"], 0, total, "per-action limit in USD micros")
     if mail:
-        # Zero is an explicit assertion of included pricing. Never infer a free operation.
-        if data.get("included", False) is not (maximum == 0):
-            raise ValueError("Confirm included email pricing or set a positive upper bound.")
-        from . import org_correspondence
-        operator = next((t["operator"] for t,_ in org_correspondence.targets(db,now)
-                         if t["action"]==operation and t["target"]==target),None)
-        if operator not in paths:
-            raise ValueError("Choose the currently verified inbox and its operator.")
-        # A manager may authorize a team inbox. Only the pinned member may use it.
-        paths = {operator: paths[operator]}
+        raise ValueError("Ordinary email is managed by independent agents.")
     evidence = store.clean(data["evidence"], 240, "evidence required")
     remedy = store.clean(data["remedy"], 240, "correction plan")
     install(db)
@@ -147,10 +138,8 @@ def find(db, now, actor, action, target):
     row = db.execute("""SELECT g.* FROM org_grant_members m JOIN org_grants g ON m.grant_id=g.id
         WHERE m.member=? AND m.path=? AND g.action=? AND g.target=? AND g.status='active'
         AND g.created_at<=? AND ?<g.expires_at""", (actor, path, action, target, now, now)).fetchone()
-    if row and action in EMAIL_ACTIONS:
-        from . import org_correspondence
-        if not org_correspondence.bound(db, now, actor, action, target):
-            return None
+    if action in EMAIL_ACTIONS:
+        return None
     return dict(row) if row else None
 
 

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_briefing, cloud_memory, cloud_voice
+from studio import cloud_briefing, cloud_voice
 from studio import org_evidence, org_growth, org_knowledge, org_lineage, org_quality, org_reviews
 from studio import org_sessions, org_store as store
 from tests import test_org_evidence as trials, test_org_quality as checks
@@ -57,7 +57,6 @@ class Results(TestCase):
             linked=store.remember(db,self.now,self.f.boss,"personal",boss,"note",
                                   "Result annotation","Indigo workbook.","Reviewed trial")
             org_knowledge.depends_on(db,linked,[note])
-            db.execute("INSERT INTO org_member_stores VALUES(?,?,?,?)",(checks.AUTHOR,"fixture","pair",job))
             db.execute("UPDATE org_compute SET feedback='useful',priority=1 WHERE id=3")
         before=self.assert_visible(job,True)
         with self.lab.write() as db:
@@ -77,8 +76,6 @@ class Results(TestCase):
                 self.assertNotIn(key,{m["id"] for m in matches})
                 self.assertFalse(db.execute("SELECT 1 FROM org_note_terms WHERE note_id=?",(key,)).fetchone())
                 self.assertNotIn(key,{n["id"] for n in self.f.offer(db,who)[0].get("memory",[])})
-            cloud_memory.check_stores(db,checks.AUTHOR,self.now+1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_member_stores WHERE actor=?",(checks.AUTHOR,)).fetchone())
 
     def test_changing_an_alias_does_not_retire_a_separate_reference_to_the_original(self):
         with self.lab.write() as db:

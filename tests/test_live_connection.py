@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from studio import client_live
 from studio import agent_arrival as wire, agent_inference, agent_live, agent_live_command as command
-from studio import agent_live_sdk, cloud_operator_live as gateway, cloud_voice, org_store
+from studio import agent_live_sdk, client_stream, cloud_operator_live as gateway, cloud_ring, cloud_voice, org_store
 from tests import test_agent_hiring as hire, test_agent_model_pool as pool
 
 
@@ -65,7 +65,7 @@ class Connection(TestCase):
                                      STUDIO_LIVE_OPERATOR=json.dumps(self.settings)))
         grant = dict(hire.PAID,provider_managed=True)
         del grant["budget_micros"]
-        self.cfg = f.load(voice=True,live_route=pool.MODEL,grants=[grant],memory=True)
+        self.cfg = f.load(voice=True,voice_socket=True,live_route=pool.MODEL,grants=[grant],memory=True)
         self.secret = "A private editing preference for weekend reviews."
         note = f.agent.remember(self.secret)
         f.agent.memory(enabled=True,core=[note])
@@ -76,16 +76,30 @@ class Connection(TestCase):
                             config=Item(deployment="test-build",model=""),
                             vault=Item(metadata=lambda:dict(configured=False,revision=0),
                                        for_sector=Mock(side_effect=AssertionError("No workspace key"))))
-        self.assertTrue(wire.voice(f.agent,f.send,enabled=True)["enabled"])
+        self.assertTrue(wire.voice(f.agent,f.send,enabled=True,worker=True,meet=True)["enabled"])
         self.addCleanup(self.service.vault.for_sector.assert_not_called)
-        self.ctx = self.enterContext(patch.object(agent_live_sdk,"_personalize",new_callable=AsyncMock))
+        self.ctx = self.enterContext(patch.object(agent_live_sdk,"_append_context",new_callable=AsyncMock))
+        @asynccontextmanager
+        async def sideband(grant,session):
+            class Socket:
+                async def send(self, packet):
+                    self.hint=packet.get("event_id")
+                async def recv(self):
+                    return Item(type="session.thinking.appended", client_event_id=self.hint)
+                async def __aiter__(self):
+                    yield Item(type="session.closed",session=Item(id=session),reason="remote_hangup",usage=Item(seconds=12))
+            yield Socket()
+        self.enterContext(patch.object(agent_live_sdk,"_sideband",sideband))
         self.sdk = Mock()
         self.sdk.create.return_value=Item(transport=Item(type="webrtc",sdp="v=0\r\nm=audio 8"),
                                           session=Item(model=cloud_voice.MODEL,id="session_7"))
         self.api = self.enterContext(patch.object(client_live,"sdk",return_value=nullcontext(self.sdk)))
         self.wire = []
-        self.change = lambda d: None
+        self.change = self.on_answer = lambda d: None
         self.enterContext(patch.object(gateway,"_channel",self.channel))
+        async def request(identity,profile,sdp,**kw):
+            return await gateway._private(identity,profile,sdp,channel=self.channel(identity),**kw)
+        self.enterContext(patch.object(cloud_ring,"request",request))
 
     def settings_for(self,agent):
         import asyncssh
@@ -105,7 +119,17 @@ class Connection(TestCase):
         async def from_operator(data):
             self.wire.append(data)
             await outgoing.put(gateway._decode(command._encode(data)))
-        runner = asyncio.create_task(command.session(self.f.fleet,self.cfg,incoming.get,from_operator))
+            if data["type"]=="private":
+                self.on_answer(data)
+        slot, actor=self.cfg.parent,self.f.agent
+        if identity.actor!="coordinator":
+            from studio.agent import Agent
+            from studio import agent_hiring
+            child, = agent_hiring.summary(self.f.agent,self.cfg)["slots"]
+            slot=child["slot"]
+            actor=Agent(self.f.fleet.slot(slot))
+        binding=(slot,client_stream.snapshot(actor)) if identity.channel=="Studio call" else None
+        runner = asyncio.create_task(command.session(self.f.fleet,self.cfg,incoming.get,from_operator,binding=binding))
         async def recv():
             data = await asyncio.wait_for(outgoing.get(),4)
             if data["type"]=="ready":
@@ -114,6 +138,12 @@ class Connection(TestCase):
         try:
             yield recv,send
         finally:
+            if identity.channel=="Studio call":
+                # Synthetic provider closes its exact local observer before teardown.
+                try:
+                    await asyncio.wait_for(asyncio.shield(runner),2)
+                except TimeoutError:
+                    pass
             if not runner.done():
                 runner.cancel()
             await asyncio.gather(runner,return_exceptions=True)
@@ -146,6 +176,16 @@ class Connection(TestCase):
             self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls").fetchone()),(12,1))
         with self.assertRaises(org_store.Conflict):
             self.start()
+        self.assertEqual(self.sdk.create.call_count,1)
+
+    def test_large_screen_offer_crosses_current_worker_frame(self):
+        from tests.test_live_video import AUDIO, DATA, VIDEO
+        sdp=AUDIO+VIDEO+DATA+("a=x-fixture:"+"x"*160+"\r\n")*500
+        self.assertGreater(len(sdp.encode()),65536)
+        self.sdk.create.return_value.transport.sdp=sdp.replace("sendonly","recvonly")
+        result=cloud_voice.start(self.service,dict(action="start",ticket=TICKET,member="coordinator",
+                                                  sdp=sdp,confirm=True,screen=True))
+        self.assertEqual(result["sdp"],sdp.replace("sendonly","recvonly"))
         self.assertEqual(self.sdk.create.call_count,1)
 
     def test_hang_up_during_handshake_prevents_session(self):

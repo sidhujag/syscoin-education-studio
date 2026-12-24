@@ -56,6 +56,17 @@ def preserve(db, *, original=None):
     db.executemany("INSERT OR IGNORE INTO org_portraits VALUES(?,?)", choices.items())
 
 
+def successor(db, actor, previous):
+    """Do not recycle a retired founder's stock likeness on the new identity."""
+    old = db.execute("SELECT portrait FROM org_portraits WHERE actor=?", (previous,)).fetchone()
+    counts = dict.fromkeys(CHOICES, 0)
+    for person, code in _agents(db).items():
+        if person != actor:
+            counts[code] += 1
+    code = min((code for code in counts if not old or code != old[0]), key=counts.get)
+    db.execute("INSERT INTO org_portraits VALUES(?,?)", (actor, code))
+
+
 def members(db, rows):
     portraits = _agents(db)
     from . import org_appearance

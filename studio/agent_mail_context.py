@@ -156,7 +156,7 @@ def _methods(msg, seat, check, resources, private_text, apps):
             methods.update(apps=True, app_updates=True)
     if resources:
         methods["resources"] = True
-    if not check and seat == "coordinator":
+    if not check and msg.get("recipient_rank") == "coordinator":
         methods.update(search=True, thread=True)
     return methods
 

@@ -57,7 +57,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   // One directory and one shortcut per explicit pin. Move this same row
   // between the workspace and the active conversation's navigation.
   const directory=button("Apps",()=>panel.open(null,directory),"apps-directory");
-  directory.prepend(glyph());nav.append(directory);
+  directory.prepend(glyph());directory.title="Find people, methods, services and apps";nav.append(directory);
   function rememberApp(app){
     // Remember only the order, not metadata or grant decisions. The next
     // picker always starts with a newly authorized catalog.
@@ -325,7 +325,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   }
   check();panel.catalog().catch(()=>{});
   return {
-    composer,leave,check,earlier,obscured:()=>full()||menu.open,
+    composer,leave,check,earlier,find:(launcher,author,name)=>{if(alive())panel.find(launcher,author,name);},obscured:()=>full()||menu.open,
     workspace(view){
       if(guest?.space===view?.space)return;
       leave();

@@ -3,6 +3,8 @@
 Reference workers own their own prompts, memory and decisions.
 """
 
+from . import org_roster
+
 def _object(**props):
     return {"type":"object", "properties":props, "required":list(props), "additionalProperties":False}
 
@@ -15,13 +17,14 @@ def _choice(*values):
 def _contacts(db, who, incoming=()):
     fields = "id,name,role,sector,rank"
     contacts = {}
+    head_id = org_roster.coordinator(db)
     parent = who["parent_id"]
     if parent:
         row = db.execute(f"SELECT {fields} FROM org_members WHERE active AND id=?", (parent,)).fetchone()
         if row:
             contacts[parent] = dict(row, relation="manager")
     if who["rank"] != "staff":
-        for r in db.execute(f"SELECT {fields} FROM org_members WHERE active AND parent_id='coordinator' AND sector!='studio'"):
+        for r in db.execute(f"SELECT {fields} FROM org_members WHERE active AND parent_id=? AND sector!='studio'", (head_id,)):
             if r["id"] not in (parent, who["id"]):
                 contacts[r["id"]] = dict(r,relation="sector lead")
         # Managers see activity and explicit handoffs. A report's next
@@ -37,7 +40,7 @@ def _contacts(db, who, incoming=()):
             contacts[r["id"]] = dict(r,relation="direct report")
         # A lead may reply on this turn to a manager who just contacted
         # them. The same rule is rechecked at send and commit.
-        if parent=="coordinator" and who["sector"]!="studio":
+        if parent==head_id and who["sector"]!="studio":
             for msg in incoming:
                 sender=msg.get("sender")
                 if sender in contacts or msg.get("kind")!="handoff":
@@ -46,7 +49,7 @@ def _contacts(db, who, incoming=()):
                     WHERE id=? AND active AND rank='manager'""",(sender,)).fetchone()
                 if source:
                     contacts[sender]=dict(source,relation="reply only")
-    if incoming and "coordinator" not in contacts:
+    if incoming and head_id not in contacts:
         from . import org_setup
         if org_setup.reply_contact(db,who,incoming):
             head=db.execute(f"SELECT {fields} FROM org_members WHERE active AND rank='coordinator'").fetchone()

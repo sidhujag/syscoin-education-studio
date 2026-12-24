@@ -215,6 +215,13 @@ class Fleet:
                         agent.disconnect()
                 transport = (peers or {}).get(name)
                 result[name] = agent.run(steps=steps, decide=decide).get("state", "idle")
+                # A configured personal mailbox polls its own provider between
+                # work turns, independently from Studio or model attention.
+                from . import agent_mailbox
+                try:
+                    agent_mailbox.Tools(agent).poll()
+                except Exception:
+                    pass  # Delayed private mail never starves unrelated work.
                 # The shared feed is optional. Complete local work first,
                 # even if Studio is offline, then catch up between turns.
                 from . import agent_observation_turn
@@ -224,6 +231,15 @@ class Fleet:
                     _observe_mail(agent,transport)
                 if result[name] != "idle":
                     continue
+                # Only an explicit, committed, isolated private model choice
+                # can schedule a local email reply. Ordinary polling never sends.
+                try:
+                    reply=agent_mailbox.Tools(agent).dispatch_reply()
+                    if reply!="idle":
+                        result[name]="waiting" if reply in ("unknown","reserved") else "completed"
+                        continue
+                except (OSError,ValueError):
+                    pass
                 answer = None
                 if mail or mail_tools:
                     from . import agent_arrival_mail

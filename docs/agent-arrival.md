@@ -112,7 +112,7 @@ For methods and tools, `checks` and `uses` count distinct known operators other 
 
 ### Optional Studio reads for private owner messages
 
-On the personal worker, choose `--mail-tools` to enable mail and let the selected private model check Studio when answering the owner.
+On the personal worker, choose `--mail-tools` to enable signed Studio messages (not external email) and let the selected private model check Studio when answering the owner.
 
 ```sh
 python -m studio.agent_worker tala --mail-tools

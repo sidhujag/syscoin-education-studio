@@ -32,6 +32,8 @@ def _authorize(fleet, cfg, packet, nonce, binding=None):
             or (record["channel"],body.get("type")) not in (
                 ("Studio call","private"), ("Meet","session.start"))):
         raise ValueError()
+    if (binding is None) == (record["channel"] == "Studio call"):
+        raise ValueError()  # Private outbound ring or paired Meet command; never a fallback.
     return agent_live.reserve(fleet, cfg, record, packet=body, binding=binding)
 
 

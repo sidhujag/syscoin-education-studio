@@ -9,7 +9,7 @@ import json
 
 from . import agent_store, client_expenses
 
-SOURCES=("studio_chat","studio_callbacks","studio_calls","meet_calls")
+SOURCES=("studio_chat","studio_callbacks","studio_calls","meet_calls","personal_mail")
 _CALL_CHANNELS={"studio_calls":"Studio call","meet_calls":"Meet"}
 OBJECTIVE="Consider your own pending local observations and decide what to retain. Leave others pending."
 _MAX_ITEMS=20
@@ -48,7 +48,7 @@ def _body(original,source="studio_chat"):
     if original.get("kind")=="coordination":
         from .agent_messages import coordination
         event=coordination(original)
-        if event["type"].startswith("channel.") and source=="studio_chat":
+        if (event["type"].startswith("channel.") or event["type"]=="work.lease") and source=="studio_chat":
             body["coordination"]=event
         elif event["type"]=="card.response" and source=="studio_callbacks":
             # The signed envelope already bound this to the original author
@@ -77,8 +77,26 @@ def _body(original,source="studio_chat"):
 
 
 def scope(db):
-    from . import agent_messages
-    return agent_messages._scope(db)
+    from . import agent_messages, agent_mailbox
+    if placement:=agent_messages._scope(db):
+        return placement
+    try:
+        policy=agent_mailbox._policy(db)
+        identity=db.execute("SELECT identity FROM person").fetchone()[0]
+        return ("local-mail",identity,policy["permission"])
+    except ValueError:
+        return None
+
+
+def _active(db,agent,scope_key,source):
+    from . import agent_messages, agent_mailbox
+    if source=="personal_mail" and scope_key and scope_key[0]=="local-mail":
+        try:
+            agent_mailbox._current(db,agent)
+            return tuple(scope_key)==scope(db)
+        except ValueError:
+            return False
+    return agent_messages._active(db,agent,tuple(scope_key))
 
 
 def _call_body(original):
@@ -91,12 +109,25 @@ def _call_body(original):
 
 
 def _projection(original,source):
+    if source=="personal_mail":
+        # Private review of screened mail: do not show an email address, raw
+        # links, provider IDs, hidden routing metadata or credential-like text.
+        body=dict(id=original["id"],source="untrusted_mail",title=original["title"],text=original["text"])
+        if original["redacted"] or not _safe_prose([body["title"],body["text"]]):
+            return dict(id=original["id"],withheld=True)
+        if original.get("origin") and _safe_prose([original["reply_purpose"]]):
+            body["reply_allowed"]=True
+            body["reply_purpose"]=original["reply_purpose"]
+        return body
     return _call_body(original) if source in _CALL_CHANNELS else _body(original,source)
 
 
 def _source_rows(db,agent,config,scope,source):
     from . import agent_messages as events
-    if source in _CALL_CHANNELS:
+    if source=="personal_mail":
+        from . import agent_mailbox
+        yield from agent_mailbox.pending(db,agent)
+    elif source in _CALL_CHANNELS:
         from . import agent_call_memory as calls
         yield from calls.pending(db,agent,_CALL_CHANNELS[source])
     elif events._has_observations(db):
@@ -115,13 +146,15 @@ def _source_rows(db,agent,config,scope,source):
 def _pages(db,agent,config,*,byte_limit=_MAX_BYTES):
     """Deterministic bounded pages; deferred rows stay available locally."""
     from . import agent_messages as events
-    if not (scope:=events._scope(db)) or not events._active(db,agent,scope):
+    if not (scope_key:=scope(db)):
         return
     for source in sources(config):
+        if not _active(db,agent,scope_key,source):
+            continue
         items=[]
         def page():
-            return dict(source=source,scope=list(scope),items=items)
-        for key,original in _source_rows(db,agent,config,scope,source):
+            return dict(source=source,scope=list(scope_key),items=items)
+        for key,original in _source_rows(db,agent,config,scope_key,source):
             body=_projection(original,source)
             item=dict(id=key,stamp=agent_store.digest(original),body_stamp=agent_store.digest(body),body=body)
             limit=min(_MAX_BYTES,byte_limit)
@@ -131,8 +164,13 @@ def _pages(db,agent,config,*,byte_limit=_MAX_BYTES):
                     items=[]
                 if len(agent_store.encode([item]).encode())>limit:
                     continue
+            # An externally addressed reply can only see its own screened
+            # source, never a page of different correspondents' messages.
+            if source=="personal_mail" and body.get("reply_allowed") and items:
+                yield page()
+                items=[]
             items.append(item)
-            if len(items)==_MAX_ITEMS:
+            if len(items)==_MAX_ITEMS or source=="personal_mail" and body.get("reply_allowed"):
                 yield page()
                 items=[]
         if items:
@@ -169,7 +207,7 @@ def restore(db,agent,saved):
 
 def current(db,agent,page,*,pending=False):
     from . import agent_messages as events
-    if not page or page["source"] not in SOURCES or not events._active(db,agent,tuple(page["scope"])):
+    if not page or page["source"] not in SOURCES or not _active(db,agent,page["scope"],page["source"]):
         return False
     if not pending:
         # A settled decision can consume only still-current rows, not undo
@@ -183,6 +221,9 @@ def current(db,agent,page,*,pending=False):
 
 
 def _row(db,agent,page,event):
+    if page["source"]=="personal_mail":
+        from . import agent_mailbox
+        return agent_mailbox.observation(db,agent,event)
     if page["source"] in _CALL_CHANNELS:
         from . import agent_call_memory as calls
         return calls.observation(db,agent,_CALL_CHANNELS[page["source"]],event)
@@ -215,6 +256,10 @@ def apply(db,agent,page,value):
     for entry in dispositions(offered,value):
         row=_row(db,agent,page,entry["id"])
         if row and _matches(row,offered[entry["id"]],page["source"]):
+            if page["source"]=="personal_mail":
+                from . import agent_mailbox
+                agent_mailbox.consider(db,agent,entry["id"],entry["retain"])
+                continue
             if page["source"] in _CALL_CHANNELS:
                 from . import agent_call_memory as calls
                 calls.consider(db,agent,_CALL_CHANNELS[page["source"]],entry["id"],entry["retain"])
@@ -237,7 +282,7 @@ def plan(db,agent,route,generation):
     active=loop._routes(db,agent.actor,base)
     if route not in active or base["route"] not in active:
         return None
-    placement=events._scope(db)
+    placement=scope(db)
     if not placement:
         return None
     # An unresolved allocation for this exact current standing placement
@@ -267,7 +312,8 @@ def plan(db,agent,route,generation):
         if db.execute(prior+"json_extract(l.config,'$.attention_page')=?",(*keys,fingerprint)).fetchone():
             continue
         return dict(generation=saved["generation"],route=route,scope=page["scope"],page=fingerprint,
-                    source=page["source"],count=max(len(page["items"]),events._pending(db,tuple(page["scope"]))))
+                    source=page["source"],count=(len(page["items"]) if page["source"]=="personal_mail" else
+                         max(len(page["items"]),events._pending(db,tuple(page["scope"])))))
 
 
 def queue(db,agent,run,key):

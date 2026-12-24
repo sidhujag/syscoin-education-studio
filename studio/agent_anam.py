@@ -115,7 +115,7 @@ class Conversation:
         self.directed = client_dialogue.director_supported(media)
         self.queue = asyncio.Queue(maxsize=128)
         self.speaker = speaker  # The private WebRTC peer, or None for Meet.
-        self.session = self.config = self.reply = self.stream = self.playback = None
+        self.session = self.session_id = self.config = self.reply = self.stream = self.playback = None
         self.heard = self.said = self.cut = None
         self.camera = self.closing = False
         self.ready = asyncio.Event()
@@ -158,7 +158,7 @@ class Conversation:
         if self.shutdown is None:
             self._finish("connection_lost")
 
-    def _finish(self, reason, seconds=None):
+    def _finish(self, reason, seconds=None, *, observed=False):
         if self.closing:
             return
         self.closing = True
@@ -166,7 +166,9 @@ class Conversation:
         self.ready.set()
         if self.queue.full():
             self.queue.get_nowait()
-        event = SimpleNamespace(type="session.closed", reason=reason)
+        event = SimpleNamespace(type="session.closed", reason=reason, local_terminal=observed)
+        if sid := getattr(self,"session_id",None):
+            event.session = SimpleNamespace(id=sid)
         if seconds is not None:
             event.usage = SimpleNamespace(seconds=seconds)
         self.queue.put_nowait(event)
@@ -180,13 +182,17 @@ class Conversation:
         # Release the session first. Only the provider's ended session,
         # matched by ID, can supply a final duration. Never infer its bill.
         seconds = None
+        observed = False
         self._cancel()
         with suppress(Exception):
             async with asyncio.timeout(1.2):
                 await self._stop()
-                if self.duration and self.session:
-                    seconds = await asyncio.to_thread(self.duration, self.session.session_id)
-        self._finish("close_requested", seconds)
+                if self.duration and self.session_id:
+                    seconds = await asyncio.to_thread(self.duration, self.session_id)
+                    observed = type(seconds) is int and 0 <= seconds <= 86400
+                    if not observed:
+                        seconds = None
+        self._finish("close_requested", seconds, observed=observed)
 
     async def close(self):
         self._finish("close_requested")
@@ -411,11 +417,12 @@ class Conversation:
         self.started = time.monotonic()
         self.session = await self.avatar.connect_async(anam.SessionOptions(enable_session_replay=False))
         await self.ready.wait()
-        if self.closing or not client_live.KEY.fullmatch(self.session.session_id or ""):
+        self.session_id = self.session.session_id
+        if self.closing or not client_live.KEY.fullmatch(self.session_id or ""):
             raise RuntimeError("The avatar could not join.")
         self.started = time.monotonic()
         await self.queue.put(SimpleNamespace(type="session.started",
-            session=SimpleNamespace(id=self.session.session_id, model="anam")))
+            session=SimpleNamespace(id=self.session_id, model="anam")))
         self._task(self._audio())
         self._task(self._video())
 

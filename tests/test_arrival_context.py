@@ -243,7 +243,7 @@ class Context(TestCase):
         source = self.ask(self.aster, "The release budget is 15 SYS.")
         _, reply = self.read(self.aster, source, WORK)
         self.owner("message", member_id="coordinator", body="Correction: The release budget is now 12 SYS.",
-                   reply_to=source["event"])
+                   reply_to=source["event"],supersedes=source["event"])
         self.assertRaises(ValueError, self.read, self.aster, source, WORK)
         self.assertRaises(ValueError, self.call, self.aster, "deliver", reply)
 

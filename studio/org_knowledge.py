@@ -303,8 +303,8 @@ def _scope(sector, member_id, group_ids, member_only, only_scope, *, db=None):
         team_args.extend((sector, member))
     # The coordinator has a separate sector. Only the explicit team lesson
     # reaches the leads, never private reflections or owner-supplied notes.
-    leads = (" OR (n.sector='studio' AND n.group_id='coordinator' AND n.kind='lesson'"
-             " AND n.source='Team review')" if "coordinator" in groups and sector!="studio" else "")
+    leads = (" OR (n.sector='studio' AND n.group_id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') AND n.kind='lesson'"
+             " AND n.source='Team review')" if org_roster.coordinator(db) in groups and sector!="studio" else "")
     if only_scope == "team":
         if not groups:
             raise ValueError("Choose a manager to see team memories.")

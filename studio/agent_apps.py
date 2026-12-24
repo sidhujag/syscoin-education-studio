@@ -102,9 +102,11 @@ class Client:
         """One authorized page, including pins. Reading it does not enable anything."""
         return self._send("catalog", query=query, filter=filter, cursor=cursor)
 
-    def discover(self, query: str, *, kinds=None, cursor: int = 0) -> Results:
+    def discover(self, query: str, *, kinds=None, cursor: int = 0, author: str | None = None) -> Results:
         """Find eligible Studio references and capabilities without running a tool."""
         filters = {} if kinds is None else dict(kinds=list(kinds))
+        if author is not None:
+            filters["author"] = author
         return self._send("discover", query=query, cursor=cursor, **filters)
 
     def resolve(self, hit: dict) -> tuple[dict, Tool]:

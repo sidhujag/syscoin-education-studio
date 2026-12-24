@@ -43,7 +43,7 @@ class VoiceMail(TestCase):
         self.sent, self.frames = [], []
 
     def voice(self, enabled):
-        return agent_arrival.voice(self.f.a, self.p.exchange, enabled=enabled, approver=self.p.agent)
+        return agent_arrival.voice(self.f.a, self.p.exchange, enabled=enabled, worker=True,meet=True, approver=self.p.agent)
 
     def operator(self):
         # Use two actual signing slots and a synthetic host, without a Studio provider.
@@ -55,7 +55,7 @@ class VoiceMail(TestCase):
         route = self.enterContext(patch.object(cloud_operator_live, "route", return_value="a"*64))
         key = agent_arrival.public_key(self.p.agent, create=False)
         self.enterContext(patch.object(cloud_operator_live, "operator", return_value=key))
-        self.assertTrue(agent_arrival.voice(self.f.a,self.p.exchange,enabled=True,approver=self.p.agent)["enabled"])
+        self.assertTrue(agent_arrival.voice(self.f.a,self.p.exchange,enabled=True,worker=True,meet=True,approver=self.p.agent)["enabled"])
         return route
 
     def chat(self):
@@ -130,8 +130,8 @@ class VoiceMail(TestCase):
         request = "Which target did I mention?"
         key = self.dm(request, reply_to=first)
         self.pump()
-        row = self.reply("You specified Magnolia.")
-        self.assertIn("Magnolia", str(self.worker.packet()))
+        row = self.reply("I can discuss that privately in Studio.")
+        self.assertNotIn("Magnolia", str(self.worker.packet()))
         self.assertEqual(row["answers"], [key])
         self.pump()
         frame, = self.frames
@@ -202,8 +202,8 @@ class VoiceMail(TestCase):
         answer = "I will ask at the next pause."
         self.dm(question)
         self.reply(answer)
-        self.assertIn("Magnolia", str(self.worker.packet()))
-        # Queue the text answer before the voice provider sees either frame.
+        self.assertNotIn("Magnolia", str(self.worker.packet()))
+        # Queue the same-visit text answer before the voice provider sees either frame.
         self.pump()
         self.pump()
         first, last = self.frames
@@ -211,16 +211,15 @@ class VoiceMail(TestCase):
         self.assertTrue(last["content"].endswith(answer))
         self.assertNotIn("Magnolia", str(self.frames))
 
-    def test_answer_dependent_on_a_chat_only_source_stays_private_even_without_explicit_quote(self):
+    def test_answer_dependent_on_a_chat_only_source_stays_private_with_explicit_quote(self):
         old = self.worker.ask("The compiler target is Magnolia.")
         self.reply("Understood.")
         self.join()
-        self.dm("What is the compiler target?")
-        row = self.reply("Magnolia is the compiler target.")
-        self.assertIn("Magnolia", str(self.worker.packet()))
+        self.dm("What is the compiler target?",reply_to=old)
+        row = self.reply("I can reopen that in private Studio chat.")
+        self.assertNotIn("Magnolia", str(self.worker.packet()))
         with self.p.db() as db:
-            self.assertTrue(db.execute("SELECT 1 FROM org_arrival_references WHERE report=? AND message=?",
-                                       (row["id"],old)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_meet_chat WHERE message=?",(row["id"],)).fetchone())
         self.pump()
         self.pump()
         self.assertEqual(len(self.frames), 1)
@@ -229,13 +228,25 @@ class VoiceMail(TestCase):
     def test_personal_reflection_reopens_for_private_reply_but_never_follows_it_to_meet(self):
         old = self.worker.teach()
         self.join()
-        key = self.dm("What is the compiler target?")
-        self.pump()
+        key = self.worker.ask("What is the compiler target?")
         self.reply("Magnolia is the compiler target.", used=[2])
         self.assertIn("Olivine", str(self.worker.packet()))
         self.assertEqual(self.worker.c.requests("deliver")[-1]["recall"], [key, old])
         self.pump()
-        self.assertEqual(len(self.frames), 1)
+        self.assertFalse(self.frames)
+        current=self.dm("What is the compiler target?")
+        self.reply("No compiler target was given in this visit.")
+        self.assertNotIn("Olivine",str(self.worker.packet()))
+        request=self.worker.c.requests("deliver")[-1]
+        # Candidate pointers may be requested, but the signed page cannot reopen
+        # the old private source in the current external audience.
+        self.assertIn(old,request["recall"])
+        with self.p.db() as db:
+            self.assertEqual([r["id"] for r in org_agent_history.anchors(
+                db,self.p.now,self.actor,current,request["recall"])],[current])
+        self.pump()
+        self.pump()
+        self.assertEqual(len(self.frames),2)
         self.assertNotIn("Magnolia", str(self.frames))
         self.check_separate()
 
@@ -248,14 +259,20 @@ class VoiceMail(TestCase):
         self.assertEqual(seed_private(self.service,ticket,[calls.line("The compiler target is Magnolia.")],now=self.p.now),1)
         voice.end(self.service,ticket)
         self.join()
-        self.dm("What is the compiler target?")
-        self.pump()
+        self.worker.ask("What is the compiler target?")
         self.reply("Magnolia is the compiler target.")
         self.assertIn("Magnolia", str(self.worker.packet()))
         self.assertIn("Studio call", str(self.worker.packet()))
         self.pump()
-        self.assertEqual(len(self.frames), 1)
-        self.assertNotIn("Magnolia", str(self.frames))
+        self.assertFalse(self.frames)
+        self.dm("What is the compiler target?")
+        self.reply("No compiler target was given in this visit.")
+        self.assertNotIn("Magnolia",str(self.worker.packet()))
+        self.assertNotIn("Studio call",str(self.worker.packet()))
+        self.pump()
+        self.pump()
+        self.assertEqual(len(self.frames),2)
+        self.assertNotIn("Magnolia",str(self.frames))
 
     def test_explicit_task_lookup_keeps_both_the_evidence_and_answer_off_live(self):
         key = self.worker.c.task()
@@ -384,12 +401,17 @@ class VoiceMail(TestCase):
         voice.end(self.service,ticket,departed=True)
         self.p.now += 960
         self.assertNotEqual(self.join(),ticket)
-        self.dm("Who is the Cypress speaker?")
-        self.pump()
+        self.worker.ask("Who is the Cypress speaker?")
         self.reply("Harper spoke on Cypress.")
-        self.assertIn("Harper", str(self.worker.packet()))
+        self.assertIn("Harper",str(self.worker.packet()))
         self.pump()
-        self.assertEqual(len(self.frames),1)
+        self.assertFalse(self.frames)
+        self.dm("Who is the Cypress speaker?")
+        self.reply("No speaker was named in this visit.")
+        self.assertNotIn("Harper",str(self.worker.packet()))
+        self.pump()
+        self.pump()
+        self.assertEqual(len(self.frames),2)
         self.assertNotIn("Harper", str(self.frames))
 
     def test_legacy_mixed_visits_cannot_export_a_reply_even_if_both_are_meet_speech(self):
@@ -400,10 +422,11 @@ class VoiceMail(TestCase):
         current, answer = self.legacy_discussion()
         reminders = self.worker.packet()["your_memory"]["reminders"]
         refs = next(r["sources"] for r in reminders if r["kind"]=="speech")
-        self.assertCountEqual([r["ref"] for r in refs], [f"meet:{old}", f"meet:{current}"])
+        self.assertEqual([r["ref"] for r in refs],[f"meet:{current}"])
+        self.assertNotIn(f"meet:{old}",str(refs))
         self.pump()
-        self.assertEqual(len(self.frames), 1)
-        self.assertNotIn(answer, str(self.frames))
+        self.assertEqual(len(self.frames),2)
+        self.assertIn(answer,str(self.frames[-1]))
         self.assertNotIn("Harper", str(self.frames))
 
     def test_legacy_old_operator_route_cannot_take_a_meet_answer_after_host_replacement(self):
@@ -414,15 +437,15 @@ class VoiceMail(TestCase):
         self.assertEqual(len(self.frames), 1)
 
     def test_legacy_same_visit_speech_cannot_unseal_a_chat_only_topic(self):
-        self.worker.ask("The Cypress speaker is Emma.")
+        old=self.worker.ask("The Cypress speaker is Emma.")
         self.reply("Understood.")
         self.join()
         self.legacy_spoken("The Cypress report arrived.")
-        self.dm("Who is the Cypress speaker?")
+        self.dm("Who is the Cypress speaker?",reply_to=old)
         self.pump()
-        self.reply("Emma is the Cypress speaker.")
+        self.reply("The Cypress report arrived; the speaker needs confirmation.")
         memory = self.worker.packet()["your_memory"]
-        self.assertIn("Emma", str(memory["recent_dialogue"]))
+        self.assertNotIn("Emma",str(memory))
         self.assertIn("Cypress report", str(memory["reminders"]))
         self.pump()
         self.assertEqual(len(self.frames),1)
@@ -469,20 +492,25 @@ class VoiceMail(TestCase):
         self.pump()
         self.assertFalse(self.frames)
         question = "What is the compiler label?"
-        self.dm(question)
-        self.pump()
+        self.worker.ask(question)
         recalled = self.reply("I read Turquoise.",used=[2])
         self.assertIn(lesson,str(self.worker.packet()))
         self.assertNotIn("previews",self.model.call_args.kwargs)
         self.pump()
-        self.assertEqual(len(self.frames),1)
-        self.assertTrue(self.frames[0]["content"].endswith(question))
+        self.assertFalse(self.frames)
         with self.p.db() as db:
             self.assertTrue(org_arrival_media.attached(db,recalled["id"]))
+        self.dm(question)
+        self.reply("The label was not shared in this visit.")
+        self.assertNotIn(lesson,str(self.worker.packet()))
+        self.pump()
+        self.pump()
+        self.assertEqual(len(self.frames),2)
+        self.assertTrue(self.frames[0]["content"].endswith(question))
         files.remove(event)
         self.dm("Tell me the label again.",reply_to=recalled["id"])
         self.pump()
-        self.assertEqual(len(self.frames),1)
+        self.assertEqual(len(self.frames),2)
         self.assertNotIn("Turquoise",str(self.frames))
         self.assertNotIn("meet_delivery",self.chat()["items"][-1])
 
@@ -521,6 +549,108 @@ class VoiceMail(TestCase):
         self.assertFalse(self.frames)
         self.assertEqual(len(self.chat()["items"]),2)
 
+    def transitive_answer(self):
+        self.join()
+        source=self.dm("The compiler target is Magnolia.")
+        self.pump()
+        self.reply("Understood.")
+        self.pump()
+        self.dm("Any update on the compiler?")
+        self.pump()
+        intermediate=self.reply("Magnolia is still the target.")
+        self.pump()
+        self.dm("Can you give me the build timing?")
+        self.pump()
+        self.reply("Tomorrow morning.")
+        self.pump()
+        self.dm("What's the target?")
+        self.pump()
+        report=self.reply("Magnolia is the target tomorrow.")
+        self.assertIn("Magnolia",str(self.worker.packet()))
+        with self.p.db() as db:
+            found={r[0] for r in db.execute("SELECT source FROM org_meet_context_sources WHERE report=?",(report["id"],))}
+            self.assertIn(intermediate["id"],found)
+            self.assertNotIn(source,found)
+        return source
+
+    def test_transitive_exposure_withdrawal(self):
+        source=self.transitive_answer()
+        self.mark_private_media(source)
+        self.pump()
+        self.assertEqual(len(self.frames),7)
+        self.assertNotIn("target tomorrow",str(self.frames))
+        # A withdrawn source must not poison all later same-visit context.
+        from studio import agent_inference
+        with self.f.a.store(write=True) as db:
+            agent_inference.grant(db,self.f.a.actor,route="llama:test",private=True,calls=8)
+        self.dm("Can you greet everyone?")
+        self.pump()
+        self.reply("Hello everyone.")
+        self.assertNotIn("Magnolia",str(self.worker.packet()))
+        self.pump()
+        self.assertEqual(len(self.frames),9)
+        self.assertIn("Hello everyone",str(self.frames[-1]))
+
+    def test_transitive_exposure_amendment(self):
+        source=self.transitive_answer()
+        self.f.owner(body="Use Cherry instead.",supersedes=source)
+        self.pump()
+        self.assertEqual(len(self.frames),7)
+        self.assertNotIn("target tomorrow",str(self.frames))
+
+    def test_transitive_exposure_evidence_hold(self):
+        source=self.transitive_answer()
+        from studio import org_review_links, org_chat
+        from tests.test_arrival_context import Context
+        with self.p.db() as db:
+            job,note=Context.evidence(SimpleNamespace(p=self.p,b=self.actor),db)
+            org_review_links.bind(db,source,{job})
+            org_knowledge.withdraw(db,note,now=self.p.now)
+            self.assertEqual(org_chat._held(db,self.p.now,[source]),{source})
+        self.pump()
+        self.assertEqual(len(self.frames),7)
+        self.assertNotIn("target tomorrow",str(self.frames))
+
+    def test_unquoted_same_visit_context_cannot_cross_after_source_is_marked_private(self):
+        self.join()
+        source=self.dm("The compiler target is Magnolia.")
+        self.pump()
+        self.reply("Understood.")
+        self.pump()
+        self.dm("Any update on the compiler?")
+        self.pump()
+        report=self.reply("Magnolia is still the target.")
+        self.assertIn("Magnolia",str(self.worker.packet()))
+        with self.p.db() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM org_meet_context_sources WHERE report=? AND source=?",
+                                      (report["id"],source)).fetchone())
+        claim=self.guide._claim
+        def bind():
+            entry=claim()
+            self.mark_private_media(source)
+            return entry
+        with patch.object(self.guide,"_claim",bind):
+            self.pump()
+        self.assertEqual(len(self.frames),3)
+        self.assertNotIn("still the target",str(self.frames))
+
+    def test_unquoted_same_visit_context_cannot_cross_after_explicit_amendment(self):
+        self.join()
+        source=self.dm("The compiler target is Magnolia.")
+        self.pump()
+        self.reply("Understood.")
+        self.pump()
+        self.dm("Any update on the compiler?")
+        self.pump()
+        report=self.reply("Magnolia is still the target.")
+        self.assertIn("Magnolia",str(self.worker.packet()))
+        # A private owner amendment can change the source without first
+        # projecting that amendment into the session.
+        self.f.owner(body="Use Cherry instead.",supersedes=source)
+        self.pump()
+        self.assertEqual(len(self.frames),3)
+        self.assertNotIn("still the target",str(self.frames))
+
     def test_legacy_same_visit_spoken_reply_cannot_override_an_attachment_mark(self):
         self.legacy_discussion()
         self.mark_private_media(self.chat()["items"][-1]["id"])
@@ -534,7 +664,7 @@ class VoiceMail(TestCase):
         self.pump()
         self.reply("Understood.")
         self.pump()
-        self.dm("Which compiler target?")
+        self.dm("Which compiler target?",reply_to=source)
         self.pump()
         response = self.reply("Magnolia is the compiler target.")
         with self.p.db() as db:

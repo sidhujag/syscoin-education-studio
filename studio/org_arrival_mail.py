@@ -3,7 +3,9 @@
 The exchange owns authentication and the write transaction. Mail is never a
 decision, a task result or a request for the workspace to pay for inference.
 """
-from . import org_brain, org_chat, org_continuity, org_delivery, org_replies, org_review_links
+
+from . import org_roster
+from . import org_brain, org_chat, org_chat_sources, org_delivery, org_replies, org_review_links
 from . import org_store as store
 from .agent_store import digest, identifier
 from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor, mail_text as _text
@@ -43,7 +45,7 @@ def _leave(db, now, applicant):
     if not applicant["sponsor"]:
         who = store.member(db, applicant["member"], active=False)
         if who["active"]:
-            if (who["parent_id"] == "coordinator" and who["sector"] != "studio"
+            if (who["parent_id"] == org_roster.coordinator(db) and who["sector"] != "studio"
                     or db.execute("SELECT 1 FROM org_members WHERE active AND parent_id=?", (who["id"],)).fetchone()):
                 raise store.Conflict("Transfer the team and its reports before leaving Studio.")
             store.retire(db, now, who, "The independent member left Studio.", False)
@@ -52,29 +54,26 @@ def _leave(db, now, applicant):
 
 def _contacts(db, who):
     contacts = org_brain._contacts(db, who)
-    if who["id"] != "coordinator":
-        contacts["coordinator"] = store.member(db, "coordinator")
+    head = org_roster.coordinator(db)
+    if who["id"] != head:
+        contacts[head] = store.member(db, head)
     readers = {r[0] for r in db.execute("SELECT member_id FROM org_reading")}
     return {key: {k: row[k] for k in ("id", "name", "role")}
             for key, row in contacts.items() if key not in readers}
 
 
 def _current(db, now, event, *related):
-    ids = [i for i in (event, *related) if i]
-    # A colleague may have asked on behalf of the owner. Check that original
-    # direction privately, without forwarding it to the person doing the work.
-    if org_replies._installed(db):
-        ids.extend(r[0] for r in db.execute("""SELECT question FROM org_chat_routes
-            WHERE event=? AND question IS NOT NULL""", (event,)))
+    # A colleague may have asked on behalf of the owner. Check the exact
+    # direction (and nested delegations) privately, not the raw quoted text.
+    direction = org_replies.authority(db, event)
+    if org_chat_sources.replaced(db, direction):
+        return False
+    ids = direction | {i for i in related if i}
     if org_chat._held(db, now, ids) or db.execute("""SELECT 1 FROM org_held_events
-            WHERE event_id IN (SELECT value FROM json_each(?))""", (store.compact(ids),)).fetchone():
+            WHERE event_id IN (SELECT value FROM json_each(?))""", (store.compact(sorted(ids)),)).fetchone():
         return False
     for key, sender, recipient in db.execute("""SELECT e.id,e.member_id,e.peer_id FROM org_events e
-            WHERE e.id IN (SELECT value FROM json_each(?))""", (store.compact(ids),)):
-        if sender == "owner" and key not in related and recipient:
-            _, stamp = org_continuity.lookup(db, recipient, now, f"@dialogue:dm:{key}", direct=True)
-            if key in stamp.replaced_events:
-                return False
+            WHERE e.id IN (SELECT value FROM json_each(?))""", (store.compact(sorted(ids)),)):
         if sender.startswith("human-"):
             from . import org_people_chat
             if not org_people_chat.current(db, sender, key):
@@ -254,7 +253,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     # Include it in the source check so a superseded reply cannot be delivered.
     from . import org_role_briefs
     brief = private and org_role_briefs.current(db, actor)
+    org_chat_sources.annotate(db,now,actor,direct)
     for item in direct:
+        item["recipient_rank"] = who["rank"]
         if brief and item["sender"] == "owner":
             item["role_brief"] = brief
         item["source"] = digest([applicant["reference"], actor, epoch, item])
@@ -324,6 +325,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             break
     if media and groups:
         media.bind_channel(db, now, applicant, groups)
+    org_chat_sources.annotate(db,now,actor,groups)
     for item in groups:
         pin=[applicant["reference"], actor, epoch, item]
         # Archive/restore of a native channel must not resurrect a prior
@@ -472,19 +474,21 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             view["private_text"] = private
         return view
     event = None
-    if action == "post" and set(data) == {"to", "subject", "body", "needs_reply", "operation"}:
+    if action == "post" and set(data)-{"supersedes"} == {"to", "subject", "body", "needs_reply", "operation"}:
         key = "post:" + identifier(data["operation"])
         recipient = identifier(data["to"])
         subject = _text(data["subject"], 125, optional=True) or "Team message"
         if recipient not in _contacts(db, who) or type(data["needs_reply"]) is not bool:
             raise ValueError("Choose a current contact and whether to request a reply.")
-    elif action == "deliver" and set(data) in (_REPLY, _REPLY | _LOOKUP, _REPLY | _RECALL,
+    elif action == "deliver" and set(data)-{"supersedes"} in (_REPLY, _REPLY | _LOOKUP, _REPLY | _RECALL,
                                                _REPLY | _LOOKUP | _RECALL, _REPLY | {"app_evidence"},
                                                _REPLY | _RECALL | {"app_evidence"}):
         event = store.integer(data["event"], 1, 2**63-1, "a message")
         key = "reply:" + str(event)
     else:
         raise ValueError("Choose a supported mail action.")
+    if "supersedes" in data and set(data)&{"lookup","recall","app_evidence"}:
+        raise ValueError("Use a plain conversation message to amend an earlier message.")
     body = _text(data["body"], 1200, optional=bool(event))
     checksum = digest(data)
     db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_mail(
@@ -533,6 +537,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             elif "lookup" in data or anchors:
                 org_arrival_context.isolate(db, who, msg, data.get("lookup", {}), page, sent, prior=anchors, now=now)
             if msg["kind"] == "message" and msg.get("media"):
+                if "supersedes" in data:
+                    raise ValueError("Use a plain conversation message to amend an earlier message.")
                 from . import org_arrival_media, org_personal
                 org_arrival_media.mark(db, sent)
                 org_personal.isolate(db, sent, {})
@@ -540,5 +546,9 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             sent = _handoff(db, now, actor, recipient, subject, body)
             if data["needs_reply"]:
                 org_replies._save(db, sent, recipient, None, None)
+        if "supersedes" in data:
+            if not body:
+                raise ValueError("An amendment needs a replacement message.")
+            org_chat_sources.add(db,now,actor,sent,data["supersedes"])
         db.execute("INSERT INTO org_arrival_mail VALUES(?,?,?,?)", (applicant["id"], key, checksum, sent))
     return {"state": "delivered" if body else "read", "event": sent}

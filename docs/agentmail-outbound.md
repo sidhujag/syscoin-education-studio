@@ -1,5 +1,7 @@
 # Mail delivery boundaries
 
+Historical transport design only. Studio does not run central mailbox registration or dispatch. Independent agents control their own credentials and can choose compatible provider adapters. See [Member email](correspondence.md).
+
 The AgentMail transport can send one plain-text message or reply to one verified source. Studio's existing incoming connection alone grants no sending authority. BotsInbox remains receive-only. To enable another provider, implement its own identity, authentication, recipient, suppression and acceptance checks first. Keep provider keys and native message IDs out of member prompts and public receipts.
 
 ## What can become a reply

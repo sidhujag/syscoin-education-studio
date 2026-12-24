@@ -3,7 +3,7 @@
 Old teams retain their original Stop contract until the owner explicitly
 opens or pauses sharing. A new scope never revives a prior authorization.
 """
-from . import org_store as store
+from . import org_store as store, org_roster
 
 
 def access(db, ctl=None):
@@ -45,4 +45,4 @@ def change(db, now, goal, enabled):
     db.execute("""INSERT INTO org_shared_work VALUES(1,?,1)
         ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,revision=revision+1""", (enabled,))
     store.event(db, now, "owner", "control", "Shared work opened" if enabled else "Shared work paused",
-                goal, peer="coordinator")
+                goal, peer=org_roster.coordinator(db))

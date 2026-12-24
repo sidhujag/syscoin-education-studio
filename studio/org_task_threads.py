@@ -6,7 +6,7 @@ every read, including reverse lookups used to decorate a page of chat.
 from collections import defaultdict
 import re
 
-from . import org_chat as chat, org_chat_cleanup, org_continuity, org_coordination
+from . import org_chat as chat, org_chat_cleanup, org_coordination
 from . import org_group_sources, org_lineage, org_peer_dialogue, org_people, org_review_links, org_store as store
 
 
@@ -115,6 +115,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
     if wire and (owner or writing or history is None):
         raise ValueError("Use the authenticated read-only communication history.")
     oversight = not (writing or history) and org_peer_dialogue._coordinator(db,actor)
+    oversight_after = org_peer_dialogue.oversight_after(db) if oversight else 0
     safe = org_peer_dialogue.reference_safe if history else org_peer_dialogue._safe
     extra = " AND NOT "+org_review_links.unavailable(db)
     if org_coordination.integrated(db):
@@ -166,20 +167,20 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
             # A native channel grants its exact members content access, not
             # a separate administrative read of its pre-join messages.
             native=bool(org_agent_chat.native(db,room["id"]))
-            review = oversight and not native
+            review = oversight and not native and event>oversight_after
             if not (owner or review or room["joined_after"] is not None and room["joined_after"]<event):
                 continue
-            if (native or sender in people or explicit(event)) and not owner:
+            if (native or sender in people or explicit(event) or review and oversight_after) and not owner:
                 # The native channel uses the exact whole-branch boundary
                 # for every author, just as the existing human view does.
                 # A recent child cannot reopen a pre-join/held ancestor.
-                scoped_branches[room["id"], 0 if review else room["joined_after"]].append(event)
+                scoped_branches[room["id"], oversight_after if review else room["joined_after"]].append(event)
             title = room["title"]
             if subject==room["original"]:
                 subject = ""
         elif (kind in ("handoff","coach","recognize") and sender in names and peer in names
               and sender!=peer and thread==chat.pair(sender,peer)):
-            if not (owner or oversight or actor in (sender,peer)):
+            if not (owner or oversight and event>oversight_after or actor in (sender,peer)):
                 continue
             title = " · ".join(names[k] for k in sorted((sender,peer)))
         elif thread.startswith("dm:") and thread[3:] in names:
@@ -189,11 +190,6 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
             if sender=="owner":
                 if peer!=person or kind not in ("message","decision"):
                     continue
-                if not owner:
-                    _,stamp = (history(event) if history else
-                               org_continuity.lookup(db,person,now,f"@dialogue:dm:{event}",direct=True))
-                    if event in stamp.replaced_events:
-                        continue
             elif sender!=person or peer not in (None,"owner"):
                 continue
             title = names[person]
@@ -224,6 +220,9 @@ def _change(db, now, actor, key, thread, event, adding):
     if not message or message["thread"]!=thread:
         raise store.Conflict(_CHANGED)
     if adding:
+        from . import org_chat_sources
+        if event in org_chat_sources.replaced(db,[event]):
+            raise store.Conflict("This message has been amended. Choose its current replacement.")
         db.execute("""CREATE TABLE IF NOT EXISTS org_task_threads(
             task TEXT NOT NULL, event INTEGER NOT NULL REFERENCES org_chat_log(event_id) ON DELETE CASCADE,
             thread TEXT NOT NULL, actor TEXT NOT NULL, created INTEGER NOT NULL,
@@ -395,15 +394,19 @@ def linked(db, now, actor, key, before=0):
     records = _records(db,now,actor,key=key)
     ids = sorted((i for i in records if not before or i<before),reverse=True)
     items = []
+    def page(before):
+        from . import org_chat_sources
+        org_chat_sources.annotate(db,now,actor,items,task=True)
+        return dict(items=items,before=before)
     for start in range(0,len(ids),64):
         batch = ids[start:start+64]
         visible = _messages(db,now,actor,batch)
         for event in batch:
             if event in visible:
                 if len(items)==PAGE:
-                    return dict(items=items,before=items[-1]["id"])
+                    return page(items[-1]["id"])
                 items.append(dict(visible[event],explicit=records[event][key]))
-    return dict(items=items,before=0)
+    return page(0)
 
 
 def keys(db, now, actor, thread, events):

@@ -129,12 +129,13 @@ class Recall(TestCase):
 class SourceTiming(TestCase):
     """Actual local-only profile fragmentation, while new Studio DMs remain explicit."""
     def setUp(self):
-        actual=agent_live_sdk._personalize
+        actual,sideband=agent_live_sdk._append_context,agent_live_sdk._sideband
         self.r=r=Recall()
         self.addCleanup(r.doCleanups)
         r.setUp()
         self.call=r.call
         self.call.ctx.side_effect=actual
+        self.enterContext(patch.object(agent_live_sdk,"_sideband",sideband))
         r.f.agent.memory(profile="Review each build before commenting on the results. "*10)
         self.original=r.teach()
         self.sent=[]
@@ -155,6 +156,10 @@ class SourceTiming(TestCase):
         if self.received==len(self.sent):
             self.after_ack()
         return SimpleNamespace(type="session.thinking.appended",client_event_id=event["event_id"])
+
+    async def __aiter__(self):
+        yield SimpleNamespace(type="session.closed",session=SimpleNamespace(id="session_7"),
+                              reason="remote_hangup",usage=SimpleNamespace(seconds=2))
 
     def open(self):
         self.r.private_start()

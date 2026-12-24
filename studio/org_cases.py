@@ -3,6 +3,8 @@
 The existing owner action transaction provides request receipts. Each new action
 also records the case revision so another lead can reconstruct the handoff.
 """
+
+from . import org_roster
 import re
 from urllib.parse import urlsplit
 
@@ -357,7 +359,7 @@ def coding_cases(db, actor, question):
         job = db.execute("""SELECT id,case_id,revision,lead,engineer_id,registration,repo,
                 base,submit_pr,status,receipt_id,head FROM org_coding
                 WHERE case_id=? ORDER BY id DESC LIMIT 1""", (key,)).fetchone()
-        if not job or actor not in ("coordinator", job["lead"], job["engineer_id"]):
+        if not job or actor not in (org_roster.coordinator(db), job["lead"], job["engineer_id"]):
             continue
         if not org_coding.applicable(db, job) or job["status"] == "stale":
             items.append({"case_id":key, "current":False, "status":"stale"})
@@ -417,7 +419,7 @@ def attach(db, who, now, context):
         (SELECT t.thread FROM org_case_threads t WHERE t.case_id=c.id AND t.status!='answered'
          ORDER BY t.created_at,t.thread LIMIT 1) AS discussion
         FROM org_cases c JOIN org_members m ON m.id=c.lead_id
-        WHERE c.status!='answered' AND (c.lead_id=? OR ?='coordinator')
+        WHERE c.status!='answered' AND (c.lead_id=? OR ?=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator'))
         ORDER BY pending_decision DESC,c.due_at,c.id LIMIT ? OFFSET ?"""
     coding = _direct_cases(db, context)
     guidance = ""
@@ -432,7 +434,7 @@ def attach(db, who, now, context):
     # slots so an unresolved decision can't indefinitely hide older requests.
     if len(cases)==6 and turns[0]:
         total = db.execute("""SELECT count(*) FROM org_cases WHERE status!='answered'
-                           AND (lead_id=? OR ?='coordinator')""",(actor,actor)).fetchone()[0]
+                           AND (lead_id=? OR ?=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator'))""",(actor,actor)).fetchone()[0]
         work_turns = turns[0]
         offset = 4 + 2 * (work_turns % ((total-3)//2))
         if offset>4:

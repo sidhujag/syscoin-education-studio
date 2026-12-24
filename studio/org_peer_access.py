@@ -1,7 +1,7 @@
 """Board membership and scope. A receipt never gives its holder a service permission."""
 from dataclasses import dataclass
 
-from . import org_expenses, org_grants, org_shared_work, org_store as store
+from . import org_expenses, org_grants, org_shared_work, org_store as store, org_roster
 from .agent_store import digest
 
 
@@ -88,6 +88,10 @@ class Scope:
         self.enabled = bool(ctl["enabled"])
         self.epoch = ctl["epoch"]
         self._seats = {}
+        self._historical_keys = {}
+        self._retired_roots = (set(map(tuple,db.execute("""SELECT a.member,s.previous_key
+            FROM org_founder_successions s JOIN org_arrivals a ON a.id=s.previous
+            WHERE s.state='placed'"""))) if installed(db,"org_founder_successions") else set())
         self._ops = operators(db)
         self._changes = (dict(db.execute("SELECT actor,revision FROM org_peer_positions"))
                          if installed(db, "org_peer_positions") else {})
@@ -113,10 +117,10 @@ class Scope:
         p = member
         while p and len(chain) <= len(self._members):
             chain.append((p["id"],p["rank"],p["role"],p["sector"],p["created_at"],self._changes.get(p["id"],0)))
-            if p["id"]=="coordinator":
+            if p["rank"]=="coordinator":
                 break
             p = self._members.get(p["parent_id"])
-        if not chain or chain[-1][0]!="coordinator":
+        if not chain or chain[-1][0]!=org_roster.coordinator(self.db):
             return None
         key = digest([self.goal,chain,arrival])
         grant = digest(["peer-v1",key,self.epoch])
@@ -145,6 +149,27 @@ class Scope:
     def current(self, actor, key):
         actor_seat = self.seat(actor)
         return bool(actor_seat and not actor_seat.reader and actor_seat.key==key)
+
+    def historical(self, actor, key):
+        """Read-only seat continuity for exact root replacements; never authority."""
+        if actor not in self._historical_keys:
+            seat = self.seat(actor)
+            keys = self._historical_keys[actor] = set()
+            if seat and not seat.reader and installed(self.db,"org_succession_history"):
+                old_by_new = dict(self.db.execute(
+                    "SELECT new_key,old_key FROM org_succession_history WHERE actor=?",(actor,)))
+                cursor = seat.key
+                while cursor in old_by_new and old_by_new[cursor] not in keys:
+                    cursor = old_by_new[cursor]
+                    keys.add(cursor)
+        return key in self._historical_keys[actor]
+
+    def retired_root_history(self, actor, key):
+        """Public/audience-bound historical attribution only, no root authority."""
+        return (actor,key) in self._retired_roots
+
+    def history_permits(self, circle):
+        return self.owner or not circle or self.historical(self.actor,circle.get(self.actor))
 
     def permits(self, circle):
         return self.owner or not circle or self.seat(self.actor).key==circle.get(self.actor)

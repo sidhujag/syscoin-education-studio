@@ -167,7 +167,7 @@ class References(TestCase):
             self.assertEqual(self.read(ordinary), [])
 
     def test_field_guide_series_keep_chapter_order_without_cross_references(self):
-        for topic, prefix, count in (("startup", "Startup", 4), ("AiDA", "AiDA memory", 5),
+        for topic, prefix, count in (("startup", "Startup", 5), ("AiDA", "AiDA memory", 5),
                                      ("memory", "AiDA memory", 5)):
             expected = [f"{prefix} {i}" for i in range(1, count+1)]
             for query in (topic, "@guides:"+topic):

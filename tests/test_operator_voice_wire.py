@@ -1,6 +1,7 @@
 """A real SSH channel and a fresh child with pipes. Only loopback and synthetic accounts."""
 import asyncio
 from contextlib import asynccontextmanager, nullcontext
+from dataclasses import replace
 from importlib.util import find_spec
 import json
 import os
@@ -77,7 +78,7 @@ def _worker():
             patch.object(agent_hiring,"config",side_effect=lambda _:read("team.json")),
             patch.object(client_live,"sdk",return_value=nullcontext(Event(create=_create))),
             patch.object(client_live,"meeting_sdk",return_value=nullcontext(_Live())),
-            patch.object(agent_live_sdk,"_personalize",new_callable=AsyncMock),
+            patch.object(agent_live_sdk,"_append_context",new_callable=AsyncMock),
         ):
             return agent_live_command.main()
     finally:
@@ -221,84 +222,23 @@ class Wire(TestCase):
         for value in (*pool.VALUES,self.test.secret):
             self.assertNotIn(value,repr(self.frames))
 
-    async def private(self,drop=None):
-        self.drop = drop
-        async with self._local():
-            if drop:
-                with self.assertRaises(RuntimeError):
-                    await asyncio.to_thread(self.test.start)
-            else:
-                result = await asyncio.to_thread(self.test.start)
-                self.assertEqual(result["sdp"],"v=0\r\nm=audio 8")
-
-    def test_private_cold_worker_and_signed_completion(self):
-        asyncio.run(self.private())
-        self.assertEqual(self.sent,["private"])
-        self.assertEqual(self.test.status(),("live",SESSION))
-        cloud_voice.process(self.test.service,fixture.TICKET,dict(seconds=12))
-        cloud_voice.end(self.test.service,fixture.TICKET)
-        self.assertEqual(agent_live.reconcile(self.f.agent,self.f.send),1)
-        with self.f.agent.store() as db:
-            self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls").fetchone()),(12,1))
-
-    def test_screen_offer_and_answer_cross_pipe_boundaries(self):
-        from tests.test_live_video import AUDIO, DATA, VIDEO
-        sdp = AUDIO + VIDEO + DATA + ("a=x-fixture:" + "x"*160 + "\r\n")*500
-        self.assertGreater(len(sdp),65536)
-        request = dict(action="start",ticket=fixture.TICKET,member="coordinator",
-                       sdp=sdp,confirm=True,screen=True)
-
+    def test_paired_command_refuses_even_a_valid_signed_private_offer(self):
+        # A compromised transport cannot dispatch a Studio call through SSH:
+        # present the *valid* current worker authorization to the real command.
+        profile,_=cloud_voice.reserve(self.test.service,"coordinator",fixture.TICKET)
+        identity=cloud_voice.preflight(self.test.service,fixture.TICKET,admitted=True)
+        packet=dict(type="private",session=profile,sdp="v=0\r\nm=audio 9")
         async def check():
             async with self._local():
-                result = await asyncio.to_thread(cloud_voice.start,self.test.service,request)
-                self.assertEqual(result["sdp"],sdp.replace("sendonly","recvonly"))
+                async with gateway._channel(replace(identity,route=gateway.route())) as (recv,send):
+                    ready=await recv()
+                    auth=gateway._signed(identity,ready["nonce"],packet)
+                    await send(dict(type="open",authorization=auth,packet=packet))
+                    self.assertEqual(await recv(),dict(type="error",status="refused"))
         asyncio.run(check())
-        self.assertEqual(self.sent,["private"])
-
-    def test_eof_before_readiness_is_definitive(self):
-        asyncio.run(self.private("ready"))
         self.assertFalse(self.sent)
-        self.assertEqual(self.test.status(),("interrupted",""))
-
-    def test_invalid_operator_profile_fails_before_readiness(self):
-        (self.f.root/"team.json").write_text("{}")
-        self.expected_exit = 1
-        asyncio.run(self.private("profile"))
-        self.assertFalse(self.frames)
-        self.assertFalse(self.sent)
-        self.assertEqual(self.test.status(),("interrupted",""))
-
-    def test_withdrawal_between_login_and_open(self):
-        asyncio.run(self.private("withdraw"))
-        self.assertEqual(self.frames[0]["type"],"ready")
-        self.assertFalse(self.sent)
-        self.assertEqual(self.test.status(),("interrupted",""))
-
-    def test_readiness_timeout_cancels_the_waiting_command(self):
-        asyncio.run(self.private("delay"))
-        self.assertEqual(self.frames[0]["type"],"ready")
-        self.assertFalse(self.sent)
-        self.assertEqual(self.test.status(),("interrupted",""))
-
-    def test_lost_first_write_never_redispatches(self):
-        asyncio.run(self.private("open"))
-        self.assertFalse(self.sent)
-        self.assertEqual(self.test.status(),("interrupted","pending"))
-        with self.assertRaises(org_store.Conflict):
-            self.test.start()
-
-    def test_child_eof_before_open_returns_a_definite_refusal(self):
-        asyncio.run(self.private("stdin"))
-        self.assertFalse(self.sent)
-        self.assertEqual(self.frames[-1],dict(type="error",status="refused"))
-        self.assertEqual(self.test.status(),("interrupted",""))
-
-    def test_lost_answer_leaves_one_dispatched_call(self):
-        asyncio.run(self.private("private"))
-        self.assertEqual(self.sent,["private"])
-        self.assertEqual(self.test.status(),("interrupted","pending"))
-        with self.assertRaises(org_store.Conflict):
-            self.test.start()
+        with self.f.agent.store() as db:
+            self.assertFalse(db.execute("SELECT name FROM sqlite_master WHERE name='agent_live_calls'").fetchone())
 
     async def meet(self,hangup):
         service = self.test.service

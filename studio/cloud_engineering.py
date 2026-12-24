@@ -6,6 +6,7 @@ import time
 
 from . import cloud_source, org_coding, org_engineering, org_store, organization
 from .org_store import Conflict
+from .text_rules import CONTROLS, INLINE_SECRET, SECRET
 
 
 _PAGE = 12
@@ -49,10 +50,9 @@ def _pin(row):
 
 def _drafts(row):
     """Show only screened, local copy on the private tested-head detail."""
-    from . import org_coder
     try:
         drafts=json.loads(row["drafts"])
-        if (isinstance(drafts,list) and 0<len(drafts)<=12 and not org_coder._private(row["drafts"])
+        if (isinstance(drafts,list) and 0<len(drafts)<=12 and not any(rule.search(row["drafts"]) for rule in (CONTROLS, SECRET, INLINE_SECRET))
                 and all(isinstance(item,dict) and set(item)=={"channel","text"}
                         and isinstance(item["channel"],str) and 0<len(item["channel"])<=80
                         and isinstance(item["text"],str) and 0<len(item["text"])<=12000 for item in drafts)):

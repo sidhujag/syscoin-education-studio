@@ -1,5 +1,7 @@
 """Delegate internal directions. Only the owner API can grant authority or approve actions."""
 
+from . import org_roster
+
 from . import org_coordination, org_delivery, org_lineage, org_store as store
 
 
@@ -152,7 +154,7 @@ def _routed(db,now,ident=None,*,history=False):
         params+=ident,
     rows=db.execute(_QUESTIONS+""" AND e.kind IN ('delegate','owner')
         AND ((q.action='direct' AND e.kind='owner' AND q.answer_id IS NULL)
-          OR (q.action='escalate' AND a.member_id='coordinator' AND a.kind='decision'
+          OR (q.action='escalate' AND a.member_id IN (SELECT id FROM org_members WHERE rank='coordinator') AND a.kind='decision'
               AND a.reply_to=e.id AND (a.peer_id IS NULL OR a.peer_id='owner')
               AND a.id NOT IN (SELECT id FROM org_simulated_events)
               AND (a.work_id IS NULL OR a.work_id=e.work_id)))"""+where+
@@ -314,7 +316,7 @@ def attach(db, who, context, schema, now):
     policy = db.execute("SELECT revision FROM org_decision_policy WHERE enabled=1").fetchone()
     if not policy:
         return ""
-    if who["id"]!="coordinator":
+    if who["id"]!=org_roster.coordinator(db):
         if who["rank"]=="staff":
             return _GUIDE+" Take routine questions to your manager."
         schema["properties"]["signal"]["enum"].append("delegate")
@@ -337,7 +339,7 @@ decision and why. A completed local draft can stay private without an owner sign
     context["projects"] = [p for p in context["projects"] if p["id"] in scope]
     context["my_work"] = {"mine":[]}
     if row["work_id"]:
-        context["my_work"]["inspect"] = org_delivery._item(db,"coordinator",row["work_id"])
+        context["my_work"]["inspect"] = org_delivery._item(db,org_roster.coordinator(db),row["work_id"])
     context["decision_request"] = _request(db,row,policy[0])
     schema["properties"]["team_decision"] = {
         "type":"object","additionalProperties":False,"required":["action","body"],
@@ -382,11 +384,11 @@ def answer(db, now, context, result, *, review_job=None):
     # approval or send the model's recommendation as an instruction.
     action = "escalate" if request["owner_review"] else answer["action"]
     body = store.clean(answer["body"],1200,"team decision")
-    peer = actor if action=="resolve" and actor!="coordinator" else None
+    peer = actor if action=="resolve" and actor!=org_roster.coordinator(db) else None
     if action=="resolve":
         db.execute("UPDATE org_events SET resolved_at=? WHERE id=?",(now,ident))
     prefix = "Internal direction" if action=="resolve" else "For the owner"
-    reply = store.event(db,now,"coordinator","handoff" if peer else "decision",
+    reply = store.event(db,now,org_roster.coordinator(db),"handoff" if peer else "decision",
                         f"{prefix} · {request['title']}"[:125],body,
                         peer="owner" if action=="escalate" else peer,notify=bool(peer),reply_to=ident,
                         work_id=request["work_id"] if action=="escalate" else None)

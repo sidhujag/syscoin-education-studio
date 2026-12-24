@@ -1002,6 +1002,14 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             state, reason, text, proposal = "failed", agent_outcomes.GRANT_CHANGED, "", None
         if state == "completed" and frame and not frame.current(db):
             state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_WITHDRAWN, "", None
+        # A typed local private effect may retain its arguments only in the
+        # original encrypted slot; the portable model receipt keeps an opaque pin.
+        if state=="completed" and personal is not None and hasattr(personal,"seal_result"):
+            try:
+                selection=personal.seal_result(db,actor,request_id,goal,selection)
+                proposal=_json(selection)
+            except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
+                state,reason,text,proposal="failed","Check the original private action.", "", None
         updated = db.execute("""UPDATE agent_model_runs SET ended=?,state=?,reason=?,text=?,proposed=?,elapsed_ms=?,
                  inputs=?,outputs=?,cost=?,estimate=?,reserve=max(reserve,?) WHERE actor=? AND request_id=?
                  AND state='unknown' AND ended IS NULL""",

@@ -82,6 +82,7 @@ def _contributions(scope, kind, detail, ref):
             continue
         item = _entry(key, category, text, row["created"], status=method_status(row), task_key=f"peer:{row['target']}",
                       revision=row["version"], version=str(row["version"]), published=row.get("published", False))
+        item.update(author=row["actor"], checks=row["checks"], uses=row["uses"])
         if detail:
             _evidence(board, row, item)
         yield item

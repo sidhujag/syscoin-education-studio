@@ -21,7 +21,7 @@ async function fixture(t,{role="owner",width=390,height=740,setup=false,managed=
   const user={role,email:role+"@example.invalid",expires_at:now+3600,fresh_until:now+300,
     channels:role==="participant",conversations:true};
   const owner={id:"owner",portrait:""};
-  const agent={id:"coordinator",portrait:"p01",name:"Aster Venn",role:"Coordinator",sector:"studio",independent:true};
+  const agent={id:"coordinator",rank:"coordinator",portrait:"p01",name:"Aster Venn",role:"Coordinator",sector:"studio",independent:true};
   if(managed){agent.portrait="";agent.appearance_managed=true;}
   const other={id:"lab",portrait:"p16",name:"River Jay",role:"Researcher",sector:"studio",manager_id:"coordinator"};
   const guest={id:"human-"+"4".repeat(32),name:"Janet Li",portrait:""};

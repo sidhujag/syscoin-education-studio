@@ -38,6 +38,8 @@ class Grant:
         self.charges = 0
         self.receipts = []
         self.pauses = []
+        self.observations=[]
+        self.observer=None
 
     async def confirm(self, receive, send, *, background=False):
         # The real signed exchange is exercised by test_live_connection.
@@ -59,6 +61,18 @@ class Grant:
 
     def settle(self,usage,*,final):
         self.receipts.append((usage,final))
+
+    def begin_observer(self,sid):
+        self.observer=(sid,"attached")
+
+    def end_observer(self,sid,*,closed):
+        self.observer=(sid,"closed" if closed else "unknown")
+
+    def observer_current(self,*,ended=False):
+        return self.active
+
+    def remember_captions(self,sid,events):
+        self.observations.extend(events)
 
     def cooldown(self,seconds):
         self.pauses.append(seconds)
@@ -176,6 +190,8 @@ class Live(TestCase):
                 self.inbox.put_nowait(dict(type="dispatch",authorization=proof))
             else:
                 await (emit or self.studio)(data)
+                if not emit and data["type"]=="private":
+                    self.ws.put_nowait(self.terminal)
         async def check():
             async with asyncio.timeout(5):
                 await sdk.run(self.grant,self.inbox.get,forward)
@@ -183,6 +199,31 @@ class Live(TestCase):
         self.assertNotIn(KEY,str(self.out))
         self.assertNotIn(NOTE,str(self.out))
         self.assertNotIn("Never send echoed config",str(self.out))
+
+    def test_direct_observer_local_captions_without_media_or_shared_transcript(self):
+        async def forward(data):
+            await self.studio(data)
+            if data["type"]=="private":
+                self.ws.put_nowait(event("session.input_transcript.delta",start_ms=1,end_ms=30,delta="local spoken input"))
+                self.ws.put_nowait(event("session.input_transcript.delta",start_ms=0,end_ms=0,delta="context only"))
+                self.ws.put_nowait(event("session.output_transcript.delta",start_ms=40,end_ms=80,delta="local output"))
+                self.ws.put_nowait(self.terminal)
+        self.exercise(self.packet(),emit=forward)
+        self.assertEqual(self.grant.observer,(SESSION,"closed"))
+        self.assertEqual([r["delta"] for r in self.grant.observations],["local spoken input","local output"])
+        self.assertEqual(self.grant.observations[1]["type"],sdk.client_live.OUTPUT_DRAFT)
+        self.assertEqual([r["type"] for r in self.out],["private"])
+        self.assertEqual((len(self.posts),len(self.urls)),(1,1))
+
+    def test_direct_observer_terminal_after_revocation_withholds(self):
+        async def forward(data):
+            await self.studio(data)
+            if data["type"]=="private":
+                self.grant.active=False
+                self.ws.put_nowait(self.terminal)
+        self.exercise(self.packet(),emit=forward)
+        self.assertEqual(self.grant.observer,(SESSION,"unknown"))
+        self.assertEqual(self.grant.receipts[-1],({"seconds":9},True))
 
     def test_private_uses_one_official_post_and_hidden_sideband(self):
         self.exercise(self.packet())
@@ -209,19 +250,23 @@ class Live(TestCase):
         self.assertIn(NOTE,hint["content"])
         self.assertEqual(self.out,[dict(type="private",id=SESSION,sdp=AUDIO+VIDEO.replace("sendonly","recvonly")+DATA)])
 
-    def test_failed_optional_sideband_never_recreates_or_returns_private_content(self):
+    def test_failed_required_sideband_never_recreates_or_returns_private_content(self):
         self.reject_hint = True
         self.exercise(self.packet())
         self.assertEqual((len(self.posts),len(self.urls),len(self.commands)),(1,1,0))
-        self.assertEqual(self.out[0]["type"],"private")
+        self.assertEqual(self.out[0],dict(type="error",status="unknown"))
+        self.assertEqual(self.grant.observer,(SESSION,"unknown"))
 
     def test_cold_owner_worker_reaches_sdk_sideband_after_signed_echo_check(self):
         from tests.test_agent_live_recall import LESSON, Recall
-        personalize = sdk._personalize
+        personalize, sideband = sdk._append_context, sdk._sideband
         bridge = Recall()
         self.addCleanup(bridge.doCleanups)
         bridge.setUp()
         bridge.call.ctx.side_effect = personalize
+        self.enterContext(patch.object(sdk,"_sideband",sideband))
+        bridge.call.on_answer=lambda data:self.ws.put_nowait(event("session.closed",reason="remote_hangup",
+            session=dict(id=data["id"],model=cloud_voice.MODEL),usage={"seconds":2}))
         async def connect(url,**options):
             self.urls.append(url)
             return self
@@ -347,15 +392,20 @@ class Live(TestCase):
             self.grant.active = False
         self.grant.settle = stop
         self.exercise(self.packet())
-        self.assertFalse(self.urls)
-        self.assertEqual(self.grant.receipts,[({"session_id":SESSION},False)])
+        # The paid provider session already exists. Its own sideband can close
+        # it without transmitting any private hints or returning browser SDP.
+        self.assertEqual(len(self.urls),1)
+        self.assertEqual([cmd["type"] for cmd in self.commands],["session.close"])
+        self.assertEqual(self.grant.receipts,[({"session_id":SESSION},False),({"seconds":9},True)])
+        self.assertEqual(self.grant.observer,(SESSION,"unknown"))
         self.assertEqual(self.out,[dict(type="error",status="unknown")])
 
-    def test_private_no_memory_no_sideband(self):
+    def test_private_no_memory_still_observes_terminal(self):
         self.grant.instructions = ""
         self.exercise(self.packet())
         self.assertEqual(self.out[0]["type"],"private")
-        self.assertEqual((len(self.posts),len(self.urls)),(1,0))
+        self.assertEqual((len(self.posts),len(self.urls)),(1,1))
+        self.assertEqual(self.grant.observer,(SESSION,"closed"))
 
     def test_rate_limit_with_usage_does_not_clear_the_hold(self):
         self.decline = httpx2.Response(429,json={"error":{"message":KEY},"usage":{"input_tokens":1}},

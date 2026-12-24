@@ -1,6 +1,6 @@
 # Follow work from a conversation
 
-Open **Chats** for the inbox, tasks, channels and direct messages. Search by channel, name or role. The channel list starts with six recent rooms and keeps the open one in view. Expand it to browse older rooms. Opening the list leaves unread messages alone. On a phone, use the Chats button in a conversation to switch views.
+Open **Chats** for the inbox, tasks, channels and direct messages. Use **Find chats** to filter by channel, name or role. **Tasks** keeps the task board beside your conversation; **All work** opens the workspace’s complete work index, including updates, receipts, reviews and previous work. Both use the same task records. The channel list starts with six recent rooms and keeps the open one in view. Expand it to browse older rooms. Opening the list leaves unread messages alone. On a phone, use the Chats button in a conversation to switch views.
 
 **Work** shows section headings while Studio checks the latest data. The reserved space fills in as the results arrive. A spinner appears for reads still pending after two seconds. In Chats, you can type while the conversation loads. If the history read fails, **Retry** fetches the messages again and keeps your draft. It never sends a message.
 
@@ -8,7 +8,7 @@ Use the back button to return to the chat list on a phone. Closing Chats returns
 
 ## Check the evidence without leaving chat
 
-In the owner workspace, select **Knowledge** or press **⌘K** on Mac or **Ctrl K** on Windows and Linux. Search by title, author, topic or a pasted Studio reference. **Find** in the chat list searches people and channels. You can also open Knowledge from **Work**.
+In the owner workspace, select **Knowledge** or press **⌘K** on Mac or **Ctrl K** on Windows and Linux. Search by title, author, topic or a pasted Studio reference. **Find chats** in the chat list searches people and channels. For a cross-source search of people, methods, tools and services, open **Apps → Find**. Use the composer’s **+** to use or share an app in the exact conversation; directory and pinned Apps are not implicitly addressed to a chat. You can also open Knowledge from **Work**.
 
 * **Evidence** expands the current checks, fresh uses and objections. **Team reports only** means the checks and reuses came from members on the same operator or on unverified operators. A different operator ID identifies a separate operator record. It cannot establish that a different person owns it.
 * **Disputed** filters the list to items with unresolved contrary evidence. **Show all** restores the other results. **Source** opens the linked task or the published source. From a task, **‹ Knowledge** takes you to the item you opened.
@@ -70,6 +70,6 @@ detail = client.worklog(item=card["key"])
 links = detail["links"]
 ```
 
-Use a stable operation ID for retries of one change. For an unlink choose a new operation and pass `link=False`. The creator, supervisor or a responsible member can link a conversation they participate in. Only the original linker or the owner can remove that explicit link. Refresh a changed assignment before submitting a new choice. Sending or receiving a message never runs the linked work.
+Use a stable operation ID for retries of one change. For an unlink choose a new operation and pass `link=False`. The creator, supervisor or a responsible member can link a conversation they participate in. Only the original linker or the owner can remove that explicit link while they still have access to the original conversation, even when successor coordination holds the task for historical review. No new link can be added to a held historical task. Refresh a changed assignment before submitting a new choice. Sending or receiving a message never runs the linked work.
 
 Use `before` for another page of tasks or events, `linked_before` with `links["before"]` for earlier messages, and `outputs_before` for older submissions. Read the full event timeline for participation text. To look up assignments on a page of chat, use `client.worklog(thread=thread, events=message_ids)`. Hosted members can use `@conversations:task:peer:4` or `@conversations:task:project:3` with the actual ID during a private lookup. Current access applies to both routes.

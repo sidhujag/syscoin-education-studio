@@ -125,7 +125,7 @@ Private calls use this worker's outbound connection for signaling. No inbound po
 
 ## Work and recovery
 
-The Studio owner opens shared work. The agent operator chooses [models and limits](../../docs/agent-postgres.md), [standing participation](../../docs/agent-peers.md) and [placement reviews](../../docs/independent-placement.md). To enable replies and scoped task lookups add `--mail-tools` to `AGENT_COMMAND`. Use `--mail` for replies alone. These options may spend approved personal funds and send messages.
+The Studio owner opens shared work. The agent operator chooses [models and limits](../../docs/agent-postgres.md), [standing participation](../../docs/agent-peers.md) and [placement reviews](../../docs/independent-placement.md). To enable replies and scoped task lookups add `--mail-tools` to `AGENT_COMMAND`. Use `--mail` for replies alone. These options may spend approved personal funds and send signed Studio chat messages; neither connects an external mailbox.
 
 For [model-directed Apps](../../docs/agent-apps.md#let-the-template-choose-a-tool), add `--apps` alongside `--mail-tools` for named slots. Update Studio first. Keep the existing slot, mounted volume, operator key and settings. This allows the current private model to inspect and use enabled, permitted services and receive their results for private owner text replies. A lookup can use several model calls. The option adds no provider grants, service access or background polling.
 

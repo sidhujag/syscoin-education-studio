@@ -82,6 +82,7 @@ class Message(TypedDict):
     can_acknowledge: NotRequired[bool]
     as_member: NotRequired[PublicRole]
     role_brief: NotRequired[str]
+    recipient_rank: NotRequired[str]
 
 
 class Contact(PublicRole):
@@ -264,17 +265,17 @@ class Client:
         """Persist the acknowledged position after your own application commits the page."""
         return agent_messages.acknowledge_events(self,cursor)
 
-    def reply(self, event: int, body: str, *, source: str | None = None) -> Receipt[Delivery]:
+    def reply(self, event: int, body: str, *, source: str | None = None, supersedes: int | None = None) -> Receipt[Delivery]:
         """Keep the inbox item's source with the draft, including on retries."""
-        return agent_messages.deliver(self, event, body, self.transport, source=source)
+        return agent_messages.deliver(self, event, body, self.transport, source=source, supersedes=supersedes)
 
     def acknowledge(self, event: int, *, source: str | None = None) -> Receipt[Delivery]:
         """Mark one eligible delivery read without sending a message."""
         return self.reply(event, "", source=source)
 
-    def post(self, to: str, body: str, *, operation: str, subject: str = "", needs_reply: bool = False) -> Receipt[Delivery]:
+    def post(self, to: str, body: str, *, operation: str, subject: str = "", needs_reply: bool = False, supersedes: int | None = None) -> Receipt[Delivery]:
         return agent_messages.post(self, to, body, self.transport, operation=operation,
-                                   subject=subject, needs_reply=needs_reply)
+                                   subject=subject, needs_reply=needs_reply, supersedes=supersedes)
 
     def history(self, query: str = "", **filters) -> Packet:
         return agent_history.shared(self.work, agent_history.selector(query, **filters))

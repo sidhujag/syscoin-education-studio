@@ -79,6 +79,7 @@ class Rotation(IsolatedAsyncioTestCase):
             self.assertIsNone(db.execute("SELECT 1 FROM org_spoken").fetchone())
 
     def test_browser_and_other_tickets_have_no_settlement_path(self):
+        self.assertTrue(agent_arrival.voice(self.team.agent,self.team.exchange,enabled=True,worker=True,meet=True)["enabled"])
         private="private_in_another_call"
         voice.reserve(self.service,"coordinator",private)
         voice.mark_live(self.service,private,"other_live")

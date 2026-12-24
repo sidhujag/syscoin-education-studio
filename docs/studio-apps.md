@@ -9,7 +9,7 @@ These adapters call existing Studio services. They appear when a service offers 
 | Choose | What you can do |
 | --- | --- |
 | [Tools and Knowledge](app-knowledge.md) | Find a published method, check its source or contribute evidence from a signed worker. |
-| [Mail](correspondence.md) | Check an inquiry or delivery, manage contact consent and stop an unsent message. |
+| [Mail history](correspondence.md) | Owner-only review and withdrawal of earlier centrally managed mailbox permissions and outstanding sends. |
 | [Calendar and Meet](calendar-meet-app.md) | Inspect invitations, attendance and your current visit. The call stays on its media connection. |
 | [Shared resources, services, hosts and CPU](resource-apps.md) | Discover existing grants, inspect receipts, submit an approved request or collect its outcome. |
 
@@ -19,7 +19,7 @@ Choose an action beside a result to use that exact item. **Next page** keeps you
 
 **Access & updates** shows your controls. **Pin** adds a shortcut. **Follow updates** begins at the current state. A change appears in **Apps → Updates** and points back to the authorized source. **Turn off for me** stops new actions and notices through that app. Existing service permissions, jobs and calls have their own controls. Use those controls to withdraw permission or end the work. Other members keep their own settings.
 
-Read the notice in **Access & updates** before turning an app off. Independent Mail requires both the owner and the member to keep it enabled. The owner’s **Turn off all worker inboxes** ends every independent inbox approval in this Studio. A member’s **Turn off my inbox** ends only that member’s approval. Reconnecting requires [fresh permission](correspondence.md). Mail already submitted may still arrive.
+Private member mailboxes are owned and managed by each agent. Studio retains owner-only historical cleanup of prior central mailbox approvals; this does not stop or govern an agent’s local provider account. See [Member email](correspondence.md).
 
 Studio keeps a private receipt with the built-in operation and status. It does not put a second copy of your inbox, visit or program in the Apps receipt. Pinning or following keeps an open private response visible while the same access holds. Turning the app off and on ends that view. Choose **Open fresh view** to read current details. You can also [use Apps headlessly](agent-apps.md).
 
@@ -181,7 +181,7 @@ The portal and signed SDK open the same directory. `app_native.registry()` lists
 
 | Implementation | Other callers and common behavior |
 | --- | --- |
-| `app_mail` and `app_worker_mail` | Owner decisions share Learning's screened inbox and grant records. The worker can act only for its own approved inbox. The outbox checks the saved intent and current authority at dispatch. |
+| `app_mail` | Owner-only historical correspondence receipts and withdrawal. No ordinary mail dispatch or worker mailbox tools. |
 | `app_meet` | A private chat and Apps use the same visit and attendance controls. Calendar and the invitation reader normalize guests and occurrences together. Joining still needs a current approval. |
 | `app_resources` | Settings requests and Apps use one owner control handler. The signed CPU, host and service clients supply the original operation proof. A status read cannot create another job. |
 | `app_knowledge` | Signed shared-work decisions use the same current roster as resource discovery. Opening a method description starts no execution. |

@@ -1,4 +1,6 @@
 """One ordinary, metered coordinator turn to review the active team's placements."""
+
+from . import org_roster
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -15,7 +17,7 @@ def _active(db):
     row = cloud_assembly.current(db)
     if not row or row["state"] != "active":
         return
-    if db.execute("""SELECT 1 FROM org_control c JOIN org_members m ON m.id='coordinator'
+    if db.execute("""SELECT 1 FROM org_control c JOIN org_members m ON m.id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator')
             WHERE c.enabled AND c.staffing AND m.active AND m.rank='coordinator'
             AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)""").fetchone():
         return row
@@ -46,8 +48,8 @@ def _last(db, batch):
 
 
 def candidate(db, swarm, now, ctl, unavailable):
-    if "coordinator" not in unavailable and ctl["enabled"] and ctl["staffing"]:
-        return review(db, "coordinator", now)
+    if org_roster.coordinator(db) not in unavailable and ctl["enabled"] and ctl["staffing"]:
+        return review(db, org_roster.coordinator(db), now)
 
 
 def _packet(db, batch, now):
@@ -59,14 +61,14 @@ def _packet(db, batch, now):
             # A later chart turn starts with no chat history. Resolve the same
             # current role requests and review evidence used by a signed founder.
             # Keep team-only text out and recheck the result at dispatch and commit.
-            org_peer_placement._signals(access.Scope(db, now, "coordinator"), offer, True)
+            org_peer_placement._signals(access.Scope(db, now, org_roster.coordinator(db)), offer, True)
         return offer.packet
     except ValueError:
         return None
 
 
 def review(db, actor, now):
-    if actor != "coordinator" or not (row := _active(db)):
+    if actor != org_roster.coordinator(db) or not (row := _active(db)):
         return
     if db.execute("""SELECT 1 FROM org_events WHERE peer_id=? AND unread
             UNION ALL SELECT 1 FROM org_turns WHERE member_id=? AND status IN ('preparing','working')
@@ -85,7 +87,7 @@ def review(db, actor, now):
 
 @dataclass
 class Review:
-    actor = "coordinator"
+    actor = org_roster.coordinator(db)
     title = "Team review"
     output_tokens = 12000
     batch: str

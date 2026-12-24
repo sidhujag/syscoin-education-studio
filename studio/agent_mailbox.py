@@ -1,0 +1,578 @@
+"""One assigned AgentMail inbox on the actor's encrypted slot, not the Studio mail app.
+
+Trusted SDK entry points only; neither the credential nor a mailbox body enters
+the shared event log. Use a provider-side scoped key or the agent's own single-inbox account.
+This adapter never creates/deletes an inbox/key.
+"""
+from dataclasses import dataclass
+import json
+from secrets import token_hex
+from urllib.parse import quote
+
+from . import agent_arrival, agent_cloud, agent_local, agent_store as store
+from . import client_agentmail as org_mail, client_mail_send as org_outbound
+
+_PROVIDER = "agentmail"
+_BASE = {"inbox_read","message_read","api_key_read"}
+_ERROR = "Check this agent's assigned mailbox, current permission and original receipt."
+
+
+def _require(ok):
+    if not ok:
+        raise ValueError(_ERROR)
+
+
+def _seat(db,agent):
+    row=agent_arrival._link(db)
+    _require(row and row["state"]=="placed" and row["member"] and row["reference"])
+    return store.digest([agent.identity,row["workspace"],row["reference"],row["member"],agent_arrival.seed(db)])
+
+
+def _epoch(db):
+    row=db.execute("SELECT epoch,paused FROM person").fetchone()
+    _require(not row["paused"])
+    return row["epoch"]
+
+
+def _install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS personal_mailbox(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), policy TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_receipts(
+        operation TEXT PRIMARY KEY, binding TEXT NOT NULL, mailbox TEXT NOT NULL,
+        created INTEGER NOT NULL, state TEXT NOT NULL, remote TEXT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_optouts(digest TEXT PRIMARY KEY)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_poll(
+        mailbox TEXT PRIMARY KEY, cursor INTEGER NOT NULL,
+        observed INTEGER NOT NULL, next_at INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_observations(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, mailbox TEXT NOT NULL, source TEXT NOT NULL,
+        generation TEXT NOT NULL, payload TEXT, stamp TEXT NOT NULL, pending INTEGER NOT NULL,
+        UNIQUE(mailbox,source))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_replies(
+        operation TEXT PRIMARY KEY, goal TEXT NOT NULL, decision TEXT NOT NULL,
+        observation INTEGER NOT NULL UNIQUE, stamp TEXT NOT NULL, permission TEXT NOT NULL,
+        standing TEXT NOT NULL, body TEXT, state TEXT NOT NULL, claimed INTEGER NOT NULL DEFAULT 0)""")
+
+
+def _policy(db):
+    _require(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='personal_mailbox'").fetchone())
+    row=db.execute("SELECT policy FROM personal_mailbox").fetchone()
+    _require(row)
+    return json.loads(row[0])
+
+
+def _current(db,agent,p=None):
+    current=_policy(db)
+    _require(p is None or p==current)
+    _require(current["seat"] is None or current["seat"]==_seat(db,agent))
+    epoch=_epoch(db)
+    value=agent_cloud._read(db,current["label"],_PROVIDER)
+    _require(value and current["generation"]==agent_cloud.connection_generation(db,current["label"],_PROVIDER))
+    return current,value,epoch
+
+
+def _mailbox(p):
+    return store.digest([p["inbox"],p["address"]])
+
+
+def _observations(db,agent,*,pending=False,event=None):
+    """Exact current local allowance; no Studio connection or model request."""
+    try:
+        p,_,_=_current(db,agent)
+    except ValueError:
+        return []
+    args=[_mailbox(p),p["permission"]]
+    where="mailbox=? AND generation=? AND payload IS NOT NULL"
+    if pending:
+        where+=" AND pending=1"
+    if event is not None:
+        where+=" AND id=?"
+        args.append(event)
+    return db.execute("SELECT id,payload,pending FROM personal_mail_observations WHERE "+where+
+                      " ORDER BY id LIMIT 257",args).fetchall()
+
+
+def pending(db,agent):
+    return [(r["id"],dict(json.loads(r["payload"]),id=r["id"])) for r in _observations(db,agent,pending=True)]
+
+
+def observation(db,agent,event):
+    for row in _observations(db,agent,event=event):
+        return dict(payload=store.encode(dict(json.loads(row["payload"]),id=row["id"])),pending=row["pending"])
+
+
+def consider(db,agent,event,retain):
+    if row:=observation(db,agent,event):
+        if row["pending"]:
+            db.execute("UPDATE personal_mail_observations SET pending=0"+
+                       ("" if retain else ",payload=NULL")+" WHERE id=? AND pending=1",(event,))
+
+
+def _reply_current(db,agent,reply,*,state):
+    from . import agent_iterative as loop
+    p,_,_=_current(db,agent)
+    standing=loop._standing(db)
+    _require(reply and reply["state"]==state and reply["permission"]==p["permission"]
+             and standing and standing["generation"]==reply["standing"] and standing["config"]!="null")
+    config=json.loads(standing["config"])
+    _require("personal_mail" in config.get("observation_sources",[])
+             and config["route"] in loop._routes(db,agent.actor,config))
+    old=observation(db,agent,reply["observation"])
+    _require(old and store.digest(json.loads(old["payload"]))==reply["stamp"]
+             and (state=="draft" or not old["pending"]))
+    body=json.loads(old["payload"])
+    _require(not body["redacted"] and body.get("origin") and (p["reply_inbound"] or body["sender"].lower() in p["recipients"])
+             and not db.execute("SELECT 1 FROM personal_mail_optouts WHERE digest=?",
+                                (org_outbound._hash(p["inbox"],body["sender"].lower()),)).fetchone())
+    return p,body,old
+
+
+def stage_reply(db,actor,request_id,goal,selected):
+    """Store text only in the encrypted device, atomically with model receipt."""
+    from types import SimpleNamespace
+    from . import agent_iterative as loop, agent_observation_turn as attention
+    agent=SimpleNamespace(identity=db.execute("SELECT identity FROM person WHERE actor=?",(actor,)).fetchone()[0],actor=actor,path=None)
+    saved=loop.policy(db,goal)
+    _require(saved and saved["offer"])
+    config=json.loads(saved["config"])
+    page=json.loads(saved["offer"]).get("local_observations")
+    _require(config.get("local_attention") and page and page["source"]=="personal_mail"
+             and attention.current(db,agent,page,pending=True)
+             and len(page["items"])==1 and page["items"][0]["id"]==selected["id"])
+    old=observation(db,agent,selected["id"])
+    _require(old and old["pending"] and store.digest(json.loads(old["payload"]))==page["items"][0]["stamp"])
+    p,_,_=_current(db,agent)
+    body=store.text(selected["text"],6000)
+    operation="mail-reply-"+store.digest([agent.identity,goal,request_id])
+    row=dict(operation=operation,goal=goal,decision=request_id,observation=selected["id"],
+             stamp=page["items"][0]["stamp"],permission=p["permission"],standing=config["standing"],
+             body=body,state="draft")
+    _reply_current(db,agent,row,state="draft")
+    db.execute("""INSERT INTO personal_mail_replies(operation,goal,decision,observation,stamp,permission,standing,body,state)
+        VALUES(?,?,?,?,?,?,?,?,?)""",tuple(row.values()))
+    return dict(operation=operation,id=selected["id"],stamp=store.digest(row))
+
+
+def approve_reply(db,agent,goal,request_id,pin):
+    """The exact decision checkpoint is the authorization, not inference alone."""
+    row=db.execute("SELECT * FROM personal_mail_replies WHERE operation=?",(pin["operation"],)).fetchone()
+    _require(row and row["goal"]==goal and row["decision"]==request_id
+             and row["observation"]==pin["id"] and store.digest({k:row[k] for k in row.keys() if k!="claimed"})==pin["stamp"])
+    _reply_current(db,agent,row,state="draft")
+    _require(db.execute("UPDATE personal_mail_replies SET state='ready' WHERE operation=? AND state='draft'",
+                        (pin["operation"],)).rowcount==1)
+
+
+def _verify(p,key):
+    """Confirm the effective permissions of this exact authenticated key."""
+    try:
+        identity=org_mail._request(org_mail.HOST,key,"/v0/auth/me")
+        perms=identity.get("permissions")
+        required={"inbox_read","message_read"} | ({"message_send"} if p["recipients"] or p["reply_inbound"] else set())
+        _require(isinstance(perms,list) and all(type(v) is str for v in perms)
+                 and len(perms)==len(set(perms)) and required<=set(perms))
+        if p["self_owned"]:
+            # Only the actual agent's own single-inbox organization key is
+            # admitted. Never supply a shared organization administrator key.
+            _require(identity.get("scope_type")=="organization" and identity.get("api_key_id")
+                     and identity.get("scope_id")==identity.get("organization_id"))
+            listing=org_mail._request(org_mail.HOST,key,"/v0/inboxes",params={"limit":2})
+            rows=listing.get("inboxes")
+            _require(isinstance(rows,list) and len(rows)==1 and listing.get("count",1)==1
+                     and not listing.get("next_page_token") and not listing.get("has_more")
+                     and org_mail._inbox(rows[0],p["inbox"])["handle"].lower()==p["address"])
+        else:
+            _require(identity.get("scope_type")=="inbox" and identity.get("scope_id")==p["inbox"]
+                     and identity.get("inbox_id")==p["inbox"] and identity.get("api_key_id")==p["key_id"]
+                     and set(perms)<={*_BASE,"message_send"})
+        _require(org_mail.identity(key,p["inbox"])["handle"].casefold()==p["address"])
+    except (ValueError,KeyError,TypeError,AttributeError,OSError):
+        raise ValueError(_ERROR) from None
+
+
+@dataclass(frozen=True,repr=False)
+class SocketSettings:
+    inbox: str
+    permission: str
+    key: str
+
+
+def socket_settings(agent):
+    """Actor-local connection only; it carries no observation body or Studio token."""
+    agent_cloud._sealed(agent)
+    with agent.store() as db:
+        p,key,_=_current(db,agent)
+        return SocketSettings(p["inbox"],p["permission"],key)
+
+
+def configure(agent,label,*,inbox,key_id=None,address,value,purpose,recipients=(),daily=0,
+              confirmed=False,included=False,replace=False,self_owned=False,placement_bound=False,
+              history_reviewed=False,reply_inbound=False):
+    """Trusted local IT setup; one standing policy, no implicit send authority.
+
+    Addresses are explicitly approved contacts for this purpose; a nonempty
+    list authorizes only a bounded number of single-recipient messages.
+    Include billing approval only when the provider plan covers these actions.
+    """
+    agent_cloud._sealed(agent)
+    store.identifier(label)
+    _require(confirmed is True and included is True and type(replace) is bool
+             and type(self_owned) is bool and type(placement_bound) is bool
+             and type(history_reviewed) is bool and type(reply_inbound) is bool
+             and type(daily) is int and 0<=daily<=100 and isinstance(recipients,(tuple,list))
+             and len(recipients)<=100)
+    inbox=org_mail._id(inbox)
+    _require(key_id is None if self_owned else key_id is not None)
+    if key_id is not None:
+        key_id=org_mail._id(key_id)
+    address=org_mail._address(address).lower()
+    purpose=store.text(purpose,240)
+    _require(isinstance(value,str) and value and value not in purpose)
+    approved=sorted({org_mail._address(a).lower() for a in recipients})
+    _require(len(approved)==len(recipients) and bool(approved or reply_inbound)==bool(daily)
+             and address not in approved and all(value not in a for a in approved)
+             and (not (approved or reply_inbound) or history_reviewed is True))
+    with agent.store() as db:
+        seat,epoch=(_seat(db,agent) if placement_bound else None),_epoch(db)
+    p=dict(label=label,inbox=inbox,key_id=key_id,address=address,purpose=purpose,
+           recipients=approved,daily=daily,seat=seat,self_owned=self_owned,reply_inbound=reply_inbound)
+    _verify(p,value)
+    with agent.store(write=True) as db:
+        _require((seat is None or _seat(db,agent)==seat) and _epoch(db)==epoch)
+        _install(db)
+        old=db.execute("SELECT policy FROM personal_mailbox").fetchone()
+        _require(not old or replace)
+        # One atomic local credential + policy installation. No master key supplied.
+        agent_cloud._put(db,label,_PROVIDER,value,replace)
+        p.update(generation=agent_cloud.connection_generation(db,label,_PROVIDER),permission=token_hex(32))
+        if old:
+            before=json.loads(old[0])
+            if before["label"]!=label:
+                db.execute("DELETE FROM personal_connections WHERE label=? AND provider=?",
+                           (before["label"],_PROVIDER))
+                agent_cloud.connection_generation(db,before["label"],_PROVIDER,renew=True)
+        db.execute("INSERT OR REPLACE INTO personal_mailbox VALUES(1,?)",(store.encode(p),))
+        at=agent_local.now()
+        db.execute("INSERT OR IGNORE INTO personal_mail_poll VALUES(?,?,?,0)",
+                   (store.digest([inbox,address]),at,at))
+    return dict(address=address,purpose=purpose,send=bool(approved),reply_inbound=reply_inbound,daily=daily)
+
+
+@dataclass(frozen=True,repr=False)
+class Tools:
+    agent: object
+
+    def status(self):
+        agent_cloud._sealed(self.agent)
+        with self.agent.store() as db:
+            p,_,_=_current(db,self.agent)
+            return dict(address=p["address"],purpose=p["purpose"],send=bool(p["recipients"]),reply_inbound=p["reply_inbound"],daily=p["daily"])
+
+    def _start(self,purpose):
+        agent_cloud._sealed(self.agent)
+        with self.agent.store() as db:
+            p,key,epoch=_current(db,self.agent)
+            _require(p["purpose"]==purpose)
+        _verify(p,key)
+        return p,key,epoch
+
+    def _guard(self,db,p,key,epoch):
+        current,value,now_epoch=_current(db,self.agent,p)
+        _require(value==key and now_epoch==epoch)
+
+    def _read(self,p,key,epoch,since):
+        def check():
+            with self.agent.store() as db:
+                self._guard(db,p,key,epoch)
+        check()
+        response=org_mail.read(key,p["inbox"],since=since,expected=p["address"],check=check)
+        _require(response["account_id"]==p["inbox"] and response["handle"].lower()==p["address"])
+        return response["items"]
+
+    @staticmethod
+    def _projection(p,item):
+        body={k:item[k] for k in ("at","redacted","sender","title","text")}
+        if item.get("_origin") and (p["reply_inbound"] or item["sender"].lower() in p["recipients"]):
+            body["origin"]=item["_origin"]
+            body["reply_purpose"]=p["purpose"]
+        return body
+
+    def _suppress(self,db,p,items):
+        for item in items:
+            _require(type(item["at"]) is int and 0<item["at"]<=agent_local.now())
+            if hint:=item.get("_optout"):
+                db.execute("INSERT OR IGNORE INTO personal_mail_optouts VALUES(?)",(hint,))
+            # A later screened projection can withdraw the original source
+            # from consideration (including a newly detected private code or
+            # changed routing evidence). Keep a tombstone, never expose the
+            # replacement or resurrect a considered/discarded observation.
+            source=item.get("source")
+            if isinstance(source,str) and len(source)==64:
+                old=db.execute("SELECT id,stamp,payload FROM personal_mail_observations WHERE mailbox=? AND source=?",
+                               (_mailbox(p),source)).fetchone()
+                if old and old["payload"] is not None and old["stamp"]!=store.digest(self._projection(p,item)):
+                    db.execute("UPDATE personal_mail_observations SET pending=0,payload=NULL WHERE id=?",(old["id"],))
+                    db.execute("UPDATE personal_mail_replies SET state='held',body=NULL WHERE observation=? AND state IN ('draft','ready')",
+                               (old["id"],))
+
+    def read(self,*,purpose,since=None):
+        """Untrusted screened plaintext excerpts only; no attachments/codes."""
+        p,key,epoch=self._start(purpose)
+        items=self._read(p,key,epoch,since)
+        with self.agent.store(write=True) as db:
+            self._guard(db,p,key,epoch)
+            self._suppress(db,p,items)
+        # Do not pass native routing proofs, links or untrusted private code to models.
+        return {"source":"untrusted_mail","items":[{k:item[k] for k in ("id","at","redacted","sender","title","text")}
+                                                for item in items]}
+
+    def poll(self,*,hint=False):
+        """One due local inbox check, no inference or Studio event.
+
+        Reserve its polling time first, then commit a bounded complete page.
+        A full pending backlog keeps the original cursor and never evicts it.
+        """
+        agent_cloud._sealed(self.agent)
+        now=agent_local.now()
+        try:
+            with self.agent.store(write=True) as db:
+                p,key,epoch=_current(db,self.agent)
+                mailbox=_mailbox(p)
+                prior=db.execute("SELECT observed,next_at FROM personal_mail_poll WHERE mailbox=?",(mailbox,)).fetchone()
+                if not prior or prior["next_at"]>now+(110 if hint else 0):
+                    return "idle"
+                if len(_observations(db,self.agent,pending=True))>=256:
+                    return "full"
+                if not db.execute("UPDATE personal_mail_poll SET next_at=? WHERE mailbox=? AND next_at=?",
+                                  (now+120,mailbox,prior["next_at"])).rowcount:
+                    return "idle"
+        except ValueError:
+            return "idle"
+        _verify(p,key)
+        items=self._read(p,key,epoch,prior["observed"])
+        with self.agent.store(write=True) as db:
+            self._guard(db,p,key,epoch)
+            _require(db.execute("SELECT 1 FROM personal_mail_poll WHERE mailbox=? AND observed=? AND next_at=?",
+                                (mailbox,prior["observed"],now+120)).fetchone())
+            self._suppress(db,p,items)
+            fresh=[]
+            for item in items:
+                source=item["source"]
+                _require(isinstance(source,str) and len(source)==64)
+                body=self._projection(p,item)
+                stamp=store.digest(body)
+                old=db.execute("SELECT stamp FROM personal_mail_observations WHERE mailbox=? AND source=?",(mailbox,source)).fetchone()
+                if old:
+                    # _suppress has already invalidated changed projections.
+                    # A source tombstone is permanent; never expose it anew.
+                    continue
+                fresh.append((mailbox,source,p["permission"],store.encode(body),stamp))
+            if len(_observations(db,self.agent,pending=True))+len(fresh)>256:
+                return "full"
+            db.executemany("""INSERT INTO personal_mail_observations(mailbox,source,generation,payload,stamp,pending)
+                VALUES(?,?,?,?,?,1)""",fresh)
+            latest=max([prior["observed"],*[item["at"] for item in items]])
+            db.execute("UPDATE personal_mail_poll SET observed=? WHERE mailbox=?",(latest,mailbox))
+        return "observed" if fresh else "idle"
+
+    def receipt(self,operation):
+        agent_cloud._sealed(self.agent)
+        key=store.digest([self.agent.identity,"local-mail",store.identifier(operation)])
+        with self.agent.store() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mail_receipts'").fetchone():
+                row=db.execute("SELECT state,remote FROM personal_mail_receipts WHERE operation=?",(key,)).fetchone()
+                return dict(row) if row else None
+
+    def send(self,operation,*,purpose,to,subject,text):
+        """One exact approved contact. No automatic retry after a lost response."""
+        return self._send(operation,purpose=purpose,to=to,subject=subject,text=text)
+
+    def _send(self,operation,*,purpose,to,subject,text,reply_plan=None):
+        request=store.digest([self.agent.identity,"local-mail",store.identifier(operation)])
+        to=org_mail._address(to).lower()
+        subject,text=store.text(subject,200),store.text(text,6000)
+        purpose=store.text(purpose,240)
+        binding=store.digest([purpose,to,subject,text]+([reply_plan] if reply_plan else []))
+        with self.agent.store() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mail_receipts'").fetchone():
+                old=db.execute("SELECT binding,state,remote FROM personal_mail_receipts WHERE operation=?",(request,)).fetchone()
+                if old:
+                    _require(old["binding"]==binding)
+                    return dict(state=old["state"],remote=old["remote"])
+        p,key,epoch=self._start(purpose)
+        _require((to in p["recipients"] or reply_plan and p["reply_inbound"])
+                 and key not in subject and key not in text)
+        mailbox=store.digest([p["inbox"],p["address"]])
+        now=agent_local.now()
+        # Catch up the inclusive original mailbox waterline. An agent may
+        # read arbitrary pages privately, but cannot skip suppression history
+        # when sending. If the bounded batch cannot catch up, hold the send.
+        for _ in range(5):
+            with self.agent.store() as db:
+                self._guard(db,p,key,epoch)
+                cursor=db.execute("SELECT cursor FROM personal_mail_poll WHERE mailbox=?",(mailbox,)).fetchone()[0]
+            items=self.read(purpose=purpose,since=cursor)["items"]
+            latest=max([cursor,*[item["at"] for item in items]])
+            with self.agent.store(write=True) as db:
+                self._guard(db,p,key,epoch)
+                db.execute("UPDATE personal_mail_poll SET cursor=max(cursor,?) WHERE mailbox=?",(latest,mailbox))
+            if latest==cursor:
+                break
+        else:
+            raise ValueError(_ERROR)
+        def authorized(db):
+            self._guard(db,p,key,epoch)
+            if reply_plan:
+                draft=db.execute("SELECT * FROM personal_mail_replies WHERE operation=?",(operation,)).fetchone()
+                _,source,_=_reply_current(db,self.agent,draft,state="sending")
+                _require(draft["body"]==text and source["origin"]==reply_plan and source["sender"].lower()==to)
+            _require(not db.execute("SELECT 1 FROM personal_mail_optouts WHERE digest=?",
+                                    (org_outbound._hash(p["inbox"],to),)).fetchone())
+        with self.agent.store(write=True) as db:
+            authorized(db)
+            old=db.execute("SELECT binding,state,remote FROM personal_mail_receipts WHERE operation=?",(request,)).fetchone()
+            if old:
+                _require(old["binding"]==binding)
+                return dict(state=old["state"],remote=old["remote"])
+            # Count all dispatch claims, including ambiguous receipts and
+            # previous policy generations. Never race an unresolved send.
+            _require(not db.execute("SELECT 1 FROM personal_mail_receipts WHERE mailbox=? AND state IN ('reserved','unknown')",
+                                    (mailbox,)).fetchone())
+            used=db.execute("SELECT count(*) FROM personal_mail_receipts WHERE mailbox=? AND created>=? AND state!='refused'",
+                            (mailbox,now-86400)).fetchone()[0]
+            _require(used<p["daily"])
+            db.execute("INSERT INTO personal_mail_receipts VALUES(?,?,?,?,'reserved',NULL)",(request,binding,mailbox,now))
+        def dispatch():
+            with self.agent.store(write=True) as db:
+                authorized(db)
+                _require(db.execute("UPDATE personal_mail_receipts SET state='unknown' WHERE operation=? AND state='reserved'",
+                                    (request,)).rowcount==1)
+            return True
+        try:
+            options=dict(message_id=reply_plan[0],binding=reply_plan[2]) if reply_plan else {}
+            remote=org_outbound.send(key,p["inbox"],expected=p["address"],to=to,subject=subject,text=text,
+                                     before_send=dispatch,**options)
+            state="accepted"
+        except org_mail.Refused:
+            state,remote="refused",None
+        except Exception:
+            state,remote="unknown",None
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE personal_mail_receipts SET state=?,remote=? WHERE operation=? AND state IN ('reserved','unknown')",
+                       (state,remote,request))
+        return dict(state=state,remote=remote)
+
+    def dispatch_reply(self):
+        """One previously chosen, committed private reply on this worker's idle turn."""
+        agent_cloud._sealed(self.agent)
+        now=agent_local.now()
+        with self.agent.store(write=True) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mail_replies'").fetchone():
+                return "idle"
+            # A cold worker can retire an interrupted action from its own
+            # original receipt. A waiting receipt never authorizes a resend.
+            stale=db.execute("SELECT operation FROM personal_mail_replies WHERE state='sending' AND claimed<=? LIMIT 1",
+                             (now-120,)).fetchone()
+            if stale:
+                operation=stale["operation"]
+                receipt=store.digest([self.agent.identity,"local-mail",operation])
+                prior=db.execute("SELECT state FROM personal_mail_receipts WHERE operation=?",(receipt,)).fetchone()
+                state=prior["state"] if prior else "held"
+                db.execute("UPDATE personal_mail_replies SET state=?"+
+                           (",body=NULL" if state in ("accepted","refused","held") else "")+
+                           " WHERE operation=? AND state='sending'",(state,operation))
+                return state
+            row=db.execute("SELECT * FROM personal_mail_replies WHERE state='ready' ORDER BY rowid LIMIT 1").fetchone()
+            if not row:
+                return "idle"
+            try:
+                p,source,_=_reply_current(db,self.agent,row,state="ready")
+            except ValueError:
+                source=None
+            operation=row["operation"]
+            body=row["body"]
+            if not source:
+                db.execute("UPDATE personal_mail_replies SET state='held',body=NULL WHERE operation=? AND state='ready'",
+                           (operation,))
+                return "held"
+            _require(db.execute("UPDATE personal_mail_replies SET state='sending',claimed=? WHERE operation=? AND state='ready'",
+                                (now,operation)).rowcount==1)
+        try:
+            result=self._send(operation,purpose=p["purpose"],to=source["sender"],
+                              subject=source["title"],text=body,reply_plan=source["origin"])
+            state=result["state"]
+        except (ValueError,OSError):
+            prior=self.receipt(operation)
+            state=prior["state"] if prior else "held"
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE personal_mail_replies SET state=?"+
+                       (",body=NULL" if state in ("accepted","refused","held") else "")+
+                       " WHERE operation=? AND state='sending'",(state,operation))
+        return state
+
+    def recover(self,operation,*,purpose,to,subject,text,candidate,confirmed=False):
+        """Adopt an operator-reviewed exact provider sent message. Never send."""
+        return self._recover(operation,purpose=purpose,to=to,subject=subject,text=text,
+                              candidate=candidate,confirmed=confirmed)
+
+    def recover_reply(self,operation,*,candidate,confirmed=False):
+        """Adopt a matching provider-native threaded reply from its private intent."""
+        _require(confirmed is True)
+        with self.agent.store() as db:
+            row=db.execute("SELECT * FROM personal_mail_replies WHERE operation=?",(operation,)).fetchone()
+            _require(row and row["state"] in ("unknown","reserved") and row["body"])
+            p,source,_=_reply_current(db,self.agent,row,state=row["state"])
+            body=row["body"]
+        result=self._recover(operation,purpose=p["purpose"],to=source["sender"],subject=source["title"],
+                             text=body,candidate=candidate,confirmed=True,reply_plan=source["origin"])
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE personal_mail_replies SET state='accepted',body=NULL WHERE operation=? AND state IN ('unknown','reserved')",
+                       (operation,))
+        return result
+
+    def _recover(self,operation,*,purpose,to,subject,text,candidate,confirmed=False,reply_plan=None):
+        _require(confirmed is True)
+        request=store.digest([self.agent.identity,"local-mail",store.identifier(operation)])
+        to=org_mail._address(to).lower()
+        subject,text=store.text(subject,200),store.text(text,6000)
+        binding=store.digest([purpose,to,subject,text]+([reply_plan] if reply_plan else []))
+        p,key,epoch=self._start(purpose)
+        mailbox=store.digest([p["inbox"],p["address"]])
+        candidate=org_mail._id(candidate)
+        with self.agent.store() as db:
+            row=db.execute("SELECT * FROM personal_mail_receipts WHERE operation=?",(request,)).fetchone()
+            _require(row and row["binding"]==binding and row["mailbox"]==mailbox)
+            original=dict(row)
+            if row["state"]=="accepted":
+                _require(row["remote"]==candidate)
+                return dict(state="accepted",remote=candidate)
+            _require(row["state"] in ("reserved","unknown"))
+        # A positive provider receipt can prove a matching send. A missing
+        # candidate is never permission to retry. No recipient/body is logged.
+        data=org_mail._request(org_mail.HOST,key,"/v0/inboxes/"+quote(p["inbox"],safe="")+
+                               "/messages/"+quote(candidate,safe=""))
+        _require(data.get("inbox_id")==p["inbox"] and data.get("message_id")==candidate
+                 and "sent" in data.get("labels",[]) and not data.get("cc") and not data.get("bcc")
+                 and org_outbound._mailbox(data.get("from"))==p["address"]
+                 and org_outbound._one(data.get("to"),to)
+                 and (org_outbound._hash(p["inbox"],org_mail._id(data.get("thread_id")))==reply_plan[1]
+                      if reply_plan else data.get("subject")==subject)
+                 and data.get("text")==text
+                 and original["created"]<=org_mail._at(data.get("timestamp"))<=agent_local.now())
+        with self.agent.store(write=True) as db:
+            self._guard(db,p,key,epoch)
+            _require(not db.execute("SELECT 1 FROM personal_mail_receipts WHERE remote=? AND mailbox=? AND operation!=?",
+                                    (candidate,mailbox,request)).fetchone())
+            _require(db.execute("""UPDATE personal_mail_receipts SET state='accepted',remote=?
+                WHERE operation=? AND binding=? AND mailbox=? AND state IN ('reserved','unknown')""",
+                (candidate,request,binding,mailbox)).rowcount==1)
+        return dict(state="accepted",remote=candidate)
+
+    def stop(self):
+        """Local stop; IT must also revoke the provider key to stop custom clients."""
+        agent_cloud._sealed(self.agent)
+        with self.agent.store(write=True) as db:
+            p=_policy(db)
+            db.execute("DELETE FROM personal_connections WHERE label=? AND provider=?",(p["label"],_PROVIDER))
+            agent_cloud.connection_generation(db,p["label"],_PROVIDER,renew=True)
+            db.execute("DELETE FROM personal_mailbox")

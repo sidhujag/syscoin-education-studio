@@ -2,6 +2,8 @@
 
 The caller owns the transaction. No token, incoming message or provider response belongs here.
 """
+
+from . import org_roster
 from difflib import SequenceMatcher
 from hashlib import sha256
 import json
@@ -106,7 +108,7 @@ def configure(db,now,provider,revision,data):
         social.channel(provider,data["account_id"],data["handle"],data["subreddit"])
         if (not isinstance(data["member_id"],str) or data["approved"] is not True or type(data["writable"]) is not bool
                 or data["purpose"] not in ("education","support") or not _actor(db,data["member_id"])
-                or data["member_id"]=="coordinator"):
+                or data["member_id"]==org_roster.coordinator(db)):
             raise ValueError("Confirm the project scope, active operator and human authorization.")
         custodian = store.clean(data["custodian"],80,"human custodian")
         if "@" in custodian or not any(c.isalpha() for c in custodian):
@@ -206,7 +208,7 @@ def offer(db,who,context,schema,now):
     actor=who["id"]
     summaries=[dict(provider=a["provider"],days=30,**outcomes(db,now,a)) for a in db.execute("""
         SELECT a.* FROM org_public_accounts a JOIN org_members m ON m.id=a.member_id
-        WHERE a.state='ready' AND (a.member_id=? OR m.parent_id=? OR ?='coordinator')""",(actor,actor,actor))]
+        WHERE a.state='ready' AND (a.member_id=? OR m.parent_id=? OR ?=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator'))""",(actor,actor,actor))]
     if summaries:
         context["public_outcomes"]=summaries
     available=[]
@@ -230,7 +232,7 @@ def offer(db,who,context,schema,now):
     recent=[_status(db,r) for r in db.execute("""SELECT id,revision,provider,state,url,prior,issue,stage,
             account_id,subreddit,next_at,
             (SELECT counters FROM org_public_samples WHERE post=p.id ORDER BY at DESC LIMIT 1) AS observed
-        FROM org_public_posts p WHERE author=? OR reviewer=? OR ?='coordinator' ORDER BY id DESC LIMIT 6""",
+        FROM org_public_posts p WHERE author=? OR reviewer=? OR ?=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') ORDER BY id DESC LIMIT 6""",
         (actor,actor,actor))]
     if recent:
         for item in recent:
@@ -499,7 +501,7 @@ def apply(db,who,context,result,now):
 
 def collect(db,a,items,now):
     """Use only confirmed public, addressed questions. Never put provider text into model instructions."""
-    lead=db.execute("""SELECT id FROM org_members WHERE active AND parent_id='coordinator'
+    lead=db.execute("""SELECT id FROM org_members WHERE active AND parent_id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator')
                        AND sector='community'""").fetchone()
     if not items:
         return 0
@@ -600,7 +602,7 @@ def view(db,now,*,focus=None):
     if channels:=org_distribution.view(db):
         result["channels"]=channels
     result["operators"]=[r[0] for r in db.execute(
-        "SELECT id FROM org_members WHERE id!='coordinator' AND "+cases.LEADS+" ORDER BY id")]
+        "SELECT id FROM org_members WHERE id!=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') AND "+cases.LEADS+" ORDER BY id")]
     if not installed(db):
         return result
     for row in db.execute("SELECT * FROM org_public_accounts ORDER BY provider"):

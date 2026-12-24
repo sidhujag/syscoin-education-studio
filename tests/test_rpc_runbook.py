@@ -1,11 +1,8 @@
-"""Deterministic two-node operator fixture. No helper, host, shell or network is used."""
+"""Deterministic two-node operator fixture. No host, shell or network is used."""
 from dataclasses import asdict, replace
-import json
-import os
 from unittest import TestCase
-from unittest.mock import patch
 
-from studio import cloud_rpc_runner as bridge, org_rpc_runbook as rpc
+from studio import org_rpc_runbook as rpc
 
 NOW = 1_800_000_000
 PLAN = rpc.Plan("job-87","testnet-rpc-a","testnet-rpc-b",3,"a"*64,"b"*64,"c"*64,
@@ -275,105 +272,3 @@ class TestRpcRunbook(TestCase):
         result = f.run()
         self.assertEqual((result.state,result.known_cost_micros,result.cost_unconfirmed),
                          ("verified",0,False))
-
-
-class LocalBridge(TestCase):
-    def setUp(self):
-        self.spawn = self.enterContext(patch.object(bridge.subprocess,"Popen"))
-        self.kill = self.enterContext(patch.object(bridge.os,"killpg"))
-        self.request = rpc.Request(PLAN,"preflight",0,PLAN.max_cost_micros)
-        self.runner = bridge.LocalRunner(enabled=True)
-
-    def test_default_off_and_unavailable_cost_nothing(self):
-        for runner in (bridge.LocalRunner(),bridge.LocalRunner(enabled="true")):
-            result = rpc.execute(PLAN,runner,authorized=lambda _:True,clock=lambda:NOW)
-            self.assertEqual((result.state,result.reason,result.known_cost_micros,result.cost_unconfirmed),
-                             ("held","unavailable",0,False))
-        self.spawn.assert_not_called()
-        self.spawn.side_effect = FileNotFoundError
-        result = rpc.execute(PLAN,self.runner,authorized=lambda _:True,clock=lambda:NOW)
-        self.assertEqual(result.reason,"unavailable")
-        self.assertFalse(result.cost_unconfirmed)
-
-    def pipes(self, raw, status=0):
-        # Local pipes exercise framing and the selector. No subprocess starts.
-        read,write = os.pipe()
-        self.addCleanup(os.close,read)
-        receive,send = os.pipe()
-        process = self.spawn.return_value
-        process.stdin = os.fdopen(write,"wb")
-        process.stdout = os.fdopen(receive,"rb")
-        process.returncode = status
-        process.wait.return_value = status
-        with os.fdopen(send,"wb") as writer:
-            writer.write(raw)
-        return read
-
-    def test_fixed_program_and_typed_json(self):
-        read = self.pipes(b'{"status":"declined"}\n')
-        self.assertEqual(self.runner.exchange(self.request),{"status":"declined"})
-        self.assertEqual(json.loads(os.read(read,8192)),self.request.payload())
-        args,options = self.spawn.call_args
-        self.assertEqual(args,(["/opt/studio/bin/testnet-rpc-runner"],))
-        self.assertFalse(options["shell"])
-        self.assertEqual(options["env"],{})
-        self.assertEqual(options["stderr"],bridge.subprocess.DEVNULL)
-        self.assertTrue(options["close_fds"])
-        self.kill.assert_not_called()
-
-    def test_oversized_duplicate_broken_or_nonzero_is_unknown(self):
-        with patch.object(bridge,"_LIMIT",1024):
-            for raw,status in ((b'x'*1025,0),(b'{"status":"ok","status":"declined"}',0),
-                               (b'{',0),(b'{}',1)):
-                self.pipes(raw,status)
-                result = rpc.execute(PLAN,self.runner,authorized=lambda _:True,clock=lambda:NOW)
-                self.assertEqual((result.state,result.cost_unconfirmed),("unknown",True))
-
-    def test_stalled_helper_never_retried(self):
-        self.pipes(b'{}',None)
-        with patch.object(bridge,"_TIMEOUT",0):
-            result = rpc.execute(PLAN,self.runner,authorized=lambda _:True,clock=lambda:NOW)
-        self.assertEqual((result.state,result.cost_unconfirmed),("unknown",True))
-        self.kill.assert_called_once()
-        self.assertEqual(self.spawn.call_count,1)
-
-    def test_full_controller_protocol_on_local_pipes(self):
-        from threading import Thread
-        from types import SimpleNamespace
-
-        fixture = Controller()
-        errors = []
-        workers = []
-        def start(*args,**kwargs):
-            read, write = os.pipe()
-            receive, send = os.pipe()
-            def exchange():
-                with os.fdopen(read,"rb") as inbound, os.fdopen(send,"wb") as outbound:
-                    try:
-                        payload = json.load(inbound)
-                        request = rpc.Request(rpc.Plan(**payload["plan"]),payload["step"],
-                                              payload["sequence"],payload["remaining_micros"])
-                        self.assertEqual(payload,request.payload())
-                        reply = fixture.exchange(request)
-                        outbound.write(json.dumps(reply).encode())
-                    except Exception as exc:
-                        errors.append(exc)
-            worker = Thread(target=exchange)
-            workers.append(worker)
-            worker.start()
-            return SimpleNamespace(stdin=os.fdopen(write,"wb"), stdout=os.fdopen(receive,"rb"),
-                                   returncode=0,wait=lambda timeout: 0)
-        self.spawn.side_effect = start
-        for bad in (False,True):
-            fixture = Controller()
-            if bad:
-                fixture.edits["candidate"] = dict(target=dict(peers=1))
-            outcome = rpc.execute(PLAN,self.runner,authorized=lambda _:True,clock=lambda:NOW)
-            for worker in workers:
-                worker.join(timeout=1)
-                self.assertFalse(worker.is_alive())
-            self.assertFalse(errors)
-            self.assertEqual(outcome.state,"rolled_back" if bad else "verified")
-            self.assertEqual(fixture.version,PLAN.previous if bad else PLAN.candidate)
-            self.assertTrue(fixture.serving)
-        self.kill.assert_not_called()

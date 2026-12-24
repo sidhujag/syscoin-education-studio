@@ -4,6 +4,8 @@ The study receipt binds the design. Recheck its dependencies on every read,
 including before a replacement lead repeats the method. Never return a raw
 owner report, a private deliverable or a participant's details to a member.
 """
+
+from . import org_roster
 from hashlib import sha256
 import json
 import re
@@ -29,7 +31,7 @@ def _control(db, row, now, *, ancestors=True, audience=None):
         # Standalone choices and new proposals must see the same state as a
         # cold report. During report construction the caller walks the graph.
         from . import org_learning
-        if org_learning._report(db,now,row,org_learning._evidence(db,now),"coordinator")["withdrawn"]:
+        if org_learning._report(db,now,row,org_learning._evidence(db,now),org_roster.coordinator(db))["withdrawn"]:
             return
     sample=db.execute("""SELECT sum(numerator),sum(denominator),sum(missing),
         CASE WHEN count(*)=count(cost_micros) THEN sum(cost_micros) END
@@ -50,7 +52,7 @@ def controls(db, now, actor):
     from . import org_guides
     audience=org_guides.study_audience(db,actor)
     rows=db.execute("""SELECT * FROM org_studies WHERE source='owner' AND end<=?
-        AND (lead=? OR author=? OR ?='coordinator' OR shared=1)
+        AND (lead=? OR author=? OR ?=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') OR shared=1)
         AND status IN ('inconclusive','kept','revised','stopped')
         ORDER BY end DESC,id DESC LIMIT 12""",(now,actor,actor,actor))
     return [item for row in rows if (item:=_control(db,row,now,audience=audience))][:3]
@@ -70,7 +72,7 @@ def owner_pin(db, now, design, metric, *, actor=None, ancestors=True):
     audience=org_guides.study_audience(db,actor) if actor else None
     found=_control(db,row,now,ancestors=ancestors,audience=audience)
     sample=design["baseline"]
-    if (not found or (actor and not row["shared"] and actor not in (row["lead"],row["author"],"coordinator"))
+    if (not found or (actor and not row["shared"] and actor not in (row["lead"],row["author"],org_roster.coordinator(db)))
             or found["subject"]!=design["subject"] or found["metric"]!=metric
             or found["direction"]!=design["direction"] or sample["missing"]
             or any(sample[k]!=v for k,v in found["baseline"].items())
@@ -107,7 +109,7 @@ def work_pin(db, now, artifact, *, actor=None):
     if project:
         row=db.execute("""SELECT * FROM org_projects WHERE id=? AND work_id=? AND status='done'
             AND updated_at<=? AND manager_id!=?""",(project,ident,now,work["member_id"])).fetchone()
-        if (not row or (actor and actor not in (work["member_id"],row["manager_id"],row["lead_id"],"coordinator"))
+        if (not row or (actor and actor not in (work["member_id"],row["manager_id"],row["lead_id"],org_roster.coordinator(db)))
                 or not org_projects.confirmed(db,project,ident) or not checks.projects(db,now,[row])):
             raise store.Conflict("Choose a current, independently accepted project submission.")
         approval=db.execute("""SELECT * FROM org_project_updates WHERE project_id=?
@@ -137,7 +139,7 @@ def _deployment(db, now, case, actor=None):
     if not cloud_pull.installed(db) or not org_grants.installed(db):
         return
     job=org_coding._latest(db,case)
-    if not job or (actor and actor not in ("coordinator",job["lead"],job["engineer_id"])):
+    if not job or (actor and actor not in (org_roster.coordinator(db),job["lead"],job["engineer_id"])):
         return
     row=db.execute("""SELECT d.*,c.evidence,c.receipt,r.evidence AS tests,r.repo_digest FROM org_drafts d
         JOIN org_grant_claims c ON c.id=d.claim AND c.grant_id=d.grant_id AND c.revision=d.grant_revision
@@ -186,7 +188,7 @@ def deployments(db, now, actor):
     if not cloud_pull.installed(db):
         return []
     rows=db.execute("""SELECT j.case_id FROM org_drafts d JOIN org_coding j ON j.id=d.job
-        WHERE d.state='merged' AND d.tries=0 AND (?='coordinator' OR ? IN (j.engineer_id,j.lead))
+        WHERE d.state='merged' AND d.tries=0 AND (?=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') OR ? IN (j.engineer_id,j.lead))
         AND NOT EXISTS (SELECT 1 FROM org_coding n WHERE n.case_id=j.case_id AND n.id>j.id)
         ORDER BY d.updated DESC,d.job DESC LIMIT 12""",(actor,actor))
     return [item for case, in rows if (item:=_deployment(db,now,case,actor))][:3]

@@ -3,6 +3,8 @@
 A lookup is private evidence, not a delivery, instruction or grant. In particular
 never follow a reply_to edge, fetch an attachment or infer a chat from activity.
 """
+
+from . import org_roster
 from dataclasses import dataclass
 import re
 import unicodedata
@@ -29,7 +31,7 @@ recommendation to owner. Never forward transcripts. No team actions, grants or m
 
 
 def _coordinator(db, actor):
-    return actor=="coordinator" and db.execute("""SELECT 1 FROM org_members WHERE id=? AND active
+    return db.execute("""SELECT 1 FROM org_members WHERE id=? AND active
         AND rank='coordinator' AND parent_id IS NULL AND sector='studio'
         AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=?)""",(actor,actor)).fetchone()
 
@@ -48,6 +50,14 @@ def _key(text):
     return " ".join(unicodedata.normalize("NFKC",text).casefold().split())
 
 
+def oversight_after(db):
+    """The current root reviews new conversation events, never a predecessor's private history."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_founder_successions'").fetchone():
+        return db.execute("""SELECT coalesce(max(history_after),0) FROM org_founder_successions
+            WHERE state='placed'""").fetchone()[0]
+    return 0
+
+
 def _messages(db, now, thread, before, query):
     # Match the private history exclusions. Checked project work belongs
     # to its own delivery flow. Use the actual group title or its held mask.
@@ -57,6 +67,11 @@ def _messages(db, now, thread, before, query):
                                  WHERE b.family='event' AND b.ref=e.id)
                             AND NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)"""
     args = dict(now=now)
+    # The role confers oversight from succession onward, never the former
+    # member's private history. Event IDs also fence a same-second cutover.
+    if cutoff := oversight_after(db):
+        restrictions += " AND e.id>:history_after"
+        args["history_after"] = cutoff
     if thread:
         restrictions += " AND l.thread=:thread AND l.event_id<:before"
         args.update(thread=thread,before=before or 2**63-1)
@@ -92,7 +107,7 @@ def _messages(db, now, thread, before, query):
             from . import org_agent_chat
             if org_agent_chat.native(db,room["id"]):
                 stay=db.execute("""SELECT joined_after FROM org_chat_members
-                    WHERE group_id=? AND member_id='coordinator'""",(room["id"],)).fetchone()
+                    WHERE group_id=? AND member_id=?""",(room["id"],org_roster.coordinator(db))).fetchone()
                 if not stay or key<=stay[0] or not org_replies.visible_parent(db,now,room["id"],key,stay[0]):
                     continue
             title = room["title"]
@@ -131,7 +146,8 @@ def read(db, actor, now, data):
         page = org_task_threads.linked(db,now,actor,key,data.get("before",0))
         names = view._names([],links=page["items"][:PAGE])
         items = [dict(thread=m["thread"],title=m["title"],id=m["id"],at=m["created_at"],
-                      sender=m["member_id"],name=names[m["member_id"]],text=m["body"])
+                      sender=m["member_id"],name=names[m["member_id"]],text=m["body"],
+                      **{k:m[k] for k in ("supersedes","superseded_by","superseded") if k in m})
                  for m in page["items"][:PAGE]]
         return dict(thread=data["thread"],items=items,
                     before=items[-1]["id"] if len(page["items"])>PAGE else page["before"])
@@ -159,7 +175,7 @@ def read(db, actor, now, data):
 
 def _scope(db, who, context, now, *, applicant=None):
     actor = who["id"]
-    if (not org_personal._private(db,who,context) or actor=="coordinator" and not _coordinator(db,actor)
+    if (not org_personal._private(db,who,context) or who["rank"]=="coordinator" and not _coordinator(db,actor)
             or any(context.get(k) for k in ("voice_request","voice_followup","open_checks",
                    "owner_followups","coaching_request","team_check","calendar_changes",
                    "quality_inbox","quality_followup","email_setup"))
@@ -191,7 +207,7 @@ def _scope(db, who, context, now, *, applicant=None):
 def offer(db, who, context, inputs, now):
     if scope:=_scope(db,who,context,now):
         inputs.conversation_scope = (context,scope)
-        return (_GUIDE if who["id"]=="coordinator" else "")+_TASK_HELP
+        return (_GUIDE if _coordinator(db,who["id"]) else "")+_TASK_HELP
     return ""
 
 

@@ -9,6 +9,15 @@ import json
 from . import org_peer_access, org_store as store
 
 
+def placement(db, actor, scope, *, capture=False):
+    seat=scope.seat(actor) if capture else scope.eligible_seat(actor)
+    if not seat or seat.reader:
+        return None
+    return db.execute("""SELECT a.* FROM org_arrivals a JOIN org_assembly b
+        ON b.batch=a.batch AND b.state='active' WHERE a.member=? AND a.state='placed'
+        AND a.sponsor='' ORDER BY a.id DESC LIMIT 1""",(actor,)).fetchone()
+
+
 def emit(db, now, actor, kind, object_id, revision, facts, audience, *, expires=0):
     # Keep opaque source facts out of the ordinary activity and chat indices.
     db.execute("""CREATE TABLE IF NOT EXISTS org_coord_events(
@@ -35,6 +44,9 @@ def visible(db, now, applicant, key, payload, pin, *, scope=None):
     if payload["type"].startswith("channel."):
         from . import org_agent_chat
         return org_agent_chat.event_visible(db, now, applicant, key, payload, pin, scope=scope)
+    if payload["type"]=="work.lease":
+        from . import org_peer_tasks
+        return org_peer_tasks.lease_visible(db,now,applicant,payload,pin,scope=scope)
     if payload["type"]=="card.response":
         from . import org_interactive
         return org_interactive.event_visible(db,now,applicant,payload,pin)

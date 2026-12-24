@@ -6,7 +6,7 @@ from unittest import TestCase
 
 from studio import client_botsinbox, client_invites, client_mail, client_peer_numeric, client_roster
 from studio import cloud_email_invites, cloud_identity, org_botsinbox, org_compute, org_email_invites, org_formation
-from studio import org_mail, org_peer_compute, org_roster, org_team_plan
+from studio import client_agentmail as org_mail, org_peer_compute, org_roster, org_team_plan
 
 
 class SharedContracts(TestCase):

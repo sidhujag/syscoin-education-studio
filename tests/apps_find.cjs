@@ -12,7 +12,7 @@ async function mount(t,width=390,height=844,guest=false){
   const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(3000);
   const calls=[],errors=[],now=Math.floor(Date.now()/1000);
-  const members=[{id:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"},
+  const members=[{id:"coordinator",rank:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"},
     {id:"sam",name:"Sam Ray",role:"Engineering",sector:"engineering",manager_id:"coordinator"}];
   const app={id:"north",name:"Release calendar",description:"Choose a release date.",revision:"r1",provider:"Harbor",
     enabled:true,pinned:false,subscribed:false,permissions:{invoke:true,present:false,subscribe:false}};
@@ -25,7 +25,9 @@ async function mount(t,width=390,height=844,guest=false){
     {id:"guide:5:2",kind:"guide",title:"Starting a release",description:"Prepare a checklist."},
     {id:"knowledge:4",kind:"note",title:"Release timing",description:"The review runs every week."},
     {id:"tool:1",kind:"tool",title:"Release helper",description:"Check a build.",status:"checked"}]
-    .map(row=>row.kind==="person"?row:{...row,reference:row.id,byline:"Lin",source:"Team handbook"});
+    .map(row=>row.kind==="person"?{...row,evidence:guest?[]:[{reference:"tool:1",title:"Release helper",status:"checked",checks:2,uses:1,version:3}]}:
+      {...row,reference:row.id,author:["method","tool"].includes(row.kind)?"sam":"lin",byline:["method","tool"].includes(row.kind)?"Sam Ray":"Lin",source:"Team handbook",
+        ...(row.kind==="tool"?{checks:2,uses:1,version:3}:{})});
   if(guest)rows.splice(1);
   rows.push({...hit,id:app.id,kind:"app",title:app.name,description:app.description},
     {...hit,id:"opaque-ID",kind:"operation",operation:tool.name,title:tool.name,description:"Find a release date."});
@@ -57,9 +59,9 @@ async function mount(t,width=390,height=844,guest=false){
       if(data.action==="catalog")return {items:[app],next:null,pins:[],discover:true};
       if(data.action==="discover"){
         const q=data.query;
-        assert.ok(q.trim()&&[...q].length<=160);
+        assert.ok((q.trim()||data.author)&&[...q].length<=160);
         return {items:rows.filter(r=>(!data.kinds||data.kinds.includes(r.kind))&&
-          (r.id===q||q==="release")),next:null,truncated:false};
+          (!data.author||r.author===data.author)&&(!q&&data.author||r.id===q||q==="release")),next:null,truncated:false};
       }
       if(data.action==="tools")return {items:[{...tool,name:"wrong"},tool],next:null};
       if(data.action==="resolve"){
@@ -93,7 +95,7 @@ async function mount(t,width=390,height=844,guest=false){
   async function find(query="release"){
     await search.fill(query);await search.press("Enter");
   }
-  const pick=title=>panel.locator(".ap-row").filter({hasText:title});
+  const pick=title=>panel.locator(".ap-row").filter({has:p.locator("strong").filter({hasText:new RegExp("^"+title.replace(/[.*+?^$\{\}()|\[\]\\]/g,"\\$&")+"$")})});
   const directory=()=>p.locator(".apps-directory").click();
   const shot=async label=>{
     const bounds=await panel.evaluate(el=>[el,...el.querySelectorAll(".ap-content,.ap-search,input,select,.ap-row,.ap-reading")].
@@ -152,6 +154,31 @@ for(const [w,h] of [[320,568],[390,844],[568,320],[880,760],[1320,856]]){
     assert.equal(calls.filter(d=>["describe","resolve","tools","call"].includes(d.action)).length,0);
   });
 }
+
+for(const width of [320,1180])test("Find · Team and profile reuse the same authorized published capability list at "+width,async t=>{
+  const {p,panel,find,pick,button,calls}=await mount(t,width);
+  await p.click("#team-find");
+  await find();await pick("Sam Ray").click();
+  await panel.getByText("Verified shared work").waitFor();
+  assert.match(await pick("Release helper").innerText(),/2 independent checks.*1 independent uses/);
+  await pick("Release helper").click();
+  await panel.getByText("Current text for tool:1").waitFor();
+  await button("Back").click();await button("Published methods & tools").click();
+  await pick("Verify release files").waitFor();
+  assert.equal(await panel.locator(".ap-row").count(),2);
+  assert.ok(await pick("Release helper").isVisible());
+  assert.deepEqual(calls.filter(d=>d.author).at(-1),
+    {action:"discover",query:"",cursor:0,author:"sam",kinds:["method","tool","note"]});
+  await button("Back").click();await button("Open profile").click();
+  await p.locator("#profile-methods").waitFor();
+  await p.fill("#draft","Not for discovery.");
+  await p.click("#profile-methods");await pick("Release helper").waitFor();
+  assert.equal(await panel.locator(".ap-row").count(),2);
+  await button("Close Apps").click();
+  assert.equal(await p.inputValue("#draft"),"Not for discovery.");
+  assert.doesNotMatch(JSON.stringify(calls),/Not for discovery/);
+  assert.ok(!calls.some(d=>["call","describe","resolve"].includes(d.action)));
+});
 
 test("External metadata stays local until explicit choice and exact schema",async t=>{
   const {directory,find,pick,panel,calls,button}=await mount(t);

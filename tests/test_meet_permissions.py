@@ -120,6 +120,7 @@ class MeetPermissions(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_calls WHERE channel='Meet'").fetchone())
 
     def test_approved_private_call_can_still_transfer(self):
+        self.app.voice.consent(True, worker=True,meet=True)
         visit = self.private()
         self.assertIn("join", visit["actions"])
         change = voice.tool("meet_attendance", action="join", reference=visit["reference"])

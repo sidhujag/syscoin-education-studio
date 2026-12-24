@@ -27,7 +27,7 @@ async function mount(t,role="owner",width=390,access="on"){
   t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});
   const user={role,apps:true,email:role+"@example.invalid",expires_at:now+3600,channels:!owner,conversations:true};
   const human={id:"human-"+"7".repeat(32),name:"Janet Li"};
-  const members=[{id:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"},
+  const members=[{id:"coordinator",rank:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"},
     {id:"eng",name:"Sam",role:"Engineer",sector:"engineering",manager_id:"coordinator"}];
   const room={id:8,title:"Infrastructure",latest:39,revision:7,updated_at:now,app_revision:1};
   const app={id:"lab",revision:"r1",name:"Build status",provider:"Test Lab",enabled:access==="on",

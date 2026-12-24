@@ -9,8 +9,8 @@ from tests.historical_workspace_fixture import History
 
 class SignedServiceHistory(History):
     """Saved workspace helpers, with real signed placement rather than model turns."""
-    def __init__(self,case):
-        team,child=signed_workspace(case,child=True)
+    def __init__(self,case,*,worker=False):
+        team,child=signed_workspace(case,child=True,worker=worker)
         self.team=team
         self.actor=child
         self.peer="coordinator"

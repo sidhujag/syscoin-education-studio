@@ -31,13 +31,16 @@ class CrossProvider(TestCase):
     send, recv, close = sdk.Live.send, sdk.Live.recv, sdk.Live.close
 
     def setUp(self):
-        factory, personalize = client_live.sdk, agent_live_sdk._personalize
+        factory, personalize, sideband = client_live.sdk, agent_live_sdk._append_context, agent_live_sdk._sideband
         c = self.call = live.Connection()
         self.addCleanup(c.doCleanups)
         c.setUp()
         self.f = c.f
         self.enterContext(patch.object(client_live, "sdk", factory))
-        self.enterContext(patch.object(agent_live_sdk, "_personalize", personalize))
+        self.enterContext(patch.object(agent_live_sdk, "_append_context", personalize))
+        self.enterContext(patch.object(agent_live_sdk, "_sideband", sideband))
+        c.on_answer=lambda data:self.ws.put_nowait(sdk.event("session.closed",reason="remote_hangup",
+            session=dict(id=data["id"],model=cloud_voice.MODEL),usage={"seconds":2}))
         self.enterContext(patch.dict(os.environ, TEST_PERSONAL_CLAUDE=KEY))
         self.claude = self.enterContext(patch.object(agent_models, "HTTPSConnection")).return_value
         self.local = self.enterContext(patch.object(agent_models, "HTTPConnection")).return_value
@@ -155,8 +158,8 @@ class CrossProvider(TestCase):
         self.call.clock += 2
         lines = list(lines) or [calls.line(SPOKEN), dict(calls.line(SPOKEN_REPLY, 500), role="assistant")]
         result = cloud_voice.process(service, live.TICKET, dict(lines=lines, seconds=2))
-        # Paired direct audio cannot save central speech or claim an agent-local
-        # archive this transport does not capture. Usage still settles normally.
+        # Private browser frames cannot create an agent-local archive;
+        # only the worker's exact sideband supplies one. Usage still settles normally.
         self.assertEqual(result["saved"], 0)
         cloud_voice.end(service, live.TICKET)
         with self.f.db() as db:

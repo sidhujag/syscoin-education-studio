@@ -2,7 +2,7 @@
 import json
 from unittest import TestCase
 
-from studio import agent_arrival_mail, cloud_memory, cloud_voice, org_direction, org_pods
+from studio import agent_arrival_mail, cloud_voice, org_direction, org_pods
 from studio import org_role_briefs as briefs, org_store as store
 from tests import test_agent_initiative as workers, test_agent_mail_context as conversation
 from tests import historical_workspace_fixture as hosted
@@ -41,10 +41,6 @@ class Assignments(TestCase):
             for shared in (True,False):
                 for name in (actor,"auxpow"):
                     who=store.member(db,name)
-                    historical=cloud_memory.identity(db,who,self.team.now+60,private=not shared,meeting=shared)
-                    self.assertEqual(habit in str(historical),name==actor)
-                    self.assertEqual(thought in str(historical),name==actor and not shared)
-                    self.assertNotIn(incident,str(historical))
                     profile=cloud_voice.setup(db,who,self.team.now+60,"offline",shared=shared)
                     text=profile["instructions"]
                     self.assertIn(client_dialogue.JUDGMENT,text)
@@ -72,7 +68,6 @@ class Assignments(TestCase):
                 self.assertEqual(who[key], original[key])
             self.assertEqual(org_pods.preferences(db, actor), before)
             self.assertEqual(briefs.profile(db, actor), saved)
-            self.assertEqual(cloud_memory.identity(db, who, self.team.now, private=True)["role_brief"], GUIDANCE)
             for shared in (False, True):
                 for person in (who, store.member(db, "auxpow")):
                     packet = cloud_voice.setup(db, person, self.team.now, "offline", shared=shared)
@@ -83,7 +78,6 @@ class Assignments(TestCase):
             self.assertEqual(ctx["role_brief"], GUIDANCE)
             self.assertEqual(assign(db, actor, "")["revision"], 2)
             self.assertFalse(org_direction.current(db, ctx))
-            self.assertNotIn("role_brief", cloud_memory.identity(db, who, self.team.now, private=True))
             with self.assertRaises(store.Conflict):
                 briefs.save(db, saved)
         self.assertEqual(self.team.usage()["calls"], 0)

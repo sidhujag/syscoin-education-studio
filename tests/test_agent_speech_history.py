@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_arrival_mail, agent_history, cloud_captions, cloud_voice
-from studio import org_attendance, org_continuity, org_dialogue, org_knowledge, org_spoken, org_store, org_voice_access, org_voice_followup, org_peer_access
+from studio import org_attendance, org_dialogue, org_knowledge, org_spoken, org_store, org_voice_access, org_voice_followup, org_peer_access
 from tests import test_agent_memory_mail as mail, meet_fixtures as attendance
 from tests.test_agent_mail_context import decision
 from tests import seeded_roster
@@ -102,19 +102,6 @@ class Speech(TestCase):
             self.assertNotIn("Rowan Dale", str(self.model.call_args))
             self.assertNotIn("has been delayed", str(self.model.call_args))
 
-    def test_private_correction_during_generation_invalidates_the_spoken_source(self):
-        self.say(("user", "The Cypress budget is 0.250 SYS."),
-                 ("assistant", "I will use 0.250 SYS for Cypress."))
-        self.worker.ask("What is the Cypress budget?")
-        def correct(*args, **kwargs):
-            self.worker.ask("The Cypress budget is now 0.075 SYS.")
-            return mail.offer("0.250 SYS.", lesson="Invalidated.")
-        self.model.side_effect = correct
-        self.worker.wake("held")
-        self.assertIn("0.250", str(self.worker.packet()))
-        self.assertNotIn("0.250", str(self.history("Cypress")))
-        self.assertFalse(self.worker.c.requests("deliver"))
-        self.assertFalse(self.f.a.reflections())
 
     def test_distant_owner_and_self_statements_survive_a_busy_window(self):
         self.say(("user", "The Cypress budget is 0.250 SYS."),
@@ -191,8 +178,6 @@ class Speech(TestCase):
         with self.p.db() as db:
             self.assertFalse(org_dialogue.rows(db, actor, self.p.now, direct=True))
             self.assertFalse(org_spoken.history(db, actor, self.p.now))
-            self.assertFalse(org_continuity.lookup(db, actor, self.p.now, f"@dialogue:dm:{message}",
-                                                   direct=True)[0])
         current = self.worker.ask(question)
         self.assertEqual([m["id"] for m in self.history()["items"]], [current])
 

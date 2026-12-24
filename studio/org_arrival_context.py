@@ -118,108 +118,32 @@ def read(db, now, who, applicant, msg, lookup, *, intent=None, vector=None, chec
     return dict(page=page, check=digest([msg["source"], lookup, page]))
 
 
-def _technical_echo(db, question, answer, lines):
-    """A repeated answer may refer to a short, explicitly named technical fact."""
-    label = dialogue.technical_topic(question)
-    if not label:
-        return set()
-    value = dialogue._key(answer)
-    reports = [r["id"] for r in lines if r["sender"] != "owner" and dialogue._key(r["text"]) == value]
-    if not reports:
-        return set()
-    # Accept just the bare subject, a single predicate and the exact answer.
-    # Preserve qualifiers such as team names by declining the shortcut if
-    # any other words are present. No guessed synonyms or number matching.
-    name, words = dialogue._key(label).split(), value.removesuffix(".").split()
-    facts = set()
-    for row in lines:
-        if row["sender"] == "owner":
-            claim = dialogue._key(row["text"]).removesuffix(".").split()
-            if claim[:len(name)] == name and claim[len(name)+1:] == words:
-                facts.add(row["id"])
-    if len(facts) != 1:
-        return set()
-    # The same visible reply must actually have answered that owner message.
-    return {r[0] for r in db.execute("""SELECT report FROM org_chat_answers
-        WHERE message=? AND report IN (SELECT value FROM json_each(?))""", (facts.pop(), store.compact(reports)))}
-
-
-def _references(db, msg, sent, lines):
-    """Keep direct provenance, not copies of private conversation.
-
-    A quoted exchange takes priority over intervening unrelated subjects.
-    For unquoted follow-ups use the conversation's topic keys, or the last
-    exchange for a short question with no subject of its own.
-    """
-    from . import org_continuity as history
-    sources = {line["id"] for line in lines if line.get("quoted") or line.get("corrects_quote")}
-    question = history._topic(msg["body"])
-    if not sources and not question:
-        sources = {lines[-1]["id"]}
-    elif not sources:
-        answer = db.execute("SELECT body FROM org_events WHERE id=?", (sent,)).fetchone()[0]
-        sources.update(_technical_echo(db, msg["body"], answer, lines))
-        supplied = history._topic(answer) - question
-        terms = question | supplied
-        for line in lines:
-            # A repeated stock reply is not evidence of a link between two
-            # unrelated tasks. For topic matching use only owner statements
-            # and require the complete subject, including qualifiers.
-            if line["sender"] != "owner":
-                continue
-            subject = (history._topic(line.get("topic", "")) or history._field(line["text"])
-                       or history._topic(line["text"]))
-            if subject and subject <= terms and subject & question:
-                sources.add(line["id"])
-                continue
-            # A message may contain a fact followed by a question or format
-            # instructions. Attribute a reused fact to that exact owner ID
-            # when the new question names its subject and the answer supplies
-            # the rest. A shared number or reply alone does not identify it.
-            for sentence in history._sentences(line["text"]):
-                claim = history._topic(sentence)
-                if (claim <= terms and claim & supplied and history._anchors(sentence) & question
-                        and not history._tentative(sentence)):
-                    sources.add(line["id"])
-                    break
+def _references(db, sent, lines):
+    """Persist exact quoted provenance, never infer a claim from words."""
+    sources={line["id"] for line in lines if line.get("quoted")}
     if not sources:
         return
     db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_references(
         report INTEGER REFERENCES org_events(id) ON DELETE CASCADE,
         message INTEGER NOT NULL, PRIMARY KEY(report,message)) WITHOUT ROWID""")
-    # Flatten prior source IDs at delivery, never expand a chain of replies
-    # at read time. A later correction also retires a repeated quotation.
     sources.update(r[0] for r in db.execute("""SELECT message FROM org_chat_answers
         WHERE report IN (SELECT value FROM json_each(:ids))
         UNION ALL SELECT message FROM org_arrival_references
         WHERE report IN (SELECT value FROM json_each(:ids))""", dict(ids=store.compact(sorted(sources)))))
-    if len(sources) > history._LIMIT:
-        # Keep the reply in the owner's chat, rather than passing an
-        # unbounded chain or dropping evidence from a future model read.
-        org_personal.isolate(db, sent, {})
+    if len(sources)>48:
+        org_personal.isolate(db,sent,{})
         return
     db.executemany("INSERT INTO org_arrival_references VALUES(?,?)",
-                   ((sent, source) for source in sorted(sources)))
-
-
-def _owner_correction(db, now, actor, msg):
-    """A subsequent lookup must not undo a visible correction in the same DM."""
-    from . import org_agent_history, org_continuity
-    if (now is None or msg.get("sender") != "owner" or msg.get("kind") != "message"
-            or not dialogue.reference_safe(msg["body"])):
-        return False
-    try:
-        placed = org_agent_history._placement(db, now, actor)
-    except store.Conflict:
-        return False
-    rows, _ = org_continuity.participant_dm(db, actor, now, msg["id"], placed)
-    return bool(rows and rows[0]["ref"] == f'dm:{msg["id"]}'
-                and rows[0].get("replaces", "").startswith("dm:"))
+                   ((sent,source) for source in sorted(sources)))
 
 
 def isolate(db, who, msg, lookup, page, sent, *, prior=(), now=None):
     """Apply the same private-history exclusions and evidence holds as hosted reads."""
     earlier = [row for item in prior for row in item.get("earlier", ())]
+    # Actual opened context, not guessed semantic dependence: an answer
+    # can stay in private chat but cannot automatically cross its audience.
+    from . import org_meet_chat
+    org_meet_chat.restrict_reply(db,sent,{i["id"] for i in (*prior,*earlier)})
     speech = (not lookup and len(prior)==1 and prior[0]["id"]==msg["id"]
               and prior[0].get("speech"))
     if earlier:
@@ -228,7 +152,7 @@ def isolate(db, who, msg, lookup, page, sent, *, prior=(), now=None):
         jobs = {job for _, job, _ in org_review_links.links(db, {r["id"] for r in earlier})}
         org_review_links.bind(db, sent, jobs)
         if not lookup and (speech or not _separate(msg, prior)):
-            _references(db, msg, sent, earlier)
+            _references(db, sent, earlier)
             if not speech:
                 return
     if speech:
@@ -253,7 +177,8 @@ def isolate(db, who, msg, lookup, page, sent, *, prior=(), now=None):
         org_arrival_media.mark(db, sent)
     # Keep ordinary recall and already-established owner corrections intact.
     # The lookup answer itself is always isolated, even on an empty result.
-    hide_question = lookup and lookup.get("action") != "apps" and not _owner_correction(db, now, who["id"], msg)
+    from . import org_chat_sources
+    hide_question = lookup and lookup.get("action") != "apps" and not org_chat_sources.amendment(db,msg["id"])
     dialogue.View(who, context, "owner", lookup, conversations).isolate(db, sent, context if hide_question else {})
     if lookup.get("action") != "worklog" or not org_project_sources._installed(db):
         return

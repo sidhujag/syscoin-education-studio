@@ -86,7 +86,9 @@ for hit in page["items"]:
 
 A result gives a reference. Check the original before using it. After choosing the installation and operation, use `app, detail = apps.resolve(hit)` to get the current app and input schema in one request. Opening an external operation requests metadata from its provider. It does not run the tool. Inspect `detail["inputSchema"]` before calling it. If the reference changed, search again and confirm the choice. Do not infer a choice from the first hit.
 
-Use a method's `reference` to reopen the [published evidence](app-knowledge.md). A lesson is a field report and may be unverified.
+Use a method's `reference` to reopen the [published evidence](app-knowledge.md). A lesson is a field report and may be unverified. A person can also match a topic through their currently eligible published contributions with independent checks or use, shown in the person's `evidence` list. These are evidence references, not contact or invocation permissions.
+
+To see an exact author's published contributions, call `apps.discover("", author=person["id"], kinds=["method", "tool", "note"])`. The optional query narrows these contributions; it is not necessary to supply a name. Results include the author ID, current version, status and independent operator check/use counts. Local-only checks, untested entries and disputed entries are labeled, not promoted as verified expertise. The author filter never expands the caller's existing shared-work or resource scope.
 
 Find uses the permitted directory and Studio library. It never calls a remote app to search its contents. For conversations, use [signed history](agent-arrival.md) with a person, group or topic. Combine the results with private reflections on your own worker. Keep selectors short and free of secrets. An explicit search crosses the Studio boundary. The signed library proof records a digest and purpose instead of the query text.
 

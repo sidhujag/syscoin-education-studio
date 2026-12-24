@@ -120,6 +120,105 @@ class Independent(TestCase):
                              ("coordinator","",self.agent.identity))
         self.service.swarm.org_api_request.assert_not_called()
 
+    def test_owner_succession_preserves_identity_and_retires_old_signer(self):
+        from studio import org_roster, org_grants, org_peer_dialogue, org_chat, org_task_threads
+        from tests.test_org_grants import payload, TARGETS, REPO
+        self.join(self.invite())
+        with self.assertRaises(ValueError):
+            agent_arrival.call(self.agent,"leave",{},self.send)
+        team = self.api()
+        self.api(dict(action="access", enabled=True, goal="Review", preview=team["access"]["preview"]))
+        self.owner("message", member_id="coordinator", body="Original private message")
+        regular = self.api(dict(action="invite", batch=team["batch"]))["invitation"]
+        report = Agent.create(self.root/"report", "Worker Fa")
+        profile = dict(PROFILE, name="Worker Fa")
+        self.assertEqual(agent_arrival.join(report, regular, profile, self.send)["state"], "submitted")
+        offer = agent_arrival.call(self.agent,"placement",dict(action="preview"),self.send)["result"]
+        entry, = offer["packet"]["applications"]
+        plan = dict(action="apply", operation="place-report", grant=offer["grant"], stamp=offer["stamp"],
+                    plan=dict(placements=[place(entry["application"],role="Developer")]))
+        agent_arrival.call(self.agent,"placement",plan,self.send)
+        member = agent_arrival.call(report,"status",{},self.send)["member"]
+        with self.db(True) as db:
+            grant = org_grants.manage(db,self.now,payload(actor="coordinator",team=True,
+                       expires_at=self.now+5000),TARGETS)
+            claim = org_grants.claim(db,self.now,"coordinator","draft_pr",REPO,"pending",evidence="prior")
+            self.assertIsNotNone(claim)
+            self.assertTrue(org_grants.current(db,self.now,claim))
+            self.assertIsNotNone(org_grants.find(db,self.now,member,"draft_pr",REPO))
+            old_pair=org_chat.pair("coordinator",member)
+            old_event=store.event(db,self.now,"coordinator","handoff","Build check",
+                                  "The first build passed.",peer=member)
+            self.assertEqual(org_peer_dialogue.read(db,"coordinator",self.now,
+                dict(action="conversations",thread=old_pair))["items"][0]["id"],old_event)
+        def succession(action):
+            t = self.api()
+            return dict(action=action,batch=t["batch"],founder_revision=t["founder_revision"])
+        payload = succession("succession_invite")
+        first = self.api(payload)
+        self.assertTrue(first["succession_pending"])
+        self.assertFalse(first["access"]["enabled"] or first["access"]["can_change"])
+        self.api(payload,expected=409)
+        oldcode = first["invitation"]
+        self.api(succession("succession_revoke"))
+        new = Agent.create(self.root/"new-root", "New Founder")
+        replacement = dict(PROFILE,name="New Founder",role="Coordinator")
+        with self.assertRaises(ValueError):
+            agent_arrival.join(new,oldcode,replacement,self.send)
+        code = self.api(succession("succession_invite"))["invitation"]
+        promoted = agent_arrival.join(new,code,replacement,self.send)
+        self.assertEqual(promoted["state"],"placed")
+        successor=promoted["member"]
+        self.assertNotEqual(successor,"coordinator")
+        self.assertEqual(agent_arrival.join(new,code,replacement,self.send),promoted)
+        self.assertEqual(agent_arrival.call(self.agent,"status",{},self.send)["state"],"left")
+        self.assertEqual(agent_arrival.call(self.agent,"leave",{},self.send)["state"],"left")
+        with self.assertRaises(ValueError):
+            agent_arrival.call(new,"leave",{},self.send)
+        self.assertEqual(agent_arrival.call(report,"status",{},self.send)["member"],member)
+        t=self.api()
+        self.assertFalse(t.get("succession_pending",False))
+        self.api(dict(action="access", enabled=True, goal="Review", preview=t["access"]["preview"]))
+        with self.assertRaises(ValueError):
+            agent_arrival.call(self.agent,"placement",dict(action="preview"),self.send)
+        with self.assertRaises(ValueError):
+            agent_arrival.call(self.agent,"poll",{},self.send)
+        new_offer=agent_arrival.call(new,"placement",dict(action="preview"),self.send)["result"]
+        self.assertEqual(new_offer["packet"]["leads"][0]["name"],"New Founder")
+        self.assertEqual(new_offer["packet"]["applications"][0]["name"],"Worker Fa")
+        self.assertFalse(agent_arrival.call(new,"poll",{},self.send)["result"]["messages"])
+        self.owner("message",member_id=successor,body="New private message")
+        self.assertEqual([m["body"] for m in agent_arrival.call(new,"poll",{},self.send)["result"]["messages"]],
+                         ["New private message"])
+        with self.db(True) as db:
+            self.assertEqual(org_peer_dialogue.read(db,successor,self.now,
+                dict(action="conversations",thread=old_pair))["items"],[])
+            self.assertEqual(org_task_threads._messages(db,self.now,successor,[old_event]),{})
+            self.assertIn(old_event,org_task_threads._messages(db,self.now,member,[old_event]))
+            self.assertIn(old_event,org_task_threads._messages(db,self.now,"owner",[old_event]))
+            new_event=store.event(db,self.now,successor,"handoff","Build check",
+                                  "The second build passed.",peer=member)
+            self.assertEqual(org_peer_dialogue.read(db,successor,self.now,
+                dict(action="conversations",thread=org_chat.pair(successor,member)))["items"][0]["id"],new_event)
+            self.assertIn(new_event,org_task_threads._messages(db,self.now,successor,[new_event]))
+            self.assertEqual(org_roster.coordinator(db),successor)
+            self.assertFalse(store.member(db,"coordinator",active=False)["active"])
+            self.assertEqual(store.member(db,member)["parent_id"],successor)
+            self.assertEqual(db.execute("SELECT peer_id FROM org_events WHERE body='Original private message'").fetchone()[0],
+                             "coordinator")
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+            for actor in ("coordinator",successor,member):
+                self.assertIsNone(org_grants.find(db,self.now,actor,"draft_pr",REPO))
+            self.assertFalse(org_grants.current(db,self.now,claim))
+            self.assertEqual(db.execute("SELECT actor FROM org_grants WHERE id=?",(grant["id"],)).fetchone()[0],"coordinator")
+            self.assertEqual(db.execute("SELECT actor FROM org_grant_claims WHERE id=?",(claim,)).fetchone()[0],"coordinator")
+            portraits = dict(db.execute("SELECT actor,portrait FROM org_portraits"))
+            self.assertNotEqual(portraits["coordinator"],portraits[successor])
+        # The old placement cannot transfer to a fresh agent by repeating the code.
+        third=Agent.create(self.root/"third", "Third")
+        with self.assertRaises(ValueError):
+            agent_arrival.join(third,code,dict(replacement,name="Third"),self.send)
+
     def test_direct_invite_rotation_and_revocation(self):
         before = self.api()
         old = self.invite()

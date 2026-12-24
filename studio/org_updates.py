@@ -3,6 +3,8 @@
 TEMP triggers participate in the caller's savepoints but never in the serialized
 workspace. A hint only asks an existing client to check its normal signed reads.
 """
+
+from . import org_roster
 from collections import defaultdict
 import json
 import sqlite3
@@ -213,7 +215,7 @@ def collect(db, watched):
     if "shared_work" in changes or ("control" in changes and not sharing["explicit"]):
         return owner, {**members, **dict.fromkeys(placed, "all")}
     if "staffing" in changes["control"]:
-        add("coordinator")
+        add(org_roster.coordinator(db))
     for key in changes["chat_log"]:
         for actor in _chat(db, now, key):
             add(actor, "chat")
@@ -225,10 +227,10 @@ def collect(db, watched):
     for key in changes["arrivals"]:
         row = db.execute("SELECT state,member FROM org_arrivals WHERE id=?", (key,)).fetchone()
         if row and row["state"] in ("submitted", "placed", "left", "declined"):
-            add("coordinator")
+            add(org_roster.coordinator(db))
             add(row["member"])
     for actor in changes["members"]:
-        add("coordinator")
+        add(org_roster.coordinator(db))
         add(actor)
     for actor in changes["turns"] | changes["peer_limits"]:
         add(actor)

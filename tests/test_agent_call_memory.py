@@ -2,6 +2,7 @@
 import asyncio
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
 
 from studio import agent_anam_account, agent_call_memory, agent_live, agent_live_sdk, client_live
 from studio.agent_store import digest
@@ -30,6 +31,7 @@ class CallMemory(IsolatedAsyncioTestCase):
         grant=self.open()
         grant.dispatch()
         grant.settle({"session_id":"actual-private-session"},final=False)
+        grant.begin_observer("actual-private-session")
         first=SimpleNamespace(type="session.input_transcript.delta",event_id="user-1",
                          start_ms=0,end_ms=400,delta="My private call reference")
         draft=SimpleNamespace(type=client_live.OUTPUT_DRAFT,event_id="draft-1",
@@ -47,7 +49,9 @@ class CallMemory(IsolatedAsyncioTestCase):
             delivered.append(data)
         receive=asyncio.Queue()
         relay=agent_live_sdk._Relay(grant,Stream(),send,set(),"actual-private-session")
-        await relay.pump(receive.get)
+        with patch.object(agent_live.Grant,"observer_current",return_value=True):
+            await relay.pump(receive.get)
+            await relay.finish_observer()
         self.assertEqual(sum(d["type"]=="session.input_transcript.delta" for d in delivered),2)
         with self.agent.store() as db:
             rows=db.execute("SELECT event,role,body FROM agent_private_captions ORDER BY rowid").fetchall()
@@ -66,10 +70,91 @@ class CallMemory(IsolatedAsyncioTestCase):
         self.assertNotIn(first.delta,str(self.f.f.sent))
         self.assertNotIn(draft.delta,str(self.f.f.sent))
 
+    async def test_direct_auth_receipt_and_unknown_disposal(self):
+        grant=self.f.reserve()
+        grant.dispatch()
+        grant.settle({"session_id":"direct"},final=False)
+        line=dict(type="session.input_transcript.delta",event_id="direct-line",
+                  start_ms=1,end_ms=2,delta="Direct authorized private voice")
+        with self.assertRaises(ValueError):
+            grant.remember_captions("direct",[line])
+        grant.begin_observer("direct")
+        grant.remember_captions("direct",[line])
+        grant.remember_captions("direct",[line])
+        with self.agent.store() as db:
+            self.assertNotIn(line["delta"],agent_call_memory.context(db,dict(grant._record,ticket="next-call"),keys=()))
+        grant.settle({"seconds":1},final=True)
+        grant.end_observer("direct",closed=True)
+        with self.agent.store() as db:
+            self.assertIn(line["delta"],agent_call_memory.context(db,dict(grant._record,ticket="next-call"),keys=()))
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions").fetchone()[0],1)
+        lost=self.f.reserve()
+        lost.dispatch()
+        lost.settle({"session_id":"lost"},final=False)
+        lost.begin_observer("lost")
+        lost.remember_captions("lost",[dict(line,delta="withhold on uncertain cutoff")])
+        lost.end_observer("lost",closed=False)
+        with self.agent.store() as db:
+            self.assertNotIn("withhold",agent_call_memory.context(db,dict(lost._record,ticket="next-call"),keys=()))
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions").fetchone()[0],1)
+
+    async def test_anam_browser_close_cannot_qualify_memory_or_override_terminal_usage(self):
+        from studio import agent_arrival as wire
+        sid="anam-receipt"
+        grant=self.open()
+        grant.dispatch()
+        grant.settle({"session_id":sid},final=False)
+        line=dict(type="session.input_transcript.delta",event_id="observed",start_ms=1,end_ms=20,
+                  delta="Private rendered caption")
+        with self.assertRaises(ValueError):
+            grant.remember_captions(sid,[line])
+        grant.begin_observer(sid)
+        grant.remember_captions(sid,[line])
+        self.f.outside(grant.ticket,state="ended",seconds=99)
+        self.assertEqual(agent_live.reconcile(self.agent,self.f.f.send),1)
+        with self.agent.store() as db:
+            call=db.execute("SELECT state,seconds,final FROM agent_live_calls WHERE ticket=?",(grant.ticket,)).fetchone()
+            self.assertEqual(tuple(call),("ended",None,0))
+            self.assertFalse(list(agent_call_memory.pending(db,self.agent,"Studio call")))
+        relay=agent_live_sdk._Relay(grant,None,None,set(),sid)
+        actual=SimpleNamespace(reason="close_requested",session=SimpleNamespace(id=sid),
+                               usage=SimpleNamespace(seconds=3),local_terminal=True)
+        await relay.terminal(actual)
+        with patch.object(wire,"https",return_value=self.f.f.send):
+            await relay.finish_observer()
+        with self.agent.store() as db:
+            call=db.execute("SELECT seconds,final FROM agent_live_calls WHERE ticket=?",(grant.ticket,)).fetchone()
+            self.assertEqual(tuple(call),(3,1))
+            self.assertEqual(agent_call_memory.direct_observer(db,grant.ticket)["state"],"closed")
+            _,item=next(agent_call_memory.pending(db,self.agent,"Studio call"))
+            self.assertEqual(item["text"],line["delta"])
+        self.assertNotIn(line["delta"],str(self.f.f.sent))
+
+    async def test_anam_unobserved_teardown_withholds_caption_even_if_call_is_ended(self):
+        from studio import agent_arrival as wire
+        grant=self.open()
+        sid="anam-unknown"
+        grant.dispatch()
+        grant.settle({"session_id":sid},final=False)
+        grant.begin_observer(sid)
+        grant.remember_captions(sid,[dict(type="session.input_transcript.delta",event_id="seen",
+             start_ms=1,end_ms=20,delta="Unqualified local renderer caption")])
+        self.f.outside(grant.ticket,state="ended",seconds=5)
+        relay=agent_live_sdk._Relay(grant,None,None,set(),sid)
+        await relay.terminal(SimpleNamespace(reason="close_requested",session=SimpleNamespace(id=sid),
+                                             local_terminal=False))
+        with patch.object(wire,"https",return_value=self.f.f.send):
+            await relay.finish_observer()
+        with self.agent.store() as db:
+            self.assertFalse(list(agent_call_memory.pending(db,self.agent,"Studio call")))
+            self.assertEqual(agent_call_memory.direct_observer(db,grant.ticket)["state"],"unknown")
+            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE ticket=?",(grant.ticket,)).fetchone())
+
     async def test_bound_caption_receipt_and_scope(self):
         grant=self.open()
         grant.dispatch()
         grant.settle({"session_id":"exact"},final=False)
+        grant.begin_observer("exact")
         line=dict(type="session.input_transcript.delta",event_id="private-line",
                   start_ms=0,end_ms=1,delta="Original authorized private voice.")
         with self.assertRaises(ValueError):
@@ -79,6 +164,7 @@ class CallMemory(IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             grant.remember_captions("exact",[dict(line,delta="Changed event")])
         grant.settle({"seconds":1},final=True)
+        grant.end_observer("exact",closed=True)
         with self.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions").fetchone()[0],1)
         # A new placement/signature would not inherit the old local captions.
@@ -232,12 +318,16 @@ class CallMemory(IsolatedAsyncioTestCase):
             grant.dispatch()
             sid=f"caption-session-{i}"
             grant.settle({"session_id":sid},final=False)
+            if channel=="Studio call":
+                grant.begin_observer(sid)
             line=dict(type="session.input_transcript.delta",event_id="same",
                       start_ms=0,end_ms=100,delta=channel+" local caption Atlas")
             grant.remember_captions(sid,[line])
             with self.agent.store() as db:
                 self.assertEqual(list(agent_call_memory.pending(db,self.agent,channel)),[])
             grant.settle({"seconds":1},final=True)
+            if channel=="Studio call":
+                grant.end_observer(sid,closed=True)
             grants.append((grant,sid,line))
         with self.agent.store(write=True) as db:
             pages=list(attention._pages(db,self.agent,dict(observation_sources=["studio_calls","meet_calls"])))
@@ -279,10 +369,12 @@ class CallMemory(IsolatedAsyncioTestCase):
         grant=self.open()
         grant.dispatch()
         grant.settle({"session_id":"quiet-call"},final=False)
+        grant.begin_observer("quiet-call")
         caption=dict(type="session.input_transcript.delta",event_id="one",start_ms=0,end_ms=10,
                      delta="For Orion releases compare the manifest.")
         grant.remember_captions("quiet-call",[caption])
         grant.settle({"seconds":1},final=True)
+        grant.end_observer("quiet-call",closed=True)
         def decide(route,prompt,**kw):
             body=json.loads(prompt)
             row,=body["local_observations"]

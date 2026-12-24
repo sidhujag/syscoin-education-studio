@@ -47,6 +47,7 @@
 !studio/agent_mail_log.py
 !studio/agent_mail_media.py
 !studio/agent_mail_outbox.py
+!studio/agent_mailbox.py
 !studio/agent_managed.py
 !studio/agent_memory.py
 !studio/agent_memory_mail.py
@@ -93,6 +94,7 @@
 !studio/agent_worker.py
 !studio/appearance_bytes.py
 !studio/call_assets.py
+!studio/client_agentmail.py
 !studio/client_agents.py
 !studio/client_anthropic.py
 !studio/client_botsinbox.py
@@ -104,6 +106,7 @@
 !studio/client_json.py
 !studio/client_live.py
 !studio/client_mail.py
+!studio/client_mail_send.py
 !studio/client_media.py
 !studio/client_peer_numeric.py
 !studio/client_provider.py

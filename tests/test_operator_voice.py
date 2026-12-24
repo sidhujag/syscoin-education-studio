@@ -40,9 +40,13 @@ class OperatorVoice(TestCase):
         self.enterContext(patch.object(self.operator,"private",side_effect=self.private))
         self.enterContext(patch.object(self.operator,"meeting",side_effect=self.meeting))
 
+    def worker_consent(self,enabled=None,agent=None,**kwargs):
+        return self.fixture.consent(enabled,agent,worker=True,meet=True,**kwargs)
+
     def private(self,identity,profile,sdp):
         self.assertEqual(identity,voice.preflight(self.service,identity.ticket))
         self.assertEqual(identity.channel,"Studio call")
+        self.assertEqual(identity.route,self.operator.WORKER)
         self.assertEqual(profile["delegation"]["responses"]["model"],"")
         self.assertEqual(sdp,"v=0\r\nm=audio 9")
         return Item(session=Item(id="operator_live"),transport=Item(type="webrtc",sdp="v=0\r\nm=audio 8"))
@@ -54,7 +58,7 @@ class OperatorVoice(TestCase):
     def test_owner_start_without_hosted_credential_or_hosted_model(self):
         self.assertFalse(self.fixture.messages()["voice"])
         self.operator.available.assert_not_called()
-        self.assertTrue(self.fixture.consent(True)["enabled"])
+        self.assertTrue(self.worker_consent(True)["enabled"])
         self.assertTrue(self.fixture.messages()["voice"])
         with self.assertRaises(ValueError):
             self.start(confirm=False)
@@ -75,12 +79,12 @@ class OperatorVoice(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body='Private paired speech.'").fetchone())
             self.assertEqual(cloud_usage.summary(db,self.team.now+4)["voice_seconds"],4)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
-        self.fixture.consent(False)
+        self.worker_consent(False)
         status=wire.call(self.team.agent,"voice",{"ticket":setup.PRIVATE},self.team.exchange)
         self.assertEqual(status["result"],dict(state="ended",seconds=4,final=True))
 
     def test_no_shared_service_no_operator_spend(self):
-        self.fixture.consent(True)
+        self.worker_consent(True)
         with patch.dict(os.environ,STUDIO_SHARED_VOICE="0"):
             self.assertFalse(self.fixture.messages()["voice"])
             with self.assertRaises(ValueError):
@@ -93,13 +97,13 @@ class OperatorVoice(TestCase):
         t.call(t.decision())
         first=wire.call(one,"status",{},t.exchange)["member"]
         with self.assertRaises(ValueError):
-            self.fixture.consent(True,one)
+            self.worker_consent(True,one)
         with self.assertRaises(ValueError):
-            self.fixture.consent(True,one,approver=two)
-        offered=wire.call(one,"voice",{},t.exchange)["result"]
+            self.worker_consent(True,one,approver=two)
+        offered=wire.call(one,"voice",dict(worker=True,meet=True),t.exchange)["result"]
         with self.assertRaises(store.Conflict):
-            wire.call(one,"voice",dict(enabled=True,scope=offered["scope"],revision=0),t.exchange)
-        grant=self.fixture.consent(True,one,approver=t.agent)
+            wire.call(one,"voice",dict(enabled=True,scope=offered["scope"],revision=0,worker=True,meet=True),t.exchange)
+        grant=self.worker_consent(True,one,approver=t.agent)
         self.assertTrue(grant["enabled"])
         payload=t.sent[-1]["data"]
         self.assertEqual(payload["approval"]["identity"],one.identity)
@@ -107,14 +111,14 @@ class OperatorVoice(TestCase):
         self.assertTrue(self.fixture.messages(first)["voice"])
         # Re-sign the outer envelope as a different valid worker. Neither
         # the earlier counter-signature nor a newly approved seat can move.
-        second=wire.call(two,"voice",{},t.exchange)["result"]
+        second=wire.call(two,"voice",dict(worker=True,meet=True),t.exchange)["result"]
         with self.assertRaises(store.Conflict):
             wire.call(two,"voice",dict(payload,scope=second["scope"]),t.exchange)
-        self.assertFalse(self.fixture.consent(False,one)["enabled"])
+        self.assertFalse(self.worker_consent(False,one)["enabled"])
         with self.assertRaises(store.Conflict):
             wire.call(one,"voice",dict(payload,revision=2),t.exchange)
-        self.assertFalse(self.fixture.consent(True,one,approver=t.agent,initial=True)["enabled"])
-        self.assertTrue(self.fixture.consent(True,one,approver=t.agent)["enabled"])
+        self.assertFalse(self.worker_consent(True,one,approver=t.agent,initial=True)["enabled"])
+        self.assertTrue(self.worker_consent(True,one,approver=t.agent)["enabled"])
         self.start(first)
         binding=self.operator.private.call_args.args[0]
         self.assertEqual((binding.actor,binding.pin[1]),(first,3))
@@ -124,8 +128,8 @@ class OperatorVoice(TestCase):
         other=t.submit("Ben")
         t.call(t.decision())
         wire.call(other,"status",{},t.exchange)
-        self.fixture.consent(True,other,approver=t.agent)
-        self.fixture.consent(True)
+        self.worker_consent(True,other,approver=t.agent)
+        self.worker_consent(True)
         self.start()
         voice.process(self.service,setup.PRIVATE,dict(seconds=5))
         voice.end(self.service,setup.PRIVATE)
@@ -138,7 +142,7 @@ class OperatorVoice(TestCase):
     def test_prior_vault_receipt_is_never_an_operator_receipt(self):
         # Preserve a historical non-operator receipt without opening a new
         # central provider call just to construct the old fixture.
-        self.fixture.consent(True)
+        self.worker_consent(True)
         voice.reserve(self.service,setup.ACTOR,"another_operator_ticket")
         with self.team.db() as db:
             pin=org_voice_access._grant(db,setup.ACTOR,self.service.config.deployment)
@@ -153,18 +157,18 @@ class OperatorVoice(TestCase):
     def test_operator_consent_cannot_revert_to_configured_vault_or_another_host(self):
         self.fixture.configured=True
         self.service.config.model="studio-paid"
-        self.fixture.consent(True)
+        self.worker_consent(True)
         with patch.dict(os.environ,STUDIO_LIVE_OPERATOR=""):
             self.assertFalse(self.fixture.messages()["voice"])
             with self.assertRaises(ValueError):
                 self.start()
         with patch.object(self.operator,"route",return_value="a-different-host"):
-            self.assertEqual(self.fixture.consent()["state"],"stale")
+            self.assertEqual(self.worker_consent()["state"],"stale")
             with self.assertRaises(ValueError):
                 self.start()
         with patch.object(self.operator,"route",self.actual_route):
             self.assertEqual(self.operator.route(),"unavailable")
-            self.assertEqual(self.fixture.consent(True)["state"],"unavailable")
+            self.assertEqual(self.worker_consent(True)["state"],"unavailable")
             self.assertFalse(self.fixture.messages()["voice"])
             with self.assertRaises(ValueError):
                 self.start()
@@ -174,24 +178,22 @@ class OperatorVoice(TestCase):
         self.fixture.configured=True
         self.service.config.model="hosted-model"
         with patch.dict(os.environ,STUDIO_LIVE_OPERATOR=""):
-            self.assertEqual(self.fixture.consent(True)["state"],"unavailable")
+            self.assertEqual(self.worker_consent(True)["state"],"unavailable")
             self.assertFalse(self.fixture.messages()["voice"])
             with self.assertRaises(ValueError):
                 self.start()
         self.assertFalse(self.fixture.messages()["voice"])
-        self.fixture.consent(True)
+        self.worker_consent(True)
         self.start()
         self.operator.private.assert_called_once()
 
     def test_unavailable_or_wrong_operator_never_falls_back(self):
         self.fixture.configured=True
         self.service.config.model="unused"
-        self.fixture.consent(True)
+        self.worker_consent(True)
+        # The worker route never probes the paired SSH host for private audio.
         self.operator.available.return_value=False
-        self.assertFalse(self.fixture.messages()["voice"])
-        with self.assertRaises(ValueError):
-            self.start()
-        self.operator.available.return_value=True
+        self.assertTrue(self.fixture.messages()["voice"])
         self.operator.binding.side_effect=None
         self.operator.binding.return_value="wrong transport"
         with self.assertRaises(RuntimeError):
@@ -199,7 +201,7 @@ class OperatorVoice(TestCase):
         self.operator.private.assert_not_called()
 
     def test_lost_live_reply_keeps_pending_expense_and_never_resends(self):
-        self.fixture.consent(True)
+        self.worker_consent(True)
         self.operator.private.side_effect=TimeoutError("simulated receipt loss")
         with self.assertRaises(RuntimeError):
             self.start()
@@ -212,7 +214,7 @@ class OperatorVoice(TestCase):
             self.assertEqual(cloud_usage.summary(db,self.team.now)["voice_unreported"],1)
 
     def test_explicit_operator_refusal_releases_only_its_pending_receipt(self):
-        self.fixture.consent(True)
+        self.worker_consent(True)
         self.operator.private.side_effect=self.operator.Refused("definite")
         with self.assertRaises(RuntimeError):
             self.start()
@@ -223,14 +225,14 @@ class OperatorVoice(TestCase):
             self.assertEqual(cloud_usage.summary(db,self.team.now)["voice_unreported"],0)
 
     def test_dispatch_marker_is_single_use_even_after_reopen(self):
-        self.fixture.consent(True)
+        self.worker_consent(True)
         voice.reserve(self.service,setup.ACTOR,setup.PRIVATE)
         identity=voice.credential(self.service,setup.PRIVATE)
         self.assertEqual(identity,voice.preflight(self.service,setup.PRIVATE,admitted=True))
         self.assertEqual(identity,voice.preflight(self.service,setup.PRIVATE))
         with self.assertRaises(store.Conflict):
             voice.preflight(self.service,setup.PRIVATE,admitted=True)
-        self.fixture.consent(False)
+        self.worker_consent(False)
         with self.assertRaises(store.Conflict):
             voice.preflight(self.service,setup.PRIVATE)
 

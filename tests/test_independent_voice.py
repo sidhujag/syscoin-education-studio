@@ -73,7 +73,7 @@ class IndependentVoice(TestCase):
         return visit
 
     def private(self):
-        self.consent(True)
+        self.consent(True,worker=True,meet=True)
         profile,_=voice.reserve(self.service,ACTOR,PRIVATE,screen=True)
         voice.preflight(self.service,PRIVATE,admitted=True)
         voice.mark_live(self.service,PRIVATE,"live_private")
@@ -96,7 +96,7 @@ class IndependentVoice(TestCase):
             voice.reserve(self.service,ACTOR,PRIVATE)
         with patch.dict(os.environ,STUDIO_SHARED_VOICE="true"):
             self.assertEqual(self.consent(True)["state"],"unavailable")
-        self.assertEqual(self.consent(True)["revision"],1)
+        self.assertEqual(self.consent(True,worker=True,meet=True)["revision"],1)
         self.assertTrue(self.messages()["voice"])
         self.assertNotIn("preferences",self.messages())
         with patch.dict(os.environ,STUDIO_SHARED_VOICE=""):
@@ -108,7 +108,7 @@ class IndependentVoice(TestCase):
         voice.reserve(self.service,ACTOR,PRIVATE)
         binding=voice.credential(self.service,PRIVATE)
         self.assertIsInstance(binding,cloud_operator_live.Binding)
-        self.assertEqual((binding.actor,binding.route),(ACTOR,"independent-test-operator"))
+        self.assertEqual((binding.actor,binding.route),(ACTOR,cloud_operator_live.WORKER))
         self.service.vault.for_sector.assert_not_called()
 
     def test_cli_defaults_to_status_and_first_placement_does_not_reset_a_withdrawal(self):
@@ -161,11 +161,11 @@ class IndependentVoice(TestCase):
         self.assertEqual(self.consent(True,other,initial=True,approver=t.agent)["state"],"stale")
         with self.assertRaises(store.Conflict):
             agent_arrival.call(t.agent,"voice",dict(enabled=True,scope=offered["scope"],revision=1),t.exchange)
-        self.assertTrue(self.consent(True,other,approver=t.agent)["enabled"])
+        self.assertTrue(self.consent(True,other,worker=True,meet=True,approver=t.agent)["enabled"])
         voice.reserve(self.service,actor,PRIVATE)
         binding=voice.credential(self.service,PRIVATE)
         self.assertIsInstance(binding,cloud_operator_live.Binding)
-        self.assertEqual((binding.actor,binding.route),(actor,"independent-test-operator"))
+        self.assertEqual((binding.actor,binding.route),(actor,cloud_operator_live.WORKER))
         self.service.vault.for_sector.assert_not_called()
         with t.db() as db:
             self.assertEqual(db.execute("SELECT sector FROM org_calls").fetchone()[0],store.member(db,actor)["sector"])
@@ -203,11 +203,11 @@ class IndependentVoice(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_early_and_late_withdrawal_cannot_revive_a_ticket(self):
-        self.consent(True)
+        self.consent(True,worker=True,meet=True)
         voice.reserve(self.service,ACTOR,PRIVATE)
         voice.preflight(self.service,PRIVATE,admitted=True)
         self.consent(False)
-        self.consent(True)
+        self.consent(True,worker=True,meet=True)
         with self.assertRaises(store.Conflict):
             voice.mark_live(self.service,PRIVATE,"late")
         voice.end(self.service,PRIVATE,failed=True)
@@ -215,7 +215,7 @@ class IndependentVoice(TestCase):
         voice.reserve(self.service,ACTOR,second)
         voice.mark_live(self.service,second,"live")
         self.consent(False)
-        self.consent(True)
+        self.consent(True,worker=True,meet=True)
         self.team.now+=2
         result=voice.process(self.service,second,dict(seconds=2,lines=[line("Late")],tools=[tool("leave_call")]))
         self.assertEqual(result,dict(saved=0,events=[],leaving=True))
@@ -258,7 +258,7 @@ class IndependentVoice(TestCase):
         receipt=voice.process(self.service,PRIVATE,dict(tools=[tool("studio_work",request=text)]))
         self.assertNotIn("message_id",receipt)
         self.consent(False)
-        self.consent(True)
+        self.consent(True,worker=True,meet=True)
         self.assertTrue(voice.process(self.service,PRIVATE,dict(lines=[line(text)]))["leaving"])
         self.assertFalse(self.messages()["items"])
 
@@ -309,7 +309,7 @@ class IndependentVoice(TestCase):
         self.assertEqual(guide._current(msg),("owner","Please ask for my view."))
         voice.process(self.service,visit.ticket,dict(seconds=4),meeting=True)
         self.consent(False)
-        self.consent(True)
+        self.consent(True,worker=True,meet=True)
         self.assertFalse(guide._current(msg))
         self.assertFalse(guide._claim())
         record=dict(seconds=7,tools=[tool("studio_status",refresh_servers=True)],lines=[line("Late")])

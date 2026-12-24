@@ -1,6 +1,6 @@
 """One socket, one enrolled agent, one signed Studio WebRTC request. No network."""
 import asyncio
-from contextlib import nullcontext
+from contextlib import nullcontext, asynccontextmanager
 from dataclasses import replace
 import os
 from threading import Event
@@ -31,7 +31,19 @@ class Calls(TestCase):
         sdk.create.return_value = SimpleNamespace(session=SimpleNamespace(id="session_7",model=client_live.MODEL),
             transport=SimpleNamespace(type="webrtc",sdp=ANSWER))
         self.api = self.enterContext(patch.object(client_live,"sdk",return_value=nullcontext(sdk)))
-        self.side = self.enterContext(patch.object(agent_live_sdk, "_personalize"))
+        @asynccontextmanager
+        async def sideband(grant,session):
+            class Socket:
+                async def recv(self):
+                    return SimpleNamespace(type="session.thinking.appended",client_event_id=self.hint)
+                async def send(self,packet):
+                    self.hint=packet.get("event_id")
+                async def __aiter__(self):
+                    yield SimpleNamespace(type="session.closed",session=SimpleNamespace(id=session),
+                                          reason="remote_hangup",usage=SimpleNamespace(seconds=2))
+            yield Socket()
+        self.side = self.enterContext(patch.object(agent_live_sdk, "_sideband",sideband))
+        self.enterContext(patch.object(wire,"https",return_value=self.f.send))
         self.link = client_stream.snapshot(self.f.agent)
         self.name = hire.PARENT
         self.receiver = agent_call.receiver(None, live.ROUTE)
@@ -311,12 +323,14 @@ class WorkerSocket(TestCase):
         with patch.object(workers.hire,"NOW",p.call.clock):
             workers.agent_live.reconcile(p.f.agent,p.f.send)
         with p.f.agent.store() as db:
-            self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls").fetchone()),(2,1))
+            # This fixture closes the worker socket at SDP handoff without a
+            # trusted provider terminal. The browser's usage is not proof.
+            self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls").fetchone()),(None,0))
+            self.assertEqual(db.execute("SELECT state FROM agent_direct_observers").fetchone()[0],"unknown")
         p.ask("What did we agree to for the compiler?")
         packet=p.reply("Check the Juniper build.")
-        # The legacy browser-direct audio-only path does not archive captions
-        # in the actor slot. Explicit shared DM and original private local
-        # reflections remain available without importing that call's speech.
+        # An interrupted unqualified observer cannot expose browser-supplied
+        # captions. Explicit shared DM and private local reflections remain.
         for private in (workers.SPOKEN,workers.SPOKEN_REPLY):
             self.assertNotIn(private,str(packet))
         self.assertIn(workers.PROFILE,str(packet))

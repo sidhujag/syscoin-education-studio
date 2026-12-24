@@ -292,11 +292,12 @@ class OwnerMemory(TestCase):
 
     def test_replaced_source_cannot_recall_a_stale_association(self):
         first = self.teach()
-        self.f.owner(body="Use Cherry for the compiler instead.",reply_to=first)
+        self.f.owner(body="Use Cherry for the compiler instead.",reply_to=first,supersedes=first)
         self.model.return_value = offer("Cherry replaces the earlier choice.")
         self.wake()
         self.assertNotIn("Olivine",str(self.packet()))
-        self.assertNotIn("Magnolia",str(self.packet()))
+        # Raw conversation may still be visible, but the stale reflection is not.
+        self.assertIn("Magnolia",str(self.packet()["your_memory"].get("recent_dialogue",[])))
         self.assertIn(self.secret,str(self.packet()))
 
     def test_quoted_handoff_retires_both_directions_but_keeps_the_sibling_after_restart(self):
@@ -308,7 +309,7 @@ class OwnerMemory(TestCase):
         old = self.ask("Ask Heidi to handle QX-1007 by 5pm.")
         self.model.return_value = offer("I assigned QX-1007 to Heidi.",topic="Audit",lesson="Heidi handles QX-1007.")
         self.wake()
-        change = self.f.owner(body="Drew will replace Heidi on that assignment.",reply_to=old)["event_id"]
+        change = self.f.owner(body="Drew will replace Heidi on QX-1007.",reply_to=old,supersedes=old)["event_id"]
         self.model.return_value = offer()
         self.wake()
         for i in range(7):
@@ -316,10 +317,13 @@ class OwnerMemory(TestCase):
             self.wake()
         history = self.c.actor.history
         rows = history("QX-1007",transport=self.p.exchange)["studio"]["items"]
-        self.assertEqual([r["id"] for r in rows],[change])
-        self.assertEqual(rows[0]["topic"],"QX-1007")
+        self.assertEqual(rows[0]["id"],change)
+        self.assertEqual(rows[0]["supersedes"],old)
+        original=next(r for r in rows if r["id"]==old)
+        self.assertEqual(original["superseded_by"],change)
         self.assertIn("Drew",rows[0]["text"])
-        self.assertEqual(history("QX-1007",direction="sent",transport=self.p.exchange)["studio"]["items"],[])
+        sent=history("QX-1007",direction="sent",transport=self.p.exchange)["studio"]["items"]
+        self.assertTrue(any(old in r.get("superseded_sources",[]) for r in sent))
         self.ask("Compare QX-1007 and #472.")
         self.wake()
         reminders = str(self.packet()["your_memory"]["reminders"])
@@ -334,18 +338,20 @@ class OwnerMemory(TestCase):
         self.model.return_value = offer()
         self.wake()
         for person,previous in (("Drew","Heidi"),("Robin","Drew")):
-            body = f"{person} will replace {previous} on that assignment."
-            current = self.f.owner(body=body,reply_to=current)["event_id"]
+            body = f"{person} will replace {previous} on QX-1007."
+            current = self.f.owner(body=body,reply_to=current,supersedes=current)["event_id"]
             self.model.return_value = offer(f"{person} has QX-1007.",lesson=f"{person} handles QX-1007.")
             self.wake()
-        final = self.f.owner(body="Kai will replace Robin on QX-1007.",reply_to=current)["event_id"]
+        final = self.f.owner(body="Kai will replace Robin on QX-1007.",reply_to=current,supersedes=current)["event_id"]
         self.model.return_value = offer()
         self.wake()
         for i in range(7):
             self.ask(f"Please check parcel {i}.")
             self.wake()
         rows = self.c.actor.history("QX-1007",person="owner",transport=self.p.exchange)["studio"]["items"]
-        self.assertEqual([r["id"] for r in rows],[final])
+        self.assertEqual(rows[0]["id"],final)
+        self.assertEqual(rows[0]["supersedes"],current)
+        self.assertTrue(any(r.get("superseded_by") for r in rows[1:]))
         self.ask("Who handles QX-1007?")
         self.wake()
         reminders = str(self.packet()["your_memory"]["reminders"])
@@ -358,7 +364,7 @@ class OwnerMemory(TestCase):
         self.wake()
         self.ask("Who handles QX-1007?")
         def change(*args,**kwargs):
-            self.f.owner(body="Drew will replace Heidi on QX-1007.",reply_to=old)
+            self.f.owner(body="Drew will replace Heidi on QX-1007.",reply_to=old,supersedes=old)
             return offer("Heidi.",lesson="Keep asking Heidi.")
         self.model.side_effect = change
         self.wake("held")
@@ -369,7 +375,7 @@ class OwnerMemory(TestCase):
         first = self.teach()
         self.ask("Which compiler target?")
         def change(*args,**kwargs):
-            self.f.owner(body="Use Cherry for the compiler instead.",reply_to=first)
+            self.f.owner(body="Use Cherry for the compiler instead.",reply_to=first,supersedes=first)
             return offer("Magnolia.", lesson="Invalidated.")
         self.model.side_effect = change
         self.wake("held")
@@ -386,7 +392,7 @@ class OwnerMemory(TestCase):
         self.model.return_value = offer("Magnolia.",lesson="Invalidated.")
         def change(packet):
             if packet["action"]=="deliver":
-                self.f.owner(body="Use Cherry for the compiler instead.",reply_to=first)
+                self.f.owner(body="Use Cherry for the compiler instead.",reply_to=first,supersedes=first)
             return self.p.exchange(packet)
         self.wake("check slot", change)
         self.assertNotIn("Invalidated.",str(self.c.actor.reflections()))

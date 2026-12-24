@@ -23,6 +23,7 @@ let session, state, config, view="team", filter="", selected=null, currentUser, 
 let tick,viewRead,version=0,refreshNumber=0,pendingPost=null;
 let sessionTimer;
 let roster=new Map();
+const coordinatorId=()=>[...roster.values()].find(p=>p.rank==="coordinator")?.id;
 let messageCursor=null,pageTrail=[];
 let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
 let returnMember=null,returnChannel=null;
@@ -58,6 +59,7 @@ function syncApps(){
   const allowed=()=>!retired&&session?.apps===true&&(owner()||session.channels)&&Date.now()<session.expires_at*1000;
   if(!allowed()){
     appLoad=null;apps?.clear();apps=null;
+    $("team-find").hidden=$("profile-methods").hidden=true;
     return;
   }
   if(apps||appLoad)return;
@@ -97,6 +99,8 @@ function syncApps(){
     });
     if(channelsOnly())participant?.bindApps();
     else if(owner()){
+      $("team-find").hidden=false;
+      if(selected&&!thread)memberStatus();
       if(state)apps.changed(state.app_revision);
       if(selected&&$("messages").querySelector("article"))requestHistory();
     }
@@ -244,7 +248,7 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
     if($("detail").open)return;
     // The Work index is the same route as the workspace action, not a
     // chat-only copy of its commitments, outputs or historical reviews.
-    location.hash="activity";
+    openWorkspaceWork();
     $("workspace-work").focus({preventScroll:true});
     window.scrollTo(0,0);
   }
@@ -299,7 +303,7 @@ const learning=learningPanel({api,expires,members:()=>roster,owner:()=>owner()&&
 });
 let openSharing=false;
 const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings",
-  coordinator:()=>roster.get("coordinator")?.name,
+  coordinator:()=>roster.get(coordinatorId())?.name,
   fresh:()=>!!session&&Date.now()<expires()&&$("reauth").hidden,
   freshUntil:()=>Math.min(expires(),session?.expires_at*1000),
   settings:()=>config&&!busy&&!$("alert").dataset.offline?config:null});
@@ -721,14 +725,14 @@ function render(){
   portraits.update();
   $("welcome").hidden=!onboarding;
   $("directory").hidden=onboarding;
-  $("remote-chat").hidden=$("team-chat").hidden=onboarding||!owner()||!roster.has("coordinator");
-  const first=roster.get("coordinator");
+  $("remote-chat").hidden=$("team-chat").hidden=onboarding||!owner()||!coordinatorId();
+  const first=roster.get(coordinatorId());
   $("team-sharing").hidden=!first?.independent||roster.size!==1;
   text("ask-aster","Message "+(first?.name||"coordinator"));
   text("remote-chat","Chat with "+(first?.name||"coordinator"));
   if(view==="team"){
     $("root").replaceChildren(...(first?[personCard(first,"leader")]:[]));
-    $("branches").replaceChildren(...state.members.filter(p=>p.manager_id==="coordinator").map(p=>personCard(p,"lead")));
+    $("branches").replaceChildren(...state.members.filter(p=>p.manager_id===coordinatorId()).map(p=>personCard(p,"lead")));
     const occupied=new Set(state.members.map(p=>p.sector));
     const groups=[...new Set(["",...occupied,...plannedDepartments().map(d=>d.name)])];
     if(!groups.includes(filter))filter="";
@@ -757,7 +761,7 @@ function waitForSettings(){
   delete $("settings").dataset.ready;
   if($("resources").open)pool.update();
   hosting.hideInvitation();
-  text("mail-health","Inbox status unavailable.");
+  text("mail-health","Mailboxes are managed privately by each agent.");
   text("invitation-health","Invitation status unavailable.");
   text("calendar-health","Meet connector status unavailable.");
   $("heartbeat").textContent="Checking Studio service…";
@@ -794,12 +798,7 @@ function meetHealth(status,seen){
   }
 }
 function drawConnections(next){
-  const offline=next.worker_online===false;
-  const mail=next.mail;
-  if(mail)text("mail-health",!mail.linked?"No inboxes linked. Connect a provider in Resources.":
-    mail.linked+" linked · "+mail.recent+" checked in the last 5 minutes"+
-      (mail.attention?" · "+mail.attention+(mail.attention===1?" needs attention":" need attention"):"")+
-      (offline?" · Checks paused":" · Manage independent inboxes in Apps → Mail"));
+  text("mail-health","Mailboxes are managed privately by each agent.");
   text("invitation-health",invitationStatus(next.invitation_check));
   text("calendar-health",meetHealth(next.calendar?.state,next.calendar?.seen));
 }
@@ -815,7 +814,7 @@ function drawSettings(next){
     $("sharing-title").scrollIntoView({block:"start"});
   }
   $("reauth").hidden=session.fresh_until*1000>Date.now();
-  $("remote-chat").hidden=!!next.founder_pending||!roster.has("coordinator");
+  $("remote-chat").hidden=!!next.founder_pending||!coordinatorId();
   drawConnections(next);
   const offline=next.worker_online===false;
   text("heartbeat",(offline?"Studio service offline":"Studio service online")+" · "+
@@ -1098,7 +1097,14 @@ function adoptRoster(next){
     if(box.open&&!box.hidden)box.ontoggle();
   }
 }
-let returningWork;
+let returningWork,workIntent=false;
+function openWorkspaceWork(){
+  if(view==="activity"){
+    if(owner()&&session.conversations===true&&!$("task-directory").hidden)$("task-directory").open=true;
+    return;
+  }
+  workIntent=true;location.hash="activity";
+}
 function prepareWork(){
   if(!session||retired||Date.now()>=session.expires_at*1000){
     $("workspace").hidden=true;return;
@@ -1117,6 +1123,8 @@ function prepareWork(){
   learning.update(view);
   peers.update();
   tools.update(true);
+  if(workIntent&&owner()&&session.conversations===true)$("task-directory").open=true;
+  workIntent=false;
   $("activity").setAttribute("aria-busy","true");
   $("activity").classList.toggle("awaiting-knowledge",!state&&owner()&&session.conversations===true);
   if(!state)text("working-label","Activity");
@@ -1134,7 +1142,7 @@ function drawBriefing(next){
     changeProjectPage(projectPage-1);
     return;
   }
-  const coordinator=roster.get("coordinator")?.name;
+  const coordinator=roster.get(coordinatorId())?.name;
   const same=briefing&&briefingCoordinator===coordinator&&JSON.stringify(briefing)===JSON.stringify(next);
   briefingCoordinator=coordinator;
   briefing=next;
@@ -1151,7 +1159,7 @@ function drawBriefing(next){
   text("initiatives-title",projectPage===1?"Shared work items":"Shared work items · page "+projectPage);
   research.draw(next.research,next.benchmarks,next.measurements);
   drawWork(cards.slice(0,maxWork),{
-    measurements:next.measurements,memberName, elapsed, available:id=>roster.has(id),
+    measurements:next.measurements,memberName, elapsed, available:id=>roster.has(id),coordinator:coordinatorId(),
     decide:openDecision,
     storyboard:body=>api("storyboard",body),
     details:item=>api("briefing",null,"&item="+item.category.toLowerCase()+":"+item.id),
@@ -1245,7 +1253,7 @@ $("chat-more").onclick=()=>{
   if($("chat-more").dataset.older==="true"){changePage(chatPage+1);return;}
   maxChats+=12;const next=briefing;briefing=null;drawBriefing(next);
 };
-$("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect("coordinator");$("draft").focus();};
+$("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect(coordinatorId());$("draft").focus();};
 function calendarTag(value=""){
   // Copy only the exact tag from this private read. It is independent of
   // connector health and does not grant admission or start voice.
@@ -1311,6 +1319,7 @@ function invitationDetails(calendar,now,stamp,hasMeet){
 function memberStatus(){
   const p=roster.get(selected);
   portraits.show(p);
+  $("profile-methods").hidden=!(apps&&owner()&&!thread&&p);
   if(thread||!p)return clearSchedule();
   const manager=roster.get(p.manager_id);
   text("description",memberRole(p)+(manager?" · Reports to "+manager.name:"")+
@@ -1836,9 +1845,10 @@ function navigate(verified){
      !(["settings","engineering"].includes(target)&&owner()))target="team";
   if(target!==view&&!retired&&(learning.editing()||community.hasDraft()||participant?.hasDraft()||hosting.hasDraft())&&
      !confirm("Discard unsaved edits and drafts to leave this section?")){
-    history.replaceState(null,"","#"+view);
+    workIntent=false;history.replaceState(null,"","#"+view);
     return;
   }
+  if(target!=="activity")workIntent=false;
   if(target!==view)portraits.close();
   if(channelsOnly()&&target!==view)closeChannels();
   version++;
@@ -1872,11 +1882,17 @@ function readView(verified){
   refresh(verified,false,active.signal).finally(()=>{if(viewRead===active)viewRead=null;});
 }
 for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>location.hash=b.dataset.view;
+$("workspace-work").onclick=openWorkspaceWork;
+$("team-find").onclick=()=>apps?.find($("team-find"));
+$("profile-methods").onclick=()=>{
+  const p=roster.get(selected);
+  if(owner()&&!thread&&p)apps?.find($("profile-methods"),p.id,p.name);
+};
 window.addEventListener("hashchange",navigate);
 $("find").oninput=directory;
 $("work-paused").querySelector("a").onclick=()=>{openSharing=true;};
 $("team-sharing").onclick=$("setup-coordinator").onclick=()=>{
-  if(!owner()||view!=="team"||(!state?.founder_pending&&!roster.get("coordinator")?.independent))return;
+  if(!owner()||view!=="team"||(!state?.founder_pending&&!roster.get(coordinatorId())?.independent))return;
   openSharing=true;
   location.hash="settings";
 };

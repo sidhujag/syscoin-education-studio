@@ -26,7 +26,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
   const channel={id:8,title:"Infrastructure",latest:39,revision:7,updated_at:now,app_revision:1};
   const human={id:"human-"+"7".repeat(32),name:"Janet Li"};
   const user={role,apps,email:role+"@example.invalid",expires_at:now+3600,channels:role!=="owner",conversations:true};
-  const members=[{id:"coordinator",name:"Aster",role:"Coordinator",sector:"studio",independent:true},
+  const members=[{id:"coordinator",rank:"coordinator",name:"Aster",role:"Coordinator",sector:"studio",independent:true},
     {id:"eng",name:"Sam",role:"Engineer",sector:"engineering",manager_id:"coordinator",independent:true}];
   const app={id:"lab",revision:"r1",name:"Build status",provider:"Test Lab",description:"Find a build and inspect checks.",
     enabled:true,pinned:false,subscribed:false,permissions:{invoke:true,present:true,subscribe:true}};

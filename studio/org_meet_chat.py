@@ -44,20 +44,22 @@ def _connected(db,actor,now,reference,*,saving=False):
         return call
 
 
-def _private_media(db,message):
+def _private_media(db,*messages):
     """Follow only recorded quotes, answer inputs and worker references, never file contents."""
     if not org_peer_access.installed(db,"org_private_media"):
         return False
     refs=""
     if org_peer_access.installed(db,"org_arrival_references"):
         refs="UNION SELECT r.message FROM sources s JOIN org_arrival_references r ON r.report=s.id"
+    if org_peer_access.installed(db,"org_meet_context_sources"):
+        refs+=" UNION SELECT r.source FROM sources s JOIN org_meet_context_sources r ON r.report=s.id"
     return bool(db.execute(f"""WITH RECURSIVE sources(id) AS (
-        VALUES (?)
+        SELECT value FROM json_each(?)
         UNION SELECT e.reply_to FROM sources s JOIN org_events e ON e.id=s.id WHERE e.reply_to IS NOT NULL
         UNION SELECT a.message FROM sources s JOIN org_chat_answers a ON a.report=s.id
         {refs})
         SELECT 1 FROM sources s JOIN org_private_media m ON m.event=s.id LIMIT 1""",
-        (message,)).fetchone())
+        (store.compact(sorted(messages)),)).fetchone())
 
 
 def queue(db,now,actor,message,reference):
@@ -103,6 +105,73 @@ def reply(db,actor,report):
         GROUP BY e.id HAVING count(*)=count(c.call) AND count(DISTINCT c.call)=1
         AND count(DISTINCT c.reference)=1 AND v.actor=e.member_id
         AND v.status='live' AND v.expires>e.created_at""",(LIFETIME,report,actor))
+
+
+def context(db, actor, event):
+    """An owner explicitly routed this message to one exact external audience."""
+    if _installed(db):
+        return db.execute("""SELECT c.call,c.reference FROM org_meet_chat c
+            JOIN org_events e ON e.id=c.message
+            JOIN org_calls v ON v.id=c.call AND v.actor=e.peer_id
+            WHERE c.message=? AND e.member_id='owner' AND e.peer_id=?""",(event,actor)).fetchone()
+
+
+def _exposure_current(db, call, reference, ids, now):
+    # Actual exposed sources must still be visible to this exact visit.
+    # A private media/evidence hold can arrive after generation or claim.
+    if not ids:
+        return True
+    visible={r[0] for r in db.execute("""SELECT c.message FROM org_meet_chat c
+        JOIN org_events e ON e.id=c.message
+        WHERE c.call=? AND c.reference=? AND c.message IN (SELECT value FROM json_each(?))"""
+        +org_chat.replay_filter(db),(call,reference,store.compact(sorted(ids))))}
+    return (visible==set(ids) and not org_chat._held(db,now,ids)
+            and not _private_media(db,*ids))
+
+
+def restrict_reply(db, report, ids):
+    """Retain actual exposed context only as an automatic-delivery boundary."""
+    if not ids or not _installed(db):
+        return
+    row=db.execute("""SELECT c.call,c.reference,e.created_at FROM org_meet_chat c
+        JOIN org_events e ON e.id=c.message WHERE c.message=? AND c.sent IS NULL""",(report,)).fetchone()
+    if not row:
+        return
+    if not _exposure_current(db,row["call"],row["reference"],ids,row["created_at"]):
+        db.execute("DELETE FROM org_meet_chat WHERE message=? AND sent IS NULL",(report,))
+        return
+    from . import org_chat_sources
+    amended=org_chat_sources.replaced(db,ids)
+    db.execute("""CREATE TABLE IF NOT EXISTS org_meet_context_sources(
+        report INTEGER NOT NULL REFERENCES org_meet_chat(message) ON DELETE CASCADE,
+        source INTEGER NOT NULL REFERENCES org_events(id), amended INTEGER NOT NULL,
+        PRIMARY KEY(report,source)) WITHOUT ROWID""")
+    db.executemany("INSERT INTO org_meet_context_sources VALUES(?,?,?)",
+                   ((report,source,int(source in amended)) for source in sorted(ids)))
+
+
+def _exposure_unchanged(db,row,message,now):
+    if not org_peer_access.installed(db,"org_meet_context_sources"):
+        return True
+    # Earlier answers can themselves have opened sources no longer in the
+    # bounded prompt window. Follow recorded exposure, not inferred facts.
+    # UNION deduplicates each source/snapshot, including conflicting snapshots.
+    sources={tuple(r) for r in db.execute("""WITH RECURSIVE exposure(source,amended) AS (
+        SELECT source,amended FROM org_meet_context_sources WHERE report=?
+        UNION SELECT r.source,r.amended FROM exposure e
+              JOIN org_meet_context_sources r ON r.report=e.source)
+        SELECT source,amended FROM exposure""",(message,))}
+    from . import org_chat_sources
+    ids={source for source,_ in sources}
+    amended=org_chat_sources.replaced(db,ids)
+    return (_exposure_current(db,row["call"],row["reference"],ids,now)
+            and all(bool(snapshot)==(source in amended) for source,snapshot in sources))
+
+
+def context_current(db,call,reference,message,now):
+    """An invalidated answer is private history, not ambient live context."""
+    return (not _private_media(db,message)
+            and _exposure_unchanged(db,dict(call=call,reference=reference),message,now))
 
 
 def offer(db,actor,now,sources,info):
@@ -230,7 +299,7 @@ def current(db,invite,message,now):
     if (row and (call:=_visit(db,invite.actor,now,row["reference"]))
             and call["id"]==row["call"] and message not in org_chat._held(db,now,[message])):
         # An answer's private sources can be recorded after the queue entry.
-        if _private_media(db,message):
+        if _private_media(db,message) or not _exposure_unchanged(db,row,message,now):
             return
         # A signed worker binds earlier sources after queuing its reply.
         # The owner can still get that answer privately. It is context for

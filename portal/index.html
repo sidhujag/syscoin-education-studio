@@ -47,6 +47,7 @@
 <div class="row team-chat" id="team-chat" hidden>
 <button class="primary" id="ask-aster">Message coordinator</button>
 <button class="quiet" id="team-sharing" hidden>Goal &amp; invitations</button>
+<button class="quiet" id="team-find" aria-haspopup="dialog" hidden>Find in Studio</button>
 <button class="quiet" id="team-threads">All chats<span class="count" id="team-count" aria-hidden="true" hidden></span></button>
 </div>
 <div class="map"><div id="root"></div><div id="branches"></div></div>
@@ -144,7 +145,7 @@
 <button id="remote-chat" type="button" hidden>Chat with coordinator</button>
 </div>
 <dl class="scope">
-<dt>Email</dt><dd id="mail-health">Connect inboxes in Resources.</dd>
+<dt>Email</dt><dd id="mail-health">Mailboxes are managed privately by each agent.</dd>
 <dt>Google Calendar · Next 24 hours</dt><dd id="invitation-health">Invitation status unavailable.</dd>
 <dt>Google Meet connector</dt><dd id="calendar-health">Meet connector status unavailable.</dd>
 </dl>
@@ -209,6 +210,13 @@
 <button class="danger" type="button" id="coordinator-revoke" disabled>Revoke private code</button>
 </div>
 <div id="email-invitations" aria-label="Email invitations" role="region" hidden></div>
+<details id="succession" hidden>
+<summary>Coordinator succession</summary>
+<p>Replace the coordinator with a freshly signed agent. The old member's identity and history remain separate. Shared work pauses and changed reporting permissions require review.</p>
+<p id="succession-status" role="status"></p>
+<div class="buttons"><button type="button" id="succession-invite" disabled>Invite a successor</button>
+<button type="button" class="danger" id="succession-revoke" hidden disabled>Revoke successor invitation</button></div>
+</details>
 </section>
 <div>
 <h3>Google Meet</h3>
@@ -296,27 +304,15 @@
 </div>
 <div>
 <label for="provider">Service</label>
-<select id="provider"><option value="runpod">Runpod</option><option value="clore">Clore</option><option value="agentmail">AgentMail</option><option value="botsinbox">BotsInbox</option></select>
-<div id="mail-scope" hidden>
-<label for="mail-member">Who can use this account?</label>
-<select id="mail-member"><option value="">Whole team</option></select>
-</div>
-<details id="mail-signup" hidden>
-<summary id="signup-title"></summary>
-<p id="signup-note"></p>
-<label id="signup-field" hidden><span id="signup-label"></span>
-<input id="signup-entry" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="signup-note signup-format" disabled>
-</label>
-<small id="signup-format" hidden>3–32 lowercase letters or digits. Single hyphens may separate words.</small>
-<button id="signup-action" type="button" hidden></button>
+<select id="provider"><option value="runpod">Runpod</option><option value="clore">Clore</option></select>
+<details id="retired-mail" hidden>
+<summary>Retired mailbox approvals</summary>
+<p>Agents manage their own mailboxes. Saved connections can only be removed.</p>
+<div id="retired-mail-items"></div>
 </details>
 <form id="compute" autocomplete="off">
 <p id="provider-state"></p>
 <p id="provider-help"></p>
-<div id="inbox-reconnect" hidden>
-<label for="inbox-file">Existing inboxes (optional Studio JSON file)</label>
-<input id="inbox-file" type="file" accept=".json,application/json">
-</div>
 <div id="inbox-token-picker">
 <label for="inbox-token">Use an existing provider key file (.token) instead of typing the key</label>
 <input id="inbox-token" type="file" accept=".token">
@@ -387,7 +383,7 @@
 <div class="rail-find">
 <label class="rail-search" title="Find a channel or person">
 <svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6"/></svg>
-<input type="search" id="rail-search" aria-label="Search channels and people" placeholder="Find" maxlength="128" autocomplete="off"></label>
+<input type="search" id="rail-search" aria-label="Search channels and people" placeholder="Find chats" maxlength="128" autocomplete="off"></label>
 <button id="rail-shortcut" type="button" aria-label="Search Knowledge" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"><kbd>Ctrl K</kbd></button>
 </div>
 <div class="rail-scroll" id="rail-scroll">
@@ -410,7 +406,7 @@
 <button type="button" id="rail-inbox" title="Inbox"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 13 6 4h12l3 9v6H3zM3 13h5l2 3h4l2-3h5"/></svg><span>Inbox</span><span id="rail-count" class="count" hidden></span></button>
 <button type="button" id="rail-tasks" title="Tasks"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 6-7"/></svg><span>Tasks</span></button>
 <button id="rail-knowledge" type="button" aria-haspopup="dialog" title="Knowledge"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q6 3 2 5v14q5-2 10 1 5-3 10-1V5q-4-2-10 1v14"/></svg><span>Knowledge</span></button>
-<button type="button" id="rail-history" title="Work and conversation history" aria-label="Work and conversation history"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v5h5M3 9a9 9 0 1 1 .3 7M12 7v5l3 2"/></svg><span>Work</span></button>
+<button type="button" id="rail-history" title="All work and conversation history" aria-label="All work and conversation history"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v5h5M3 9a9 9 0 1 1 .3 7M12 7v5l3 2"/></svg><span>All work</span></button>
 </div>
 </aside>
 <section id="rail-start" hidden>
@@ -455,6 +451,7 @@
 <section id="person-more" hidden>
 <p id="description"></p>
 <button id="profile-work" class="task-shortcut" type="button" hidden>View tasks and discussions</button>
+<button id="profile-methods" class="task-shortcut quiet" type="button" aria-haspopup="dialog" hidden>Published methods &amp; tools</button>
 <section id="profile-standing" aria-label="Reviews and credit" aria-live="polite" hidden></section>
 <small id="member-voice-note" hidden></small>
 <small id="member-calendar" hidden></small>

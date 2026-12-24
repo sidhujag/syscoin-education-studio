@@ -90,7 +90,7 @@ class Email(TestCase):
         self.assertIn("no-store",response.headers["Cache-Control"])
         self.assertNotIn(ADDRESS,response.text)
         self.assertNotIn(ENV["CLOUD_INVITE_SMTP_PASSWORD"],response.text)
-        if not body or body["action"]!="invite":
+        if not body or body["action"] not in ("invite","succession_invite"):
             self.assertNotIn("join1_",response.text)
         return response.json()
 

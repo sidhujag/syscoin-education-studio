@@ -57,7 +57,9 @@ def _contract(cards):
 
 def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, preview=False):
     """Dynamic, like the price forecast. Only new requests can see new memories."""
-    if not memory.settings(db):
+    if getattr(decision,"local_reply_ids",()) or not memory.settings(db):
+        # An offered external reply may see only the exact screened email,
+        # not the profile, notebook, other conversations or remembered costs.
         return prompt, instructions, schema, None
     if not preview:
         memory.compact(db, now)

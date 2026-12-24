@@ -5,6 +5,7 @@ submission. A brief never creates a Studio run, schedules a desk or authorizes
 delivery. All mutations share the organization transaction and receipt.
 """
 
+from . import org_roster
 from . import org_projects as projects, org_store as store
 
 SCHEMA = """
@@ -65,7 +66,7 @@ def brief(db, key):
 def _heads(db):
     return {row["sector"]: row["id"] for row in db.execute("""
             SELECT id,sector FROM org_members WHERE active=1 AND rank='manager'
-            AND parent_id='coordinator' AND sector IN ('engineering','marketing')""")}
+            AND parent_id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') AND sector IN ('engineering','marketing')""")}
 
 
 _UNAVAILABLE = "The investigation is unavailable. Attach current evidence."
@@ -100,15 +101,15 @@ def evidence_issue(db, now, row):
 
 def _record_local(db, now, row):
     """Record the coordinator's decision only. No owner update, permission, notification or export."""
-    if (row["phase"]!="owner" or row["status"]!="done" or row["last_author"]!="coordinator"
+    if (row["phase"]!="owner" or row["status"]!="done" or not db.execute("SELECT 1 FROM org_members WHERE rank='coordinator' AND id=?", (row["last_author"],)).fetchone()
             or row["updated_at"]>now or row["work_id"]!=(row["marketing_work"] or row["engineering_work"])):
         return 0
     key, revision = row["project_id"], row["revision"]
     if not db.execute("""SELECT 1 FROM org_project_updates u WHERE project_id=? AND id=?
-                  AND kind='update' AND manager_id='coordinator' AND member_id='coordinator'
+                  AND kind='update' AND manager_id=? AND member_id=?
                   AND status='done' AND work_id IS NULL AND created_at<=?
                   AND NOT EXISTS(SELECT 1 FROM org_brief_local_reviews WHERE revision=u.id)""",
-                  (key,revision,now)).fetchone():
+                  (key,revision,row["last_author"],row["last_author"],now)).fetchone():
         return 0
     # A final review has no attachment of its own. Check each actual submission
     # by the corresponding team, in order, before pinning its immutable work ID.
@@ -122,7 +123,7 @@ def _record_local(db, now, row):
         entry = db.execute("""SELECT u.id,w.id AS work,w.kind,w.source_code!='' AS code
                     FROM org_project_updates u JOIN org_work w ON w.id=u.work_id AND w.member_id=u.member_id
                     JOIN org_members m ON m.id=u.member_id
-                    WHERE u.project_id=? AND u.id<? AND u.kind='update' AND u.manager_id='coordinator'
+                    WHERE u.project_id=? AND u.id<? AND u.kind='update' AND u.manager_id IN (SELECT id FROM org_members WHERE rank='coordinator')
                       AND u.member_id=u.lead_id AND m.sector=? AND m.rank='manager'
                     ORDER BY u.id DESC LIMIT 1""", (key,revision,team)).fetchone()
         if (not entry or entry["work"]!=work_id or entry["id"]<=previous or entry["code"]
@@ -144,13 +145,13 @@ def delegate_local(db, now):
     if not integrated(db) or not org_decisions.enabled(db):
         return 0
     rows = db.execute(_JOIN + """ WHERE b.phase='owner' AND p.status='done'
-                         AND u.member_id='coordinator' AND NOT EXISTS
+                         AND u.member_id IN (SELECT id FROM org_members WHERE rank='coordinator') AND NOT EXISTS
                          (SELECT 1 FROM org_brief_local_reviews r WHERE r.revision=p.last_update)""")
     return sum(_record_local(db,now,row) for row in rows.fetchall())
 
 
 def _local(db, now, row, issue=None):
-    if (not row or row["phase"]!="owner" or row["status"]!="done" or row["last_author"]!="coordinator"
+    if (not row or row["phase"]!="owner" or row["status"]!="done" or not db.execute("SELECT 1 FROM org_members WHERE rank='coordinator' AND id=?", (row["last_author"],)).fetchone()
             or row["work_id"]!=(row["marketing_work"] or row["engineering_work"]) or issue):
         return None
     receipt = db.execute("""SELECT revision,engineering_work,marketing_work,accepted_at
@@ -207,13 +208,13 @@ def create(db, now, data, direct_marketing=False):
     body = store.clean(data.get("body"), 1200, "the outcome you want")
     if data.get("source_id") is not None or data.get("source_version") is not None:
         raise store.Conflict(_UNAVAILABLE)
-    if db.execute("""SELECT 1 FROM org_projects WHERE manager_id='coordinator'
+    if db.execute("""SELECT 1 FROM org_projects WHERE manager_id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator')
                   AND title=? COLLATE NOCASE""", (title,)).fetchone():
         raise store.Conflict("The coordinator already has a project with that title. Open it or choose another title.")
     # The owner has already chosen the destination of a verified PR.
     # Start that team even when Aster is busy speaking in a meeting.
     lead = _heads(db).get("marketing") if direct_marketing and track=="marketing" else None
-    key = projects.apply(db, store.member(db,"coordinator"), now,
+    key = projects.apply(db, store.member(db,org_roster.coordinator(db)), now,
                          dict(action="create",id=0,title=title,body=body,
                               status="active" if lead else "proposed",lead_id=lead or ""))
     db.execute("""INSERT INTO org_briefs_workflow(project_id,track,phase)
@@ -221,7 +222,7 @@ def create(db, now, data, direct_marketing=False):
     if lead:
         _notify(db,now,key,"owner",lead,"Prepare the requested drafts and return them to the coordinator for review.")
     else:
-        _notify(db,now,key,"owner","coordinator","Choose the first lead for this Studio brief.")
+        _notify(db,now,key,"owner",org_roster.coordinator(db),"Choose the first lead for this Studio brief.")
     return {"project_id":key}
 
 
@@ -247,7 +248,7 @@ def owner_review(db, now, data):
             raise store.Conflict(_UNAVAILABLE)
         phase = "plan"
         body = store.clean(data.get("body"),1200,"what needs to change")
-        project.update(status="proposed",lead_id="coordinator",blocker="",work_id=None)
+        project.update(status="proposed",lead_id=org_roster.coordinator(db),blocker="",work_id=None)
         db.execute("UPDATE org_projects SET work_id=NULL WHERE id=?", (key,))
         db.execute("""UPDATE org_briefs_workflow SET
                     prior_engineering=coalesce(engineering_work,prior_engineering),
@@ -261,7 +262,7 @@ def owner_review(db, now, data):
     projects._record(db,project,now,None,"update",body)
     db.execute("UPDATE org_briefs_workflow SET phase=?,recheck_at=NULL WHERE project_id=?", (phase,key))
     if phase=="plan":
-        _notify(db,now,key,"owner","coordinator","Review the requested changes and choose the next lead.")
+        _notify(db,now,key,"owner",org_roster.coordinator(db),"Review the requested changes and choose the next lead.")
     store.event(db,now,"owner","brief",row["title"],f"Project #{key}\n{body}",work_id=project["work_id"])
     return {"project_id":key,"phase":phase}
 
@@ -357,7 +358,7 @@ def advance(db, who, now, decision, work_id, row, context):
     status, lead = decision["status"], decision["lead_id"] or row["lead_id"]
     if decision["title"] and decision["title"] != row["title"]:
         raise ValueError("Keep the owner's project title.")
-    if actor == "coordinator":
+    if actor == org_roster.coordinator(db):
         if work_id:
             raise ValueError("Review the lead’s work without replacing it with your own.")
         if status == "done":
@@ -391,17 +392,17 @@ def advance(db, who, now, decision, work_id, row, context):
 
     projects._apply(db,who,now,decision,work_id)
     db.execute("UPDATE org_briefs_workflow SET phase=?,recheck_at=NULL WHERE project_id=?", (next_phase,key))
-    if actor == "coordinator" and next_phase=="owner":
+    if actor == org_roster.coordinator(db) and next_phase=="owner":
         from . import org_decisions
         if org_decisions.enabled(db):
             _record_local(db,now,brief(db,key))
-    if actor != "coordinator" and work_id:
+    if actor != org_roster.coordinator(db) and work_id:
         column = "engineering_work" if phase == "engineering" else "marketing_work"
         db.execute(f"UPDATE org_briefs_workflow SET {column}=? WHERE project_id=?", (work_id,key))
-        _notify(db,now,key,actor,"coordinator","Review the attached submission.",work_id)
-    elif actor == "coordinator" and status == "active" and lead == row["lead_id"]:
+        _notify(db,now,key,actor,org_roster.coordinator(db),"Review the attached submission.",work_id)
+    elif actor == org_roster.coordinator(db) and status == "active" and lead == row["lead_id"]:
         _notify(db,now,key,actor,lead,"The coordinator requested a revision. See the latest project update.",row["work_id"])
-    elif actor == "coordinator" and status in ("blocked","paused"):
+    elif actor == org_roster.coordinator(db) and status in ("blocked","paused"):
         db.execute("UPDATE org_events SET unread=0 WHERE id=?", (row["assignment_id"],))
     return key
 
@@ -444,16 +445,16 @@ def attach(db, who, now, context, *, standup=False):
         return ""
     heads = _heads(db)
     actor = who["id"]
-    if actor != "coordinator" and heads.get(who["sector"]) != actor:
+    if actor != org_roster.coordinator(db) and heads.get(who["sector"]) != actor:
         return ""
     from . import org_signals
-    audience = "coordinator" if actor == "coordinator" else who["sector"]
+    audience = "coordinator" if actor == org_roster.coordinator(db) else who["sector"]
     state = {"as_of":now, "signals":org_signals.snapshot(db,now,audience=audience), "briefs":[]}
     if audience == "coordinator":
         state["heads"] = heads
     for project in context.get("projects", ()):
         row = brief(db, project["id"])
-        if not row or (actor != "coordinator" and actor != row["lead_id"]):
+        if not row or (actor != org_roster.coordinator(db) and actor != row["lead_id"]):
             continue
         phase = row["phase"]
         item = {k:row[k] for k in ("project_id","revision","track","phase")}

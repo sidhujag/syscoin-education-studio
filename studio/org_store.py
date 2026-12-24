@@ -130,6 +130,7 @@ def init(path, now=None):
             org_cases.SCHEMA, org_engineering.SCHEMA, org_weekly.SCHEMA, org_coding.SCHEMA,
             org_improve.SCHEMA)))
         org_departments.upgrade(db)
+        roster.upgrade(db)
         org_app_forms.install(db)
         org_guide_catalog.upgrade(db)
         org_coordination.upgrade(db)
@@ -170,7 +171,7 @@ def member(db, key, *, active=True):
 def ancestors(db, row):
     """The manager's shelves the member can use, including their own when applicable."""
     groups = [] if row["rank"] == "staff" else [row["id"]]
-    direct_lead = row["parent_id"] == "coordinator" and row["rank"] != "staff"
+    direct_lead = row["parent_id"] == roster.coordinator(db) and row["rank"] != "staff"
     while row["parent_id"] and len(groups) <= roster.MAX_DEPTH:
         parent = member(db, row["parent_id"])
         if parent["sector"] != row["sector"]:
@@ -283,11 +284,8 @@ def _transfer_groups(db, target, custody, replacement, reports):
     db.execute("DELETE FROM org_inherited_groups WHERE sector=? AND holder_id=?", (sector, key))
 
 
-def retire(db, now, target, reason, replace, *, owner=False):
-    key = target["id"]
-    manager = member(db, target["parent_id"])
-    reports = db.execute("SELECT id,rank FROM org_members WHERE parent_id=? AND active=1", (key,)).fetchall()
-    replacement = roster.retire(db, key, reason, now, replace=replace)
+def retirement_effects(db, now, key):
+    """Fence the retired identity without transferring private records."""
     from . import org_attendance, org_mailbox
     org_attendance.retired(db,key,now)
     org_mailbox.retired(db,key,now)
@@ -304,6 +302,14 @@ def retire(db, now, target, reason, replace, *, owner=False):
     org_sessions.retired(db,key,now)
     org_compute.retired(db,key,now)
     org_coding.expire(db,now,retired=key)
+
+
+def retire(db, now, target, reason, replace, *, owner=False):
+    key = target["id"]
+    manager = member(db, target["parent_id"])
+    reports = db.execute("SELECT id,rank FROM org_members WHERE parent_id=? AND active=1", (key,)).fetchall()
+    replacement = roster.retire(db, key, reason, now, replace=replace)
+    retirement_effects(db, now, key)
     if replacement:
         # A team keeps its due date even if its manager changes during
         # a review. The new manager must examine each report personally.

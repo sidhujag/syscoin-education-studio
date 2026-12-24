@@ -151,7 +151,7 @@ def _reap(dispatchers):
 
 def _schedule(service, interval, heartbeat):
     """Coordinate shared services. Independent agents own every model call."""
-    from . import cloud_mail, cloud_servers, cloud_readings, cloud_email_invites
+    from . import cloud_servers, cloud_readings, cloud_email_invites
     swarm=service.swarm
     stop=swarm.org_shutdown
     due=maintenance=0
@@ -187,8 +187,7 @@ def _schedule(service, interval, heartbeat):
                     with org_store.database(swarm.db_path) as db:
                         now=int(time.time())
                         scheduled.extend(_external(db,swarm,now))
-                        for task,check in ((cloud_mail.tick,lambda:cloud_mail.pending(db,swarm,now)),
-                                           (cloud_email_invites.tick,lambda:cloud_email_invites.due(db,service,now))):
+                        for task,check in ((cloud_email_invites.tick,lambda:cloud_email_invites.due(db,service,now)),):
                             try:
                                 ready=check()
                             except Exception:

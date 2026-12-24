@@ -5,7 +5,7 @@ from studio import cloud_operator_live
 from tests.independent_pg_fixture import IndependentService
 
 
-def paired(case):
+def paired(case, *, worker=False):
     f=IndependentService()
     case.addCleanup(f.doCleanups)
     f.setUp()
@@ -16,6 +16,7 @@ def paired(case):
     route=case.enterContext(patch.object(cloud_operator_live,"route",return_value="pg-paired-operator"))
     founder=f.agents["coordinator"]
     case.enterContext(patch.object(cloud_operator_live,"operator",return_value=founder.public_key))
+    worker_mode=worker
     for name,worker in f.agents.items():
-        case.assertTrue(worker.voice(enabled=True,approver=None if name=="coordinator" else founder)["enabled"])
+        case.assertTrue(worker.voice(enabled=True,worker=worker_mode,meet=worker_mode,approver=None if name=="coordinator" else founder)["enabled"])
     return f,route

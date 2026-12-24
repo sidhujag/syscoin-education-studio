@@ -215,7 +215,7 @@ class Grant:
                             + encode([c["view"] for c in cards]), client_live.MAX_BACKGROUND)
         return replace(self, instructions=instructions, _verified=replace(self._plan, cards=cards))
 
-    def _check(self, dispatch):
+    def _check(self, dispatch, *, ended=False):
         child = self._agent is not self._parent
         if child:
             _, actor = _child_slot(self._parent, self._cfg, self._record, socket=self._connection is not None)
@@ -240,7 +240,7 @@ class Grant:
             now = int(time.time())
             _require(call["approval"] == pin and call["binding"] == digest(self._record)
                      and now < call["expires"] and self.api_key in keys
-                     and call["state"] in ("ready", "unknown", "open"))
+                     and call["state"] in (("ended",) if ended else ("ready", "unknown", "open")))
             if call["state"] == "ready":
                 left = _remaining(db, row, now)
             if not dispatch:
@@ -317,8 +317,6 @@ class Grant:
 
     def remember_captions(self,session,events):
         """Retain observations from this actor's own authorized local relay."""
-        if not (self.context=="meet" or self.context=="private" and self._anam):
-            return
         from . import agent_call_memory
         with self._agent.store(write=True) as db:
             who=_seat(db,self._agent)
@@ -335,6 +333,31 @@ class Grant:
             render_keys=tuple(a.key for a in (self._anam,account) if a)
             agent_call_memory.remember(db,self._record,session,events,now=int(time.time()),
                                        keys=(*keys,self.api_key,*render_keys))
+
+    def begin_observer(self,session):
+        from . import agent_call_memory
+        with self._agent.store(write=True) as db:
+            who=_seat(db,self._agent)
+            _require(all(who[k]==self._record[k] for k in _SEAT)
+                     and not db.execute("SELECT paused FROM person").fetchone()[0])
+            agent_call_memory.begin_direct(db,self._record,session)
+
+    def end_observer(self,session,*,closed):
+        from . import agent_call_memory
+        with self._agent.store(write=True) as db:
+            agent_call_memory.end_direct(db,self._record,session,closed=closed)
+
+    def observer_current(self, *, ended=False):
+        """Check exact local and workspace authority, including after terminal receipt."""
+        try:
+            self._check(False,ended=ended)
+        except (ValueError,OSError):
+            return False
+        transport=wire.https(self._cfg.origin)
+        reply=wire.call(self._agent,"voice",dict(ticket=self.ticket,observer=True),transport)
+        return (reply["state"]=="placed" and reply["member"]==self._record["member"]
+                and reply["result"].get("authorized") is True
+                and reply["result"]["state"] in (("open","ended") if ended else ("open",)))
 
     def settle(self, usage, *, final):
         """The original provider may settle after revocation, without re-arming the grant."""
@@ -429,9 +452,9 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
                        model,expires,state) VALUES(?,?,?,?,?,?,?,?,'ready')""",
                    (ticket, request, digest(record), digest(_seat(db, agent)), pin, channel,
                     media_id or client_live.MODEL, record["expires"]))
-        if account and channel=="Studio call":
+        if channel=="Studio call":
             from . import agent_call_memory
-            history=agent_call_memory.context(db,record,keys=(*keys,account.key),
+            history=agent_call_memory.context(db,record,keys=(*keys,*((account.key,) if account else ())),
                 budget=client_live.MAX_BACKGROUND-len(instructions.encode())-1)
             if history:
                 # Snapshot earlier local call context once. Captions from
@@ -576,7 +599,10 @@ def reconcile(agent, transport=None):
         if call["state"] not in ("unknown", "open"):
             return 0
         now = int(time.time())
-        _duration(db, call, now, result["seconds"], ended=ended, final=result["final"])
+        # A central browser report is only a termination hint. The same
+        # local provider relay/observer owns accounting for private audio
+        # and video; an unavailable receipt must remain unpriced.
+        _duration(db, call, now, None, ended=ended, final=False)
         if ended:
             _record(db, agent.actor, call, now)
     return int(ended)

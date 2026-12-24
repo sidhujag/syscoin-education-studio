@@ -9,7 +9,7 @@ def event(actor, now):
                       actor+"@example.invalid")
 
 
-def signed_workspace(case, *, child=False):
+def signed_workspace(case, *, child=False, worker=False):
     """One actor-owned operator and (optionally) a separately signed child.
 
     Real invitation, placement, grant and workspace; provider transport alone
@@ -34,12 +34,12 @@ def signed_workspace(case, *, child=False):
     case.enterContext(patch.dict("os.environ",STUDIO_SHARED_VOICE="1",STUDIO_LIVE_OPERATOR="synthetic"))
     case.enterContext(patch.object(cloud_operator_live,"route",return_value="synthetic-paired-operator"))
     case.enterContext(patch.object(cloud_operator_live,"operator",return_value=agent_arrival.public_key(team.agent)))
-    case.assertTrue(agent_arrival.voice(team.agent,team.exchange,enabled=True)["enabled"])
+    case.assertTrue(agent_arrival.voice(team.agent,team.exchange,enabled=True,worker=worker,meet=worker)["enabled"])
     actor="coordinator"
     if child:
         member=team.submit("Meet stage attendee")
         team.call(team.decision())
         actor=agent_arrival.call(member,"status",{},team.exchange)["member"]
         case.assertNotEqual(actor,"coordinator")
-        case.assertTrue(agent_arrival.voice(member,team.exchange,enabled=True,approver=team.agent)["enabled"])
+        case.assertTrue(agent_arrival.voice(member,team.exchange,enabled=True,worker=worker,meet=worker,approver=team.agent)["enabled"])
     return team,actor

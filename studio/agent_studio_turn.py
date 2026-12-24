@@ -165,10 +165,11 @@ def menu(db,row,config,records):
             common={"kind","group_id","audience","revision"}
             if release.get("kind") in ("post","interactive"):
                 field="body" if release["kind"]=="post" else "attachment"
-                if set(release)==common|{field}:
-                    plan=dict(studio=release["kind"],channel=channel,**{field:release[field]})
+                extras={"mentions":release["mentions"]} if field=="body" and "mentions" in release else {}
+                if set(release)==common|{field}|extras.keys():
+                    plan=dict(studio=release["kind"],channel=channel,**{field:release[field]},**extras)
                     if digest(plan) not in used:
-                        _offer(methods,release["kind"],channel=channel,**{field:release[field]})
+                        _offer(methods,release["kind"],channel=channel,**{field:release[field]},**extras)
             elif release.get("kind")=="invite" and set(release)==common|{"member","seat"}:
                 for contacts in (r["value"] for r in records if r["kind"]=="contacts"):
                     for contact in _tools(contacts):
@@ -406,7 +407,7 @@ def execute(agent,goal,step,plan,config,route,*,current):
         elif kind=="decline":
             result=chat.decline(plan["invitation"]["id"],operation=operation)
         elif kind=="post":
-            result=chat.post(plan["channel"],plan["body"],operation=operation)
+            result=chat.post(plan["channel"],plan["body"],operation=operation,mentions=plan.get("mentions"))
         elif kind=="invite":
             result=chat.invite(plan["channel"],plan["contact"],operation=operation)
         elif kind=="interactive":

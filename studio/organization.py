@@ -60,6 +60,8 @@ def _modify(db, ctl, data, now, *, validate_previews=None,directory_text=None):
     if action in ("create_group","add_group","remove_group"):
         return org_chat.change(db,now,data)
     if action=="group_message":
+        if "supersedes" in data and set(data)&{"share_previews","media"}:
+            raise ValueError("Use a plain conversation message to amend an earlier message.")
         if "share_previews" not in data:
             return org_chat.post(db,now,data,directory_text=directory_text)
         if data["share_previews"] is not True or "analyze" in data or not validate_previews:
@@ -70,6 +72,8 @@ def _modify(db, ctl, data, now, *, validate_previews=None,directory_text=None):
         org_channel_media.share(db,post["event_id"])
         return post
     if action=="message":
+        if "supersedes" in data and set(data)&{"meet_reference","media"}:
+            raise ValueError("Use a plain conversation message to amend an earlier message.")
         target=member(db,_id(data.get("member_id")))
         body = clean(data["body"],1200,"message")
         recipient=target["id"]
@@ -95,6 +99,9 @@ def _modify(db, ctl, data, now, *, validate_previews=None,directory_text=None):
         title = "Owner direction"
         ident = event(db,now,"owner",action,title,body,peer=recipient,notify=True,
                       reply_to=org_chat.reply_target(db,now,"dm:"+recipient,data))
+        if "supersedes" in data:
+            from . import org_chat_sources
+            org_chat_sources.add(db,now,"owner",ident,data["supersedes"])
         if independent and "media" in data:
             org_arrival_media.mark(db,ident)
         if "meet_reference" in data and not ("media" in data or "analyze" in data):

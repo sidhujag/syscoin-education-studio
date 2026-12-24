@@ -2,7 +2,6 @@
 from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from types import SimpleNamespace
 import json
 import logging
@@ -19,12 +18,10 @@ from . import client_json, cloud_identity, cloud_media, cloud_vault, cloud_view
 from . import org_capacity, org_chat, org_replies, org_store, organization
 from .pg_store import Pool, controls
 from .pg_workspace import Workspace
-from .catalog import _load_catalog
 
 LOG = logging.getLogger(__name__)
 SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
-ROOT = Path(__file__).resolve().parents[1]
 # Only local projections. Never keep a workspace lock over a provider call
 # or fold a mixed read/write operation into session validation.
 _PROJECTIONS = {"snapshot","messages","conversation","conversations","inbox","thread_files",
@@ -85,7 +82,7 @@ class Service:
         self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
         self.vault = cloud_vault.Vault(pool,config.encryption)
         self.swarm = SimpleNamespace(
-            db_path=Workspace(pool,ROOT/"sources"), catalog=_load_catalog(ROOT/"sources"),
+            db_path=Workspace(pool,None),
             org_community_viewers=lambda:config.viewers,
             org_deployment=config.deployment,org_parallelism=config.workers,
             org_shutdown=threading.Event(),
@@ -151,14 +148,13 @@ class Service:
 
     def settings(self):
         from . import org_shared_work, org_founder
-        from . import cloud_usage, org_inboxes, cloud_invitation_reader
+        from . import cloud_usage, cloud_invitation_reader
         with org_store.database(self.swarm.db_path) as db:
             ctl=org_store.settings(db)
             shared_work=org_shared_work.summary(db,ctl)
             founder_pending=org_founder.pending(db)
             now=int(time.time())
             usage=cloud_usage.summary(db,now)
-            mail=org_inboxes.health(db,now)
             reader=getattr(self,"calendar_reader",None)
             invitations=reader.status(db,now) if reader else None
         with self.pool.connection() as pg:
@@ -167,7 +163,7 @@ class Service:
                  {cloud_invitation_reader.MEET_STATE_SQL}
                  FROM studio_calendar_check WHERE id=1""",(self.config.deployment,)).fetchone()
             last_seen,online=self.presence()
-        return dict(media=media,last_seen=last_seen,worker_online=online,usage=usage,mail=mail,
+        return dict(media=media,last_seen=last_seen,worker_online=online,usage=usage,
                     **({"invitation_check":invitations} if invitations else {}),
                     calendar=dict(seen=calendar[0],state=calendar[1]) if calendar else dict(seen=None,state="unknown"),
                     version=ctl["version"],goal=ctl["goal"],staffing=bool(ctl["staffing"]),
@@ -345,7 +341,7 @@ class Service:
             if op in ("message","group-message") and "citations" in data:
                 fields.add("citations")
             if op in ("message","group-message"):
-                fields.update(k for k in ("reply_to","media") if k in data)
+                fields.update(k for k in ("reply_to","media","supersedes") if k in data)
             if op=="message":
                 fields.update(k for k in ("meet_reference",) if k in data)
             if op=="message":

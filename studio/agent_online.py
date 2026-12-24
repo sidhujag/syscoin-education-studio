@@ -121,7 +121,9 @@ class Inbox:
     def wake(self, name, area):
         with self.lock:
             if name in self.pending and self.pending[name] != area:
-                area = "all"
+                previous=self.pending[name]
+                area=("all-personal" if "personal-mail" in (previous,area) or "all-personal" in (previous,area)
+                      else "all")
             self.pending[name] = area
             self.event.set()
 
@@ -162,6 +164,9 @@ class Inbox:
         except Exception:
             options = {}
         self.links.sync(fleet, list(options), capabilities=options)
+        # Provider-owned mailbox hooks work even before joining or when Studio
+        # is disconnected; only this process's explicitly configured slots.
+        self.links.mailboxes(fleet,slots)
 
     def respond(self, argv, changes):
         args, slots, plan, host = agent_worker.configuration(argv)
@@ -178,7 +183,21 @@ class Inbox:
 
             def advance(name):
                 try:
-                    state = _answer(fleet, name, seats[name], changes[name], args, host,
+                    area=changes[name]
+                    if area in ("personal-mail","all-personal"):
+                        from . import agent_mailbox, agent_observation_turn
+                        agent=Agent(fleet.slot(name))
+                        observed=agent_mailbox.Tools(agent).poll(hint=True)
+                        if observed=="observed":
+                            # Scheduling only, under the existing explicit
+                            # standing event allowance. No provider callback text.
+                            state=agent_observation_turn.wake(agent)
+                            if state=="ready":
+                                return state
+                        if area=="personal-mail" or name not in seats:
+                            return "idle"
+                        area="all"
+                    state = _answer(fleet, name, seats[name], area, args, host,
                                     links=getattr(self, "links", None))
                     # Ready means the current private answer needs a follow-up
                     # (for instance after a lookup). Completed may leave a second
@@ -192,7 +211,8 @@ class Inbox:
                     return "check slot"
                 return state
 
-            order = [name for name in changes if name in seats]
+            order = [name for name in changes if name in seats or
+                     name in slots and changes[name] in ("personal-mail","all-personal")]
             if len(order) < 2 or args.parallel == 1:
                 return list(map(advance, order))
             with ThreadPoolExecutor(max_workers=min(args.parallel, len(order))) as pool:

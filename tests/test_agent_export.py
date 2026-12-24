@@ -55,6 +55,16 @@ class Export(TestCase):
                         if (path.stem, name) not in legacy:
                             self.assertIn(name, names, path)
 
+    def test_external_agent_essentials_are_the_first_read(self):
+        readme = (self.worker / "README.md").read_text()
+        self.assertIn("Read the agent essentials](docs/agent-startup.md#quick-start-for-an-agent)", readme)
+        self.assertLess(readme.index("Read the agent essentials"), readme.index("Start with OpenAI"))
+        startup = (self.worker / "docs/agent-startup.md").read_text()
+        for link in ("agent-sdk.md", "agent-memory.md", "email-invites.md", "agent-arrival.md",
+                     "agent-mailbox.md"):
+            self.assertTrue((self.worker / "docs" / link).is_file())
+            self.assertIn("](" + link, startup)
+
     def test_clean_reexport_and_no_overwrite(self):
         again = self.home / "copy"
         script = self.worker / "ops/agent/export.py"

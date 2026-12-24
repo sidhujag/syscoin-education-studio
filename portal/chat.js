@@ -321,6 +321,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       const clear=node("button","icon","×");
       clear.ariaLabel="Cancel reply";clear.type="button";
       clear.onclick=()=>reply(null);
+      if(item.correction)strip.append(node("small","","Correcting your message"));
       strip.append(quote(item),clear);
     }
     if(focus)input.focus();
@@ -454,6 +455,24 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       choose.type="button";choose.title="Reply";choose.ariaLabel="Reply to "+author(item.member_id);
       choose.onclick=()=>reply(item);
       head.append(choose);
+      if(mine&&!item.inferred&&!item.simulated&&!item.superseded_by&&!item.superseded&&!item.app_card&&(!item.kind||["message","group"].includes(item.kind))){
+        const correct=node("button","correction-action","Correct");
+        correct.type="button";correct.title="Amend your earlier message, preserving the original";
+        correct.onclick=()=>reply({...item,correction:true});
+        head.append(correct);
+      }
+    }
+    const amended=item.superseded_by||item.superseded;
+    const correction=amended?item.superseded_by:item.supersedes;
+    if(correction||amended){
+      const label=amended?"Amended":"Correction",mark=node("small","");
+      if(container===box&&active?.owner&&!item.held&&Number.isSafeInteger(correction)){
+        const jump=node("button","correction-reference",label);
+        jump.type="button";jump.title=jump.ariaLabel=amended?"Open correction":"Open original message";
+        jump.onclick=()=>openQuote(correction,article);
+        mark.append(jump);
+      }else mark.textContent=label;
+      head.append(mark);
     }
     article.append(head);
     const bubble=node("div","bubble");
@@ -625,6 +644,8 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     for(const draft of [sending,...unsent.values()])if(held(draft?.quote))draft.quote=null;
     if(held(target)){
       reply(null);hint("The quoted message is on hold. Your draft is still here.");
+    }else if(target?.correction&&list.items.some(i=>i.id===target.id&&(i.superseded_by||i.superseded))){
+      reply(null);hint("This message has already been amended. Your draft is still here.");
     }
   }
   function capture(){
@@ -656,7 +677,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     }
     return {
       visit:files.length?null:visit,
-      fields:{body,...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
+      fields:{body,...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(target?.correction?{supersedes:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
               ...(active?.channel&&files.length?{share_previews:true}:{}),
 },
       restart:()=>files.forEach(f=>{f.next=0;}),

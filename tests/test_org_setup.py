@@ -106,7 +106,7 @@ class Onboarding(TestCase):
         with store.database(self.path,write=True) as db:
             db.execute("INSERT INTO org_mail_pool VALUES('botsinbox',1,1,0)")
         row=self.lookup("@setup:rpc",inputs=inputs)
-        self.assertEqual(row["members"][0]["inbox_for"],"rpc")
+        self.assertNotIn("inbox_for",row["members"][0])
         self.assertEqual(row["connections"],{"calendar":"checked","meet":"connected"})
         with store.database(self.path,write=True) as db:
             self.assertTrue(inputs.current(db,self.now))
@@ -154,12 +154,12 @@ class Onboarding(TestCase):
             self.assertFalse(prior.current(db,self.now))
         self.assertIn("error",self.lookup("@setup:rpc"))
 
-    def test_no_unavailable_inbox_offer(self):
+    def test_no_central_inbox_offer_even_with_historical_grants(self):
         with store.database(self.path,write=True) as db:
             db.execute("INSERT INTO org_mail_pool VALUES('botsinbox',1,2,0)")
             db.execute("INSERT INTO org_mail_pool VALUES('agentmail:auxpow',1,1,0)")
         self.assertNotIn("inbox_for",self.lookup("@setup:rpc")["members"][0])
-        self.assertEqual("auxpow",self.lookup("@setup:auxpow")["members"][0]["inbox_for"])
+        self.assertNotIn("inbox_for",self.lookup("@setup:auxpow")["members"][0])
         with store.database(self.path,write=True) as db:
             db.execute("INSERT INTO org_mail_requests VALUES('auxpow','botsinbox','old','a','pending',?)",(self.now,))
         self.assertNotIn("inbox_for",self.lookup("@setup:auxpow")["members"][0])

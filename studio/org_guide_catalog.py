@@ -7,7 +7,7 @@ from . import guide_sources
 
 # Advance when publishing changes to OFFICIAL. An older worker may read a newer
 # catalog during a rolling deploy, but must never put its old links back.
-REVISION = 3
+REVISION = 4
 _FIELDS = ("title", "url", "summary", "example", "version", "checked")
 
 

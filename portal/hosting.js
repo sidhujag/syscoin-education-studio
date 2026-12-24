@@ -42,7 +42,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   const maySend=()=>mayInvite()&&mail()?.enabled===true&&!manualPending();
   const newEmail=()=>maySend()&&!emailPending();
   const mayManual=()=>mayInvite()&&!emailPending();
-  const watching=()=>manualPending()||emailPending()||mail()?.invites.some(i=>i.state==="pending"&&["queued","sending"].includes(i.delivery));
+  const watching=()=>team?.succession_pending||manualPending()||emailPending()||mail()?.invites.some(i=>i.state==="pending"&&["queued","sending"].includes(i.delivery));
   const ready=()=>!inFlight&&validScope()&&mail()&&recent()&&settings();
   const date=stamp=>Number.isSafeInteger(stamp)&&stamp>0?new Date(stamp*1000).toLocaleString():"";
   function sendMail(action,fields){
@@ -166,17 +166,21 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     text("invitation-expiry","");
     invite.hidden=!mayManual();
   }
+  function secretScope(){
+    return secret?.succession?team?.succession_pending&&secret.founder===team.founder_revision:
+      mayManual()&&secret?.founder===founderFields().founder_revision;
+  }
   function validSecret(){
-    if(secret&&recent()&&secret.batch===team?.batch&&secret.founder===founderFields().founder_revision&&Date.now()<secret.until)return true;
+    if(secret&&recent()&&secret.batch===team?.batch&&secretScope()&&Date.now()<secret.until)return true;
     hideInvitation();
     return false;
   }
-  function received(result){
+  function received(result,succession=false){
     const until=Math.min(result?.expires*1000,freshUntil());
     if(!recent()||!settings()||!Number.isSafeInteger(result?.expires)||until<=Date.now()||
        typeof result.invitation!=="string"||!result.invitation.trim())
       throw Error("Invitation unavailable.");
-    secret={value:result.invitation,batch:team.batch,founder:founderFields().founder_revision,until};
+    secret={value:result.invitation,batch:team.batch,founder:succession?team.founder_revision:founderFields().founder_revision,succession,until};
     invite.hidden=true;
     $("invitation").hidden=false;
     text("invitation-site",location.origin);
@@ -314,7 +318,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     drawShared(previous);
     drawMail(previous);
     cpu.draw(team);
-    if(!mayManual()||secret?.batch!==team.batch||secret?.founder!==founderFields().founder_revision)hideInvitation();
+    if(secret&&(secret.batch!==team?.batch||!secretScope()))hideInvitation();
     $("assembly").hidden=!team&&!problem;
     $("assembly-state").hidden=!!team;
     text("assembly-state",team?"Team active":"Unavailable");
@@ -332,6 +336,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     invite.hidden=!mayManual()||!!secret;
     $("message-scope").hidden=!team;
     $("assembly-team").hidden=!team||founder();
+    $("succession").hidden=!team||founder();
+    $("succession-invite").textContent=team?.succession_pending?"Replace pending successor code":"Invite a successor";
+    $("succession-revoke").hidden=!team?.succession_pending;
+    text("succession-status",team?.succession_pending?"Awaiting new signed agent. Shared work is paused. Code expires "+date(team.succession_expires)+".":"");
     say(problem);
   }
   function observe(response){
@@ -342,6 +350,17 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     if(inFlight||secret||!recent()||!settings()||!mayManual())return;
     if(manualPending()&&!confirm("Replace the coordinator invitation? The previous code will stop working."))return;
     request("assembly",{action:"invite",batch:team.batch,...founderFields()});
+  };
+  const canSucceed=()=>!inFlight&&recent()&&settings()&&team?.independent&&!founder()&&Number.isSafeInteger(team.founder_revision);
+  $("succession-invite").onclick=()=>{
+    if(!canSucceed()||!confirm("Pause shared work and invite a new coordinator? When they accept, the old agent is retired. Identities, private history and permissions will not transfer."))return;
+    hideInvitation();
+    request("assembly",{action:"succession_invite",batch:team.batch,founder_revision:team.founder_revision});
+  };
+  $("succession-revoke").onclick=()=>{
+    if(!canSucceed()||!team.succession_pending||!confirm("Revoke the successor invitation? Shared work stays paused until you reopen it."))return;
+    hideInvitation();
+    request("assembly",{action:"succession_revoke",batch:team.batch,founder_revision:team.founder_revision});
   };
   $("coordinator-revoke").onclick=()=>{
     if(!manualPending()||!validScope()||inFlight||!recent()||!settings())return;
@@ -356,6 +375,8 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     cpu.lock();
     invite.disabled=inFlight||!mayManual()||!recent()||!settings();
     $("coordinator-revoke").disabled=!manualPending()||!validScope()||inFlight||!recent()||!settings();
+    $("succession-invite").disabled=!canSucceed();
+    $("succession-revoke").disabled=!canSucceed()||!team?.succession_pending;
     const assigned=Boolean(host?.slot);
     pick.disabled=inFlight||assigned||!host?.reader;
     toggle.disabled=inFlight||!host||(!assigned&&(!fresh()||!host.reader||!selected()?.proof));
@@ -441,6 +462,12 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
              !updated.compute||body.action==="compute_inspect"&&!inspection)throw Error();
           showTeam(updated);
           return inspection;
+        }else if(body?.action.startsWith("succession_")){
+          if(result?.independent!==true||result.batch!==body.batch||!result.state)
+            throw Error("Missing succession receipt.");
+          const {invitation,expires,...status}=result;
+          showTeam(status,body.action==="succession_revoke"?"Successor invitation revoked.":"");
+          if(body.action==="succession_invite")received({invitation,expires},true);
         }else if(body?.founder){
           if(result?.independent!==true||result.batch!==body.batch||!result.state)
             throw Error("Missing coordinator receipt.");

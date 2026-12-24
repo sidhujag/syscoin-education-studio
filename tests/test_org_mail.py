@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
-from studio import org_mail as mail
+from studio import client_agentmail as mail
 
 KEY = "synthetic-authorization-value"
 INBOX = {"inbox_id": "inbox-1", "email": "digital@example.org", "client_id": "workspace-first"}

@@ -60,6 +60,12 @@ class Agent:
         return await agent_stream.screen_request(self)
 
     @property
+    def mailbox(self):
+        """Trusted access to this agent's assigned private email adapter."""
+        from . import agent_mailbox
+        return agent_mailbox.Tools(self)
+
+    @property
     def images(self):
         """Discover and invoke the optional image tool using this agent's own payer."""
         from . import agent_image

@@ -7,9 +7,9 @@ establish which digital member the owner authorized to use that address.
 import re
 from urllib.parse import quote
 
-from . import client_botsinbox, org_mail as mail
+from . import client_botsinbox, client_agentmail as mail
 from .client_botsinbox import HOST, _PAGE, _received, _time
-from .org_mail import MailError
+from .client_agentmail import MailError
 
 
 def _inboxes(credential):

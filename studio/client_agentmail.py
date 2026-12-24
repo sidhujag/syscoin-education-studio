@@ -1,4 +1,4 @@
-"""Receive mail from an owner-connected AgentMail inbox. No key storage.
+"""Pure AgentMail receive transport for an already approved inbox. No key storage.
 
 Incoming text and claimed sender addresses are untrusted data. Withheld entries
 are for owner review only. Commit a whole batch and deduplicate by source before
@@ -198,7 +198,7 @@ def _received(row, inbox_id):
 
 def read(credential, inbox_id, *, since=None, check=None, expected=None, notification_only=False):
     """Fetch only explicitly received plain text from a verified AgentMail inbox."""
-    from . import org_outbound
+    from . import client_mail_send as org_outbound
     since = _since(since)
     owner = identity(credential, inbox_id)
     if expected and owner["handle"].casefold()!=expected.casefold():

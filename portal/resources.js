@@ -12,152 +12,55 @@ export function resourcePanel({api,visible,expires,members}){
     // Resources includes public receipts. Serialize edits with reads so an older draft cannot replace a checked reply.
     saving:value=>{requesting=value;resourceControls();},
     saved:result=>{if(inventory)inventory.public=result;}});
-  const mailService=()=>["agentmail","botsinbox"].includes($("provider").value);
-  const serviceSlot=()=>$("provider").value+(mailService()&&$("mail-member").value?":"+$("mail-member").value:"");
-  const formerMember=()=>mailService()&&!!$("mail-member").value&&!members().has($("mail-member").value);
+  const serviceSlot=()=>$("provider").value;
   function placeStatus(inForm=false){
     if(inForm)$("compute").append($("resource-status"));
     else $("resource-refresh").before($("resource-status"));
   }
   const selectedProvider=()=>inventory?.providers[serviceSlot()]||{revision:0,configured:false};
-  const signup=$("mail-signup"),entry=$("signup-entry"),actionButton=$("signup-action");
-  const steps={revoke_registration:["Withdraw permission"]};
-  const registrationStates={
-    available:["Registration","Agents manage registration in their own provider account."],
-    allowed:["Prior registration approved","You may withdraw this old permission."],
-    queued:["Registration queued","You can withdraw permission before registration starts."],
-    registering:["Registration in progress","Refresh Resources to check the result."],
-    receive_only:["Receive only","Finish verification directly with the provider."],
-    attaching:["Verification requested","Wait for AgentMail, then refresh Resources."],
-    pending:["Verification needed","Finish verification directly with the provider."],
-    verifying:["Checking verification","Refresh Resources to check the result."],
-    verified:["Account verified","Email replies and follow-ups still need separate permissions."],
-    revoked:["Registration permission withdrawn","Registration is off."],
-    expired:["Registration permission expired","Registration is off."],
-    refused:["Registration declined","Check with AgentMail before taking further action."],
-    unknown:["Registration unconfirmed","Check directly with AgentMail. Studio will not retry."],
-    held:["Registration on hold","Check directly with AgentMail. Studio will not retry."]
-  };
-  const registration=()=>$("provider").value==="agentmail"&&$("mail-member").value?
-    inventory?.registration?.[$("mail-member").value]:null;
-  const managed=r=>r&&!["available","expired","revoked","refused","verified"].includes(r.status);
-  // An unconfirmed registration can outlive its member without ever creating a provider slot.
-  const formerRegistrations=()=>Object.entries(inventory?.registration||{}).filter(
-    ([id,r])=>r?.actor===id&&managed(r)&&!members().has(id));
-  let signupIdentity="";
-  function registrationAction(r){
-    const actor=$("mail-member").value, person=members().get(actor);
-    if(!r||!person||person.simulated||r.actor!==actor||r.name!==person.name||
-       !Number.isSafeInteger(r.revision)||r.revision<0||typeof r.scope!=="string"||!r.scope)return;
-    if(["allowed","queued"].includes(r.status))return "revoke_registration";
-  }
-  function validEntry(action){return action==="revoke_registration";}
-  function drawRegistration(wait){
-    const r=registration(),action=registrationAction(r),step=steps[action];
-    const show=action||r&&r.actor===$("mail-member").value&&r.status!=="available";
-    const key=show?JSON.stringify([r.actor,r.status,r.revision,r.scope,action]):"";
-    if(key!==signupIdentity){
-      signupIdentity=key;entry.value="";
-      signup.open=!!(key&&managed(r));
-      if(!key){
-        text("signup-title","");text("signup-note","");
-      }else{
-        const [title,note]=registrationStates[r.status]||registrationStates.unknown;
-        text("signup-title",title);
-        const deadline=["allowed","queued"].includes(r.status)&&r.expires_at?" Until "+new Date(r.expires_at*1000).toLocaleString()+".":"";
-        text("signup-note",(r.username&&action!=="approve_registration"?r.username+" · ":"")+note+deadline);
-        actionButton.hidden=!step;
-        text("signup-action",step?.[0]||"");
-        $("signup-field").hidden=!step?.[1];
-        text("signup-label",step?.[1]||"");
-        $("signup-format").hidden=action!=="approve_registration";
-        entry.setAttribute("aria-describedby",$("signup-format").hidden?"signup-note":"signup-note signup-format");
-        entry.type=step?.[2]||"text";
-        // Keep one excess character so a pasted code or name cannot be silently shortened into a valid one.
-        entry.maxLength=(step?.[3]||32)+(entry.type==="email"?0:1);
-        entry.inputMode=entry.type==="password"?"numeric":entry.type==="email"?"email":"text";
-      }
-    }
-    signup.hidden=!key||keyEditing();
-    $("compute").hidden=!!managed(r);
-    if(!fresh()||signup.hidden||!resourceVisible())entry.value="";
-    entry.disabled=wait||signup.hidden||!step?.[1];
-    actionButton.disabled=wait||signup.hidden||!validEntry(action);
-  }
-  entry.oninput=()=>resourceControls();
-  $("signup-title").onclick=()=>{if(signup.open)entry.value="";};
-  signup.ontoggle=()=>resourceControls();
-  actionButton.onclick=async()=>{
-    const r=registration(),action=registrationAction(r);
-    if(!action||!resourceVisible()||!signup.open||signup.hidden||!fresh()||requesting||keyEditing()||
-       !$("ssh").hidden||actionButton.disabled||!validEntry(action))return;
-    const who=r.name+" ("+r.actor+")";
-    if(!confirm("Withdraw the prior registration approval for "+who+"?"))return;
-    const payload={action,actor:r.actor,revision:r.revision,scope:r.scope,confirm:true};
-    const epoch=++resourceEpoch;
-    clearTimeout(resourceTimer);hideResources();requesting=true;resourceControls();
-    placeStatus();text("resource-status","Checking registration…");
-    try{
-      const result=await api("resource",payload);
-      if(epoch!==resourceEpoch||!resourceVisible())return;
-      const next=result.registration?.[r.actor];
-      if(!next||next.actor!==r.actor||!Number.isSafeInteger(next.revision)||next.revision<=r.revision||!next.scope||next.scope===r.scope||
-        next.status!=="revoked")throw Error();
-      inventory=result;
-      syncServers();syncMail();text("resource-status","");
-    }catch(error){
-      if(epoch!==resourceEpoch||!resourceVisible())return;
-      inventory=null;
-      text("resource-status",error.status===428?"Confirm with Google, then refresh Resources.":
-        "Registration not confirmed. Refresh Resources to check its status before taking another action.");
-    }finally{
-      if(epoch===resourceEpoch){requesting=false;drawResources();nextReport();}
-    }
-  };
-  let mailRoster, unconfirmedLink;
   function update(){
     projects.update(inventory?.public);
-    // A dashboard poll already has the current roster, even without a paired server.
-    // Keep the picker and any draft untouched when its labels and IDs have not changed.
-    if(inventory&&mailService()){
-      const current=members(), selected=$("mail-member").value;
-      if(current.size!==mailRoster?.size||[...current].some(([id,p])=>{
-        const old=mailRoster.get(id);
-        return !old||old.name!==p.name||old.role!==p.role;
-      })){
-        if(selected&&mailRoster?.has(selected)&&!current.has(selected)&&!requesting)text("resource-status","");
-        syncMail();
-      }
-    }
     resourceControls();
   }
-  function syncMail(){
-    $("mail-scope").hidden=!mailService();
-    if(!mailService())return;
-    const select=$("mail-member"), selected=select.value, prefix=$("provider").value+":";
-    mailRoster=members();
-    const people=new Map(mailRoster);
-    // A refresh during editing must never broaden a personal connection.
-    if(selected&&!people.has(selected))people.set(selected,{name:"Former member",role:selected});
-    for(const slot of Object.keys(inventory.providers)){
-      if(slot.startsWith(prefix)&&inventory.providers[slot].configured&&!people.has(slot.slice(prefix.length))){
-        people.set(slot.slice(prefix.length),{name:"Former member",role:slot.slice(prefix.length)});
+  function drawRetired(wait){
+    const box=$("retired-mail"), rows=[];
+    async function cleanup(payload, question){
+      if(wait||requesting||!fresh()||!resourceVisible()||keyEditing()||!confirm(question))return;
+      const epoch=++resourceEpoch;
+      clearTimeout(resourceTimer);hideResources();requesting=true;resourceControls();
+      placeStatus();text("resource-status","Checking…");
+      try{
+        const result=await api("resource",payload);
+        if(epoch!==resourceEpoch||!resourceVisible())return;
+        if(payload.action==="remove"&&result.providers?.[payload.slot])throw Error();
+        if(payload.action==="revoke_registration"&&result.registration?.[payload.actor]?.status!=="revoked")throw Error();
+        inventory=result;syncServers();text("resource-status","Retired permission removed.");
+      }catch(e){
+        if(epoch!==resourceEpoch||!resourceVisible())return;
+        inventory=null;text("resource-status",e.status===428?"Confirm with Google, then refresh Resources.":"No confirmation. Refresh Resources before trying again.");
+      }finally{
+        if(epoch===resourceEpoch){requesting=false;drawResources();nextReport();}
       }
     }
-    if(prefix==="agentmail:"){
-      for(const [id,r] of formerRegistrations()){
-        people.set(id,{name:r.name||id,role:"Former member · Registration",inspect:true});
-      }
+    for(const [slot,p] of Object.entries(inventory?.providers||{})){
+      if(!p.retired||!p.configured)continue;
+      const item=node("p",null,slot+" · Retired connection ");
+      const button=node("button",null,"Remove saved key");
+      button.disabled=wait||keyEditing();
+      button.onclick=()=>cleanup({action:"remove",slot,revision:p.revision},"Remove the retired saved key for "+slot+"?");
+      item.append(button);rows.push(item);
     }
-    const choices=[new Option("Whole team","")];
-    for(const [id,person] of [...people].sort((a,b)=>a[1].name.localeCompare(b[1].name))){
-      const saved=inventory.providers[prefix+id]?.configured;
-      const option=new Option(person.name+(person.role?" · "+person.role:"")+(saved?" · Saved":""),id);
-      option.disabled=!saved&&!mailRoster.has(id)&&!person.inspect;
-      choices.push(option);
+    for(const [actor,r] of Object.entries(inventory?.registration||{})){
+      if(actor!==r.actor||!["allowed","queued"].includes(r.status))continue;
+      const item=node("p",null,(r.name||actor)+" · Retired registration ");
+      const button=node("button",null,"Withdraw permission");
+      button.disabled=wait||keyEditing();
+      button.onclick=()=>cleanup({action:"revoke_registration",actor,revision:r.revision,scope:r.scope,confirm:true},
+        "Withdraw the retired registration approval for "+(r.name||actor)+"?");
+      item.append(button);rows.push(item);
     }
-    select.replaceChildren(...choices);
-    select.value=selected;
+    box.hidden=!rows.length;
+    $("retired-mail-items").replaceChildren(...rows);
   }
   function closeLogin(){
     $("ssh").reset();
@@ -354,20 +257,18 @@ export function resourcePanel({api,visible,expires,members}){
     }
   };
   function hideResources(){
-    entry.value="";
     clearTimeout(concealTimer);
     $("pairing").hidden=$("compute-secret").hidden=$("compute-hide").hidden=true;
     text("enrollment","");text("compute-secret","");
   }
   function resetResources(){
     projects.reset();
-    resourceEpoch++;requesting=false;inventory=null;mailRoster=null;unconfirmedLink=null;
+    resourceEpoch++;requesting=false;inventory=null;
     placeStatus();
     clearTimeout(resourceTimer);hideResources();closeLogin();
     $("resources").open=false;
-    $("compute-key").value=$("inbox-file").value=$("inbox-token").value="";
-    $("mail-member").replaceChildren(new Option("Whole team",""));
-    drawRegistration(true);
+    $("compute-key").value=$("inbox-token").value="";
+    drawRetired(true);
     $("resource-body").hidden=true;
     $("compute-receipts").open=false;
     drawReceipts([]);
@@ -381,32 +282,19 @@ export function resourcePanel({api,visible,expires,members}){
     const wait=requesting||!fresh()||!inventory||editing;
     preparationControls(wait);
     for(const el of $("ssh").elements)el.disabled=requesting||!fresh();
-    const inactive=formerMember();
-    if(!fresh()||inactive)$("compute-key").value=$("inbox-file").value=$("inbox-token").value="";
+    if(!fresh())$("compute-key").value=$("inbox-token").value="";
     $("ssh-open").disabled=$("ssh-remove").disabled=wait||keyEditing();
-    for(const id of ["revoke","pair","compute-save","compute-show","compute-remove","compute-check","inbox-file","inbox-token"]){
+    for(const id of ["revoke","pair","compute-save","compute-show","compute-remove","compute-check","inbox-token"]){
       $(id).disabled=wait;
     }
-    $("inbox-token-picker").hidden=inactive;
-    $("compute-key").disabled=wait||inactive||!!tokenFile();
+    $("compute-key").disabled=wait||!!tokenFile();
     if(!tokenFile()&&!$("compute-key").value.trim())$("compute-save").disabled=true;
-    if(inactive){
-      $("compute-save").disabled=$("inbox-token").disabled=$("inbox-file").disabled=true;
-      $("inbox-token-picker").hidden=true;
-      text("provider-help",managed(registration())?
-        "This member has left. Their registration is read-only. New registrations are paused until this is resolved.":
-        "This member has left. Choose another member before saving a connection.");
-    }
-    for(const id of ["provider","server","resource-refresh","mail-member"])$(id).disabled=requesting||editing;
-    if(keyEditing())$("mail-member").disabled=true;
+    for(const id of ["provider","server","resource-refresh"])$(id).disabled=requesting||editing;
     if(keyEditing()){
       $("provider").disabled=$("compute-show").disabled=$("compute-remove").disabled=$("compute-check").disabled=true;
       $("resource-refresh").disabled=$("pair").disabled=$("revoke").disabled=true;
     }
-    drawRegistration(wait);
-    if($("compute").hidden){
-      for(const id of ["compute-save","compute-key","compute-check","compute-show","compute-remove"])$(id).disabled=true;
-    }
+    drawRetired(wait);
   }
   function drawReceipts(jobs){
     const list=$("compute-results"), expanded=new Set(
@@ -477,21 +365,9 @@ export function resourcePanel({api,visible,expires,members}){
     drawServer();
     const provider=$("provider").value, p=selectedProvider();
     text("provider-state",p.configured?"Saved "+p.hint+(p.existing_only?" · Existing inboxes only":""):"No key saved");
-    const mail=mailService();
-    $("inbox-reconnect").hidden=provider!=="botsinbox";
-    const linking=provider==="botsinbox"&&$("inbox-file").files.length>0;
     const pod=provider==="runpod";
-    const previous=provider==="agentmail"&&!$("mail-member").value&&formerRegistrations()[0]?.[1];
-    text("provider-help",previous?"New registrations are paused. Select "+(previous.name||previous.actor)+" to review the former member’s registration.":
-      linking?"Studio will verify every address and check existing inboxes only. No new inboxes will be created.":
-      p.existing_only?"Studio checks linked inboxes. Saving a key without a reconnect file allows members to create inboxes on your plan.":
-      mail?($("mail-member").value?"Only this member can use this connection. ":"Members can use this shared connection. ")+
-        (provider==="agentmail"?"For independent agents, approve an inbox in Apps → Mail. Sending needs separate permission. ":
-          "While work runs, Studio creates and checks inboxes on request. ")+"Provider limits and charges apply.":
-      pod?"Check access lists pods. Studio does not automatically rent compute.":
-      "Check access lists orders. Studio does not automatically rent compute.");
-    text("compute-save",linking?"Verify and reconnect":p.existing_only?"Save and allow new inboxes":
-      mail?(p.configured?"Replace inbox key":"Save and enable inboxes"):(p.configured?"Replace key":"Save key"));
+    text("provider-help",pod?"Check access lists pods. Studio does not automatically rent compute.":"Check access lists orders. Studio does not automatically rent compute.");
+    text("compute-save",p.configured?"Replace key":"Save key");
     for(const id of ["compute-show","compute-remove","compute-check"])$(id).hidden=!p.configured;
     resourceControls();
   }
@@ -500,22 +376,18 @@ export function resourcePanel({api,visible,expires,members}){
     if(resourceVisible()&&inventory?.servers[$("server").value]?.configured){
       resourceTimer=setTimeout(()=>{
         if(!resourceVisible())return;
-        if(requesting||projects.editing()||!$("ssh").hidden||keyEditing()||entry.value||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
+        if(requesting||projects.editing()||!$("ssh").hidden||keyEditing()||!$("pairing").hidden||!$("compute-secret").hidden)nextReport();
         else resourcesRequest("",true);
       },30000);
     }
   }
   async function resourcesRequest(action="",poll=false){
     if(!resourceVisible()||requesting||!$("ssh").hidden||action&&(!fresh()||!inventory))return;
-    if(action==="save"&&formerMember())return;
     if(action!=="save"&&keyEditing())return;
     const server=["pair","revoke"].includes(action), area=server?"servers":"providers";
-    if(action&&!server&&(managed(registration())||signup.open&&!signup.hidden))return;
     const target=$(server?"server":"provider"), current=()=>server?target.value:serviceSlot(), slot=current();
     const prev=server?inventory?.servers[slot]:selectedProvider();
-    const name=target.selectedOptions[0].textContent+(!server&&mailService()?" · "+$("mail-member").selectedOptions[0].textContent.replace(/ · Saved$/,""):"");
-    const reconnectFile=()=>target.value==="botsinbox"?$("inbox-file").files[0]:undefined;
-    const file=action==="save"?reconnectFile():undefined;
+    const name=target.selectedOptions[0].textContent;
     const token=action==="save"?tokenFile():undefined;
     if(prev?.configured&&["save","pair","revoke","remove"].includes(action)&&
         !confirm(({pair:"Replace the pairing code for ",revoke:prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ",save:"Replace the saved key for ",
@@ -523,43 +395,21 @@ export function resourcePanel({api,visible,expires,members}){
     const epoch=++resourceEpoch;
     clearTimeout(resourceTimer);hideResources();
     requesting=true; resourceControls();
-    const inline=!!action&&!server&&mailService();
     if(!poll){
-      placeStatus(inline);
+      placeStatus();
       text("resource-status",action?"Checking…":"Refreshing…");
     }
     try{
       const payload=action?{action,slot,revision:prev.revision}:null;
       function stillSelected(){
         if(epoch!==resourceEpoch||!resourceVisible())return false;
-        if(fresh()&&!formerMember()&&!$("compute").hidden&&current()===slot&&
-           selectedProvider().revision===prev.revision&&file===reconnectFile()&&token===tokenFile())return true;
+        if(fresh()&&current()===slot&&
+           selectedProvider().revision===prev.revision&&token===tokenFile())return true;
         text("resource-status","Key save canceled. Nothing was sent.");
         return false;
       }
-      if(file){
-        try{
-          if(file.size>16384)throw Error();
-          const rows=JSON.parse(await file.text());
-          const fields=["account_id","address","member_id","name"];
-          if(!Array.isArray(rows)||!rows.length||rows.length>64||rows.some(row=>
-             !row||Object.keys(row).length!==fields.length||fields.some(k=>typeof row[k]!=="string"||!row[k])||
-             !row.address.endsWith("@botsinbox.com")))throw Error();
-          if(!stillSelected())return;
-          const member=$("mail-member").value;
-          if(member&&(rows.length!==1||rows[0].member_id!==member)){
-            text("resource-status","Choose a reconnect file for this member only. Nothing was sent.");
-            return;
-          }
-          payload.reconnect=JSON.stringify(rows);
-        }catch{
-          if(epoch===resourceEpoch)text("resource-status","Choose a Studio reconnect file with member names, IDs and BotsInbox addresses.");
-          return;
-        }
-      }
       if(token){
-        // Read the selected credential only for this explicit save. A reconnect
-        // must remain a reconnect; a token alone has normal key-save scope.
+        // Read the selected credential only for this explicit save.
         // Never copy the key into the form or reveal an existing saved key.
         try{
           if(!token.name.endsWith(".token")||token.size>1004)throw Error();
@@ -578,28 +428,14 @@ export function resourcePanel({api,visible,expires,members}){
       if(action&&!(action==="revoke"&&!result[area][slot])&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
       inventory={servers:result.servers,providers:result.providers,compute:result.compute,public:result.public,registration:result.registration};
       if(poll&&prev?.revision!==selectedProvider().revision)text("resource-status","");
-      syncServers();syncMail();
+      syncServers();
       let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked.",save:"Key saved.",
         remove:"Key removed.",reveal:"",check:""})[action]||"";
-      if(file){
-        if(!result.reconnected)throw Error();
-        unconfirmedLink=null;
-        $("inbox-file").value="";
-        message="Reconnected "+result.reconnected+(result.reconnected===1?" inbox.":" inboxes.");
-      }else if(!action&&unconfirmedLink?.slot===slot){
-        const provider=selectedProvider();
-        if(provider.configured&&provider.existing_only&&provider.revision===unconfirmedLink.revision&&
-           unconfirmedLink.file===$("inbox-file").files[0]&&!keyEditing()){
-          $("inbox-file").value="";
-          message="Existing inboxes only. The connection changed. Check the linked addresses before retrying.";
-        }
-        unconfirmedLink=null;
-      }
       if(action==="check"){
         const c=result.check;
         const one=c.count===1&&!c.more;
-        const unit=slot==="runpod"?(one?" pod":" pods"):slot==="clore"?(one?" order":" orders"):(one?" inbox":" inboxes");
-        message=(formerMember()?"Former member’s saved key":name)+(c.status==="ok"?" connected · "+c.count+(c.more?"+":"")+unit:
+        const unit=slot==="runpod"?(one?" pod":" pods"):(one?" order":" orders");
+        message=name+(c.status==="ok"?" connected · "+c.count+(c.more?"+":"")+unit:
           c.status==="denied"?" denied access. Check the key and its permissions.":" could not be reached. Try again later.");
       }
       if(action==="pair"||action==="reveal"){
@@ -614,11 +450,6 @@ export function resourcePanel({api,visible,expires,members}){
       if(!poll)text("resource-status",message);
     }catch(e){
       if(epoch!==resourceEpoch||!resourceVisible())return;
-      if(file&&e.status===400){
-        text("resource-status","Couldn’t verify all the inboxes. Check the key, team and reconnect file. Nothing was saved.");
-        return;
-      }
-      if(file)unconfirmedLink={slot,revision:prev.revision+1,file};
       placeStatus();
       const pendingImage=!action&&preparation()?.state==="unconfirmed";
       inventory=null;
@@ -627,31 +458,22 @@ export function resourcePanel({api,visible,expires,members}){
     }finally{
       if(epoch===resourceEpoch){
         requesting=false;drawResources(!action&&!poll);nextReport();
-        if(inline&&resourceVisible()&&$("resource-status").textContent)$("resource-status").scrollIntoView({block:"nearest"});
       }
     }
   }
   // The toggle event is deferred. Clear the file selection on the closing click.
   $("resources").querySelector("summary").addEventListener("click",()=>{
-    if($("resources").open){projects.reset();closeLogin();hideResources();$("inbox-file").value=$("inbox-token").value="";}
+    if($("resources").open){projects.reset();closeLogin();hideResources();$("inbox-token").value="";}
   });
   $("resources").ontoggle=()=>{
     if(resourceVisible())resourcesRequest();
     else resetResources();
   };
-  for(const id of ["server","provider","mail-member"])$(id).onchange=()=>{
-    if(id==="provider"||id==="mail-member"){
-      unconfirmedLink=null;
-      $("inbox-file").value=$("inbox-token").value=$("compute-key").value="";
-      if(id==="provider"){
-        $("mail-member").value="";
-        if(inventory)syncMail();
-      }
-    }
+  for(const id of ["server","provider"])$(id).onchange=()=>{
+    if(id==="provider")$("inbox-token").value=$("compute-key").value="";
     placeStatus();closeLogin();hideResources();text("resource-status","");drawResources();nextReport();
     if(id==="server"&&$("server").value==="new")showLogin();
   };
-  $("inbox-file").onchange=()=>{$("inbox-token").value="";hideResources();text("resource-status","");drawResources();};
   $("inbox-token").onchange=()=>{
     if(tokenFile())$("compute-key").value="";
     hideResources();text("resource-status","");drawResources();

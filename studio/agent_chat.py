@@ -56,9 +56,13 @@ class Client(agent_arrival.Connection):
     def leave(self, channel, *, operation):
         return self._call("leave",**self._current(channel),operation=operation)
 
-    def post(self, channel, body, *, operation, reply_to=None):
-        """Post ordinary shared text without assigning a reply or a model call."""
+    def post(self, channel, body, *, operation, reply_to=None, mentions=None, supersedes=None):
+        """Post shared text with optional exact member attention hints, not a reply obligation."""
         fields={} if reply_to is None else {"reply_to":reply_to}
+        if mentions is not None:
+            fields["mentions"] = mentions
+        if supersedes is not None:
+            fields["supersedes"]=supersedes
         return self._call("post",**self._current(channel),body=body,operation=operation,**fields)
 
     def interactive(self, channel, attachment, *, operation, reply_to=None):

@@ -3,6 +3,7 @@
 A reference is never a grant. Recheck the source before sending the turn and
 again before saving its result. The owner's original audit records remain intact.
 """
+
 from contextlib import contextmanager
 from copy import deepcopy
 
@@ -39,7 +40,7 @@ def _state(db, now, project):
 
 def review_id(db, project, *, accepted=False):
     """Find the substantive update that supplied the visible review text."""
-    where = "AND member_id='coordinator' AND status='done'" if accepted else ""
+    where = "AND member_id IN (SELECT id FROM org_members WHERE rank='coordinator') AND status='done'" if accepted else ""
     return db.execute(f"""SELECT max(id) FROM org_project_updates WHERE project_id=?
                          AND kind!='reassign' {where}""",(project,)).fetchone()[0]
 
@@ -229,7 +230,6 @@ class Inputs:
         self.peer_view = None
         self.conversation_scope = self.conversation_view = None
         self.setup_status = None
-        self.dialogue_views = []
         self.personal_scope = None
         self.calendar_current = None
         self.personal_views = []
@@ -259,10 +259,6 @@ class Inputs:
     def current(self, db, now, *, departure_only=False):
         if self.focus_source and not _visible_origin(db,*self.focus_source):
             return False
-        if self.dialogue_views:
-            from . import org_continuity
-            if not all(org_continuity.current(db,stamp,now) for stamp in self.dialogue_views):
-                return False
         if not departure_only and self.calendar_current and not self.calendar_current(db,now):
             return False
         if self.member_route and not self.member_route(db,now):

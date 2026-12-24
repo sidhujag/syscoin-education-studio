@@ -4,7 +4,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_mail as mail, org_signup as signup
+from studio import client_agentmail as mail, org_signup as signup
 
 # Deliberately synthetic data, never read from a real inbox, service or environment.
 KEY, CODE = "am_simulation_only", "001234"

@@ -277,7 +277,7 @@ def restrict(db, actor, now, id, operation, reason, *, restore=False):
 
 def _catalog(db, scope):
     rights={r:key for r in _RESOURCES if (key:=_token(db,scope,r))}
-    return dict(grant=scope.grant,goal=scope.goal,direction=scope.direction,resources=rights)
+    return dict(grant=scope.grant,goal=scope.goal,direction=scope.direction,resources=rights,rank=scope.seat(scope.actor).rank)
 
 
 def exchange(db, now, row, data, state, *, signed, deployment, vector=None):

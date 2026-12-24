@@ -160,7 +160,7 @@ class Handoff(IsolatedAsyncioTestCase):
         self.assertEqual(str(caught.exception),ring._UNAVAILABLE)
 
     async def test_signed_dispatch_after_handoff(self):
-        from contextlib import nullcontext
+        from contextlib import nullcontext, asynccontextmanager
         from unittest.mock import Mock
         from studio import agent_call, agent_cloud, agent_inference, agent_live_sdk, client_live
         from studio import client_ring as codec, client_stream, cloud_worker_stream
@@ -172,7 +172,17 @@ class Handoff(IsolatedAsyncioTestCase):
         with f.agent.store(write=True) as db:
             agent_inference.grant(db,f.agent.actor,private=True,**cfg.grants[0])
         self.enterContext(patch.object(agent_cloud,"deployment",return_value=nullcontext(f.fleet)))
-        self.enterContext(patch.object(agent_live_sdk,"_personalize",new_callable=AsyncMock))
+        self.enterContext(patch.object(agent_live_sdk,"_append_context",new_callable=AsyncMock))
+        @asynccontextmanager
+        async def sideband(grant,session):
+            class Socket:
+                async def send(self,packet): pass
+                async def __aiter__(self):
+                    # Provider terminal is not necessary to acknowledge the SDP.
+                    await asyncio.Future()
+                    yield
+            yield Socket()
+        self.enterContext(patch.object(agent_live_sdk,"_sideband",sideband))
         sdk = Mock()
         sdk.create.return_value=result()
         sdk.create.return_value.session.model=client_live.MODEL

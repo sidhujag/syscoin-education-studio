@@ -83,14 +83,13 @@ class IdleWorker(TestCase):
             if len(polls)==3:
                 stop.set()
 
-        from studio import cloud_email_invites,cloud_mail,cloud_readings
+        from studio import cloud_email_invites,cloud_readings
         for target,name,value in (
             (cloud_daemon,"ThreadPoolExecutor",Pool),
             (cloud_daemon,"_wait",poll),
             (cloud_daemon,"_external",lambda *_:(fail,) if not seen else ()),
             (cloud_daemon.org_store,"database",lambda *_:nullcontext(None)),
             (cloud_daemon.time,"monotonic",lambda:clock[0]),
-            (cloud_mail,"pending",lambda *_:False),
             (cloud_email_invites,"due",lambda *_:False),
             (cloud_readings,"enabled",lambda:False),
         ):

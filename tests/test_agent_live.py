@@ -78,6 +78,8 @@ class Live(TestCase):
                                  remote,deployment,live_seconds) VALUES(?,?,'Studio call','ops',?,?,?,1,?,'test-build',?)""",
                              (ticket, member, self.now, self.now+1800, state, remote, seconds))
             org_voice_access.bind(db, row.lastrowid, pin, operator=True)
+            from studio import org_appearance
+            org_appearance.bind_call(db,row.lastrowid,member)
 
     def test_fleet_signed_terminal_after_reopen(self):
         call = self.open()
@@ -88,7 +90,7 @@ class Live(TestCase):
         sent = [m for m in self.f.sent if "ticket" in m["data"]]
         self.assertEqual([(m["action"], m["data"]) for m in sent], [("voice", {"ticket": call.ticket})])
         [receipt], [run] = self.rows(), self.rows("agent_model_runs")
-        self.assertEqual((receipt["state"], receipt["seconds"], receipt["final"]), ("ended", 25, 1))
+        self.assertEqual((receipt["state"], receipt["seconds"], receipt["final"]), ("ended", None, 0))
         self.assertEqual((run["state"], run["cost"], run["dispatches"]), ("completed", None, 1))
         self.assertFalse(call.current())
         self.assertTrue(self.reserve().current())
@@ -492,17 +494,31 @@ class Live(TestCase):
         [run] = self.rows("agent_model_runs")
         self.assertEqual((run["state"],run["cost"]), ("completed",None))
 
+    def test_direct_observer_receipt_keeps_original_usage_separate(self):
+        call = self.open()
+        self.outside(call.ticket,state="live",seconds=37)
+        with patch.object(wire,"https",return_value=self.f.send):
+            self.assertTrue(call.observer_current())
+            with self.f.db() as db:
+                db.execute("UPDATE org_calls SET status='ended',live_seconds=38")
+            call.settle({"seconds":38},final=True)
+            self.assertTrue(call.observer_current(ended=True))
+            with self.f.db() as db:
+                db.execute("UPDATE org_calls SET deployment='old-build'")
+            self.assertFalse(call.observer_current(ended=True))
+        self.assertEqual(wire.call(self.agent,"voice",dict(ticket=call.ticket),self.f.send)["result"]["seconds"],38)
+
     def test_private_poll_near_expiry_then_cold_terminal_settlement(self):
         call = self.open()
         self.outside(call.ticket, state="live", seconds=37)
         self.now += 1799
         self.assertEqual(live.reconcile(self.agent, self.f.send), 0)
-        self.assertEqual(self.rows()[0]["seconds"], 37)
+        self.assertIsNone(self.rows()[0]["seconds"])
         with self.f.db() as db:
             db.execute("UPDATE org_calls SET status='ended',live_seconds=38")
         self.now += 60
         self.assertEqual(live.reconcile(Agent(self.agent.path), self.f.send), 1)
-        self.assertEqual(self.rows()[0]["seconds"], 38)
+        self.assertIsNone(self.rows()[0]["seconds"])
 
     def test_lost_private_observation_does_not_incur_another_admission(self):
         call = self.open()

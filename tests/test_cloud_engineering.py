@@ -1,4 +1,5 @@
 """Read the exact retained owner engineering evidence after central execution retired."""
+import json
 from unittest.mock import patch
 from studio import cloud_engineering, org_store as store
 from tests.historical_engineering_fixture import PriorEngineering, REPO, HEAD, PATCH, BASE
@@ -26,6 +27,22 @@ class HistoricalEngineering(PriorEngineering):
         detail,=cloud_engineering.read(self.service,{"job":"1"})["jobs"]
         self.assertEqual(detail["patch"],"")
         self.assertIsNone(detail["receipt"])
+
+    def test_archived_draft_screening_preserved_without_hosted_generator(self):
+        self.job()
+        safe = [{"channel":"review", "text":"Tested report, local copy only."}]
+        with store.database(self.path, write=True) as db:
+            db.execute("UPDATE org_coding SET drafts=? WHERE id=1", (json.dumps(safe),))
+        detail, = cloud_engineering.read(self.service, {"job":"1"})["jobs"]
+        self.assertEqual(detail["drafts"], safe)
+        self.assertFalse(detail["reviewable"])
+        for text in ("private api_key = dummy-value-1234567890", "Bearer fake-test-token-1234567890",
+                     "x" * 12001):
+            with self.subTest(text=text[:20]), store.database(self.path, write=True) as db:
+                db.execute("UPDATE org_coding SET drafts=? WHERE id=1", (json.dumps([dict(channel="review",text=text)]),))
+            detail, = cloud_engineering.read(self.service, {"job":"1"})["jobs"]
+            self.assertNotIn("drafts", detail)
+            self.assertEqual(detail["receipt"]["head"], HEAD)
 
     def test_replaced_and_removed_pins_keep_only_hosted_status_until_restored(self):
         self.job()

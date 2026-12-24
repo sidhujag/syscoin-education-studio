@@ -45,7 +45,7 @@ class RegistrationHistory(TestCase):
     def test_unknown_readback_keeps_unrecoverable_secret_sealed_and_inactive(self):
         self.seed("held")
         slot="agentmail:"+self.actor
-        with self.assertRaises(cloud_resources.Conflict):
+        with self.assertRaisesRegex(ValueError,"Mailboxes and credentials"):
             cloud_resources.edit(self.f.owner,dict(action="save",slot=slot,revision=0,value="fixture-account-key"))
         with store.database(self.path) as db:
             row=ledger.record(db,self.actor)

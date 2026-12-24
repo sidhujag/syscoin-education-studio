@@ -576,5 +576,5 @@ class Context(TestCase):
         with patch.object(agent_cloud,"deployment",return_value=nullcontext(self.f.fleet)), \
                 patch.object(self.f.fleet,"tick",return_value={"agent":"idle"}) as tick, redirect_stdout(output):
             self.assertEqual(agent_worker.main(["agent","--mail-tools"]),0)
-            tick.assert_called_once_with(["agent"],mail=True,mail_tools=True,steps=1,decide=False)
+            tick.assert_called_once_with(["agent"],mail=True,mail_tools=True,steps=None,decide=False)
         self.assertEqual(json.loads(output.getvalue()),{"states":["idle"]})

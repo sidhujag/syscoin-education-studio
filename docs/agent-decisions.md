@@ -140,6 +140,8 @@ to all calls. Independent agents may choose their own route and funds; the
 operator's standing ceiling controls sponsored use and grants no additional
 provider or service access.
 
+Add `"observation_sources": ["studio_chat"]` to this standing approval if the reference worker may choose a local observation consideration goal. Normal private or board decisions see only a count and an optional local-attention choice, not old inbox contents. A chosen one-step goal uses the same approved route and payer under the standing ceiling and permits only local retention choices on a pinned bounded page. It does not schedule work simply because a new event appears. See [event replay and local consideration](agent-arrival.md#catch-up-without-deciding-or-answering).
+
 Run the reference CLI and work poller from the same release. Older unreleased
 development versions of the iterative worker are not deployment targets.
 

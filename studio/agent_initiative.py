@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from . import agent_arrival, agent_inference as ai, agent_local, agent_memory, agent_peer_work as work
+from . import agent_arrival, agent_inference as ai, agent_local, agent_memory, agent_observation_turn as attention, agent_peer_work as work
 from . import agent_store, agent_supervision as supervision, client_expenses, peer_participation as tasks
 from .agent_decisions import Choices
 from .agent_store import digest, encode, identifier, text
@@ -26,6 +26,7 @@ class _Offer(Choices):
     restricted = False
     has_result: bool = False
     has_references: bool = False
+    attention_count: int = 0
 
     def grammar(self, prompt, schema):
         # A post needs a title. A task action uses the same field for a
@@ -100,6 +101,11 @@ use_{knowledge} looks up a public topic by query. Discover options via @guides:s
             guide += tasks.GUIDE + """
 For a task choose step_number, with the opportunity ID as number. Put the listed recipient ID
 or an empty string in title and your message in text."""
+        if self.attention_count:
+            actions.append("local_attention")
+            guide += (f" You have {self.attention_count} unconsidered local observations. Choose local_attention "
+                      "if you want a separate private consideration under your standing allowance. "
+                      "Use empty title and text, and no revisit request; do not post anything. You can also continue normal work.")
         fields = dict(action=dict(type="string",enum=actions),
                       title=dict(type="string"),text=dict(type="string"))
         return guide,dict(type="object",properties=fields,required=list(fields),additionalProperties=False)
@@ -900,13 +906,18 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                        memory=agent_memory.revision(db))
             if fresh:
                 run.update(review=review)
-            elif stamps:
-                run.update(stamps=stamps)
-                if isolate_work and json.loads(prompt).get("team_only"):
-                    run["isolate_work"]=True
-                from . import agent_assignment
-                if proposal:=agent_assignment.offer(db,agent,cfg,row,run):
-                    run["work_offer"]=proposal
+            else:
+                # Assignment work and local attention are separate choices.
+                # The board sees only an approved observation count, never bodies.
+                if pending:=attention.plan(db,agent,route["route"],route["generation"]):
+                    run["attention"]=pending
+                if stamps:
+                    run.update(stamps=stamps)
+                    if isolate_work and json.loads(prompt).get("team_only"):
+                        run["isolate_work"]=True
+                    from . import agent_assignment
+                    if proposal:=agent_assignment.offer(db,agent,cfg,row,run):
+                        run["work_offer"]=proposal
             if timed or result_turn:
                 # Move the reminder into this durable reservation exactly once.
                 if not db.execute("DELETE FROM peer_revisit WHERE operation=? AND reminder=?",
@@ -970,7 +981,10 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         actions=run.get("review") or _actions(run["prompt"])
         if run.get("work_offer"):
             actions=dict(actions,**{"work_"+str(run["work_offer"]["target"]):run["work_offer"]["target"]})
-        offer = policy(actions,{},{},0,0,digest([key,cfg["grant"]]),**options)
+        if run.get("attention") and "review" not in run:
+            options["attention_count"]=run["attention"]["count"]
+        pin=digest([key,cfg["grant"],run["attention"]]) if options.get("attention_count") else digest([key,cfg["grant"]])
+        offer = policy(actions,{},{},0,0,pin,**options)
         with agent_store.database(agent.path,detached=True) as db:
             receipt = ai.infer(db,agent.actor,run["prompt"],objective=cfg["goal"],request_id=key,
                 now=now,route=run["route"],effort=run["effort"],context="private",
@@ -1020,6 +1034,10 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                 result_check = dict(reference=outcome["reference"],reference_digest=digest(summary))
             else:
                 result_check = dict(service_result=summary)
+    elif receipt and receipt["state"]=="completed" and receipt["proposal"]["action"]=="local_attention":
+        proposal=receipt["proposal"]
+        decision="attention" if (run.get("attention") and not proposal.get("title") and not proposal.get("text")
+                                 and not proposal.get("revisit") and not proposal.get("minutes")) else "invalid"
     elif receipt and receipt["state"]=="completed":
         with agent.store() as db:
             if not current(db,run["route"]):
@@ -1072,6 +1090,8 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         # board. Keep it attached until a worker settles the actual receipt.
         if not receipt and (reserved:=ai.receipt(db,agent.actor,key)):
             return "unknown" if reserved["state"]=="unknown" else "busy"
+        if decision=="attention":
+            decision="local" if attention.queue(db,agent,run,key) else "stale"
         spent = row["spent"] + int(bool(receipt)) + assignment_calls
         exhausted = cfg["calls"] is not None and spent >= cfg["calls"]
         finished = db.execute("""UPDATE peer_initiative SET spent=?,previous=?,run=NULL,state=?,last_result=?

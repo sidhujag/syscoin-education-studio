@@ -105,6 +105,51 @@ class Assigned(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM reserved_goals WHERE goal=?",(goal,)).fetchone()[0],1)
         self.assertEqual(self.model.call_count,5)
 
+    def test_accepted_task_and_pending_local_observations_are_separate_choices(self):
+        from studio import agent_messages, organization, org_store
+        self.prepare(calls=7,model_calls=6)
+        self.agent.continuation(dict(route=base.LOCAL,effort="low",steps=5,budget_micros=0,
+                                    observation_sources=["studio_chat"]))
+        marker="Unrelated private observation of a lavender ledger."
+        self.w.now+=1
+        with self.w.db() as db:
+            version=org_store.settings(db)["version"]
+        event=organization.act(self.w.service.swarm,dict(action="message",version=version,
+            request_id="assignment-observation-isolation",member_id=self.w.members[0],body=marker),
+            now=self.w.now)["event_id"]
+        agent_messages.catch_up(self.agent,self.w.transport)
+        self.assertIn(event,[item["id"] for item in self.agent.observations()["items"]])
+        self.model.assert_not_called()
+        seen=[]
+        def decide(route,prompt,**kw):
+            self.assertNotIn(marker,prompt)
+            body=json.loads(prompt);fields=kw["schema"]["properties"]
+            self.assertNotIn("local_observations",body)
+            self.assertNotIn("consider",fields)
+            actions=fields["action"]["enum"]
+            seen.append(actions)
+            if len(seen)==1:
+                return json.dumps(peers.decision("accept","I can check the assigned input.")),(90,10)
+            if len(seen)==2:
+                self.assertIn("work_1",actions)
+                return json.dumps(dict(action="work_1",title="",text="Consider the exact assignment.")),(90,10)
+            self.assertIn("delivery",fields)
+            self.assertNotIn("local_attention",actions)
+            return json.dumps(dict(action="answer",text="Keep the assigned consideration private.",
+                                   next="keep",delivery="retain")),(90,10)
+        self.model.side_effect=decide
+        goal=self.start()
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(self.status()["last"],"work-retained")
+        self.assertIn(event,[item["id"] for item in self.agent.observations()["items"]])
+        with self.agent.store() as db:
+            cfg=json.loads(db.execute("SELECT config FROM agent_goal_loops WHERE goal=?",(goal,)).fetchone()[0])
+            self.assertTrue(cfg["assignment"])
+            self.assertFalse(cfg.get("local_attention"))
+            self.assertFalse(cfg.get("observation_sources"))
+            self.assertEqual(db.execute("SELECT count(*) FROM goals").fetchone()[0],1)
+
     def test_public_acceptance_isolates_exact_own_work_and_revision(self):
         self.prepare(private=False,calls=12,model_calls=12);self.tools()
         goal=self.start()

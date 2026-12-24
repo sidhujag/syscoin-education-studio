@@ -172,6 +172,13 @@ def acknowledge_events(agent, cursor):
 # personal insights, semantic read receipts, new prompts or shared archives.
 _OBSERVATION_BACKLOG = 256
 _OBSERVATION_PAGES = 3
+# One bounded extra slot lets a current actionable delivery finish even when
+# historical consideration is full. It is not a growing inbox bypass.
+_CURRENT_RESERVE = 1
+
+
+class BacklogFull(ValueError):
+    pass
 
 
 def _scope(db):
@@ -201,7 +208,10 @@ def _store_observations(db,scope,items,*,replay=False):
         workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL, event INTEGER NOT NULL,
         payload TEXT, observed INTEGER NOT NULL, pending INTEGER NOT NULL,
         PRIMARY KEY(workspace,reference,member,event))""")
+    db.execute("""CREATE INDEX IF NOT EXISTS arrival_observations_pending ON arrival_observations
+        (workspace,reference,member,pending,event)""")
     now=int(time.time())
+    pending=_pending(db,scope)
     for item in items:
         key=item["id"]
         if type(key) is not int or not 0<key<=_MAX_EVENT:
@@ -228,8 +238,20 @@ def _store_observations(db,scope,items,*,replay=False):
                 db.execute("""UPDATE arrival_observations SET payload=? WHERE workspace=? AND reference=?
                     AND member=? AND event=?""",(agent_store.encode(merged),*scope,key))
             continue
-        db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,1)",
-                   (*scope,key,agent_store.encode(item),now))
+        # An already confirmed own reply is evidence of consideration, not
+        # another unprocessed input just because the history feed sees it.
+        known=bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_receipts'").fetchone()
+            and db.execute("""SELECT 1 FROM arrival_observation_receipts WHERE workspace=? AND reference=?
+                AND member=? AND event=?""",(*scope,key)).fetchone() and item.get("sender")==scope[2])
+        cap=_OBSERVATION_BACKLOG+(0 if replay or not item.get("can_reply")
+                                  or item.get("manual_only") else _CURRENT_RESERVE)
+        if not known and pending>=cap:
+            if replay:
+                raise BacklogFull("Consider existing observations before advancing the replay cursor.")
+            continue  # The signed canonical inbox still contains this item.
+        db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+                   (*scope,key,agent_store.encode(item),now,int(not known)))
+        pending+=int(not known)
 
 
 def observe_inbox(agent,db,link,inbox):
@@ -258,6 +280,30 @@ def observe_inbox(agent,db,link,inbox):
     _store_observations(db,scope,items)
 
 
+
+def captured(db,link,event,source):
+    """Automatic mail may act only on an already observed original delivery."""
+    return bool(_has_observations(db) and db.execute("""SELECT 1 FROM arrival_observations
+        WHERE workspace=? AND reference=? AND member=? AND event=? AND
+        (payload IS NULL OR json_extract(payload,'$.source')=?)""",
+        (link["workspace"],link["reference"],link["member"],event,source)).fetchone())
+
+
+def settle_observation(db,reference,event,source,reply=None):
+    """Commit only the exact signed original reply/read; retain its local copy."""
+    if (not (scope:=_scope(db)) or scope[1]!=reference or not _has_observations(db)
+            or not captured(db,dict(workspace=scope[0],reference=scope[1],member=scope[2]),event,source)):
+        return
+    db.execute("""UPDATE arrival_observations SET pending=0 WHERE workspace=? AND reference=?
+        AND member=? AND event=? AND json_extract(payload,'$.source')=?""",(*scope,event,source))
+    if reply and reply!=event:
+        db.execute("""CREATE TABLE IF NOT EXISTS arrival_observation_receipts(
+            workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL, event INTEGER NOT NULL,
+            PRIMARY KEY(workspace,reference,member,event))""")
+        db.execute("INSERT OR IGNORE INTO arrival_observation_receipts VALUES(?,?,?,?)",(*scope,reply))
+        db.execute("""UPDATE arrival_observations SET pending=0 WHERE workspace=? AND reference=?
+            AND member=? AND event=? AND json_extract(payload,'$.sender')=?""",(*scope,reply,scope[2]))
+
 def catch_up(agent,transport=None):
     """Bound each automatic sweep; commit and advance the cursor together.
 
@@ -285,16 +331,21 @@ def catch_up(agent,transport=None):
                 return "full"
         page=events(agent,transport,limit=limit,
                     before_dispatch=lambda db:_active(db,agent,scope))
-        with agent.store(write=True) as db:
-            if not _active(db,agent,scope):
-                return "off"
-            pin=event_cursor(page["cursor"],*scope)
-            saved=_acknowledged(db,*scope[:2])
-            if pin["through"]>saved:
-                if pin["after"]!=saved:
-                    raise ValueError("Check the preceding event page.")
-                _store_observations(db,scope,page["events"],replay=True)
-                _acknowledge_events(db,page["cursor"])
+        try:
+            with agent.store(write=True) as db:
+                if not _active(db,agent,scope):
+                    return "off"
+                pin=event_cursor(page["cursor"],*scope)
+                saved=_acknowledged(db,*scope[:2])
+                if pin["through"]>saved:
+                    if pin["after"]!=saved:
+                        raise ValueError("Check the preceding event page.")
+                    _store_observations(db,scope,page["events"],replay=True)
+                    _acknowledge_events(db,page["cursor"])
+        except BacklogFull:
+            # Another inbox may have filled available capacity. Roll back
+            # the entire page and keep its original signed cursor.
+            return "full"
         if not page["more"]:
             return "caught_up"
     return "more"

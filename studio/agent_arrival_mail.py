@@ -1,6 +1,6 @@
 """Operator-invoked mail from a placed agent's own store. No hosted inference."""
 from . import agent_arrival, agent_inference, agent_local, agent_memory, agent_store, client_expenses
-from .agent_messages import _remember, deliver, observe_inbox, poll, post
+from .agent_messages import _remember, captured, deliver, observe_inbox, poll, post
 
 
 def _pushed(agent, mail):
@@ -21,7 +21,7 @@ def _pushed(agent, mail):
         reference = link["reference"]
         _remember(db, reference, [msg])
         observe_inbox(agent,db,link,inbox)
-        if db.execute("""SELECT 1 FROM arrival_incoming WHERE reference=? AND event=?
+        if captured(db,link,msg["id"],msg["source"]) and db.execute("""SELECT 1 FROM arrival_incoming WHERE reference=? AND event=?
                          AND started IS NULL""", (reference,msg["id"])).fetchone():
             return inbox
 
@@ -307,7 +307,14 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 return {"state": "paused"}
             link = db.execute("SELECT workspace,reference,member FROM arrival_link").fetchone()
             reference = link["reference"]
-            msg, skipped, mode, pending = _next(db, reference, inbox["messages"], mail_tools, fallback, deferred, decide)
+            messages=inbox["messages"]
+            if automatic:
+                captured_messages=[m for m in messages if captured(db,link,m["id"],m["source"])]
+                if any(m["can_reply"] and not m.get("manual_only") and m not in captured_messages for m in messages):
+                    if fallback["state"]=="idle":
+                        fallback=dict(state="held",inactive=True,reason="Local observations await consideration.")
+                messages=captured_messages
+            msg, skipped, mode, pending = _next(db, reference, messages, mail_tools, fallback, deferred, decide)
             if not msg:
                 if scope or not any(m["kind"] == "message" for m in inbox["messages"]):
                     return skipped

@@ -15,8 +15,8 @@
 !studio/agent_appearance.py
 !studio/agent_apps.py
 !studio/agent_arrival.py
-!studio/agent_assignment.py
 !studio/agent_arrival_mail.py
+!studio/agent_assignment.py
 !studio/agent_authoring.py
 !studio/agent_call.py
 !studio/agent_call_memory.py
@@ -52,6 +52,7 @@
 !studio/agent_messages.py
 !studio/agent_model_pool.py
 !studio/agent_models.py
+!studio/agent_observation_turn.py
 !studio/agent_onboarding.py
 !studio/agent_online.py
 !studio/agent_outcomes.py

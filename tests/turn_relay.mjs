@@ -33,7 +33,48 @@ test("preparation needs fresh credential and exact relay, qualification requires
  assert(await qualified(peer,relay));
  rows.get("r").candidateType="prflx";assert.equal(await qualified(peer,relay),false);
  rows.get("r").candidateType="relay";rows.get("r").port=1234;assert.equal(await qualified(peer,relay),false);
- rows.delete("t");assert.equal(await qualified(peer,relay),false);
+ rows.delete("t");assert.equal(await qualified(peer,relay,{timeout:20}),false);
+});
+
+function pair(state="succeeded"){
+ return new Map([
+  ["t",{type:"transport",selectedCandidatePairId:"p"}],
+  ["p",{state,localCandidateId:"l",remoteCandidateId:"r"}],
+  ["l",{candidateType:"relay",address:relay.ip,port:50000}],
+  ["r",{candidateType:"relay",address:relay.ip,port:50001}]
+ ]);
+}
+test("a TCP relay candidate pair can settle after its selected stats appear",async()=>{
+ let reads=0,waiting=0;
+ const peer={getStats:async()=>pair(++reads===1?"in-progress":"succeeded")};
+ assert.equal(await qualified(peer,relay,{onPending:()=>waiting++}),true);
+ assert.equal(reads,2);assert.equal(waiting,1);
+ reads=0;
+ assert.equal(await qualified({getStats:async()=>++reads===1?new Map():pair()},relay),true);
+ assert.equal(reads,2);
+});
+test("known wrong selected relay endpoint fails immediately even when another selected pair is pending",async()=>{
+ for(const change of [r=>r.candidateType="prflx",r=>r.address="1.1.1.1",r=>r.port=50016]){
+   let reads=0,waiting=0;
+   const rows=pair("in-progress");change(rows.get("r"));
+   rows.set("t2",{type:"transport",selectedCandidatePairId:"missing"});
+   assert.equal(await qualified({getStats:async()=>{reads++;return rows;}},relay,{onPending:()=>waiting++}),false);
+   assert.equal(reads,1);assert.equal(waiting,0);
+ }
+ let reads=0;
+ assert.equal(await qualified({getStats:async()=>{reads++;return pair("failed");}},relay),false);
+ assert.equal(reads,1);
+});
+test("selected-pair qualification is bounded and stale successes cannot qualify",async()=>{
+ let reads=0,waiting=0;
+ assert.equal(await qualified({getStats:async()=>{reads++;return pair("in-progress");}},relay,{timeout:25,onPending:()=>waiting++}),false);
+ assert.equal(reads,1);assert.equal(waiting,1);
+ // Even a wedged browser getStats() must not hold a call open indefinitely.
+ assert.equal(await qualified({getStats:()=>new Promise(()=>{})},relay,{timeout:25}),false);
+ let current=true,complete;
+ const result=qualified({getStats:()=>new Promise(resolve=>{complete=resolve;})},relay,{current:()=>current});
+ current=false;complete(pair());assert.equal(await result,false);
+ assert.equal(await qualified({connectionState:"closed",getStats:()=>{throw Error("stale");}},relay),false);
 });
 
 test("browser may gather canonical UDP and TCP controls only on one approved relay",()=>{

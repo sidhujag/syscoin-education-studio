@@ -112,11 +112,43 @@ export async function gathered(peer,relay){
   if(media&&!ended)result.push("a=end-of-candidates");
   return result.join("\r\n")+"\r\n";
 }
-export async function qualified(peer,relay){
-  const report=await peer.getStats(),pairs=[...report.values()].filter(x=>x.type==="transport"&&x.selectedCandidatePairId);
-  return pairs.length>0&&pairs.every(transport=>{
-    const p=report.get(transport.selectedCandidatePairId),a=report.get(p?.localCandidateId),b=report.get(p?.remoteCandidateId);
-    return p?.state==="succeeded"&&a?.candidateType==="relay"&&b?.candidateType==="relay"&&
-      endpoint(a.address??a.ip,a.port,relay)&&endpoint(b.address??b.ip,b.port,relay);
-  });
+function selected(report,relay){
+  const pairs=[...report.values()].filter(x=>x.type==="transport"&&x.selectedCandidatePairId);
+  let pending=!pairs.length;
+  for(const transport of pairs){
+    const pair=report.get(transport.selectedCandidatePairId);
+    if(!pair){pending=true;continue;}
+    // A selected pair can be reported before Chromium settles its ICE check.
+    // Missing evidence may settle; any known wrong endpoint is terminal now.
+    if(!["succeeded","in-progress","waiting","frozen"].includes(pair.state))return false;
+    for(const id of [pair.localCandidateId,pair.remoteCandidateId]){
+      const candidate=report.get(id);
+      if(!candidate){pending=true;continue;}
+      if(candidate.candidateType!=="relay"||!endpoint(candidate.address??candidate.ip,candidate.port,relay))return false;
+    }
+    if(pair.state!=="succeeded")pending=true;
+  }
+  return pending?null:true;
+}
+export async function qualified(peer,relay,{current=()=>true,onPending=()=>{},timeout=4000}={}){
+  let stopped=false,deadline,delay;
+  const end=performance.now()+timeout;
+  const live=()=>!stopped&&performance.now()<end&&current()&&![peer.connectionState,peer.iceConnectionState,peer.signalingState]
+    .some(state=>state==="failed"||state==="closed");
+  const limit=new Promise(resolve=>{deadline=setTimeout(()=>{stopped=true;resolve(false);},timeout);});
+  try{
+    return await Promise.race([limit,(async()=>{
+      let waiting=false;
+      while(live()){
+        const report=await peer.getStats();
+        if(!live())return false;
+        const result=selected(report,relay);
+        if(result!==null)return result;
+        if(!waiting){waiting=true;onPending();}
+        await new Promise(resolve=>{delay=setTimeout(resolve,100);});
+      }
+      return false;
+    })()]);
+  }catch{return false;}
+  finally{stopped=true;clearTimeout(deadline);clearTimeout(delay);}
 }

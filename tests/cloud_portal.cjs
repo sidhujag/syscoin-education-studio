@@ -2672,6 +2672,150 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
   return fixture;
 }
 
+// A rendered call is admitted exactly once. Selected stats can settle after
+// the datachannel opens; no mic, video or buffered session events until proof.
+for(const mode of ["settle","bad pair","stale generation","hangup"])test("Rendered call · relay qualification "+mode,async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width:390});
+  user.voice=true;
+  handlers.snapshot().members[0].independent=true;
+  handlers.messages=member=>({member,voice:true,voice_provider:"anam",private_transcript:true,items:[]});
+  const relay={ip:"8.8.8.8",first:50000,last:50015,urls:["turn:8.8.8.8:3478?transport=udp","turn:8.8.8.8:3478?transport=tcp"]};
+  const sdp=["v=0","o=- 123 1 IN IP4 0.0.0.0","s=-","t=0 0","a=group:BUNDLE 0 1 2",
+    "m=audio 9 UDP/TLS/RTP/SAVPF 111","c=IN IP4 0.0.0.0","a=candidate:1 1 udp 100 8.8.8.8 50000 typ relay",
+    "a=mid:0","a=end-of-candidates","m=video 9 UDP/TLS/RTP/SAVPF 96","c=IN IP4 0.0.0.0","a=mid:1",
+    mode==="settle"?"a=sendrecv":"a=recvonly","a=rtpmap:96 H264/90000","a=end-of-candidates","m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+    "c=IN IP4 0.0.0.0","a=mid:2","a=end-of-candidates", ""].join("\r\n");
+  await p.addInitScript(({mode,sdp,relay})=>{
+    const probe=window.relayProbe={reads:0,state:"in-progress",stops:0,peers:0,sent:[],plays:0,playMode:mode==="settle"?"reject":"ok"};
+    const play=HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play=function(){
+      if(this.tagName!=="AUDIO")return play.call(this);
+      probe.plays++;
+      if(probe.playMode==="hold")return new Promise((resolve,reject)=>probe.rejectPlay=()=>reject(new Error("Stale autoplay")));
+      if(probe.playMode==="reject")return Promise.reject(new Error("Autoplay blocked"));
+      return Promise.resolve();
+    };
+    const track=probe.track={enabled:true,stop(){probe.stops++;}};
+    const mic={getTracks:()=>[track],getAudioTracks:()=>[track]};
+    const devices={getUserMedia:async()=>mic};
+    if(mode==="settle")devices.getDisplayMedia=async()=>{
+      const canvas=document.createElement("canvas");const stream=canvas.captureStream(1);
+      probe.share=stream.getVideoTracks()[0];return stream;
+    };
+    Object.defineProperty(navigator,"mediaDevices",{value:devices});
+    if(mode==="settle")Object.defineProperty(window,"RTCRtpSender",{value:{getCapabilities:()=>({codecs:[{mimeType:"video/H264"}]})}});
+    const stats=(state)=>new Map([
+      ["t",{type:"transport",selectedCandidatePairId:"p"}],
+      ["p",{state,localCandidateId:"l",remoteCandidateId:"r"}],
+      ["l",{candidateType:"relay",address:relay.ip,port:50000}],
+      ["r",{candidateType:"relay",address:mode==="bad pair"?"1.1.1.1":relay.ip,port:50001}]
+    ]);
+    const channel={readyState:"open",send(raw){probe.sent.push(JSON.parse(raw));}};
+    window.RTCPeerConnection=class {
+      constructor(config){probe.peer=this;probe.peers++;probe.config=config;
+        this.connectionState="new";this.iceConnectionState="new";this.iceGatheringState="complete";}
+      addTrack(){}
+      addTransceiver(){
+        const sender=probe.sender={track:null,async replaceTrack(track){this.track=track;}};
+        return {sender,setCodecPreferences(){}};
+      }
+      createDataChannel(){return channel;}
+      async createOffer(){return {type:"offer",sdp};}
+      async setLocalDescription(value){this.localDescription=value;}
+      async setRemoteDescription(){
+        const canvas=document.createElement("canvas");probe.frame=canvas.captureStream(1).getVideoTracks()[0];
+        this.ontrack({track:probe.frame});
+        const audioContext=new AudioContext(),incoming=audioContext.createMediaStreamDestination();
+        probe.incoming=incoming.stream.getAudioTracks()[0];
+        this.ontrack({track:probe.incoming,streams:[incoming.stream]});
+        channel.onmessage({data:JSON.stringify({type:"session.started"})});
+        this.connectionState=this.iceConnectionState="connected";
+        this.oniceconnectionstatechange();this.onconnectionstatechange();
+        probe.ready=true;
+      }
+      getStats(){
+        const n=++probe.reads;
+        if(n===1&&["stale generation","hangup"].includes(mode))return new Promise(resolve=>probe.resolveOld=()=>resolve(stats("succeeded")));
+        return Promise.resolve(stats(probe.state));
+      }
+      close(){this.connectionState=this.iceConnectionState="closed";probe.closed=true;probe.frame?.stop();probe.incoming?.stop();}
+    };
+  },{mode,sdp,relay});
+  handlers.voice=body=>{
+    if(body.action==="prepare")return {relay,ice:{urls:relay.urls,username:"synthetic",credential:"synthetic"},proof:"a".repeat(64),expires:now+60};
+    if(body.action==="start")return {sdp:sdp.replaceAll("50000","50001").replace("a=recvonly","a=sendonly"),expires:now+1800,private_transcript:true};
+    if(body.action==="end")return {ended:true};
+    return {events:[]};
+  };
+  await open();await p.click('[data-member="coordinator"]');
+  await p.click("#call");
+  await p.waitForFunction(()=>relayProbe.ready&&relayProbe.reads>0);
+  assert.equal(await p.evaluate(()=>relayProbe.config.iceTransportPolicy),"relay");
+  if(mode==="bad pair"){
+    await p.waitForFunction(()=>relayProbe.stops===1);
+    assert.equal(await p.evaluate(()=>relayProbe.reads),1);
+    assert.ok(await p.isHidden("#hangup"));
+  }else{
+    assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled,relayProbe.reads,relayProbe.plays]),[false,false,false,1,0]);
+    assert.ok(await p.isHidden("#mute"));
+    if(mode==="hangup"){
+      await p.click("#hangup");
+      await p.evaluate(async()=>{relayProbe.resolveOld();await Promise.resolve();});
+      await p.clock.runFor(110);
+      assert.ok(await p.isHidden("#hangup"));
+      assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.stops,relayProbe.reads]),[false,1,1]);
+    }else{
+      if(mode==="stale generation"){
+        await p.evaluate(async()=>{
+          const {peer}=relayProbe;
+          peer.iceConnectionState="checking";peer.oniceconnectionstatechange();
+          peer.iceConnectionState="connected";peer.oniceconnectionstatechange();peer.onconnectionstatechange();
+          relayProbe.resolveOld();await Promise.resolve();await Promise.resolve();
+        });
+        assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.reads]),[false,false,2]);
+        assert.ok(await p.isHidden("#mute"));
+      }else await p.evaluate(()=>{relayProbe.peer.onconnectionstatechange();relayProbe.peer.oniceconnectionstatechange();});
+      await p.evaluate(()=>{relayProbe.state="succeeded";});
+      await p.clock.runFor(110);
+      await p.waitForSelector("#mute");
+      assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled,relayProbe.reads]),[true,true,true,mode==="stale generation"?3:2]);
+      if(mode==="settle"){
+        // The first qualified audio attempt may be blocked by the browser.
+        await p.waitForSelector("#hear");
+        await p.click("#share-screen");
+        await p.waitForFunction(()=>relayProbe.sender.track===relayProbe.share);
+        await p.clock.runFor(12000);
+        assert.ok(await p.evaluate(()=>relayProbe.sender.track===relayProbe.share&&relayProbe.share.readyState==="live"));
+        // A healthy periodic check must not disconnect the active share.
+        await p.waitForSelector("#hear");
+        await p.evaluate(()=>{relayProbe.playMode="hold";});
+        await p.click("#hear");
+        await p.waitForFunction(()=>!!relayProbe.rejectPlay);
+        await p.evaluate(()=>{
+          const {peer}=relayProbe;
+          peer.iceConnectionState="checking";peer.oniceconnectionstatechange();
+          relayProbe.state="in-progress";
+          peer.iceConnectionState="connected";peer.oniceconnectionstatechange();peer.onconnectionstatechange();
+          relayProbe.playsAtPause=relayProbe.plays;
+          relayProbe.rejectPlay();document.getElementById("hear").click();
+        });
+        await p.waitForFunction(()=>relayProbe.sender.track===null&&relayProbe.share.readyState==="ended");
+        assert.ok(await p.isHidden("#hear"));
+        assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled,relayProbe.plays===relayProbe.playsAtPause]),[false,false,false,true]);
+        await p.evaluate(()=>{relayProbe.playMode="ok";relayProbe.state="succeeded";});
+        await p.clock.runFor(110);
+        await p.waitForFunction(()=>relayProbe.track.enabled&&relayProbe.frame.enabled&&relayProbe.incoming.enabled);
+        assert.ok(await p.isHidden("#hear"));
+      }
+      await p.click("#hangup");
+    }
+  }
+  await p.clock.runFor(1600);
+  await p.waitForFunction(()=>relayProbe.closed);
+  assert.equal(posts.filter(x=>x.op==="voice"&&x.body.action==="start").length,1);
+  assert.equal(posts.filter(x=>x.op==="voice"&&x.body.action==="prepare").length,1);
+});
+
 for(const width of [320,1180])test("One click starts a call and a chat receipt refreshes the thread without losing a draft at "+width,async t=>{
   const {p,handlers,posts}=await liveCall(t,width);
   await p.waitForSelector("#mute");

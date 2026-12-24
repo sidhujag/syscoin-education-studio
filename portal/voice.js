@@ -30,6 +30,19 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     c.media.connected(c.peer.connectionState!=="disconnected");
   }
   const deliveryWarning="Still connected. A message hasn’t reached this call. It’s saved in chat.";
+  const audible=c=>c&&c===active&&(!c.avatar||c.relayQualified);
+  function playSound(c,manual=false){
+    if(!audible(c))return;
+    const attempt=c.soundAttempt={};
+    const current=()=>audible(c)&&c.soundAttempt===attempt;
+    c.audio.play().then(()=>{
+      if(current())$("hear").hidden=true;
+      else if(!audible(c))c.audio.pause();
+    }).catch(()=>{if(current()){
+      $("hear").hidden=false;
+      if(manual)status("Enable sound in this browser.");
+    }});
+  }
   function clearSources(){
     const list=$("call-sources");
     if(list){list.textContent="";list.hidden=true;}
@@ -371,31 +384,49 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       peer.ontrack=e=>{
         if(c!==active)return;
         if(e.track?.kind==="video"){
-          if(c.avatar)c.video=new MediaStream([e.track]);
+          if(c.avatar){e.track.enabled=!!c.relayQualified;c.video=new MediaStream([e.track]);}
           return;
         }
         c.audio.srcObject=e.streams[0]||new MediaStream([e.track]);
+        if(c.avatar)c.audio.srcObject.getAudioTracks().forEach(t=>{t.enabled=!!c.relayQualified;});
         watchAudio(c);
-        if(!c.avatar||c.relayQualified)c.audio.play().catch(()=>{if(c===active)$("hear").hidden=false;});
+        playSound(c);
       };
       const lost=()=>{if(c.ending)finish(c);else if(c===active)close("Voice disconnected. You can call again.");};
-      const qualify=async()=>{
-        if(!c.avatar||c!==active||peer.connectionState!=="connected")return;
+      let checking=null;
+      const connected=()=>c===active&&peer.connectionState==="connected"&&["connected","completed"].includes(peer.iceConnectionState);
+      const pauseRelay=()=>{
+        c.relayQualified=false;c.soundAttempt=null;track.enabled=false;c.audio.pause();$("hear").hidden=true;
+        c.audio.srcObject?.getAudioTracks().forEach(t=>{t.enabled=false;});
+        c.video?.getVideoTracks().forEach(t=>{t.enabled=false;});
+        c.media?.connected(false);
+      };
+      const invalidateRelay=()=>{if(c.avatar&&c===active){checking=null;pauseRelay();}};
+      const qualify=async(edge=false)=>{
+        if(!c.avatar||!connected())return;
+        // A real ICE/connection change invalidates any earlier qualified
+        // snapshot, even if its periodic recheck is still awaiting stats.
+        if(edge&&c.relayQualified)invalidateRelay();
+        if(checking)return;
+        const attempt=checking={};
+        const current=()=>checking===attempt&&connected();
         try{
-          if(!await turn.qualified(peer,c.transport.relay))throw new Error();
-          if(c!==active||peer.connectionState!=="connected")return;
+          const ready=await turn.qualified(peer,c.transport.relay,{current,onPending:()=>{if(current())pauseRelay();}});
+          if(!current())return;
+          if(!ready)throw new Error();
           c.relayQualified=true;
           track.enabled=!c.muted;
+          c.audio.srcObject?.getAudioTracks().forEach(t=>{t.enabled=true;});
+          c.video?.getVideoTracks().forEach(t=>{t.enabled=true;});
           for(const raw of c.relayPending?.splice(0)||[])message(c,raw);
-          if(c.audio.srcObject)c.audio.play().catch(()=>{if(c===active)$("hear").hidden=false;});
+          if(c.audio.srcObject)playSound(c);
           media(c);
-        }catch{lost();}
+        }catch{if(current())lost();}
+        finally{if(checking===attempt)checking=null;}
       };
       peer.oniceconnectionstatechange=()=>{
-        if(c.avatar&&!["connected","completed"].includes(peer.iceConnectionState)){
-          c.relayQualified=false;track.enabled=false;c.audio.pause();
-        }
-        qualify();
+        if(!["connected","completed"].includes(peer.iceConnectionState))invalidateRelay();
+        qualify(true);
       };
       peer.onconnectionstatechange=()=>{
         // ICE can be briefly disconnected during a network handoff. Keep
@@ -403,9 +434,10 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         if(peer.connectionState==="connected"){
           clearTimeout(c.disconnect);
           c.disconnect=null;
-          qualify();
-        }else if(peer.connectionState==="disconnected"&&!c.disconnect){
-          c.disconnect=setTimeout(lost,8000);
+          qualify(true);
+        }else{
+          invalidateRelay();
+          if(peer.connectionState==="disconnected"&&!c.disconnect)c.disconnect=setTimeout(lost,8000);
         }
         if(c===active)media(c);
         if(["closed","failed"].includes(peer.connectionState))lost();
@@ -484,7 +516,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     for(const t of active.mic.getAudioTracks())t.enabled=!active.muted&&(!active.avatar||active.relayQualified);
     view(active);
   };
-  $("hear").onclick=()=>active?.audio.play().then(()=>{$("hear").hidden=true;}).catch(()=>status("Enable sound in this browser."));
+  $("hear").onclick=()=>playSound(active,true);
   window.addEventListener("pagehide",()=>{
     close();
     // Timers and the data channel may disappear with the page. Release

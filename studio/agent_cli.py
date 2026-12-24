@@ -38,7 +38,8 @@ def _parser():
                         managed_continuity="Retain managed work in this agent's provider project",
                         media_previews="Send owner image and video previews to this private OpenAI model",
                         public_visuals="Send explicitly shared avatar candidates to this private OpenAI model",
-                        image_generation="Permit explicitly configured paid image generation on this payer")
+                        image_generation="Permit explicitly configured paid image generation on this payer",
+                        image_edit="Permit explicitly configured paid editing of owned image assets on this payer")
     for name in agent_inference.OPTIONAL_TOOLS:
         grant.add_argument("--" + name.replace("_", "-"), action="store_true", help=descriptions[name])
     billing = grant.add_mutually_exclusive_group(required=True)

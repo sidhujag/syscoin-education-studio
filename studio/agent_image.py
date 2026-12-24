@@ -1,5 +1,5 @@
 """One paid image tool call, one private immutable asset; never a publishing authority."""
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -15,6 +15,8 @@ _REPLY = _LIMIT * 4 // 3 + 65536
 _MODELS = ("gpt-image-2.6-flare", "gpt-image-2.6-sunburst",
            "gpt-image-2.5-flare", "gpt-image-2.5-sunburst")
 _FIELDS = {"route", "model", "quality", "size", "reserve_micros", "input_rate", "output_rate"}
+_EDIT_FIELDS = _FIELDS | {"image_input_rate"}
+_ACTIONS = ("image_generation","image_edit")
 
 
 def _size(value):
@@ -27,19 +29,23 @@ def _size(value):
     return w,h
 
 
-def _profile(route):
+def _profile(route, action="image_generation"):
     """The host sets exact model, size, quality and conservative price terms."""
     from .client_provider import _unique
     try:
-        rows = json.loads(os.getenv("AGENT_IMAGE_GENERATION","[]"),object_pairs_hook=_unique)
+        if action not in _ACTIONS:
+            return None
+        editing=action=="image_edit"
+        rows = json.loads(os.getenv("AGENT_IMAGE_EDIT" if editing else "AGENT_IMAGE_GENERATION","[]"),object_pairs_hook=_unique)
         if not isinstance(rows,list) or len(rows)>16:
             return None
         matches = [r for r in rows if r.get("route")==route]
         if len(matches)!=1:
             return None
         item = matches[0]
-        if (set(item)!=_FIELDS or item["model"] not in _MODELS or item["quality"] not in ("low","medium","high")
-                or any(ai._positive(item[k])!=item[k] for k in ("input_rate","output_rate","reserve_micros"))):
+        prices=("input_rate","output_rate","reserve_micros","image_input_rate") if editing else ("input_rate","output_rate","reserve_micros")
+        if (set(item)!=(_EDIT_FIELDS if editing else _FIELDS) or item["model"] not in _MODELS or item["quality"] not in ("low","medium","high")
+                or any(ai._positive(item[k])!=item[k] for k in prices)):
             return None
         _size(item["size"])
         return item
@@ -47,16 +53,16 @@ def _profile(route):
         return None
 
 
-def approved(db, actor, route):
+def approved(db, actor, route, action="image_generation"):
     """Exact currently authorized profile, without evaluating availability."""
-    if not route.startswith("openai:") or not (profile:=_profile(route)):
+    if not route.startswith("openai:") or not (profile:=_profile(route,action)):
         return None
     grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=? AND private=1",
                      (actor,route)).fetchone()
-    if (not grant or "image_generation" not in json.loads(grant["tools"])
+    if (not grant or action not in json.loads(grant["tools"])
             or pools.separate(grant["pin"]) or not ai._ready(db,grant)):
         return None
-    return dict(profile,generation=grant["generation"])
+    return dict(profile,generation=grant["generation"],action=action) if action=="image_edit" else dict(profile,generation=grant["generation"])
 
 
 def _space(db):
@@ -64,9 +70,9 @@ def _space(db):
             or db.execute("SELECT coalesce(sum(length(bytes)),0) FROM agent_image_assets").fetchone()[0]<=15*_LIMIT)
 
 
-def offer(db, actor, route, now):
+def offer(db, actor, route, now, action="image_generation"):
     """Capability discovery is read-only. No credentials, provider probes or automatic spend."""
-    profile=approved(db,actor,route)
+    profile=approved(db,actor,route,action)
     if not profile or not _space(db):
         return None
     grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(actor,route)).fetchone()
@@ -99,17 +105,24 @@ def _normalize(raw, size):
     return result
 
 
-def _provider(profile, prompt, key):
-    """Exactly one fixed endpoint, no redirects, retry, URL, edit state or remote file fetch."""
+def _provider(profile, prompt, key, source=None):
+    """One fixed endpoint; no redirects, retry, external URLs or remote edit state."""
     from http.client import HTTPSConnection
     from contextlib import closing
     from .client_provider import _unique
     request=dict(model=profile["model"],prompt=prompt,n=1,size=profile["size"],
                  quality=profile["quality"],background="opaque",output_format="png",
                  moderation="auto",stream=False,complexity="low")
+    path="/v1/images/generations"
+    if source is not None:
+        path="/v1/images/edits"
+        # The API's JSON edit form accepts one inline data URL. No caller
+        # supplies a URL, file ID, mask, previous_request_id or edit state.
+        request.update(images=[{"image_url":"data:image/png;base64,"+b64encode(source).decode("ascii")}],
+                       store=False)
     with closing(HTTPSConnection("api.openai.com",timeout=120)) as connection:
         connection.set_debuglevel(0)
-        connection.request("POST","/v1/images/generations",body=agent_store.encode(request).encode(),
+        connection.request("POST",path,body=agent_store.encode(request).encode(),
             headers={"Authorization":"Bearer "+key,"Content-Type":"application/json",
                      "Accept":"application/json","Accept-Encoding":"identity"})
         with connection.getresponse() as response:
@@ -134,6 +147,13 @@ def _provider(profile, prompt, key):
     counts=(usage["input_tokens"],usage["output_tokens"])
     if any(type(v) is not int or not 0<=v<=client_expenses.MAX for v in counts):
         raise ValueError("Reconcile image usage.")
+    if source is not None:
+        detail=usage["input_tokens_details"]
+        image_inputs,text_inputs=detail["image_tokens"],detail["text_tokens"]
+        if (any(type(n) is not int or n<0 for n in (image_inputs,text_inputs))
+                or image_inputs+text_inputs!=counts[0]):
+            raise ValueError("Reconcile edit usage.")
+        counts+=image_inputs,
     return raw,counts
 
 
@@ -142,21 +162,101 @@ def _assets(db):
         usage_ref TEXT PRIMARY KEY, sha256 TEXT NOT NULL, bytes BLOB NOT NULL)""")
 
 
+def _asset(db, actor, ref, handle):
+    if (not isinstance(ref,str) or not re.fullmatch(r"personal:[0-9a-f]{64}",ref)
+            or not isinstance(handle,str) or not re.fullmatch(r"[0-9a-f]{64}",handle)
+            or not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_image_assets'").fetchone()):
+        raise ValueError("The original local image is unavailable.")
+    row=db.execute("""SELECT a.bytes FROM agent_image_assets a JOIN agent_model_runs r
+        ON r.usage_ref=a.usage_ref AND r.text=a.sha256 WHERE a.sha256=? AND r.actor=? AND r.usage_ref=?
+        AND r.kind='asset' AND r.state='completed'""",(handle,actor,ref)).fetchone()
+    if not row or len(row[0])>_LIMIT or sha256(row[0]).hexdigest()!=handle:
+        raise ValueError("The original local image is unavailable.")
+    return row[0]
+
+
 def read(agent, receipt):
     """Read an exact local asset from an actual completed image operation."""
-    handle=receipt.get("text","")
-    if (receipt.get("state")!="completed" or receipt.get("tools")!=["image_generation"]
-            or not re.fullmatch("[0-9a-f]{64}",handle)):
+    if (receipt.get("state")!="completed" or receipt.get("tools") not in ([a] for a in _ACTIONS)):
         raise ValueError("No confirmed image asset.")
     with agent.store() as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_image_assets'").fetchone():
-            raise ValueError("The original local image is unavailable.")
-        row=db.execute("""SELECT a.bytes FROM agent_image_assets a JOIN agent_model_runs r
-            ON r.usage_ref=a.usage_ref AND r.text=a.sha256 WHERE a.sha256=? AND r.actor=? AND r.usage_ref=? AND r.kind='asset'
-            AND r.state='completed'""",(handle,agent.actor,receipt["usage_ref"])).fetchone()
-        if not row or len(row[0])>_LIMIT or sha256(row[0]).hexdigest()!=handle:
-            raise ValueError("The original local image is unavailable.")
-        return row[0]
+        return _asset(db,agent.actor,receipt["usage_ref"],receipt["text"])
+
+
+def asset_source(receipt):
+    """An opaque local image reference; actual bytes verified before editing."""
+    if (receipt.get("state")!="completed" or receipt.get("tools") not in ([a] for a in _ACTIONS)):
+        raise ValueError("Use a completed image asset.")
+    return dict(kind="asset",usage_ref=receipt["usage_ref"],sha256=receipt["text"])
+
+
+def _appearance_link(db, source=None):
+    from . import agent_arrival
+    row=agent_arrival._link(db)
+    if not row or row["state"]!="placed":
+        raise ValueError("Use the current placed agent's own appearance.")
+    link=dict(workspace=row["workspace"],reference=row["reference"],application=row["id"])
+    if source is not None and any(source.get(k)!=v for k,v in link.items()):
+        raise ValueError("The original appearance identity changed.")
+    return link
+
+
+def _derivative_rights(candidate):
+    # "Self" attests the proposer's ownership, not a third party's grant.
+    return (candidate.get("source") in ("agent","founder")
+            and (candidate.get("rights")=="synthetic" or
+                 candidate.get("rights")=="self" and candidate["source"]=="agent"))
+
+
+def _canonical(client):
+    # Bound the signed source before its potentially multipart read. A
+    # malformed server reply is not usable authority even with a signature.
+    candidate=client.status().get("canonical")
+    if (type(candidate) is not dict or candidate.get("state")!="active"
+            or not isinstance(candidate.get("sha256"),str) or not re.fullmatch(r"[0-9a-f]{64}",candidate["sha256"])
+            or type(candidate.get("revision")) is not int or not 0<candidate["revision"]<=client_expenses.MAX
+            or type(candidate.get("size")) is not int or not 1<=candidate["size"]<=_LIMIT
+            or not _derivative_rights(candidate)):
+        raise ValueError("No current synthetic or self-owned approved appearance.")
+    return candidate
+
+
+def appearance_source(agent, transport):
+    """Read only the caller's signed current active image identity."""
+    from .agent_appearance import Client
+    with agent.store() as db:
+        link=_appearance_link(db)
+    candidate=_canonical(Client(agent,transport))
+    with agent.store() as db:
+        _appearance_link(db,link)
+    return dict(kind="appearance",sha256=candidate["sha256"],revision=candidate["revision"],rights=candidate["rights"],source=candidate["source"],**link)
+
+
+def _source_bytes(agent, source, transport):
+    from .agent_appearance import Client
+    with agent.store() as db:
+        _appearance_link(db,source)
+    client=Client(agent,transport)
+    candidate=_canonical(client)
+    if any(candidate[k]!=source[k] for k in ("sha256","revision","rights","source")):
+        raise ValueError("The current own appearance changed.")
+    raw=client.read(candidate)
+    with agent.store() as db:
+        _appearance_link(db,source)
+    if sha256(raw).hexdigest()!=source["sha256"]:
+        raise ValueError("The source image changed.")
+    return raw
+
+
+def _source_current(db, actor, source):
+    try:
+        if source["kind"]=="asset":
+            _asset(db,actor,source["usage_ref"],source["sha256"])
+        else:
+            _appearance_link(db,source)
+        return True
+    except (ValueError,KeyError,TypeError):
+        return False
 
 
 def discard(agent, receipt):
@@ -170,27 +270,74 @@ def discard(agent, receipt):
 
 
 def generate(agent, prompt, *, operation, objective, capability, before_send=None):
+    return _perform(agent,prompt,operation=operation,objective=objective,capability=capability,before_send=before_send)
+
+
+def edit(agent, prompt, *, operation, objective, capability, source, transport=None, before_send=None):
+    """Edit one exact own local asset or current signed own canonical image."""
+    # Pin caller-owned values before hashing or invoking any transport or
+    # authorization callback. Those callbacks must not change the source
+    # or provider profile associated with a durable receipt.
+    source=json.loads(agent_store.encode(source))
+    if (type(source) is not dict or not isinstance(source.get("sha256"),str)
+            or not re.fullmatch(r"[0-9a-f]{64}",source["sha256"])
+            or (source.get("kind")=="asset" and (set(source)!={"kind","sha256","usage_ref"}
+                or not isinstance(source["usage_ref"],str) or not re.fullmatch(r"personal:[0-9a-f]{64}",source["usage_ref"])))
+            or (source.get("kind")=="appearance" and (
+                set(source)!={"kind","sha256","workspace","reference","application","revision","rights","source"}
+                or not _derivative_rights(source)
+                or type(source["application"]) is not int or type(source["revision"]) is not int
+                or not all(isinstance(source[k],str) and 0<len(source[k])<=128 for k in ("workspace","reference"))))
+            or source.get("kind") not in ("asset","appearance")):
+        raise ValueError("Choose one exact owned image source.")
+    return _perform(agent,prompt,operation=operation,objective=objective,capability=capability,
+                    source=source,transport=transport,before_send=before_send)
+
+
+def _perform(agent, prompt, *, operation, objective, capability, before_send=None, source=None, transport=None):
     """A stable receipt in the same payer ledger as model inference.
 
-    Hosts must explicitly grant image_generation and configure its fixed cost
+    Hosts must explicitly grant the selected image action and configure its fixed cost
     ceiling. The local reservation is intentionally not a claim of a provider
     invoice; keep it until a confirmed price is imported.
     """
     agent_store.text(prompt,4000)
     operation,objective=ai._id(operation),ai._id(objective)
+    capability=json.loads(agent_store.encode(capability))
     route=capability["route"]
-    stamp=agent_store.digest(["image-generation",prompt,objective,capability])
-    with agent.store(write=True) as db:
-        old=db.execute("SELECT * FROM agent_model_runs WHERE actor=? AND request_id=?",
-                       (agent.actor,operation)).fetchone()
+    action="image_edit" if source else "image_generation"
+    material=["image-edit",prompt,objective,capability,source] if source else ["image-generation",prompt,objective,capability]
+    stamp=agent_store.digest(material)
+    def previous(db):
+        old=db.execute("SELECT * FROM agent_model_runs WHERE actor=? AND request_id=?",(agent.actor,operation)).fetchone()
         if old:
             if old["kind"]!="asset" or old["digest"]!=stamp:
                 raise ValueError("Use the original image operation.")
             return ai._receipt(old)
+    # A replay of the exact receipt never refetches source or reopens spend.
+    with agent.store() as db:
+        if old:=previous(db):
+            return old
+    canonical=source and source["kind"]=="appearance"
+    original=None
+    if canonical:
+        with agent.store() as db:
+            if (not callable(transport) or db.execute("SELECT paused FROM person").fetchone()[0]
+                    or offer(db,agent.actor,route,agent_local.now(),action)!=capability
+                    or not _source_current(db,agent.actor,source)):
+                return ai._hold(route,"Check the current approved image tool and source.")
+        try:
+            original=_source_bytes(agent,source,transport)
+        except (ValueError,OSError,KeyError,TypeError):
+            return ai._hold(route,"Check the original signed own image.")
+    with agent.store(write=True) as db:
+        if old:=previous(db):
+            return old
         def allowed(tx):
-            return (tx.execute("SELECT paused FROM person").fetchone()[0]==0
-                    and offer(tx,agent.actor,route,agent_local.now())==capability
-                    and (not before_send or before_send(tx)))
+            return ((not before_send or before_send(tx))
+                    and tx.execute("SELECT paused FROM person").fetchone()[0]==0
+                    and offer(tx,agent.actor,route,agent_local.now(),action)==capability
+                    and (not source or _source_current(tx,agent.actor,source)))
         if not allowed(db):
             return ai._hold(route,"Check the current approved image tool and payer.")
         grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(agent.actor,route)).fetchone()
@@ -207,6 +354,8 @@ def generate(agent, prompt, *, operation, objective, capability, before_send=Non
             key=keys[0]
         else:
             return ai._hold(route,"Check the approved image credential.")
+        if source and not canonical:
+            original=_asset(db,agent.actor,source["usage_ref"],source["sha256"])
         # Bound retained local outputs in the same encrypted personal store.
         _assets(db)
         if db.execute("SELECT coalesce(sum(length(bytes)),0) FROM agent_image_assets").fetchone()[0]>16*_LIMIT-_LIMIT:
@@ -215,21 +364,28 @@ def generate(agent, prompt, *, operation, objective, capability, before_send=Non
         start=agent_local.now()
         db.execute("""INSERT INTO agent_model_runs(actor,request_id,digest,objective,kind,payer,route,effort,
             scope,tools,delegate,factors,usage_ref,started,state,reason,reserve)
-            VALUES(?,?,?,?,'asset',?,?,'','private','["image_generation"]',0,?, ?,?,'unknown',?,?)""",
-            (agent.actor,operation,stamp,objective,grant["payer"],route,capability["model"],
+            VALUES(?,?,?,?,'asset',?,?,'','private',?,0,?, ?,?,'unknown',?,?)""",
+            (agent.actor,operation,stamp,objective,grant["payer"],route,agent_store.encode([action]),capability["model"],
              ref,start,"Awaiting image receipt.",capability["reserve_micros"]))
         ai._record(db,agent.actor,operation)
     # Do not call offer() a second time here; this operation itself is now
     # unresolved and must block competing paid work. No changed authorization.
     def current(tx):
-        return (tuple(tx.execute("SELECT epoch,paused FROM person").fetchone())==(epoch,0)
+        return ((not before_send or before_send(tx))
+                and tuple(tx.execute("SELECT epoch,paused FROM person").fetchone())==(epoch,0)
                 and tx.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(agent.actor,route)).fetchone()==grant
-                and ai._ready(tx,grant) and _profile(route)=={k:capability[k] for k in _FIELDS}
-                and (not before_send or before_send(tx)))
+                and ai._ready(tx,grant) and _profile(route,action)=={k:capability[k] for k in (_EDIT_FIELDS if source else _FIELDS)}
+                and (not source or _source_current(tx,agent.actor,source)))
     state,reason,asset,counts,estimate="unknown","No confirmed image receipt.",None,None,None
     called=monotonic_ns()
+    still_current=True
+    if canonical:
+        try:
+            still_current=appearance_source(agent,transport)==source
+        except (ValueError,OSError,KeyError,TypeError):
+            still_current=False
     with agent.store() as db:
-        valid=current(db) and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
+        valid=still_current and current(db) and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
             AND digest=? AND state='unknown' AND ended IS NULL""",(agent.actor,operation,stamp)).fetchone()
     if not valid:
         state,reason,counts="failed","Image authority changed before dispatch.",(0,0)
@@ -237,12 +393,20 @@ def generate(agent, prompt, *, operation, objective, capability, before_send=Non
         try:
             from . import agent_activity
             with agent_activity.working(agent.actor):
-                raw,counts=_provider(capability,prompt,key)
-            if (not isinstance(counts,tuple) or len(counts)!=2
+                raw,counts=(_provider(capability,prompt,key,source=original) if source else _provider(capability,prompt,key))
+            if (not isinstance(counts,tuple) or len(counts)!=(3 if source else 2)
                     or any(type(v) is not int or not 0<=v<=client_expenses.MAX for v in counts)):
                 counts=None
                 raise ValueError("Invalid image usage.")
-            estimate=ai._price(capability,*counts)
+            if source:
+                inputs,outputs,image_inputs=counts
+                if image_inputs>inputs:
+                    counts=None
+                    raise ValueError("Invalid image token breakdown.")
+                estimate=((inputs-image_inputs)*capability["input_rate"]+image_inputs*capability["image_input_rate"]
+                          +outputs*capability["output_rate"]+999)//1000
+            else:
+                estimate=ai._price(capability,*counts)
             if estimate>capability["reserve_micros"]:
                 raise ValueError("Image usage exceeds the approved reservation.")
             try:
@@ -267,7 +431,7 @@ def generate(agent, prompt, *, operation, objective, capability, before_send=Non
                 state,reason,asset,handle="failed","The local image asset store is full.",None,""
             else:
                 db.execute("INSERT INTO agent_image_assets VALUES(?,?,?)",(ref,handle,asset))
-        inputs,outputs=counts or (None,None)
+        inputs,outputs=counts[:2] if counts else (None,None)
         saved=db.execute("""UPDATE agent_model_runs SET ended=?,state=?,reason=?,text=?,elapsed_ms=?,inputs=?,outputs=?,
             estimate=?,reserve=max(reserve,?),cost=? WHERE actor=? AND request_id=? AND state='unknown' AND ended IS NULL""",
             (start+elapsed//1000,state,reason,handle,elapsed,inputs,outputs,
@@ -286,11 +450,23 @@ class Tools:
 
     def discover(self):
         with self.agent.store() as db:
-            return [option for row in ai.discover(db,self.agent.actor)
-                    if (option:=offer(db,self.agent.actor,row["route"],agent_local.now()))]
+            return [option for row in ai.discover(db,self.agent.actor) for action in _ACTIONS
+                    if (option:=offer(db,self.agent.actor,row["route"],agent_local.now(),action))]
 
     def generate(self, prompt, **kwargs):
         return generate(self.agent,prompt,**kwargs)
+
+    def edit(self, prompt, **kwargs):
+        return edit(self.agent,prompt,**kwargs)
+
+    def appearance_source(self, transport):
+        return appearance_source(self.agent,transport)
+
+    def asset_source(self, receipt):
+        source=asset_source(receipt)
+        # Require the actual owned asset rather than a fabricated receipt.
+        read(self.agent,receipt)
+        return source
 
     def read(self, receipt):
         return read(self.agent,receipt)

@@ -142,3 +142,157 @@ class ImageTool(TestCase):
         self.assertEqual(kwargs["headers"]["Authorization"],"Bearer "+KEY)
         conn.close.assert_called_once()
         response.read.assert_called_once_with(agent_image._REPLY+1)
+
+
+class ImageEdit(TestCase):
+    grant=ImageTool.grant
+    options=ImageTool.options
+    generate=ImageTool.generate
+
+    def setUp(self):
+        ImageTool.setUp(self)
+        self.enterContext(patch.dict(os.environ,{"AGENT_IMAGE_EDIT":json.dumps([dict(PROFILE,image_input_rate=8000)])}))
+        self.grant(tools=("image_generation","image_edit"))
+
+    def edit_capability(self):
+        return next(c for c in self.options() if c.get("action")=="image_edit")
+
+    def generation_capability(self):
+        return next(c for c in self.options() if "action" not in c)
+
+    def original(self):
+        with patch.object(agent_image,"_provider",return_value=(png((10,20,30)),(12,100))):
+            receipt=self.generate("source",capability=self.generation_capability())
+        return receipt,self.agent.images.asset_source(receipt)
+
+    def test_owned_asset_edit_uses_exact_bytes_and_same_payer(self):
+        first,source=self.original()
+        capability=self.edit_capability()
+        raw=self.agent.images.read(first)
+        with patch.object(agent_image,"_provider",return_value=(png((20,30,40)),(120,700,100))) as provider:
+            result=self.agent.images.edit("Change the attire only.",operation="edit",objective="picture",
+                                          capability=capability,source=source)
+            self.assertEqual(result["state"],"completed")
+            self.assertEqual(result["tools"],["image_edit"])
+            self.assertEqual(result["estimate_micros"],21900)
+            self.assertEqual(provider.call_args.kwargs["source"],raw)
+            self.assertEqual(self.agent.images.read(first),raw)
+            self.assertNotEqual(self.agent.images.read(result),raw)
+            self.agent.images.discard(first)
+            self.assertEqual(self.agent.images.edit("Change the attire only.",operation="edit",objective="picture",
+                             capability=capability,source=source),result)
+            with self.assertRaises(ValueError):
+                self.agent.images.edit("Change the attire only.",operation="edit",objective="picture",
+                             capability=capability,source=dict(source,sha256="a"*64))
+            self.assertEqual(self.agent.images.edit("Different.",operation="next-edit",objective="picture",
+                             capability=capability,source=source)["state"],"held")
+            provider.assert_called_once()
+        with self.agent.store() as db:
+            self.assertEqual(tuple(ai._window(db,"personal",agent_local.now())),(2,100000,0))
+
+    def test_callback_cannot_change_the_pinned_input_or_profile(self):
+        with self.agent.store(write=True) as db:
+            ai.grant(db,self.agent.actor,route=ROUTE,payer="personal",key_env="FAKE_IMAGE_KEY",private=True,
+                     budget_micros=200000,calls=4,input_rate=1000,output_rate=1000,
+                     tools=("image_generation","image_edit"))
+        first,source=self.original()
+        with patch.object(agent_image,"_provider",return_value=(png((40,50,60)),(12,100))):
+            second=self.generate("second-source",capability=self.generation_capability())
+        other=self.agent.images.asset_source(second)
+        original=dict(source)
+        capability=self.edit_capability()
+        pinned=dict(capability)
+        def changed(_):
+            source.update(other)
+            capability["quality"]="high"
+            return True
+        with patch.object(agent_image,"_provider",return_value=(png((20,30,40)),(20,100,10))) as provider:
+            result=self.agent.images.edit("Change attire.",operation="pinned",objective="picture",
+                                            capability=capability,source=source,before_send=changed)
+            self.assertEqual(result["state"],"completed")
+            self.assertEqual(provider.call_args.args[0],pinned)
+            self.assertEqual(provider.call_args.kwargs["source"],self.agent.images.read(first))
+            self.assertEqual(self.agent.images.edit("Change attire.",operation="pinned",objective="picture",
+                             capability=pinned,source=original),result)
+            with self.assertRaises(ValueError):
+                self.agent.images.edit("Change attire.",operation="pinned",objective="picture",
+                                       capability=capability,source=source)
+            provider.assert_called_once()
+
+    def test_host_change_in_final_callback_fails_before_provider(self):
+        _,source=self.original()
+        capability=self.edit_capability()
+        calls=[]
+        def changed(_):
+            calls.append(True)
+            if len(calls)==2:
+                os.environ["AGENT_IMAGE_EDIT"]=json.dumps([dict(PROFILE,image_input_rate=8000,quality="high")])
+            return True
+        with patch.object(agent_image,"_provider") as provider:
+            result=self.agent.images.edit("Change attire.",operation="revoked",objective="picture",
+                                            capability=capability,source=source,before_send=changed)
+            self.assertEqual(result["state"],"failed")
+            self.assertEqual(result["cost_micros"],0)
+            provider.assert_not_called()
+
+    def test_foreign_asset_and_invalid_source_never_dispatch(self):
+        _,source=self.original()
+        other=Agent.create(self.home/"other.db","Other",actor="other")
+        with other.store(write=True) as db:
+            ai.grant(db,other.actor,route=ROUTE,key_env="FAKE_IMAGE_KEY",private=True,
+                     budget_micros=100000,calls=4,input_rate=1000,output_rate=1000,tools=("image_edit",))
+        cap,=other.images.discover()
+        with patch.object(agent_image,"_provider") as provider:
+            self.assertEqual(other.images.edit("Change attire.",operation="foreign",objective="picture",
+                                               capability=cap,source=source)["state"],"held")
+            with self.assertRaises(ValueError):
+                other.images.edit("Change attire.",operation="url",objective="picture",
+                                  capability=cap,source={"kind":"url","sha256":"a"*64,"url":"https://example.com/x.png"})
+            provider.assert_not_called()
+
+    def test_unknown_edit_replay_even_after_source_discard(self):
+        first,source=self.original()
+        cap=self.edit_capability()
+        with patch.object(agent_image,"_provider",side_effect=OSError("Lost response")) as provider:
+            result=self.agent.images.edit("Change attire.",operation="lost-edit",objective="picture",capability=cap,source=source)
+            self.assertEqual(result["state"],"unknown")
+            self.agent.images.discard(first)
+            self.assertEqual(self.agent.images.edit("Change attire.",operation="lost-edit",objective="picture",
+                                                     capability=cap,source=source),result)
+            provider.assert_called_once()
+        self.assertEqual(self.options(),[])
+
+    def test_edit_requires_separate_explicit_grant(self):
+        receipt,source=self.original()
+        cap=self.edit_capability()
+        self.grant(tools=("image_generation",))
+        with patch.object(agent_image,"_provider") as provider:
+            self.assertEqual(self.agent.images.edit("Change attire.",operation="wrong",objective="picture",
+                                                    capability=cap,source=source)["state"],"held")
+            provider.assert_not_called()
+
+    def test_edit_one_inline_source_fixed_endpoint_and_usage(self):
+        cap=self.edit_capability()
+        raw=png((1,2,3))
+        response=MagicMock()
+        response.__enter__.return_value=response
+        response.status=200
+        response.getheader.side_effect=lambda key,default: {"Content-Type":"application/json"}.get(key,default)
+        response.read.return_value=json.dumps({"data":[{"b64_json":b64encode(raw).decode()}],
+                        "usage":{"input_tokens":30,"output_tokens":90,
+                                 "input_tokens_details":{"image_tokens":20,"text_tokens":10}}}).encode()
+        conn=MagicMock()
+        conn.getresponse.return_value=response
+        with patch("http.client.HTTPSConnection",return_value=conn) as connect:
+            result=agent_image._provider(cap,"Change attire.",KEY,source=raw)
+        self.assertEqual(result,(raw,(30,90,20)))
+        connect.assert_called_once_with("api.openai.com",timeout=120)
+        conn.request.assert_called_once()
+        args,kwargs=conn.request.call_args
+        self.assertEqual(args,("POST","/v1/images/edits"))
+        body=json.loads(kwargs["body"])
+        self.assertEqual(body["images"],[{"image_url":"data:image/png;base64,"+b64encode(raw).decode()}])
+        self.assertEqual(body["n"],1)
+        self.assertIs(body["store"],False)
+        self.assertNotIn("previous_request_id",body)
+        self.assertNotIn(KEY,kwargs["body"].decode())

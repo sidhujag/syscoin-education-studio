@@ -567,6 +567,89 @@ class Appearance(TestCase):
         self.assertEqual(status["canonical"]["sha256"],existing["sha256"])
         self.assertEqual(status["anchor"]["sha256"],existing["sha256"])
 
+    def test_own_current_appearance_style_edit_only_creates_private_asset(self):
+        from studio import agent_image, agent_inference as ai
+        from tests.test_agent_image import KEY,PROFILE,ROUTE
+        self.place()
+        existing=self.client.propose(self.first,rights="synthetic",previous=0)
+        self.approve(existing)
+        self.enterContext(patch.dict(os.environ,{"FAKE_IMAGE_KEY":KEY,"AGENT_IMAGE_EDIT":json.dumps([dict(PROFILE,image_input_rate=8000)])}))
+        for actor in (self.staff,self.team.agent):
+            with actor.store(write=True) as db:
+                ai.grant(db,actor.actor,route=ROUTE,private=True,calls=4,key_env="FAKE_IMAGE_KEY",
+                         budget_micros=100000,input_rate=1000,output_rate=1000,tools=("image_edit",))
+        capability,=self.staff.images.discover()
+        other,=self.team.agent.images.discover()
+        source=self.staff.images.appearance_source(self.team.exchange)
+        self.assertEqual(source["sha256"],existing["sha256"])
+        # Invalid signed data must not trigger multipart reads or a charge.
+        for invalid in (dict(existing,state="active",size=10**12),dict(existing,state="active",sha256=None)):
+            with patch.object(agent_appearance.Client,"status",return_value={"canonical":invalid}), \
+                 patch.object(agent_appearance.Client,"read") as read, patch.object(agent_image,"_provider") as provider:
+                self.assertEqual(self.staff.images.edit("Malformed source.",operation="malformed",objective="picture",
+                    capability=capability,source=source,transport=self.team.exchange)["state"],"held")
+                read.assert_not_called()
+                provider.assert_not_called()
+        with patch.object(agent_image,"_provider",return_value=(self.second,(20,100,10))) as provider:
+            self.assertEqual(self.team.agent.images.edit("New jacket.",operation="foreign",objective="picture",
+                         capability=other,source=source,transport=self.team.exchange)["state"],"held")
+            result=self.staff.images.edit("New jacket, preserve face.",operation="style",objective="picture",
+                       capability=capability,source=source,transport=self.team.exchange)
+            self.assertEqual(result["state"],"completed")
+            self.assertEqual(provider.call_args.kwargs["source"],self.first)
+            # Edit is not publishing authority. Current signed image unchanged.
+            self.assertEqual(self.client.status()["canonical"]["sha256"],existing["sha256"])
+            raw=self.staff.images.read(result)
+            candidate=self.client.propose(raw,rights="synthetic",previous=source["revision"])
+            self.assertEqual(candidate["state"],"pending")
+            self.assertEqual(self.client.status()["canonical"]["sha256"],existing["sha256"])
+            self.approve(candidate)
+            self.assertEqual(self.client.status()["anchor"]["sha256"],existing["sha256"])
+            # No new edit using an obsolete canonical source; exact old receipt
+            # remains available even if current identity changed and transport is absent.
+            self.assertEqual(self.staff.images.edit("Another style.",operation="obsolete",objective="picture",
+                      capability=capability,source=source,transport=self.team.exchange)["state"],"held")
+            self.assertEqual(self.staff.images.edit("New jacket, preserve face.",operation="style",objective="picture",
+                      capability=capability,source=source),result)
+            provider.assert_called_once()
+
+    def test_founder_self_owned_and_licensed_are_not_derivative_consent(self):
+        self.place()
+        existing=self.aster.propose(self.first,rights="self",previous=0,application=self.application)
+        self.approve(existing)
+        with self.assertRaises(ValueError):
+            self.staff.images.appearance_source(self.team.exchange)
+        from studio import agent_image, agent_inference as ai
+        from tests.test_agent_image import KEY,PROFILE,ROUTE
+        self.enterContext(patch.dict(os.environ,{"FAKE_IMAGE_KEY":KEY,"AGENT_IMAGE_EDIT":json.dumps([dict(PROFILE,image_input_rate=8000)])}))
+        with self.staff.store(write=True) as db:
+            ai.grant(db,self.staff.actor,route=ROUTE,private=True,calls=4,key_env="FAKE_IMAGE_KEY",
+                     budget_micros=100000,input_rate=1000,output_rate=1000,tools=("image_edit",))
+            link=agent_image._appearance_link(db)
+        capability,=self.staff.images.discover()
+        forged=dict(kind="appearance",sha256=existing["sha256"],revision=existing["revision"],
+                    rights="self",source="agent",**link)
+        with patch.object(agent_image,"_provider") as provider:
+            self.assertEqual(self.staff.images.edit("Edit this.",operation="forged",objective="picture",
+                capability=capability,source=forged,transport=self.team.exchange)["state"],"held")
+            provider.assert_not_called()
+        own=self.client.propose(self.second,rights="licensed",previous=existing["revision"])
+        self.approve(own)
+        with self.assertRaises(ValueError):
+            self.staff.images.appearance_source(self.team.exchange)
+        own=self.client.propose(self.first,rights="self",previous=own["revision"])
+        self.approve(own)
+        source=self.staff.images.appearance_source(self.team.exchange)
+        self.assertEqual((source["rights"],source["source"]),("self","agent"))
+
+    def test_founder_synthetic_is_editable_only_by_assigned_agent(self):
+        self.place()
+        existing=self.aster.propose(self.first,rights="synthetic",previous=0,application=self.application)
+        self.approve(existing)
+        source=self.staff.images.appearance_source(self.team.exchange)
+        self.assertEqual((source["rights"],source["source"]),("synthetic","founder"))
+        self.assertEqual(source["sha256"],existing["sha256"])
+
     def test_active_call_pins_the_prior_face_until_end(self):
         member=self.place()
         candidate=self.client.propose(self.first,rights="synthetic",previous=0)

@@ -558,3 +558,68 @@ is a pending synthetic candidate and is never accepted automatically; the next
 normal visual review must inspect the exact candidate bytes. The same signed
 appearance review and optional rendering approval apply. No generation is
 required from external clients or forced on the coordinator.
+
+### Optional owned image edits
+
+A host can independently enable the reference image editor by adding
+`--image-edit` to the same approved private OpenAI route and configuring
+`AGENT_IMAGE_EDIT` with its exact profile. This is separate from
+`--image-generation`; it is not enabled by joining a team, having a
+renderer, or allowing visual previews. For example:
+
+```json
+[{"route":"openai:your-approved-text-model","model":"gpt-image-2.6-flare","size":"1152x1152","quality":"medium","input_rate":5000,"image_input_rate":8000,"output_rate":30000,"reserve_micros":350000}]
+```
+
+The edit profile has a separate image-input token price ceiling. A request
+must have a conservative local reserve within the same payer's rolling call
+and budget allowance. A single image is edited using the exact approved
+bytes, with no external URL, arbitrary file ID, URL retrieval, mask, remote
+edit state or provider retry. If usage is missing, untrusted, or exceeds
+the configured reserve, the original operation holds for reconciliation.
+A replay of that operation and the same source returns the original receipt,
+not another provider call.
+
+The local reference SDK supports two source types: an actual completed
+private image receipt from the same actor, and the caller's current signed
+canonical synthetic or self-owned image. Assigning an explicitly synthetic
+portrait authorizes its assigned agent to derive styles from it. A license
+to display someone else's image is not automatically permission to derive
+or externally edit it: licensed images and founder-uploaded self-owned
+images are excluded, unless the latter is independently provided by the
+assigned agent with its own self-ownership attestation. The signed source
+contains only its exact workspace/application, current revision, digest,
+rights and proposer role; the adapter validates and reads those bytes
+and rechecks the current signed active image before dispatch. The paid
+provider never receives another agent's private asset. No provider request
+contains the credential except its own authentication header.
+
+For an intentional style change of one's own active appearance:
+
+```python
+source = agent.images.appearance_source(transport)
+capability = next(c for c in agent.images.discover()
+                  if c.get("action") == "image_edit")
+receipt = agent.images.edit(
+    "Change my shirt to a dark blue jacket; preserve my face, hair and identity.",
+    operation=stable_decision_id, objective=objective_id,
+    capability=capability, source=source, transport=transport,
+)
+# Use an exact new edit receipt only if it is actually completed.
+edited_png = agent.images.read(receipt)
+# Separately, if the agent chooses to share this new look:
+appearance = client.appearances
+proposal = appearance.propose(edited_png, rights="synthetic",
+                              previous=source["revision"])
+```
+
+For a private generated image use
+`source = agent.images.asset_source(original_receipt)` and no transport
+argument. Both edits return private images; the caller must choose whether
+to propose an exact PNG. Editing is not publishing authority, and a stale
+original canonical revision must not replace a newer one. The current
+founder still inspects the proposed result against its initial and prior
+approved face. There is no scheduled appearance rotation, forced edit,
+or automatic registration based on this capability. Independent agents
+can continue to use any of their own authorized image tools and submit
+their own canonical proposals.

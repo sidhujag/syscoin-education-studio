@@ -151,7 +151,7 @@ def visual(raw,sha):
     raise ValueError("Choose a smaller review preview.")
 
 
-def offer(client, seen, *, expected=None):
+def offer(client, seen, *, expected=None, generation=None):
     """One ordinary coordinator opportunity, never a generation or provider action."""
     from .agent_store import digest, encode
     # Existing agent proposals take precedence over a founder fallback.
@@ -175,10 +175,12 @@ def offer(client, seen, *, expected=None):
             entries=[(entry,raw) for entry,raw in catalog() if (entry["media"] and dict(entry["media"],
                 appearance_digest=entry["sha256"],appearance_revision="1") in approved)
                 or not entry["media"]][:4]
-            if not entries:
+            if not entries and not generation:
                 continue
             body=dict(application=target,name=item["name"],candidate=None,prior=None,anchor=None,
                       choices=[entry for entry,_ in entries],render_options=render_options)
+            if generation:
+                body["generation"]=generation
         else:
             continue
         stamp=digest(body)
@@ -197,11 +199,11 @@ def offer(client, seen, *, expected=None):
 def actions(body):
     choices=body["choices"]
     renderers=body.get("render_options",[])
-    if not choices:
+    if not choices and not body.get("generation"):
         if body.get("image_conflict") or body.get("media_conflict"):
             return ["revise"]
         return ["accept","revise",*["render-"+str(i) for i,_ in enumerate(renderers)]]
-    return ["choose-"+str(i) for i,entry in enumerate(choices)] + [
+    return (["generate"] if body.get("generation") else []) + ["choose-"+str(i) for i,entry in enumerate(choices)] + [
         "choose-"+str(i)+"-render-"+str(j) for i,e in enumerate(choices) if not e["media"] for j,_ in enumerate(renderers)]
 
 
@@ -240,6 +242,13 @@ def apply(client,body,proposal):
     return client.review(candidate,application=target,decision="accept",note=note,renderer=renderer)
 
 
+def _source(client,target):
+    receipt=agent_arrival.receipt(client.agent)
+    if not receipt:
+        raise ValueError("Refresh the current application.")
+    return "agent" if receipt["id"]==target else "founder"
+
+
 def reconcile(client, body, proposal):
     """Inspect only, after an unusable mutation reply; never rerun inference."""
     chosen=client.status(body["application"])["candidate"]
@@ -264,7 +273,7 @@ def reconcile(client, body, proposal):
                          not in current["inventory"]):
                 return dict(appearance_superseded=True)
             return None
-        if (chosen["revision"]!=1 or chosen["source"]!="founder"
+        if (chosen["revision"]!=1 or chosen["source"]!=_source(client,body["application"])
                 or any(chosen[k]!=entry[k] for k in ("sha256","rights"))
                 or not renderer and chosen["media"]!=entry["media"]):
             return dict(appearance_superseded=True)
@@ -286,3 +295,60 @@ def reconcile(client, body, proposal):
                 return dict(appearance_superseded=True)
         return None
     return dict(appearance_superseded=True)
+
+
+def generate(client,body,proposal,*,operation,objective,current):
+    """A generated image is a new pending proposal, not a reviewed identity."""
+    from . import agent_image, agent_inference
+    from .agent_store import text
+    capability=body.get("generation")
+    if body["candidate"] or not capability or proposal["action"]!="generate":
+        raise ValueError("Choose an offered generation tool.")
+    try:
+        prompt=text(proposal["text"],800)
+    except ValueError:
+        return dict(appearance_unavailable=True)
+    target=body["application"]
+    chosen=client.status(target)["candidate"]
+    source=_source(client,target)
+    with client.agent.store() as db:
+        existing=agent_inference.receipt(db,client.agent.actor,operation)
+        if not current(db):
+            return dict(appearance_superseded=True)
+    if chosen and (not existing or existing["state"]!="completed"
+            or chosen["sha256"]!=existing["text"] or chosen["source"]!=source or chosen["revision"]!=1 or chosen["rights"]!="synthetic"):
+        if existing and existing["state"]=="completed":
+            agent_image.discard(client.agent,existing)
+        return dict(appearance_superseded=True)
+    # The existing paid receipt is replayed before any fresh authority check.
+    receipt=agent_image.generate(client.agent,prompt,operation=operation,objective=objective,
+                                 capability=capability,before_send=current)
+    if receipt["state"]=="unknown":
+        return None
+    if receipt["state"]=="held":
+        with client.agent.store() as db:
+            if agent_image.approved(db,client.agent.actor,capability["route"])==capability and current(db):
+                return dict(generation_deferred=True)
+        return dict(appearance_superseded=True)
+    if receipt["state"]!="completed":
+        return dict(appearance_unavailable=True)
+    with client.agent.store() as db:
+        if not current(db):
+            return dict(appearance_superseded=True)
+    if chosen and chosen["state"]!="upload":
+        agent_image.discard(client.agent,receipt)
+        return chosen
+    try:
+        raw=agent_image.read(client.agent,receipt)
+        if image.check(raw)!=receipt["text"]:
+            raise ValueError("The generated candidate changed.")
+    except ValueError:
+        agent_image.discard(client.agent,receipt)
+        return dict(appearance_unavailable=True)
+    # Signed begin/part/finish are replayable for just this original revision.
+    # If the applicant supplied its own image meanwhile, CAS refuses ours.
+    candidate=client.propose(raw,rights="synthetic",media={},previous=0,application=target)
+    if candidate["sha256"]!=receipt["text"] or candidate["source"]!=source or candidate["rights"]!="synthetic" or candidate["state"]=="upload":
+        raise ValueError("Check the original candidate receipt.")
+    agent_image.discard(client.agent,receipt)
+    return candidate

@@ -64,7 +64,7 @@ class _AppearanceReview(Choices):
                 "identity by requesting revision; if unsure, revise or defer. Different clothing, hairstyle, glasses, "
                 "expression or natural aging alone are not identity substitutions. The agent chooses its own style. "
                 "Do not approve gradual identity drift just because adjacent images look similar. "
-                "For a new agent with no own proposal, choose an appropriate offered approved identity, or defer. "
+                "For a new agent with no own proposal, choose an appropriate offered approved identity, generate if offered, or defer. With generate, text must describe a new synthetic square portrait, not a real person or private information. The generated image is a pending proposal and must receive a separate visual review before approval. "
                 "If a provider capability is offered, you may accept the image alone or choose one approved renderer. "
                 "A provision option authorizes only that reviewed image, model, voice and listed standing resource; "
                 "it cannot grant permissions or create a resource outside that approval. The signed operation handles "
@@ -133,11 +133,13 @@ def status(agent, operation, *, stop=False):
             raise ValueError("No such placement approval.")
         key = json.loads(row["run"])["key"] if row["run"] else ""
         receipt = ai.receipt(db, agent.actor, key) if key else None
+        generation = ai.receipt(db,agent.actor,"image-"+key) if key else None
         last = row["last_result"]
         cfg = json.loads(row["approval"])
-        return dict(operation=operation, state=row["state"], calls=row["spent"]+int(bool(receipt)),
+        return dict(operation=operation, state=row["state"], calls=row["spent"]+int(bool(receipt))+int(bool(generation)),
                     limit=cfg["calls"], standing=cfg.get("standing", False), last=json.loads(last) if last else {},
-                    pending=key, receipt=receipt["state"] if receipt else "")
+                    pending=("image-"+key if generation and generation["state"]=="unknown" else key),
+                    receipt=generation["state"] if generation else receipt["state"] if receipt else "")
 
 
 def _fresh(agent, operation, notices):
@@ -189,9 +191,10 @@ def idle(agent, transport=None):
         result = result or dict(held=True)
         with agent.store(write=True) as db:
             charged = ai.receipt(db, agent.actor, run["key"]) if run else None
-            if charged and charged["state"] == "unknown":
+            generation=ai.receipt(db,agent.actor,"image-"+run["key"]) if run else None
+            if any(r and r["state"]=="unknown" for r in (charged,generation)):
                 return "unknown"
-            spent = row["spent"] + int(bool(charged))
+            spent = row["spent"] + int(bool(charged)) + int(bool(generation))
             exhausted = cfg["calls"] is not None and spent >= cfg["calls"]
             state = "held" if result.get("held") else "completed" if exhausted else "active"
             if not db.execute("""UPDATE peer_placement SET spent=?,state=?,run=NULL,last_result=?
@@ -199,7 +202,7 @@ def idle(agent, transport=None):
                     (spent, state, encode(result), operation, row["spent"], row["approval"],
                      encode(run) if run else None)).rowcount:
                 return "held"
-            if run and run.get("appearance") and not result.get("held"):
+            if run and run.get("appearance") and not (result.get("held") or result.get("generation_deferred")):
                 db.execute("INSERT OR IGNORE INTO peer_placement_appearance_seen VALUES(?,?)",(operation,run["stamp"]))
             if run and run.get("notices") and not result.get("held"):
                 db.executemany("""INSERT INTO peer_placement_seen VALUES(?,?,?)
@@ -208,6 +211,19 @@ def idle(agent, transport=None):
         return "ready" if state == "active" else state
 
     client = work._worker(agent, transport, before_dispatch=current)
+    def generate_appearance(visual_client,body,proposal):
+        from . import agent_appearance
+        def allowed(db):
+            return current(db) and agent_memory.revision(db)==run["memory"]
+        try:
+            result=agent_appearance.generate(visual_client,body,proposal,operation="image-"+run["key"],
+                objective=client_expenses.objective_id("Appearance review for "+cfg["goal"]),current=allowed)
+        except (OSError,ValueError):
+            # Keep the original decision and exact charge on ambiguous signed
+            # uploads. Reinspect the same candidate on the next wake.
+            return "held"
+        return finish(result) if result is not None else "unknown"
+
     if run and run.get("appearance") and receipt:
         # Never re-infer a completed or uncertain visual decision. The signed
         # mutation itself is compare-and-swap and replays only the same revision.
@@ -220,6 +236,9 @@ def idle(agent, transport=None):
             valid=current(db) and agent_memory.revision(db)==run["memory"]
         if not valid:
             return finish(dict(appearance_superseded=True))
+        if receipt["proposal"]["action"]=="generate":
+            return generate_appearance(agent_appearance.Client(agent,transport,peer=client),
+                                       json.loads(run["body"]),receipt["proposal"])
         try:
             result=agent_appearance.apply(agent_appearance.Client(agent,transport,peer=client),
                                           json.loads(run["body"]),receipt["proposal"])
@@ -258,7 +277,7 @@ def idle(agent, transport=None):
     chart= not all(p["current"] for p in people) or (bool(people) and cfg["review"] and
             (not row["spent"] or cfg.get("standing") and _fresh(agent,operation,preview["notices"])))
     if run and run.get("appearance") or not run and not chart and cfg.get("appearances"):
-        from . import agent_appearance, agent_models
+        from . import agent_appearance, agent_image, agent_models
         visual_client=agent_appearance.Client(agent,transport,peer=client)
         try:
             if not run:
@@ -268,13 +287,31 @@ def idle(agent, transport=None):
                         if result["state"]=="active":
                             return "ready"
                 with agent.store() as db:
-                    if not cfg["allow_paid"] or not ai.choose(db,agent.actor,objective=cfg["goal"],context="private",
-                            now=agent_local.now(),tools=("public_visuals",),for_decision=True)["available"]:
+                    initial=ai.choose(db,agent.actor,objective=cfg["goal"],context="private",
+                            now=agent_local.now(),tools=("public_visuals",),for_decision=True)
+                    if not cfg["allow_paid"] or not initial["available"]:
                         return "idle"
+                    generation=None
+                    if cfg["calls"] is None or cfg["calls"]-row["spent"]>=3:
+                        generation=agent_image.offer(db,agent.actor,initial["route"],agent_local.now())
+                        if generation:
+                            # Leave room for the model choice, its one image,
+                            # and a separate review of the actual result. The
+                            # reserve itself is checked again on each dispatch.
+                            bound=ai.choose(db,agent.actor,objective=cfg["goal"],context="private",
+                                route=initial["route"],now=agent_local.now(),tools=("public_visuals",),
+                                for_decision=True,input_bound=16384,output_limit=1024)
+                            calls_left=bound.get("remaining_calls")
+                            funds=bound.get("remaining_micros")
+                            if (generation["size"]!="1152x1152" or not bound["available"]
+                                    or calls_left is not None and calls_left<3
+                                    or funds is not None and funds<2*bound["reserve_micros"]+generation["reserve_micros"]):
+                                generation=None
                     seen={r[0] for r in db.execute("SELECT stamp FROM peer_placement_appearance_seen WHERE operation=?",(operation,))}
             else:
                 seen=set()
-            offered=agent_appearance.offer(visual_client,seen,expected=run["stamp"] if run else None)
+                generation=json.loads(run["body"]).get("generation")
+            offered=agent_appearance.offer(visual_client,seen,expected=run["stamp"] if run else None,generation=generation)
         except (ImportError,ValueError,OSError):
             # A missing optional image tool/catalog must not stop ordinary
             # placement or authorize a substitute image.
@@ -282,11 +319,12 @@ def idle(agent, transport=None):
         if not offered:
             return finish(dict(appearance_superseded=True)) if run else "idle"
         stamp,prompt,visuals=offered
-        sig=json.loads(encode(agent_models.visual_signature(visuals)))
+        sig=json.loads(encode(agent_models.visual_signature(visuals))) if visuals else []
         now=agent_local.now()
         if not run:
             with agent.store(write=True) as db:
                 route=ai.choose(db,agent.actor,objective=cfg["goal"],context="private",now=now,
+                                route=generation["route"] if generation and json.loads(prompt).get("generation") else "",
                                 tools=("public_visuals",),for_decision=True,
                                 input_bound=len(prompt.encode())+2048+4096*len(visuals),output_limit=1024)
                 if not current(db) or not cfg["allow_paid"] or not route["available"] or not route["structured"]:
@@ -316,6 +354,8 @@ def idle(agent, transport=None):
             valid=current(db) and agent_memory.revision(db)==run["memory"]
         if not valid:
             return finish(dict(appearance_superseded=True))
+        if receipt["proposal"]["action"]=="generate":
+            return generate_appearance(visual_client,json.loads(prompt),receipt["proposal"])
         try:
             return finish(agent_appearance.apply(visual_client,json.loads(prompt),receipt["proposal"]))
         except (ValueError,OSError):

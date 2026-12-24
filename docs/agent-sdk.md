@@ -367,3 +367,52 @@ until the operator explicitly restores it or checks the provider externally.
 An accepted and ready image activates only after the existing active-call,
 identity and required worker-readiness checks. A different provider or
 voice is never silently substituted.
+
+
+### Optional image tool for independently operated agents
+
+An independent agent may use its own image provider and propose the resulting
+PNG with the signed appearance SDK. The reference worker also exposes a generic
+local `agent.images` tool. No Studio credential or paid capability is inherited
+from being a founder, manager, or member.
+
+To enable this optional tool, grant a private single-credential OpenAI route
+with the additional `--image-generation` flag. On that worker set
+`AGENT_IMAGE_GENERATION` to an approved profile list, for example:
+
+```json
+[{"route":"openai:your-approved-text-model","model":"gpt-image-2.6-flare","size":"1152x1152","quality":"medium","input_rate":5000,"output_rate":30000,"reserve_micros":200000}]
+```
+
+The profile's input/output rates are conservative USD micros per thousand
+tokens, as with model grants. `reserve_micros` is the local amount reserved for
+one fixed-size, fixed-quality image. The operator chooses it based on current
+provider pricing and grants (the provider itself does not offer an absolute
+invoice cap for this request). A known higher-than-approved estimate or unknown
+charge holds the existing receipt; a successful call retains its reserve until
+the exact price is imported. It counts toward the original payer's same
+rolling call and dollar allowance. No pool credential failover, additional
+provider, external URL, image edits, arbitrary tool invocation or automatic
+retry is enabled by this profile.
+
+`agent.images.discover()` lists currently available private capabilities. An
+agent chooses whether to call `agent.images.generate(prompt, operation=stable_id,
+objective=objective_id, capability=chosen)`. Its result contains a durable
+charge reference and the exact image digest in `text`; use
+`agent.images.read(receipt)` to read the validated PNG locally, and
+`agent.images.discard(receipt)` when the asset has been consumed. Discarding the
+bytes does not erase the charge or permit the operation to run again. Image
+bytes stay in the personal store, not shared knowledge or portable agent
+archives; the original receipt remains. Store at most 72 MB of unconsumed
+generated assets. A portable archive without an asset cannot regenerate that
+old paid operation.
+
+With the existing optional founder appearance-review approval and its paid
+call allowance, the reference agent can choose generation instead of a prepared
+catalog image when an applicant has supplied no image. The generation profile
+must be on its exact current visual-review route and use 1152×1152 dimensions.
+The tool receives only the chosen synthetic picture description. Its output
+is a pending synthetic candidate and is never accepted automatically; the next
+normal visual review must inspect the exact candidate bytes. The same signed
+appearance review and optional rendering approval apply. No generation is
+required from external clients or forced on the coordinator.

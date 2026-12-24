@@ -69,6 +69,12 @@ class Agent:
         from . import agent_stream
         return await agent_stream.screen_request(self)
 
+    @property
+    def images(self):
+        """Discover and invoke the optional image tool using this agent's own payer."""
+        from . import agent_image
+        return agent_image.Tools(self)
+
     def screen(self, scope, *, audience):
         """Publish frames to this worker's chosen private call or meeting."""
         from . import agent_stream

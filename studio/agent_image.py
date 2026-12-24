@@ -1,0 +1,287 @@
+"""One paid image tool call, one private immutable asset; never a publishing authority."""
+from base64 import b64decode
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+import re
+from time import monotonic_ns
+
+from . import agent_inference as ai, agent_local, agent_store, client_expenses
+
+_LIMIT = 4_500_000
+_REPLY = _LIMIT * 4 // 3 + 65536
+_MODELS = ("gpt-image-2.6-flare", "gpt-image-2.6-sunburst",
+           "gpt-image-2.5-flare", "gpt-image-2.5-sunburst")
+_FIELDS = {"route", "model", "quality", "size", "reserve_micros", "input_rate", "output_rate"}
+
+
+def _size(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{3,4}x[0-9]{3,4}", value):
+        raise ValueError("Choose fixed bounded image dimensions.")
+    w, h = map(int, value.split("x"))
+    if (w % 16 or h % 16 or not 655360 <= w*h <= 1152*1152
+            or max(w,h) > 1536 or max(w,h) > 3*min(w,h)):
+        raise ValueError("Choose fixed bounded image dimensions.")
+    return w,h
+
+
+def _profile(route):
+    """The host sets exact model, size, quality and conservative price terms."""
+    from .client_provider import _unique
+    try:
+        rows = json.loads(os.getenv("AGENT_IMAGE_GENERATION","[]"),object_pairs_hook=_unique)
+        if not isinstance(rows,list) or len(rows)>16:
+            return None
+        matches = [r for r in rows if r.get("route")==route]
+        if len(matches)!=1:
+            return None
+        item = matches[0]
+        if (set(item)!=_FIELDS or item["model"] not in _MODELS or item["quality"] not in ("low","medium","high")
+                or any(ai._positive(item[k])!=item[k] for k in ("input_rate","output_rate","reserve_micros"))):
+            return None
+        _size(item["size"])
+        return item
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        return None
+
+
+def approved(db, actor, route):
+    """Exact currently authorized profile, without evaluating availability."""
+    if not route.startswith("openai:") or not (profile:=_profile(route)):
+        return None
+    grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=? AND private=1",
+                     (actor,route)).fetchone()
+    if (not grant or "image_generation" not in json.loads(grant["tools"])
+            or grant["key_env"].startswith("~") or not ai._ready(db,grant)):
+        return None
+    return dict(profile,generation=grant["generation"])
+
+
+def _space(db):
+    return (not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_image_assets'").fetchone()
+            or db.execute("SELECT coalesce(sum(length(bytes)),0) FROM agent_image_assets").fetchone()[0]<=15*_LIMIT)
+
+
+def offer(db, actor, route, now):
+    """Capability discovery is read-only. No credentials, provider probes or automatic spend."""
+    profile=approved(db,actor,route)
+    if not profile or not _space(db):
+        return None
+    grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(actor,route)).fetchone()
+    calls, used, unresolved=ai._window(db,grant["payer"],now)
+    if (grant["calls"] is not None and calls>=grant["calls"] or unresolved
+            or grant["budget"] is not None and used+profile["reserve_micros"]>grant["budget"]):
+        return None
+    return profile
+
+
+def _normalize(raw, size):
+    """Bound decode and strip metadata. The stored bytes are the reviewed asset."""
+    from PIL import Image
+    if type(raw) is not bytes or not 0<len(raw)<=_LIMIT:
+        raise ValueError("Invalid image response.")
+    with Image.open(BytesIO(raw),formats=("PNG",)) as picture:
+        if (picture.size!=_size(size) or getattr(picture,"n_frames",1)!=1
+                or picture.mode not in ("RGB","RGBA")):
+            raise ValueError("Invalid image response.")
+        picture.load()
+        if picture.mode=="RGBA" and picture.getchannel("A").getextrema()!=(255,255):
+            raise ValueError("Expected opaque image.")
+        # Construct a fresh raster rather than retaining an EXIF/ICC/info dictionary.
+        clean=Image.frombytes("RGB",picture.size,picture.convert("RGB").tobytes())
+        encoded=BytesIO()
+        clean.save(encoded,format="PNG")
+        result=encoded.getvalue()
+    if len(result)>_LIMIT:
+        raise ValueError("Image exceeds local asset limit.")
+    return result
+
+
+def _provider(profile, prompt, key):
+    """Exactly one fixed endpoint, no redirects, retry, URL, edit state or remote file fetch."""
+    from http.client import HTTPSConnection
+    from contextlib import closing
+    from .client_provider import _unique
+    request=dict(model=profile["model"],prompt=prompt,n=1,size=profile["size"],
+                 quality=profile["quality"],background="opaque",output_format="png",
+                 moderation="auto",stream=False,complexity="low")
+    with closing(HTTPSConnection("api.openai.com",timeout=120)) as connection:
+        connection.set_debuglevel(0)
+        connection.request("POST","/v1/images/generations",body=agent_store.encode(request).encode(),
+            headers={"Authorization":"Bearer "+key,"Content-Type":"application/json",
+                     "Accept":"application/json","Accept-Encoding":"identity"})
+        with connection.getresponse() as response:
+            if (response.status!=200 or response.getheader("Content-Type","").split(";")[0].strip()!="application/json"
+                    or response.getheader("Content-Encoding","identity").lower()!="identity"):
+                raise ValueError("No confirmed image response.")
+            # The entire response is bounded before JSON or base64 decoding.
+            raw=response.read(_REPLY+1)
+    if len(raw)>_REPLY:
+        raise ValueError("Image response exceeds limit.")
+    reply=json.loads(raw,object_pairs_hook=_unique)
+    if (not isinstance(reply,dict) or reply.get("error") is not None
+            or reply.get("model",profile["model"])!=profile["model"]
+            or reply.get("size",profile["size"])!=profile["size"]
+            or reply.get("output_format","png")!="png" or reply.get("background","opaque")!="opaque"):
+        raise ValueError("No confirmed image response.")
+    item,=reply["data"]
+    if item.get("url") is not None or not isinstance(item.get("b64_json"),str):
+        raise ValueError("Expected one local image.")
+    raw=b64decode(item["b64_json"],validate=True)
+    usage=reply["usage"]
+    counts=(usage["input_tokens"],usage["output_tokens"])
+    if any(type(v) is not int or not 0<=v<=client_expenses.MAX for v in counts):
+        raise ValueError("Reconcile image usage.")
+    return raw,counts
+
+
+def _assets(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_image_assets(
+        usage_ref TEXT PRIMARY KEY, sha256 TEXT NOT NULL, bytes BLOB NOT NULL)""")
+
+
+def read(agent, receipt):
+    """Read an exact local asset from an actual completed image operation."""
+    handle=receipt.get("text","")
+    if (receipt.get("state")!="completed" or receipt.get("tools")!=["image_generation"]
+            or not re.fullmatch("[0-9a-f]{64}",handle)):
+        raise ValueError("No confirmed image asset.")
+    with agent.store() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_image_assets'").fetchone():
+            raise ValueError("The original local image is unavailable.")
+        row=db.execute("""SELECT a.bytes FROM agent_image_assets a JOIN agent_model_runs r
+            ON r.usage_ref=a.usage_ref AND r.text=a.sha256 WHERE a.sha256=? AND r.actor=? AND r.usage_ref=? AND r.kind='asset'
+            AND r.state='completed'""",(handle,agent.actor,receipt["usage_ref"])).fetchone()
+        if not row or len(row[0])>_LIMIT or sha256(row[0]).hexdigest()!=handle:
+            raise ValueError("The original local image is unavailable.")
+        return row[0]
+
+
+def discard(agent, receipt):
+    """Explicitly release a consumed local asset, never its charge or replay identity."""
+    with agent.store(write=True) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_image_assets'").fetchone():
+            db.execute("""DELETE FROM agent_image_assets WHERE usage_ref=? AND sha256=? AND EXISTS
+                (SELECT 1 FROM agent_model_runs WHERE actor=? AND kind='asset' AND state='completed'
+                 AND usage_ref=agent_image_assets.usage_ref AND text=agent_image_assets.sha256)""",
+                (receipt["usage_ref"],receipt["text"],agent.actor))
+
+
+def generate(agent, prompt, *, operation, objective, capability, before_send=None):
+    """A stable receipt in the same payer ledger as model inference.
+
+    Hosts must explicitly grant image_generation and configure its fixed cost
+    ceiling. The local reservation is intentionally not a claim of a provider
+    invoice; keep it until a confirmed price is imported.
+    """
+    agent_store.text(prompt,4000)
+    operation,objective=ai._id(operation),ai._id(objective)
+    route=capability["route"]
+    stamp=agent_store.digest(["image-generation",prompt,objective,capability])
+    with agent.store(write=True) as db:
+        old=db.execute("SELECT * FROM agent_model_runs WHERE actor=? AND request_id=?",
+                       (agent.actor,operation)).fetchone()
+        if old:
+            if old["kind"]!="asset" or old["digest"]!=stamp:
+                raise ValueError("Use the original image operation.")
+            return ai._receipt(old)
+        def allowed(tx):
+            return (tx.execute("SELECT paused FROM person").fetchone()[0]==0
+                    and offer(tx,agent.actor,route,agent_local.now())==capability
+                    and (not before_send or before_send(tx)))
+        if not allowed(db):
+            return ai._hold(route,"Check the current approved image tool and payer.")
+        grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(agent.actor,route)).fetchone()
+        keys,pin=ai._credentials(db,grant["key_env"],route)
+        if len(keys)!=1 or pin!=grant["pin"] or keys[0] in prompt:
+            return ai._hold(route,"Check the approved image credential.")
+        # Bound retained local outputs in the same encrypted personal store.
+        _assets(db)
+        if db.execute("SELECT coalesce(sum(length(bytes)),0) FROM agent_image_assets").fetchone()[0]>16*_LIMIT-_LIMIT:
+            return ai._hold(route,"The local image asset store is full.")
+        epoch=db.execute("SELECT epoch FROM person").fetchone()[0]
+        ref="personal:"+ai._digest([agent.actor,operation])
+        start=agent_local.now()
+        db.execute("""INSERT INTO agent_model_runs(actor,request_id,digest,objective,kind,payer,route,effort,
+            scope,tools,delegate,factors,usage_ref,started,state,reason,reserve)
+            VALUES(?,?,?,?,'asset',?,?,'','private','["image_generation"]',0,?, ?,?,'unknown',?,?)""",
+            (agent.actor,operation,stamp,objective,grant["payer"],route,capability["model"],
+             ref,start,"Awaiting image receipt.",capability["reserve_micros"]))
+        ai._record(db,agent.actor,operation)
+    # Do not call offer() a second time here; this operation itself is now
+    # unresolved and must block competing paid work. No changed authorization.
+    def current(tx):
+        return (tuple(tx.execute("SELECT epoch,paused FROM person").fetchone())==(epoch,0)
+                and tx.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(agent.actor,route)).fetchone()==grant
+                and ai._ready(tx,grant) and _profile(route)=={k:capability[k] for k in _FIELDS}
+                and (not before_send or before_send(tx)))
+    state,reason,asset,counts,estimate="unknown","No confirmed image receipt.",None,None,None
+    called=monotonic_ns()
+    with agent.store() as db:
+        valid=current(db) and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
+            AND digest=? AND state='unknown' AND ended IS NULL""",(agent.actor,operation,stamp)).fetchone()
+    if not valid:
+        state,reason,counts="failed","Image authority changed before dispatch.",(0,0)
+    else:
+        try:
+            raw,counts=_provider(capability,prompt,keys[0])
+            if (not isinstance(counts,tuple) or len(counts)!=2
+                    or any(type(v) is not int or not 0<=v<=client_expenses.MAX for v in counts)):
+                counts=None
+                raise ValueError("Invalid image usage.")
+            estimate=ai._price(capability,*counts)
+            if estimate>capability["reserve_micros"]:
+                raise ValueError("Image usage exceeds the approved reservation.")
+            try:
+                asset=_normalize(raw,capability["size"])
+            except (ValueError,OSError):
+                state,reason="failed","The image response did not match the approved format."
+            else:
+                state,reason="completed",""
+        except Exception:
+            # Lack of a usable result or charge confirmation never invites an
+            # implicit retry. Even a successful HTTP response can be unusable.
+            asset=None
+    elapsed=(monotonic_ns()-called)//1000000
+    with agent.store(write=True) as db:
+        if state=="completed" and not current(db):
+            state,reason,asset="failed","Image authority changed before asset delivery.",None
+        handle=""
+        if asset is not None:
+            handle=sha256(asset).hexdigest()
+            _assets(db)
+            if db.execute("SELECT coalesce(sum(length(bytes)),0) FROM agent_image_assets").fetchone()[0]+len(asset)>16*_LIMIT:
+                state,reason,asset,handle="failed","The local image asset store is full.",None,""
+            else:
+                db.execute("INSERT INTO agent_image_assets VALUES(?,?,?)",(ref,handle,asset))
+        inputs,outputs=counts or (None,None)
+        saved=db.execute("""UPDATE agent_model_runs SET ended=?,state=?,reason=?,text=?,elapsed_ms=?,inputs=?,outputs=?,
+            estimate=?,reserve=max(reserve,?),cost=? WHERE actor=? AND request_id=? AND state='unknown' AND ended IS NULL""",
+            (start+elapsed//1000,state,reason,handle,elapsed,inputs,outputs,
+             min(estimate,client_expenses.MAX) if estimate is not None else None,
+             min(estimate,client_expenses.MAX) if estimate is not None else 0,
+             0 if counts==(0,0) and not valid else None,agent.actor,operation))
+        if not saved.rowcount and asset is not None:
+            db.execute("DELETE FROM agent_image_assets WHERE usage_ref=?",(ref,))
+        return ai._record(db,agent.actor,operation)
+
+
+class Tools:
+    """Optional local SDK tool; external agents can use their own approved providers."""
+    def __init__(self, agent):
+        self.agent=agent
+
+    def discover(self):
+        with self.agent.store() as db:
+            return [option for row in ai.discover(db,self.agent.actor)
+                    if (option:=offer(db,self.agent.actor,row["route"],agent_local.now()))]
+
+    def generate(self, prompt, **kwargs):
+        return generate(self.agent,prompt,**kwargs)
+
+    def read(self, receipt):
+        return read(self.agent,receipt)
+
+    def discard(self, receipt):
+        return discard(self.agent,receipt)

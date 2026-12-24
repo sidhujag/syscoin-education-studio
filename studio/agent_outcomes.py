@@ -377,6 +377,8 @@ def attempts(db, actor, objective, now=None):
             task, attempt = "answer", mail
         elif row["goal"]:
             attempt = _worker(db, actor, row, now)
+        elif row["kind"]=="asset":
+            task,attempt="asset",Attempt([_cost(row)],row["state"]=="completed",False)
         else:
             task = "helper" if row["kind"] == "helper" else "answer"
             delivered = row["state"] == "completed" and not row["proposed"]

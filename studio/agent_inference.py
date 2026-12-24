@@ -91,7 +91,7 @@ def _tools(names):
 # A worker may host different accounts for each model. Capabilities travel
 # with the exact grant, never with a model name, a Studio role or an API key.
 OPTIONAL_TOOLS = ("managed_sandbox", "managed_research", "managed_helpers", "managed_skills",
-                  "managed_programmatic", "managed_continuity", "media_previews", "public_visuals")
+                  "managed_programmatic", "managed_continuity", "media_previews", "public_visuals", "image_generation")
 
 
 def operator_tools(route, values):
@@ -147,7 +147,7 @@ def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
         raise ValueError("Choose explicitly whether private content and delegation are permitted.")
     tools = _tools(tools)
     operator_tools(route, {name:True for name in tools})
-    if set(tools)&{"media_previews","public_visuals"} and not private:
+    if set(tools)&{"media_previews","public_visuals","image_generation"} and not private:
         raise ValueError("Media previews require a private model grant.")
     efforts = cap["efforts"] if efforts is None else efforts
     if (not isinstance(efforts, (list, tuple)) or not efforts or
@@ -988,6 +988,7 @@ def reconcile(db, actor, request_id, *, now, evidence, spent_micros, text="", in
             or type(spent_micros) is not int or not 0 <= spent_micros <= client_expenses.MAX
             or not isinstance(text, str) or len(text.encode()) > 64000 or _unsafe(text) or text and not text.strip()
             or row["state"] != "unknown" and text and text != row["text"]
+            or row["kind"]=="asset" and text and text!=row["text"]
             or any(n is not None and (type(n) is not int or not 0 <= n <= client_expenses.MAX)
                    for n in (inputs, outputs))
             or row["inputs"] is not None and inputs not in (None, row["inputs"])

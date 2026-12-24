@@ -79,17 +79,161 @@ class CallMemory(IsolatedAsyncioTestCase):
             self.assertEqual([tuple(r) for r in rows],
                  [("user-1","user",first.delta),("draft-1","draft",draft.delta)])
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
+        self.agent.memory(enabled=True)
         again=self.open()
-        self.assertEqual(again.instructions.count(first.delta),1)
-        self.assertIn(draft.delta,again.instructions)
-        self.assertIn("Draft means playback was not confirmed",again.instructions)
-        again.unstarted()
+        self.assertNotIn(first.delta,again.instructions)
+        self.assertNotIn(draft.delta,again.instructions)
+        again.dispatch()
+        again.settle({"session_id":"next-private"},final=False)
+        again.begin_observer("next-private")
+        with patch.object(agent_live.Grant,"observer_current",return_value=True), \
+             patch("studio.agent_arrival.https",return_value=self.f.f.send):
+            seen={}
+            context=again.live_context("",seen)
+            self.assertEqual(context.count(first.delta),1)
+            self.assertIn(draft.delta,context)
+            self.assertIn('"speech":"playback_unconfirmed"',context)
+            self.assertIn('"audience":"private_call"',context)
+            self.assertIn('"source":"studio_calls"',context)
+            self.assertTrue(all(key.startswith("studio_calls:") for key in seen))
+            self.assertEqual(again.live_context("",seen),"")
+        again.settle({"seconds":1},final=True)
+        again.end_observer("next-private",closed=True)
         meeting=self.open(channel="Meet")
         self.assertNotIn(first.delta,meeting.instructions)
         meeting.unstarted()
         # No raw local call words went through any signed Studio transport.
         self.assertNotIn(first.delta,str(self.f.f.sent))
         self.assertNotIn(draft.delta,str(self.f.f.sent))
+
+    async def test_audio_startup_uses_current_source_permission(self):
+        await self._startup_context(False)
+
+    async def test_anam_startup_uses_current_source_permission(self):
+        await self._startup_context(True)
+
+    async def _startup_context(self,video):
+        from studio import agent_observation_turn as attention
+        from unittest.mock import AsyncMock
+        opening=self.open if video else self.f.reserve
+        self.agent.memory(enabled=True)
+        prior=opening()
+        text="Unique previous rendered observation" if video else "Unique previous audio observation"
+        sid="prior-video" if video else "prior-audio"
+        prior.dispatch()
+        prior.settle({"session_id":sid},final=False)
+        prior.begin_observer(sid)
+        prior.remember_captions(sid,[dict(type="session.input_transcript.delta",
+            event_id="received",start_ms=1,end_ms=2,delta=text)])
+        prior.settle({"seconds":1},final=True)
+        prior.end_observer(sid,closed=True)
+        with self.agent.store() as db:
+            item=next(i for i in attention.iter_observations(db,self.agent,["studio_calls"])
+                      if i["body"]["text"]==text)
+        # Opt out before reservation: the provider gets no stale text.
+        self.agent.memory(enabled=False)
+        held=opening()
+        self.assertNotIn(text,held.instructions)
+        disabled_sid="disabled-"+sid
+        held.dispatch()
+        held.settle({"session_id":disabled_sid},final=False)
+        held.begin_observer(disabled_sid)
+        live=SimpleNamespace(send=AsyncMock())
+        disabled=agent_live_sdk._Relay(held,live,None,set(),disabled_sid,worker=object())
+        with patch.object(agent_live.Grant,"observer_current",return_value=True), \
+             patch("studio.agent_arrival.https",return_value=self.f.f.send):
+            await disabled.refresh_context()
+            self.assertEqual(live.private_context("") if video else str(live.send.await_args_list),"" if video else "[]")
+        held.settle({"seconds":1},final=True)
+        held.end_observer(disabled_sid,closed=True)
+        self.agent.memory(enabled=True)
+        allowed=opening()
+        self.assertNotIn(text,allowed.instructions)
+        allowed.dispatch()
+        checked_sid="checked-"+sid
+        allowed.settle({"session_id":checked_sid},final=False)
+        allowed.begin_observer(checked_sid)
+        live=SimpleNamespace(send=AsyncMock())
+        relay=agent_live_sdk._Relay(allowed,live,None,set(),checked_sid,worker=object())
+        with patch.object(agent_live.Grant,"observer_current",return_value=True), \
+             patch("studio.agent_arrival.https",return_value=self.f.f.send):
+            await relay.refresh_context()
+            projected=live.private_context("") if video else str(live.send.await_args_list)
+            # The same exact source, not a legacy startup copy.
+            self.assertIn(text,projected)
+            self.assertIn(item["id"],projected)
+            self.assertIn("private_call",projected)
+        if video:
+            live.send.assert_not_awaited()
+        allowed.settle({"seconds":1},final=True)
+        allowed.end_observer(checked_sid,closed=True)
+        # Discard after reserve but before dispatch, and confirm no
+        # cached copy can enter either provider's reasoning context.
+        current=opening()
+        self.agent.consume_observations([item["id"]],retain=False)
+        self.assertTrue(current.current())
+        self.assertNotIn(text,current.instructions)
+        current.dispatch()
+        final_sid="discarded-"+sid
+        current.settle({"session_id":final_sid},final=False)
+        current.begin_observer(final_sid)
+        live=SimpleNamespace(send=AsyncMock())
+        relay=agent_live_sdk._Relay(current,live,None,set(),final_sid,worker=object())
+        with patch.object(agent_live.Grant,"observer_current",return_value=True), \
+             patch("studio.agent_arrival.https",return_value=self.f.f.send):
+            await relay.refresh_context()
+            projected=live.private_context("") if video else str(live.send.await_args_list)
+            self.assertNotIn(text,projected)
+            self.assertNotIn(item["id"],projected)
+        current.settle({"seconds":1},final=True)
+        current.end_observer(final_sid,closed=True)
+
+    async def test_renderer_cache_rechecks_exact_stamp_before_fresh_provider_request(self):
+        from studio import agent_observation_turn as attention
+        from unittest.mock import AsyncMock
+        self.agent.memory(enabled=True)
+        prior=self.open()
+        prior.dispatch()
+        sid="prior-renderer-cache"
+        prior.settle({"session_id":sid},final=False)
+        prior.begin_observer(sid)
+        partial=dict(type=agent_call_memory.INPUT_PARTIAL,event_id="one",start_ms=0,end_ms=0,
+                     delta="Earlier privately received words")
+        prior.remember_captions(sid,[partial])
+        prior.settle({"seconds":1},final=True)
+        prior.end_observer(sid,closed=True)
+        with self.agent.store() as db:
+            item,=attention.iter_observations(db,self.agent,["studio_calls"])
+        current=self.open()
+        current.dispatch()
+        current_sid="current-renderer-cache"
+        current.settle({"session_id":current_sid},final=False)
+        current.begin_observer(current_sid)
+        live=SimpleNamespace(send=AsyncMock())
+        relay=agent_live_sdk._Relay(current,live,None,set(),current_sid,worker=object())
+        with patch.object(agent_live.Grant,"observer_current",return_value=True), \
+             patch("studio.agent_arrival.https",return_value=self.f.f.send):
+            await relay.refresh_context()
+            initial=live.private_context("")
+            self.assertIn(item["id"],initial)
+            self.assertIn(partial["delta"],initial)
+            self.assertEqual(live.private_context("new question"),initial)
+            # A late admitted final fragment may commit after the previous
+            # provider terminal. The old partial must not enter a new model call.
+            complete=dict(partial,type=agent_call_memory.INPUT_COMPLETE,
+                          delta=partial["delta"]+" now completed.")
+            prior.remember_captions(sid,[complete],admitted=True)
+            self.assertEqual(live.private_context(""),"")
+            await relay.refresh_context()
+            self.assertIn(complete["delta"],live.private_context(""))
+            self.assertIn(item["id"],live.private_context(""))
+            self.agent.consume_observations([item["id"]],retain=False)
+            self.assertEqual(live.private_context(""),"")
+            await relay.refresh_context()
+            self.assertEqual(live.private_context(""),"")
+        live.send.assert_not_awaited()
+        current.settle({"seconds":1},final=True)
+        current.end_observer(current_sid,closed=True)
 
     async def test_direct_auth_receipt_and_unknown_keeps_received_disposes_draft(self):
         grant=self.f.reserve()

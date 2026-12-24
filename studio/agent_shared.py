@@ -145,7 +145,7 @@ def _pin(agent, transport, entry, purpose, arguments, operation, current):
         return prior(db)
 
 
-def _invoke(agent, transport, current, row, name, arguments, purpose):
+def _invoke(agent, transport, current, row, name, arguments, purpose, *, receipt_only=False):
     params = json.loads(row["binding"])
     kind = params.pop("kind")
     operation, job = row["operation"], row["job"]
@@ -156,11 +156,11 @@ def _invoke(agent, transport, current, row, name, arguments, purpose):
                                     query=arguments["query"]))
     if kind=="host":
         data = dict(action="host_result",operation=operation,**params)
-        if not job:
+        if not job and not receipt_only:
             data.update(action="host_request",method=name,arguments=arguments,purpose=purpose)
         return client.resource(data)
     if kind=="service":
-        if job:
+        if job or receipt_only:
             return client.result(grant=grant,operation=operation)
         return client.resource(dict(params,action="request",operation=operation,method=name,
                                     arguments=arguments,purpose=purpose))
@@ -176,6 +176,15 @@ def _invoke(agent, transport, current, row, name, arguments, purpose):
             kind=="plan" and set(arguments)=={"departments"}):
         return client._send(dict(params,action=kind,operation=operation,**arguments),channel="recruit")
     raise ValueError("Unexpected arguments.")
+
+
+def receipt_pending(agent,operation):
+    """An unresolved signed dispatch can be checked without creating a new effect."""
+    with agent.store() as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_shared_calls'").fetchone():
+            row=db.execute("SELECT job,misses FROM agent_shared_calls WHERE operation=?",(operation,)).fetchone()
+            return bool(row and (row["job"] or row["misses"]))
+    return False
 
 
 def _disconnected(agent, row):
@@ -250,16 +259,29 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
                 return controls.use(agent,entry,purpose,arguments,operation,current=current)
         transport = _transport(agent, transport)
         row = _pin(agent, transport, entry, purpose, arguments, operation, current)
-        if row["misses"] >= 3 and not row["job"]:
-            return dict(state="unknown")
-        try:
-            # A fresh request needs its exact decision context. An accepted
-            # job is receipt-only and must not lose settlement on later withdrawal.
-            dispatch = before_submit if before_submit and not row["job"] else current
-            item = _invoke(agent, transport, dispatch, row, entry["method"], arguments, purpose)
-        except OSError:
-            return _disconnected(agent, row)
         kind = json.loads(row["binding"])["kind"]
+        def fresh(db):
+            return current(db) and (before_submit is None or before_submit(db))
+        with agent.store() as db:
+            live=fresh(db)
+        item=None
+        if not row["job"] and row["misses"] and kind in ("host","service"):
+            # An interrupted submit may already have committed. Ask only for
+            # its original operation receipt, even if the draft is now stale.
+            try:
+                item=_invoke(agent,transport,current,row,entry["method"],arguments,purpose,receipt_only=True)
+            except OSError:
+                return _disconnected(agent,row)
+            except ValueError:
+                pass  # Missing/not available; never treat this as permission to start.
+        if item is None:
+            if not row["job"] and (row["misses"]>=3 or not live):
+                return dict(state="unknown" if row["misses"] else "held")
+            try:
+                dispatch=current if row["job"] else fresh
+                item=_invoke(agent,transport,dispatch,row,entry["method"],arguments,purpose)
+            except OSError:
+                return _disconnected(agent,row)
         job = item.get("id")
         with agent.store(write=True) as db:
             if not current(db):
@@ -268,6 +290,16 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
                     "UPDATE agent_shared_calls SET job=? WHERE operation=? AND (job IS NULL OR job=?)",
                     (job,operation,job)).rowcount):
                 return dict(state="held")
+            live=fresh(db)
+        if not live:
+            if kind in ("host","service","cpu"):
+                state=item.get("state")
+                if state in ("queued","running","claimed","dispatch","pending"):
+                    return dict(state="waiting",job=job)
+                # Settlement may be known, but the obsolete source cannot
+                # authorize a new follow-up, raw result or another effect.
+                return dict(state="unknown" if state=="unknown" else "held",job=job)
+            return dict(state="held")
         if kind=="guides":
             return dict(state="succeeded",reference=item["reference"],summary=_guide_text(item))
         state = item["state"]

@@ -210,7 +210,7 @@ def _has_dispositions(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_caption_dispositions'").fetchone()
 
 
-def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_only=False,received_only=False,exclude_ticket=None):
+def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_only=False,received_only=False,exclude_ticket=None,all_pending=False):
     """Reopen exact receipt-backed local observations, including received input."""
     from . import agent_live, agent_messages
     placement=agent_messages._scope(db)
@@ -240,6 +240,7 @@ def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_
         """ WHERE c.channel=? AND o.scope=? AND o.body!=''
             AND c.session IS NOT NULL AND c.session!=''"""+conditions+_receipt_filter(db)+
             (" ORDER BY o.observed DESC,o.rowid DESC LIMIT ?" if recent else
+             " ORDER BY o.observed,o.rowid" if pending_only and all_pending else
              " ORDER BY o.rowid"+(" LIMIT 257" if pending_only and key is None else "")),
             (*args,recent) if recent else args)
 

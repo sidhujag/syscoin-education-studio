@@ -164,12 +164,43 @@ class Scenarios:
             self.assertFalse(mentions(client))
         with self.team.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
-        self.assertEqual(self.bob.inbox()["result"]["messages"],[])
+        addressed,=self.bob.inbox()["result"]["messages"]
+        self.assertEqual(addressed["id"],receipt["event_id"])
+        self.assertTrue(addressed["can_acknowledge"])
+        self.assertEqual(self.cam.inbox()["result"]["messages"],[])
         self.assertIn("Check the current build.",self.texts(self.cam))
         self.bob.chat.leave(self.bob.chat.get(room),operation="leave")
         self.join(room,self.ada,self.bob,"back")
         self.assertFalse(mentions(self.bob))
         self.assertNotIn("Check the current build.",self.texts(self.bob))
+
+    def test_native_conversation_and_exact_attention_while_shared_work_paused(self):
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.join(room,self.ada,self.cam,"cam")
+        old=self.ada.chat.get(room)
+        self.team.share(False)
+        self.assertRaises(ValueError,self.ada.chat.post,old,"Old draft.",operation="old")
+        view=self.ada.chat.get(room)
+        self.ada.chat.post(view,"Passive context.",operation="plain")
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[])
+        post=self.ada.chat.post(view,"Check when you have time.",operation="mention",mentions=[self.ids["Bob"]])
+        msg,=self.bob.inbox()["result"]["messages"]
+        self.assertEqual(msg["id"],post["event_id"])
+        self.assertTrue(msg["conversation_only"])
+        self.assertTrue(msg["can_acknowledge"])
+        self.assertEqual(self.cam.inbox()["result"]["messages"],[])
+        hints=[e for e in self.typed(self.bob) if e["coordination"]["type"]=="channel.mention"]
+        self.assertEqual(len(hints),1)
+        self.assertEqual(hints[0]["coordination"]["facts"],dict(message=msg["id"]))
+        # Recipient decides to acknowledge without public answer. No second route.
+        self.bob.reply(msg["id"],"",source=msg["source"])
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[])
+        self.assertRaises(ValueError,self.ada.chat.create,"Forbidden new group",operation="no-group")
+        with self.team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+        self.team.share(True)
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[])
 
     def test_interactive_exact_lost_post_and_private_callback_cold_replay(self):
         from studio import org_app_chat,agent_messages,agent_observation_turn

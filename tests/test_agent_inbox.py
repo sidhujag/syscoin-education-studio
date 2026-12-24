@@ -85,6 +85,35 @@ class Inbox(TestCase):
         self.assertEqual(self.p.agent.reflections()[0]["insight"], self.lesson)
         self.assertFalse(self.inbox.event.is_set())
 
+    def passive_group(self):
+        from studio import org_chat, org_people
+        with self.p.f.db() as db:
+            room=org_chat.change(db,self.p.now,dict(action="create_group",title="Passive timeline",members=["coordinator"]))["group_id"]
+            human=org_people.change(db,self.p.now,dict(action="add",group_id=room,revision=1,
+                name="Synthetic Human",email="human@example.invalid"),owner="owner@example.invalid")["id"]
+            return org_chat.post(db,self.p.now,dict(group_id=room,revision=2,body="An unrelated passive update.",mentions=[human]))["event_id"]
+
+    def test_coalesced_passive_events_follow_exact_fast_reply_without_new_inference(self):
+        from studio import agent_messages
+        passive=self.passive_group()
+        event=self.p.ask("Which Magnolia build passed?")
+        sent,=self.push()
+        self.assertEqual(sent["action"],"deliver")
+        self.assertEqual(sent["data"]["event"],event)
+        self.model.assert_called_once()
+        with self.p.agent.store() as db:
+            rows=db.execute("SELECT event FROM arrival_observations WHERE payload IS NOT NULL").fetchall()
+        self.assertIn(passive,[r[0] for r in rows])
+        self.assertFalse(self.inbox.event.is_set())
+
+    def test_coalesced_passive_events_survive_interrupted_exact_reply(self):
+        passive=self.passive_group()
+        self.interrupted()
+        with self.p.agent.store() as db:
+            rows=db.execute("SELECT event FROM arrival_observations WHERE payload IS NOT NULL").fetchall()
+        self.assertIn(passive,[r[0] for r in rows])
+        self.model.assert_called_once()
+
     def test_older_lesson_reopens_both_messages_before_delivery(self):
         first = self.p.ask("Which Magnolia build passed?")
         self.push()

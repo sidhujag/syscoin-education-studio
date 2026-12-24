@@ -82,12 +82,12 @@ class LocalObservations(TestCase):
         paused=agent_messages.observations(self.agent)
         self.assertEqual([i["id"] for i in paused["items"]],[before,paused_dm,paused_group])
         self.assertNotIn(hidden,[i["id"] for i in paused["items"]])
-        self.assertEqual(agent_messages.poll(self.agent,self.team.exchange)["result"]["messages"],[])
-        # Passive read cannot authorize an outbound action or imply a new
-        # paid turn when the owner has stopped shared work.
+        inbox=agent_messages.poll(self.agent,self.team.exchange)["result"]
+        self.assertEqual([m["id"] for m in inbox["messages"]],[before,paused_dm])
+        self.assertTrue(all(m["conversation_only"] for m in inbox["messages"]))
+        # Conversation can continue; shared reference grants remain paused.
         with self.assertRaises(ValueError):
-            agent_arrival.call(self.agent,"post",dict(to="coordinator",subject="Update",body="Not while paused",
-                needs_reply=False,operation="paused-write"),self.team.exchange)
+            agent_arrival.call(self.agent,"history",dict(query="paused"),self.team.exchange)
         self.team.share(True)
         resumed=self.post(room,"Work resumed.")
         self.assertEqual(agent_messages.catch_up(self.agent,self.team.exchange),"caught_up")
@@ -96,7 +96,7 @@ class LocalObservations(TestCase):
         self.assertEqual(all_items["acknowledged"],resumed)
         with self.team.db() as db:
             self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=?",(paused_dm,)).fetchone()[0],1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body='Not while paused'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_pause_does_not_widen_group_audience_or_rejoin_history(self):
         other=self.team.submit("Ana")
@@ -144,25 +144,50 @@ class LocalObservations(TestCase):
         self.assertNotIn(hidden, [r["id"] for r in client.events(after=0)["events"]])
         self.assertIn(visible, [r["id"] for r in client.events(after=0)["events"]])
 
-    def test_full_backlog_pauses_replay_without_discard_and_explicit_retention(self):
-        ids=[self.dm(f"Number {i}?") for i in range(5)]
-        with patch.object(agent_messages,"_OBSERVATION_BACKLOG",3):
-            self.assertEqual(agent_messages.catch_up(self.agent,self.team.exchange),"full")
-            page=agent_messages.observations(self.agent)
-            self.assertTrue(page["full"])
-            self.assertEqual([i["id"] for i in page["items"]],ids[:3])
-            self.assertEqual(page["acknowledged"],ids[2])
-            self.assertEqual(agent_messages.consume_observations(self.agent, [ids[0]]),dict(pending=2,retained=True))
-            self.assertEqual(agent_messages.catch_up(self.agent,self.team.exchange),"full")
-            self.assertEqual(agent_messages.observations(self.agent)["acknowledged"],ids[3])
-            agent_messages.consume_observations(self.agent, [ids[1]],retain=False)
-            self.assertEqual(agent_messages.catch_up(self.agent,self.team.exchange),"caught_up")
-            self.assertEqual([i["id"] for i in agent_messages.observations(self.agent)["items"]],ids[2:])
-            retained=[i["id"] for i in agent_messages.observations(self.agent, pending=False)["items"]]
-            self.assertEqual(retained,[ids[0],*ids[2:]])
-            # A repeated current inbox poll cannot undo explicit local discard.
-            agent_messages.poll(self.agent,self.team.exchange,observe=True)
-            self.assertNotIn(ids[1],[i["id"] for i in agent_messages.observations(self.agent, pending=False)["items"]])
+    def test_unconsidered_passive_history_replays_beyond_256_after_restart(self):
+        self.agent.memory(enabled=True)
+        room=self.room()
+        ids=[self.post(room,f"Passive offline observation {i}.") for i in range(275)]
+        self.assertEqual(agent_messages.catch_up(self.agent,self.team.exchange),"more")
+        restarted=type(self.agent)(self.agent.path)
+        while agent_messages.catch_up(restarted,self.team.exchange)=="more":
+            pass
+        page=agent_messages.observations(restarted)
+        self.assertEqual((page["pending"],page["acknowledged"]),(len(ids),ids[-1]))
+        with restarted.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM arrival_observations").fetchone()[0],len(ids))
+            self.assertFalse(db.execute("SELECT 1 FROM memories").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())
+        self.assertTrue(any("Passive offline observation 274." in row["text"]
+                            for row in restarted.history("Passive offline observation 274")["personal"]["items"]))
+        self.assertEqual(agent_messages.catch_up(restarted,self.team.exchange),"caught_up")
+        self.assertEqual(agent_messages.consume_observations(restarted,[ids[0]]),dict(pending=274,retained=True))
+        agent_messages.consume_observations(restarted,[ids[1]],retain=False)
+        self.assertEqual(agent_messages.catch_up(restarted,self.team.exchange),"caught_up")
+        items=agent_messages.observations(restarted,pending=False)["items"]
+        self.assertIn(ids[0],[i["id"] for i in items])
+        self.assertNotIn(ids[1],[i["id"] for i in items])
+
+    def test_real_storage_full_rolls_back_page_and_cursor(self):
+        import sqlite3
+        initial=self.dm("Previously retained source.")
+        self.assertEqual(agent_messages.catch_up(self.agent,self.team.exchange),"caught_up")
+        room=self.room()
+        ids=[self.post(room,f"New offline message {i}. "+("abcd "*225)) for i in range(20)]
+        real=agent_messages._store_observations
+        def limit(db,*args,**kw):
+            pages=db.execute("PRAGMA page_count").fetchone()[0]
+            db.execute(f"PRAGMA max_page_count={pages}")
+            return real(db,*args,**kw)
+        with patch.object(agent_messages,"_store_observations",side_effect=limit):
+            with self.assertRaisesRegex(sqlite3.OperationalError,"database or disk is full"):
+                agent_messages.catch_up(self.agent,self.team.exchange)
+        self.assertEqual(agent_messages.observations(self.agent)["acknowledged"],initial)
+        self.assertEqual(agent_messages.observations(self.agent)["pending"],1)
+        restarted=type(self.agent)(self.agent.path)
+        self.assertEqual(agent_messages.catch_up(restarted,self.team.exchange),"caught_up")
+        self.assertEqual(agent_messages.observations(restarted)["acknowledged"],ids[-1])
+        self.assertEqual(agent_messages.observations(restarted)["pending"],21)
 
     def test_current_private_message_keeps_exact_raw_replay_after_reply(self):
         key=self.dm("Private owner question?")

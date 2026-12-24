@@ -57,13 +57,25 @@ class Coordinator(TestCase):
         self.claim()
         with self.assertRaisesRegex(ValueError, "ordinary message"):
             p.owner("message", **self.message, direct=True)
-        p.owner("message", **self.message)
+        question=p.owner("message", **self.message)["event_id"]
+        request, = mail.poll(p.agent, p.send)["result"]["messages"]
+        self.assertEqual((request["id"],request["body"]),(question,self.message["body"]))
+        self.assertTrue(request["can_reply"] and request["conversation_only"])
+        # Natural communication starts with the signed placement. Neither the
+        # owner nor the actor has opened work or a hosted inference budget.
+        self.assertFalse(p.api()["access"]["enabled"])
+        with self.assertRaises(ValueError):
+            Client(p.agent,p.send).sync()
+        with self.assertRaises(ValueError):
+            agent_arrival.call(p.agent,"poll",dict(event=question,source=request["source"],lookup={"action":"worklog"}),p.send)
+        reply=mail.deliver(p.agent, request["id"], "Build two passed.", p.send,source=request["source"])["result"]
+        self.assertGreater(reply["event"],question)
         self.assertFalse(mail.poll(p.agent, p.send)["result"]["messages"])
         self.share(True)
-        request, = mail.poll(p.agent, p.send)["result"]["messages"]
-        self.assertEqual(request["body"], self.message["body"])
-        mail.deliver(p.agent, request["id"], "Build two passed.", p.send)
-        self.assertFalse(mail.poll(p.agent, p.send)["result"]["messages"])
+        self.assertFalse(mail.poll(p.agent,p.send)["result"]["messages"])
+        with p.db() as db:
+            self.assertFalse(org_store.settings(db)["enabled"])
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         p.service.swarm.org_api_request.assert_not_called()
 
     def team(self):

@@ -1,4 +1,5 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
+import {mentionDraft} from "./chat.js";
 import {avatarHue,avatarInitials,node,rememberPosition,showProgress} from "./ui.js";
 
 const paths={
@@ -641,6 +642,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     box.append(mention,draft,counter,send);
     let option=0,key;
     const agents=()=>panel.room.members.map(member).filter(Boolean);
+    const mentions=mentionDraft(draft,()=>agents().map(a=>a.id),id=>member(id)?.name||"");
     function resize(){
       draft.style.height="auto";
       if(draft.value)draft.style.height=Math.min(124,draft.scrollHeight)+"px";
@@ -650,14 +652,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(!draft.value)forget(key);
       else{
         const saved=drafts.get(key)||{revision:panel.room.revision};
-        drafts.set(key,{...saved,body:draft.value,error:"",standalone:false});
+        drafts.set(key,{...saved,body:draft.value,mentions:mentions.snapshot(),error:"",standalone:false});
         window.addEventListener("beforeunload",warning);
       }
       sync();
     }
     function dismiss(){choices.hidden=true;choices.replaceChildren();option=0;}
     function reset(){
-      dismiss();draft.value="";counter.textContent="";note.replaceChildren();el.hidden=true;
+      dismiss();draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
     }
     function target(){
       const end=draft.selectionStart;
@@ -673,7 +675,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       for(const agent of agents()){
         const name=normalize(agent.name);
         if(!matches(name,offered.query))continue;
-        const pick=button("ph-pick","@"+agent.name,()=>{
+        const duplicate=agents().filter(a=>normalize(a.name)===name).length>1;
+        const pick=button("ph-pick","@"+agent.name+(duplicate?" · "+agent.id:""),()=>{
           // The caret can move without an input event while the picker is open.
           const current=target();
           if(!current||!matches(name,current.query)||!agents().some(a=>a.id===agent.id&&a.name===agent.name))return dismiss();
@@ -684,7 +687,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           const suffix=typed&&remaining>0&&normalize(typed+rest.slice(0,remaining))===name&&
             !/^[\p{L}\p{M}\p{N}_'’-]/u.test(rest.slice(remaining))?remaining:0;
           const space=/^[\s,.:;!?)]/u.test(rest.slice(suffix))?"":" ";
-          draft.setRangeText(prefix+"@"+agent.name+space,start,end+suffix,"end");
+          mentions.replace(prefix+"@"+agent.name+space,start,end+suffix);
+          mentions.bind(agent.id,start+prefix.length,agent.name);
           dismiss();save();draft.focus();
         });
         pick.onmousedown=e=>e.preventDefault();
@@ -693,7 +697,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       choices.hidden=!choices.childElementCount;
       if(!choices.hidden)choices.firstChild.classList.add("ph-selected");
     }
-    draft.oninput=()=>{save();offer();};
+    draft.onbeforeinput=e=>mentions.before(e);
+    draft.oninput=()=>{mentions.update();save();offer();};
     draft.onblur=e=>{if(!choices.contains(e.relatedTarget))dismiss();};
     draft.onkeydown=e=>{
       if(e.isComposing)return;
@@ -717,10 +722,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function sync(){
       // A task can link to a reply. Share its draft and receipt with the
       // normalized root returned by the server, however it was opened.
-      key=panel.id+":"+(panel.root||0);
+      const prior=key;key=panel.id+":"+(panel.root||0);
       const item=drafts.get(key),group=panel.room,body=item?.body||"";
       if(item)item.checked=group.revision;
-      if(draft.value!==body){dismiss();draft.value=body;}
+      if(prior!==key||draft.value!==body){dismiss();draft.value=body;mentions.restore(item?.mentions||[]);}
       const size=[...body.trim()].length;
       const pending=item?.request,changed=item&&(item.revision!==group.revision||item.review);
       const label=panel.thread?"Reply in thread":"Message #"+group.title;
@@ -759,7 +764,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
             note.textContent=item.error+" Finish your existing channel draft first.";
             return;
           }
-          drafts.set(target,{body:item.body,revision:item.revision});
+          drafts.set(target,{body:item.body,revision:item.revision,mentions:item.mentions});
           forget(key);
           choose(main.id===panel.id?main:chat(panel.id),e);
           main.sync();
@@ -772,8 +777,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const item=drafts.get(key);
       if(!item||item.sending||!panel.room||(!retry&&send.disabled)||!session())return;
       const visit=epoch;
+      const selected=item.request?[]:mentions.selected(msg=>{item.error=msg;sync();draft.focus();});
+      if(selected===null)return;
       const request=item.request??={group_id:panel.id,revision:item.revision,request_id:crypto.randomUUID(),
-        body:item.body.trim(),...(panel.thread?{reply_to:panel.root}:{})};
+        body:item.body.trim(),...(selected.length?{mentions:selected}:{}),...(panel.thread?{reply_to:panel.root}:{})};
       item.sending=true;sync();
       try{
         const receipt=await api("channel-post",request);

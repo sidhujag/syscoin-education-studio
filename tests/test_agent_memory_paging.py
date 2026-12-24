@@ -53,6 +53,28 @@ class Paging(TestCase):
         with self.assertRaises(ValueError):
             agent.history("different topic",limit=1,cursor=first["cursor"])
 
+    def test_model_page_whitespace_uses_one_canonical_cursor_binding(self):
+        fixture=experiences.UnifiedExperience()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        for i in range(10):
+            fixture.agent.remember(f"Pine local record {i}.")
+        selector=dict(query="  Pine  ",cursor="",open=[])
+        with fixture.agent.store() as db:
+            first,pin=agent_recall.capture_page(db,fixture.agent,selector)
+            self.assertEqual(len(first["items"]),6)
+            self.assertTrue(first["cursor"])
+            self.assertEqual(agent_recall.restore_page(db,fixture.agent,selector,pin),first)
+            selector["cursor"]=first["cursor"]
+            second,pin=agent_recall.capture_page(db,fixture.agent,selector)
+            self.assertEqual(len(second["items"]),4)
+            self.assertTrue(set(r["id"] for r in first["items"]).isdisjoint(r["id"] for r in second["items"]))
+            selector["query"]="Pine"
+            self.assertEqual(agent_recall.restore_page(db,fixture.agent,selector,pin),second)
+            selector["query"]="different topic"
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,fixture.agent,selector,pin)
+
     def test_exact_selected_page_reopens_only_sources_across_history_growth(self):
         from studio import agent_observation_turn as attention
         fixture=experiences.UnifiedExperience()

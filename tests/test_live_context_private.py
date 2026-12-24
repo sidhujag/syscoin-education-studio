@@ -30,6 +30,58 @@ class Context(TestCase):
             observer_current=lambda:True,current=lambda:True)
         self.enterContext(patch.object(agent_arrival,"https",return_value=self.f.team.exchange))
 
+    def test_native_append_rechecks_exact_fresh_source_after_context_read(self):
+        import asyncio
+        from types import MethodType
+        from studio import agent_live_sdk,agent_observation_turn as attention
+        self.grant.media=None
+        self.grant.worker_media=True
+        self.grant.context_access=MethodType(agent_live.Grant.context_access,self.grant)
+        event=self.f.dm("Exact private source for native call.")
+        agent_messages.catch_up(self.agent,self.f.team.exchange)
+        with self.agent.store() as db:
+            item=next(i for i in attention.observations(db,self.agent,["studio_chat"]) if i["source_id"]==event)
+        changed=False
+        def current():
+            nonlocal changed
+            if changed:
+                # A real local source discard between the context read and
+                # awaited provider dispatch must not leak a new fragment.
+                self.agent.consume_observations([item["id"]],retain=False)
+                changed=False
+            return True
+        self.grant.current=current
+        def read(query,seen):
+            nonlocal changed
+            context=agent_call_memory.live_context(self.grant,query,seen)
+            self.assertIn("Exact private source",context)
+            changed=True
+            return context
+        self.grant.live_context=read
+        sent=[]
+        class Socket:
+            async def send(self,packet): sent.append(packet)
+        relay=agent_live_sdk._Relay(self.grant,Socket(),None,set(),"synthetic-session")
+        asyncio.run(relay.refresh_context())
+        self.assertEqual(sent,[])
+        self.assertEqual(relay.context_seen,{})
+        with self.agent.store() as db:
+            self.assertFalse(attention.open_ids(db,self.agent,[item["id"]]))
+        # A genuine newly admitted source is still eligible, and a later
+        # discard emits a withdrawal notice without retransmitting its body.
+        self.grant.live_context=lambda query,seen:agent_call_memory.live_context(self.grant,query,seen)
+        event=self.f.dm("A new exact private source.")
+        asyncio.run(relay.refresh_context())
+        self.assertIn("A new exact private source.",str(sent))
+        with self.agent.store() as db:
+            item=next(i for i in attention.observations(db,self.agent,["studio_chat"]) if i["source_id"]==event)
+        self.agent.consume_observations([item["id"]],retain=False)
+        previous=len(sent)
+        asyncio.run(relay.refresh_context())
+        self.assertIn("corrected or withdrawn",str(sent[previous:]))
+        self.assertNotIn("A new exact private source.",str(sent[previous:]))
+        self.assertEqual(relay.context_seen[item["id"]],"withdrawn")
+
     def test_signed_current_group_context_and_authority(self):
         room=self.f.room()
         self.f.post(room,"Group source Atlas readiness.")
@@ -312,7 +364,7 @@ class WorkerLocalTool(IsolatedAsyncioTestCase):
         class Socket:
             async def send(self,event): sent.append(event)
         grant=SimpleNamespace(context="private",current=lambda:True,live_context=context,
-                              context_access=lambda sources:sources=={"studio_chat"})
+                              context_access=lambda sources,*,pins=None:sources=={"studio_chat"})
         relay=agent_live_sdk._Relay(grant,Socket(),None,set(),"s1",worker=object())
         refresh=asyncio.create_task(relay.refresh_context())
         self.assertTrue(await asyncio.to_thread(entered.wait,1))

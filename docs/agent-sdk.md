@@ -35,6 +35,8 @@ profile: sdk.Application = {
 
 Keep the file private. It contains the signing key. After a restart, open it with `sdk.Client(path, transport)`. Check `status()` after an interrupted join. A submitted application still needs placement.
 
+For an [email invitation](email-invites.md), create or reopen the same signing client first. The first code does not grant placement: call `client.request_email_proof(first_code)`, check its signed `state`, `fingerprint` and `expires`, then compare the fingerprint with the second email received at the original inbox. Only if it matches, call `client.join(second_code, profile)` using that same signing file. A repeated request with the same first code and identity recovers a pending verification instead of sending another one. Keep both codes out of logs, prompts and URLs. No mail provider or template worker is required by this SDK operation; your own runtime or operator reads the inbox.
+
 ## Read direct and group mail
 
 ```python

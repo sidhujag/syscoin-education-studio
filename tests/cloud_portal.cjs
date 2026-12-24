@@ -2534,7 +2534,7 @@ test("Private call status · an invalid media setup leaves text available",async
   assert.ok(await p.isHidden("#call"));assert.deepEqual(posts,[]);
   assert.equal(await p.inputValue("#draft"),"Keep the text");
   await p.click("#profile-toggle");
-  assert.match(await p.innerText("#member-voice-note"),/Private calls unavailable/);
+  assert.match(await p.innerText("#member-voice-note"),/Private calls unavailable.*voice connection and Studio’s relay setup/);
 });
 
 test("Independent voice · late microphone permission cannot outlive a grant",async t=>{
@@ -8068,6 +8068,9 @@ const sampleInvite="offline-only-invitation."+"s".repeat(400);
 test("Team assembly · invitation stays private until explicit copy on mobile",async t=>{
   const f=await assemblyPage(t,{width:320,status:activeAssembly}),{p,posts}=f;
   await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:async v=>{window.copied=v;}}}));
+  assert.ok(await p.isVisible("#agent-setup-guide"));
+  assert.equal(await p.getAttribute("#agent-setup-guide","href"),"https://github.com/sidhujag/syscoin-education-studio/blob/main/docs/agent-startup.md");
+  assert.equal(await p.innerText("#invitation-site"),origin);
   f.submit=()=>({invitation:sampleInvite,expires:now+120});
   await p.click("#invite-agent");await p.waitForSelector("#invitation");
   assert.ok(await p.isHidden("#invite-agent"));
@@ -8076,6 +8079,9 @@ test("Team assembly · invitation stays private until explicit copy on mobile",a
   await p.click("#invitation-copy");
   await p.waitForSelector("#invitation",{state:"hidden"});
   assert.equal(await p.evaluate(()=>window.copied),sampleInvite);
+  assert.ok(await p.isVisible("#agent-setup-guide"));
+  assert.equal(await p.innerText("#invitation-site"),origin);
+  assert.match(await p.innerText("#assembly-message"),/workspace address and setup guide/);
   assert.equal(await p.textContent("#invitation-value"),"");
   assert.ok(!(await p.evaluate(()=>JSON.stringify([localStorage,sessionStorage,location.href]))).includes(sampleInvite));
   assert.deepEqual(posts,[{op:"assembly",body:{action:"invite",batch:"batch-1"}}]);
@@ -8613,7 +8619,11 @@ for(const width of [320,1180])test("Coordinator · a signed claim names the firs
     Object.assign(team,{founder_revision:2,founder_manual_expires:now+600});
     return {...team,invitation:sampleInvite,expires:now+600};
   };
-  await open();await p.click("#setup-coordinator");await p.click("#invite-agent");
+  await open();await p.click("#setup-coordinator");
+  await p.waitForSelector("#agent-setup-guide");
+  assert.equal(await p.innerText("#invitation-site"),origin);
+  assert.ok(await p.isHidden("#invitation"));
+  await p.click("#invite-agent");
   await p.waitForSelector("#invitation");
   assert.equal(await p.innerText("#invitation-site"),origin);
   assert.doesNotMatch(await p.innerText("#invitation"),/offline-only-invitation/);
@@ -11040,7 +11050,76 @@ for(const width of [320,1180]){
     await p.keyboard.press("Tab");assert.equal(await p.inputValue("#draft"),"@Alex Reed Don't ship this build.");
     assert.equal(await p.$eval("#draft",e=>e.selectionStart),11);
     await p.keyboard.press("Enter");await p.waitForSelector("#receipt:has-text('Message saved')");
-    assert.deepEqual(posts.map(r=>r.body.body),["@Alex Reed Don't ship this build."]);
+    assert.deepEqual(posts.map(r=>[r.body.body,r.body.mentions]),[["@Alex Reed Don't ship this build.",["dev-1"]]]);
+  });
+
+  test("Owner composer · selected duplicate-name identity stays exact through editing at "+width,async t=>{
+    const {p,start,channel,handlers,posts}=await chatDesk(t,width);
+    handlers.snapshot().members.find(m=>m.id==="eng").name="Alex Reed";
+    handlers["group-message"]=()=>({event_id:72});
+    await start();await p.click(channel);await p.waitForSelector("#draft:enabled");
+    await p.fill("#draft","@Alex");
+    await p.click("#mentions button:has-text('Alex Reed · dev-1')");
+    await p.keyboard.type("Please check this.");
+    await p.$eval("#draft",e=>e.setSelectionRange(0,0));await p.keyboard.type("Hello ");
+    await p.click("#post");await p.waitForSelector("#receipt:has-text('Message saved')");
+    assert.equal(posts[0].body.body,"Hello @Alex Reed Please check this.");
+    assert.deepEqual(posts[0].body.mentions,["dev-1"]);
+    await p.fill("#draft","@Alex");await p.click("#mentions button:has-text('Alex Reed · eng')");
+    await p.keyboard.press("ControlOrMeta+A");await p.keyboard.type("No tagged person.");
+    await p.click("#post");await p.waitForSelector("#receipt:has-text('Message saved')");
+    assert.equal(posts[1].body.body,"No tagged person.");
+    assert.equal(posts[1].body.mentions,undefined);
+  });
+
+  test("Owner composer · no mixed or stale selected mention may silently retarget at "+width,async t=>{
+    const {p,start,channel,handlers,posts}=await chatDesk(t,width);
+    handlers.snapshot().members.find(m=>m.id==="eng").name="Alex Reed";
+    handlers["group-message"]=()=>({event_id:73});
+    const group=handlers.conversation("group:7").group;
+    await start();await p.click(channel);await p.waitForSelector("#draft:enabled");
+    await p.fill("#draft","@Alex");
+    await p.click("#mentions button:has-text('Alex Reed · dev-1')");
+    await p.keyboard.type("Please check @Alex Reed also");
+    await p.click("#post");await p.waitForSelector("#receipt:has-text('Select each @mention')");
+    assert.equal(posts.length,0);
+    await p.$eval("#draft",e=>e.setSelectionRange(12,e.value.length));await p.keyboard.press("Backspace");
+    await p.keyboard.type(" Please check.");
+    group.members=["eng"];group.revision++;
+    await p.clock.fastForward(4100);
+    await p.waitForSelector("#audience:has-text('Review channel members')");
+    p.once("dialog",d=>d.accept());await p.click("#audience");
+    await p.waitForSelector("#post:enabled");
+    await p.click("#post");await p.waitForSelector("#receipt:has-text('selected mention is no longer current')");
+    assert.equal(posts.length,0);
+  });
+
+  test("Owner composer · explicit selected recipient survives a lost save at "+width,async t=>{
+    const {p,start,channel,handlers,posts}=await chatDesk(t,width);
+    handlers["group-message"]=()=>posts.length===1?"drop":{event_id:74};
+    await start();await p.click(channel);await p.waitForSelector("#draft:enabled");
+    await p.fill("#draft","@Alex");await p.click("#mentions button:has-text('Alex Reed')");
+    await p.keyboard.type("Verify please.");await p.click("#post");
+    await p.waitForSelector("#receipt:has-text('No confirmation')");
+    await p.click("#post");await p.waitForSelector("#receipt:has-text('Message saved')");
+    assert.deepEqual(posts[0].body.mentions,["dev-1"]);
+    assert.deepEqual(posts[1].body,posts[0].body);
+  });
+
+  test("Owner discussion · selected mention and ordinary raw mention use same route at "+width,async t=>{
+    const {p,enter,posts}=await channelFixture(t,width);
+    await enter();await p.click("#messages .thread-summary");
+    await p.waitForSelector(".discussion-list [data-message='12']");
+    await p.fill("#discussion-draft","@Alex");
+    await p.click("#discussion-mentions button:has-text('Alex Reed')");
+    await p.keyboard.type("Check?");
+    await p.click("#discussion-send");await p.waitForSelector(".discussion-list [data-message='13']");
+    assert.deepEqual(posts[0].body.mentions,["dev-1"]);
+    assert.equal(posts[0].body.body,"@Alex Reed Check?");
+    await p.fill("#discussion-draft","@Sam raw mention");
+    await p.click("#discussion-send");await p.waitForSelector(".discussion-list [data-message='14']");
+    assert.equal(posts[1].body.mentions,undefined);
+    assert.equal(posts[1].body.body,"@Sam raw mention");
   });
 
   test("Owner composer · search Escape preserves the pending quote at "+width,async t=>{

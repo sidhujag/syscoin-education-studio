@@ -134,7 +134,7 @@ class Push(TestCase):
                 self.assertIsNone(self.read(proof, hint())["context"])
             recall.assert_not_called()
 
-    def test_no_projection_when_access_closes_or_the_placement_is_sponsored(self):
+    def test_paused_work_keeps_signed_inbox_without_resource_context(self):
         self.open_work()
         self.message("Read this while sharing is active.")
         with self.connect() as (proof, hint):
@@ -147,7 +147,12 @@ class Push(TestCase):
                 with self.f.db(True) as db:
                     db.execute(f"UPDATE org_arrivals SET {field}=?", (original,))
             self.f.api(dict(action="access", enabled=False, goal="Check builds", preview=self.f.api()["access"]["preview"]))
-            self.assertEqual(hint(), {"type": "changed", "area": "chat"})
+            with patch.object(org_arrival_context, "recall") as recall:
+                paused=self.read(proof,hint())
+            self.assertTrue(paused["poll"]["enabled"])
+            self.assertIsNone(paused["context"])
+            self.assertTrue(paused["poll"]["messages"][0]["conversation_only"])
+            recall.assert_not_called()
 
     def test_malformed_capabilities_and_browser_are_refused(self):
         for value in ([], ["inbox", "context"], ["context"], ["inbox", "inbox"], ["all"], "inbox"):

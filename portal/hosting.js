@@ -22,6 +22,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   const active=()=>panel.open&&visible()&&!document.hidden;
   const selected=()=>host?.options.find(option=>option.slot===pick.value);
   const invite=$("invite-agent"), value=$("invitation-value");
+  text("invitation-site",location.origin);
   let team=null, secret=null, forget;
   const independent=()=>team?.independent===true||settings()?.independent===true;
   const pauseState=()=>"shared work is paused";
@@ -183,7 +184,6 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     secret={value:result.invitation,batch:team.batch,founder:succession?team.founder_revision:founderFields().founder_revision,succession,until};
     invite.hidden=true;
     $("invitation").hidden=false;
-    text("invitation-site",location.origin);
     text("invitation-expiry","Expires "+new Date(result.expires*1000).toLocaleString()+".");
     forget=setTimeout(hideInvitation,Math.max(0,until-Date.now()));
     say("");
@@ -203,7 +203,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
       await navigator.clipboard.writeText(current.value);
       if(current!==secret||!validSecret())return;
       hideInvitation();
-      say("Copied. Send the invitation privately to the operator.");
+      say("Copied. Send the code privately with the workspace address and setup guide above.");
     }catch{
       if(current!==secret||!validSecret())return;
       $("invitation-copy").disabled=false;

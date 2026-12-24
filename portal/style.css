@@ -441,10 +441,10 @@ article p{white-space:pre-wrap;color:var(--fg)}
  width:min(100%,345px);padding:7px;border:1px solid #436556;display:grid;grid-template-columns:repeat(8,1fr);border-radius:18px;z-index:2}
 #emoji-tray button{padding:7px 0;border:0;background:none;font-size:20px}
 #emoji-tray button:hover{background:#375548}
-#mentions{position:absolute;bottom:calc(100% + 6px);left:0;width:min(100%,320px);max-height:min(200px,28dvh);
+:is(#mentions,.mention-menu){position:absolute;bottom:calc(100% + 6px);left:0;width:min(100%,320px);max-height:min(200px,28dvh);
  overflow:auto;padding:5px;background:#182e26;border:1px solid #436556;border-radius:16px;box-shadow:0 5px 22px #0813109c;z-index:3}
-#mentions button{background:transparent;display:block;width:100%;padding:9px 12px;text-align:left;border:none;border-radius:11px}
-#mentions button:is(:hover,[aria-selected=true]){color:#a6f4d3;background:#304f43}
+:is(#mentions,.mention-menu) button{background:transparent;display:block;width:100%;padding:9px 12px;text-align:left;border:none;border-radius:11px}
+:is(#mentions,.mention-menu) button:is(:hover,[aria-selected=true]){color:#a6f4d3;background:#304f43}
 .membership{color:var(--muted);font-size:12px;text-align:center;margin:10px auto;max-width:90%;line-height:1.45}
 .quote{display:flex;align-items:center;justify-content:space-between;gap:10px;border:none;
  background:#0c171754;text-align:left;border-radius:10px;padding:6px 9px;margin:2px 0 8px;max-width:100%}
@@ -812,7 +812,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .discussion-divider{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
  color:var(--muted);font-size:13px;border-block:1px solid var(--hair);padding:8px 0}
 .discussion-earlier{padding:4px 8px;font-size:13px}
-.discussion-compose{display:flex;gap:8px;align-items:flex-end;padding:12px 12px 0;border-top:1px solid var(--hair)}
+.discussion-compose{position:relative;display:flex;gap:8px;align-items:flex-end;padding:12px 12px 0;border-top:1px solid var(--hair)}
 #discussion-draft{flex:1;min-height:44px;max-height:min(22dvh,170px);padding:10px 12px;line-height:1.4;resize:none}
 #discussion-send{min-height:44px;padding:8px 13px}
 .discussion-status{padding:5px 14px max(11px,env(safe-area-inset-bottom));line-height:1.35;font-size:13px}

@@ -465,7 +465,7 @@ def _history_binding(db, query, exclude):
             mail=agent_mailbox._policy(db).get("permission")
         except ValueError:
             pass
-    return agent_store.digest([identity,actor,list(seat) if seat else None,mail,query,exclude])
+    return agent_store.digest([identity,actor,list(seat) if seat else None,mail,query.strip(),exclude])
 
 
 def _cursor(binding,rank):

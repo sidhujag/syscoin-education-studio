@@ -103,6 +103,29 @@ class EmailInvitations(TestCase):
         self.assertEqual(self.count(), 1)
         self.assertIsNone(self.take())
 
+    def test_existing_sdk_worker_uses_same_two_step_email_proof(self):
+        from studio import sdk
+        seeded_roster.init(self.path,self.now)
+        path=self.root/"sdk"
+        worker=sdk.Client.create(path,self.send)
+        first=self.first()
+        with self.assertRaises(ValueError):
+            worker.join(first,PROFILE)
+        approved=worker.request_email_proof(first)
+        self.assertEqual(approved["state"],"check_inbox")
+        worker=sdk.Client(path,self.send)
+        self.assertEqual(worker.request_email_proof(first),approved)
+        proof=self.deliver("proof")
+        self.assertEqual(approved["fingerprint"],proof.fingerprint)
+        self.assertIsNone(self.take())
+        other=sdk.Client.create(self.root/"different",self.send)
+        with self.assertRaises(ValueError):
+            other.join(proof.token,PROFILE)
+        result=worker.join(proof.token,PROFILE)
+        self.assertEqual(result["state"],"submitted")
+        self.assertEqual(sdk.Client(path,self.send).status(),result)
+        self.assertEqual(self.count(),1)
+
     def test_forwarded_invitation_sends_only_to_original_address(self):
         first = self.first()
         other = Agent.create(self.root / "other", "Tala")

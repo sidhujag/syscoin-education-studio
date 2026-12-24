@@ -24,7 +24,8 @@ def subject(db, actor):
 def post(db, now, actor, data):
     """Called inside the workspace writer. Only an explicit agent tag requests a reply."""
     fields = {"group_id", "revision", "body", "request_id"}
-    if not isinstance(data, dict) or set(data) not in (fields, fields | {"reply_to"}):
+    if (not isinstance(data, dict) or not fields <= data.keys() <= fields | {"reply_to", "mentions"}
+            or "mentions" in data and type(data["mentions"]) is not list):
         raise ValueError("Send a group message or reply.")
     room = store.integer(data["group_id"], 1, 2**63-1, "group")
     revision = store.integer(data["revision"], 1, 2**63-1, "group version")
@@ -56,7 +57,7 @@ def post(db, now, actor, data):
         raise store.Conflict("Membership changed. Check the recipients and try again.")
     event = store.event(db, now, actor, "group", subject(db, actor), body, reply_to=reply)
     db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)", (event, f"group:{room}"))
-    responders = org_replies.group_post(db, now, group, actor, event, body, reply)
+    responders = org_replies.group_post(db, now, group, actor, event, body, reply, mentions=data.get("mentions"))
     db.execute("INSERT INTO org_people_posts VALUES(?,?,?,?,?)",
                (actor, request, checksum, event, store.compact(responders)))
     return dict(event_id=event, responders=responders)

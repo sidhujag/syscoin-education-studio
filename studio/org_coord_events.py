@@ -88,6 +88,7 @@ def recipients(db, now, event, placed):
     for row in db.execute("""SELECT a.*,c.payload,p.pin
         FROM org_coord_audience p JOIN org_coord_events c ON c.event=p.event
         JOIN org_arrivals a ON a.id=p.applicant WHERE p.event=? AND a.state='placed'""",(event,)):
-        if placed.get(row["member"]) == row["id"] and visible(
-                db,now,row,event,json.loads(row["payload"]),row["pin"],scope=scope):
+        payload=json.loads(row["payload"])
+        if (scope.enabled or payload["type"].startswith("channel.")) and placed.get(row["member"]) == row["id"] and visible(
+                db,now,row,event,payload,row["pin"],scope=scope):
             yield row["member"]

@@ -430,14 +430,19 @@ class IndependentMail(TestCase):
         self.assertFalse(self.p.sent)
         self.a.resume()
         self.p.share(False)
-        self.assertEqual(self.wake(),"paused")
+        # Local pause stops the agent; shared-work pause does not stop natural conversations.
+        self.private_model()
+        with patch.object(agent_models,"complete", return_value=("Checked.",(4,2))) as model:
+            self.assertEqual(self.wake(),"completed")
+            model.assert_called_once()
         self.p.share(True)
+        self.owner(body="New private check?")
         self.private_model(private=False)
         with patch.object(agent_models,"complete") as model:
             self.assertEqual(self.wake(),"held")
             model.assert_not_called()
-        self.assertEqual(len(self.history()),1)
-        self.assertFalse(self.runs())
+        self.assertEqual(len(self.history()),3)
+        self.assertEqual(len(self.runs()),1)
 
     def test_no_mail_does_not_replace_an_approved_voluntary_turn(self):
         self.place()

@@ -151,6 +151,75 @@ class UnifiedExperience(TestCase):
             config=dict(observation_sources=list(attention.SOURCES))
             return list(attention._pages(db,self.agent,config))
 
+    def test_recent_source_limit_matches_unbounded_current_projection(self):
+        from studio import agent_mailbox,agent_store
+        self.seed_shared()
+        self.seed_callback()
+        self.seed_mail(reply=True,second_message=False)
+        call,sid=self.seed_call()
+        call.settle({"seconds":3},final=True)
+        call.end_observer(sid,closed=True)
+        with self.agent.store(write=True) as db:
+            scope=agent_messages._scope(db)
+            rows=[json.loads(r[0]) for r in db.execute(
+                "SELECT payload FROM arrival_observations WHERE payload IS NOT NULL")]
+            message=next(r for r in rows if r.get("superseded_by") or r.get("superseded"))
+            callback=next(r for r in rows if r.get("coordination",{}).get("type")=="card.response")
+            # Signed-source fixtures above supply valid typed payloads. Vary
+            # order/time here to exercise rank and source partitioning, not
+            # to simulate additional remote messages or grant authority.
+            for i in range(64):
+                key=10000+i
+                observed=1800000100+i//4
+                body=dict(callback if i%3==0 else message,id=key,at=observed-i%5)
+                if i%3 and i%7==0:
+                    body.pop("at",None)  # An inbox-only observation.
+                if i%10==0:
+                    body["name"]=""  # A normal original field, not a filter.
+                db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+                    (*scope,key,agent_store.encode(body),observed,i%2))
+            db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+                (*scope,20001,None,1900000000,0))  # Discarded original.
+            db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+                ("other-workspace",*scope[1:],20002,agent_store.encode(dict(message,id=20002,at=1900000000)),1900000000,0))
+            policy=agent_mailbox._policy(db)
+            mailbox=agent_mailbox._mailbox(policy)
+            body=json.loads(db.execute("SELECT payload FROM personal_mail_observations").fetchone()[0])
+            for i in range(64):
+                at=1800000100+i//4-i%3
+                record=dict(body,at=at,observed=at+i%4,redacted=i%9==0)
+                if i%7==0:
+                    record.pop("observed",None)
+                db.execute("""INSERT INTO personal_mail_observations(mailbox,source,generation,payload,stamp,pending)
+                    VALUES(?,?,?,?,?,?)""",(mailbox,f"local-{i}",policy["permission"],
+                    agent_store.encode(record),agent_store.digest(record),i%2))
+            db.execute("""INSERT INTO personal_mail_observations(mailbox,source,generation,payload,stamp,pending)
+                VALUES(?,?,?,?,?,0)""",(mailbox,"discarded",policy["permission"],None,"discarded"))
+            db.execute("""INSERT INTO personal_mail_observations(mailbox,source,generation,payload,stamp,pending)
+                VALUES(?,?,?,?,?,0)""",(mailbox,"old-grant","previous-grant",agent_store.encode(dict(body,at=1900000000)),"old"))
+        with self.agent.store() as db:
+            for approved in (["studio_chat"],["studio_callbacks"],["personal_mail"],list(attention.SOURCES)):
+                for retained in (None,True,False):
+                    full=list(attention.iter_observations(db,self.agent,approved,retained=retained))
+                    expected=sorted(full,key=attention._chronological,reverse=True)[:12]
+                    with patch.object(attention,"_item",wraps=attention._item) as project:
+                        actual=attention.observations(db,self.agent,approved,limit=12,retained=retained)
+                    self.assertEqual(actual,expected,(approved,retained))
+                    if retained is not False:
+                        self.assertLessEqual(project.call_count,12*len(approved))
+            # The optimized page preserves historical correction markers and
+            # adapter-issued redaction/reply metadata, not just plain rows.
+            chat=attention.observations(db,self.agent,["studio_chat"],limit=12)
+            self.assertTrue(any(i["body"].get("superseded") for i in chat))
+            self.assertTrue(any(i["body"].get("withheld") for i in chat))
+            inbox=attention.observations(db,self.agent,["personal_mail"],limit=12)
+            self.assertTrue(any(i["body"].get("withheld") for i in inbox))
+            self.assertTrue(any(i["body"].get("reply_allowed") for i in inbox))
+            self.assertTrue(all(i["body"]["at"]<1900000000 for i in [*chat,*inbox]))
+            # Topic retrieval stays unbounded across old valid records.
+            found=attention.observations(db,self.agent,["studio_chat"],query="Juniper",limit=12)
+            self.assertTrue(any(DM in i["body"].get("text","") for i in found))
+
     def test_iteration_many_received_fragments_and_core_note_across_wakes(self):
         from studio import agent_memory,agent_local,agent_recall
         call,sid=self.seed_call()

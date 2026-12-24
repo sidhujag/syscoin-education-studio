@@ -104,8 +104,20 @@ class Independent(TestCase):
             self.owner("start", budget=10)
         with self.assertRaises(ValueError):
             self.owner("message",member_id="coordinator",body="Try paid fallback.",direct=True)
-        self.assertFalse(agent_arrival.call(self.agent,"poll",{},self.send)["result"]["enabled"])
-        self.api(dict(action="access", enabled=True, goal="Check builds", preview=team["access"]["preview"]))
+        inbox=agent_arrival.call(self.agent,"poll",{},self.send)["result"]
+        self.assertTrue(inbox["enabled"])
+        self.assertFalse(inbox["messages"])
+        self.assertFalse(team["access"]["enabled"])
+        before=self.owner("message",member_id="coordinator",body="Can we talk before opening work?")["event_id"]
+        msg,=agent_arrival.call(self.agent,"poll",{},self.send)["result"]["messages"]
+        self.assertEqual(msg["id"],before)
+        self.assertTrue(msg["conversation_only"] and msg["can_reply"])
+        with self.assertRaises(ValueError):
+            agent_arrival.call(self.agent,"placement",dict(action="preview"),self.send)
+        replied=agent_arrival.call(self.agent,"deliver",dict(event=before,source=msg["source"],body="Yes, we can discuss it."),self.send)["result"]
+        self.assertGreater(replied["event"],before)
+        self.assertFalse(self.api()["access"]["enabled"])
+        self.api(dict(action="access", enabled=True, goal="Check builds", preview=self.api()["access"]["preview"]))
         self.owner("message", member_id="coordinator", body="Which builds passed?")
         result = agent_arrival.call(self.agent,"poll",{},self.send)["result"]
         self.assertEqual([m["body"] for m in result["messages"]], ["Which builds passed?"])

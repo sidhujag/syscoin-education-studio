@@ -68,28 +68,51 @@ class Attention(TestCase):
         return self.choice("answer","Local consideration complete.",consider=[
             dict(id=i["id"],retain=i["id"] in retained) for i in body["local_observations"]])
 
-    def test_active_team_worker_drains_full_replay_and_respects_privacy(self):
-        # The real default cap, not a monkeypatched toy limit. The server
-        # still owns the canonical feed, including items beyond local capacity.
+    def test_new_attention_is_offered_after_older_pages_were_deliberately_left_pending(self):
+        from studio import agent_observation_turn as attention
+        room=self.f.room()
+        ids=[self.f.post(room,f"Pending observation {i}.") for i in range(275)]
+        while self.catch()=="more":
+            pass
+        self.model.assert_not_called()
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
+            observation_sources=["studio_chat"],observation_wake=True))
+        exposed=[]
+        def defer(route,prompt,**kw):
+            items=json.loads(prompt)["local_observations"]
+            self.assertLessEqual(len(items),20)
+            self.assertLessEqual(len(json.dumps(items,separators=(",",":"),ensure_ascii=False).encode()),8000)
+            exposed.extend(item["id"] for item in items)
+            return self.choice("answer","Local consideration complete.",consider=[])
+        self.model.side_effect=defer
+        for _ in range(14):
+            self.assertEqual(attention.wake(self.agent),"ready")
+            self.assertEqual(self.agent.run()["state"],"completed")
+        self.assertEqual(exposed,[self.qualified(key) for key in ids])
+        self.assertEqual(agent_messages.observations(self.agent)["pending"],275)
+        self.assertEqual(attention.wake(self.agent),"idle")
+        self.assertEqual(self.model.call_count,14)
+
+    def test_active_team_worker_considers_durable_replay_and_respects_privacy(self):
+        # Durable raw intake is independent of the model's consideration.
         room=self.f.room()
         ids=[self.f.post(room,f"{SECRET} {i}") for i in range(260)]
         while self.catch()=="more":
             pass
-        self.assertTrue(agent_messages.observations(self.agent)["full"])
-        self.assertEqual(agent_messages.observations(self.agent)["pending"],256)
-        self.assertEqual(agent_messages.observations(self.agent)["acknowledged"],ids[255])
+        self.assertEqual(agent_messages.observations(self.agent)["pending"],260)
+        self.assertEqual(agent_messages.observations(self.agent)["acknowledged"],ids[-1])
         self.model.assert_not_called()
         agent_initiative.volunteer(self.agent,operation="local-choice",objective=test_peer_placement.GOAL,
             focus="Review active work.",calls=2,transport=self.f.team.exchange)
         self.model.side_effect=self.model_answer
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.model.call_count,1)
-        self.assertEqual(agent_messages.observations(self.agent)["pending"],256)
+        self.assertEqual(agent_messages.observations(self.agent)["pending"],260)
         # A normal cold worker poll advances the same generated local goal;
         # no separate consideration scheduler or public message was introduced.
         self.assertEqual(self.wake(),"completed")
         self.assertEqual(self.model.call_count,2)
-        self.assertEqual(agent_messages.observations(self.agent)["pending"],236)
+        self.assertEqual(agent_messages.observations(self.agent)["pending"],240)
         self.assertEqual(self.catch(),"caught_up")
         self.assertEqual(agent_messages.observations(self.agent)["pending"],240)
         self.assertEqual(agent_messages.observations(self.agent)["acknowledged"],ids[-1])
@@ -262,31 +285,27 @@ class Attention(TestCase):
         self.assertEqual(self.model.call_count,3)
         self.assertEqual(agent_messages.observations(self.agent)["pending"],0)
 
-    def test_current_actionable_does_not_expand_full_replay_backlog(self):
-        # Three historical items occupy the normal cap. A new actionable
-        # private question can still be captured/answered without an extra
-        # model devoted to replay. Its exact signed settlement frees the reserve.
+    def test_current_actionable_receipt_keeps_original_observations(self):
         room=self.f.room()
         for i in range(3): self.f.post(room,f"Earlier room photo note {i}")
-        with patch.object(agent_messages,"_OBSERVATION_BACKLOG",3):
-            self.catch()
-            self.assertEqual(agent_messages.observations(self.agent)["pending"],3)
-            events=[self.f.dm(f"New private question {i}?") for i in range(4)]
-            agent_messages.poll(self.agent,self.f.team.exchange,observe=True)
-            self.assertEqual(agent_messages.observations(self.agent)["pending"],4)
-            agent_messages.poll(self.agent,self.f.team.exchange,observe=True)
-            self.assertEqual(agent_messages.observations(self.agent)["pending"],4)
-            self.model.return_value=("Checked.",(20,5))
-            for i in range(4):
-                self.assertEqual(self.wake(mail=True),"completed")
-                self.assertEqual(agent_messages.observations(self.agent)["pending"],3)
-            self.assertEqual(self.model.call_count,4)
-            self.assertEqual(self.catch(),"full")
-            with self.agent.store() as db:
-                for key in events:
-                    row=db.execute("SELECT pending,payload FROM arrival_observations WHERE event=?",(key,)).fetchone()
-                    self.assertEqual(row["pending"],0)
-                    self.assertIsNotNone(row["payload"])
+        self.catch()
+        self.assertEqual(agent_messages.observations(self.agent)["pending"],3)
+        events=[self.f.dm(f"New private question {i}?") for i in range(4)]
+        agent_messages.poll(self.agent,self.f.team.exchange,observe=True)
+        self.assertEqual(agent_messages.observations(self.agent)["pending"],7)
+        agent_messages.poll(self.agent,self.f.team.exchange,observe=True)
+        self.assertEqual(agent_messages.observations(self.agent)["pending"],7)
+        self.model.return_value=("Checked.",(20,5))
+        for i in range(4):
+            self.assertEqual(self.wake(mail=True),"completed")
+            self.assertEqual(agent_messages.observations(self.agent)["pending"],6-i)
+        self.assertEqual(self.model.call_count,4)
+        self.assertEqual(self.catch(),"caught_up")
+        with self.agent.store() as db:
+            for key in events:
+                row=db.execute("SELECT pending,payload FROM arrival_observations WHERE event=?",(key,)).fetchone()
+                self.assertEqual(row["pending"],0)
+                self.assertIsNotNone(row["payload"])
 
     def test_no_inference_for_idle_observations_or_agent_decline(self):
         self.f.dm(SECRET)
@@ -341,37 +360,36 @@ class Attention(TestCase):
             original,=db.execute("SELECT payload FROM arrival_observations WHERE event=?",(key,)).fetchone()
             self.assertIn("Check this local question",original)
 
-    def test_full_mixed_withheld_rows_have_safe_deliberate_disposition(self):
+    def test_mixed_withheld_rows_have_safe_deliberate_disposition(self):
         from studio import agent_observation_turn as attention
         ids=[self.f.dm("password: a"),self.f.dm("api key: b"),self.f.dm("Private address: 123 Cedar Road. Project #123 uses name@example.test.")]
         later=self.f.dm("Next message remains on Studio")
-        with patch.object(agent_messages,"_OBSERVATION_BACKLOG",3):
-            self.assertEqual(self.catch(),"full")
-            self.assertEqual(agent_messages.observations(self.agent)["acknowledged"],ids[-1])
-            self.model.side_effect=self.model_answer
-            original=self.agent.goal("Private work")
-            self.assertEqual(self.agent.run(goal=original,steps=1)["state"],"ready")
-            with self.agent.store() as db:
-                local,=db.execute("SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()
-            def decide(route,prompt,**kw):
-                page=json.loads(prompt)["local_observations"]
-                self.assertEqual([{k:i[k] for k in ("id","withheld")} for i in page[:2]],
-                                 [dict(id=self.qualified(key),withheld=True) for key in ids[:2]])
-                self.assertEqual(page[2]["text"],"Private address: 123 Cedar Road. Project #123 uses name@example.test.")
-                self.assertEqual((page[2]["source"],page[2]["audience"]),("studio_chat","direct"))
-                self.assertNotIn("password: a",prompt)
-                self.assertNotIn("api key: b",prompt)
-                return self.choice("answer","Local consideration complete.",consider=[
-                    dict(id=self.qualified(ids[0]),retain=False),dict(id=self.qualified(ids[1]),retain=True),
-                    dict(id=self.qualified(ids[2]),retain=True)])
-            self.model.side_effect=decide
-            self.assertEqual(self.agent.run(goal=local)["state"],"completed")
-            self.assertEqual(agent_messages.observations(self.agent)["pending"],0)
-            self.assertEqual(self.catch(),"caught_up")
-            self.assertEqual(agent_messages.observations(self.agent)["acknowledged"],later)
-            with self.agent.store() as db:
-                self.assertIsNone(db.execute("SELECT payload FROM arrival_observations WHERE event=?",(ids[0],)).fetchone()[0])
-                self.assertIn("api key: b",db.execute("SELECT payload FROM arrival_observations WHERE event=?",(ids[1],)).fetchone()[0])
+        self.assertEqual(self.catch(),"caught_up")
+        self.assertEqual(agent_messages.observations(self.agent)["acknowledged"],later)
+        self.model.side_effect=self.model_answer
+        original=self.agent.goal("Private work")
+        self.assertEqual(self.agent.run(goal=original,steps=1)["state"],"ready")
+        with self.agent.store() as db:
+            local,=db.execute("SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()
+        def decide(route,prompt,**kw):
+            page=json.loads(prompt)["local_observations"]
+            self.assertEqual([{k:i[k] for k in ("id","withheld")} for i in page[:2]],
+                             [dict(id=self.qualified(key),withheld=True) for key in ids[:2]])
+            self.assertEqual(page[2]["text"],"Private address: 123 Cedar Road. Project #123 uses name@example.test.")
+            self.assertEqual((page[2]["source"],page[2]["audience"]),("studio_chat","direct"))
+            self.assertNotIn("password: a",prompt)
+            self.assertNotIn("api key: b",prompt)
+            return self.choice("answer","Local consideration complete.",consider=[
+                dict(id=self.qualified(ids[0]),retain=False),dict(id=self.qualified(ids[1]),retain=True),
+                dict(id=self.qualified(ids[2]),retain=True)])
+        self.model.side_effect=decide
+        self.assertEqual(self.agent.run(goal=local)["state"],"completed")
+        self.assertEqual(agent_messages.observations(self.agent)["pending"],1)
+        self.assertEqual(self.catch(),"caught_up")
+        self.assertEqual(agent_messages.observations(self.agent)["acknowledged"],later)
+        with self.agent.store() as db:
+            self.assertIsNone(db.execute("SELECT payload FROM arrival_observations WHERE event=?",(ids[0],)).fetchone()[0])
+            self.assertIn("api key: b",db.execute("SELECT payload FROM arrival_observations WHERE event=?",(ids[1],)).fetchone()[0])
         oversized=dict(id=100,kind="message",thread="dm",sender="owner",name="Owner",title="Large",text="A"*9000)
         self.assertEqual(attention._body(oversized),dict(id=100,withheld=True))
 
@@ -426,10 +444,18 @@ class Attention(TestCase):
                   actions=[dict(id="status",label="Send status",inputSchema=dict(type="object",
                       properties={"status":dict(type="string",title="Status",maxLength=80)},
                       required=["status"],additionalProperties=False))])
+        for i in range(260):
+            self.f.dm(f"Earlier pending chat {i}.")
         key=receiver.interactive(receiver.get(room),card,operation="status-card")["event_id"]
         result=responder.respond(responder.card(key),"status",dict(status="Artifact Atlas checked"),operation="result")
-        self.catch()
-        signed=[o for o in agent_messages.observations(self.agent)["items"] if o.get("coordination",{}).get("type")=="card.response"]
+        while self.catch()=="more":
+            pass
+        with self.agent.store() as db:
+            scope=agent_messages._scope(db)
+            signed=[json.loads(row["payload"]) for row in db.execute(
+                "SELECT payload FROM arrival_observations WHERE workspace=? AND reference=? AND member=? AND json_extract(payload,'$.coordination.type')='card.response'",
+                scope)]
+
         self.assertEqual(len(signed),1)
         event=signed[0]
         self.assertEqual(attention._body(event),dict(id=event["id"],withheld=True))

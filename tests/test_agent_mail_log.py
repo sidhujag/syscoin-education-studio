@@ -162,7 +162,7 @@ class PlainMail(TestCase):
         self.assertEqual(self.a.inspect()["goals"][0]["result"], ANSWER)
         self.delivered()
 
-    def test_lost_ack_during_closed_sharing_is_not_confirmed_by_an_empty_inbox(self):
+    def test_lost_ack_during_paused_work_reconciles_exact_receipt(self):
         self.t.private_model()
         self.t.owner(body=QUESTION)
         def lose(request):
@@ -172,8 +172,12 @@ class PlainMail(TestCase):
             return reply
         self.assertEqual(self.t.wake(send=lose), "check slot")
         self.p.share(False)
-        self.assertEqual(self.t.wake(), "paused")
-        self.assertEqual(Agent(self.a.path).inspect()["goals"][0]["result"], ANSWER)
+        self.assertEqual(self.t.wake(), "idle")
+        state=Agent(self.a.path).inspect()
+        self.assertEqual(state["goals"][0]["result"], "")
+        self.assertEqual(self.t.history()[-1]["body"], ANSWER)
+        self.assertEqual(state["checkpoints"][0]["receipt"]["mail"]["reply"],self.t.history()[-1]["id"])
+        self.assertEqual(sum(r["action"]=="deliver" for r in self.p.sent),1)
         self.model.assert_called_once()
 
     def test_two_receipts_with_one_objective_keep_one_aggregate(self):

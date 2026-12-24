@@ -359,8 +359,7 @@ class Service:
                     return error(400, "Select a group action.")
             elif op=="group-message":
                 fields |= {"group_id","revision","body"}
-                if "share_previews" in data:
-                    fields.add("share_previews")
+                fields.update(k for k in ("share_previews", "mentions") if k in data)
             else:
                 return error(404, "Unknown action.")
             if set(data) != fields:
@@ -605,7 +604,8 @@ def _valid_body(op, data):
     if op == "apps":
         # The same action validators handle nested arguments on both transports.
         return isinstance(data.get("action"), str)
-    lists = ({"members","teams","selected"} if op=="group" else {"media"} if op in ("message","group-message")
+    lists = ({"members","teams","selected"} if op=="group" else {"media"} if op=="message"
+             else {"media","mentions"} if op=="group-message" else {"mentions"} if op=="channel-post"
              else {"selected"} if op=="cleanup" else {"subjects"} if op=="research-scope" else set())
 
     def strings(value):

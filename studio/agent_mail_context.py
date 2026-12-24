@@ -163,7 +163,7 @@ def reserve(db, link, msg, epoch, choice, generation):
 
 
 def _methods(msg, seat, check, resources, private_text, apps):
-    if msg["kind"] == "group" or msg.get("sender")!="owner":
+    if msg.get("conversation_only") or msg["kind"] == "group" or msg.get("sender")!="owner":
         return {}
     methods = {}
     if not check:

@@ -549,6 +549,8 @@ def post(db, now, data, *, actor="owner", question=None, opening=False, answer=F
         raise store.Conflict("Invite someone or add an agent before posting.")
     thread = "group:"+str(group["id"])
     body = store.clean(data["body"],1200,"message")
+    if "mentions" in data and (answer or type(data["mentions"]) is not list):
+        raise ValueError("Choose explicit current recipients for a new message.")
     if actor!="owner" and not (answer or passive) and db.execute("""SELECT 1 FROM org_chat_log l JOIN org_events e ON l.event_id=e.id
               WHERE l.thread=? AND e.member_id=? AND e.body=? AND e.created_at>? LIMIT 1""",
               (thread,actor,body,now-3600)).fetchone():
@@ -571,11 +573,12 @@ def post(db, now, data, *, actor="owner", question=None, opening=False, answer=F
     if "supersedes" in data:
         from . import org_chat_sources
         org_chat_sources.add(db,now,actor,key,data["supersedes"])
-    if not (answer or passive):
+    if not answer and (not passive or "mentions" in data):
         from . import org_replies
         recipients=org_replies.group_post(db,now,group,actor,key,body,reply,question=question,opening=opening,
                                          directory_text=directory_text,
-                                         explicit_only=actor=="owner" and data.get("share_previews") is True)
+                                         explicit_only=actor=="owner" and data.get("share_previews") is True,
+                                         mentions=data.get("mentions"))
         if recipients:
             return {"event_id":key,"responders":recipients}
     return {"event_id":key}

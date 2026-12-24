@@ -486,7 +486,7 @@ async def connect(key, media, *, speaker=None):
     # Build an ephemeral persona with a persistent media identity. Never
     # forward Studio prompts, worker keys, DM history or tools to the renderer.
     avatar = anam.AnamClient(api_key=os.environ["ANAM_API_KEY"],
-        persona_config=anam.PersonaConfig(**media, llm_id="CUSTOMER_CLIENT_V1"))
+        persona_config=anam.PersonaConfig(**client_live.renderer(media), llm_id="CUSTOMER_CLIENT_V1"))
     async with AsyncOpenAI(api_key=key, base_url="https://api.openai.com/v1", max_retries=0,
             timeout=20, http_client=DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False)) as client:
         from .agent_personas import duration

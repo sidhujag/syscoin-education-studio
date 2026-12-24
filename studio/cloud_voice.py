@@ -267,7 +267,8 @@ def setup(db, who, now, model, *, shared=False, swarm=None, screen=False):
                        "Status covers your commitments in this meeting. Do not request private reports or server access.")
     backend=dict(model=model,instructions=instructions,parallel_tool_calls=False,reasoning=dict(effort="low"),
                  tools=tools)
-    media = client_live.persona(actor)
+    from . import org_appearance
+    media = org_appearance.persona(db,actor)
     voice = client_live.media_id(media) if media else org_pods.settings(db,actor).speaker
     config=dict(model="anam" if media else MODEL,store=False,speech_eagerness="low" if shared else "medium",
                 instructions=guide,input=items,
@@ -293,6 +294,8 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None, sc
     with store.database(service.swarm.db_path,write=True) as db:
         now=int(time.time())
         who=store.member(db,actor)
+        from . import org_appearance
+        org_appearance.require_renderer(db,actor)
         meeting=bool(room or invitation)
         pin=org_voice_access.require(db,actor,service.config.deployment,meeting=meeting)
         funding=org_voice_access.funding(db,actor,service,meeting=meeting) if pin else "studio"
@@ -334,6 +337,8 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None, sc
              service.config.deployment,room,0 if room else None,"dm:"+actor))
         from . import org_expenses
         org_voice_access.bind(db,call.lastrowid,pin,operator=funding=="operator")
+        from . import org_appearance
+        org_appearance.bind_call(db,call.lastrowid,actor)
         if pin and invitation:
             # The attendance binding also includes the discarded Meet URL. Keep
             # just enough to recheck this signed participant between polls.
@@ -361,6 +366,9 @@ def current(db, service, ticket, now, *, revision=None, status="live", closing=F
         raise store.Conflict("The call has ended or settings changed.")
     who=store.member(db,call["actor"],active=not settling)
     granted=org_voice_access.current(db,call,service.config.deployment)
+    from . import org_appearance
+    if not settling and not closing and not org_appearance.call_current(db,call):
+        raise store.Conflict("The approved appearance changed.")
     grace=FINAL_RECEIPT_GRACE if status=="live" and (closing or not who["active"] or not granted) else 0
     if now>=call["expires"]+grace:
         raise store.Conflict("The call has ended or settings changed.")
@@ -373,7 +381,7 @@ def current(db, service, ticket, now, *, revision=None, status="live", closing=F
     return call,who if who["active"] else None
 
 
-def mark_live(service,ticket,remote,*,owner_sources=None):
+def mark_live(service,ticket,remote,*,owner_sources=None,include_portrait=False):
     # Provider IDs are opaque. An empty ID cannot establish a session or replace
     # the pending usage marker if the provider actually accepted the request.
     if not isinstance(remote,str) or not remote.strip():
@@ -389,6 +397,9 @@ def mark_live(service,ticket,remote,*,owner_sources=None):
         if owner_sources:
             from . import org_voice_followup
             org_voice_followup.opened(db,call,now,owner_sources)
+        if include_portrait:
+            from . import org_portraits
+            return call["expires"],org_portraits.current(db,call["actor"])
         return call["expires"]
 
 
@@ -476,6 +487,15 @@ def end(service,ticket,*,failed=False,disrupted=False,departed=False):
     return {"ended":True}
 
 
+def media_for(service,actor):
+    from . import org_appearance
+    if not org_appearance.enabled():
+        return client_live.persona(actor)
+    with store.database(service.swarm.db_path) as db:
+        org_appearance.require_renderer(db,actor)
+        return org_appearance.persona(db,actor)
+
+
 def start(service,data,*,session_end=None):
     screen=data.get("screen") is True
     fields={"action","ticket","member","sdp","confirm"}
@@ -486,7 +506,7 @@ def start(service,data,*,session_end=None):
     if set(data)!=fields or data["confirm"] is not True:
         raise ValueError("Confirm call first.")
     sdp,ticket=data["sdp"],data["ticket"]
-    media=client_live.persona(data["member"])
+    media=media_for(service,data["member"])
     if not _offer(sdp,screen,camera=bool(media)):
         raise ValueError("Use an audio offer with send-only H.264 for screen sharing." if screen
                          else "An audio offer is required.")
@@ -494,10 +514,13 @@ def start(service,data,*,session_end=None):
                      expiry=session_end-30 if session_end is not None else None)
     creating=False
     try:
+        from . import org_appearance
+        if org_appearance.enabled() and (bool(media)!=(config["model"]=="anam") or media and config["audio"]["output"]["voice"]!=client_live.media_id(media)):
+            raise store.Conflict("The appearance changed before opening.")
         if data.get("demos"):
             from . import org_arrival_mail, org_portraits
             with store.database(service.swarm.db_path) as db:
-                motion=call_media.camera_source(data["member"],org_portraits.current(db,data["member"]))
+                motion=call_media.camera_source(data["member"],org_portraits.current(db,data["member"]),db=db)
                 worker=data["member"] in org_arrival_mail.external(db)
         key=credential(service,ticket)
         operator=operator_binding(key)
@@ -524,9 +547,13 @@ def start(service,data,*,session_end=None):
             creating=False
             if reply.transport.type!="webrtc" or not reply.transport.sdp.startswith("v=0"):
                 raise ValueError("Bad answer.")
-            expires=mark_live(service,ticket,reply.session.id,
-                              owner_sources=getattr(reply,"owner_sources",None) if operator else None)
-            answer=dict(sdp=reply.transport.sdp,expires=expires)
+            source=getattr(reply,"owner_sources",None) if operator else None
+            if org_appearance.enabled():
+                expires,portrait=mark_live(service,ticket,reply.session.id,owner_sources=source,include_portrait=True)
+                answer=dict(sdp=reply.transport.sdp,expires=expires,portrait=portrait)
+            else:
+                expires=mark_live(service,ticket,reply.session.id,owner_sources=source)
+                answer=dict(sdp=reply.transport.sdp,expires=expires)
             if data.get("demos") and motion:
                 answer["motion"]=motion
             return answer
@@ -894,6 +921,8 @@ def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=Fa
         # without refreshing the heartbeat or accepting any further actions.
         lost_grant=who is None and independent
         revoked=meeting and (call["revision"]!=revision or lost_grant)
+        from . import org_appearance
+        appearance_revoked=not org_appearance.call_current(db,call)
         if revoked:
             if call["channel"]!="Meet" or call["remote"] in ("","pending") or call["revision"]>revision:
                 raise store.Conflict("The call has ended or settings changed.")
@@ -901,16 +930,27 @@ def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=Fa
                 return {"saved":0,"events":[],"leaving":True}
             payload=dict(seconds=payload.get("seconds") if terminal else None,
                          responses=payload.get("responses",[]))
+        if appearance_revoked:
+            # One exact renderer's approval may be withdrawn while the provider
+            # still owes usage. Preserve only the original ticket's receipts:
+            # never refresh its heartbeat, accept speech or dispatch tools.
+            if call["remote"] in ("","pending"):
+                raise store.Conflict("The approved appearance changed.")
+            if call["usage_final"] or not (terminal or payload.get("responses")
+                                          or not meeting and payload.get("seconds") is not None):
+                return {"saved":0,"events":[],"leaving":True}
+            payload=dict(seconds=payload.get("seconds") if terminal or not meeting else None,
+                         responses=payload.get("responses",[]))
         # A closing WebRTC update can still carry cumulative usage for this
         # exact ticket and unchanged API key. Never extend its voice access.
         left=departed(db,call)
-        org_spoken.usage(db,call,call["last_ping"] if revoked or lost_grant or left else now,payload)
+        org_spoken.usage(db,call,call["last_ping"] if revoked or appearance_revoked or lost_grant or left else now,payload)
         if meeting and terminal:
             # Only a final cumulative duration can confirm the amount. A
             # transport failure can still be followed by a valid receipt.
             db.execute("UPDATE org_calls SET usage_final=1 WHERE id=? AND live_seconds=?",
                        (call["id"],payload.get("seconds")))
-        if revoked or who is None:
+        if revoked or appearance_revoked or who is None:
             # Settlement cannot save speech, advance cursors or run tools
             # for a revoked call or a retired member's successor.
             return {"saved":0,"events":[],"leaving":True}

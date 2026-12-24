@@ -91,7 +91,7 @@ def _tools(names):
 # A worker may host different accounts for each model. Capabilities travel
 # with the exact grant, never with a model name, a Studio role or an API key.
 OPTIONAL_TOOLS = ("managed_sandbox", "managed_research", "managed_helpers", "managed_skills",
-                  "managed_programmatic", "managed_continuity", "media_previews")
+                  "managed_programmatic", "managed_continuity", "media_previews", "public_visuals")
 
 
 def operator_tools(route, values):
@@ -147,7 +147,7 @@ def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
         raise ValueError("Choose explicitly whether private content and delegation are permitted.")
     tools = _tools(tools)
     operator_tools(route, {name:True for name in tools})
-    if "media_previews" in tools and not private:
+    if set(tools)&{"media_previews","public_visuals"} and not private:
         raise ValueError("Media previews require a private model grant.")
     efforts = cap["efforts"] if efforts is None else efforts
     if (not isinstance(efforts, (list, tuple)) or not efforts or
@@ -656,7 +656,7 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
 def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="", context="minimal",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
-          goal="", replan=False, memory=None, previews=(), owner_control=False, dialogue=False):
+          goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False):
     """Reserve once. Repeating a request, including after a crash, only returns the existing receipt."""
     if (not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 64000 or _unsafe(prompt)
             or kind not in ("ordinary", "helper") or type(now) is not int or now < 0
@@ -683,6 +683,11 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 or not before_send or replan or goal):
             raise ValueError("Choose a confirmed private owner message for previews.")
         request.append(models.preview_signature(previews))
+    if public_visuals:
+        if (previews or not route.startswith("openai:") or context!="private" or personal is None
+                or not before_send or replan or goal or dialogue):
+            raise ValueError("Choose an explicitly approved shared visual decision.")
+        request.append(["public-visuals",models.visual_signature(public_visuals)])
     if plan_digest:
         request.extend([plan_digest, select_line])
     instructions, schema = _contract(tools, delegate)
@@ -775,6 +780,11 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             # Bound the text and each low-detail preview separately. Only the
             # digest is persisted and actual usage replaces the reservation.
             size += 4096 * len(previews)
+        if public_visuals:
+            current_grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=? AND private=1",(actor,route)).fetchone()
+            if not current_grant or "public_visuals" not in json.loads(current_grant["tools"]) or not _ready(db,current_grant):
+                return _hold(route,"Check the current public visual grant.")
+            size+=4096*len(public_visuals)
         decision = choose(db, actor, **selection, allow_external=allow_external, now=now, task=task,
                           input_bound=size, output_limit=output_limit, steering=owner_control)
         target = decision["route"]
@@ -869,6 +879,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                                    **({"defer_next": True} if optional_next else {}),
                                    **({"grammar": grammar} if grammar else {}),
                                    **({"previews": previews} if previews else {}),
+                                   **({"public_visuals": public_visuals} if public_visuals else {}),
                                    **({"accounts": True, "on_throttle": throttle} if accounts else {}))
 
         try:

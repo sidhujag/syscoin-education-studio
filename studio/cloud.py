@@ -366,10 +366,11 @@ class Service:
             from . import client_live
             # Optional call setup must not gate the text conversation.
             try:
-                provider = "anam" if client_live.persona(member) else None
+                from . import cloud_voice
+                provider = "anam" if cloud_voice.media_for(self,member) else None
             except ValueError:
                 provider = "unavailable"
-            available=shared_voice=="operator" or shared_voice=="studio" and self.vault.metadata()["configured"]
+            available=provider!="unavailable" and (shared_voice=="operator" or shared_voice=="studio" and self.vault.metadata()["configured"])
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
                     "work","work_unavailable","meet_delivery","tasks","subject","app_card")
             return response({"member":member, **attendance, "items":[{k:item[k] for k in keys if k in item}
@@ -817,6 +818,9 @@ def routes(service=None):
 
     @app.api_route("/api/studio", methods=["GET","POST"])
     async def handle(request: Request):
+        if request.query_params.get("op")=="appearance-image":
+            from . import cloud_appearance
+            return await cloud_appearance.endpoint(request,get_service)
         if request.query_params.get("op")=="worker":
             from . import cloud_worker
             return await cloud_worker.endpoint(request, get_service)

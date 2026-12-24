@@ -230,7 +230,9 @@ def current(db, call, deployment):
 
 def connected(db, ticket, deployment):
     """Recheck the original grant even during silence or an awaited DM send."""
-    if not org_peer_access.installed(db, "org_voice_call_grants"):
+    if not (org_peer_access.installed(db,"org_voice_call_grants")
+            or org_peer_access.installed(db,"org_call_appearance")):
         return True
+    from . import org_appearance
     call = db.execute("SELECT * FROM org_calls WHERE ticket=?", (ticket,)).fetchone()
-    return bool(call and current(db, call, deployment))
+    return bool(call and current(db, call, deployment) and org_appearance.call_current(db,call))

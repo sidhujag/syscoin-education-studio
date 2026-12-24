@@ -9,6 +9,7 @@
 !studio/agent_anam.py
 !studio/agent_app_tools.py
 !studio/agent_app_turn.py
+!studio/agent_appearance.py
 !studio/agent_apps.py
 !studio/agent_arrival.py
 !studio/agent_arrival_mail.py
@@ -78,6 +79,7 @@
 !studio/agent_usage.py
 !studio/agent_wasm.py
 !studio/agent_worker.py
+!studio/appearance_bytes.py
 !studio/call_assets.py
 !studio/client_agents.py
 !studio/client_anthropic.py

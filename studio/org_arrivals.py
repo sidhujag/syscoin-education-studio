@@ -163,6 +163,8 @@ def _apply(db, now, row, fields):
 
 def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment="", vector=None, recruit_key=None):
     state = _state(db, row)
+    if action == "appearance" and handler:
+        return handler(db, now, row, action, data)
     if action == "board" and handler:
         from . import org_peers
         return org_peers.exchange(db,now,row,data,state,signed=signed)

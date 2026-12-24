@@ -151,6 +151,12 @@ class Client:
         """Discover, resolve schemas and call approved operations with a stable request ID."""
         return agent_apps.Client(self, self.transport)
 
+    @property
+    def appearances(self):
+        """Propose or review exact canonical face assets under signed placement."""
+        from . import agent_appearance
+        return agent_appearance.Client(self,self.transport)
+
     def portrait(self, *, choice: str | None = None, previous: str | None = None,
                  member: str | None = None) -> Portrait:
         """Read a portrait or change a confirmed choice under the current placement."""

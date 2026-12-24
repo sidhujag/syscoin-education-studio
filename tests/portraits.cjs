@@ -9,7 +9,7 @@ let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(()=>browser?.close());
 
-async function fixture(t,{role="owner",width=390,height=740,setup=false}={}){
+async function fixture(t,{role="owner",width=390,height=740,setup=false,managed=false}={}){
   const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",
     isMobile:width<500,hasTouch:width<500});
   const now=Math.floor(Date.now()/1000),errors=[],writes=[],state={};
@@ -22,6 +22,7 @@ async function fixture(t,{role="owner",width=390,height=740,setup=false}={}){
     channels:role==="participant",conversations:true};
   const owner={id:"owner",portrait:""};
   const agent={id:"coordinator",portrait:"p01",name:"Aster Venn",role:"Coordinator",sector:"studio",independent:true};
+  if(managed){agent.portrait="";agent.appearance_managed=true;}
   const other={id:"lab",portrait:"p16",name:"River Jay",role:"Researcher",sector:"studio",manager_id:"coordinator"};
   const guest={id:"human-"+"4".repeat(32),name:"Janet Li",portrait:""};
   const room={id:8,title:"Design",latest:3,revision:7,updated_at:now};
@@ -208,5 +209,14 @@ test("Portraits · a viewer can see the assigned agent without an edit action",a
   await p.waitForSelector(".portrait-profile [data-portrait=p01]");
   assert.ok(await p.isHidden(".portrait-profile button"));
   assert.ok(await p.isHidden("#portraits"));
+  assert.deepEqual(writes,[]);
+});
+
+test("Portraits · a managed pending agent has no stock portrait editor",async t=>{
+  const {p,writes}=await fixture(t,{managed:true});
+  await p.click("#root button");
+  await p.click("#profile-toggle");
+  await p.locator(".portrait-profile").filter({hasText:"Awaiting reviewed appearance"}).waitFor();
+  assert.ok(await p.isHidden(".portrait-profile button"));
   assert.deepEqual(writes,[]);
 });

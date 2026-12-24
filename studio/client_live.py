@@ -49,7 +49,11 @@ def profiles(raw):
         if isinstance(values, dict) and all(
                 name and isinstance(media, dict)
                 and {"avatar_id", "voice_id"} <= media.keys()
-                <= {"avatar_id", "voice_id", "avatar_model", "language_code"}
+                <= {"avatar_id", "voice_id", "avatar_model", "language_code", "appearance_digest", "appearance_revision"}
+                and (("appearance_digest" in media)==("appearance_revision" in media))
+                and ("appearance_digest" not in media or (
+                    isinstance(media["appearance_digest"],str) and re.fullmatch("[a-f0-9]{64}",media["appearance_digest"])
+                    and isinstance(media["appearance_revision"],str) and re.fullmatch("[1-9][0-9]{0,15}",media["appearance_revision"])))
                 and all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", v)
                         for v in media.values())
                 for name, media in values.items()):
@@ -66,6 +70,44 @@ def persona(actor, *, worker=False):
     import os
     raw = os.getenv("AGENT_ANAM" if worker else "STUDIO_ANAM")
     return profiles(raw).get(actor) if raw else None
+
+
+def appearance_inventory(actor, revision):
+    """An operator-approved exact rendering inventory, never a credential or a provider request."""
+    import os
+    raw = os.getenv("STUDIO_APPEARANCE_MEDIA")
+    if not raw:
+        return ()
+    try:
+        value = json.loads(raw,object_pairs_hook=_unique_profiles)
+        if not isinstance(value,dict):
+            return ()
+        selected = value.get(actor+":"+str(revision))
+        rows = selected if isinstance(selected,list) else [selected] if selected else []
+        if len(rows)>16:
+            return ()
+        choices=tuple(profiles(json.dumps({actor:row}))[actor] for row in rows)
+        if any(row.get("appearance_revision")!=str(revision) for row in choices):
+            return ()
+        return choices
+    except (TypeError,ValueError,RecursionError):
+        return ()
+
+
+def appearance_media(actor,revision,expected):
+    return expected if expected in appearance_inventory(actor,revision) else None
+
+
+def _unique_profiles(pairs):
+    result=dict(pairs)
+    if len(result)!=len(pairs):
+        raise ValueError("Duplicate appearance approval.")
+    return result
+
+
+def renderer(media):
+    """Only provider rendering fields cross into the Anam SDK."""
+    return {key:value for key,value in media.items() if key not in ("appearance_digest","appearance_revision")}
 
 
 def media_id(media):

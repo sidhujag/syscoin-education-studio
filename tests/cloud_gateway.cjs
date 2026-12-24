@@ -27,6 +27,8 @@ test("The root Vercel build publishes only approved static assets and excludes p
   assert.equal(config.outputDirectory,"public");
   assert.equal(config.cleanUrls,false);
   assert.deepEqual(Object.keys(config.functions),["api/studio.py"]);
+  // The separately deployed service worker must not trigger Vercel daemon builds.
+  assert.equal(Object.hasOwn(config,"daemons"),false);
   assert.ok(config.buildCommand.length <= 256, "Vercel rejects build commands over 256 characters");
   assert.equal(config.buildCommand,"python3 -B scripts/build_portal.py");
   assert.match(config.functions["api/studio.py"].includeFiles,/studio\/memory_model\/\*\.onnx/);

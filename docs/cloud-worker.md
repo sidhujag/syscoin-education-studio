@@ -2,10 +2,7 @@
 
 The worker handles indexing, queues, receipts, approved actions, Calendar checks and the optional [Meet connector](../ops/meet/README.md). Independent agents run on their own [operator hosts](../ops/agent/README.md). A Studio worker needs no agent account or keys from an independent operator's model provider.
 
-Choose one location per workspace.
-
-- To colocate the worker and embeddings with PostgreSQL, follow [Run a separate Studio worker](../ops/worker/README.md). Keep the Vercel daemon at zero.
-- For the integrated configuration leave `STUDIO_REMOTE_WORKER` unset. The [Vercel daemon](https://vercel.com/docs/daemons) defaults to zero instances in `iad1` with 1 GiB of memory. To start it, open **Daemons → studio-worker → Scale** and set `iad1` to one. Hosting usage begins when the instance starts.
+Run one service worker per workspace using [Run a separate Studio worker](../ops/worker/README.md), preferably near PostgreSQL. The Vercel deployment serves the API and portal and no longer declares a daemon to build or scale.
 
 Wait for **Worker online**. This checks the compatible release and heartbeat. Verify Calendar, Meet and paired services independently. Starting the Studio service worker can resume authorized service requests, but never starts personal agents or their models. The portal and coordination API remain available while the service worker is offline.
 
@@ -32,13 +29,13 @@ Use the expected production values of `VERCEL_ENV`, `VERCEL_DEPLOYMENT_ID` and `
 | Output | Exit | Operator response |
 | --- | --- | --- |
 | `current` | 0 | A matching worker reported less than 90 seconds ago. Check actual service receipts and independently reported agent activity separately. |
-| `different build` | 1 | Only another configuration has reported and its heartbeat is fresh. Compare the monitor, API and daemon deployment ID and compatible presence fields. |
-| `stale` | 1 | The selected heartbeat is at least 90 seconds old. Check expected scale, daemon startup logs and database access. |
+| `different build` | 1 | Only another configuration has reported and its heartbeat is fresh. Compare the monitor, API and worker deployment ID and compatible presence fields. |
+| `stale` | 1 | The selected heartbeat is at least 90 seconds old. Check the worker service, startup logs and database access. |
 | `unknown` | 2 | No sample, a future timestamp or a probe error. Check configuration and database reachability. Keep missing measurements distinct from a confirmed stale heartbeat. |
 
 The check uses the database clock and prefers an exact match even when another build is newer. It reads no workspace data and takes no recovery action. Without `--database`, the existing command checks a supplied Settings JSON snapshot on stdin. A cached snapshot cannot confirm recovery.
 
-Give the monitor a startup window and an outer timeout such as 15 seconds. Treat a timeout as unknown. Keep one incident open until a second `current` result at least 90 seconds after the first confirms a new heartbeat. Review unresolved service receipts before retrying. Pausing shared work does not mean the service worker is offline. Suspend polling during intentional scale-to-zero or it can keep PostgreSQL active. Google Meet and monitored servers have separate health signals.
+Give the monitor a startup window and an outer timeout such as 15 seconds. Treat a timeout as unknown. Keep one incident open until a second `current` result at least 90 seconds after the first confirms a new heartbeat. Review unresolved service receipts before retrying. Pausing shared work does not mean the service worker is offline. Suspend polling during an intentional worker shutdown or it can keep PostgreSQL active. Google Meet and monitored servers have separate health signals.
 
 ## Pause and recovery
 
@@ -53,7 +50,7 @@ One production worker checks the owner calendar every 30 seconds for linked memb
 
 1. Enable Google Calendar, Security Token Service and IAM Service Account Credentials APIs. Use a dedicated service account with no project roles, key file or domain delegation. Share the owner calendar directly with that account as a reader (**See all event details**). Google gives the reader visibility into other non-private events on that calendar too.
 2. Set up [Vercel workload identity federation](https://vercel.com/docs/oidc/gcp) in a dedicated Google pool. Match the exact issuer and audience in the project’s OIDC settings. Map `google.subject` to `assertion.sub`. Require both the immutable Vercel project ID and the exact production subject in the provider condition. Grant `roles/iam.workloadIdentityUser` on this account to that exact federated subject only.
-3. Configure `CLOUD_CALENDAR_READER` with the service account email and `CLOUD_CALENDAR_PROVIDER` with `//iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER` for production. The integrated [daemon](https://vercel.com/docs/daemons#environment-variables-and-oidc) uses its rotating `VERCEL_OIDC_TOKEN_FILE`. A separate worker asks the [production Function](https://vercel.com/docs/oidc/access-other-services) to perform the authorized read using its own request identity. Do not copy the token to a setting. Deploy, then check **Settings → Google Calendar**.
+3. Configure `CLOUD_CALENDAR_READER` with the service account email and `CLOUD_CALENDAR_PROVIDER` with `//iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER` for production. The separate worker asks the [production Function](https://vercel.com/docs/oidc/access-other-services) to perform the authorized read using its own request identity. Do not copy the token to a setting. Deploy, then check **Settings → Google Calendar**.
 4. Check an existing timed event or create one yourself. Invite a member using the address in their profile. Verify the count and their next invitation. Removing that guest or declining the event should clear the match on the next successful check.
 
 The reader uses `calendar.events.readonly` and [lists expanded occurrences](https://developers.google.com/workspace/calendar/api/v3/reference/events/list). It requires the reader role. A missing grant, less access or broader access needs attention. Only confirmed timed events organized by the owner with one matching accepted, pending or tentative guest entry per verified address qualify. The display snapshot contains an opaque member and mailbox binding plus the sanitized title and UTC times of each match. It omits email addresses, guest lists, event IDs, descriptions and Meet URLs. The latest result replaces the prior one. Failed or incomplete reads invalidate it. After 90 seconds without a fresh check, the data is unavailable.

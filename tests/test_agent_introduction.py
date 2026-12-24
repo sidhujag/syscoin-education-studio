@@ -405,7 +405,7 @@ class Operator(TestCase):
         return self.host.f.sweep(self.host.cfg,send=self.host.send)
 
     def test_one_private_charge_after_local_crash_and_signed_status_recovery(self):
-        from tests import test_cloud_provider as http, test_agent_model_pool as pool
+        from tests import provider_fixtures as http, test_agent_model_pool as pool
         request = dict(action="join",query="",introduction=PUBLIC,profile=PROFILE,private_note=PRIVATE)
         self.client.getresponse.return_value = http.reply(http.response(
             request,usage=dict(input_tokens=85,output_tokens=53,cost_micros=19)))

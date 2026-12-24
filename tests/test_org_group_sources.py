@@ -1,111 +1,135 @@
-"""Only active, visible group headings can support a further copy of a finding."""
+"""Historical group source pins and current owner/history/audience projections."""
 from unittest import TestCase
 
-from studio import org_chat, org_groups, org_spoken, org_store as store
-from tests import test_org_quality as q, test_org_review_handoff as h, test_org_review_memory as memory
-from tests.test_org_runtime import mail
+from studio import org_brain, org_chat, org_groups, org_group_sources, org_knowledge, org_review_links, org_store as store
+from tests import test_org_quality as q, test_org_review_memory as memory
 
-
+PEER="auxpow"
 TITLE="Result — "+memory.FACT
 QUOTE="The heading says «"+memory.FACT+"»"
 OPEN="Check the heading for the demo. No reply needed."
 AGENDA="The release agenda has moved to Thursday."
 
 
-def room(title=TITLE,body=OPEN,member=h.PEER):
+def room(title=TITLE,body=OPEN,member=PEER):
     return dict(action="create_group",title=title,body=body,members=[member],teams=[])
 
 
 class GroupSources(TestCase):
-    setUp=h.Handoffs.setUp
-    correct=h.Handoffs.correct
+    def setUp(self):
+        self.t=memory.ReviewMemory()
+        self.addCleanup(self.t.doCleanups)
+        self.t.setUp()
+        self.f,self.boss=self.t.f,self.t.boss
+        self.job,self.source=self.t.result()
+
+    def _context(self, db, actor):
+        return org_brain.prepare(db,store.member(db,actor),[],self.f.now)[0]
 
     def launch(self,*posts):
-        self.t.turn(self.boss,quality=q.vote(self.job),messages=[*posts,mail(h.PEER,AGENDA)])
-        self.assertEqual(self.f.one("SELECT status FROM org_quality WHERE job=?",self.job)[0],"met")
+        # Explicit earlier reviewed head and opening/coalesced subject. The
+        # shared history readers must keep exactly these old source links.
+        context=self.t.reviewed(self.job)
+        with store.database(self.f.path,write=True) as db:
+            who=store.member(db,self.boss)
+            for post in posts:
+                packet=self._context(db,self.boss)
+                packet.update({k:v for k,v in context.items() if k not in ("contacts","group_chats")})
+                receipt=org_chat.dispatch(db,self.f.now,who,post,packet)
+                org_group_sources.bind(db,packet,receipt,post)
+            store.event(db,self.f.now,self.boss,"handoff","Agenda",AGENDA,peer=PEER)
 
     def history(self,thread="group:1"):
         with store.database(self.f.path) as db:
             return org_chat.history(db,self.f.now+2,thread)
 
+    def correct(self):
+        with store.database(self.f.path,write=True) as db:
+            org_knowledge.supersede(db,self.source,now=self.f.now+1,title="Correction",
+                                    body="Red v12 failed verification.",source="Second trial")
+
     def join(self):
         self.launch(room(member=q.AUTHOR))
-        self.f.owner_action("add_group",group_id=1,revision=1,members=[h.PEER])
+        self.f.owner_action("add_group",group_id=1,revision=1,members=[PEER])
+
+    def watch(self):
+        with store.database(self.f.path) as db:
+            return org_group_sources.mask(db,{1:{"title":TITLE}})
+
+    def quote(self, actor, context):
+        """Historical downstream export admits a link only from an actually shown source."""
+        with store.database(self.f.path,write=True) as db:
+            key=store.event(db,self.f.now,actor,"handoff","Quote",QUOTE,peer=self.boss)
+            jobs=org_review_links.dependencies(db,context,dict(to=self.boss,body=QUOTE),prior=True)
+            org_review_links.bind(db,key,jobs)
+            return key
 
     def test_title_after_membership_change_survives_paging_but_not_correction(self):
         self.join()
-        sent=self.t.turn(h.PEER,"Which result is in the heading?",report=QUOTE,memory=QUOTE,
-                         messages=[mail(self.boss,QUOTE)])
-        chat,=sent["group_chats"]
-        self.assertEqual((chat["revision"],chat["title"],chat["earlier"],chat["posts"]),(2,TITLE,[],[]))
-        self.assertNotIn(memory.FACT,str(sent["messages"]))
-        self.assertTrue(self.t.active(QUOTE))
+        with store.database(self.f.path) as db:
+            context=self._context(db,PEER)
+            chat,=context["group_chats"]
+            self.assertEqual((chat["revision"],chat["title"],chat["earlier"],chat["posts"]),(2,TITLE,[],[]))
+            self.assertNotIn(memory.FACT,str(context["messages"]))
+        self.quote(PEER,context)
         self.correct()
         self.f.restart()
-        self.assertFalse(self.t.active(QUOTE))
         self.assertNotIn(memory.FACT,str(self.history()))
-        self.assertNotIn(memory.FACT,str(self.history("dm:"+h.PEER)))
-        pair=self.history(org_chat.pair(self.boss,h.PEER))
+        pair=self.history(org_chat.pair(self.boss,PEER))
         self.assertEqual(pair["items"][0]["body"],AGENDA)
         self.assertTrue(pair["items"][1]["held"])
-        with store.database(self.f.path) as db:
-            self.assertNotIn(memory.FACT,str(org_spoken.history(db,h.PEER,self.f.now)))
-        for actor in (self.boss,h.PEER):
-            self.assertNotIn(memory.FACT,str(self.t.turn(actor,"Check that agenda.")))
         self.assertEqual(self.f.one("SELECT title FROM org_chat_groups")[0],TITLE)
+        with store.database(self.f.path) as db:
+            self.assertNotIn(memory.FACT,str(self._context(db,PEER)["group_chats"]))
 
     def test_withdrawn_coalesced_subject_does_not_replace_or_hide_room_name(self):
         self.launch(room("Weekly updates","For reference only. Week one."),room())
-        packet=self.t.turn(h.PEER,"What is the second subject?",messages=[mail(self.boss,QUOTE)])
-        chat,=packet["group_chats"]
-        self.assertEqual(chat["posts"][1]["subject"],TITLE)
+        with store.database(self.f.path) as db:
+            packet=self._context(db,PEER)
+            self.assertEqual(packet["group_chats"][0]["posts"][1]["subject"],TITLE)
+        self.quote(PEER,packet)
         self.t.withdraw(self.source)
-        self.assertTrue(self.history(org_chat.pair(self.boss,h.PEER))["items"][-1]["held"])
+        self.assertTrue(self.history(org_chat.pair(self.boss,PEER))["items"][-1]["held"])
         page=self.history()
         self.assertEqual(page["group"]["title"],"Weekly updates")
         self.assertTrue(page["items"][1]["held"])
         self.assertNotIn(memory.FACT,str(page))
-        for actor in (self.boss,h.PEER):
-            packet=self.t.turn(actor,"Check my agenda.")
-            self.assertNotIn(memory.FACT,str(packet))
-            self.assertIn("Weekly updates",str(packet["group_chats"]))
 
     def test_coalesced_subject_inside_visible_quoted_post_is_a_source_too(self):
         self.launch(room("Weekly updates","For reference only. Week one."),room())
-        post=self.t.turn(h.PEER)["group_chats"][0]["posts"][1]
         with store.database(self.f.path,write=True) as db:
+            packet=self._context(db,PEER)
+            post=packet["group_chats"][0]["posts"][1]
+            org_chat.mark_received(db,PEER,packet)
             for i in range(4):
                 org_chat.post(db,self.f.now,dict(group_id=1,revision=1,body=f"Agenda {i}."),actor=self.boss)
-        self.t.turn(h.PEER)
-        with store.database(self.f.path,write=True) as db:
+            org_chat.mark_received(db,PEER,self._context(db,PEER))
             org_chat.post(db,self.f.now,dict(group_id=1,revision=1,body="A related update.",
-                reply_to=post["id"]),actor=self.boss)
-        packet=self.t.turn(h.PEER,"What subject was quoted?",messages=[mail(self.boss,QUOTE)])
-        chat,=packet["group_chats"]
-        self.assertNotIn(TITLE,str(chat["earlier"]))
-        self.assertEqual(chat["posts"][0]["reply"]["subject"],TITLE)
+                          reply_to=post["id"]),actor=self.boss)
+            context=self._context(db,PEER)
+            self.assertEqual(context["group_chats"][0]["posts"][0]["reply"]["subject"],TITLE)
+        self.quote(PEER,context)
         self.correct()
-        self.assertTrue(self.history(org_chat.pair(self.boss,h.PEER))["items"][-1]["held"])
-        self.assertNotIn(memory.FACT,str(self.t.turn(h.PEER,"Check the agenda.")))
+        self.assertTrue(self.history(org_chat.pair(self.boss,PEER))["items"][-1]["held"])
 
     def test_later_independent_post_keeps_its_body_without_replaying_the_opening_title(self):
         self.launch(room())
         update="The agenda now includes a spelling check. No reply needed."
-        self.t.turn(self.boss,"Post the independent agenda.",
-                    messages=[dict(action="group_message",group_id=1,body=update)])
+        with store.database(self.f.path,write=True) as db:
+            org_chat.post(db,self.f.now,dict(group_id=1,revision=1,body=update),actor=self.boss)
         self.correct()
         self.f.restart()
-        packet=self.t.turn(self.boss,"Is the agenda still available?")
-        post,=[m for m in packet["last_moves"] if m["body"]==update]
-        self.assertEqual(post["title"],"group:1")
-        self.assertNotIn(memory.FACT,str(packet))
+        self.assertNotIn(memory.FACT,str(self.history()))
         self.assertIn(update,str(self.history()))
 
     def test_independent_group_reply_mention_and_owner_history_keep_their_own_text(self):
         self.launch(room())
-        self.f.owner_action("group_message",group_id=1,revision=1,body="@Bina Voss When is the review?")
+        question=self.f.owner_action("group_message",group_id=1,revision=1,body="@Bina Voss When is the review?")["event_id"]
         text="@owner "+AGENDA
-        self.t.turn(h.PEER,group_reply=text)
+        from studio import org_arrival_mail
+        with store.database(self.f.path,write=True) as db:
+            org_arrival_mail._deliver(db,self.f.now,PEER,
+                dict(id=question,kind="group",group_id=1,revision=1,can_reply=True),text)
         self.correct()
         page=self.history()
         self.assertTrue(page["items"][0]["held"])
@@ -117,77 +141,45 @@ class GroupSources(TestCase):
             for shown in (inbox,org_chat.index(db,self.f.now+2)):
                 self.assertIn("Group #1",str(shown))
                 self.assertNotIn(memory.FACT,str(shown))
-        sent=self.t.turn(self.boss,"When is the agenda?")
-        self.assertIn(text,str(sent["group_chats"]))
-        self.assertNotIn(memory.FACT,str(sent))
 
     def test_body_and_heading_can_depend_on_different_tasks(self):
-        other,source=self.t.result(h.PEER)
+        other,source=self.t.result(PEER)
+        self.t.reviewed(other)
         self.launch(room(body=f"Check task #{other}. No reply needed."))
         self.t.withdraw(source)
         page=self.history()
         self.assertTrue(page["items"][0]["held"])
         self.assertEqual(page["group"]["title"],TITLE)
-        with store.database(self.f.path) as db:
-            self.assertFalse(org_groups.quiet(db,self.f.now+7200))
         self.correct()
         self.assertNotIn(memory.FACT,str(self.history()))
 
     def test_withdrawal_expires_a_group_vote_but_does_not_close_the_room(self):
         self.launch(room())
-        packet=self.t.turn(h.PEER)
-        self.assertTrue(packet["group_chats"][0]["status"]["can_agree"])
+        with store.database(self.f.path) as db:
+            packet=self._context(db,PEER)
+            self.assertTrue(packet["group_chats"][0]["status"]["can_agree"])
         self.correct()
         with store.database(self.f.path,write=True) as db:
             with self.assertRaises(store.Conflict):
-                org_groups.dispatch(db,self.f.now,store.member(db,h.PEER),
+                org_groups.dispatch(db,self.f.now,store.member(db,PEER),
                     dict(action="conclude_group",group_id=1),packet)
-        fresh=self.t.turn(h.PEER)["group_chats"][0]
-        self.assertFalse(fresh.get("status",{}).get("can_agree"))
-        self.t.turn(self.boss,messages=[dict(action="group_message",group_id=1,body=AGENDA)])
-        current=self.t.turn(h.PEER)["group_chats"][0]
-        self.assertTrue(current["status"]["can_agree"])
-        self.assertIn(AGENDA,str(current["posts"]))
-        self.assertNotIn(memory.FACT,str(current))
+            fresh=self._context(db,PEER)["group_chats"][0]
+            self.assertFalse(fresh.get("status",{}).get("can_agree"))
+            org_chat.post(db,self.f.now,dict(group_id=1,revision=1,body=AGENDA),actor=self.boss)
+            current=self._context(db,PEER)["group_chats"][0]
+            self.assertTrue(current["status"]["can_agree"])
+            self.assertIn(AGENDA,str(current["posts"]))
+            self.assertNotIn(memory.FACT,str(current))
 
-    def test_title_change_before_send_is_free_when_opening_is_out_of_view(self):
-        self.join()
-        self.f.ask(h.PEER,"Read the title.")
-        count=len(self.f.sent)
-        self.assertTrue(self.f.tick(after=5,task=memory.IDLE,before=lambda:self.t.withdraw(self.source)))
-        self.assertEqual(len(self.f.sent),count)
-        self.assertEqual(self.f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"interrupted")
-        fresh=self.t.turn(h.PEER)
-        self.assertIn(AGENDA,str(fresh["messages"]))
-        self.assertNotIn(memory.FACT,str(fresh))
-
-    def test_title_correction_in_flight_blocks_the_private_copy_only_while_visible(self):
-        self.join()
-        sent=self.t.turn(h.PEER,"Read the title.",messages=[mail(self.boss,QUOTE)],during=self.correct)
-        chat,=sent["group_chats"]
-        self.assertEqual((chat["title"],chat["posts"],chat["earlier"]),(TITLE,[],[]))
-        self.assertEqual(self.f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"interrupted")
-        self.assertFalse(self.f.rows("SELECT id FROM org_events WHERE member_id=? AND body=?",h.PEER,QUOTE))
-        self.assertNotIn(memory.FACT,str(self.t.turn(h.PEER)))
-
-    def test_coalesced_subject_rechecked_in_flight_and_hidden_in_earlier_history(self):
-        self.launch(room("Agenda","No reply needed. Agenda attached."),room())
-        packet=self.t.turn(h.PEER,"Check the second subject.",during=self.correct,
-                           messages=[mail(self.boss,QUOTE)])
-        self.assertIn(TITLE,str(packet["group_chats"]))
-        self.assertEqual(self.f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"interrupted")
-        self.assertNotIn(memory.FACT,str(self.t.turn(h.PEER)))
-        seen=self.t.turn(h.PEER,"Check the agenda.")
-        self.assertTrue(seen["group_chats"][0]["earlier"])
-        self.assertNotIn(memory.FACT,str(seen))
-
-    def test_an_unrelated_change_does_not_interrupt_but_amended_proof_revokes_the_title(self):
+    def test_exact_title_watch_invalidated_only_by_its_own_source_or_proof(self):
         _,other=self.t.result("engineering")
         self.join()
-        packet=self.t.turn(h.PEER,"Which finding was in the title?",memory=QUOTE,
-                           during=lambda:self.t.withdraw(other))
-        self.assertIn(TITLE,str(packet["group_chats"]))
-        self.assertTrue(self.t.active(QUOTE))
+        watch=self.watch()
+        self.assertTrue(watch)
+        self.t.withdraw(other)
+        with store.database(self.f.path) as db:
+            self.assertTrue(org_group_sources.current(db,watch))
         self.f.update("""UPDATE org_quality SET checks='{"failed":1}' WHERE job=?""",self.job)
+        with store.database(self.f.path) as db:
+            self.assertFalse(org_group_sources.current(db,watch))
         self.assertNotIn(memory.FACT,str(self.history()))
-        self.assertNotIn(memory.FACT,str(self.t.turn(h.PEER,"Show that heading again.")))

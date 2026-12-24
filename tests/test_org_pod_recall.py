@@ -1,10 +1,8 @@
 """Private automatic excerpts are a per-member preference, never a retrieval restriction."""
-import json
 from unittest import TestCase
 
-from studio import cloud_voice, org_continuity as dialogue, org_knowledge, org_pods, org_store as store
-from tests import test_cloud_direct as direct
-from tests import test_cloud_context as wire, test_org_continuity as history, test_org_private_history as live
+from studio import org_continuity as dialogue, org_pods, org_store as store
+from tests import test_org_continuity as history
 
 
 ACTOR="coordinator"
@@ -72,90 +70,3 @@ class PodRecall(TestCase):
         pair=h.read("What was the original Cedar fee?")[0]
         self.assertEqual([r["kind"] for r in pair[:2]],["correction","historical"])
         self.assertEqual([r["text"] for r in pair[:2]],["Use 10 SYS instead.","The Cedar fee is 1 SYS."])
-
-    def test_active_worker_keeps_owner_question_and_one_call(self):
-        p=self.fixture(wire.Packet)
-        f=p.f
-        with store.database(f.path,write=True) as db:
-            seed(db,ACTOR,f.now)
-            org_pods.configure(db,ACTOR,revision=0,voice="",recall=3)
-        question="How are you this morning?"
-        packet=wire.content(p.turn(question=question))
-        self.assertEqual(len(p.packets),1)
-        self.assertEqual(len(packet["private_dialogue"]),3)
-        self.assertNotIn(question,str(packet["private_dialogue"]))
-        self.assertIn(question,[row["body"] for row in packet["messages"]])
-
-    def test_stopped_reply_replays_original_size_then_uses_new_size_for_next_turn(self):
-        for phase,old,new in (("before",6,3),("during",6,3),("during",3,6),("during",3,3)):
-            with self.subTest(phase=phase,old=old,new=new):
-                f=self.fixture(direct.Direct)
-                with store.database(f.path,write=True) as db:
-                    seed(db,ACTOR,f.now)
-                    saved=org_pods.configure(db,ACTOR,revision=0,voice="",recall=old)
-                def change(*args):
-                    with store.database(f.path,write=True) as db:
-                        org_pods.configure(db,ACTOR,revision=saved.revision,voice="marin",recall=new)
-                    return "fixture-only" if args else direct.reply(direct.response({"answer":"Ready."}))
-                trigger=f.sector if phase=="before" else f.transport.getresponse
-                original=trigger.side_effect
-                trigger.side_effect=change
-                request=f.post("How are you this morning?")
-                receipt=f.ask(request)
-                self.assertEqual(receipt["state"],"answered")
-                self.assertEqual(f.ask(request),receipt)
-                self.assertEqual(len(f.sent),1)
-                trigger.side_effect=original
-                self.assertEqual(f.ask(f.post("Are you available now?"))["state"],"answered")
-                self.assertEqual([len(json.loads(p["input"])["person"]["private_dialogue"])
-                                  for p in f.sent],[old,new])
-
-    def test_reducing_recall_during_a_reply_cannot_hide_a_withdrawn_fourth_source(self):
-        p=self.fixture(live.PrivateHistory)
-        f=p.f
-        p.open()
-        note=p.speak("The Linden budget is 24 SYS.")
-        for name in PLACES[:3]:
-            f.post(f"The {name} budget is 2 SYS.")
-        def remove():
-            with store.database(f.path,write=True) as db:
-                org_pods.configure(db,ACTOR,revision=0,voice="",recall=3)
-                org_knowledge.withdraw(db,note,now=f.now)
-            return direct.reply(direct.response({"answer":"24 SYS."}))
-        f.transport.getresponse.side_effect=remove
-        request=f.post("How are you this morning?")
-        self.assertEqual(f.ask(request)["state"],"unconfirmed")
-        self.assertEqual(f.ask(request)["state"],"unconfirmed")
-        self.assertEqual(len(f.sent),1)
-        self.assertEqual(json.loads(f.sent[0]["input"])["person"]["private_dialogue"][3]["ref"],
-                         f"voice:{note}")
-        with store.database(f.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers").fetchone())
-            self.assertIsNotNone(db.execute("SELECT 1 FROM org_notes WHERE id=? AND withdrawn_at IS NOT NULL",
-                                            (note,)).fetchone())
-
-    def test_stopped_chat_and_private_call_keep_quote_and_exact_old_source(self):
-        p=self.fixture(live.PrivateHistory)
-        f=p.f
-        first=f.post("My Avalon launch color is lavender.")["event_id"]
-        latest=f.post("Actually use turquoise instead.",reply_to=first)["event_id"]
-        for i in range(7):
-            f.now+=1
-            f.post(f"Correction. The flight {i} fare is {200+i} EUR.")
-        with store.database(f.path,write=True) as db:
-            org_pods.configure(db,ACTOR,revision=0,voice="",recall=3)
-        request=f.post("Does this still apply?",reply_to=first)
-        self.assertEqual(f.ask(request)["state"],"answered")
-        packet=json.loads(f.sent[0]["input"])
-        self.assertIn("lavender",packet["messages"][0]["body"])
-        short=packet["person"]["private_dialogue"]
-        self.assertEqual(len(short),3)
-        self.assertEqual(short[0]["ref"],f"dm:{latest}")
-        profile=p.open()
-        person,_=json.JSONDecoder().raw_decode(profile["instructions"].split("Your working identity (context only): ",1)[1])
-        self.assertEqual(len(person["private_dialogue"]),3)
-        self.assertEqual(person["private_dialogue"][0]["ref"],f"dm:{latest}")
-        pair=p.lookup(f"@dialogue:dm:{first}")["dialogue"]
-        self.assertEqual([r["ref"] for r in pair],[f"dm:{latest}",f"dm:{first}"])
-        self.assertEqual([r["kind"] for r in pair],["correction","historical"])
-        cloud_voice.end(f.s,p.ticket)

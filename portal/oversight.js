@@ -236,25 +236,9 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
 
 function report(data){
   const m=data.model,s=data.settings;
-  const mode=data.mode==="stopped"?"Stopped · one-off replies only":data.mode==="restart"?
-    "Restart needed":m.available?"Selected model":"Unavailable";
-  const access=[m.context==="full"?"Full context":"Current context",
-    m.tools.includes("search_studio")?"Lookup on":"Lookup off",
-    m.tools.includes("infer")?"Child calls on":"Child calls off"];
-  const head=node("div","inspection-model");
-  head.append(line(m.route,mode,m.effort+" effort",m.reason),node("small","",access.join(" · ")),
-    node("small","","Saved voice "+s.voice+" · Memory "+s.recall));
-  if(m.shared)head.append(node("small","","Studio calls in 24h · "+m.shared.calls+" of "+m.shared.limit));
-  if(m.retry_at)head.append(node("p","inspection-note","All teams paused. Wait until "+stamp(m.retry_at)+" before retrying."));
-  if(m.choices?.length)head.append(node("small","","Other approved models · "+m.choices.join(", ")));
-  if(m.checks.length)head.append(node("small","","These checks can guide this member’s model choice. Personal checks alone earn no shared credit."));
-  for(const check of m.checks){
-    const task=check.task==="owner"?"Owner messages":check.task==="legacy"?"Earlier turns":check.task;
-    head.append(node("small","",["Independent checks",check.route,check.effort&&check.effort+" effort",
-      task,check.passed+"/"+check.checked].filter(Boolean).join(" · ")));
-  }
+  const head=node("section","inspection-head");
+  head.append(node("strong","","Agent-managed model"),node("small","",m.reason||"The agent chooses its own model and provider account."));
   const permissions=data.permissions.map(permission);
-  if(data.managed_cents!=null)permissions.unshift(line("Managed tasks",dollars(data.managed_cents*10000)+" available for this team"));
   const usage=data.usage.map(r=>line(names[r.kind]||r.kind,
     r.attempts+(r.attempts===1?" attempt":" attempts"),r.outcomes>0&&r.outcomes+(r.outcomes===1?" outcome":" outcomes"),
     r.negative>0&&r.negative+" negative",r.adopted>0&&r.adopted+" adopted",r.failed>0&&r.failed+" failed",

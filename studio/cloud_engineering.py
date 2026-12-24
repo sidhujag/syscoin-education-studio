@@ -4,18 +4,13 @@ from hashlib import sha256
 import json
 import time
 
-from . import cloud_ci, cloud_source, org_capacity, org_coding, org_engineering
-from . import org_runtime, org_store, organization
+from . import cloud_source, org_coding, org_engineering, org_store, organization
 from .org_store import Conflict
 
 
 _PAGE = 12
 _CANCEL = ("queued", "working", "testing")
 _REASSIGN = ("failed", "cancelled", "revision_requested", "stale")
-
-
-def enabled():
-    return cloud_source.configured() and cloud_ci.configured()
 
 
 def _repositories(db):
@@ -25,50 +20,8 @@ def _repositories(db):
 
 
 def _state(service, db):
-    now = int(time.time())
-    ctl = org_store.settings(db)
-    online = service.presence()[1]
-    key = service.vault.metadata()
-    repositories = _repositories(db)
-    from . import cloud_profiles, cloud_github
-    targets=[]
-    if cloud_github.factory():
-        for repo in repositories:
-            try:
-                if cloud_github.policy(repo["name"]):
-                    targets.append(repo["registration"])
-            except org_engineering.Refused:
-                pass
-    profiles={r["registration"]:cloud_profiles.scope(cloud_profiles.decode(r["runner"]))
-              for r in db.execute("SELECT * FROM org_repositories WHERE runner!=''") if cloud_source.allowed(r)}
-    preparing = db.execute("""SELECT count(*) FROM org_turns
-        WHERE epoch=? AND status='preparing' AND charged=0 AND deadline>?""",
-        (ctl["epoch"], now)).fetchone()[0]
-    reserved = preparing + org_capacity.reserved_calls(db, now=now)
-    remaining = max(0, ctl["budget"] - org_runtime.allowance(db, now)["calls"] - reserved)
-    reason = ""
-    if not cloud_source.configured():
-        reason = "Set CLOUD_REPOSITORIES to approved public GitHub repositories pinned to full commit IDs."
-    elif not cloud_ci.configured():
-        reason = "Vercel Sandbox is unavailable. Check Sandbox access and OIDC configuration."
-    elif not online:
-        reason = "Wait for the worker for this deployment to come online."
-    elif not repositories:
-        from . import cloud_snapshot
-        if cloud_snapshot.available(service.config.deployment):
-            reason = "For Studio, open Settings → Studio improvements. For other projects, configure CLOUD_REPOSITORIES."
-        else:
-            reason = "Wait for the worker to register the approved repositories."
-    elif not key["configured"] or not org_runtime.api_authorized(db, service.swarm):
-        reason = "Confirm the default key and start paid work in Settings."
-    elif remaining == 0:
-        reason = "Wait for calls to become available in the rolling 24-hour budget."
-    return dict(version=ctl["version"], model=service.config.model, key_revision=key["revision"],
-                enabled=bool(ctl["enabled"]), online=online, ready=not reason, reason=reason,
-                remaining=remaining, max_calls=org_coding.MAX_CALLS, repositories=repositories,
-                **(dict(draft_targets=targets) if targets else {}),
-                **(dict(profiles=profiles) if profiles else {}))
-
+    return dict(ready=False,reason="Historical hosted assignments. New work belongs to independent agents.",
+                repositories=_repositories(db))
 
 def _rows(db, job=None, before=None):
     # A mutable registry cannot prove whether a historical job was hosted.
@@ -115,7 +68,7 @@ def _job(db, row, repositories, *, detail=False):
     from . import cloud_snapshot,org_improve
     latest = bool(row["latest"])
     status = row["status"]
-    cancellable = latest and status in _CANCEL
+    cancellable = False
     historical=_pin(row) not in repositories
     automatic=bool(row["improvement"] and row["repo"]==cloud_snapshot.REPO)
     if historical and not automatic:
@@ -131,7 +84,7 @@ def _job(db, row, repositories, *, detail=False):
     item = {k: row[k] for k in ("id", "case_id", "revision", "repo", "base", "registration", "sandbox_starts",
                                 "head", "status", "detail", "title", "calls", "updated_at", "engineer")}
     item.update(current=valid and status != "stale", cancellable=cancellable,
-                reviewable=False, reassignable=valid and status in _REASSIGN)
+                reviewable=False, reassignable=False)
     if automatic:
         last=org_improve._latest(db,row["case_id"])
         item.update(historical=historical,closed=bool(last["closed"]),
@@ -159,14 +112,13 @@ def _job(db, row, repositories, *, detail=False):
                 and summary["phase"] == "tested" and summary["base"] == row["base"]):
             receipt = {k: summary[k] for k in ("id", "phase", "head", "base", "patch_sha256",
                                                "current", "patch_review", *org_engineering._LOCAL)}
-            item["reviewable"] = (status == "ready" and tested and receipt["patch_review"] == "pending"
-                                  and all(receipt[k] == "passed" for k in org_engineering._LOCAL))
+
     if item.get("closed"):
         item.update(current=False,detail="Closed without approving a change.",reassignable=False)
     elif historical:
         item.update(detail="Previous Studio deployment. This work is for reference only.")
-    elif status == "ready" and not item["reviewable"]:
-        item.update(current=False, detail="The tested patch or its receipt is no longer current.")
+    elif status == "ready":
+        item.update(current=False, detail="Historical tested work; no hosted execution or review is available.")
     if detail:
         from . import cloud_pull
         if tested and (pull:=cloud_pull.read(db,row)):
@@ -202,78 +154,3 @@ def read(service, data=None):
             raise Conflict("This assignment is no longer available.")
         jobs = [_job(db, row, state["repositories"], detail=job is not None) for row in rows[:_PAGE]]
         return dict(state, jobs=jobs, before=jobs[-1]["id"] if len(rows) > _PAGE else None)
-
-
-def _request(data):
-    action = data.get("action")
-    fields = {"action", "version", "request_id"}
-    if action == "code_issue":
-        fields |= {"repo", "base", "registration", "description", "approved", "confirm_source",
-                   "confirm_sandbox", "model", "key_revision"}
-        if "case_id" in data:
-            fields |= {"case_id", "revision", "previous_job_id"}
-        if "background" in data:
-            if data["background"] is not True:
-                raise ValueError("Confirm temporary background processing.")
-            fields.add("background")
-        if data.get("confirm_source") is not True or data.get("confirm_sandbox") is not True:
-            raise ValueError("Confirm source sharing and paid Sandbox checks.")
-    elif action in ("cancel_coding", "review_code", "close_improvement"):
-        fields |= {"case_id", "revision", "job_id"}
-        if action == "review_code":
-            fields |= {"head", "decision", "note", "approved"}
-        if action == "close_improvement":
-            fields.add("approved")
-            if "head" in data:
-                fields.add("head")
-    else:
-        raise ValueError("Choose a hosted coding action.")
-    if set(data) != fields or ("approved" in fields and data["approved"] is not True):
-        raise ValueError("Check the assignment and confirm your choice.")
-    if not isinstance(data["request_id"], str):
-        raise ValueError("Use a stable request ID.")
-    for key in fields & {"version", "key_revision", "case_id", "revision", "previous_job_id", "job_id"}:
-        org_store.integer(data[key], 1, 2**63 - 1, key)
-    return dict(data, submit_pr=False) if action == "code_issue" else dict(data)
-
-
-def _check(service, db, data):
-    action = data["action"]
-    if action == "code_issue":
-        state = _state(service, db)
-        pin = _pin(data)
-        if (not state["ready"] or data["model"] != state["model"]
-                or data["key_revision"] != state["key_revision"] or pin not in state["repositories"]):
-            raise Conflict("Review the current worker, model, budget and pinned repository.")
-        if "case_id" not in data:
-            return
-    rows = _rows(db, data.get("job_id", data.get("previous_job_id")))
-    if not rows or rows[0]["case_id"] != data["case_id"] or rows[0]["revision"] != data["revision"]:
-        raise Conflict("Review the latest case revision.")
-    row = rows[0]
-    if action=="close_improvement":
-        if _job(db,row,_repositories(db)).get("dismissible") and row["case_revision"]==data["revision"]:
-            return
-        raise Conflict("Review the latest Studio assignment first.")
-    if action == "cancel_coding":
-        if row["latest"] and row["status"] in _CANCEL:
-            return
-    elif action == "code_issue":
-        if _pin(row) == pin and _job(db, row, [pin])["reassignable"]:
-            return
-    else:
-        if data["head"] == row["head"] and _job(db, row, _repositories(db))["reviewable"]:
-            return
-    raise Conflict("Review the latest assignment and evidence.")
-
-
-def act(service, data):
-    """Keep the workspace row locked through the organization's atomic action and receipt."""
-    request = _request(data)
-    with service.pool.connection():
-        with org_store.database(service.swarm.db_path, write=True) as db:
-            # A lost success must replay even after Stop, a review or a spent budget.
-            # organization.act verifies the exact request digest on every replay.
-            if not db.execute("SELECT 1 FROM org_receipts WHERE request_id=?", (request["request_id"],)).fetchone():
-                _check(service, db, request)
-        return organization.act(service.swarm, request)

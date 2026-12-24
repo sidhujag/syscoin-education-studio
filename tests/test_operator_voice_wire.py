@@ -16,7 +16,7 @@ from studio import client_live
 from studio import agent_cloud, agent_hiring, agent_live, agent_live_command, agent_live_sdk
 from studio import cloud_meet, cloud_operator_live as gateway, cloud_ssh, cloud_voice, org_store
 from tests import test_agent_hiring as hire, test_agent_model_pool as pool, test_live_connection as fixture
-from tests.test_org_attendance import event
+from tests.meet_fixtures import event
 
 
 HOST = "127.0.0.1"

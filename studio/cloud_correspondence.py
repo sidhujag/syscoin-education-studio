@@ -3,17 +3,19 @@ from hashlib import sha256
 import time
 
 from . import org_outbound, org_worker_mail
-from . import cloud_mail, org_correspondence as mail, org_grants, org_runtime, org_store as store
+from . import cloud_mail, org_correspondence as mail, org_grants, cloud_service_authority as authority, org_store as store
 
 _LEASE = 90
 # The scheduler and the claim transaction must skip a busy inbox alike.
 # Let an active read settle before rechecking a queued item, without delaying
 # other members, Stop, the original expiry or recovery after a possible POST.
 _NEXT = """SELECT o.* FROM org_mail_outbox o
-    WHERE (o.status='queued' AND (o.deadline<=?1 OR NOT EXISTS(
+    WHERE ((o.status='queued' AND (o.deadline<=?1 OR NOT EXISTS(
         SELECT 1 FROM org_accounts a JOIN org_control c ON (c.enabled AND c.epoch=o.epoch OR o.epoch<0)
         WHERE a.member_id=o.actor AND a.channel='email' AND a.lease IS NOT NULL AND a.deadline>?1)))
-    OR (o.status IN ('checking','sending') AND o.deadline<=?1)
+    OR (o.status IN ('checking','sending') AND o.deadline<=?1))
+    AND (o.epoch<0 OR NOT (SELECT enabled FROM org_control WHERE id=1)
+         OR o.epoch!=(SELECT epoch FROM org_control WHERE id=1))
     ORDER BY o.status='queued',o.id LIMIT 1"""
 _CHANGED = "Email not submitted. The inquiry, supporting evidence, permission or verified account changed."
 _UNKNOWN = "Email submission unconfirmed. Check the provider before taking further action. No automatic retry."
@@ -21,8 +23,9 @@ _UNKNOWN = "Email submission unconfirmed. Check the provider before taking furth
 
 def _eligible(db,swarm,row,now):
     worker=org_worker_mail.delivery(db,swarm,now,row)
-    if not worker and (row["epoch"]<0 or not org_runtime.api_authorized(db,swarm)
-                       or mail._start(db)!=(row["epoch"],row["deployment"])):
+    if not worker:
+        # The hosted sender is retired. Only the separately verified worker
+        # approval can authorize a new email submission.
         return
     if (swarm.org_shutdown.is_set() or not row["created"]<=now<row["deadline"] or not org_grants.current(db,now,row["claim"])
             or mail._hash(row["choice"],row["subject"],row["body"])!=row["proof"]
@@ -55,7 +58,8 @@ def tick(service,clock=time.time):
         row=db.execute(_NEXT,(now,)).fetchone()
         # While running, only the pinned worker can touch the queue. After
         # Stop, a replacement worker may settle it even if the old build is gone.
-        if not row or swarm.org_shutdown.is_set() or not org_runtime.maintenance_allowed(db,swarm):
+        if (not row or authority.shutdown(swarm) or
+                (row["epoch"]>=0 and not authority.maintenance_allowed(db,swarm,epoch=row["epoch"]))):
             return False
         if row["status"]=="sending":
             mail.settle(db,now,row,"unknown",_UNKNOWN)

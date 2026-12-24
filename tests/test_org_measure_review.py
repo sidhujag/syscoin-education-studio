@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from studio import cloud_learning, org_experiments, org_learning, org_store as store
 from tests import test_org_experiments as agents, test_org_exposure as fixture, test_org_learning
+from tests import seeded_roster
 
 
 class Comparison(TestCase):
@@ -30,7 +31,7 @@ class Comparison(TestCase):
         t=self.group
         t.trial.period(t.people[:people],t.project,completions=min(people,5),resolved=min(people,5),returns=3)
         self.f.now+=fixture.WEEK
-        store.init(self.f.path,self.f.now)
+        seeded_roster.init(self.f.path,self.f.now)
         row=t.read(study)
         if cost is not None:
             row=t.trial.action("owner","observe",row,cost_micros=cost,source_ref=f"private-ledger-{row['id']}")
@@ -68,7 +69,7 @@ class Comparison(TestCase):
             task=agents.packet(db,f.now,"coordinator")[0]["experiments"]["task"]
             self.assertEqual(task["comparison"],panel)
         row=t.trial.action("coordinator","decide",row,**test_org_learning.LEARN)
-        store.init(f.path,f.now)
+        seeded_roster.init(f.path,f.now)
         with store.database(f.path) as db:
             for actor in ("editorial","coordinator"):
                 ctx=self.request(db,row,actor)
@@ -100,7 +101,7 @@ class Comparison(TestCase):
             for other in ("marketing","auxpow",*row["assigned_reviewers"]):
                 self.assertNotIn("comparison",self.request(db,row,other)["experiments"]["requested"])
         f.submit(t.people[0],"withdraw")
-        store.init(f.path,f.now)
+        seeded_roster.init(f.path,f.now)
         with store.database(f.path) as db:
             self.assertFalse(org_experiments.current(db,f.now,ctx))
             self.assertNotIn("comparison",self.request(db,row)["experiments"]["requested"])
@@ -122,7 +123,7 @@ class Comparison(TestCase):
             self.assertEqual(panel["observed"]["cost_micros"],0)
             self.assertTrue(org_experiments.current(db,f.now,ctx))
         t.trial.action("owner","stop_study",older,reason="Withdraw the prior study.")
-        store.init(f.path,f.now)
+        seeded_roster.init(f.path,f.now)
         with store.database(f.path) as db:
             self.assertFalse(org_experiments.current(db,f.now,ctx))
             now=self.request(db,newer,"editorial")["experiments"]["requested"]["comparison"]
@@ -198,65 +199,21 @@ class Comparison(TestCase):
             self.assertEqual(panel["observed"]["return_7d"],dict(numerator=0,denominator=6,missing=0))
             self.assertEqual(panel,cloud_learning.view(db,f.now)["studies"][0]["comparison"])
 
-    def test_cold_group_only_then_meet_then_private_call(self):
-        from studio import cloud_voice
-        from tests import test_org_runtime
+    def test_cold_historical_comparison_private_scope_only(self):
         row=self.group.keep(self.finish(self.start()))
-        host=test_org_runtime.OrganizationRuntime()
-        self.addCleanup(host.doCleanups)
-        host.setUp()
-        host.path,host.now=self.f.path,self.f.now
-        host.restart()
-        host.update("UPDATE org_minds SET next_at=?,review_at=?",host.now+86400,host.now+86400)
-        room=host.owner_action("create_group",title="Onboarding",members=["coordinator","marketing"])["group_id"]
         question=f"Compare experiment #{row['id']} with its baseline."
-        post=host.owner_action("group_message",group_id=room,revision=1,body="@Aster "+question)["event_id"]
-
-        def turn(**answer):
-            host.restart()
-            self.assertTrue(host.tick(after=60,**answer))
-            ctx=host.sent[-1]
-            self.assertEqual((ctx["you"]["id"],ctx["messages"]),("coordinator",[]))
-            return ctx
-
-        def public(ctx):
-            self.assertNotIn("experiments",ctx)
-            self.assertNotIn("outcome_costs",ctx)
-            for text in (row["subject"],"private-ledger","1/6 → 3/6"):
-                self.assertNotIn(text,str(ctx))
-
-        group=turn()
-        self.assertEqual(group["group_request"]["posts"],[post])
-        public(group)
-        self.enterContext(patch("time.time",side_effect=lambda:host.now))
-        for meeting in (True,False):
-            service=SimpleNamespace(swarm=host.swarm,vault=SimpleNamespace(metadata=lambda:dict(configured=True,revision=1)),
-                                    config=SimpleNamespace(deployment="test",model="test"),presence=lambda:(host.now,True))
-            token="synthetic-launch-"+("meeting" if meeting else "private")
-            cloud_voice.reserve(service,"coordinator",token,room="room_42" if meeting else "")
-            cloud_voice.mark_live(service,token,"test")
-            request=dict(name="studio_work",call_id="request",arguments=json.dumps(dict(request=question)))
-            receipt=cloud_voice.process(service,token,{"tools":[request]},meeting=meeting)
-            self.assertTrue(json.loads(receipt["events"][0]["item"]["output"])["saved"])
-            cloud_voice.end(service,token)
-            ctx=turn(messages=[dict(to="marketing",subject="Review",body="Check the wording, please.")])
-            if meeting:
-                self.assertEqual(ctx["voice_request"]["source"],"Meet")
-                public(ctx)
-            else:
-                self.assertEqual(ctx["voice_request"]["source"],"Studio call")
-                panel=ctx["experiments"]["requested"]["comparison"]
-                self.assertEqual(panel["observed"]["return_7d"]["numerator"],3)
-            self.assertTrue(host.tick(after=5,messages=[
-                dict(to="coordinator",subject="Status",body="The wording is clear.")]))
-            self.assertEqual(host.sent[-1]["you"]["id"],"marketing")
-            host.restart()
-            self.assertTrue(host.tick(after=5))
-            follow=host.sent[-1]
-            self.assertEqual(follow["voice_followup"]["request"],question)
-            self.assertEqual(follow["team_result"]["answer"],follow["messages"][0]["id"])
-            if meeting:
-                public(follow)
-            else:
-                self.assertEqual(follow["experiments"]["requested"]["comparison"],panel)
-                self.assertNotIn("outcome_costs",follow)
+        for shared in (dict(group_request=True),dict(voice_request=dict(source="Meet",request=question)),
+                       dict(voice_followup=dict(source="Meet",request=question))):
+            seeded_roster.init(self.f.path,self.f.now)
+            with store.database(self.f.path) as db:
+                ctx=self.request(db,row,**shared)
+                self.assertNotIn("experiments",ctx)
+                self.assertNotIn("outcome_costs",ctx)
+                for text in (row["subject"],"private-ledger","1/6 → 3/6"):
+                    self.assertNotIn(text,str(ctx))
+        # An explicit authorized owner request can still read the existing
+        # aggregate; no live call or hosted turn is needed for historical data.
+        with store.database(self.f.path) as db:
+            panel=self.request(db,row)["experiments"]["requested"]["comparison"]
+            self.assertEqual(panel["observed"]["return_7d"]["numerator"],3)
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())

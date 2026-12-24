@@ -1,13 +1,19 @@
 """Only composer-attached citations are rechecked on an owner send."""
+import asyncio
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from fastapi.testclient import TestClient
 
-from studio import cloud_direct, guide_sources, org_chat, org_library_view as library, org_meet_chat
+from studio import cloud, cloud_identity, cloud_updates, guide_sources, org_chat
+from studio import org_library_view as library, org_meet_chat
 from studio import org_steering, org_store as store, organization
-from tests import test_cloud_portal_stream as portal, test_org_agent_library as signed
-from tests import test_session_budgets as sessions
+from tests import test_org_agent_library as signed
+from tests.neutral_portal_fixture import Pool
 from tests.test_peer_records import evidence, need, recipe
+
 
 
 def cited(*rows):
@@ -17,34 +23,62 @@ def cited(*rows):
 
 class Composer(TestCase):
     def setUp(self):
-        self.s = s = portal.Stream()
-        self.addCleanup(s.doCleanups)
-        s.setUp()
-        self.client = s.client
-        self.dm = dict(version=1, request_id="citation", member_id="coordinator")
+        self.f = f = signed.Library()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.enterContext(patch("time.time", side_effect=lambda:f.p.now))
+        self.origin = "https://studio.example.invalid"
+        self.token = "a"*43
+        self.cookie = cloud.SESSION+"="+self.token
+        self.user = cloud_identity.Principal("owner@example.invalid","owner",f.p.now+900,0)
+        self.service = cloud.Service.__new__(cloud.Service)
+        self.service.pool = Pool()
+        self.service.config = SimpleNamespace(origin=self.origin,alias="",model="",workers=2,
+                                              deployment="fixture")
+        self.service.swarm = f.p.service.swarm
+        self.service.identity = Mock()
+        self.service.identity.validate.side_effect = lambda token:self.user if token == self.token else None
+        self.enterContext(patch.object(cloud_updates,"listen",self.listen))
+        self.client = self.enterContext(TestClient(cloud.routes(self.service),base_url=self.origin))
+        self.http = {"Origin":self.origin,"Cookie":self.cookie,"X-Studio-Request":"1"}
+        with f.p.db() as db:
+            self.dm = dict(version=store.settings(db)["version"],request_id="citation",member_id=f.actor)
+
+    @asynccontextmanager
+    async def listen(self, service, member):
+        self.assertIs(service,self.service)
+        self.assertIsNone(member)
+        yield asyncio.Queue(maxsize=64)
+
+    @contextmanager
+    def ready(self):
+        with self.client.websocket_connect(self.origin.replace("https:","wss:")+"/api/studio?op=stream",
+                            headers={"origin":self.origin,"cookie":self.cookie}) as ws:
+            self.assertEqual(ws.receive_json(),{"type":"ready"})
+            yield ws
+
+    def request(self, ws, number, op, status=200, **fields):
+        ws.send_json(dict(type="request",id=number,op=op,**fields))
+        reply = ws.receive_json()
+        self.assertEqual((reply["type"],reply["id"],reply["status"]),("reply",number,status),reply)
+        return reply["data"]
 
     def post(self, op, payload, status=200):
-        result = self.client.post("/api/studio?op="+op, headers=self.s.http, json=payload)
+        result = self.client.post("/api/studio?op="+op, headers=self.http, json=payload)
         self.assertEqual(result.status_code, status, result.text)
         return result.json()
 
     def detail(self, key):
-        reply = self.client.get("/api/studio", params=dict(op="knowledge",item=key), headers=self.s.http)
+        reply = self.client.get("/api/studio", params=dict(op="knowledge",item=key), headers=self.http)
         self.assertEqual(reply.status_code, 200, reply.text)
         return reply.json()["item"]
 
     def starter(self):
-        reply = self.client.get("/api/studio?op=knowledge&search=Managed+agent+sessions",headers=self.s.http)
+        reply = self.client.get("/api/studio?op=knowledge&search=Managed+agent+sessions",headers=self.http)
         return self.detail(reply.json()["items"][0]["key"])
 
     def peer(self, title="Compiler checks"):
-        self.f = f = signed.Library()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-        self.s.service.swarm.db_path = f.p.path
-        self.dm.update(member_id=f.actor)
-        with f.p.db() as db:
-            self.dm["version"] = store.settings(db)["version"]
+        f = self.f
         self.ref = f.t.post(f.t.ada, dict(recipe(f.t.key), title=title))
         return self.detail(f"method:{self.ref}")
 
@@ -54,14 +88,14 @@ class Composer(TestCase):
     def test_disputed_after_draft_blocked_but_committed_retry_returns_original_after_reopen(self):
         entry = self.peer()
         payload = dict(self.dm, **cited(entry))
-        with self.s.ready() as ws:
-            sent = self.s.request(ws, 1, "message", body=payload)
+        with self.ready() as ws:
+            sent = self.request(ws, 1, "message", body=payload)
             self.f.t.post(self.f.t.cam, evidence(self.ref,"fail","broken"))
             store.init(self.f.p.path, self.f.p.now)
             with patch.object(library,"check_citations",side_effect=AssertionError("Already committed")):
                 self.assertEqual(self.post("message",payload),sent)
             fresh = dict(payload, request_id="fresh")
-            self.changed(self.s.request(ws,2,"message",409,body=fresh))
+            self.changed(self.request(ws,2,"message",409,body=fresh))
             with self.f.p.db() as db:
                 self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id='fresh'").fetchone())
                 self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE body=?", (payload["body"],)).fetchone()[0],1)
@@ -104,8 +138,8 @@ class Composer(TestCase):
                       [dict(receipt,key=f"method:{i}") for i in range(1,10)]):
             with self.subTest(wrong=wrong):
                 self.post("message",dict(self.dm,citations=wrong,body=entry["citation"]),400)
-        self.post("control",dict(version=1,request_id="bad",action="stop",citations=[receipt]),400)
-        self.s.user = replace(self.s.user,role="viewer")
+        self.post("control",dict(version=1,request_id="bad",action="stop",citations=[receipt]),404)
+        self.user = replace(self.user,role="viewer")
         self.post("message",dict(self.dm,**cited(entry)),403)
 
     def test_channel_title_cannot_tag_a_member_or_choose_the_fallback_recipient(self):
@@ -117,13 +151,13 @@ class Composer(TestCase):
             room = org_chat.change(db,f.p.now,dict(action="create_group",title="Review",
                                    members=[f.ada,f.f.d]))["group_id"]
         payload = dict(version=self.dm["version"],request_id="room",group_id=room,revision=1,**cited(entry))
-        with self.s.ready() as ws:
-            got = self.s.request(ws,1,"group-message",body=payload)
+        with self.ready() as ws:
+            got = self.request(ws,1,"group-message",body=payload)
             self.assertEqual(got["responders"], [f.ada])
             explicit = dict(payload, request_id="explicit", body="@Ada\n"+entry["citation"])
             self.assertEqual(self.post("group-message",explicit)["responders"], [f.ada])
             f.t.post(f.t.bob,evidence(self.ref,"rejected","new"))
-            self.changed(self.s.request(ws,2,"group-message",409,body=dict(payload,request_id="fresh")))
+            self.changed(self.request(ws,2,"group-message",409,body=dict(payload,request_id="fresh")))
             self.assertEqual(self.post("group-message",payload),got)
             plain = dict(payload,request_id="to-dan",body="@Dan Please check.",citations=[])
             self.assertEqual(self.post("group-message",plain,400)["error"],"Invalid request.")
@@ -140,36 +174,22 @@ class Composer(TestCase):
         f.p.share(False)
         self.changed(self.post("message",dict(self.dm, **cited(entry)),409))
 
-    def test_catalog_change_precedes_direct_registration_and_meet_queue(self):
+    def test_catalog_change_precedes_meet_queue_and_direct_is_unsupported(self):
         payload = dict(self.dm, **cited(self.starter()))
         with (patch.object(guide_sources, "OFFICIAL", ()),
-              patch.object(cloud_direct, "register") as direct,
               patch.object(org_meet_chat, "queue") as queue):
-            self.changed(self.post("message",dict(payload,direct=True),409))
             self.changed(self.post("message",dict(payload,meet_reference="example"),409))
-            direct.assert_not_called()
             queue.assert_not_called()
-        self.post("message",dict(payload,direct=True))
+            with self.f.p.db() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id='citation'").fetchone())
+        self.post("message",dict(payload,direct=True),400)
+        self.post("message",payload)
 
-    def test_supported_steer_rechecks_before_enqueuing_then_deduplicates(self):
-        team = sessions.TeamLimits()
-        self.addCleanup(team.doCleanups)
-        team.setUp()
-        team.configure()
-        job = team.stage()
-        team.tick()
-        self.s.service.swarm = team.f.swarm
-        with patch("time.time", return_value=team.f.now):
-            with team.db() as db:
-                version = store.settings(db)["version"]
-            payload = dict(member_id="rpc",task_id=job,request_id="active",version=version,**cited(self.starter()))
-            with patch.object(guide_sources,"OFFICIAL",()), patch.object(org_steering,"queue") as queue:
-                self.changed(self.post("steer",payload,409))
-                queue.assert_not_called()
-            sent = self.post("steer",payload)
-            self.assertEqual(sent["delivery"],"queued")
-            with patch.object(guide_sources,"OFFICIAL",()):
-                self.assertEqual(self.post("steer",payload),sent)
-                self.changed(self.post("steer",dict(payload,request_id="next"),409))
-            with team.db() as db:
-                self.assertEqual(db.execute("SELECT count(*) FROM org_steers").fetchone()[0],1)
+    def test_removed_hosted_steer_never_enqueues_direction(self):
+        payload = dict(self.dm,task_id=1,**cited(self.starter()))
+        with patch.object(org_steering,"queue") as queue:
+            self.post("steer",payload,404)
+            queue.assert_not_called()
+            with self.f.p.db() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_steers'").fetchone())
+                self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id='citation'").fetchone())

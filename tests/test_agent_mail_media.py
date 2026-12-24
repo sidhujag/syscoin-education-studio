@@ -1,4 +1,5 @@
 """A real independent worker and signed Studio. Files and provider replies are synthetic."""
+from tests import seeded_roster
 from base64 import b64encode
 from hashlib import sha256
 import json
@@ -9,7 +10,7 @@ from unittest.mock import patch
 from studio import agent_arrival as wire, agent_cloud, agent_inference as ai, agent_mail_media as media
 from studio import cloud_media, client_provider, org_arrival_media, org_store
 from studio.agent import Agent
-from tests import test_agent_worker_mail as setup, test_arrival_media as uploads, test_cloud_provider as http
+from tests import test_agent_worker_mail as setup, test_arrival_media as uploads, provider_fixtures as http
 
 _ROUTE = "openai:gpt-6.3-astra"
 _JPEG = b"\xff\xd8\xffsynthetic amber photo\xff\xd9"
@@ -50,7 +51,7 @@ class Worker(TestCase):
     def wake(self, *, send=None, tools=True, resources=False):
         f = self.f
         f.p.now += 1
-        org_store.init(f.p.path,now=f.p.now)
+        seeded_roster.init(f.p.path,now=f.p.now)
         fleet = agent_cloud.Fleet(f.fleet._pool, f.fleet._key)
         f.a = Agent(fleet.slot("agent"))
         return fleet.tick(["agent"],peers={"agent":send or f.p.exchange},mail=not tools,
@@ -135,11 +136,11 @@ class Worker(TestCase):
         self.assertNotIn("image_url",str(packet))
 
     def test_original_analysis_permissions_authorize_no_preview_substitution(self):
-        from studio import cloud_understand
+        from tests.legacy_media_fixture import SCHEMA
         event = self.f.owner(body="Can you inspect this recording?")["event_id"]
         self.files.add(event,_VIDEO,mime="video/webm")
         with self.f.p.db() as db:
-            db.execute(cloud_understand._SCHEMA)
+            db.execute(SCHEMA)
             db.execute("""INSERT INTO org_clip_access(event,actor,attachment,model,route,expires)
                 VALUES(?,?,?,?,?,?)""",(event,self.f.member,"recording","gpt-6.3-astra",1,self.f.p.now+90))
         self.assertEqual(self.wake(),"completed")

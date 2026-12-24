@@ -1,10 +1,13 @@
 """A large check suite must be complete before Studio can certify it or spend on repair."""
 
+from copy import deepcopy
 from unittest import TestCase
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+from studio import cloud_github as github
 from studio.cloud_github import Client
-from tests import test_org_ci_followup as fixture
+from studio.org_engineering import Refused
 
 
 HEAD = "a"*40
@@ -97,156 +100,69 @@ class Pages(TestCase):
             self.assertNotEqual(state, "passed")
             self.assertLessEqual(pages, 10)
 
-    def draft(self):
-        worker = fixture.Followup()
-        self.addCleanup(worker.doCleanups)
-        worker.setUp()
-        worker.assign()
-        runs = suite(101, "failure", required=100, head=worker.head)
-        runs[-1] = worker.check
-        worker.checks = dict(total_count=101, check_runs=runs[:100])
-        return worker
+    def observe(self, *, change=None, conclusion="failure", deny=False, timeout=False):
+        """A retained draft read adapter, not a scheduler or publisher."""
+        repo, base, branch = "synthetic/fixture", "b"*40, "codex/studio-1-"+"c"*16
+        policy = {repo:dict(branch="main",checks={"test":"actions"})}
+        import json
+        with patch.dict("os.environ",CLOUD_DRAFT_REPOSITORIES=json.dumps(policy)):
+            task=dict(repo=repo,base=base,head=HEAD,branch=branch,number=25,scope=github.fingerprint(repo))
+            pr=dict(number=25,state="open",draft=True,
+                    base=dict(sha=base,ref="main",repo=dict(full_name=repo)),
+                    head=dict(sha=HEAD,ref=branch,repo=dict(full_name=repo)))
+            checks=suite(215,conclusion,required=214)
+            calls=[]
+            allowed=True
+            def guard(write):
+                self.assertFalse(write)
+                if not allowed:
+                    raise PermissionError("revoked")
+            def transport(method,path,data,check):
+                nonlocal allowed
+                self.assertEqual(method,"GET")
+                self.assertIsNone(data)
+                calls.append(path)
+                if path.endswith("/pulls/25"):
+                    if timeout and len(calls)==5:
+                        raise TimeoutError()
+                    return deepcopy(pr)
+                i=int(parse_qs(urlsplit(path).query).get("page",["1"])[0])
+                if i==1 and change:
+                    field,value=change
+                    if field in ("head","base"):
+                        pr[field]["sha"]=value
+                    elif field=="repo":
+                        pr["head"]["repo"]["full_name"]=value
+                    else:
+                        pr[field]=value
+                if i==3 and deny:
+                    allowed=False
+                return dict(total_count=len(checks),check_runs=checks[(i-1)*100:i*100])
+            if change or deny or timeout:
+                with self.assertRaises(PermissionError if deny else TimeoutError if timeout else Refused):
+                    Client(transport).observe(task,guard)
+                self.assertEqual(len(calls),4 if deny else 5)
+            else:
+                result=Client(transport).observe(task,guard)
+                self.assertEqual(result["ci"],"passed" if conclusion=="success" else "failed")
+                self.assertEqual(result.get("_failed_base"),None if conclusion=="success" else base)
+                self.assertEqual(calls[0],calls[-1])
+                self.assertEqual(len(calls),5)
+            return calls
 
-    def test_draft_holds_on_partial_evidence_then_uses_page_two_after_restart(self):
-        worker = self.draft()
-        second = dict(total_count=101, check_runs=[])
-        original = worker.client.transport
-
-        def transport(method, path, data, guard):
-            if path.endswith("&page=2"):
-                self.assertEqual(method, "GET")
-                return second
-            return original(method, path, data, guard)
-
-        worker.client.transport = transport
-        self.assertTrue(worker.poll())
-        self.assertNotIn("followup", worker.status())
-        self.assertIn("Automatic repair held",worker.status()["ci_note"])
-        worker.reopen()
-        second["check_runs"] = [worker.check]
-        self.assertTrue(worker.poll())
-        self.assertIn("recorded", worker.status()["followup"])
-        self.assertNotIn("ci_note",worker.status())
-        self.assertEqual(worker.status()["failed"], ["build"])
-        worker.reopen()
-        second["check_runs"] = []
-        self.assertTrue(worker.poll())
-        self.assertIn("stopped", worker.status()["followup"])
-        self.assertEqual(worker.f.one("SELECT count(*) FROM org_grant_claims")[0], 1)
-
-    def test_page_two_timeout_leaves_unconfirmed_and_rechecks_same_draft_after_restart(self):
-        worker = self.draft()
-        original = worker.client.transport
-        pages = []
-
-        def transport(method, path, data, guard):
-            if path.endswith("&page=2"):
-                pages.append((method,path))
-                if len(pages)==1:
-                    raise TimeoutError()
-                return dict(total_count=101, check_runs=[worker.check])
-            return original(method, path, data, guard)
-
-        worker.client.transport = transport
-        self.assertTrue(worker.poll())
-        worker.reopen()
-        self.assertTrue(worker.status()["unconfirmed"])
-        self.assertNotIn("followup",worker.status())
-        self.assertTrue(worker.poll())
-        self.assertEqual(len(pages),2)
-        self.assertEqual(pages[0],pages[1])
-        self.assertEqual(pages[0][0],"GET")
-        self.assertIn("recorded",worker.status()["followup"])
-        self.assertEqual(worker.f.one("SELECT count(*) FROM org_grant_claims")[0],1)
-
-    def test_withdrawn_permission_between_pages_blocks_next_request(self):
-        worker = self.draft()
-        original = worker.client.transport
-        requested = []
-
-        def transport(method, path, data, guard):
-            requested.append(path)
-            response = original(method, path, data, guard)
-            if "check-runs?" in path:
-                worker.setup.decide(dict(action="revoke",id=2,revision=1,request_id="withdraw-draft"))
-            return response
-
-        worker.client.transport = transport
-        self.assertTrue(worker.poll())
-        worker.reopen()
-        self.assertEqual(len(requested),2)
-        self.assertTrue(requested[-1].endswith("per_page=100"))
-        self.assertTrue(worker.status()["unconfirmed"])
-        self.assertNotIn("followup",worker.status())
-        self.assertEqual(worker.f.one("SELECT count(*) FROM org_grant_claims")[0],1)
-
-    def changing_draft(self, field, *, conclusion="failure"):
-        """Capture independent API snapshots around three pages of real watcher reads."""
-        from copy import deepcopy
-        worker = self.draft()
-        original = worker.client.transport
-        checks = suite(215, head=worker.head)
-        checks[-1] = dict(worker.check, conclusion=conclusion)
-        requests = []
-        pull = f"/repos/{fixture.REPO}/pulls/25"
-
-        def transport(method, path, data, guard):
-            requests.append((method, path))
-            if path == pull:
-                if field == "timeout" and len(requests) == 5:
-                    raise TimeoutError()
-                return deepcopy(original(method, path, data, guard))
-            page = int(parse_qs(urlsplit(path).query).get("page", ["1"])[0])
-            if page == 1 and len(requests) == 2:
-                if field in ("head", "base"):
-                    worker.pr[field]["sha"] = "b"*40
-                elif field == "closed":
-                    worker.pr["state"] = "closed"
-                elif field == "draft":
-                    worker.pr["draft"] = False
-                elif field == "number":
-                    worker.pr["number"] += 1
-                elif field == "repo":
-                    worker.pr["head"]["repo"]["full_name"] = "other/project"
-            if page == 3 and field == "withdraw":
-                worker.setup.decide(dict(action="revoke", id=2, revision=1, request_id="last-page"))
-            return dict(total_count=len(checks), check_runs=checks[(page-1)*100:page*100])
-
-        worker.client.transport = transport
-        self.assertTrue(worker.poll())
-        worker.reopen()
-        self.assertTrue(all(method == "GET" for method, _ in requests))
-        self.assertEqual(requests[0][1], pull)
-        self.assertTrue(requests[3][1].endswith("&page=3"))
-        self.assertEqual([path for _, path in requests[4:]], [] if field == "withdraw" else [pull])
-        self.assertEqual(worker.f.one("SELECT count(*) FROM org_grant_claims")[0], 1)
-        self.assertEqual(worker.setup.job()["id"], 1)
-        if field:
-            self.assertTrue(worker.status()["unconfirmed"])
-            self.assertNotIn("followup", worker.status())
-            self.assertNotIn("ci", worker.status())
-        return worker
-
-    def test_exact_draft_rechecked_after_multipage_failure(self):
-        for field in ("head", "base", "closed", "draft", "number", "repo"):
-            with self.subTest(field=field):
-                self.changing_draft(field)
-
-    def test_moved_head_cannot_certify_a_multipage_pass(self):
-        self.changing_draft("head", conclusion="success")
+    def test_exact_draft_rechecked_after_multipage_evidence(self):
+        for change in (("head","d"*40),("base","d"*40),("repo","other/project"),
+                       ("state","closed"),("draft",False),("number",26)):
+            with self.subTest(change=change):
+                self.observe(change=change)
+        self.observe(change=("head","d"*40),conclusion="success")
 
     def test_final_read_obeys_permission_revoked_on_last_page(self):
-        self.changing_draft("withdraw")
+        self.observe(deny=True)
 
-    def test_missing_final_read_rechecks_the_whole_suite_after_restart(self):
-        worker = self.changing_draft("timeout")
-        self.assertTrue(worker.poll())
-        worker.reopen()
-        self.assertIn("recorded", worker.status()["followup"])
-        self.assertEqual(worker.status()["failed"], ["build"])
-        self.assertEqual(worker.f.one("SELECT count(*) FROM org_grant_claims")[0], 1)
+    def test_missing_final_read_rechecks_entire_suite_on_explicit_read(self):
+        self.assertEqual(self.observe(timeout=True),self.observe())
 
-    def test_unchanged_draft_can_still_use_failure_at_end_of_page_three(self):
-        worker = self.changing_draft(None)
-        self.assertIn("recorded", worker.status()["followup"])
-        self.assertEqual(worker.status()["failed"], ["build"])
+    def test_unchanged_exact_draft_accepts_final_page_evidence(self):
+        self.observe()
+        self.observe(conclusion="success")

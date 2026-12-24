@@ -577,7 +577,7 @@ class Inputs:
     @contextmanager
     def recording(self, db, now, *, question=None, actor=None):
         from . import org_coordination
-        from .org_runtime import Interrupted
+        from .org_turn_history import Interrupted
         if not self.current(db,now):
             raise Interrupted()
         if not org_coordination.integrated(db):

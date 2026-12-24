@@ -14,9 +14,9 @@ from uuid import UUID
 from studio import agent_arrival_mail, agent_cli, agent_cloud as cloud, agent_inference as ai
 from studio import agent_models, agent_store, client_provider, cloud_usage, org_expenses, org_store, organization
 from studio.agent import Agent
-from tests import test_cloud_provider as http
+from tests import provider_fixtures as http
 from tests.peer_workspace import peer_workspace
-from tests.test_assembly_journey import _Pool
+from tests.independent_fixtures import _Pool
 
 
 LABEL = "build-operators"

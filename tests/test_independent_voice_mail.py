@@ -13,8 +13,8 @@ from studio import agent_arrival, cloud, cloud_live_chat, cloud_meet, cloud_oper
 from studio import org_agent_history, org_knowledge, org_store as store, org_voice_access
 from tests import test_agent_memory_mail as mail, test_independent_voice as calls
 from tests.test_agent_mail_context import decision
-from tests import test_meet_queue as queue, test_org_attendance as attendance
-from tests.meet_legacy_fixture import seed
+from tests import test_meet_queue as queue, meet_fixtures as attendance
+from tests.meet_legacy_fixture import seed, seed_private
 
 
 @skipUnless(find_spec("agents"), "Voice setup needs the hosted SDK.")
@@ -39,14 +39,16 @@ class VoiceMail(TestCase):
         s.swarm.org_index = SimpleNamespace(query=lambda q:None)
         s.vault = SimpleNamespace(metadata=lambda:dict(configured=True,revision=1))
         s.pool = SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *args:[])))
-        self.assertTrue(self.voice(True)["enabled"])
+        self.route = self.operator()
         self.sent, self.frames = [], []
 
     def voice(self, enabled):
-        return agent_arrival.voice(self.f.a, self.p.exchange, enabled=enabled)
+        return agent_arrival.voice(self.f.a, self.p.exchange, enabled=enabled, approver=self.p.agent)
 
     def operator(self):
         # Use two actual signing slots and a synthetic host, without a Studio provider.
+        if hasattr(self, "route"):
+            return self.route
         self.service.config.model = ""
         self.service.vault.metadata = lambda:dict(configured=False, revision=1)
         self.enterContext(patch.dict(os.environ, STUDIO_LIVE_OPERATOR="synthetic"))
@@ -166,7 +168,7 @@ class VoiceMail(TestCase):
         self.worker.wake("idle")
         self.assertEqual(len(self.f.runs()), 1)
 
-    def test_private_call_to_signed_reply_and_back_with_worker_memory(self):
+    def test_private_call_never_queues_spoken_followup_but_explicit_dm_works(self):
         self.operator()
         ticket, question, answer = calls.PRIVATE, "Check the Juniper build.", "Juniper passed."
         profile, _ = voice.reserve(self.service, self.actor, ticket)
@@ -175,13 +177,18 @@ class VoiceMail(TestCase):
         self.p.now += 1
         packet = dict(lines=[calls.line(question)], tools=[calls.tool("studio_work",request=question)])
         queued = voice.process(self.service, ticket, packet)
-        first, = self.chat()["items"]
-        self.assertEqual((first["body"], first["subject"]), (question, "Voice follow-up"))
+        self.assertEqual(self.chat()["items"],[])
+        self.assertEqual(queued["saved"],0)
+        self.assertNotIn("message_id",queued)
+        with self.p.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+        explicit=self.worker.ask(question)
+        typed=voice.process(self.service,ticket,{})
+        self.assertIn(question,str(typed["events"]))
         row = self.reply(answer, lesson="Check Balsam before signing off.")
-        self.assertEqual(row["answers"], [queued["message_id"]])
-        update = voice.process(self.service, ticket, dict(through=queued["through"]))
-        event, = update["events"]
-        self.assertIn(answer, event["content"])
+        self.assertEqual(row["answers"], [explicit])
+        update = voice.process(self.service, ticket, dict(through=typed["through"]))
+        self.assertIn(answer,str(update["events"]))
         self.assertFalse(voice.process(self.service,ticket,dict(through=update["through"]))["events"])
         self.assertIn("Balsam", str(self.f.a.reflections()))
         self.check_separate(profile, queued, update)
@@ -232,13 +239,13 @@ class VoiceMail(TestCase):
         self.assertNotIn("Magnolia", str(self.frames))
         self.check_separate()
 
-    def test_previous_private_call_speech_returns_to_its_worker_only(self):
+    def test_historical_private_call_speech_returns_to_its_worker_only(self):
         ticket = calls.PRIVATE
         voice.reserve(self.service, self.actor, ticket)
         voice.preflight(self.service, ticket, admitted=True)
         voice.mark_live(self.service, ticket, "live_private")
         self.p.now += 1
-        voice.process(self.service,ticket,dict(lines=[calls.line("The compiler target is Magnolia.")]))
+        self.assertEqual(seed_private(self.service,ticket,[calls.line("The compiler target is Magnolia.")],now=self.p.now),1)
         voice.end(self.service,ticket)
         self.join()
         self.dm("What is the compiler target?")

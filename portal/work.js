@@ -177,7 +177,7 @@ function brief(item,load,memberName,storyboard,ask,available){
   return detail;
 }
 
-function initiative(item,{memberName,measurements,elapsed,review,ask,available,browser,details,decide,storyboard}){
+function initiative(item,{memberName,measurements,elapsed,review,ask,available,details,decide,storyboard}){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
   card.append(node("small",item.review?"needed":"",workStatus(item)),
@@ -195,15 +195,6 @@ function initiative(item,{memberName,measurements,elapsed,review,ask,available,b
     buttons.append(answer);
     card.append(buttons);
     return card;
-  }
-  if(item.browser){
-    const auth=item.browser.kind==="browser_authentication";
-    if(item.browser.stage==="pending"){
-      const open=node("button","primary",auth?"Review sign-in":"Review website");
-      open.onclick=()=>browser(item);
-      buttons.append(open);
-    }else card.append(node("small","",item.browser.stage==="sent"?
-      "Waiting for confirmation. Studio won’t resubmit.":"Response received. Waiting for the browser."));
   }
   if(item.review){
     const open=node("button","primary","Review patch");
@@ -353,106 +344,6 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
         }
       }finally{refresh();}
     };
-  }
-  return {open,close,check};
-}
-
-// A poll can replace the running task while a draft is open. Preserve the
-// original target until the owner explicitly switches back to ordinary chat.
-export function taskComposer(busy) {
-  let active=null,pinned=null;
-  function draw(current) {
-    if(active?.id!==current?.id && document.activeElement===$("steer"))$("steer").blur();
-    active=current;
-    const stale=pinned&&pinned.id!==active?.id;
-    $("task-option").hidden=!active&&!pinned;
-    text("target-task",stale?"Task #"+pinned.id+" ended. Your draft is here.":
-      active?"Task #"+active.id+" · "+active.title:"");
-    text("steer",pinned?"Back to chat":"Steer task");
-    text("composer",pinned?"Update for task #"+pinned.id:"Message");
-    text("post",pinned?"Send to task":"Send");
-    $("post").disabled=!!(busy()||stale);
-    $("steer").disabled=busy();
-  }
-  $("steer").onclick=()=>{
-    if(busy())return;
-    pinned=pinned?null:active;
-    draw(active);
-    $("draft").focus();
-  };
-  return {draw,reset(){pinned=null;draw(null);},selected:()=>pinned?.id,
-    ready:()=>!pinned||pinned.id===active?.id,refresh:()=>draw(active)};
-}
-
-// A provider request belongs to one task. The prompt lives outside the refreshed list.
-export function sitePrompt(send){
-  let dialog,deadline,current;
-  function close(){
-    clearTimeout(deadline);
-    if(dialog){
-      for(const el of dialog.querySelectorAll("input"))el.value="";
-      dialog.close();dialog.remove();
-    }
-    dialog=current=null;
-  }
-  function check(items,until){
-    if(current&&(!(until>Date.now())||!items.some(x=>x.category==="Task"&&x.id===current.id&&
-       x.browser?.ticket===current.ticket&&x.browser.stage==="pending")))close();
-  }
-  function open(item,name,until){
-    close();
-    const p=item.browser, auth=p.kind==="browser_authentication";
-    current={id:item.id,ticket:p.ticket};
-    deadline=setTimeout(close,Math.max(0,until-Date.now()));
-    dialog=node("dialog","site-request");
-    const heading=auth?"Sign in for this task":"Allow website access?";
-    dialog.setAttribute("aria-label",heading);
-    dialog.oncancel=close;
-    const form=node("form"),fields=node("div"),controls=node("div","buttons");
-    form.autocomplete="off";
-    form.append(node("small","",name+" · "+item.title),node("h2","",heading),node("strong","",p.origin));
-    if(p.reason)form.append(node("p","",p.reason));
-    form.append(node("small","",auth?
-      "Verify the address first. Sign-in values go directly through Studio to OpenAI’s sign-in step and stay out of chat.":
-      "This gives the member’s browser access to this site for this task. Actions on the site may happen without another prompt."));
-    let method="",inputs=new Map();
-    function draw(ids){
-      fields.replaceChildren();inputs.clear();
-      for(const id of ids){
-        const f=p.fields[id],label=node("label","",f.label),input=node("input");
-        input.required=f.required;input.maxLength=2048;input.type=f.kind==="email"?"email":"password";
-        input.autocomplete="off";input.spellcheck=false;
-        label.append(input);fields.append(label);inputs.set(id,input);
-      }
-    }
-    if(auth){
-      const options=Object.entries(p.options);
-      if(options.length){
-        const select=node("select"),label=node("label","","Sign-in method");
-        select.add(new Option("Choose a method",""));select.required=true;
-        for(const [key,o] of options)select.add(new Option(o.label,key));
-        select.onchange=()=>{method=select.value;draw(p.options[method]?.fields||[]);};
-        label.append(select);form.append(label);
-      }else draw(Object.keys(p.fields));
-    }
-    const decline=node("button","",auth?"Cancel sign-in":"Deny");
-    const approve=node("button","primary",auth?"Sign in":"Allow site");
-    decline.type="button";approve.type="submit";
-    function decide(decision){
-      if(!(until>Date.now())||!current||p.ticket!==current.ticket)return close();
-      const body={job:item.id,ticket:p.ticket,decision};
-      if(decision==="submit"){
-        body.method=method;
-        body.fields=Object.fromEntries([...inputs].map(([key,input])=>[key,input.value]));
-      }
-      close();
-      send(body);
-    }
-    decline.onclick=()=>decide(auth?"cancel":"deny");
-    form.onsubmit=e=>{e.preventDefault();decide(auth?"submit":"approve");};
-    const later=node("button","","Later");later.type="button";later.onclick=close;
-    controls.append(later,decline,approve);form.append(fields,controls);dialog.append(form);
-    document.body.append(dialog);dialog.showModal();later.focus();
   }
   return {open,close,check};
 }

@@ -17,7 +17,7 @@ from studio.agent_store import digest
 from tests import peer_reviews
 from tests.peer_workspace import PeerWorkspace, peer_workspace
 from tests.test_agent_tools import copy_tool
-from tests.test_org_formation import current
+from tests.independent_fixtures import current
 
 
 def need(**options):
@@ -65,18 +65,18 @@ class SignedRecords(TestCase):
 
     def move_reader(self, sector):
         self.w.now += 1
-        with self.w.db(write=True) as db:
-            plan = current(org_formation.packet(db, "", self.w.now, reorganize=True))
-            lead, = [p for p in plan.values() if p["manager"] == "founder" and p["sector"] == sector]
-            plan[self.w.names[1]].update(sector=sector, manager=lead["application"])
-            org_formation.apply(db, "", self.w.now, dict(placements=list(plan.values())), reorganize=True)
+        view=self.w.founder.work.placements()
+        plan=current(view["packet"])
+        lead,=[p for p in plan.values() if p["manager"]=="founder" and p["sector"]==sector]
+        plan[self.w.names[1]].update(sector=sector,manager=lead["application"])
+        result=self.w.founder.work.place(view,dict(placements=list(plan.values())),
+                                         operation="move-"+str(self.w.now))
+        self.assertGreater(result["changed"],0)
 
     def control(self, action, **options):
-        self.w.now += 1
-        with self.w.db() as db:
-            version = org_store.settings(db)["version"]
-        request = dict(action=action, request_id="peer-" + action, version=version, **options)
-        organization.act(self.w.service.swarm, request, now=self.w.now)
+        if action not in ("start","stop"):
+            raise AssertionError(action)
+        self.w.share(action=="start",options.get("goal"))
 
     def offer(self, **options):
         return self.a.publish(need(**options), grant=self.grant_a, operation="offer")["id"]
@@ -118,7 +118,7 @@ class SignedRecords(TestCase):
         self.assertNotIn(check["receipt"], json.dumps(board))
         self.assertNotIn(check["sample"], json.dumps(board))
         with self.w.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0], 0)
 
     def test_same_host_independent_keys_do_not_add_external_credit(self):
         def cohosted(w, index):

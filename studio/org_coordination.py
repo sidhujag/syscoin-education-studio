@@ -195,10 +195,6 @@ def _notify(db, now, key, author, recipient, text, work_id=None):
     event = store.event(db, now, author, "project", row["title"], f"Project #{key}\n{text}",
                         peer=recipient, notify=True, work_id=work_id)
     db.execute("UPDATE org_projects SET assignment_id=? WHERE id=?", (event,key))
-    if author == "owner":
-        from . import org_runtime
-        if not org_runtime.provider_hold(store.settings(db),now):
-            db.execute("UPDATE org_control SET next_at=0")
 
 
 def create(db, now, data, direct_marketing=False):

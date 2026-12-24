@@ -12,7 +12,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import agent_arrival as wire, cloud, cloud_meet, cloud_operator_live, cloud_usage, cloud_voice as voice
-from studio import org_store as store
+from studio import org_voice_access, org_store as store
 from tests import test_independent_voice as setup
 from tests.test_meet_receipts import Peer
 
@@ -21,14 +21,14 @@ class OperatorVoice(TestCase):
     def setUp(self):
         self.fixture=f=setup.IndependentVoice()
         self.addCleanup(f.doCleanups)
-        f.setUp()
+        f.setUp(paired=False)
         self.team=t=f.team
         self.service=f.service
         f.configured=False
         self.service.config.model=""
         self.service.vault.for_sector.side_effect=AssertionError("Never use the vault route")
         self.addCleanup(self.service.vault.for_sector.assert_not_called)
-        hosted=self.enterContext(patch.object(voice,"sdk",side_effect=AssertionError("Never call hosted SDK")))
+        hosted=self.enterContext(patch.object(voice.client_live,"sdk",side_effect=AssertionError("Never call hosted SDK")))
         self.addCleanup(hosted.assert_not_called)
         self.enterContext(patch.dict(os.environ,STUDIO_LIVE_OPERATOR="synthetic"))
         self.operator=cloud_operator_live
@@ -60,14 +60,19 @@ class OperatorVoice(TestCase):
             self.start(confirm=False)
         result=self.start()
         self.assertEqual(result,dict(sdp="v=0\r\nm=audio 8",expires=self.team.now+voice.LENGTH,
-                                     private_transcript=False,portrait=""))
+                                     private_transcript=True,portrait=""))
         with self.assertRaises(store.Conflict):
             self.start()
         self.operator.private.assert_called_once()
         self.assertNotIn("operator_live",json.dumps(result))
-        voice.process(self.service,setup.PRIVATE,dict(seconds=4))
+        voice.process(self.service,setup.PRIVATE,dict(seconds=4,lines=[setup.line("Private paired speech.")]))
         voice.end(self.service,setup.PRIVATE)
         with self.team.db() as db:
+            call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(setup.PRIVATE,)).fetchone()
+            self.assertTrue(org_voice_access.private_transcript(db,call))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken WHERE call=?",(call["id"],)).fetchone()[0],0)
+            self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body='Private paired speech.'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body='Private paired speech.'").fetchone())
             self.assertEqual(cloud_usage.summary(db,self.team.now+4)["voice_seconds"],4)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         self.fixture.consent(False)
@@ -131,15 +136,17 @@ class OperatorVoice(TestCase):
                          dict(state="ended",seconds=5,final=True))
 
     def test_prior_vault_receipt_is_never_an_operator_receipt(self):
-        self.fixture.configured=True
-        self.service.config.model="hosted-model"
-        with patch.dict(os.environ,STUDIO_LIVE_OPERATOR=""):
-            self.fixture.private()
-            voice.process(self.service,setup.PRIVATE,dict(seconds=4))
-            voice.end(self.service,setup.PRIVATE)
+        # Preserve a historical non-operator receipt without opening a new
+        # central provider call just to construct the old fixture.
         self.fixture.consent(True)
-        # Install the per-call route marker for a new operator-funded call.
         voice.reserve(self.service,setup.ACTOR,"another_operator_ticket")
+        with self.team.db() as db:
+            pin=org_voice_access._grant(db,setup.ACTOR,self.service.config.deployment)
+            old=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,deployment,
+                remote,live_seconds,usage_final,room) VALUES(?,?,'Studio call','studio',?,?,'ended',1,?,
+                'historic_central_session',4,1,'')""",(setup.PRIVATE,setup.ACTOR,self.team.now-10,
+                    self.team.now,self.service.config.deployment)).lastrowid
+            org_voice_access.bind(db,old,pin,operator=False)
         with self.assertRaises(ValueError):
             wire.call(self.team.agent,"voice",{"ticket":setup.PRIVATE},self.team.exchange)
 
@@ -163,16 +170,15 @@ class OperatorVoice(TestCase):
                 self.start()
         self.operator.private.assert_not_called()
 
-    def test_vault_approval_cannot_expand_to_new_operator(self):
+    def test_retired_plain_vault_mode_never_creates_a_grant_or_new_call(self):
         self.fixture.configured=True
         self.service.config.model="hosted-model"
         with patch.dict(os.environ,STUDIO_LIVE_OPERATOR=""):
-            self.fixture.consent(True)
-            self.assertTrue(self.fixture.messages()["voice"])
-        self.assertEqual(self.fixture.consent(True,initial=True)["state"],"stale")
+            self.assertEqual(self.fixture.consent(True)["state"],"unavailable")
+            self.assertFalse(self.fixture.messages()["voice"])
+            with self.assertRaises(ValueError):
+                self.start()
         self.assertFalse(self.fixture.messages()["voice"])
-        with self.assertRaises(ValueError):
-            self.start()
         self.fixture.consent(True)
         self.start()
         self.operator.private.assert_called_once()
@@ -239,6 +245,7 @@ class OperatorVoice(TestCase):
         sent=self.sent
         refusal=self.refusal
         class Live:
+            handoffs=displays=False
             async def send(self,event):
                 if refusal=="before":
                     raise cloud_operator_live.Refused("not dispatched")
@@ -271,13 +278,14 @@ class OperatorVoice(TestCase):
                 leaves.append(path)
                 return dict(state="ended")
             return dict(state="joined_not_recording")
-        connect=Mock(side_effect=AssertionError("Operator funding must not use the hosted connector"))
-        try:
-            async with asyncio.timeout(5):
-                await cloud_meet.visit(self.service,api,Item(slot=slot),self.invite,cloud_meet.Floor(),connect=connect)
-        finally:
-            connect.assert_not_called()
-            self.assertEqual(leaves,["/bot_synthetic/leave"])
+        with patch.object(cloud_meet.client_live,"meeting_sdk",
+                          side_effect=AssertionError("Studio must not open the provider")) as direct:
+            try:
+                async with asyncio.timeout(5):
+                    await cloud_meet.visit(self.service,api,Item(slot=slot),self.invite,cloud_meet.Floor())
+            finally:
+                direct.assert_not_called()
+                self.assertEqual(leaves,["/bot_synthetic/leave"])
 
     def test_invited_operator_meet_reaches_real_relay_and_settles_usage(self):
         asyncio.run(self.attend())

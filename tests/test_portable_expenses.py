@@ -2,6 +2,7 @@
 from studio import cloud_inspection, org_expenses as expenses, org_grants, org_outcome_costs
 from studio import org_store as store
 from tests import test_cloud_learning as desk, test_org_grants as permissions
+from tests import seeded_roster
 
 
 class PortableExpenses(desk.Fixture):
@@ -11,7 +12,7 @@ class PortableExpenses(desk.Fixture):
 
     def reopen(self):
         self.now += 1
-        store.init(self.path, self.now)
+        seeded_roster.init(self.path, self.now)
         return self.read()
 
     def test_shared_cost_in_both_import_orders_with_replay_and_cold_member_views(self):
@@ -20,7 +21,7 @@ class PortableExpenses(desk.Fixture):
             self.path = self.path.with_name(order[0] + ".sqlite")
             self.swarm.db_path = self.path
             self.swarm.org_api_model = "test-local"
-            store.init(self.path, self.now)
+            seeded_roster.init(self.path, self.now)
             with self.write() as db:
                 goal = expenses.current(db)
                 self.record(db, order[0], "use:" + order[0], price=1_250_000)

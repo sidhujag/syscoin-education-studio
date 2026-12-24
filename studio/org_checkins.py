@@ -58,8 +58,8 @@ def schedule(db, actor, now):
 
 
 def _occupied(db, now):
-    from . import org_compute, org_sessions, org_runtime, org_spoken
-    skip = org_dispatch.blocked(db).union(org_runtime._busy_engineers(db,now))
+    from . import org_compute, org_sessions, org_turn_history, org_spoken
+    skip = org_dispatch.blocked(db).union(org_turn_history.busy_engineers(db,now))
     skip.update(r[0] for r in db.execute("""SELECT member_id FROM org_turns
         WHERE status IN ('preparing','working') AND deadline>?""", (now,)))
     if org_sessions.policy(db):

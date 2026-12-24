@@ -184,8 +184,8 @@ def exchange(service,db,now,batch,request,*,handler,vector=None):
 
 
 def _permitted(db,service):
-    from . import org_runtime
-    return store.settings(db)["staffing"] and org_runtime.maintenance_allowed(db,service.swarm)
+    from . import cloud_service_authority as authority
+    return store.settings(db)["staffing"] and not authority.shutdown(service.swarm)
 
 
 def due(db,service,now):

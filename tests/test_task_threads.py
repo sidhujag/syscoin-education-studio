@@ -6,6 +6,7 @@ from unittest import TestCase
 from studio import org_chat as chat, org_chat_cleanup, org_knowledge, org_projects, org_replies
 from studio import org_coding, org_research, org_review_links, org_sessions
 from studio import org_store as store, org_task_threads as threads
+from tests import seeded_roster
 
 
 NOW = 1800000000
@@ -24,7 +25,7 @@ class TaskThreads(TestCase):
         if hasattr(self,"db"):
             self.db.commit()
             self.db.close()
-        store.init(self.path,NOW)
+        seeded_roster.init(self.path,NOW)
         self.db = store.connect(self.path)
         self.db.execute("PRAGMA foreign_keys=ON")
 
@@ -298,12 +299,16 @@ class TaskThreads(TestCase):
         self.assertEqual(self.keys([event]),{event:[f"session:{job}"]})
 
     def test_engineering_failure_reply_requires_the_recorded_event(self):
-        case = org_coding._new_case(self.db,NOW,dict(request_id="test"),"Test a patch","engineering")
+        # Retained failed engineering job, not a new hosted assignment.
+        case = self.db.execute("""INSERT INTO org_cases(revision,lead_id,title,criteria,next_action,due_at,
+            call_budget,remaining_calls,status,created_at,updated_at)
+            VALUES(1,'engineering','Test a patch','Check','Review',?,2,0,'unanswered',?,?)""",
+            (NOW+100,NOW,NOW)).lastrowid
         notice = store.event(self.db,NOW,"rpc","case","Build failed","No binary.")
         job = self.db.execute("""INSERT INTO org_coding(case_id,revision,lead,engineer_id,epoch,repo,
             registration,base,target,branch,description,submit_pr,request_id,status,detail,updated_at,
             failure_event_id) VALUES(?,1,'engineering','rpc',1,'demo','dev','base','target','test',
-            'Test a patch',0,'test','failed','No binary.',?,?)""",(case["id"],NOW,notice)).lastrowid
+            'Test a patch',0,'test','failed','No binary.',?,?)""",(case,NOW,notice)).lastrowid
         task = f"job:{job}"
         reply = store.event(self.db,NOW,"rpc","handoff","Build failed","I will recheck the logs.",
                             peer="engineering",reply_to=notice)

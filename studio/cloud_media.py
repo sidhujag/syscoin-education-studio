@@ -163,25 +163,19 @@ def window(path,db=None,actor=None):
     if not hasattr(path,"pool"):
         return None
     available = MAX_PREVIEWS
-    originals = 1
-
     def take(rows):
-        nonlocal available,originals
+        nonlocal available
         rows = list(rows)
         candidates = [m["id"] for m in rows if m["sender"]=="owner"]
         if candidates:
             with path.pool.connection() as pg:
                 counts = dict(pg.execute("""SELECT event_id,count(*) FROM studio_media
                               WHERE size>0 AND event_id=ANY(%s) GROUP BY event_id""",(candidates,)))
-            from . import cloud_understand
-            grants=cloud_understand.pending(db,actor,list(counts)) if db is not None else {}
             for i,row in enumerate(rows):
                 need = counts.get(row["id"],0)
-                native=row["id"] in grants
-                if need>available or native and not originals:
+                if need>available:
                     return rows[:i]
                 available -= need
-                originals -= native
         return rows
     return take
 

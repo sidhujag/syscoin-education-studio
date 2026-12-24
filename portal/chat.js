@@ -2,80 +2,6 @@ import { paintPortrait } from "./portraits.js";
 import { $, node, text, answerWithSources, memberRole, avatarInitials, avatarHue, showProgress, rememberPosition } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 
-// A DM's existing message refresh carries its saved settings. Keep the selects
-// stable while editing and retire the request object when the thread changes.
-export function memberPreferences(api,member){
-  const panel=$("member-preferences"),voice=$("member-voice"),recall=$("member-recall");
-  const save=$("preference-save"),undo=$("preference-reset");
-  let saved=null,pending=null,checking=null,unconfirmed=null;
-  const valid=p=>p&&p.member===member()&&p.member&&Number.isSafeInteger(p.revision)&&p.revision>=0&&
-    [3,6].includes(p.recall)&&Array.isArray(p.voices)&&p.voices.every(v=>typeof v==="string"&&v)&&
-    p.voices.includes(p.default_voice)&&(p.voice===""||p.voices.includes(p.voice));
-  const choice=()=>({voice:voice.value,recall:Number(recall.value)});
-  const same=(a,b)=>a.voice===b.voice&&a.recall===b.recall;
-  const editing=()=>!!saved&&(!!checking||!!unconfirmed||!same(choice(),pending||saved));
-  const label=name=>name[0].toUpperCase()+name.slice(1);
-  function reset(){
-    saved=pending=checking=unconfirmed=null;
-    panel.hidden=true;panel.open=false;
-    voice.replaceChildren();recall.value="6";
-    text("preference-note","");
-    save.disabled=undo.hidden=true;
-  }
-  function controls(note=""){
-    save.disabled=!!pending||!!checking||!editing();
-    undo.hidden=!!pending||!!checking||!editing();
-    text("preference-note",pending?"Saving…":checking?"Checking saved choices…":note);
-  }
-  function select(value){
-    voice.value=value.voice;recall.value=String(value.recall);
-  }
-  function draw(next){
-    panel.hidden=!valid(next);
-    if(panel.hidden||saved&&next.revision<saved.revision)return;
-    if(saved&&next.revision===saved.revision){
-      if(checking){
-        // The poll may have started before the write. Allow retry, but
-        // retain the local edit until a new revision or an explicit reset.
-        unconfirmed=checking;checking=null;
-        controls("Save unconfirmed. Review your choices.");
-      }
-      return;
-    }
-    const request=pending||checking||unconfirmed,confirmed=request&&same(next,request);
-    // A matching receipt only settles the submitted pair. An intervening
-    // change from elsewhere must leave any unconfirmed local selection intact.
-    // Returning to the previous value is also an edit while a save is
-    // outstanding. A different tab may already have replaced that value.
-    const draft=saved&&(request||!same(choice(),saved))?choice():null;
-    saved=next;pending=checking=unconfirmed=null;
-    voice.replaceChildren(new Option("Default · "+label(next.default_voice),""),
-      ...next.voices.map(v=>new Option(label(v),v)));
-    select(draft||next);
-    controls(confirmed?(editing()?"Earlier choices saved.":"Saved."):
-      editing()?"Changed elsewhere. Review before saving.":"");
-  }
-  voice.onchange=recall.onchange=()=>controls();
-  undo.onclick=()=>{if(saved&&!pending&&!checking){unconfirmed=null;select(saved);controls();}};
-  save.onclick=async()=>{
-    if(!panel.open||panel.hidden||!saved||saved.member!==member()||pending||checking||!editing())return;
-    unconfirmed=null;
-    const request=pending={member:saved.member,revision:saved.revision,...choice()};
-    controls();
-    try{
-      const {preferences:next}=await api("member-preferences",request);
-      if(pending!==request||member()!==request.member)return;
-      if(!valid(next)||next.revision<=request.revision||!same(next,request))throw Error();
-      draw(next);
-    }catch{
-      if(pending!==request||member()!==request.member)return;
-      pending=null;checking=request;
-      controls();
-    }
-  };
-  return {draw,reset,editing};
-}
-
 // This belongs to the appointment, including independent workers whose
 // private voice and memory settings are controlled by their own operator.
 export function roleGuidance(api,member){
@@ -219,7 +145,7 @@ export function messageSize(value){
   return {over:left<0,hint:left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
     left<100?left+(left===1?" character left":" characters left"):""};
 }
-export function chatPanel({api,name,portrait,steering,busy,refresh,ready,references,names:directory,model,meetReference,sharedVoice,removed,openDiscussion,openQuote,apps}){
+export function chatPanel({api,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,removed,openDiscussion,openQuote,apps}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
   // Independent prompts can clear themselves without clearing a delivery
@@ -231,8 +157,8 @@ export function chatPanel({api,name,portrait,steering,busy,refresh,ready,referen
       label.data=" "+value;$("receipt").append(label);
     };
   }
-  const media=mediaDraft({api,hint,feedback:prompt(),remember:()=>rememberPosition(box),changed(){showQuestion();previewPost();},model,
-    locked:()=>!active?.owner||input.readOnly||busy()||!!steering.selected()||$("send").hidden});
+  const media=mediaDraft({api,hint,feedback:prompt(),remember:()=>rememberPosition(box),changed(){showQuestion();previewPost();},
+    locked:()=>!active?.owner||input.readOnly||busy()||$("send").hidden});
   const viewer=mediaViewer(api,hint,refresh,name,{removed});
   let people=new Map(),humanPortraits=new Map();
   function repaintFaces(){
@@ -280,16 +206,15 @@ export function chatPanel({api,name,portrait,steering,busy,refresh,ready,referen
   function showQuestion(){
     showDelivery();
     question.hidden=!offered||offered===used||!question.textContent||!!input.value||!!target||
-      !!steering.selected()||!$("attachments").hidden||!$("audience").hidden||$("send").hidden;
+      !$("attachments").hidden||!$("audience").hidden||$("send").hidden;
   }
   function accept(){
-    if(question.hidden||input.value||input.disabled||!active?.owner||busy()||steering.selected())return;
+    if(question.hidden||input.value||input.disabled||!active?.owner||busy())return;
     input.value=question.textContent;
     input.focus();input.setSelectionRange(input.value.length,input.value.length);
     resize();
   }
   question.onclick=accept;
-  $("steer").addEventListener("click",()=>queueMicrotask(showQuestion));
   const menu=$("mentions");
   let members=[],choice=0;
   const normalized=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[‘’‛ʼʻ]/gu,"'").toLowerCase().replace(/\s+/gu," ");
@@ -404,13 +329,13 @@ export function chatPanel({api,name,portrait,steering,busy,refresh,ready,referen
     return !!(input.value||target||media.list().length||unsent.size);
   }
   function previewPost(){
-    if(active?.independent&&!steering.selected())
+    if(active?.independent)
       $("post").disabled=busy()||input.readOnly||(!media.available()&&media.list().length>0);
   }
   function previews(allowed){
     if(!active?.independent)return;
     media.setMode(allowed===true?"previews":"none");
-    $("attach").hidden=!media.available()||!!steering.selected();
+    $("attach").hidden=!media.available();
   }
   function focusComposer(){
     if(!active?.owner||input.readOnly)return;
@@ -424,8 +349,8 @@ export function chatPanel({api,name,portrait,steering,busy,refresh,ready,referen
   }
   function begin({title,sub,group=false,person=false,owner=true,independent=false,channel=false}){
     active={title,group,owner,independent,channel};
-    media.setMode(independent?"none":channel?"channel":"hosted");
-    $("attach").hidden=independent;
+    media.setMode(channel?"channel":"none");
+    $("attach").hidden=!media.available();
     text("person",title);text("sector",sub);
     paintPortrait($("chat-avatar"),null);
     text("chat-avatar",group?"#":avatarInitials(title));
@@ -448,8 +373,7 @@ export function chatPanel({api,name,portrait,steering,busy,refresh,ready,referen
     $("person-more").hidden=true;$("manage-group").hidden=true;
     input.value="";input.style.removeProperty("height");
     $("draft-size").hidden=true;
-    $("post").title="Send";$("attach").hidden=false;
-    $("send").classList.remove("steering");
+    $("post").title="Send";$("attach").hidden=true;
     hint("");
   }
   // Keep submitted text visible until confirmation or the next keystroke.
@@ -485,7 +409,7 @@ export function chatPanel({api,name,portrait,steering,busy,refresh,ready,referen
     }
     if(e.key==="Enter"&&!e.isComposing&&!e.shiftKey&&e.keyCode!==229){
       e.preventDefault();
-      if(!e.repeat&&!busy()&&!$("post").disabled&&!steering.selected())$("send").requestSubmit($("post"));
+      if(!e.repeat&&!busy()&&!$("post").disabled)$("send").requestSubmit($("post"));
     }
   };
   $("detail").addEventListener("keydown",e=>{
@@ -505,17 +429,6 @@ export function chatPanel({api,name,portrait,steering,busy,refresh,ready,referen
     if(!e.target.closest("#mentions,#draft"))dismiss();
     if(!e.target.closest("#emoji,#emoji-tray"))emojis(false);
   });
-  $("steer").addEventListener("click",e=>{
-    if(target||media.list().length){
-      e.stopImmediatePropagation();hint("Send or clear the reply and attachments first.");return;
-    }
-    queueMicrotask(()=>{
-      const pinned=!!steering.selected();
-      $("attach").hidden=pinned||!media.available();
-      $("send").classList.toggle("steering",pinned);
-      $("post").title=pinned?"Send to task":"Send";
-    });
-  },true);
   function page(){
     offered=0;showQuestion();
     viewer.reset();signature="";
@@ -539,7 +452,7 @@ export function chatPanel({api,name,portrait,steering,busy,refresh,ready,referen
     if(item.id&&!item.held&&allowReply){
       const choose=node("button","reply-action","↩");
       choose.type="button";choose.title="Reply";choose.ariaLabel="Reply to "+author(item.member_id);
-      choose.onclick=()=>{if(!steering.selected())reply(item);else hint("Switch back to chat to reply.");};
+      choose.onclick=()=>reply(item);
       head.append(choose);
     }
     article.append(head);
@@ -745,7 +658,7 @@ export function chatPanel({api,name,portrait,steering,busy,refresh,ready,referen
       visit:files.length?null:visit,
       fields:{body,...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
               ...(active?.channel&&files.length?{share_previews:true}:{}),
-              ...(!active?.independent&&files.length===1&&files[0].analyze?{analyze:files[0].analyze}:{})},
+},
       restart:()=>files.forEach(f=>{f.next=0;}),
       upload:async valid=>!files.length||media.upload(files,valid),
       sending(){
@@ -769,7 +682,7 @@ export function chatPanel({api,name,portrait,steering,busy,refresh,ready,referen
             const recover=node("button","quiet","Restore draft");
             recover.type="button";
             recover.onclick=()=>{
-              if(busy()||!active?.owner||input.readOnly||input.disabled||steering.selected())return;
+              if(busy()||!active?.owner||input.readOnly||input.disabled)return;
               if(input.value||target||media.list().length)return clearFirst("Send or clear the current draft first.");
               clearFirst();
               if(!resume())return hint("Check the previous delivery before restoring this draft.");
@@ -825,6 +738,6 @@ export function chatPanel({api,name,portrait,steering,busy,refresh,ready,referen
         (focused.length===1?" is ":" are ")+action:"";
     if(activity.textContent!==line)activity.textContent=line;
   }
-  return {reset,begin,draw,renderPost,validTags,capture,addCitation,hasDraft,resize,presence,page,showDelivery,previews,previewPost,focusComposer,resetAnalysis:media.resetAnalysis,
+  return {reset,begin,draw,renderPost,validTags,capture,addCitation,hasDraft,resize,presence,page,showDelivery,previews,previewPost,focusComposer,
           speaker:id=>{speaking=id;}};
 }

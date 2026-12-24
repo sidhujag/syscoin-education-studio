@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
 from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_history as history
-from studio import cloud_voice, org_knowledge, org_primary, org_store as store
+from studio import cloud_voice, org_knowledge, org_store as store
 from tests import test_arrival_context as context
 
 
@@ -122,13 +122,11 @@ class Semantic(TestCase):
         self.assertEqual(self.page()["library"]["notes"], [])
         self.index.query.assert_not_called()
 
-    def test_current_only_member_never_encodes(self):
-        with self.p.db() as db:
-            db.execute("UPDATE org_control SET enabled=1")
-            org_primary.install(db, [], "trial")
-            db.execute("""INSERT INTO org_primary_preferences(epoch,actor,context,scope,checks)
-                VALUES(?,?,'current','next','[]')""", (store.settings(db)["epoch"], self.f.b))
-        self.assertRaises(ValueError, self.page)
+    def test_departed_member_never_encodes(self):
+        # Independent placement, rather than retired hosted context preference,
+        # is the capability boundary for performing a shared vector lookup.
+        self.f.call(self.bob,"leave",{})
+        self.assertRaises(ValueError,self.page)
         self.index.query.assert_not_called()
 
     def test_non_owner_stale_and_held_mail_sources_never_encode(self):

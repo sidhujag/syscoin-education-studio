@@ -1,63 +1,69 @@
-"""The pilot must survive disposable Git workspaces and independently verifiable local receipts."""
+"""Independent Git artifacts and bounded local verification, without hosted jobs."""
 from hashlib import sha256
-import json
 from pathlib import Path
+from shutil import rmtree
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
-from scripts import engineering_pilot as pilot
-from studio import org_engineering, org_patch
+from studio import cloud_ci, org_engineering as eng, org_patch
+from tests.test_cloud_ci import SimulatedSandbox
 
 
-class Pilot(TestCase):
-    def test_repair_verifies_locally_without_second_publication(self):
-        with TemporaryDirectory() as tmp:
-            root=Path(tmp).resolve()
-            record=pilot.run(root)
-            self.assertEqual(json.loads((root/"engineering.json").read_text()),record)
-            self.assertEqual(record["state"],"verified")
-            self.assertIsNone(record["cost_micros"])
-            self.assertEqual(record["human_interventions"],0)
-            self.assertLessEqual(record["calls"],record["call_limit"])
-            self.assertTrue(all(t["status"]=="completed" for t in record["turns"]))
-            self.assertIn("coordinator",{t["member_id"] for t in record["turns"]})
-            review=record["private_review"]
-            first,repair=record["builds"]
-            self.assertEqual(review["actor"],first["engineer"])
-            self.assertNotIn(review["reviewer"],[first["engineer"],repair["engineer"]])
-            self.assertEqual(len({r["grant_id"] for r in record["grants"]}),2)
-            self.assertEqual(record["draft"]["head"],first["head"])
-            self.assertNotEqual(first["head"],repair["head"])
-            self.assertEqual(record["draft"]["ci"],"failed")
-            self.assertEqual(record["draft"]["failed"],[pilot.CI])
-            self.assertIn("ready",record["draft"]["followup"])
-            self.assertEqual(sum(method=="POST" and path.endswith("/pulls")
-                                 for method,path in record["requests"]),1)
-            self.assertEqual(sum("check-runs?" in path for _,path in record["requests"]),2)
-            self.assertTrue(all(method in ("GET","POST") for method,_ in record["requests"]))
+REGRESSION = """import unittest
+from example import normalize
 
-            # Neither original working tree is available. Recover the exact bytes
-            # from both bundles, verify receipts and run the independent check again.
-            repo=root/"verify"
-            repo.mkdir()
-            pilot.git(repo,"init","--quiet","--template=")
-            for build,expected in ((first,"failure"),(repair,"success")):
-                self.assertEqual(build["base"],record["pin"])
-                bundle=str(root/build["bundle"])
-                pilot.git(repo,"bundle","verify",bundle)
-                head=pilot.git(repo,"bundle","unbundle",bundle).split()[0]
-                self.assertEqual(head,build["head"])
-                self.assertEqual(pilot.git(repo,"rev-parse",head+"^"),record["pin"])
-                pilot.git(repo,"update-ref","--no-deref","HEAD",head)
-                diff=org_engineering._diff(repo,record["pin"],head)
-                self.assertEqual(diff,(root/build["patch"]).read_bytes())
-                self.assertEqual(sha256(diff).hexdigest(),build["patch_sha256"])
-                source=org_patch._git(repo,"show",head+":sample.py")
-                self.assertEqual(sha256(source).hexdigest(),build["source_sha256"])
-                self.assertEqual(pilot.compatibility(source.decode())["status"],expected)
-                self.assertEqual(build["compatibility"]["status"],expected)
-                self.assertEqual(set(build["checks"]),set(org_engineering._LOCAL))
-                for phase,result in build["checks"].items():
-                    self.assertEqual(result["exit"],int(phase=="reproduction"))
-                    self.assertEqual(result["status"],"passed")
-                    self.assertEqual(result["commit"],record["pin"] if phase=="reproduction" else head)
+class Regression(unittest.TestCase):
+    def test_spaces(self):
+        self.assertEqual(normalize(" A "), "a")
+"""
+
+
+class GitEvidence(TestCase):
+    def test_exact_recovered_bundle_bytes_and_verification(self):
+        root=Path(self.enterContext(TemporaryDirectory())).resolve()
+        sdk=SimulatedSandbox()
+        self.enterContext(patch.object(cloud_ci,"_sdk",return_value=sdk))
+        for endpoint in ("socket.socket.connect","socket.getaddrinfo"):
+            self.enterContext(patch(endpoint,side_effect=AssertionError("No network")))
+        source=root/"source"
+        source.mkdir()
+        eng._git(source,"init","--quiet","--template=")
+        (source/"example.py").write_text("def normalize(value): return value\n")
+        eng._git(source,"add","example.py")
+        eng._git(source,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","Base")
+        base=eng._head(source)
+        work=root/"work"
+        org_patch.checkout(source,base,work)
+        head=org_patch.commit(work,base,[
+            dict(path="example.py",before="return value",content="return value.strip().lower()"),
+            dict(path="test_normalize.py",content=REGRESSION)],subject="Normalize text")
+        evidence=cloud_ci.run(work,base,head,["test_normalize.py"],[],root/"logs",lambda:None)
+        expected=eng._diff(work,base,head)
+        sample=org_patch._git(work,"show",head+":example.py")
+        bundle=root/"verified.bundle"
+        eng._git(work,"bundle","create",str(bundle),"HEAD")
+        bundle_digest=sha256(bundle.read_bytes()).hexdigest()
+        rmtree(source)
+        rmtree(work)
+        restored=root/"restored"
+        restored.mkdir()
+        eng._git(restored,"init","--quiet","--template=")
+        eng._git(restored,"bundle","verify",str(bundle))
+        loaded=eng._git(restored,"bundle","unbundle",str(bundle)).decode().split()[0]
+        self.assertEqual(loaded,head)
+        self.assertEqual(eng._git(restored,"rev-parse",head+"^").decode().strip(),base)
+        eng._git(restored,"update-ref","--no-deref","HEAD",head)
+        self.assertEqual(eng._diff(restored,base,head),expected)
+        self.assertEqual(sha256(org_patch._git(restored,"show",head+":example.py")).hexdigest(),
+                         sha256(sample).hexdigest())
+        self.assertEqual(sha256(bundle.read_bytes()).hexdigest(),bundle_digest)
+        again=cloud_ci.run(restored,base,head,["test_normalize.py"],[],root/"recheck",lambda:None)
+        self.assertEqual(set(evidence),set(eng._LOCAL))
+        self.assertEqual(set(again),set(eng._LOCAL))
+        for result in (evidence,again):
+            for phase,row in result.items():
+                self.assertEqual(row["status"],"passed")
+                self.assertEqual(row["exit"],int(phase=="reproduction"))
+                self.assertEqual(row["commit"],base if phase=="reproduction" else head)
+        self.assertEqual(sdk.destroyed,[str(i) for i in range(1,11)])

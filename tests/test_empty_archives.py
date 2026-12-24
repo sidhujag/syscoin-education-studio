@@ -136,6 +136,7 @@ class EmptyArchives(TestCase):
         self.assertEqual(facts(),before)
 
     def test_requires_stopped_exact_choices_and_an_unchanged_preview(self):
+        self.f.update("UPDATE org_control SET enabled=1") # Explicit archived active control state; no hosted executor.
         first=self.empty()
         panel=self.info()["empty_archives"]
         self.assertFalse(panel["stopped"])

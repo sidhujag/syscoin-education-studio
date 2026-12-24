@@ -3,12 +3,14 @@ from datetime import datetime,timezone
 import json
 import os
 from threading import Event
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import cloud_readings as sampler, operations, org_brain, org_signals, org_store, org_work, research_feed
-from tests import test_org_runtime as scripted
+from studio import cloud_readings as sampler, operations, org_signals, org_store, org_work, research_feed
+from tests import seeded_roster
 
 
 def stamp(now):
@@ -25,11 +27,44 @@ class Reply:
     def read(self,limit): return self.raw[:limit]
 
 
+class MonitorFixture:
+    """Store-only fixture; no hosted model configuration."""
+    def __init__(self,path):
+        self.path=path
+        self.now=1800000000
+        self.request=Mock(side_effect=AssertionError("No model calls"))
+        seeded_roster.init(path,self.now)
+        self.restart()
+
+    def restart(self):
+        self.swarm=SimpleNamespace(db_path=self.path,org_shutdown=Event())
+
+    def update(self,sql,*args):
+        with org_store.database(self.path,write=True) as db:
+            db.execute(sql,args)
+
+    def rows(self,sql,*args):
+        with org_store.database(self.path) as db:
+            return db.execute(sql,args).fetchall()
+
+    def one(self,sql,*args):
+        row,=self.rows(sql,*args)
+        return row
+
+    def stop(self):
+        self.update("UPDATE org_control SET enabled=0,epoch=epoch+1")
+
+    def ask(self,recipient):
+        with org_store.database(self.path,write=True) as db:
+            org_store.event(db,self.now,"owner","message","Owner question","Review",peer=recipient,notify=True)
+
+
 class Readings(TestCase):
     def setUp(self):
-        f=self.f=scripted.OrganizationRuntime()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f=MonitorFixture(Path(self.enterContext(TemporaryDirectory()))/"monitor.db")
+        for target in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
+            guard=self.enterContext(patch(target,side_effect=AssertionError("Offline fixture")))
+            self.addCleanup(guard.assert_not_called)
         self.bind()
         self.enterContext(patch.dict(os.environ,STUDIO_PUBLIC_READINGS="1"))
         self.calls=[]
@@ -88,7 +123,7 @@ class Readings(TestCase):
     def reading(self,key="rpc",after=0):
         return org_work.observe(self.f.swarm,{},key,"",self.f.now+after)
 
-    def test_default_stopped_shutdown_and_permission_changes_make_no_requests(self):
+    def test_explicit_public_opt_in_and_process_shutdown_gate_requests(self):
         for disabled in ("","0","True","1,https://example.invalid/"):
             with patch.dict(os.environ,STUDIO_PUBLIC_READINGS=disabled):
                 self.assertFalse(self.tick())
@@ -98,12 +133,11 @@ class Readings(TestCase):
         self.f.swarm.org_shutdown.set()
         self.assertFalse(self.tick())
         self.bind()
-        self.f.update("UPDATE org_api_start SET model='different'")
-        self.assertFalse(self.tick())
-        self.f.stop()
-        self.assertFalse(self.tick())
         self.assertEqual(self.calls,[])
         self.assertFalse(self.f.rows("SELECT 1 FROM sqlite_master WHERE name='operations_poll'"))
+        self.f.stop()  # Legacy model Stop is not the public transport opt-in.
+        self.assertTrue(self.tick())
+        self.assertEqual(len(self.calls),3)
         for fn,args in ((sampler._rpc,("nevm",)),(sampler._github,("other/other","pulls",self.f.now)),
                         (sampler._github,(sampler.REPOS[0],"../private",self.f.now))):
             with self.assertRaises(ValueError):fn(*args)
@@ -128,18 +162,10 @@ class Readings(TestCase):
             self.assertEqual(content["sources"][0]["url"],"https://github.com/syscoin/syscoin/pull/411")
             self.assertNotIn("synthetic-stranger",str(content))
         self.assertNotIn("synthetic-stranger",self.f.one("SELECT items FROM research_activity WHERE last_checked>0")[0])
-        self.assertTrue(self.f.tick(read="zksys"))
-        self.assertIn("zksys", self.f.sent[-1]["available_readings"])
-        self.assertEqual(self.f.sent[-1]["studio"]["signals"]["testnet"]["status"],"observed")
+        self.assertFalse(self.f.request.called)
         self.assertEqual(len(self.calls),3)
-        self.assertEqual(self.f.usage()["calls"],1)
         self.assertEqual(self.view(180)["testnet"],"stale")
         self.assertIsNone(self.reading("rpc",180)["items"][0]["head"])
-        with org_store.database(self.f.path) as db:
-            person=org_store.member(db,"coordinator")
-            context,_,_=org_brain.prepare(db,person,{},self.f.now+180)
-            self.assertIn("stale",context["last_read"]["title"])
-            self.assertNotIn("123",context["last_read"]["body"])
         self.assertIn("No fresh",self.reading("upstream",7200)["body"])
         self.assertIn("1 stale",self.view(7200)["summary"])
         self.assertEqual(len(self.calls),3)
@@ -251,11 +277,9 @@ class Readings(TestCase):
                 return original(service,clock=lambda:self.f.now)
             finally:
                 done.set()
-        for module in ("cloud_sessions","cloud_rental","cloud_background","cloud_mail","cloud_servers"):
+        for module in ("cloud_mail","cloud_servers","cloud_email_invites"):
             self.enterContext(patch(f"studio.{module}.tick",return_value=False))
         self.enterContext(patch.object(sampler,"tick",side_effect=complete))
-        self.enterContext(patch.object(cloud_daemon.cloud_source,"configure"))
-        self.enterContext(patch.object(cloud_daemon.org_runtime,"_ready",return_value=False))
         self.enterContext(patch.object(cloud_daemon,"_wait",side_effect=finish))
         cloud_daemon._schedule(self.service,5,30)
         self.service.heartbeat.assert_called_once()
@@ -280,7 +304,6 @@ class Readings(TestCase):
     def test_reauthorization_and_queued_shutdown_before_fetch(self):
         def changed(chain):
             self.f.update("UPDATE org_control SET epoch=epoch+1")
-            self.f.update("UPDATE org_api_start SET epoch=epoch+1")
             return self.height(chain)
         self.rpc=changed
         self.assertFalse(self.tick())

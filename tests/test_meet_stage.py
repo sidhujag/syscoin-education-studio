@@ -10,7 +10,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import Mock, patch
 
 from ops.meet import command, renderer
-from studio import call_media, cloud_meet as meet, cloud_voice, org_store as store
+from studio import call_media, cloud_meet as meet, cloud_voice, cloud_operator_live, org_store as store
 from studio.attendee import AttendeeProvider, STAGE_ORIGIN
 from tests import test_meet_receipts as receipts
 
@@ -36,7 +36,7 @@ class Visit(IsolatedAsyncioTestCase):
         f = self.f = receipts.ReturnWatch()
         f.enterContext = self.enterContext
         await f.asyncSetUp()
-        self.enterContext(patch.dict(os.environ,STUDIO_MOTION_PORTRAITS="p01,p02,p03,p04"))
+        self.enterContext(patch.object(cloud_operator_live,"meeting",side_effect=self.connect))
         self.feed = Feed()
         self.change()
         self.enterContext(patch.dict(os.environ, STUDIO_MEET_STAGE="1"))
@@ -54,8 +54,8 @@ class Visit(IsolatedAsyncioTestCase):
             revision=settings["revision"],binding=settings["binding"]))
 
     @asynccontextmanager
-    async def connect(self, key):
-        async with self.f.connect(key) as live:
+    async def connect(self, binding, *, authorize=None):
+        async with self.f.connect(binding, authorize=authorize) as live:
             send = live.send
             async def observe(event):
                 if event["type"] == "response.item.create":
@@ -91,8 +91,7 @@ class Visit(IsolatedAsyncioTestCase):
                     loop.call_soon_threadsafe(self.lobby.slots[url[url.index("/studio-stage/"):]].set_result,self.feed)
             return result
         self.api.side_effect = arrival
-        task = asyncio.create_task(meet.visit(f.service,self.api,self.lobby,f.invite,meet.Floor(),
-                                            connect=self.connect))
+        task = asyncio.create_task(meet.visit(f.service,self.api,self.lobby,f.invite,meet.Floor()))
         async with asyncio.timeout(10):
             try:
                 # A revoked start also consumes the close receipt through
@@ -141,137 +140,23 @@ class Visit(IsolatedAsyncioTestCase):
         self.change(present=False)
         async with self.connected() as (q, audio):
             first = await self.feed.updates.get()
-            self.assertEqual(set(first), {"name","portrait","motion","speaking","sequence","deck","expires","camera_order"})
+            self.assertEqual(set(first), {"name","portrait","motion","sequence","deck","expires","camera_order"})
             self.assertEqual(first["portrait"],"")
             await self.demonstrate(q,"start_camera",{"camera":True})
             first=await self.feed.updates.get()
             self.assertEqual(first["portrait"],self.opts["portrait"])
-            self.assertFalse(first["speaking"])
+            self.assertEqual(first["motion"],"portrait")
             self.assertLessEqual(first["expires"], int((time.time()+3)*1000))
             await q.put(SimpleNamespace(type="session.output_audio.delta",delta=receipts.FRAME))
-            self.assertTrue((await self.feed.updates.get())["speaking"])
+            later=await self.feed.updates.get()
+            self.assertEqual(later["portrait"],first["portrait"])
+            self.assertEqual(later["motion"],"portrait")
+            self.assertFalse(set(later)&{"levels","heard_at","gesture","camera","speaking"})
             self.change(camera=False,present=False)
             await self.feed.done.wait()
             await q.put(SimpleNamespace(type="session.output_audio.delta",delta=receipts.FRAME))
             await audio.wait_frames(2)
             self.assertEqual(audio.frames,[receipts.FRAME]*2)
-
-    def test_playout_uses_the_current_sound_at_different_volumes(self):
-        from math import pi, sin
-        from struct import pack
-
-        pose = meet.cloud_meet_stage.speech_pose
-        self.assertEqual(pose(b""), 0)
-        self.assertEqual(pose(bytes(2400)), 0)
-        # Two simultaneous tones approximate three different vowel sounds.
-        for want, low, high, mix in ((1,260,910,.33), (2,260,2420,.28), (3,750,1450,.44)):
-            for gain in (1400,9200):
-                samples = (sin(2*pi*low*i/24000) + mix*sin(2*pi*high*i/24000) for i in range(1200))
-                pcm = pack("<1200h", *(round(s*gain) for s in samples))
-                self.assertEqual(pose(pcm), want)
-                self.assertEqual(pose(bytes(2400)), 0)
-
-    def test_refreshes_keep_the_time_of_the_participants_turn(self):
-        stage = meet.cloud_meet_stage.Stage(None,None,None)
-        stage.visible = stage.articulated = True
-        elapsed = 0
-        clock = SimpleNamespace(monotonic=lambda:10+elapsed, time=lambda:200+elapsed)
-        with patch.object(meet.cloud_meet_stage,"time",clock):
-            self.assertEqual(stage._heard_at(),0)
-            stage.listening()
-            for elapsed in (.5, 1, 3):
-                self.assertEqual(stage._heard_at(),200000)
-            stage.listening()
-            self.assertEqual(stage._heard_at(),203000)
-            stage.show_camera(False,"stop")
-            self.assertEqual(stage._heard_at(),0)
-
-    def test_each_visible_camera_notices_a_turn_once_and_clears_it_on_stop(self):
-        left, right = [meet.cloud_meet_stage.Stage(None,None,None) for _ in range(2)]
-        clock = SimpleNamespace(monotonic=lambda:10)
-        with patch.object(meet.cloud_meet_stage,"time",clock):
-            for stage in (left,right):
-                stage.listening()
-                self.assertEqual(stage.attending_until,0)
-                stage.camera = stage.articulated = stage.visible = True
-                stage.ack_until = 20
-            left.listening()
-            self.assertTrue(left.changed.is_set())
-            self.assertEqual(right.attending_until,0)
-            left.changed.clear()
-            clock.monotonic = lambda:10.5
-            left.listening()
-            self.assertFalse(left.changed.is_set())
-            self.assertGreater(left.attending_until,11.8)
-            clock.monotonic = lambda:12
-            left.listening()
-            self.assertTrue(left.changed.is_set())
-            right.listening()
-            until = left.attending_until
-            left.show_camera(True,"gesture",2)
-            self.assertEqual(left.attending_until,until)
-            self.assertTrue(left.articulated)
-            left.show_camera(False,"only-left")
-            self.assertEqual(left.attending_until,0)
-            self.assertGreater(right.attending_until,12)
-            right.stop()
-            self.assertEqual(right.attending_until,0)
-
-    def test_pcm_uses_the_queue_not_the_quiet_tail_and_never_replays_on_stop(self):
-        stage = meet.cloud_meet_stage.Stage(None, None, None)
-        clock = SimpleNamespace(monotonic=lambda:10, time=lambda:100)
-        frame = b"".join(value.to_bytes(2,"little",signed=True)*1200
-                         for value in (327, -328, 1638, -1639, 4587, -4588))
-        with patch.object(meet.cloud_meet_stage,"time",clock):
-            stage.played(10.48,frame)
-            self.assertFalse(stage.levels)
-            stage.camera = stage.articulated = stage.visible = True
-            stage.ack_until = 20
-            stage.played(10.48,frame)
-            stage.show_camera(True,"cue",3)
-            self.assertEqual(stage.gesture,3)
-            stage.played(10.78,frame)
-            levels = stage._upcoming(103)
-            self.assertEqual(levels[:7],[[100000+i*50,n] for i,n in enumerate([0,1,1,2,2,3,0])])
-            self.assertTrue(all(at<=100500 for at,_ in levels))
-            self.assertEqual(stage._upcoming(100.12),levels[:3])
-            stage.stop()
-            stage.played(11.08,frame)
-            self.assertFalse(stage.levels)
-
-    async def test_only_played_audio_drives_levels_under_the_same_authorized_lease(self):
-        def sheet(key):
-            return {"portrait":key,"articulation":f"/motion/{key}-articulation.webm"}
-        with patch.object(call_media,"motion",side_effect=sheet):
-            self.change()
-            async with self.connected() as (q, audio):
-                self.assertFalse((await self.feed.updates.get())["motion"])
-                await self.demonstrate(q,"start_camera",{"camera":True})
-                first = await self.feed.updates.get()
-                self.assertEqual((first["motion"], first["levels"]), ("articulation", []))
-                # Four 50 ms slices plus a burst queued ahead of playout.
-                frame = b"".join(value.to_bytes(2,"little",signed=True)*1200
-                                 for value in (0, -400, 1800, -5100))
-                chunk = b64encode(frame).decode()
-                for _ in range(7):
-                    await q.put(SimpleNamespace(type="session.output_audio.delta",delta=chunk))
-                packet = await self.feed.updates.get()
-                self.assertEqual(set(packet), set(first))
-                self.assertTrue(packet["levels"])
-                self.assertTrue(all(at<packet["expires"] and 0<=level<=3 for at,level in packet["levels"]))
-                later = await self.feed.updates.get()
-                self.assertEqual(later["expires"],packet["expires"])
-                self.assertLessEqual(len(later["levels"]),13)
-                # Camera ticks and audio deliveries have independent clocks.
-                await audio.wait_frames(7)
-                self.assertLess(time.time()*1000, packet["expires"])
-                self.assertEqual(audio.frames,[chunk]*7)
-                self.change(camera=False)
-                while (off := await self.feed.updates.get())["portrait"]:
-                    self.assertLessEqual(len(off["levels"]),13)
-                self.assertNotIn("levels",off)
-                self.assertFalse(off["motion"])
-                self.assertNotIn("levels",await self.feed.updates.get())
 
     async def test_only_active_visit_sends_a_committed_deck_and_permission_stops_it(self):
         async with self.connected() as (q, _):
@@ -296,12 +181,7 @@ class Visit(IsolatedAsyncioTestCase):
     async def test_two_agents_in_one_room_keep_independent_cameras_and_material(self):
         await self._two_agents()
 
-    async def test_gestures_follow_separate_cameras_during_concurrent_presentations(self):
-        with patch.dict(os.environ,STUDIO_ARTICULATED_PORTRAITS="p01,p02,p03,p04"):
-            self.change()
-            await self._two_agents(("glance","focus"))
-
-    async def _two_agents(self, gestures=()):
+    async def _two_agents(self):
         from dataclasses import replace
         f = self.f
         second = replace(f.invite, actor="coordinator", address="second@example.invalid")
@@ -341,8 +221,7 @@ class Visit(IsolatedAsyncioTestCase):
         async with asyncio.timeout(15):
             try:
                 for i,invite in enumerate((f.invite,second)):
-                    task = asyncio.create_task(meet.visit(f.service,self.api,self.lobby,invite,
-                                                          floor, connect=self.connect))
+                    task = asyncio.create_task(meet.visit(f.service,self.api,self.lobby,invite,floor))
                     tasks.append(task)
                     waiter = asyncio.create_task(f.started.get())
                     done,_ = await asyncio.wait([task,waiter],return_when=asyncio.FIRST_COMPLETED)
@@ -359,20 +238,18 @@ class Visit(IsolatedAsyncioTestCase):
                 # The same model-side call IDs are local to each visit.
                 for i,show in enumerate((self.deck,brief)):
                     camera = {"camera": True}
-                    if gestures:
-                        camera["gesture"] = gestures[i]
                     for ref,payload in (("start_camera",camera),("show_steps",show)):
                         reply = await self.demonstrate(sessions[i],ref,payload)
                         self.assertEqual(reply["visual_order"],1)
                 one,two = await asyncio.gather(expect(0,left,self.deck),expect(1,right,brief))
                 self.assertNotEqual(one["name"],two["name"])
-                self.assertEqual((one.get("gesture"),two.get("gesture")), (2,6) if gestures else (None,None))
+                self.assertEqual((one["motion"],two["motion"]),("portrait","portrait"))
                 self.assertNotIn("blue line",str(one))
                 self.assertNotIn("axes",str(two))
                 self.change(camera=False)
                 hidden, active = await asyncio.gather(expect(0,"",self.deck),expect(1,right,brief))
-                self.assertNotIn("gesture",hidden)
-                self.assertEqual(active.get("gesture"),6 if gestures else None)
+                self.assertFalse(hidden["motion"])
+                self.assertEqual(active["motion"],"portrait")
                 tasks[0].cancel(meet._DEPART)
                 with self.assertRaises(asyncio.CancelledError):
                     await tasks[0]

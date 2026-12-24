@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 from studio import agent_arrival as wire, agent_live_sdk, client_live, cloud_meet
 from studio import cloud_operator_live as gateway, cloud_voice, org_arrivals, org_attendance
 from studio.agent_store import digest
-from tests import test_live_connection as fixture, test_org_attendance
+from tests import test_live_connection as fixture, meet_fixtures
 
 
 class Authority(TestCase):
@@ -156,7 +156,7 @@ class Authority(TestCase):
 
     def blocked_meeting(self, change):
         c = self.call
-        invite = test_org_attendance.event("coordinator",c.clock)
+        invite = meet_fixtures.event("coordinator",c.clock)
         with self.f.db() as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
                 VALUES(?,'email','agentmail',?,?,'fixture',?)""",(invite.actor,invite.actor,invite.address,c.clock))

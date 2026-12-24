@@ -390,7 +390,6 @@ class Evidence(TestCase):
             self.assertTrue(org_reviews._evidence(db,f.AUTHOR)["reassessment"])
 
     def test_followup_lookup_binds_only_selected_note_ids_to_the_assignment(self):
-        from studio import cloud_turn
         with self.write() as db:
             owner=store.member(db,"coordinator")
             def remember(title):
@@ -401,7 +400,7 @@ class Evidence(TestCase):
             context["memory"]=[dict(id=original)]
             turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
                     VALUES(?,1,?,?,'fixture','completed')""",(f.AUTHOR,f.NOW,f.NOW+60)).lastrowid
-            cloud_turn.stage(db,store.member(db,f.AUTHOR),turn,f.NOW,context,dict(task=LOCAL),
+            org_sessions.stage(db,store.member(db,f.AUTHOR),turn,f.NOW,context,LOCAL,
                              trace=[("note",looked_up,"full"),("note",original,"full"),("event",unseen,"full")])
             row=db.execute("SELECT * FROM org_sessions WHERE turn=?",(turn,)).fetchone()
             self.assertCountEqual(org_sessions.references(db,row),[original,looked_up])

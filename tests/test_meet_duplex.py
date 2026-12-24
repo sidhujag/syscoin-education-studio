@@ -7,7 +7,7 @@ from unittest.mock import patch
 from studio import cloud_live_chat, cloud_meet as meet, cloud_operator_live, cloud_voice as voice
 from studio import org_attendance
 from tests import test_agent_cross_provider as workers, test_agent_live_sdk as sdk
-from tests import test_live_connection as connection, test_meet_receipts, test_org_attendance
+from tests import test_live_connection as connection, test_meet_receipts, meet_fixtures
 
 
 def timers():
@@ -31,10 +31,10 @@ class Duplex(TestCase):
         p.setUp()
         self.service = p.call.service
 
-    def test_private_start_has_recent_chat_and_quiet_update_carries_new_message_once(self):
+    def test_private_start_does_not_export_history_and_quiet_update_carries_new_message_once(self):
         p = self.peer
         p.open()
-        self.assertIn(workers.QUESTION, str(p.posts))
+        self.assertNotIn(workers.QUESTION, str(p.posts))
         fresh = "What do we need from the graphics team?"
         event = p.ask(fresh)
         self.assertNotIn(fresh, str(p.posts))
@@ -67,7 +67,7 @@ class Duplex(TestCase):
         p.server_event = sdk.event("session.started", session=session)
         p.terminal = sdk.event("session.closed", reason="close_requested", session=session, usage={"seconds":9})
         service, actor, bot = self.service, "coordinator", "bot_synthetic"
-        invite = test_org_attendance.event(actor, p.call.clock)
+        invite = meet_fixtures.event(actor, p.call.clock)
         with p.f.db() as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
                 VALUES(?,'email','agentmail',?,?,'fixture',?)""", (actor, actor, invite.address, p.call.clock))

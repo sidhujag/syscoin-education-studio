@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from tests.tool_signatures import sign_release
 from studio import agent_synthesis, agent_tools as tools, agent_wasm as wasm, org_store as store
+from tests import seeded_roster
 
 
 TRAIN = [{"input": "one|first{alpha} x", "output": "alpha"},
@@ -305,7 +306,7 @@ class Registry(TestCase):
 
     def test_public_tool_pins_require_live_members_and_private_backups_do_not_copy_studio(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "workspace.db"
-        store.init(path, NOW)
+        seeded_roster.init(path, NOW)
         with store.database(path, write=True) as db:
             record = tools.synthesize(db, "auxpow", "fixture", TRAIN, **self.request("build"))
             key = record["id"]
@@ -342,7 +343,7 @@ class Registry(TestCase):
         key, v = self.candidate()
         data = dict(tool=tools.publish(self.db, "maker", key, v))
         path = Path(self.enterContext(TemporaryDirectory())) / "team.db"
-        store.init(path, NOW)
+        seeded_roster.init(path, NOW)
         studio = connector.Studio(path, "auxpow", clock=lambda: NOW)
         person = SimpleNamespace(identity="local-agent")
         binding = studio.authorize(person, kinds=["tool"], expires=NOW+10)

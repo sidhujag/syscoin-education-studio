@@ -212,5 +212,6 @@ class Voice(TestCase):
                     v.start()
                     v.work(typed=typed)
                     self.assertNotIn(FIELD, str(v.r.model.call_args))
+                    self.assertEqual(v.r.model.call_count,2 if typed else 1)
                 finally:
                     v.doCleanups()

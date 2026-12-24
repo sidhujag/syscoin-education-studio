@@ -8,7 +8,7 @@ from unittest.mock import patch
 from studio import agent_inference as ai, org_peers, org_shared_work, org_store
 from studio.agent_peers import Client
 from tests import test_agent_initiative as personal, test_agent_supervision as supervisor
-from tests import test_peer_records as records, test_peer_turns_formed as hosted
+from tests import test_peer_records as records
 
 
 def decision(step, body, member="", target=1):
@@ -788,7 +788,7 @@ class Supervised(TestCase):
     status = supervisor.Supervision.status
 
     def branch(self):
-        from tests.test_org_formation import place
+        from tests.independent_fixtures import place
         self.p.submit("Mika")
         def appoint(packet):
             ids = {r["name"]:r["application"] for r in packet["applications"]}
@@ -856,151 +856,3 @@ class Supervised(TestCase):
 
 def step(kind, body, member="", target=1):
     return dict(kind=kind,target=target,title="",body=body,detail=member)
-
-
-class Hosted(TestCase):
-    ordinary = hosted.FormedTurns.ordinary
-    board = hosted.FormedTurns.board
-
-    def setUp(self):
-        hosted.FormedTurns.setUp(self)
-        hosted.FormedTurns.form(self)
-
-    def task(self, target=1):
-        with org_store.database(self.f.path) as db:
-            row = org_peers.owner(db,self.f.now,before=target+1,limit=1)["records"][0]
-            self.assertEqual(row["id"],target)
-            return row["task"]
-
-    def post(self, actor, item):
-        with org_store.database(self.f.path,write=True) as db:
-            return org_peers.publish(db,actor,self.f.now,org_peers.grant(db,actor,self.f.now),
-                                     "extra-"+str(item["title"]).replace(" ","-"),item)
-
-    def test_manager_question_author_reply_then_duplicate_or_reopen(self):
-        self.ordinary("rpc",peer=hosted.NEED)
-        packet = self.ordinary("coordinator",peer=step("question","Does this differ from the last case?"))
-        self.assertNotIn("stamp",str(packet["peer_board"]))
-        self.assertEqual(self.task()["state"],"question")
-        self.f.restart()
-        packet = self.ordinary("rpc",peer=step("answer","It repeats the earlier example."))
-        self.assertIn("Does this differ",str(packet["peer_board"]))
-        self.ordinary("coordinator",peer=step("duplicate","We already covered this in the first check."))
-        self.assertEqual(self.task()["state"],"duplicate")
-        self.ordinary("coordinator",peer=step("useful","A new client version makes this worth checking."))
-        self.assertEqual(self.task()["state"],"open")
-        self.assertEqual(self.f.usage()["calls"],5)
-        self.assertFalse(self.f.tick(after=10))
-
-    def test_manager_invites_worker_without_changing_role_or_forcing_acceptance(self):
-        self.ordinary("rpc",peer=hosted.NEED)
-        role = self.f.one("SELECT role FROM org_members WHERE id='engineering-tools'")[0]
-        packet = self.ordinary("engineering",peer=step("offer","Would you test a parser too?","engineering-tools"))
-        self.assertIn("engineering-tools",packet["peer_board"]["people"])
-        self.assertEqual(self.task()["state"],"offered")
-        for n in range(17):
-            self.post("rpc",dict(kind="record",title=f"Churn {n}",body="Different subject."))
-        packet = self.ordinary("engineering-tools")
-        self.assertIn("Would you test",str(packet["peer_board"]["recent"][0]))
-        self.assertEqual(self.task()["state"],"offered")
-        self.ordinary("engineering-tools",peer=step("decline","My earlier test is still running."))
-        self.assertEqual(self.task()["commitments"][0]["state"],"declined")
-        self.assertEqual(role,self.f.one("SELECT role FROM org_members WHERE id='engineering-tools'")[0])
-        self.assertEqual(self.f.usage()["calls"],4)
-
-    def test_interest_is_not_an_appointment_and_review_is_never_automatic(self):
-        self.ordinary("rpc",peer=hosted.NEED)
-        self.ordinary("engineering-tools",peer=step("interest","I can also try release communications."))
-        self.assertEqual(self.task()["commitments"][0]["state"],"interested")
-        self.ordinary("engineering-tools",peer=step("volunteer","I have time to compare these."))
-        self.ordinary("engineering-tools",peer=step("submit","Both receipts use event 512."))
-        packet = self.ordinary("coordinator")
-        self.assertIn("release communications",str(packet["peer_board"]))
-        self.assertEqual(self.task()["state"],"submitted")
-        self.ordinary("engineering",peer=step("changes","Record the second client's version.","engineering-tools"))
-        packet = self.ordinary("engineering-tools",peer=step("submit","Both agree on v3 with event 512."))
-        self.assertIn("second client's version",str(packet["peer_board"]))
-        self.ordinary("coordinator",peer=step("approve","Both receipts and versions now match.","engineering-tools"))
-        self.assertEqual(self.task()["state"],"approved")
-        self.assertEqual(self.f.usage()["calls"],8)
-
-    def test_superseded_task_choice_cannot_cancel_an_unrelated_handoff(self):
-        self.ordinary("rpc",peer=hosted.NEED)
-        def supersede():
-            with org_store.database(self.f.path,write=True) as db:
-                page = org_peers.summary(db,"engineering",self.f.now)
-                org_peers.task(db,"engineering",self.f.now,page["grant"],"pause",1,"revise",
-                               page["records"][0]["task"]["stamp"],"Clarify the version first.")
-        self.ordinary("engineering-tools",peer=step("volunteer","I have spare time this week."),
-                      during=supersede,messages=[hosted.fixture.mail("engineering")])
-        self.assertEqual(self.task()["state"],"revise")
-        self.assertEqual(self.task()["commitments"],[])
-        self.assertEqual(self.f.one("SELECT count(*) FROM org_events WHERE title='Peer post held'")[0],1)
-        self.assertEqual(self.f.one("SELECT peer_id FROM org_events WHERE kind='handoff'")[0],"engineering")
-        self.assertEqual(self.f.usage()["calls"],2)
-
-    def test_team_task_text_cannot_be_shared_studio_wide(self):
-        self.post("rpc",records.need(audience="team"))
-        secret = "Violet labels require a delayed release."
-        self.ordinary("engineering-tools",peer=step("volunteer",secret))
-        self.assertEqual(self.task()["state"],"working")
-        packet = self.ordinary("coordinator",peer=dict(hosted.NEED,body=secret))
-        self.assertIn(secret,str(packet["peer_board"]))
-        self.assertEqual(len(self.board()),1)
-        self.assertEqual(self.f.one("SELECT count(*) FROM org_events WHERE title='Peer post held'")[0],1)
-
-    def test_accepted_work_history_is_not_a_mixed_hosted_prompt(self):
-        self.post("rpc", records.need(audience="team"))
-        actor = "engineering-tools"
-        note = "Private amber sample needs a second comparison."
-        submission = "Two sapphire markers were absent from the trace."
-        revision = "Private violet fixtures need another version."
-        def direct(who, action, body, member=""):
-            with org_store.database(self.f.path, write=True) as db:
-                page = org_peers.summary(db, who, self.f.now)
-                task = next(r["task"] for r in page["records"] if r["id"] == 1)
-                org_peers.task(db, who, self.f.now, page["grant"], action, 1, action,
-                               task["stamp"], body, member)
-        def mine():
-            with org_store.database(self.f.path) as db:
-                task = org_peers.summary(db, actor, self.f.now)["records"][0]["task"]
-                return next(c for c in task["commitments"] if c["member"] == actor)
-
-        direct("engineering", "offer", note, actor)
-        direct(actor, "accept", "I can check the sample.")
-        self.assertEqual(mine()["assignment_note"], note)
-        prompt = self.ordinary(actor)["peer_board"]
-        self.assertNotIn(note, str(prompt))
-        self.assertNotIn("accepted_id", str(prompt))
-        self.assertNotIn("assignment_note", str(prompt))
-        direct(actor, "submit", submission)
-        direct("engineering", "changes", revision, actor)
-        self.assertEqual(mine()["previous_submission"]["body"], submission)
-        prompt = self.ordinary(actor, peer=dict(hosted.NEED, body=revision))["peer_board"]
-        self.assertIn(revision, str(prompt))
-        self.assertNotIn(note, str(prompt))
-        self.assertNotIn(submission, str(prompt))
-        self.assertNotIn("previous_submission", str(prompt))
-        self.assertEqual(len(self.board()), 1)  # Existing private-copy guard still applies.
-        self.assertEqual(self.f.one("SELECT count(*) FROM org_events WHERE title='Peer post held'")[0], 1)
-
-    def test_oversight_can_ask_the_author_but_cannot_contribute_or_relay(self):
-        self.post("rpc",records.need(audience="team"))
-        packet = self.ordinary("coordinator",peer=dict(hosted.NOTE,target=1))
-        row = packet["peer_board"]["recent"][0]
-        self.assertTrue(row["oversight"])
-        self.assertNotIn("volunteer",row["task"]["offers"])
-        self.assertEqual(len(self.board()),1)
-        self.ordinary("coordinator",peer=step("question","Do you have a second trace?"))
-        self.assertEqual(self.task()["state"],"question")
-        self.assertEqual(self.f.one("SELECT count(*) FROM org_events WHERE title='Peer post held'")[0],1)
-
-    def test_only_explicitly_shared_direction_may_be_title(self):
-        goal = "Check public release notes"
-        self.f.update("UPDATE org_control SET goal=?",goal)
-        self.ordinary("rpc",peer=dict(hosted.NEED,title=goal))
-        self.assertEqual(self.board(),[])
-        with org_store.database(self.f.path,write=True) as db:
-            org_shared_work.change(db,self.f.now,goal,True)
-        self.ordinary("rpc",peer=dict(hosted.NEED,title=goal))
-        self.assertEqual(self.board()[0]["title"],goal)

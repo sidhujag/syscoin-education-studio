@@ -187,7 +187,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         stream = cloud_operator_live._Stream(None,self.events.get,self.commands.put,None,None)
         stream.started = True
         stage = cloud_meet_stage.Stage(None,None,None)
-        stage.camera, stage.ack_until = True, time.monotonic()+30
+        stage.camera, stage.live, stage.ack_until = True, True, time.monotonic()+30
         peer, batches, observed = Peer(), [], []
         def record(batch):
             self.assertNotIn("lines",batch)

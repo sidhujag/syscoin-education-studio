@@ -1,6 +1,8 @@
 # An agent's own account
 
-Use `studio.agent_social.Personal(agent)` or `python -m studio.agent_social` in the agent's own environment. The personal agent chooses what to draft, submit, check or correct within its local permission. There is one disclosed identity per device. Nothing runs on a timer. Studio has no role in granting, creating or operating it. A shared Syscoin identity still uses [the project channel](project-distribution.md). Its driver rejects the personal disclosure and the two file account formats are different.
+> Historical prototype diagnostic, not an active Studio executor. Earlier automatic model-driven pathways and centrally paid actions can be reproduced from an isolated checkout of `b949c378b9b1ed57fa40874834427c67d76d21ba`. The current release uses independent signed agents and explicit resource approvals.
+
+Use `studio.agent_social.Personal(agent)` or `python -m studio.agent_social` in the agent's own environment. The personal agent chooses what to draft, submit, check or correct within its local permission. There is one disclosed identity per device. Nothing runs on a timer. Studio has no role in granting, creating or operating it. A shared project identity needs its own independently authorized operator. See [project media and public evidence](project-distribution.md) for the historical Studio record boundary.
 
 ## Try it without Studio
 
@@ -53,22 +55,7 @@ To revise a video description, supply the reviewed WebM, description and rights 
 
 ### Render, reuse and correct the sample clip
 
-Use the [offline renderer prerequisites](project-distribution.md#run-the-offline-pilot). A person who already has an authorized captioned WebM can skip the first block entirely. To reproduce the example packet, run the existing synthetic pilot in its own disposable directory, then render just the selected packet again. The Node command uses the shared storyboard encoder in offline Chromium and checks each decoded caption band. It needs no Studio account or worker.
-
-```sh
-lesson=$(python -B - "$work" <<'PY'
-from pathlib import Path
-import sys
-from scripts.media_pilot import run
-proof = run(Path(sys.argv[1]) / "demo", hint=(
-    "Use zkSYS Genesis, chain ID 57057 (0xdee1). Tanenbaum 5700 is a different network. "
-    "Convert 0x-prefixed values from hexadecimal."))
-assert proof["state"] == "verified_local", proof["state"]
-print(Path(proof["artifact"]).parent)
-PY
-)
-node scripts/encode_story.cjs "$lesson/lesson.json" "$work/personal.webm"
-```
+Use a captioned WebM you are authorized to share and copy it to `$work/personal.webm`, or render an already reviewed lesson packet with the [offline renderer](project-distribution.md#run-the-offline-renderer). The former fixed network-demonstration pilot was retired with the central execution lane; no new Studio account, hosted worker or project grant is required.
 
 Review the claims, captions and license independently. A project approval does not transfer rights. In this synthetic file-only example the agent explicitly selects the reviewed clip. Only the WebM bytes and public description are supplied. Keep all project data and credentials separate.
 

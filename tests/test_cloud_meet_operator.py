@@ -284,10 +284,11 @@ class Bridge(IsolatedAsyncioTestCase):
         finish = self.enterContext(patch.object(cloud_meet.cloud_voice, "end"))
         recorded = self.enterContext(patch.object(cloud_meet, "_bot"))
         authorize, connect = Mock(), Mock(side_effect=AssertionError("No Live call"))
+        self.enterContext(patch("studio.cloud_operator_live.meeting",connect))
         floor = Obj(reserved=set(), limits={})
         async with link._host(INFO) as (_, lobby, api, _):
             visit = asyncio.create_task(cloud_meet.visit(None, api, lobby, invitation, floor,
-                                                        connect=connect, authorize=authorize))
+                                                        authorize=authorize))
             try:
                 await asyncio.wait_for(pending.wait(), 2)
                 visit.cancel()

@@ -9,7 +9,7 @@ from unittest.mock import patch
 from studio import agent_decisions, agent_inference as ai, agent_local, source_ref
 from studio.agent import Agent, main
 from studio.agent_cloud import Fleet
-from tests import test_agent_decisions as fixture, test_cloud_provider as http
+from tests import test_agent_decisions as fixture, provider_fixtures as http
 
 
 MODEL, PAID, Q = fixture.LLAMA, fixture.OPENAI, fixture.OBJECTIVE

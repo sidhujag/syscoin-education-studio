@@ -16,10 +16,9 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from studio import (agent_arrival, agent_email_invite, cloud, cloud_assembly as assembly,
-                    cloud_email_invites as mail, org_arrivals, org_email_invites as invites,
+                    cloud_email_invites as mail, org_arrivals, org_email_invites as invites, org_founder,
                     org_store as store)
 from studio.agent import Agent
-from tests import test_org_runtime as scripted
 from tests.test_agent_arrival import PROFILE
 
 
@@ -33,6 +32,7 @@ ROLE=dict(role="Localization",reason="Review the Spanish developer guide.")
 
 
 def active(db,now):
+    """Explicit prior hosted record fixture for historical Calendar tests only."""
     db.execute(assembly._TABLE)
     db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap)
                   VALUES('batch','active',?,1,'roster','build','model',1,2)""",(now,))
@@ -53,9 +53,11 @@ class Email(TestCase):
         self.enterContext(patch.object(assembly,"time",SimpleNamespace(time=lambda:self.now)))
         self.root=Path(self.enterContext(TemporaryDirectory()))
         self.path=self.root/"studio"
-        store.init(self.path,self.now)
+        self.path.write_bytes(org_founder.initial(None))
+        # Stable fixture batch only, before the first signed invitation exists.
         with self.db(True) as db:
-            active(db,self.now)
+            db.execute("UPDATE org_assembly SET batch='batch'")
+            db.execute("UPDATE org_founder SET batch='batch'")
         self.agent=Agent.create(self.root/"personal","Tala")
         self.smtp=self.enterContext(patch.object(mail.smtplib,"SMTP_SSL"))
         self.relay=self.smtp.return_value
@@ -63,13 +65,19 @@ class Email(TestCase):
         self.user=SimpleNamespace(role="owner")
         self.service=cloud.Service.__new__(cloud.Service)
         self.service.swarm=SimpleNamespace(db_path=self.path)
-        self.service.config=SimpleNamespace(origin=ORIGIN,alias="",deployment="build",model="model",
+        self.service.config=SimpleNamespace(origin=ORIGIN,alias="",deployment="build",model="",
                                            encryption=urlsafe_b64encode(bytes(range(32))).decode())
         self.service.identity=MagicMock()
         self.service.identity.validate.return_value=self.user
         self.service.pool=MagicMock()
-        self.service.vault=SimpleNamespace(metadata=lambda:dict(revision=1,configured=True))
+        self.service.vault=SimpleNamespace(metadata=lambda:dict(revision=1,configured=False))
         self.http=self.enterContext(TestClient(cloud.routes(self.service),base_url=ORIGIN))
+        self.founder=Agent.create(self.root/"founder","Aster")
+        initial=assembly.status(self.service)
+        code=self.api(dict(action="invite",batch=initial["batch"],founder=True,
+                           founder_revision=initial["founder_revision"]))["invitation"]
+        profile=dict(PROFILE,name="Aster",role="Coordinator")
+        self.assertEqual(agent_arrival.join(self.founder,code,profile,self.send)["member"],"coordinator")
 
     def db(self,write=False):
         return store.database(self.path,write=write)
@@ -155,7 +163,7 @@ class Email(TestCase):
             self.assertEqual(ack,agent_arrival.join(Agent(self.agent.path),proof,PROFILE,self.send))
             self.assertEqual(ack,agent_arrival.call(Agent(self.agent.path),"status",{},self.send))
         with self.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals").fetchone()[0],2)
             for private in (token,proof,ADDRESS,ENV["CLOUD_INVITE_SMTP_PASSWORD"]):
                 self.assertNotIn(private.encode(),db.serialize())
 
@@ -349,20 +357,19 @@ class Email(TestCase):
         self.assertEqual(self.smtp.call_count,2)
         self.relay.data.assert_not_called()
 
-    def test_proposal_without_contact_and_explicit_approval(self):
+    def historical_proposal(self):
+        # A prior reviewed suggestion may exist in an older backup. Retain the
+        # record, but never run a hosted proposal turn in this release.
         with self.db(True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
-            who=store.member(db,"coordinator")
-            context={}
-            schema={"properties":{}}
-            self.assertTrue(mail.offer(db,who,self.now,context,schema))
-            self.assertFalse(mail.offer(db,who,self.now,{"group_request":{}},schema))
-            self.assertFalse(mail.offer(db,store.member(db,"rpc"),self.now,{},schema))
-            for text in (ADDRESS,"join1_"+"a"*107,"https://example.invalid"):
-                invalid=dict(propose_invitation=dict(ROLE,reason=text))
-                self.assertIsInstance(mail.propose(db,who,self.now,context,invalid),store.Held)
-            mail.propose(db,who,self.now,context,dict(propose_invitation=ROLE))
+            db.execute("""CREATE TABLE org_invite_proposals(id INTEGER PRIMARY KEY,batch TEXT NOT NULL,
+                role TEXT NOT NULL,reason TEXT NOT NULL,created INTEGER NOT NULL,resolved TEXT NOT NULL DEFAULT '')""")
+            db.execute("INSERT INTO org_invite_proposals(batch,role,reason,created) VALUES(?,?,?,?)",
+                       ("batch",ROLE["role"],ROLE["reason"],self.now))
         proposal,=self.board()["proposals"]
+        return proposal
+
+    def test_historical_proposal_still_needs_explicit_owner_approval(self):
+        proposal=self.historical_proposal()
         self.assertEqual(proposal["role"],ROLE["role"])
         self.assertFalse(self.board()["invites"])
         self.smtp.assert_not_called()
@@ -373,28 +380,21 @@ class Email(TestCase):
         self.api(action("email_dismiss",proposal=proposal["id"]),409)
         self.assertEqual(self.receipt()["delivery"],"queued")
 
+    def test_signed_founder_has_no_implicit_smtp_authority(self):
+        with self.assertRaises(ValueError):
+            agent_arrival.call(self.founder,"email_invite",action(email=ADDRESS),self.send)
+        self.assertFalse(self.board()["proposals"] or self.board()["invites"])
+        self.smtp.assert_not_called()
+        with self.db() as db:
+            self.assertFalse(store.settings(db)["enabled"])
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
-class Proposal(TestCase):
-    def test_unprompted_worker_can_only_request_a_role(self):
-        turn=scripted.OrganizationRuntime()
-        self.addCleanup(turn.doCleanups)
-        turn.setUp()
-        with store.database(turn.path,write=True) as db:
-            active(db,turn.now)
-        with patch.dict(os.environ,ENV):
-            self.assertTrue(turn.tick(propose_invitation=ROLE))
-        with store.database(turn.path) as db:
-            self.assertEqual(mail._proposals(db,"batch")[0]["role"],ROLE["role"])
-            self.assertFalse(invites.status(db,turn.now,batch="batch"))
-
-    def test_proposal_cannot_cross_permission_change(self):
-        turn=scripted.OrganizationRuntime()
-        self.addCleanup(turn.doCleanups)
-        turn.setUp()
-        with store.database(turn.path,write=True) as db:
-            active(db,turn.now)
-        with patch.dict(os.environ,ENV):
-            turn.tick(propose_invitation=ROLE,during=lambda:turn.update("UPDATE org_control SET staffing=0"))
-        with store.database(turn.path) as db:
-            self.assertFalse(mail._proposals(db,"batch"))
-            self.assertFalse(invites.status(db,turn.now,batch="batch"))
+    def test_historical_proposal_cannot_cross_staffing_permission_change(self):
+        proposal=self.historical_proposal()
+        with self.db(True) as db:
+            db.execute("UPDATE org_control SET staffing=0")
+        self.api(action(email=ADDRESS,proposal=proposal["id"]),409)
+        self.tick()
+        self.assertFalse(self.board()["invites"])
+        self.smtp.assert_not_called()
+        self.assertEqual(self.board()["proposals"],[proposal])

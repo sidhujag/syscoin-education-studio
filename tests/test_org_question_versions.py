@@ -19,7 +19,7 @@ class QuestionVersions(unittest.TestCase):
     def batch(self,start,count):
         self.f.now+=21605
         items=[post(start+i,at=self.f.now-i,text=support.QUESTION) for i in range(count)]
-        self.assertTrue(self.p.tick(X_ME,mentions(*items)))
+        self.assertTrue(self.p.record_mentions(mentions(*items)))
         self.p.restart()
 
     def test_new_arrival_shifts_a_confirmed_question_even_with_three_pages(self):

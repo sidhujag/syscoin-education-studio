@@ -23,7 +23,6 @@ from . import (cloud_calendar, cloud_live_chat, cloud_live_screen, cloud_meet_st
                org_attendance, org_invited, org_meet_chat, org_store as store, org_voice_access)
 from .attendee import Attendee, participants
 from . import client_live, cloud_meet_handoff
-from .client_live import meeting_sdk as sdk
 
 LOG=logging.getLogger(__name__)
 _DEPART=object()
@@ -873,13 +872,10 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 sent=allowed and forwarded.play(floor,actor,frame)
                 silent=allowed and not sent and not forwarded.muted and not any(frame)
                 if sent:
-                    until=floor.until
                     chunk=event.delta if pcm is None else b64encode(frame).decode()
                     await socket.send(json.dumps(dict(bot_id=bot,trigger="realtime_audio.bot_output",
                         data=dict(chunk=chunk,sample_rate=24000)),separators=(",",":")))
                     last_output=time.monotonic()
-                    if stage:
-                        stage.played(until,frame)
                     if not announced and not queue.full():
                         queue.put_nowait((dict(lines=[],tools=[],speaking=True),()))
                         announced=True
@@ -911,8 +907,6 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     last_input=time.monotonic()
                     floor.opened=True
                     forwarded.heard(event.start_ms,event.end_ms)
-                    if stage:
-                        stage.listening()
                 elif (waiting
                       or not forwarded.includes(event.start_ms,event.end_ms) or (draining and event.end_ms>played_end)):
                     if not draining and not forwarded.muted and (
@@ -1009,7 +1003,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     leaving.set()
                     continue
                 if stage and not draining and "agent_camera" in result:
-                    stage.show_camera(result["agent_camera"],result["agent_camera_id"],result.get("agent_gesture"))
+                    stage.show_camera(result["agent_camera"],result["agent_camera_id"])
                 if stage and not draining and "presentation" in result:
                     stage.show(result["presentation"], result["presentation_id"])
                 for event in result["events"]:
@@ -1217,7 +1211,7 @@ async def _watch_screen(presentation,ready):
         presentation.clear()
 
 
-async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=None):
+async def visit(service, api, lobby, invite, floor, *, authorize=None):
     """Wait for real admission before opening a paid Live session."""
     api=participants(api)
     bot=None
@@ -1296,31 +1290,23 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                 if authorize:
                     await asyncio.to_thread(authorize)
                 identity=await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,address=invite.address)
-                operator=cloud_voice.operator_binding(key)
-                if operator:
-                    from . import cloud_operator_live
-                    if key!=identity:
-                        raise store.Conflict("The operator binding changed.")
-                    session=cloud_operator_live.meeting(key,authorize=authorize)
-                else:
-                    # Do not instantiate an avatar provider in the Studio
-                    # process. A paired actor-local renderer owns its session.
-                    if await asyncio.to_thread(cloud_voice.media_for,service,invite.actor,meeting=True):
-                        raise store.Conflict("The agent's own renderer connection changed.")
-                    session=connect(key)
+                from . import cloud_operator_live
+                if not cloud_voice.operator_binding(key) or key!=identity:
+                    raise store.Conflict("The operator binding changed.")
+                # Only this exact admitted operator can open its own session.
+                session=cloud_operator_live.meeting(key,authorize=authorize)
                 async with session as live:
                     if authorize:
                         await asyncio.to_thread(authorize)
                     profile=await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,
-                                                    address=invite.address,admitted=True,
-                                                    **({"expected":key} if operator else {}))
+                                                    address=invite.address,admitted=True,expected=key)
                     if incoming:
                         cloud_live_screen.offer(profile)
                     handoff=None
-                    if floor.appointments.get(invite.actor) and (not operator or live.handoffs):
+                    if floor.appointments.get(invite.actor) and live.handoffs:
                         cloud_meet_handoff.offer(profile)
                         handoff=guidance.authorized
-                    if stage and (not operator or live.displays):
+                    if stage and live.displays:
                         stage.offer(profile)
                     remote=None
                     try:
@@ -1330,14 +1316,14 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                             opened=True
                             await live.send(dict(type="session.start",session=profile))
                             first=await live.recv()
-                        if operator and first.type=="error" and getattr(first,"status",None)=="refused":
+                        if first.type=="error" and getattr(first,"status",None)=="refused":
                             raise cloud_operator_live.Refused("The operator declined this session.")
                         if first.type!="session.started":
                             raise RuntimeError("Missing Live acknowledgement.")
                         remote=first.session.id
                         await asyncio.to_thread(cloud_voice.mark_live,service,invite.ticket,remote)
                     except (Exception,asyncio.CancelledError) as error:
-                        if operator and isinstance(error,cloud_operator_live.Refused):
+                        if isinstance(error,cloud_operator_live.Refused):
                             await _finish(asyncio.to_thread(cloud_voice.refused_start,service,invite.ticket,"Meet"))
                         else:
                             await _finish(_close_start(live,service,invite.ticket,remote))

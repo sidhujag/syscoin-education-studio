@@ -1,4 +1,5 @@
 """One external founder and real signed applicants. All stores and inference are disposable."""
+from tests import seeded_roster
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,7 +13,7 @@ from studio import org_store as store
 from studio.agent import Agent
 from studio.agent_store import digest
 from tests.test_agent_arrival import PROFILE
-from tests.test_org_formation import place, defer
+from tests.independent_fixtures import place, defer
 from tests.test_org_grants import NOW, REPO, issue
 
 GOAL = "Check release candidates"
@@ -174,7 +175,7 @@ class Placement(TestCase):
     def test_hosted_founder_never_gets_signed_placement_rights(self):
         self.path = self.root / "hosted"
         self.service.swarm.db_path = self.path
-        store.init(self.path, NOW, founder_only=True)
+        seeded_roster.init(self.path, NOW, founder_only=True)
         hosted = Agent.create(self.root / "hosted-agent", "Aster Venn")
         with self.db() as db:
             db.execute(cloud_assembly._TABLE)

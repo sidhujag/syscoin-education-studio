@@ -5,7 +5,7 @@ import secrets
 import time
 
 from . import org_worker_mail
-from . import cloud_resources as resources, org_inboxes as inbox, org_mail, org_mailbox, org_runtime, org_store as store
+from . import cloud_resources as resources, org_inboxes as inbox, org_mail, org_mailbox, org_store as store
 
 
 def verify_links(key, raw):
@@ -145,20 +145,13 @@ _DUE="""SELECT m.id AS actor,m.name,p.provider,p.revision,x.client_id,x.name AS 
            AND NOT EXISTS(SELECT 1 FROM org_accounts a WHERE a.member_id=m.id AND a.channel='email')
            """
 _ORDER=" ORDER BY x.member_id IS NULL,e.decided_at,m.id LIMIT 1"
-_NEXT=_DUE+_ORDER
 _INBOX=_DUE+" AND m.id=? AND p.provider=?"+_ORDER
 
 
-def _enabled(db,swarm):
-    return not org_runtime._shutdown(swarm) and org_runtime.api_authorized(db,swarm)
-
-
-def _reserve(swarm,now,approval=None):
+def _reserve(swarm,now,approval):
     with store.database(swarm.db_path,write=True) as db:
         ctl=store.settings(db)
-        if approval is None:
-            row=db.execute(_NEXT,(now,now,now)).fetchone() if _enabled(db,swarm) else None
-        elif org_worker_mail.valid(db,swarm,now,approval):
+        if org_worker_mail.valid(db,swarm,now,approval):
             row=db.execute(_INBOX,(now,now,now,approval["actor"],approval["slot"])).fetchone()
         else:
             return None
@@ -183,7 +176,7 @@ def _reserve(swarm,now,approval=None):
         return actor,provider,row["revision"],client,name,attempt,ctl["epoch"],row["decided_at"]
 
 
-def _provision(service,now,clock,approval=None):
+def _provision(service,now,clock,approval):
     path=service.swarm.db_path
     claim=_reserve(service.swarm,now,approval)
     if not claim:
@@ -193,8 +186,7 @@ def _provision(service,now,clock,approval=None):
 
     def current(db):
         ctl=store.settings(db)
-        allowed=(_enabled(db,service.swarm) if approval is None else
-                 org_worker_mail.valid(db,service.swarm,int(clock()),approval))
+        allowed=org_worker_mail.valid(db,service.swarm,int(clock()),approval)
         return (ctl["epoch"]==epoch and allowed
                 and db.execute("""SELECT 1 FROM org_mail_requests r JOIN org_mail_pool p USING(provider)
                     JOIN org_members m ON m.id=r.member_id JOIN org_enrollment e USING(member_id)
@@ -286,42 +278,24 @@ def _pause(db,provider,now,reason,*,full=False):
             db.execute("UPDATE org_enrollment SET plan='',decided_at=? WHERE member_id=?",(now,actor))
 
 
-def pending(db,until):
-    providers = [row[0] for row in db.execute("SELECT provider FROM org_mail_pool WHERE enabled")]
-    if not providers:
-        return False
-    return bool(db.execute(_NEXT,(until,until,until)).fetchone() or
-                inbox._automatic_read(db,until,store.compact(providers)))
+def pending(db,swarm,now):
+    return bool(org_worker_mail.due(db,swarm,now,_INBOX))
 
 
 def tick(service,clock=time.time):
     path=service.swarm.db_path
     now=int(clock())
-    with store.database(path) as db:
-        if not _enabled(db,service.swarm):
-            approval=org_worker_mail.due(db,service.swarm,now,_INBOX)
-            if not approval:
-                return
-        else:
-            approval=None
-            providers=dict(db.execute("SELECT provider,revision FROM org_mail_pool WHERE enabled"))
-            if not providers:
-                return
-            pending=db.execute(_NEXT,(now,now,now)).fetchone()
-    if approval is not None:
-        if not approval["account"]:
-            _provision(service,now,clock,approval)
-        else:
-            inbox.refresh(path,only=approval["actor"],clock=clock,
-                providers={approval["slot"]:approval["revision"]},
-                credentials=lambda p:_key(service,p,approval["revision"]),
-                stopping=service.swarm.org_shutdown.is_set,
-                authorized=lambda db:org_worker_mail.valid(db,service.swarm,int(clock()),approval))
+    if service.swarm.org_shutdown.is_set():
         return
-    if pending:
-        _provision(service,now,clock)
-    for _ in range(4):
-        if service.swarm.org_shutdown.is_set() or not inbox.refresh(
-                path,providers=providers,clock=clock,credentials=lambda p:_key(service,p,providers[p]),
-                stopping=service.swarm.org_shutdown.is_set,authorized=lambda db:_enabled(db,service.swarm)):
-            break
+    with store.database(path) as db:
+        approval=org_worker_mail.due(db,service.swarm,now,_INBOX)
+    if not approval:
+        return
+    if not approval["account"]:
+        _provision(service,now,clock,approval)
+    else:
+        inbox.refresh(path,only=approval["actor"],clock=clock,
+            providers={approval["slot"]:approval["revision"]},
+            credentials=lambda p:_key(service,p,approval["revision"]),
+            stopping=service.swarm.org_shutdown.is_set,
+            authorized=lambda db:org_worker_mail.valid(db,service.swarm,int(clock()),approval))

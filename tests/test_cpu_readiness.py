@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
+from tests import seeded_roster
 
 if not find_spec("psycopg") or not find_spec("cryptography"):
     raise SkipTest("Hosted worker dependencies required.")
@@ -109,7 +110,7 @@ class Preparation(TestCase):
 class Readiness(TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory()))/"fixture.db"
-        store.init(self.path,NOW)
+        seeded_roster.init(self.path,NOW)
         self.enterContext(patch.object(cloud_resources,"time",SimpleNamespace(time=lambda:NOW)))
         self.enterContext(patch.object(cloud_machine,"metrics",return_value=SAMPLE))
         for target in ("subprocess.Popen","socket.socket.connect","socket.getaddrinfo"):

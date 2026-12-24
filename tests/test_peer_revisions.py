@@ -12,7 +12,7 @@ from studio import (agent_authoring, agent_decisions, agent_inference, agent_mod
 from studio.agent import Agent
 from tests.test_agent_authoring import LOCAL
 from tests.test_agent_tools import NOW, copy_tool
-from tests.test_cloud_provider import reply
+from tests.provider_fixtures import reply
 
 
 GOAL = "Keep the build label intact."

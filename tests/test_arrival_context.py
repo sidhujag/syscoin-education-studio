@@ -11,6 +11,7 @@ from studio.agent_resources import Client
 from studio.agent_store import digest, encode
 from tests import test_peer_tasks as tasks
 from tests.test_peer_records import need, recipe
+from tests import seeded_roster
 
 
 WORK = dict(action="worklog")
@@ -73,7 +74,7 @@ class Context(TestCase):
             raise TimeoutError
         with self.assertRaises(TimeoutError):
             agent_arrival.call(self.bob.agent, "deliver", reply, lose)
-        store.init(self.p.path, self.p.now)
+        seeded_roster.init(self.p.path, self.p.now)
         reopened = Client(Agent(self.bob.agent.path), self.p.exchange)
         sent = self.call(reopened, "deliver", reply)
         self.assertEqual(sent["state"], "delivered")
@@ -293,7 +294,7 @@ class Context(TestCase):
         with self.p.db() as db:
             org_knowledge.withdraw(db, note, now=self.p.now+1)
         self.p.now += 2
-        store.init(self.p.path, self.p.now)
+        seeded_roster.init(self.p.path, self.p.now)
         self.assertRaises(ValueError, self.call, self.aster, "deliver", pending)
         with self.p.db() as db:
             history = org_chat.history(db, self.p.now, "dm:coordinator", owner=True)

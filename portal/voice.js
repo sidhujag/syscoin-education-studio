@@ -90,7 +90,6 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         if(!!c.talking!==talking){
           c.talking=talking;
           speaker(talking?c.member.id:null);
-          c.media?.speaking(talking);
         }
       }catch{}finally{checking=false;}
     },250);
@@ -103,7 +102,6 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     if(c.finished)return;
     c.finished=true;
     clearTimeout(c.drain);
-    clearTimeout(c.flush);
     c.peer?.close();
     if(c.started){
       flush(c,[],c.seconds!==c.reported||!!c.receipts.length);
@@ -120,7 +118,6 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     c.ending=true;
     clearTimeout(c.timeout);
     clearTimeout(c.deadline);
-    clearTimeout(c.flush);
     clearTimeout(c.disconnect);
     clearInterval(c.watch);clearInterval(c.meter);
     speaker(null,c.member.id);
@@ -132,7 +129,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     if(c.started)finishing.set(c.member.id,c);
     view(null);status(message);
     if(c.ready&&!confirmed&&!c.remoteClosed&&c.events?.readyState==="open"){
-      // The mic and sound are off. Give final transcript and cumulative usage
+      // The mic and sound are off. Give cumulative usage
       // a moment to arrive. Never start another tool on a draining connection.
       c.drain=setTimeout(()=>finish(c),1500);
       try{c.events.send(JSON.stringify({type:"session.close"}));return;}catch{}
@@ -156,27 +153,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   async function beforeMessage(id){
     const c=active||finishing.get(id);
     if(!c?.started||c.member.id!==id||member?.id!==id)return;
-    // Drain speech already received, including deltas that arrive behind
-    // a pending save. A slow call must not indefinitely block the DM.
-    let timer,slow=false;
-    const limit=new Promise(resolve=>{timer=setTimeout(()=>{slow=true;resolve();},1500);});
-    do{
-      if(c.words.length)flush(c);
-      if(!c.speech||slow)break;
-      await Promise.race([c.speech,limit]);
-    }while(member?.id===id&&(c===active||finishing.get(id)===c));
-    clearTimeout(timer);
-    return event=>{
-      if(c!==active)return;
-      observed(id,event);
-      if(slow&&c.speech){
-        const warning="Message saved. Recent speech may still be syncing.";
-        status(warning);
-        c.speech.then(()=>{
-          if(c===active&&$("call-status").textContent===warning)status("On the call · "+c.member.name);
-        });
-      }
-    };
+    return event=>{if(c===active)observed(id,event);};
   }
   // A successful data-channel send only queues the command. Live acknowledges
   // context once it reaches the session timeline. Keep the batch in order.
@@ -184,9 +161,6 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     const batch=c.mail;
     if(!batch||batch.sending||c!==active)return;
     if(!batch.items.length){
-      // No transcript batch spans a DM acknowledgement. Earlier speech
-      // keeps the previous position even if its save waits in the queue.
-      if(c.words.length)flush(c);
       const prior=c.through||0;
       c.through=batch.through;
       c.mail=null;
@@ -198,12 +172,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     c.events.send(JSON.stringify({...batch.items[0],event_id:batch.sending}));
   }
   function flush(c,tools=[],check=false) {
-    clearTimeout(c.flush);
-    c.flush=0;
-    const lines=c.privateTranscript?[]:c.words.splice(0).filter(line=>line.text.trim());
-    if(c.privateTranscript)c.words.length=0;
-    if(!lines.length&&!tools.length&&!check)return;
-    const batch={...(c.privateTranscript?{}:{lines}),tools,seconds:c.seconds,responses:c.receipts,
+    if(!tools.length&&!check)return;
+    const batch={tools,seconds:c.seconds,responses:c.receipts,
       ...(c.meter?{speaking:!!c.talking&&!c.ending}:{})};
     c.reported=c.seconds;
     c.receipts=[];
@@ -220,7 +190,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       if(data.message_id&&member?.id===c.member.id)messageSaved();
       if(c!==active)return;
       if(data.leaving){close(c.member.name+" ended the call.");return;}
-      if(data.agent_camera_id)c.media?.camera(data.agent_camera_id,data.agent_camera,data.agent_gesture);
+      if(data.agent_camera_id)c.media?.camera(data.agent_camera_id,data.agent_camera);
       if(data.presentation_id)c.media?.offer(data.presentation_id,data.presentation);
       const inbound=data.events.filter(e=>e.type==="session.thinking.append");
       if(!c.mail&&through===c.through){
@@ -240,13 +210,9 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       for(const event of data.events)if(event.type!=="session.thinking.append")c.events.send(JSON.stringify(event));
     }).catch(()=>{
       c.unsaved=true;
-      if(active===c)close(c.privateTranscript?"Call connection lost.":"Connection lost. Some recent speech may be missing from memory.");
-      else finalStatus(c,c.privateTranscript?"Call ended. Final update unconfirmed.":"Call ended. The last words may not have saved.");
+      if(active===c)close("Call connection lost.");
+      else finalStatus(c,"Call ended. Final update unconfirmed.");
     });
-    if(lines.length){
-      const saved=c.speech=c.queue;
-      saved.then(()=>{if(c.speech===saved)c.speech=null;});
-    }
   }
   function message(c, raw){
     if(c.finished||c!==active&&!c.ending)return;
@@ -290,25 +256,10 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       }
       close("Voice service interrupted. Check the project’s model access and usage.");
     }else if(["session.input_transcript.delta","session.output_transcript.delta","session.output_draft.delta"].includes(e.type)){
-      if(!e.delta||e.event_id&&c.seen.has(e.event_id))return;
-      if(e.event_id)c.seen.add(e.event_id);
-      const role=e.type==="session.output_draft.delta"?"draft":e.type.includes(".input_")?"user":"assistant";
-      // Only signal the turn. No words or mic samples enter the camera.
-      if(role==="user"&&!c.ending)c.media?.listening();
-      // The worker/browser peer already has these captions. Never enqueue
-      // them for the shared Studio API on an actor-local private call.
-      if(c.privateTranscript)return;
-      let part=c.words.at(-1);
-      if(!part||role==="draft"||part.role!==role||part.text.length+e.delta.length>1050||
-         e.start_ms<part.from||e.start_ms-part.to>900){
-        if(c.words.length>=12)flush(c);
-        part={id:e.event_id||crypto.randomUUID(),role,from:e.start_ms,to:e.start_ms,text:""};
-        c.words.push(part);
-      }
-      part.text+=e.delta;
-      part.to=Math.max(part.to,e.end_ms);
-      clearTimeout(c.flush);
-      if(!c.ending)c.flush=setTimeout(()=>flush(c),1200);
+      // Speech/draft text is private to the live agent/provider. Static portraits
+      // no longer have animation cues; actual video and received audio levels
+      // drive the live display independently. Do not retain the caption IDs.
+      return;
     }else if(e.type==="response.event"){
       if(e.event)sources(c,e.event);
       if(["response.completed","response.incomplete","response.failed"].includes(e.event?.type)){
@@ -362,7 +313,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   async function open(remaining){
     if(active||!member)return;
     clearSources();
-    const c=active={member,avatar:!!member.avatar,privateTranscript:true,ticket:crypto.randomUUID(),audio:new Audio(),words:[],receipts:[],sources:new Set(),
+    const c=active={member,avatar:!!member.avatar,ticket:crypto.randomUUID(),audio:new Audio(),receipts:[],sources:new Set(),
                     seen:new Set(),progress:new Map(),queue:Promise.resolve()};
     const limit=remaining<3630?" · About "+Math.floor((remaining-30)/60)+" min before sign-in expires":"";
     view(c);status("Waiting for microphone access…"+limit);
@@ -468,7 +419,6 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       const res=await opening;
       if(c!==active)return;
       // Default to private even with a missing/older server field.
-      c.privateTranscript=c.member.privateTranscript===true||res.private_transcript!==false;
       if(c.avatar)turn.sanitize(res.sdp,c.transport.relay,false);
       await peer.setRemoteDescription({type:"answer",sdp:res.sdp});
       if(c!==active)return;
@@ -544,7 +494,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       if(person){
         caller.setAttribute("aria-label","Call "+person.name);
         caller.title="Private call with "+(person.avatar?"Anam":"OpenAI Live")+
-          (person.privateTranscript?" · Private transcript stays on the agent.":" · Studio saves the transcript.");
+          " · Studio does not save call transcripts. The agent or provider may retain call media.";
       }
     }
   };

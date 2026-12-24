@@ -5,14 +5,16 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_agenda, org_chat, org_checkins, org_store as store
-from tests import test_org_runtime as scripted
+from tests import historical_workspace_fixture as scripted
+from tests.signed_service_fixture import SignedServiceHistory
 
 
 class MemberSchedule(TestCase):
     def setUp(self):
-        self.f = scripted.OrganizationRuntime()
+        self.f = scripted.History()
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
+        self.f.update("UPDATE org_control SET enabled=1")  # synthetic historical control row only
 
     def read(self, actor, offset=0):
         with store.database(self.f.path) as db:
@@ -34,12 +36,13 @@ class MemberSchedule(TestCase):
     def overview(self):
         f = self.f
         f.update("UPDATE org_minds SET last_at=?,next_at=?,review_at=?",f.now,f.now+store.DAY,f.now+2*store.DAY)
-        def reserved():
-            self.assertNotIn("included",self.read("engineering"))
-            self.assertNotIn("team",self.read("coordinator"))
-        self.assertTrue(f.tick(after=org_checkins.QUIET,during=reserved))
-        self.assertNotIn("schedule",f.sent[0])
-        self.assertEqual(len(f.sent[0]["team_check"]),4)
+        f.now+=org_checkins.QUIET
+        with store.database(f.path,write=True) as db:
+            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,
+                charged,sent_at,finished_at) VALUES('coordinator',1,?,?, 'fixture','completed',1,?,?)""",
+                (f.now-1,f.now+60,f.now-1,f.now)).lastrowid
+            org_checkins.record(db,f.now,turn,"coordinator",dict(team_check=[
+                dict(member_id=member) for member in ("engineering","marketing","community","developers")]))
         f.restart()
 
     def test_completed_overview_survives_stop_restart_and_expires_at_one_day(self):
@@ -88,43 +91,15 @@ class MemberSchedule(TestCase):
         self.assertNotIn("team",self.read(successor))
         self.assertNotIn("included",self.read(successor))
 
-    def test_owner_messages_on_every_page_only_for_editable_members(self):
-        if (not all(find_spec(name) for name in ("fastapi","cryptography","psycopg","psycopg_pool"))
-                or not any(find_spec(name) for name in ("httpx2","httpx"))):
-            self.skipTest("Requires the hosted HTTP dependencies.")
-        from fastapi.testclient import TestClient
+    def test_current_independent_messages_do_not_project_old_model_wake_as_activity(self):
+        import json
         from studio import cloud
-        self.overview()
-        f = self.f
+        f=SignedServiceHistory(self)
         with store.database(f.path,write=True) as db:
-            for i in range(org_chat.PAGE+1):
-                store.event(db,f.now,"owner","message","Private question",str(i),peer="engineering")
-            store.retire(db,f.now,store.member(db,"protocol"),"New lead",True,owner=True)
-            db.execute("INSERT INTO org_reading(member_id) VALUES('spanish-examples')")
-        service = object.__new__(cloud.Service)
-        service.config = SimpleNamespace(origin="https://studio.example.org",alias="")
-        service.swarm, service.pool = f.swarm, None
-        user = SimpleNamespace(role="owner")
-        service.identity = SimpleNamespace(validate=lambda _:user)
-        self.enterContext(patch.object(cloud.cloud_media,"describe",return_value=None))
-        self.enterContext(patch.object(cloud,"time",SimpleNamespace(time=lambda:f.now)))
-        client = self.enterContext(TestClient(cloud.routes(service),base_url=service.config.origin,
-                                             headers={"X-Studio-Request":"1"}))
-        path = "/api/studio?op=messages&member="
-        newest = client.get(path+"engineering").json()
-        self.assertTrue(newest["before"])
-        older = client.get(path+"engineering&before="+str(newest["before"])).json()
-        for page in (newest,older):
-            self.assertEqual(page["schedule"],self.read("engineering"))
-            self.assertNotIn("schedule",page["preferences"])
-        for url in (path+"protocol",path+"spanish-examples","/api/studio?op=conversation&member=pair:engineering:protocol"):
-            response = client.get(url)
-            self.assertEqual(response.status_code,200)
-            self.assertNotIn("schedule",response.json())
-            self.assertNotIn("preferences",response.json())
-        user.role = "viewer"
-        self.assertEqual(client.get(path+"engineering").status_code,403)
-        public = client.get("/api/studio?op=snapshot")
-        self.assertEqual(public.status_code,200)
-        self.assertNotIn('"schedule"',public.text)
-        self.assertEqual(f.usage()["calls"],1)
+            db.execute("UPDATE org_minds SET next_at=? WHERE id=?",(f.now+1800,f.actor))
+        response=cloud.Service.owner_action(f.service,"messages",{},f.actor)
+        self.assertEqual(response.status_code,200)
+        page=json.loads(response.body)
+        self.assertNotIn("schedule",page)
+        self.assertNotIn("schedule",page.get("preferences",{}))
+        self.assertFalse(f.rows("SELECT 1 FROM org_turns"))

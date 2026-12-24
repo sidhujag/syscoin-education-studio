@@ -2,7 +2,8 @@
 import json
 from unittest import TestCase
 
-from studio import agent_history, cloud_provider, model, org_knowledge
+from studio import agent_history, model, org_knowledge
+from tests import strict_schema
 from tests import test_agent_mail_context as mail
 
 
@@ -70,7 +71,7 @@ class History(TestCase):
                                mail.decision("answer","I was checking the compiler.")]
         self.assertEqual(c.wake(cold=True),"ready")
         schema = c.model.call_args.kwargs["schema"]
-        cloud_provider._strict(schema)
+        strict_schema.check(schema)
         self.assertTrue(model._matches(dict(action="history",text=options),schema))
         self.assertFalse(model._matches(dict(action="history",text=dict(options,actor="coordinator")),schema))
         self.assertEqual(c.wake(cold=True),"completed")

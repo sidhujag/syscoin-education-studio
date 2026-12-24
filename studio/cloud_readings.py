@@ -168,10 +168,10 @@ def tick(service, clock=time.time):
     """One lease covers up to two RPCs and one GitHub page. No lock spans I/O."""
     if not enabled():
         return False
-    from . import org_runtime
+    from . import cloud_service_authority as authority
     swarm = service.swarm
     def active(db):
-        return enabled() and not swarm.org_shutdown.is_set() and org_runtime.api_authorized(db,swarm)
+        return enabled() and not authority.shutdown(swarm)
     with org_store.database(swarm.db_path, write=True) as db:
         if not active(db):
             return False

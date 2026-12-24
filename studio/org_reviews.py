@@ -18,7 +18,7 @@ def install(db,now=None):
     if now is None:
         now = int(time.time())
     org_signoffs.upgrade(db,now)
-    org_repairs.upgrade(db,now)
+    org_repairs.install(db)
     # Older workspaces allowed only one historical vote per milestone.
     # Preserve the existing row IDs and votes when a repair returns to use.
     legacy = any(c[1]=="milestone" and c[5] for c in db.execute("PRAGMA table_info(org_advance_history)"))
@@ -300,9 +300,8 @@ Omit a decision if evidence is missing. The review stays open. Never claim a pro
             if any("calculation_repairs" in row for row in context["review_cycle"]["reports"]):
                 guide+="""
 Use calculation_repairs only for the matching work ID. Compare expected and actual results on the failed
-input and controls. Check the requirement. Only a bare ratio guard can default to null at a zero divisor.
-An explicit fallback or unclear intent needs owner examples. A description alone is never a checked result.
-Derived historical values follow from that exact expression, without a new run. Missing fields are withheld.
+input and controls. Check the requirement. Require independent expected results; never infer them from the revised code or task wording.
+A description alone is never a checked result. Historical automatic evidence is superseded by independent owner examples; missing fields are withheld.
 A corrected repair offered again can restore its previous level only. Check the intended meaning separately.
 Only checked examples support a repair. If evidence is missing,
 the owner can supply examples in the member profile. Never invent an expectation to award credit."""

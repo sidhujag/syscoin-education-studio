@@ -8,7 +8,8 @@ from uuid import uuid4
 from studio import agent_arrival, cloud_media, cloud_understand, org_arrival_media, organization
 from studio import org_meet_chat, org_store as store
 from tests import test_arrival_context as owner, test_arrival_media as uploads
-from tests import test_agent_mail_media as worker, test_cloud_understand as storage
+from tests.legacy_media_fixture import SCHEMA
+from tests import test_agent_mail_media as worker, media_storage_fixture as storage
 
 
 def post(f, room, text, *, parent=None, revision=1):
@@ -133,7 +134,7 @@ class Channel(TestCase):
         self.stale(source)
         with f.p.db() as db:
             db.execute("DELETE FROM org_reading WHERE member_id=?",(f.b,))
-            db.execute(cloud_understand._SCHEMA)
+            db.execute(SCHEMA)
             db.execute("""INSERT INTO org_clip_access(event,actor,attachment,model,route,expires)
                 VALUES(?,?,?,?,?,?)""",(source["event"],f.b,"clip","model",1,f.p.now+600))
         self.stale(source)

@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from studio import agent_arrival, agent_history, org_agent_history, org_chat, org_continuity
 from studio import org_knowledge, org_meet_chat, org_personal
-from studio import org_primary, org_review_links, org_store as store
+from studio import org_review_links, org_store as store
 from studio.agent_store import digest, encode
 from tests import test_org_arrival_recall as signed
 
@@ -376,7 +376,7 @@ class Earlier(TestCase):
         self.assertEqual(self.r.recall(next_dm, [report, echoed])[0], [])
         self.assertNotIn("archive check passed", encode(self.early(next_dm)[0]))
 
-    def test_current_only_and_meet_or_paused_seat_cannot_expand_a_quote(self):
+    def test_meet_paused_or_departed_seat_cannot_expand_a_quote(self):
         old, _ = self.exchange("Check the archive.", "I can do that.")
         current = self.ask("What did I say in this call?", old)
         self.assertEqual(self.early(current)[0], [])
@@ -393,11 +393,7 @@ class Earlier(TestCase):
         self.assertRaises(ValueError, self.early, source)
         single = self.ask("What did you check?", old)
         _, pending = self.early(single)
-        with self.p.db() as db:
-            db.execute("UPDATE org_control SET enabled=1")
-            org_primary.install(db, [], "trial")
-            db.execute("""INSERT INTO org_primary_preferences(epoch,actor,context,scope,checks)
-                VALUES(?,?,'current','next','[]')""", (store.settings(db)["epoch"], self.f.b))
+        self.f.call(self.f.bob,"leave",{})
         self.assertRaises(ValueError, self.early, single)
         self.assertRaises(ValueError, self.r.deliver, pending)
 

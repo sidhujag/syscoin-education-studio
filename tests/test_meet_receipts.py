@@ -11,8 +11,9 @@ from types import SimpleNamespace as Item
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import patch
 
-from studio import cloud_calendar, cloud_meet as meet, cloud_usage, cloud_voice
+from studio import cloud_calendar, cloud_meet as meet, cloud_usage, cloud_voice, cloud_operator_live
 from studio import cloud_captions, org_improve, org_knowledge, org_spoken, org_store, org_voice_recall
+from tests import seeded_roster, meet_fixtures
 
 
 def words(text, start, end, who="output"):
@@ -21,6 +22,18 @@ def words(text, start, end, who="output"):
 
 
 FRAME=b64encode(b"\1\2"*480).decode()
+
+
+def signed_meet(case,*,child=False,now=None,room="fixture"):
+    now=int(time.time()) if now is None else now
+    team,actor=meet_fixtures.signed_workspace(case,child=child)
+    team.now=now
+    email="invited@example.invalid"
+    with org_store.database(team.path,write=True) as db:
+        db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
+                   key_ref,checked_at) VALUES(?,'email','agentmail','member',?,'fixture',?)""",(actor,email,now))
+    invite=cloud_calendar.Invitation(actor,room,"https://meet.google.com/abc-defg-hij",now-10,now+120,email)
+    return team.path,team.service,invite,now
 
 
 class Peer:
@@ -75,12 +88,12 @@ class Output(IsolatedAsyncioTestCase):
                 self.assertEqual(await self.transcript(events),(0,[one,two]))
 
     async def test_touching_turns_need_matching_caption_evidence_on_both_sides(self):
-        path=Path(self.enterContext(TemporaryDirectory()))/"test.db"
-        org_store.init(path)
-        service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1)),
-                     swarm=Item(db_path=path),config=Item(deployment="local",model="fixture"))
-        ticket="meet_boundary_test_0001"
-        cloud_voice.reserve(service,"coordinator",ticket,room="offline")
+        path,service,invite,now=signed_meet(self)
+        ticket=invite.ticket
+        cloud_voice.reserve(service,invite.actor,ticket,room=invite.room,expiry=invite.end,invitation=invite)
+        meet._name(service,invite)
+        meet._bot(service,ticket,"bot_test")
+        cloud_voice.preflight(service,ticket,address=invite.address,admitted=True)
         cloud_voice.mark_live(service,ticket,"fixture")
         track=cloud_captions.Captions(None,"test",0,transient=True)
         first,last="Does the preview show the fee","sí, antes de confirmar"
@@ -1019,19 +1032,8 @@ class Output(IsolatedAsyncioTestCase):
 
 class Departures(IsolatedAsyncioTestCase):
     async def simulate(self,exit_kind,*,seconds=13,reason="close_requested",provisional=8):
-        root=self.enterContext(TemporaryDirectory())
-        path=Path(root)/"studio.db"
-        org_store.init(path)
-        now=int(time.time())
-        actor="auxpow" if exit_kind=="retire" else "coordinator"
-        email="invited@example.invalid"
-        with org_store.database(path,write=True) as db:
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
-                       key_ref,checked_at) VALUES(?,'email','agentmail','member',?,'fixture',?)""",
-                       (actor,email,now))
-        invite=cloud_calendar.Invitation(actor,"room","https://meet.google.com/abc-defg-hij",now,now+120,email)
-        service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1),for_sector=lambda _:None),
-                     swarm=Item(db_path=path),config=Item(deployment="local",model="fixture"))
+        path,service,invite,now=signed_meet(self,child=exit_kind=="retire")
+        actor=invite.actor
         peer=Peer()
         loop=asyncio.get_running_loop()
         closed,started,stop=asyncio.Event(),asyncio.Event(),asyncio.Event()
@@ -1046,6 +1048,7 @@ class Departures(IsolatedAsyncioTestCase):
             self.enterContext(patch.object(cloud_voice,"end",side_effect=hold_end))
         leaves=[]
         class Live:
+            handoffs=displays=True
             async def recv(self):
                 return Item(type="session.started",session=Item(id="live_test"))
             async def send(self,event):
@@ -1064,8 +1067,11 @@ class Departures(IsolatedAsyncioTestCase):
                            usage=Item(seconds=seconds) if seconds is not None else None)
 
         @asynccontextmanager
-        async def connect(_):
+        async def connect(binding,*,authorize=None):
+            self.assertIsInstance(binding,cloud_operator_live.Binding)
+            self.assertEqual(binding,cloud_voice.preflight(service,binding.ticket,address=binding.address))
             yield Live()
+        self.enterContext(patch.object(cloud_operator_live,"meeting",connect))
         @asynccontextmanager
         async def slot():
             f=loop.create_future()
@@ -1080,7 +1086,7 @@ class Departures(IsolatedAsyncioTestCase):
             return {"state":"joined_not_recording"}
         async def attend(*args):
             try:
-                await meet.visit(*args,connect=connect)
+                await meet.visit(*args)
             finally:
                 stop.set()
 
@@ -1192,12 +1198,7 @@ class Departures(IsolatedAsyncioTestCase):
         self.assertEqual(await self.simulate("stop",seconds=0,provisional=0),("ended",0,0,0))
 
     async def test_stop_during_reservation_does_not_create_an_outage(self):
-        path=Path(self.enterContext(TemporaryDirectory()))/"studio.db"
-        org_store.init(path)
-        now=int(time.time())
-        service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1)),
-                     swarm=Item(db_path=path),config=Item(deployment="test",model="test"))
-        invite=cloud_calendar.Invitation("coordinator","room","",now,now+60,"guest@example.invalid")
+        path,service,invite,now=signed_meet(self)
         stop=asyncio.Event()
         release=threading.Event()
         loop=asyncio.get_running_loop()
@@ -1229,11 +1230,7 @@ class Departures(IsolatedAsyncioTestCase):
             self.assertEqual(org_improve.voice_signals(db,now)["recent"]["counts"].get("unavailable",0),0)
 
     def test_legacy_calls_and_private_voice_keep_their_usage_semantics(self):
-        path=Path(self.enterContext(TemporaryDirectory()))/"studio.db"
-        org_store.init(path)
-        now=int(time.time())
-        service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1)),
-                     swarm=Item(db_path=path),config=Item(deployment="test",model="test"))
+        path,service,invite,now=signed_meet(self)
         with org_store.database(path,write=True) as db:
             org_spoken.install(db)
             db.execute("ALTER TABLE org_calls DROP COLUMN usage_final")
@@ -1259,12 +1256,12 @@ class Departures(IsolatedAsyncioTestCase):
 class ReturnWatch(IsolatedAsyncioTestCase):
     """Real connector, tools and call receipts. No socket, microphone or online account."""
     async def asyncSetUp(self):
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"studio.db"
-        org_store.init(self.path)
-        self.service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1),for_sector=lambda _:None),
-                          swarm=Item(db_path=self.path),config=Item(deployment="test",model="test"))
+        # A real signed attendee and separately placed founder. Test the
+        # supported built-in static portraits, not a fabricated renderer.
+        self.enterContext(patch.dict("os.environ",STUDIO_CANONICAL_APPEARANCE="0"))
+        team,self.actor=meet_fixtures.signed_workspace(self,child=True)
+        self.path,self.service=team.path,team.service
         self.now=int(time.time())
-        self.actor="engineering"
         email="member@example.invalid"
         self.invite=cloud_calendar.Invitation(self.actor,"abc","https://meet.google.com/abc-defg-hij",
                                                self.now-15,self.now+420,email)
@@ -1299,9 +1296,12 @@ class ReturnWatch(IsolatedAsyncioTestCase):
         yield "wss://voice.invalid/test",ready
 
     @asynccontextmanager
-    async def connect(self,_):
+    async def connect(self,binding,*,authorize=None):
+        self.assertIsInstance(binding,cloud_operator_live.Binding)
+        self.assertEqual(binding,cloud_voice.preflight(self.service,binding.ticket,address=binding.address))
         q=asyncio.Queue()
         class Live:
+            handoffs=displays=True
             async def recv(inner):
                 if getattr(self,"withdraw_start",False):
                     self.change(await self.wait("connecting"),"leave")
@@ -1319,16 +1319,14 @@ class ReturnWatch(IsolatedAsyncioTestCase):
     @asynccontextmanager
     async def worker(self):
         self.stop.clear()
-        async def attend(*args):
-            await meet.visit(*args,connect=self.connect)
-        task=asyncio.create_task(meet.watch(self.service,self.calendar,self.api,self,self.stop,
-                                           interval=.03,attend=attend))
-        try:
-            async with asyncio.timeout(6):
-                yield
-        finally:
-            self.stop.set()
-            await asyncio.wait_for(task,2)
+        with patch.object(cloud_operator_live,"meeting",side_effect=self.connect):
+            task=asyncio.create_task(meet.watch(self.service,self.calendar,self.api,self,self.stop,interval=.03))
+            try:
+                async with asyncio.timeout(6):
+                    yield
+            finally:
+                self.stop.set()
+                await asyncio.wait_for(task,2)
 
     async def wait(self,state):
         from studio import org_attendance
@@ -1469,13 +1467,14 @@ class CaptionParts(TestCase):
 
     def setUp(self):
         self.path=Path(self.enterContext(TemporaryDirectory()))/"test.db"
-        org_store.init(self.path)
-        service=Item(vault=Item(metadata=lambda:dict(configured=True,revision=1)),
-                     swarm=Item(db_path=self.path),config=Item(deployment="local",model="fixture"))
-        self.service=service
-        cloud_voice.reserve(service,"coordinator",self.ticket,room="pali")
-        cloud_voice.mark_live(service,self.ticket,"fixture")
-        self.now=int(time.time())+10
+        seeded_roster.init(self.path)
+        now=int(time.time())
+        self.now=now+10
+        with org_store.database(self.path,write=True) as db:
+            org_spoken.install(db)
+            db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,deployment,room)
+                        VALUES(?,'coordinator','Meet','studio',?,?,'live',1,'historical','pali')""",
+                       (self.ticket,now,now+120))
         self.track=cloud_captions.Captions(None,"test",0)
         lines=[{"id":"one","role":"user","from":200,"to":710,"text":self.first},
                {"id":"two","role":"user","from":955,"to":1550,"text":self.last}]

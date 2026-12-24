@@ -7,10 +7,10 @@ from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
 from unittest import TestCase, IsolatedAsyncioTestCase, SkipTest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from tests import test_pg_dispatch as dispatch
-from studio import cloud_calendar, cloud_meet, cloud_voice, org_spoken, org_store as store
+from tests.independent_voice_pg_fixture import paired
+from studio import cloud_calendar, cloud_meet, cloud_operator_live, cloud_voice, org_spoken, org_store as store
 
 try:
     from openai import AsyncOpenAI
@@ -100,17 +100,19 @@ class Stream(IsolatedAsyncioTestCase):
         self.assertFalse(any(r["tools"] for r in saved))
 
     def setUp(self):
-        f=self.f=dispatch.SharedDispatch()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f,self.route=paired(self)
+        f=self.f
+        self.engineer=f.members["engineering"]
+        self.marketing=f.members["marketing"]
+        self.names={"coordinator":NAMES["coordinator"],self.engineer:NAMES["engineering"]}
         self.service=f.worker
-        self.invites=cloud_calendar.invitations([event(f.now)],OWNER,NAMES,f.now)
+        self.invites=cloud_calendar.invitations([event(f.now)],OWNER,self.names,f.now)
         self.invite=self.invites["coordinator"]
         with store.database(self.service.swarm.db_path,write=True) as db:
             db.executemany("""INSERT INTO org_accounts
                 (member_id,channel,provider,account_id,handle,key_ref,checked_at)
                 VALUES(?,'email','agentmail',?,?,'agentmail',?)""",
-                [(actor,actor,email,f.now) for actor,email in NAMES.items()])
+                [(actor,actor,email,f.now) for actor,email in self.names.items()])
         self.frames=[]
         self.errors=[]
         self.addCleanup(self.assertEqual,self.errors,[])
@@ -134,15 +136,15 @@ class Stream(IsolatedAsyncioTestCase):
             db.executemany("""INSERT INTO org_accounts
                 (member_id,channel,provider,account_id,handle,key_ref,checked_at)
                 VALUES(?,'email','agentmail',?,?,'agentmail',?)""",[
-                     ("auxpow","one","ethel@example.invalid",now),
-                     ("engineering","two","engineering@example.invalid",None)])
-        self.assertEqual(set(calendar.poll(now+20)),{"auxpow"})
+                     (self.marketing,"one","ethel@example.invalid",now),
+                     (self.engineer,"two","engineering@example.invalid",None)])
+        self.assertEqual(set(calendar.poll(now+20)),{self.marketing})
         with store.database(calendar.workspace,write=True) as db:
             db.execute("UPDATE org_accounts SET checked_at=?",(now+30,))
-        self.assertEqual(set(calendar.poll(now+40)),{"engineering","auxpow"})
+        self.assertEqual(set(calendar.poll(now+40)),{self.engineer,self.marketing})
         with store.database(calendar.workspace,write=True) as db:
-            db.execute("UPDATE org_accounts SET issue='Invalid address' WHERE member_id='engineering'")
-            store.retire(db,now+50,store.member(db,"auxpow"),"Role ended",False,owner=True)
+            db.execute("UPDATE org_accounts SET issue='Invalid address' WHERE member_id=?",(self.engineer,))
+            store.retire(db,now+50,store.member(db,self.marketing),"Role ended",False,owner=True)
         self.assertEqual(calendar.poll(now+60),{})
         self.assertEqual(calendar.session.get.call_count,4)
         self.assertNotIn("ethel",str(calendar.session.mock_calls))
@@ -161,14 +163,14 @@ class Stream(IsolatedAsyncioTestCase):
 
     async def test_stale_address_prevents_attendee_and_late_reassignment_stops_voice(self):
         with store.database(self.service.swarm.db_path,write=True) as db:
-            db.execute("UPDATE org_accounts SET issue='Address unavailable' WHERE member_id='engineering'")
+            db.execute("UPDATE org_accounts SET issue='Address unavailable' WHERE member_id=?",(self.engineer,))
         api=Mock()
         with self.assertRaises(store.Conflict):
             await cloud_meet.visit(self.service,api,cloud_meet.Lobby("ws://127.0.0.1:8164"),
-                                   self.invites["engineering"],cloud_meet.Floor())
+                                   self.invites[self.engineer],cloud_meet.Floor())
         api.assert_not_called()
         invite=self.invite
-        cloud_voice.reserve(self.service,invite.actor,invite.ticket,room=invite.room)
+        cloud_voice.reserve(self.service,invite.actor,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
         cloud_voice.preflight(self.service,invite.ticket,address=invite.address)
         with store.database(self.service.swarm.db_path,write=True) as db:
             db.execute("UPDATE org_accounts SET handle='changed@example.invalid' WHERE member_id='coordinator'")
@@ -184,9 +186,9 @@ class Stream(IsolatedAsyncioTestCase):
                     return dict(id="bot_studio")
                 if not url.endswith("leave"):
                     return dict(state="ended")
-            client=Mock(side_effect=AssertionError("An empty waiting room cannot start voice."))
+            client=self.enterContext(patch.object(cloud_operator_live,"meeting",side_effect=AssertionError("An empty waiting room cannot start voice.")))
             await cloud_meet.visit(self.service,api,cloud_meet.Lobby("ws://127.0.0.1:8164"),invite,
-                                   cloud_meet.Floor(),connect=client)
+                                   cloud_meet.Floor())
             client.assert_not_called()
         for key in ("bot_name","deduplication_key"):
             self.assertEqual(len({s[key] for s in sent}),2)
@@ -288,10 +290,13 @@ class Stream(IsolatedAsyncioTestCase):
         async with serve(provider,"127.0.0.1",0) as upstream:
             port=upstream.sockets[0].getsockname()[1]
             @asynccontextmanager
-            async def client(key):
+            async def client(key,*,authorize=None):
+                self.assertIsInstance(key,cloud_operator_live.Binding)
+                self.assertEqual(key,cloud_voice.preflight(self.service,self.invite.ticket,address=self.invite.address))
                 async with AsyncOpenAI(api_key="test",base_url=f"http://127.0.0.1:{port}/v1") as sdk:
                     async with sdk.live.connect(max_retries=0,websocket_connection_options={"proxy":None}) as live:
                         yield live
+            self.enterContext(patch.object(cloud_operator_live,"meeting",client))
             lobby=cloud_meet.Lobby("ws://127.0.0.1")
             async with serve(lobby.accept,"127.0.0.1",0,origins=[None]) as listener:
                 lobby.origin+=f":{listener.sockets[0].getsockname()[1]}"
@@ -306,7 +311,7 @@ class Stream(IsolatedAsyncioTestCase):
                     async with asyncio.TaskGroup() as tasks:
                         tasks.create_task(participant())
                         tasks.create_task(cloud_meet.visit(self.service,api,lobby,self.invite,
-                                                          cloud_meet.Floor(),connect=client))
+                                                          cloud_meet.Floor()))
         self.assertEqual(self.frames[0]["data"]["chunk"],answer_frame)
         self.assertEqual(self.frames[0]["trigger"],"realtime_audio.bot_output")
         self.assertEqual(len(profile),1)
@@ -319,7 +324,7 @@ class Stream(IsolatedAsyncioTestCase):
             self.assertFalse(heard)
             self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
             self.assertTrue(db.execute("SELECT 1 FROM org_calls WHERE actor='coordinator' AND channel='Meet'").fetchone())
-            self.assertFalse(org_spoken.history(db,"engineering",self.f.now))
+            self.assertFalse(org_spoken.history(db,self.engineer,self.f.now))
 
     async def test_invite_revoked_while_admission_posts_does_not_leave_an_orphan(self):
         import threading
@@ -334,9 +339,9 @@ class Stream(IsolatedAsyncioTestCase):
             if url.endswith("/leave"):
                 return {}
             raise AssertionError("Cancelled before admission")
-        client=Mock(side_effect=AssertionError("No paid audio without admission."))
+        client=self.enterContext(patch.object(cloud_operator_live,"meeting",side_effect=AssertionError("No paid audio without admission.")))
         visit=asyncio.create_task(cloud_meet.visit(self.service,api,cloud_meet.Lobby("ws://127.0.0.1:8164"),
-            self.invite,cloud_meet.Floor(),connect=client))
+            self.invite,cloud_meet.Floor()))
         self.assertTrue(await asyncio.to_thread(posting.wait,2))
         visit.cancel()
         await asyncio.sleep(0)

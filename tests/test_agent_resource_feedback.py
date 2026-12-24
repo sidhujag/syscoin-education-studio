@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from studio.agent import Agent
 from tests import test_agent_channel_media as channel, test_agent_decisions as decisions
-from tests import test_agent_initiative as board, test_cloud_provider as http
+from tests import test_agent_initiative as board, provider_fixtures as http
 
 
 NOTE = "Your recorded model usage by request start."

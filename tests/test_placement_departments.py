@@ -9,9 +9,8 @@ from studio import agent_arrival, agent_models, agent_peers, agent_placement, or
 from studio import org_shared_work, org_store as store, org_team_plan
 from studio.agent import Agent
 from studio.agent_peers import Client
-from tests import test_assembly_journey as hosted, test_org_assembly_review as reviews
 from tests import test_org_formation as charts, test_org_grants as grants, test_peer_placement as signed
-from tests.test_org_formation import current, place
+from tests.independent_fixtures import current, place
 from tests.test_peer_records import need, records
 
 
@@ -207,56 +206,3 @@ class Departments(TestCase):
         valid["plan"]["placements"][0].update(sector="試"*60, rank="manager")
         self.assertEqual(team.call(valid)["placed"], 2)
         self.assertIn("試"*60, team.preview()["packet"]["rules"]["sectors"])
-
-    def test_hosted_formation_starts_fresh_and_reopens_with_its_chosen_departments(self):
-        team = self.start(hosted.Journey())
-        def plan(packet):
-            self.assertEqual(packet["rules"]["sectors"], ["studio"])
-            result = hosted._chart(packet)
-            for item in result["placements"]:
-                if item["sector"] == "engineering":
-                    item["sector"] = SECOND
-            return result
-        team.reply = plan
-        team.approve()
-        self.assertEqual(team.tick()["state"], "review")
-        team.restart()
-        self.assertEqual(team.tick()["state"], "active")
-        with team.workspace() as db:
-            packet = org_formation.packet(db, "", team.now, reorganize=True)
-            self.assertIn(SECOND, packet["rules"]["sectors"])
-            self.assertNotIn("engineering", packet["rules"]["sectors"])
-            self.assertEqual(len([r for r in current(packet).values() if r["sector"]==SECOND]), 10)
-
-    def test_unfilled_plan_survives_hosted_activation_without_creating_a_role(self):
-        team = self.start(hosted.Journey())
-        with team.workspace(write=True) as db:
-            org_team_plan.replace(db, PLANNED)
-        team.approve()
-        self.assertEqual(team.tick()["state"], "review")
-        self.assertEqual(team.sent[0]["rules"]["planned_departments"], PLANNED)
-        team.restart()
-        self.assertEqual(team.tick()["state"], "active")
-        with team.workspace() as db:
-            self.assertEqual(org_team_plan.planned(db), PLANNED)
-            self.assertIsNone(db.execute("SELECT 1 FROM org_members WHERE sector=?", (FIRST,)).fetchone())
-
-    def test_hosted_review_can_rename_an_existing_department_and_place_a_new_applicant(self):
-        team = self.start(reviews.TeamReview())
-        team.submit()
-        def plan(packet):
-            self.assertEqual(packet["rules"]["sectors"], ["studio", "engineering"])
-            people = current(packet)
-            for person in people.values():
-                person["sector"] = FIRST
-            applicant, = [a for a in packet["applications"] if not a["current"]]
-            hired = place(applicant["application"], people["Mika Soren"]["application"], "revision des versions")
-            return dict(placements=[hired, *people.values()])
-        team.choice = plan
-        self.assertTrue(team.worker.tick())
-        team.worker.restart()
-        self.assertEqual(team.status(), "placed")
-        with team.write() as db:
-            packet = org_formation.packet(db, "", team.worker.now, reorganize=True)
-            self.assertEqual(packet["rules"]["sectors"], ["studio", FIRST])
-            self.assertEqual({a["sector"] for a in current(packet).values()}, {FIRST})

@@ -9,13 +9,14 @@ if __name__=="__main__":
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 
 from studio import org_skills as skills, org_store as store
+from tests import seeded_roster
 
 
 def replay():
     now = 1_800_000_000
     with TemporaryDirectory() as tmp:
         path = Path(tmp)/"example.db"
-        store.init(path,now)
+        seeded_roster.init(path,now)
         actions = []
         def choose(actor, action, **choice):
             with store.database(path,write=True) as db:

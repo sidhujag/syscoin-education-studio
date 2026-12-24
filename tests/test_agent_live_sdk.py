@@ -10,6 +10,7 @@ from unittest import SkipTest, TestCase
 from unittest.mock import patch
 
 from studio import agent_live_sdk as sdk, cloud_live_screen, cloud_voice, org_arrival_mail, org_store as store
+from tests import seeded_roster
 
 if not all(find_spec(m) for m in ("agents","openai","httpx2","websockets")):
     raise SkipTest("Use the voice SDK test environment.")
@@ -73,7 +74,7 @@ class Live(TestCase):
         cls.config = {}
         with TemporaryDirectory() as tmp, patch.object(org_arrival_mail,"external",return_value={"coordinator"}):
             path = Path(tmp)/"db"
-            store.init(path,1800000000)
+            seeded_roster.init(path,1800000000)
             with store.database(path) as db:
                 for shared in (True, False):
                     profile = cloud_voice.setup(db,store.member(db,"coordinator"),1800000000,
@@ -92,7 +93,7 @@ class Live(TestCase):
         self.grant = Grant()
         self.posts, self.commands, self.urls, self.out, self.errors = [], [], [], [], []
         self.addCleanup(self.assertEqual,self.errors,[])
-        self.fail = self.decline = self.reject_hint = False
+        self.fail_open = self.decline = self.reject_hint = False
         self.sid = SESSION
         self.ws = asyncio.Queue()
         self.inbox = asyncio.Queue()
@@ -105,7 +106,7 @@ class Live(TestCase):
             self.assertEqual((request.method,str(request.url)),("POST","https://api.openai.com/v1/live/sessions"))
             self.assertEqual(request.headers["authorization"],"Bearer "+self.grant.api_key)
             self.posts.append(json.loads(request.content))
-            if self.fail:
+            if self.fail_open:
                 raise httpx2.ReadTimeout(KEY,request=request)
             if self.decline:
                 return self.decline
@@ -228,11 +229,14 @@ class Live(TestCase):
             event_id = bridge.teach()
             bridge.ask("What next for the compiler?")
             bridge.start()
-        self.assertEqual(bridge.requests(),[dict(type="recall",ids=[event_id])])
+        self.assertEqual(bridge.requests(),[])
+        self.assertEqual(bridge.f.agent.reflections("compiler")[0]["events"],[event_id])
         url, = self.urls
         self.assertIn("/session_7/attach",url)
         self.assertEqual({item["type"] for item in self.commands},{"session.thinking.append"})
-        self.assertIn(LESSON,"".join(item["content"] for item in self.commands))
+        hints="".join(item["content"] for item in self.commands)
+        self.assertIn(bridge.call.secret,hints)
+        self.assertNotIn(LESSON,hints)
         self.assertTrue(self.ws.empty())
 
     def test_sideband_waits_for_all_exact_acks_and_ignores_unrelated_and_duplicate(self):
@@ -266,7 +270,7 @@ class Live(TestCase):
         self.assertEqual(self.out[0]["type"],"private")
 
     def test_lost_paid_post_is_not_retried_or_released(self):
-        self.fail = True
+        self.fail_open = True
         self.exercise(self.packet())
         self.assertEqual((len(self.posts),len(self.urls),len(self.grant.receipts)),(1,0,0))
         self.assertEqual(self.out,[dict(type="error",status="unknown")])
@@ -598,7 +602,7 @@ class Live(TestCase):
         worker.setUp()
         start = self.packet()
         self.grant = worker.reserve(content=agent_store.digest(start))
-        self.fail = True
+        self.fail_open = True
         for _ in range(2):
             self.exercise(start,worker=worker)
             call, = worker.rows()

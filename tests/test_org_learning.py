@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from studio import org_learning as studies, org_store as store, org_weekly
+from tests import seeded_roster
 
 
 NOW=1800000000
@@ -36,7 +37,7 @@ class Learning(TestCase):
     def setUp(self):
         self.path=Path(self.enterContext(TemporaryDirectory()))/"local"
         self.now=NOW
-        store.init(self.path,NOW)
+        seeded_roster.init(self.path,NOW)
         self.db=self.enterContext(store.database(self.path,write=True))
 
     def propose(self,actor="rpc",**extra):
@@ -415,7 +416,7 @@ class Onboarding(TestCase):
             self.assertEqual(early["observed"]["first_stops"]["network"],1)
             self.assertEqual(early["baseline"]["first_stops"]["network"],4)
         f.now+=7*store.DAY
-        store.init(f.path,f.now)
+        seeded_roster.init(f.path,f.now)
         with store.database(f.path,write=True) as db:
             self.assertEqual(studies.tick(db,f.now),4)
             self.assertEqual(studies.tick(db,f.now),0)
@@ -461,7 +462,7 @@ class Onboarding(TestCase):
             with store.database(f.path,write=True) as db:
                 self.assertEqual(studies.tick(db,f.now),4)
                 self.assertEqual(studies.tick(db,f.now+1),0)
-            store.init(f.path,f.now)
+            seeded_roster.init(f.path,f.now)
             with store.database(f.path) as db:
                 self.assertEqual(studies.summary(db,f.now)["counts"],{"withdrawn":4})
 
@@ -507,7 +508,7 @@ class ConcurrentStudies(TestCase):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
         path=Path(self.enterContext(TemporaryDirectory()))/"local"
-        store.init(path,NOW)
+        seeded_roster.init(path,NOW)
 
         def act(actor,data):
             with store.database(path,write=True) as db:
@@ -532,7 +533,7 @@ class ConcurrentStudies(TestCase):
         observed=race("owner",[dict(data,**SAMPLE),dict(data,**dict(SAMPLE,source_ref="alternate"))])
         self.assertEqual(observed["reports"],1)
         self.assertEqual(observed["observed"]["denominator"],10)
-        store.init(path,NOW)
+        seeded_roster.init(path,NOW)
         with store.database(path) as db:
             self.assertEqual(studies.summary(db,NOW)["counts"],{"proposed":1,"running":1})
             self.assertEqual(studies.get(db,NOW,running["id"])["spend_micros"],1_200_000)

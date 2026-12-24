@@ -13,6 +13,7 @@ from studio.agent import Agent
 from studio.agent_peers import Client
 from tests import test_agent_worker_mail as workspace
 from tests.test_peer_records import need
+from tests import seeded_roster
 
 
 def decision(action, text=""):
@@ -34,7 +35,7 @@ class Context(TestCase):
         f = self.f
         if cold:
             self.p.now += 5
-            org_store.init(self.p.path,now=self.p.now)
+            seeded_roster.init(self.p.path,now=self.p.now)
             f.fleet = agent_cloud.Fleet(f.fleet._pool,f.fleet._key)
             self.actor = f.a = Agent(f.fleet.slot("agent"))
         return f.fleet.tick(["agent"],peers={"agent":send or self.p.exchange},

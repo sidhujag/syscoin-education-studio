@@ -1,48 +1,53 @@
 """Two separately operated personal slots, one Studio, and no network transport."""
 from base64 import urlsafe_b64encode
 from contextlib import ExitStack, contextmanager
-import os
+from pathlib import Path
 from secrets import token_bytes
+from tempfile import TemporaryDirectory
 from threading import Event
 import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
-from studio import agent_arrival, agent_cloud, cloud, cloud_assembly, cloud_usage
-from studio import org_runtime, org_store, organization
+from studio import agent_arrival, agent_cloud, cloud, cloud_assembly, org_founder, org_shared_work, org_store, sdk
 from studio.agent import Agent
-from tests.test_assembly_journey import _Pool, _Workspace, _chart
-from tests.test_org_formation import current, place
+from tests.independent_fixtures import _Pool, _Workspace, place
 
 
 GOAL = "Which missing package has no rule to make its build target?"
 _ORIGIN = "https://peers.example.invalid"
 
 
-def _pool(stack, postgres):
+def _pool(stack, postgres, *, workspace=False):
     if postgres:
         from tests.pg_fixture import pg_pool
         return stack.enter_context(pg_pool())
     # The same encrypted slot code on the offline block-table adapter from #36.
-    pool = _Pool()
+    if workspace:
+        # The offline block adaptor starts with a prebuilt schema image.
+        # Supply the *real* fresh independent founder image, never a demo roster.
+        pool = _Pool(workspace_image=org_founder.initial(None))
+    else:
+        pool = _Pool()
     stack.callback(pool.db.close)
     return pool
 
 
 def _service(pool, postgres):
     config = cloud.Config(_ORIGIN, "123-test.apps.googleusercontent.com", "owner@example.org", (),
-                          urlsafe_b64encode(token_bytes(32)).decode(), "gpt-6.2-astra", deployment="fixture")
+                          urlsafe_b64encode(token_bytes(32)).decode(), "", deployment="fixture")
     if postgres:
-        with patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo"):
-            service = cloud.Service(config, pool)
-        service.vault.write("fixture-only", 0)
-        return service
-    swarm = SimpleNamespace(db_path=_Workspace(pool), org_parallelism=config.workers, org_shutdown=Event(),
-                            org_deployment=config.deployment, org_api_model=config.model, model_provider="api")
-    return SimpleNamespace(pool=pool, config=config, swarm=swarm,
-                           vault=SimpleNamespace(metadata=lambda: dict(configured=True, revision=1)))
+        service = cloud.Service(config, pool)
+    else:
+        swarm = SimpleNamespace(db_path=_Workspace(pool), org_parallelism=config.workers, org_shutdown=Event(),
+                                org_deployment=config.deployment)
+        service = SimpleNamespace(pool=pool, config=config, swarm=swarm,
+                                  vault=SimpleNamespace(metadata=lambda: dict(configured=False, revision=0)))
+    # Test-only tripwire: never let old test assumptions call a central provider.
+    service.swarm.org_api_request = Mock(side_effect=AssertionError("No hosted inference."))
+    return service
 
 
 class PeerWorkspace:
@@ -51,10 +56,12 @@ class PeerWorkspace:
 
     def __init__(self, stack, postgres):
         self.now = int(time.time())
-        self.service = _service(_pool(stack, postgres), postgres)
+        self.service = _service(_pool(stack, postgres, workspace=True), postgres)
         self.workspace = self.service.swarm.db_path
         self.pools = tuple(_pool(stack, postgres) for _ in self.names)
         self._keys = tuple(token_bytes(32) for _ in self.names)
+        self.root = Path(stack.enter_context(TemporaryDirectory()))
+        self.leads = {}
         self._http = stack.enter_context(TestClient(cloud.routes(self.service), base_url=_ORIGIN))
         stack.enter_context(patch.object(cloud_assembly, "time", SimpleNamespace(time=lambda: self.now)))
 
@@ -80,66 +87,71 @@ class PeerWorkspace:
     def agents(self):
         return self.reopen(0), self.reopen(1)
 
-    @staticmethod
-    def _placement(operation, model, packet, schema, instructions, *, before_send, **options):
-        if "placements" not in schema["properties"] or before_send() is False:
-            raise AssertionError("Only authorized placement turns are available.")
-        if packet["formation"]:
-            answer = _chart(packet)
-        else:
-            kept = list(current(packet).values())
-            lead, = [row for row in kept if row["manager"] == "founder" and row["sector"] == "engineering"]
-            peers = [place(p["application"], lead["application"], "engineering", role=p["role"])
-                     for p in packet["applications"] if not p["current"]]
-            answer = dict(placements=kept + peers)
-        return answer, cloud_usage.Usage((203, 89), {}, cost_micros=17000)
-
     def _start(self, goal):
-        swarm = self.service.swarm
-        swarm.org_api_request = self._placement
-        with self.db() as db:
-            version = org_store.settings(db)["version"]
-        organization.act(swarm, dict(action="configure", version=version, request_id="set-goal",
-                                     staffing=True, goal=goal, budget=20), now=self.now)
-
+        # The owner designates only the first independently stored SDK signer.
+        # All subsequent management decisions are signed by that same founder.
         def approve(**data):
             return cloud_assembly.change(self.service, data, authorize=lambda: True)
 
-        plan = approve(action="form", preview=cloud_assembly.status(self.service)["preview"])
-        for state in ("review", "active", "active"):
-            self.now += 1
-            cloud_assembly.tick(self.service, clock=lambda: self.now)
-            if cloud_assembly.status(self.service)["state"] != state:
-                raise AssertionError("Studio formation did not complete.")
-        for i, name in enumerate(self.names):
-            agent = Agent.create(self._slot(i), name, actor=self.actors[i])
-            invitation = approve(action="invite", batch=plan["batch"])["invitation"]
-            profile = dict(name=name, role="Build verification", region="Global",
-                           qualifications="Release checks", introduction="I compare build logs.")
-            receipt = agent_arrival.join(agent, invitation, profile, self.transport)
-            if receipt["state"] != "submitted":
-                raise AssertionError("Studio did not receive the signed application.")
-        with self.db() as db:
-            version = org_store.settings(db)["version"]
-        organization.act(swarm, dict(action="start", version=version, request_id="start-team",
-                                     budget=20), now=self.now)
-        with self.db(write=True) as db:
-            # As in the hosted arrival journey, the founder has read the Start notice.
-            db.execute("""UPDATE org_events SET unread=0 WHERE member_id='owner'
-                          AND peer_id='coordinator' AND kind='control'""")
-        self.now += 1
-        if not org_runtime.process_one(swarm, clock=lambda: self.now):
-            raise AssertionError("Aster did not review the applications.")
-        swarm.org_shutdown.set()
-        receipts = [agent_arrival.call(a, "status", {}, self.transport) for a in self.agents]
-        if any(r["state"] != "placed" for r in receipts):
+        initial = cloud_assembly.status(self.service)
+        first = approve(action="invite",batch=initial["batch"],founder=True,
+                        founder_revision=initial["founder_revision"])["invitation"]
+        self.batch = initial["batch"]
+        self.founder = sdk.Client.create(self.root/"founder",self.transport)
+        profile = dict(name="Aster Venn",role="Studio coordinator",region="Global",
+                       qualifications="Release coordination",introduction="I organize release checks.")
+        if self.founder.join(first,profile)["member"]!="coordinator":
+            raise AssertionError("The first signed coordinator did not claim the seat.")
+        access=cloud_assembly.status(self.service)["access"]
+        approve(action="access",preview=access["preview"],enabled=True,goal=goal)
+
+        def submit(agent,name,role):
+            token=approve(action="invite",batch=self.batch)["invitation"]
+            profile=dict(name=name,role=role,region="Global",qualifications="Release checks",
+                         introduction="I compare build logs.")
+            if agent.join(token,profile)["state"]!="submitted":
+                raise AssertionError("Studio did not receive this signed application.")
+
+        # Explicit fixture participants, not runtime identities. Three real
+        # signed managers give stale branch/return tests somewhere to move.
+        for sector in ("engineering","marketing","community"):
+            lead=sdk.Client.create(self.root/sector,self.transport)
+            submit(lead,sector.title()+" lead","Release manager")
+            self.leads[sector]=lead
+        for i,name in enumerate(self.names):
+            agent=Agent.create(self._slot(i),name,actor=self.actors[i])
+            token=approve(action="invite",batch=self.batch)["invitation"]
+            profile=dict(name=name,role="Build verification",region="Global",
+                         qualifications="Release checks",introduction="I compare build logs.")
+            if agent_arrival.join(agent,token,profile,self.transport)["state"]!="submitted":
+                raise AssertionError("Studio did not receive the signed worker application.")
+        view=self.founder.work.placements()
+        people={p["name"]:p["application"] for p in view["packet"]["applications"]}
+        leads=[place(people[sector.title()+" lead"],sector=sector,rank="manager",role="Release manager")
+               for sector in self.leads]
+        peers=[place(people[name],people["Engineering lead"],"engineering",role="Build verification")
+               for name in self.names]
+        expected=len(leads)+len(peers)
+        if self.founder.work.place(view,dict(placements=leads+peers),operation="initial-placements")["placed"]!=expected:
+            raise AssertionError("The signed founder did not place the proposed team.")
+        receipts=[agent_arrival.call(a,"status",{},self.transport) for a in self.agents]
+        if any(r["state"]!="placed" for r in receipts):
             raise AssertionError("Both outside workers need a signed placement.")
-        self.members = tuple(r["member"] for r in receipts)
+        self.members=tuple(r["member"] for r in receipts)
         with self.db() as db:
-            ctl = org_store.settings(db)
-            self.goal, self.epoch = ctl["goal"], ctl["epoch"]
-            if self.goal != goal or not org_runtime.api_authorized(db, swarm):
-                raise AssertionError("The approved shared goal is not running.")
+            ctl=org_store.settings(db)
+            shared=org_shared_work.access(db)
+            self.goal,self.epoch=shared["goal"],ctl["epoch"]
+            if self.goal!=goal or not shared["enabled"] or ctl["enabled"]:
+                raise AssertionError("Use only the current independent shared-work approval.")
+            if db.execute("SELECT 1 FROM org_turns").fetchone():
+                raise AssertionError("An independent fixture never uses a Studio model turn.")
+
+    def share(self, enabled, goal=None):
+        self.now+=1
+        access=cloud_assembly.status(self.service)["access"]
+        return cloud_assembly.change(self.service,dict(action="access",enabled=enabled,
+            goal=goal or self.goal,preview=access["preview"]),authorize=lambda:True)
 
 
 @contextmanager

@@ -1,4 +1,5 @@
 """Revision-specific checks, one supported calculation per root and one reviewed raise."""
+from tests import seeded_roster
 from contextlib import contextmanager
 from unittest import TestCase
 from unittest.mock import patch
@@ -43,12 +44,12 @@ class Revisions(TestCase):
                 with store.database(self.path,write=True) as db:
                     failed = r.save(db, ok=False)
                     source, context = r.Repairs().reviewed_handoff(db)
-                    first = r.save(db, failed, r.FIXED, r.ONE, context=context, title=r.FACT)
+                    first = r.save(db, failed, r.FIXED, r.ONE, context=context, title=r.FACT, reviewed=True)
                     original = org_reviews._proof(db,r.ACTOR)
                     self.assertTrue(self.advance(db,original,"Original"))
                     if before:
                         self.assertTrue(org_knowledge.withdraw(db,source,now=r.NOW+21))
-                    later = r.save(db,first,REPLACEMENT,r.ONE,now=r.NOW+22)
+                    later = r.save(db,first,REPLACEMENT,r.ONE,now=r.NOW+22,reviewed=True)
                     if not before:
                         self.assertEqual(checks.standing(db), checks.ADVANCED)
                         self.assertIsNone(org_reviews._proof(db,r.ACTOR))
@@ -62,12 +63,12 @@ class Revisions(TestCase):
                     self.assertEqual(packet["proof"]["work_id"], later)
                     self.assertEqual(packet["reassessment"][0]["milestone"], original)
                     self.assertNotIn(r.FACT, str(packet))
-                store.init(self.path, r.NOW+25)
+                seeded_roster.init(self.path, r.NOW+25)
                 with store.database(self.path,write=True) as db:
                     proof = packet["milestone"]
                     self.assertTrue(self.advance(db,proof,"Replacement",now=r.NOW+26))
                     self.assertFalse(self.advance(db,proof,"Again",now=r.NOW+27))
-                store.init(self.path,r.NOW+30)
+                seeded_roster.init(self.path,r.NOW+30)
                 with self.read() as db:
                     self.assertEqual(checks.standing(db), checks.ADVANCED)
                     self.assertEqual(tuple(db.execute("SELECT count(*),reason FROM org_advances "
@@ -92,21 +93,22 @@ class Revisions(TestCase):
                     self.assertEqual(card["status"],"unconfirmed")
                     self.assertIsNone(card["cases"][0]["actual"])
                     self.assertNotIn("expected",card["cases"][0])
-                    self.assertEqual([c["passed"] for c in card["cases"]], [None,True,True])
+                    self.assertEqual([c["passed"] for c in card["cases"]], [None])
                     self.assertNotIn(body,str(report))
                 self.assertEqual(self.case.act(checks.request(card,expected,CONTROLS))["passed"], expected is None)
-                store.init(self.path,r.NOW+60)
+                seeded_roster.init(self.path,r.NOW+60)
                 with self.read() as db:
                     self.assertEqual(checks.standing(db),checks.CHECKED if expected is None else checks.BEFORE)
-        self.assertEqual(len(set(reports)), 3)
+        # Wording cannot create distinct independent calculation evidence.
+        self.assertEqual(len(set(reports)), 1)
 
     def test_superseding_check_removes_priority_and_cannot_be_bypassed_by_a_later_guard(self):
         self.fresh()
         with store.database(self.path,write=True) as db:
             failed = r.save(db,ok=False)
-            old = r.save(db,failed,r.FIXED,r.ONE)
+            old = r.save(db,failed,r.FIXED,r.ONE,reviewed=True)
             card, = org_repairs.cards(db,r.ACTOR)
-            self.assertIn("null",card["requirement"])
+            self.assertIn("Owner examples",card["requirement"])
             self.assertTrue(card["can_recheck"])
             self.assertTrue(self.advance(db,org_reviews._proof(db,r.ACTOR),"Old"))
         update = checks.request(card,-1,CONTROLS)
@@ -124,7 +126,7 @@ class Revisions(TestCase):
             fixed = r.save(db,sibling,r.DIVIDE+" if data['count'] else -1",r.ONE)
             new = org_repairs.cards(db,r.ACTOR,work=fixed)[0]
             self.assertEqual(new["status"],"unconfirmed")
-            self.assertEqual([c["passed"] for c in new["cases"]], [None,True,True])
+            self.assertEqual([c["passed"] for c in new["cases"]], [None])
         correction = dict(checks.request(new,-1,CONTROLS),request_id="reviewed")
         self.assertTrue(self.case.act(correction)["passed"])
         with store.database(self.path,write=True) as db:
@@ -147,28 +149,31 @@ class Revisions(TestCase):
             self.assertEqual(checks.standing(db),checks.BEFORE)
             self.assertIsNone(org_reviews._proof(db,r.ACTOR))
 
-    def test_first_writer_retains_old_votes_recovers_missing_revision_and_holds_wrong_default(self):
+    def test_first_writer_preserves_old_receipts_and_votes_without_synthesizing(self):
         self.fresh()
         with store.database(self.path,write=True) as db:
             failed = r.save(db,ok=False)
-            old = r.save(db,failed,r.FIXED,r.ONE)
-            original = org_reviews._proof(db,r.ACTOR)
+            old = r.save(db,failed,r.FIXED,r.ONE,capture=False)
+            # Model an already executed and checked historical repair, with
+            # its exact stored receipt and vote. A later unsupported sibling
+            # must not acquire a proof simply because the workspace opens.
+            r.historical_check(db,old,failed)
+            db.execute(org_repairs._SCHEMA)
+            db.execute("INSERT INTO org_calculation_replays VALUES(?,?,1)",(old,failed))
+            org_growth._record(db,r.NOW,r.ACTOR,"repair",failed,"Earlier repair","Historical",old)
+            original=org_reviews._proof(db,r.ACTOR)
             self.assertTrue(self.advance(db,original,"Previous vote"))
             sibling = r.save(db,old,REPLACEMENT,r.ONE)
-            # Pre-upgrade snapshots omitted this second milestone, and
-            # previously treated a stated fallback as ordinary arithmetic.
-            db.execute("DELETE FROM org_milestones WHERE work_id=?",(sibling,))
-            db.execute("UPDATE org_work SET body='If the divisor is zero, return -1.' WHERE id=?",(old,))
+            receipts=[tuple(row) for row in db.execute("SELECT * FROM org_calculation_checks ORDER BY id")]
             db.execute("DROP INDEX org_calculation_failure")
         with patch.object(org_lab,"run",side_effect=AssertionError("archived program")):
             for now in (r.NOW+40,r.NOW+50):
-                store.init(self.path, now)
+                seeded_roster.init(self.path, now)
                 with self.read() as db:
-                    self.assertEqual(checks.standing(db),checks.CHECKED)
-                    self.assertFalse(org_repairs.proof(db,old,r.ACTOR))
-                    self.assertEqual(org_reviews._evidence(db,r.ACTOR)["proof"]["work_id"],sibling)
-                    self.assertEqual(org_standing.view(db,r.ACTOR,now)["reassessment"],1)
-                    self.assertEqual(db.execute("SELECT count(*) FROM org_calculation_checks").fetchone()[0],3)
+                    self.assertEqual(checks.standing(db),checks.ADVANCED)
+                    self.assertTrue(org_repairs.proof(db,old,r.ACTOR))
+                    self.assertFalse(org_repairs.proof(db,sibling,r.ACTOR))
+                    self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM org_calculation_checks ORDER BY id")],receipts)
                     self.assertEqual(db.execute("SELECT milestone FROM org_advances").fetchone()[0],original)
 
     def test_read_only_pages_revisit_exact_older_receipt(self):
@@ -177,7 +182,7 @@ class Revisions(TestCase):
             oldest = checks.held(db)
             for _ in range(6):
                 failed = r.save(db,ok=False)
-                r.save(db,failed,r.FIXED,r.ONE)
+                r.save(db,failed,r.FIXED,r.ONE,reviewed=True)
         with self.read() as db:
             page = org_repairs.cards(db,r.ACTOR)
             self.assertEqual(len(page),6)
@@ -210,10 +215,10 @@ class Revisions(TestCase):
         with store.database(self.path,write=True) as db:
             source, context = r.Repairs().reviewed_handoff(db)
             failed = r.save(db,ok=False)
-            first = r.save(db,failed,r.FIXED,r.ONE)
+            first = r.save(db,failed,r.FIXED,r.ONE,reviewed=True)
             original = org_reviews._proof(db,r.ACTOR)
             self.assertTrue(self.advance(db,original,"First"))
-            second = r.save(db,first,REPLACEMENT,r.ONE,context=context,title=r.FACT,now=r.NOW+1)
+            second = r.save(db,first,REPLACEMENT,r.ONE,context=context,title=r.FACT,now=r.NOW+1,reviewed=True)
         self.recheck(first,valid=False,seq=2)
         with store.database(self.path,write=True) as db:
             alternate = org_reviews._proof(db,r.ACTOR)
@@ -221,7 +226,7 @@ class Revisions(TestCase):
             self.assertTrue(org_knowledge.withdraw(db,source,now=r.NOW+4))
             self.assertIsNone(org_reviews._proof(db,r.ACTOR))
         self.recheck(first,valid=True,seq=5)
-        store.init(self.path,r.NOW+6)
+        seeded_roster.init(self.path,r.NOW+6)
         with self.read() as db:
             pending = org_reviews._evidence(db,r.ACTOR,r.NOW+7)
             self.assertEqual(pending["milestone"],original)
@@ -252,10 +257,10 @@ class Revisions(TestCase):
         self.fresh()
         with store.database(self.path,write=True) as db:
             failed = r.save(db,ok=False)
-            first = r.save(db,failed,r.FIXED,r.ONE)
+            first = r.save(db,failed,r.FIXED,r.ONE,reviewed=True)
             original = org_reviews._proof(db,r.ACTOR)
             self.assertTrue(self.advance(db,original,"Vote 0"))
-            second = r.save(db,first,REPLACEMENT,r.ONE,now=r.NOW+1)
+            second = r.save(db,first,REPLACEMENT,r.ONE,now=r.NOW+1,reviewed=True)
         for index in range(1,5):
             old, new = (first,second) if index%2 else (second,first)
             self.recheck(new,valid=True,seq=3*index)
@@ -263,7 +268,7 @@ class Revisions(TestCase):
                 self.assertIsNone(org_reviews._proof(db,r.ACTOR))
             self.recheck(old,valid=False,seq=3*index+1)
             when = r.NOW+3*index+2
-            store.init(self.path,when)
+            seeded_roster.init(self.path,when)
             with store.database(self.path,write=True) as db:
                 offer = org_reviews._evidence(db,r.ACTOR,when)
                 self.assertEqual(offer["proof"]["work_id"],new)
@@ -280,11 +285,11 @@ class Revisions(TestCase):
         self.fresh()
         with store.database(self.path,write=True) as db:
             failed = r.save(db,ok=False)
-            first = r.save(db,failed,r.FIXED,r.ONE)
+            first = r.save(db,failed,r.FIXED,r.ONE,reviewed=True)
             original = org_reviews._proof(db,r.ACTOR)
             self.assertTrue(self.advance(db,original,"First"))
             other = r.save(db,ok=False)
-            second = r.save(db,other,r.FIXED,r.ONE)
+            second = r.save(db,other,r.FIXED,r.ONE,reviewed=True)
         self.recheck(first,valid=False,seq=1)
         with store.database(self.path,write=True) as db:
             self.assertTrue(self.advance(db,org_reviews._proof(db,r.ACTOR),"Second",now=r.NOW+2))

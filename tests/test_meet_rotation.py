@@ -5,7 +5,7 @@ from types import SimpleNamespace as Event
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
-from studio import cloud_meet, cloud_usage, cloud_voice as voice, org_store as store
+from studio import agent_arrival, cloud_calendar, cloud_meet, cloud_usage, cloud_voice as voice, org_store as store
 from tests import test_live_screen
 from tests.test_meet_receipts import Peer, words
 
@@ -82,12 +82,35 @@ class Rotation(IsolatedAsyncioTestCase):
         private="private_in_another_call"
         voice.reserve(self.service,"coordinator",private)
         voice.mark_live(self.service,private,"other_live")
-        opening="meet_awaiting_admission"
-        voice.reserve(self.service,"engineering",opening,room="elsewhere")
+        # A real separate placed attendee, not the retired hosted roster.
+        candidate=self.team.submit("Pending attendee")
+        self.team.call(self.team.decision(operation="pending-visit"))
+        actor=agent_arrival.call(candidate,"status",{},self.team.exchange)["member"]
+        self.assertTrue(agent_arrival.voice(candidate,self.team.exchange,enabled=True,approver=self.team.agent)["enabled"])
+        email="pending@example.invalid"
+        with store.database(self.path,write=True) as db:
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
+                       key_ref,checked_at) VALUES(?,'email','agentmail','pending-member',?,'fixture',?)""",
+                       (actor,email,self.now))
+        invite=cloud_calendar.Invitation(actor,"elsewhere","https://meet.google.com/xyz-efgh-hij",
+                                         self.now-10,self.now+120,email)
+        opening=invite.ticket
+        voice.reserve(self.service,actor,opening,room=invite.room,invitation=invite)
         self.revision+=1
-        for ticket in (self.invite.ticket,private):
+        with self.assertRaises(store.Conflict):
+            voice.route(self.service,dict(action="update",ticket=self.invite.ticket,payload='{"seconds":7}'))
+        # The same private ticket may still drain cumulative usage, without
+        # refreshing its heartbeat or accepting actions, at unchanged receipt
+        # revision. That is not a path to finalize any Meet receipt.
+        with patch.object(voice,"_tool") as tool:
+            result=voice.route(self.service,dict(action="update",ticket=private,
+                payload=json.dumps(dict(seconds=3,tools=[dict(name="studio_status")]))))
+            self.assertEqual(result,dict(saved=0,events=[],leaving=True))
+            tool.assert_not_called()
+        with patch.object(self.service.vault,"metadata",return_value=dict(configured=False,revision=2)):
             with self.assertRaises(store.Conflict):
-                voice.route(self.service,dict(action="update",ticket=ticket,payload='{"seconds":7}'))
+                voice.route(self.service,dict(action="update",ticket=private,payload='{"seconds":7}'))
+        for ticket in (self.invite.ticket,private):
             for field in ("terminal","meeting"):
                 with self.assertRaisesRegex(ValueError,"Invalid call update"):
                     payload=json.dumps({"seconds":7,field:True})
@@ -101,7 +124,9 @@ class Rotation(IsolatedAsyncioTestCase):
         with self.assertRaises(store.Conflict):
             self.record(seconds=7,terminal=True)
         with store.database(self.path) as db:
-            self.assertIsNone(db.execute("SELECT 1 FROM org_calls WHERE live_seconds IS NOT NULL").fetchone())
+            self.assertEqual([tuple(row) for row in db.execute(
+                "SELECT ticket,live_seconds,usage_final FROM org_calls WHERE live_seconds IS NOT NULL")],
+                [(private,3,None)])
 
     def test_invalid_receipts_and_expired_grace_still_fail(self):
         self.revision+=1

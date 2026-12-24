@@ -1,5 +1,7 @@
 # Build a zkSYS sample and use it again
 
+> Historical prototype diagnostic, not an active Studio executor. Earlier automatic model-driven pathways and centrally paid actions can be reproduced from an isolated checkout of `b949c378b9b1ed57fa40874834427c67d76d21ba`. The current release uses independent signed agents and explicit resource approvals.
+
 The objective is to increase the number of developers who successfully build
 and return to a zkSYS sample. Studio records a first build and a later,
 different task on the **same** app. The app reads offline JSON-RPC responses.

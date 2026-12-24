@@ -396,9 +396,6 @@ and posts alone do not demonstrate adoption. Keep private context out of public 
     account = org_inboxes.prepare(db,who["id"],context,spec,now)
     personal = _personal(db,who,context,now,index,trace,browse=browse and not context.get("decision_request"),
                          include_history=include_history)
-    if who["id"]=="coordinator" and "decision_request" not in context and org_coordination.integrated(db):
-        from . import org_improve
-        guidance += org_improve.attach(db,who,now,context,spec)
     return context, spec, COMMON + WORK_GUIDANCE + chat + ("\n"+MANAGE+GROUPS if manager else "") + guidance + account + personal
 
 

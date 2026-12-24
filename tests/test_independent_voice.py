@@ -8,10 +8,10 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import agent_arrival, agent_arrival_mail, cloud, cloud_live_chat, cloud_meet, cloud_sponsor
+from studio import agent_arrival, agent_arrival_mail, cloud, cloud_live_chat, cloud_meet, cloud_operator_live, cloud_sponsor
 from studio import cloud_usage, cloud_voice as voice, org_store as store, org_voice_access
 from studio.agent import Agent
-from tests import test_org_attendance as attendance, test_peer_placement as placement
+from tests import meet_fixtures as attendance, test_peer_placement as placement
 
 
 ACTOR = "coordinator"
@@ -31,7 +31,7 @@ def names(session):
 
 
 class IndependentVoice(TestCase):
-    def setUp(self):
+    def setUp(self, *, paired=True):
         self.team = t = placement.Placement()
         self.addCleanup(t.doCleanups)
         t.setUp()
@@ -46,6 +46,10 @@ class IndependentVoice(TestCase):
         s.vault = SimpleNamespace(metadata=lambda:dict(configured=self.configured, revision=1),
                                   for_sector=Mock(return_value="test-shared-route"))
         s.pool = SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *args:[])))
+        if paired:
+            self.enterContext(patch.dict(os.environ,STUDIO_LIVE_OPERATOR="synthetic"))
+            self.enterContext(patch.object(cloud_operator_live,"route",return_value="independent-test-operator"))
+            self.enterContext(patch.object(cloud_operator_live,"operator",return_value=agent_arrival.public_key(t.agent)))
 
     def consent(self, enabled=None, agent=None, **kwargs):
         return agent_arrival.voice(agent or self.team.agent, self.team.exchange, enabled=enabled, **kwargs)
@@ -85,7 +89,7 @@ class IndependentVoice(TestCase):
         voice.mark_live(self.service,visit.ticket,"live_meet")
         return visit,session
 
-    def test_independent_calls_need_both_consents_and_shared_funding(self):
+    def test_independent_calls_need_own_consent_and_current_paired_route(self):
         self.assertEqual(self.consent(),dict(enabled=False,available=True,state="off",revision=0))
         self.assertFalse(self.messages()["voice"])
         with self.assertRaises(ValueError):
@@ -100,9 +104,11 @@ class IndependentVoice(TestCase):
             with self.assertRaises(ValueError):
                 voice.reserve(self.service,ACTOR,PRIVATE)
         self.configured=False
-        self.assertFalse(self.messages()["voice"])
-        with self.assertRaises(ValueError):
-            voice.reserve(self.service,ACTOR,PRIVATE)
+        self.assertTrue(self.messages()["voice"])
+        voice.reserve(self.service,ACTOR,PRIVATE)
+        binding=voice.credential(self.service,PRIVATE)
+        self.assertIsInstance(binding,cloud_operator_live.Binding)
+        self.assertEqual((binding.actor,binding.route),(ACTOR,"independent-test-operator"))
         self.service.vault.for_sector.assert_not_called()
 
     def test_cli_defaults_to_status_and_first_placement_does_not_reset_a_withdrawal(self):
@@ -146,19 +152,21 @@ class IndependentVoice(TestCase):
         offered=agent_arrival.call(t.agent,"voice",{},t.exchange)["result"]
         with self.assertRaises(store.Conflict):
             agent_arrival.call(other,"voice",dict(enabled=True,scope=offered["scope"],revision=0),t.exchange)
-        self.assertTrue(self.consent(True,other)["enabled"])
+        self.assertTrue(self.consent(True,other,approver=t.agent)["enabled"])
         with t.db() as db:
             role=store.member(db,ACTOR)["role"]
             db.execute("UPDATE org_members SET role='A different role' WHERE id=?",(ACTOR,))
             db.execute("UPDATE org_members SET role=? WHERE id=?",(role,ACTOR))
         self.assertEqual(self.consent(True,initial=True)["state"],"stale")
-        self.assertEqual(self.consent(True,other,initial=True)["state"],"stale")
+        self.assertEqual(self.consent(True,other,initial=True,approver=t.agent)["state"],"stale")
         with self.assertRaises(store.Conflict):
             agent_arrival.call(t.agent,"voice",dict(enabled=True,scope=offered["scope"],revision=1),t.exchange)
-        self.assertTrue(self.consent(True,other)["enabled"])
+        self.assertTrue(self.consent(True,other,approver=t.agent)["enabled"])
         voice.reserve(self.service,actor,PRIVATE)
-        self.assertEqual(voice.credential(self.service,PRIVATE),"test-shared-route")
-        self.service.vault.for_sector.assert_called_once_with("studio")
+        binding=voice.credential(self.service,PRIVATE)
+        self.assertIsInstance(binding,cloud_operator_live.Binding)
+        self.assertEqual((binding.actor,binding.route),(actor,"independent-test-operator"))
+        self.service.vault.for_sector.assert_not_called()
         with t.db() as db:
             self.assertEqual(db.execute("SELECT sector FROM org_calls").fetchone()[0],store.member(db,actor)["sector"])
             with self.assertRaisesRegex(ValueError,"independent"):
@@ -169,7 +177,7 @@ class IndependentVoice(TestCase):
         profile=self.private()
         self.assertIn("screen sharing off",profile["instructions"])
         self.assertNotIn("remember_next",names(profile))
-        self.assertIn("studio_work",names(profile))
+        self.assertNotIn("studio_work",names(profile))
         self.assertIn("send_studio_message",names(profile))
         self.assertNotIn("test-shared-route",json.dumps(profile))
         self.send("Please show the short version.")
@@ -182,9 +190,11 @@ class IndependentVoice(TestCase):
         self.assertNotIn("worker_online",json.dumps(result))
         self.assertNotIn("accounts",json.dumps(result))
         self.assertEqual(self.messages()["items"][-1]["id"],result["message_id"])
-        with self.assertRaises(ValueError):
-            voice.process(self.service,PRIVATE,dict(tools=[tool("remember_next",thought="Save it.")]))
+        denied=voice.process(self.service,PRIVATE,dict(tools=[tool("remember_next",thought="Save it.")]))
+        self.assertIn("own worker",str(denied["events"]))
+        self.assertEqual(denied["saved"],0)
         with self.team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body='Save it.'").fetchone())
             self.assertFalse(store.settings(db)["enabled"])
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
@@ -211,27 +221,32 @@ class IndependentVoice(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools").fetchone())
 
-    def test_private_followup_reaches_the_original_worker_and_returns_to_the_same_call(self):
+    def test_private_speech_stays_local_while_deliberate_typed_request_reaches_same_call(self):
         self.private()
         t=self.team
-        text="Please check the size of our latest build."
-        request=dict(lines=[line(text)],tools=[tool("studio_work",request=text)],seconds=1)
+        speech="Please check the size of our latest build."
+        request=dict(lines=[line(speech)],tools=[tool("studio_work",request=speech)],seconds=1)
         receipt=voice.process(self.service,PRIVATE,request)
-        self.assertEqual(voice.process(self.service,PRIVATE,request)["message_id"],receipt["message_id"])
-        message,=self.messages()["items"]
-        self.assertEqual((message["subject"],message["body"]),("Voice follow-up",text))
+        self.assertEqual(receipt["saved"],0)
+        self.assertNotIn("message_id",receipt)
+        self.assertIn("own worker",str(receipt["events"]))
+        self.assertNotIn("message_id",voice.process(self.service,PRIVATE,request))
+        self.assertFalse(self.messages()["items"])
         worker=Agent(t.agent.path)
+        self.assertFalse(agent_arrival_mail.poll(worker,t.exchange)["result"]["messages"])
+        text="Please check the build artifact."
+        message=self.send(text)
         item,=agent_arrival_mail.poll(worker,t.exchange)["result"]["messages"]
-        self.assertEqual((item["id"],item["body"]),(receipt["message_id"],text))
+        self.assertEqual((item["id"],item["body"]),(message,text))
+        update=voice.process(self.service,PRIVATE,{})
+        self.assertIn(text,str(update["events"]))
         answer="I saw the request. I need the build artifact."
         agent_arrival_mail.deliver(worker,item["id"],answer,t.exchange)
-        update=voice.process(self.service,PRIVATE,dict(through=receipt["through"]))
-        # The reply can quote the original question. It is never a new owner instruction.
-        reply,=update["events"]
-        self.assertIn("You wrote",reply["content"])
-        self.assertIn(answer,reply["content"])
+        follow=voice.process(self.service,PRIVATE,dict(through=update["through"]))
+        self.assertIn(answer,str(follow["events"]))
         with t.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
 
     def test_withdrawing_during_a_late_transcript_cancels_the_pending_followup(self):
         self.private()

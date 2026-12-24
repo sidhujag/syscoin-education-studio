@@ -5,45 +5,38 @@ must not create schemas, grant access, run a tool, wake a worker or dispatch a c
 """
 import re
 
-from . import agent_tools, cloud_learning, org_capacity, org_decisions, org_dispatch, org_grants
+from . import agent_tools, cloud_learning, org_decisions, org_dispatch, org_grants
 from . import org_enrollment_signup, org_expenses, org_outcome_costs, org_pods, org_reviews
-from . import org_peer_methods, org_routes, org_runtime, org_sessions, org_store
+from . import org_peer_methods, org_store
 
 
-def _inference(db, swarm, actor, now):
-    plan = org_routes.inspect_primary(db, swarm, actor, now)
-    model = {k: plan[k] for k in ("route", "available", "effort", "context", "reason", "tools")}
-    # A selection is prospective. Receipts can cover earlier Starts, a child
-    # check or an interrupted call. Never use the current model for those.
-    recent = []
-    for receipt in plan["recent"]:
-        recent.append({k: receipt[k] for k in ("turn", "route", "status", "effort", "elapsed_ms",
-                                               "input_tokens", "output_tokens", "cost_micros")})
-    if recent:
-        ids = org_store.compact([r["turn"] for r in recent])
-        times = dict(db.execute("""SELECT id,sent_at FROM org_turns WHERE member_id=?
-                                    AND id IN (SELECT value FROM json_each(?))""", (actor, ids)))
-        steps = {}
-        if org_expenses.installed(db):
-            steps = dict(db.execute("""SELECT usage_ref,CASE WHEN kind='helper' THEN 'child'
-                    WHEN parent_ref!='' THEN 'continuation' ELSE 'primary' END
-                FROM org_cost_usage WHERE actor=? AND state='native'
-                   AND usage_ref IN (SELECT 'turn:'||value FROM json_each(?))""", (actor, ids)))
-        for item in recent:
-            item["at"] = times[item["turn"]]
-            if step := steps.get("turn:" + str(item["turn"])):
-                item["step"] = step
-    budget = org_store.settings(db)["budget"]
-    if budget:
-        model["shared"] = dict(calls=org_runtime.allowance(db, now)["calls"], limit=budget)
-    capacity = org_capacity.status(db, now, getattr(swarm, "org_parallelism", 1))
-    if capacity["retry_at"]:
-        model["retry_at"] = capacity["retry_at"]
-    model["recent"] = recent
-    model["choices"] = [r["route"] for r in plan["options"] if r["route"] != plan["route"]]
-    model["checks"] = [{k: r[k] for k in ("route", "task", "effort", "passed", "checked")}
-                       for r in plan["measurements"] if r["checked"]]
-    return model
+def _inference(db, actor):
+    # Only already recorded hosted receipts, never a reference worker's
+    # credentials, private inference history or prospective model choice.
+    tables={row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE name IN
+                          ('org_primary_uses','org_cost_receipts','org_route_uses')""")}
+    route,joins=[],[]
+    if "org_primary_uses" in tables:
+        joins.append("LEFT JOIN org_primary_uses p ON p.turn=t.id")
+        route.append("p.route")
+    if "org_route_uses" in tables:
+        joins.append("LEFT JOIN org_route_uses c ON c.turn=t.id")
+        route.append("c.route")
+    cost="NULL"
+    if "org_cost_receipts" in tables:
+        joins.append("LEFT JOIN org_cost_receipts e ON e.charge_ref='turn:'||t.id")
+        cost="e.cost_micros"
+    display="'openai:'||t.model"
+    if route:
+        display=f"coalesce({','.join(route)},{display})"
+    recent=[dict(row) for row in db.execute(f"""SELECT t.id AS turn,{display} AS route,
+        r.effort,t.status,t.sent_at AS at,t.input_tokens,t.output_tokens,
+        (t.finished_at-t.sent_at)*1000 AS elapsed_ms,{cost} AS cost_micros
+        FROM org_turns t JOIN org_reasoning r ON r.turn_id=t.id {' '.join(joins)}
+        WHERE t.member_id=? AND t.charged ORDER BY t.id DESC LIMIT 8""",(actor,))]
+    return dict(source="agent",route="Agent-managed",
+                reason="Model selection and credentials stay on the worker.",
+                recent=recent,tools=[],choices=[],checks=[])
 
 
 def _decisions(db, actor):
@@ -167,16 +160,9 @@ def _usage(db, actor, now):
 
 
 def _attention(db, actor, now, view):
-    if not view["model"]["available"]:
-        yield "Model unavailable. Check the provider and model permissions in Settings."
-    shared = view["model"].get("shared")
-    if shared and shared["calls"] >= shared["limit"]:
-        yield "Shared call limit reached. Wait for older calls to leave the 24-hour window."
-    if view["mode"] == "restart":
-        yield "The worker configuration changed. Review the model and limits in Settings before restarting."
     for item in org_dispatch.held(db, now):
         if item["member_id"] == actor:
-            yield f"Turn #{item['turn_id']} is unconfirmed. Check the provider receipt before using Resume in Settings."
+            yield f"Turn #{item['turn_id']} is unconfirmed. Check the original provider receipt before repeating."
     if org_grants.installed(db):
         for state, count in db.execute("""SELECT outcome,count(*) FROM org_grant_claims
                 WHERE actor=? AND outcome IN ('pending','unknown') GROUP BY outcome""", (actor,)):
@@ -199,8 +185,8 @@ def _attention(db, actor, now, view):
         yield f"Owner decisions · {requests}. Open Work to review and answer."
     if org_reviews.installed(db) and org_reviews._reassess(db, actor):
         yield "An award needs reassessment. Ask the manager to verify current evidence."
-    if org_sessions.policy(db) and db.execute("""SELECT 1 FROM org_sessions
-            WHERE actor=? AND state IN ('unknown','unresolved')""", (actor,)).fetchone():
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_sessions'").fetchone() and db.execute("""
+            SELECT 1 FROM org_sessions WHERE actor=? AND state IN ('unknown','unresolved')""", (actor,)).fetchone():
         yield "Task status unconfirmed. Check the session receipt before starting a replacement."
 
 
@@ -210,16 +196,9 @@ def view(db, swarm, member, now):
     prefs = org_pods.preferences(db, member)
     if prefs is None:
         raise org_store.Conflict("Choose a current member.")
-    mode = ("stopped" if not org_store.settings(db)["enabled"] else
-            "running" if org_runtime.api_authorized(db, swarm) else "restart")
-    result = dict(member=member, as_of=now, mode=mode, model=_inference(db, swarm, member, now),
+    result = dict(member=member, as_of=now, mode="independent", model=_inference(db,member),
                   settings=dict(voice=prefs.speaker, recall=prefs.recall), decisions=_decisions(db, member),
                   tools=_tools(db, member, now), permissions=list(_permissions(db, member, now)),
                   usage=list(_usage(db, member, now)))
-    plan = org_sessions.policy(db)
-    if mode == "running" and plan and plan["daily"]:
-        who = org_store.member(db, member)
-        if org_sessions.member_current(db, who, plan):
-            result["managed_cents"] = max(0, org_sessions.remaining(db, now, plan, who["sector"]))
     result["attention"] = list(_attention(db, member, now, result))
     return result

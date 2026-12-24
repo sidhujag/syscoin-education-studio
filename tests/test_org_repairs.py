@@ -1,10 +1,11 @@
 """A repair must work on the saved failure before it can influence staffing or effort."""
+from tests import seeded_roster
 
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_brain, org_capacity, org_coding, org_growth, org_knowledge, org_lab, org_lineage
+from studio import org_brain, org_capacity, org_growth, org_knowledge, org_lab, org_lineage
 from studio import organization, org_projects, org_repairs, org_review_links, org_reviews, org_store as store, org_work
 from tests import test_org_quality as quality, test_org_reviews as reviews
 
@@ -25,7 +26,7 @@ def example(previous=0, code=DIVIDE, fixture=ZERO, kind="program"):
 
 
 def save(db, previous=0, code=DIVIDE, fixture=ZERO, *, kind="program", ok=True, capture=True,
-         context=None, title="Mean latency", now=NOW):
+         context=None, title="Mean latency", now=NOW, reviewed=False):
     author=store.member(db,ACTOR)
     spec=org_work.prepare(dict(example(previous,code,fixture,kind),title=title),{})
     if spec["ok"] is not ok:
@@ -35,11 +36,37 @@ def save(db, previous=0, code=DIVIDE, fixture=ZERO, *, kind="program", ok=True, 
         org_growth.capture(db,author,now,context or {},ident,None,"",None)
     if context:
         org_review_links.bind_work(db,context,ident,spec)
+    if reviewed:
+        check(db,ident,now=now)
     return ident
 
 
+def check(db, work, *, now=NOW, expected=None, controls=None):
+    """Test fixture: independently specified ratio expectations, never production defaults."""
+    from studio import org_repair_cases
+    card,=org_repairs.cards(db,ACTOR,work=work)
+    examples=controls or [dict(input=dict(total=8,count=2),expected=4),
+                          dict(input=dict(total=15,count=3),expected=5)]
+    request=dict(action="calculation_check",request_id=f"fixture-{work}",version=store.settings(db)["version"],
+                 work=work,failed_work=card["failed_work"],revision=card["revision"],
+                 expected=store.compact(expected),controls=store.compact(examples))
+    row, failure=org_repairs._selection(db,request)
+    replay=org_repair_cases.evaluate(failure,row,owner=org_repair_cases.owner_examples(
+        request["expected"],request["controls"],failure,row))
+    assert org_repairs.owner(db,now,request,replay)["passed"]
+
+
+def historical_check(db, work, failed, *, now=NOW):
+    """A previously stored automatic receipt, fabricated only inside tests."""
+    cases=[dict(origin="failure",input=dict(total=90,count=0),actual=None,expected=None,passed=True),
+           dict(origin="control",input=dict(total=8,count=2),actual=4,expected=4,passed=True),
+           dict(origin="control",input=dict(total=15,count=3),actual=5,expected=5,passed=True)]
+    db.execute("""INSERT INTO org_calculation_checks(work,failed,at,method,status,cases)
+        VALUES(?,?,?,'arithmetic','checked',?)""",(work,failed,now,store.compact(cases)))
+
+
 def standing(db):
-    return (org_coding._engineer(db,MANAGER),org_growth.baseline(db,store.member(db,ACTOR))[0],
+    return (org_growth.baseline(db,store.member(db,ACTOR))[0],
             org_reviews.level(db,ACTOR))
 
 
@@ -67,68 +94,68 @@ class Repairs(TestCase):
         with store.database(self.path,write=True) as db:
             first=save(db,ok=False)
             source,context=self.reviewed_handoff(db)
-            fixed=save(db,first,FIXED,context=context,title=FACT)
+            fixed=save(db,first,FIXED,context=context,title=FACT,reviewed=True)
             packet=reviews.packet(db,MANAGER,NOW)
             offered=next(r for r in packet["review_cycle"]["reports"] if r["id"]==ACTOR)
             self.assertEqual(offered["proof"]["work_id"],fixed)
             self.assertTrue(org_knowledge.withdraw(db,source,now=NOW+5))
             reviews.submit(db,MANAGER,NOW+6,packet,[reviews.assess(offered,"advance")])
             self.assertFalse(db.execute("SELECT 1 FROM org_assessments WHERE actor=?",(ACTOR,)).fetchone())
-            self.assertEqual(standing(db),("engineering-tools",1,0))
+            self.assertEqual(standing(db),(1,0))
 
-    def test_reviewed_repair_with_project_pin_survives_nested_staffing_query(self):
-        # Exercise the complete query, including lazily installed source and
+    def test_reviewed_repair_with_project_pin_survives_nested_standing_query(self):
+        # Exercise the complete standing query, including lazily installed source and
         # project receipts. Each predicate worked separately on SQLite 3.40.
         with store.database(self.path,write=True) as db:
             failed=save(db,ok=False)
             source,context=self.reviewed_handoff(db)
-            fixed=save(db,failed,FIXED,ONE,context=context,title=FACT)
+            fixed=save(db,failed,FIXED,ONE,context=context,title=FACT,reviewed=True)
             person=store.member(db,ACTOR)
             project=org_projects.apply(db,store.member(db,MANAGER),NOW,dict(
                 action="create",id=0,title="Latency",body="Verify latency.",status="active",lead_id=ACTOR))
             org_projects.apply(db,person,NOW,dict(
                 action="update",id=project,title="",body="Review this calculation.",lead_id="",status=""),fixed)
             # The engineer who produced the reviewed source has one award too.
-            self.assertEqual(standing(db),("engineering-tools",2,0))
+            self.assertEqual(standing(db),(2,0))
             self.assertTrue(org_reviews._advance(db,person,MANAGER,NOW,org_reviews._proof(db,ACTOR),"Checked"))
         with store.database(self.path,write=True) as db:
-            self.assertEqual(standing(db),(ACTOR,3,3))
+            self.assertEqual(standing(db),(3,3))
             self.assertTrue(org_knowledge.withdraw(db,source,now=NOW+5))
-            self.assertEqual(standing(db),("engineering-tools",1,0))
+            self.assertEqual(standing(db),(1,0))
 
     def test_withdrawn_repair_loses_standing_but_preserves_the_original_audit(self):
         with store.database(self.path,write=True) as db:
             first=save(db,ok=False)
             source,context=self.reviewed_handoff(db)
-            fixed=save(db,first,FIXED,ONE,context=context,title=FACT)
+            fixed=save(db,first,FIXED,ONE,context=context,title=FACT,reviewed=True)
             author=store.member(db,ACTOR)
             proof=org_reviews._proof(db,ACTOR)
             self.assertTrue(org_reviews._advance(db,author,MANAGER,NOW,proof,"Reviewed"))
             self.assertIn(FACT,str(org_growth.history(db,author)["milestones"]))
             self.assertTrue(org_knowledge.withdraw(db,source,now=NOW+5))
-        store.init(self.path,NOW+10)
+        seeded_roster.init(self.path,NOW+10)
         with store.database(self.path,write=True) as db:
-            self.assertEqual(standing(db),("engineering-tools",1,0))
+            self.assertEqual(standing(db),(1,0))
             author=store.member(db,ACTOR)
             self.assertFalse(org_growth.history(db,author)["milestones"])
             self.assertFalse(org_brain.prepare(db,author,{},NOW+10)[0]["practice"])
             self.assertEqual(org_reviews._reassess(db,ACTOR)[0]["milestone"],proof)
             self.assertIn(FACT,db.execute("SELECT detail FROM org_milestones WHERE id=?",(proof,)).fetchone()[0])
             self.assertEqual(db.execute("SELECT milestone FROM org_advances").fetchone()[0],proof)
-            fresh=save(db,fixed,FIXED,now=NOW+11)
+            fresh=save(db,fixed,FIXED,now=NOW+11,reviewed=True)
             self.assertEqual(org_reviews._evidence(db,ACTOR)["proof"]["work_id"],fresh)
             self.assertTrue(org_reviews._advance(db,author,MANAGER,NOW+12,org_reviews._proof(db,ACTOR),"Rechecked"))
             self.assertEqual(db.execute("SELECT milestone FROM org_advance_history").fetchone()[0],proof)
-            self.assertEqual(standing(db),(ACTOR,3,3))
+            self.assertEqual(standing(db),(3,3))
 
     def test_original_failed_work_is_a_required_source_too(self):
         with store.database(self.path,write=True) as db:
             source,context=self.reviewed_handoff(db)
             first=save(db,ok=False,context=context,title=FACT)
-            fixed=save(db,first,FIXED)
+            fixed=save(db,first,FIXED,reviewed=True)
             self.assertTrue(org_reviews._proof(db,ACTOR))
             self.assertTrue(org_knowledge.withdraw(db,source,now=NOW+5))
-            self.assertEqual(standing(db),("engineering-tools",1,0))
+            self.assertEqual(standing(db),(1,0))
         spec=org_work.prepare(example(fixed,FIXED,ONE),{})
         with patch.object(org_lab,"run",side_effect=AssertionError("Replayed a withdrawn fixture")):
             org_repairs.prepare(self.path,ACTOR,spec)
@@ -140,7 +167,7 @@ class Repairs(TestCase):
             source,context=self.reviewed_handoff(db)
             corrected=save(db,first,DIVIDE,ONE,context=context,title=FACT)
             self.assertIsNone(org_reviews._proof(db,ACTOR))
-            fixed=save(db,corrected,FIXED)
+            fixed=save(db,corrected,FIXED,reviewed=True)
             self.assertEqual(org_reviews._evidence(db,ACTOR)["proof"]["work_id"],fixed)
             shown=org_brain.prepare(db,store.member(db,ACTOR),{},NOW)[0]
             inputs=org_lineage.Inputs()
@@ -151,7 +178,7 @@ class Repairs(TestCase):
             active=org_growth.history(db,store.member(db,ACTOR))["milestones"]
             self.assertEqual([item["work_id"] for item in active],[fixed])
             self.assertNotIn(FACT,str(active))
-            self.assertEqual(standing(db),(ACTOR,2,0))
+            self.assertEqual(standing(db),(2,0))
 
     def test_input_correction_cannot_combine_with_a_handoff_or_enable_a_vote(self):
         with store.database(self.path,write=True) as db:
@@ -169,7 +196,7 @@ class Repairs(TestCase):
             self.assertNotIn("proof",report)
             reviews.submit(db,MANAGER,NOW,packet,[reviews.assess(report,"advance")])
             self.assertEqual(standing(db),before)
-        store.init(self.path,NOW+30)
+        seeded_roster.init(self.path,NOW+30)
         with store.database(self.path) as db:
             self.assertEqual(standing(db),before)
             self.assertFalse(db.execute("SELECT 1 FROM org_advances").fetchone())
@@ -182,22 +209,22 @@ class Repairs(TestCase):
             self.assertEqual(dict(org_growth._at_work(db,ACTOR)),{"unconfirmed":1})
             self.assertEqual(tuple(db.execute("SELECT * FROM org_calculation_replays").fetchone()),
                              (missed,failed,0))
-            self.assertEqual(standing(db),("engineering-tools",1,0))
+            self.assertEqual(standing(db),(1,0))
             self.assertIsNone(org_reviews._proof(db,ACTOR))
-            fixed=save(db,missed,FIXED,ONE)
+            fixed=save(db,missed,FIXED,ONE,reviewed=True)
             evidence=org_reviews._evidence(db,ACTOR,NOW)
             self.assertEqual(evidence["proof"]["calculation"],
                              dict(failed_work=failed,failed_version=1,repaired_version=4,separate_replay=1))
-            self.assertEqual(standing(db),(ACTOR,2,0))
+            self.assertEqual(standing(db),(2,0))
             self.assertTrue(org_reviews._advance(db,store.member(db,ACTOR),MANAGER,NOW,
                                                 evidence["milestone"],"Checked both runs."))
-            save(db,fixed,FIXED,ZERO)
+            save(db,fixed,FIXED,ZERO,reviewed=True)
             self.assertIsNone(org_reviews._proof(db,ACTOR))
             self.assertEqual(dict(org_growth._at_work(db,ACTOR))["repair"],1)
         with patch.object(org_lab,"run",side_effect=AssertionError("Reopened old code")):
-            store.init(self.path,NOW+60)
+            seeded_roster.init(self.path,NOW+60)
             with store.database(self.path) as db:
-                self.assertEqual(standing(db),(ACTOR,3,3))
+                self.assertEqual(standing(db),(3,3))
 
     def test_held_chart_cannot_pass_by_changing_format_or_breaking_old_shape(self):
         code="return {'labels':['count'],'values':[1] if data['count'] else []}"
@@ -226,7 +253,7 @@ class Repairs(TestCase):
             self.assertEqual(dict(org_growth._at_work(db,ACTOR)),{"input_correction":1})
             self.assertIsNone(org_reviews._proof(db,ACTOR))
             first_run=save(db,corrected,ok=False)
-            save(db,first_run,FIXED)
+            save(db,first_run,FIXED,reviewed=True)
             self.assertEqual(org_reviews._evidence(db,ACTOR)["proof"]["calculation"]["failed_work"],first_run)
 
     def test_unsupported_repair_label_or_unrelated_success_is_never_proof(self):
@@ -244,13 +271,13 @@ class Repairs(TestCase):
             save(db,fixture=ONE)
             org_growth._record(db,NOW,ACTOR,"handoff","old","Prior handoff","A colleague used it.")
             self.assertEqual(dict(org_growth._at_work(db,ACTOR)),{"handoff":1,"experiment":1})
-            self.assertEqual(standing(db),("engineering-tools",2,0))
+            self.assertEqual(standing(db),(2,0))
             self.assertIsNone(org_reviews._proof(db,ACTOR))
 
     def test_missing_replay_holds_inflight_practice_and_vote_then_restores_only_one(self):
         with store.database(self.path,write=True) as db:
             failed=save(db,ok=False)
-            fixed=save(db,failed,FIXED,ONE)
+            fixed=save(db,failed,FIXED,ONE,reviewed=True)
             original=org_reviews._proof(db,ACTOR)
             packet=reviews.packet(db,MANAGER,NOW)
             report=next(r for r in packet["review_cycle"]["reports"] if r["id"]==ACTOR)
@@ -260,9 +287,9 @@ class Repairs(TestCase):
             db.execute("DELETE FROM org_calculation_replays")
             self.assertFalse(inputs.current(db,NOW))
             reviews.submit(db,MANAGER,NOW,packet,[reviews.assess(report,"advance")])
-            self.assertEqual(standing(db),("engineering-tools",1,0))
+            self.assertEqual(standing(db),(1,0))
             self.assertFalse(db.execute("SELECT 1 FROM org_assessments").fetchone())
-            save(db,fixed,FIXED)
+            save(db,fixed,FIXED,reviewed=True)
             current=org_reviews._proof(db,ACTOR)
             self.assertNotEqual(original,current)
             db.execute("INSERT INTO org_calculation_replays VALUES(?,?,1)",(fixed,failed))
@@ -279,24 +306,24 @@ class Repairs(TestCase):
                 VALUES(?,?,?,3,?,'Original vote')""",(ACTOR,MANAGER,NOW,old))
         with patch.object(org_lab,"run",side_effect=AssertionError("Reopened old code")):
             for now in (NOW+1,NOW+2):
-                store.init(self.path,now)
+                seeded_roster.init(self.path,now)
                 with store.database(self.path) as db:
                     db.execute("PRAGMA query_only=ON")
-                    self.assertEqual(standing(db),("engineering-tools",1,0))
+                    self.assertEqual(standing(db),(1,0))
                     review=org_reviews._evidence(db,ACTOR)
                     self.assertIn("repair",review["reassessment"][0]["reason"])
                     self.assertIsNone(review["milestone"])
         with store.database(self.path,write=True) as db:
-            verified=save(db,unsupported,FIXED)
+            verified=save(db,unsupported,FIXED,reviewed=True)
             receipt=org_reviews._evidence(db,ACTOR)
             self.assertEqual(receipt["proof"]["work_id"],verified)
-            self.assertEqual(standing(db),(ACTOR,2,0))
+            self.assertEqual(standing(db),(2,0))
             self.assertTrue(org_reviews._advance(db,store.member(db,ACTOR),MANAGER,NOW+3,
                                                  receipt["milestone"],"Verified replay"))
-            self.assertEqual(standing(db),(ACTOR,3,3))
+            self.assertEqual(standing(db),(3,3))
             self.assertEqual(tuple(db.execute("SELECT milestone,reason FROM org_advance_history").fetchone()),
                              (old,"Original vote"))
-            save(db,verified,FIXED,ONE)
+            save(db,verified,FIXED,ONE,reviewed=True)
             self.assertIsNone(org_reviews._proof(db,ACTOR))
             self.assertEqual(db.execute("SELECT count(*) FROM org_advances").fetchone()[0],1)
             self.assertEqual(dict(org_growth._at_work(db,ACTOR)),{"repair":1})
@@ -306,12 +333,13 @@ class Repairs(TestCase):
             failed=save(db,ok=False)
             verified=save(db,failed,FIXED,capture=False)
             proof=org_growth._record(db,NOW,ACTOR,"repair",failed,"Repaired a calculation","Legacy",verified)
-            # Import the earlier work as part of the ordinary workspace upgrade.
-            org_repairs.upgrade(db,NOW)
+            # The historical receipt was already stored, never synthesized on opening.
+            historical_check(db,verified,failed)
+            org_repairs.install(db)
             self.assertTrue(org_reviews._advance(db,store.member(db,ACTOR),MANAGER,NOW,proof,"Verified"))
         with store.database(self.path) as db:
             db.execute("PRAGMA query_only=ON")
-            self.assertEqual(standing(db),(ACTOR,3,3))
+            self.assertEqual(standing(db),(3,3))
             self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calculation_replays'").fetchone())
 
     def test_stale_preflight_cannot_certify_a_different_revision(self):
@@ -344,10 +372,10 @@ class Repairs(TestCase):
                 work=org_work.save(db,NOW,person,spec,[])
                 org_growth.capture(db,person,NOW,{},work,None,"",None,replay=spec["_replay"])
         self.assertEqual(calls[:2],[1,0])
-        self.assertEqual(len(calls),4)
-        self.assertEqual(len(set(calls)),4)  # Plus two independent control examples.
-        store.init(self.path,NOW+30)
+        self.assertEqual(calls,[1,0])  # No generated control cases or inferred expectations.
+        seeded_roster.init(self.path,NOW+30)
         with store.database(self.path) as db:
             self.assertEqual(tuple(db.execute("SELECT * FROM org_calculation_replays").fetchone()),
                              (work,failed,1))
-            self.assertEqual(standing(db),(ACTOR,2,0))
+            self.assertEqual(standing(db),(1,0))
+            self.assertEqual(org_repairs.cards(db,ACTOR)[0]["method"],"none")

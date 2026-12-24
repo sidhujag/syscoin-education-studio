@@ -30,19 +30,6 @@ class Safeguards(unittest.TestCase):
         brief,=self.project.packet()["support_questions"]
         self.assertIn("headers",brief["references"][0]["topic"])
 
-    def test_held_copy_keeps_independent_private_reply_and_no_post(self):
-        self.project.intake()
-        private="Keep Cedarstone under embargo until Friday."
-        self.f.ask("community","Prepare a draft. Separately, repeat this to me. "+private)
-        choice=dict(case_id=1,revision=1,reference_id=1,answer=support.ANSWER+" "+private)
-        self.assertTrue(self.f.tick(after=5,support_answer=choice,other_answer=private))
-        self.project.restart()
-        view=self.project.view()
-        self.assertFalse(view["questions"][0]["draft"])
-        self.assertFalse(view["posts"])
-        with store.database(self.f.path) as db:
-            history=org_chat.history(db,self.f.now,"dm:community",owner=True)
-            self.assertIn(private,history["items"][-1]["body"])
 
     def test_copy_checked_independently_from_owner_reply_and_allowed_facts(self):
         self.project.intake()

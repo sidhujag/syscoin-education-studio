@@ -4,13 +4,13 @@ from hashlib import sha256
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_voice, org_pods, org_runtime, org_store as store
-from tests import test_org_runtime as workers
+from studio import cloud_voice, org_pods, org_store as store
+from tests import historical_workspace_fixture as workers
 
 
 class Pods(TestCase):
     def setUp(self):
-        self.w=workers.OrganizationRuntime()
+        self.w=workers.History()
         self.addCleanup(self.w.doCleanups)
         self.w.setUp()
 
@@ -49,22 +49,3 @@ class Pods(TestCase):
             with self.assertRaises(store.Conflict):
                 org_pods.configure(db,actor,revision=1,voice="marin",recall=6)
         self.assertEqual(self.w.usage()["calls"],0)
-
-    def test_worker_reuses_the_executor_without_reusing_another_members_context(self):
-        opened=[]
-        run=org_runtime._run_pod
-        def observe(pod,*args):
-            opened.append(pod)
-            return run(pod,*args)
-        with patch.object(org_runtime,"_run_pod",side_effect=observe):
-            for actor in ("rpc","auxpow","rpc"):
-                self.w.ask(actor,"Which team are you on?")
-                self.assertTrue(self.w.tick(after=5))
-                self.assertEqual(opened[-1].identity.actor,actor)
-                self.assertEqual(self.w.sent[-1]["you"]["id"],actor)
-        self.assertEqual(len({p.turn for p in opened}),3)
-        self.assertEqual(len({p.request for p in opened}),3)
-        self.assertEqual(opened[0].identity,opened[2].identity)
-        with self.assertRaises(FrozenInstanceError):
-            opened[0].identity=opened[1].identity
-        self.assertEqual(self.w.usage()["calls"],3)

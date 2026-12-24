@@ -3,39 +3,11 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_sessions, org_evidence, org_growth, org_research, org_reviews, org_sessions
+from studio import org_evidence, org_growth, org_research, org_reviews, org_sessions
 from studio import org_store as store
 from tests import test_org_quality as q, test_org_research_scope as scopes
 from tests.test_org_reviews import assess, packet, submit
-
-
-class RoutedAssignment(TestCase):
-    def setUp(self):
-        self.group = group = scopes.IndependentReview()
-        self.addCleanup(group.doCleanups)
-        group.setUp()
-        self.f = group.f
-
-    def test_owner_version_is_required_even_when_worker_chooses_another_kind(self):
-        f = self.f
-        receipt = f.owner_action("research_scope",member_id=q.AUTHOR,decision="assign",trial_rule=None,title=q.TASK["title"],
-                                 brief=q.BRIEF,criterion=q.CRITERION,subjects=scopes.NAMES)
-        for i,kind in enumerate(("review","browser","check")):
-            with self.subTest(kind=kind):
-                f.restart()
-                self.group.host()
-                f.ask(q.AUTHOR,"Please handle the assignment.")
-                task = dict(scopes.RED,kind=kind,helpers=0,scope_id=0,scope_revision=0)
-                if i:
-                    task.update(title="Fresh title",brief=q.BRIEF.upper()+"!")
-                self.assertTrue(f.tick(after=5,task=task))
-                self.assertEqual(f.sent[-1]["research_assignment"]["scope_id"],receipt["scope_id"])
-                self.assertIsNone(cloud_sessions._claim(f.swarm,lambda:f.now+1))
-                with store.database(f.path) as db:
-                    self.assertEqual(org_sessions.reserved(db,f.now),0)
-                    self.assertEqual(org_research.board(db)[0]["scope_revision"],1)
-                    self.assertEqual(scopes.count(db),0)
-                    self.assertIsNone(org_reviews._proof(db,q.AUTHOR))
+from tests import seeded_roster
 
 
 class SourceIdentity(TestCase):
@@ -45,7 +17,7 @@ class SourceIdentity(TestCase):
         f.setUp()
 
     def write(self):
-        store.init(self.f.path,q.NOW+5)
+        seeded_roster.init(self.f.path,q.NOW+5)
         return store.database(self.f.path,write=True)
 
     def reviewed(self,db,page=q.PAGES[0],name="Red"):
@@ -148,8 +120,8 @@ class SourceIdentity(TestCase):
         first="4 public clients need an RPC compatibility check."
         last="Give the version of each."
         with self.write() as db:
-            scopes.owner(db,"assign",trial_rule=None,title=q.TASK["title"],brief=first+" "+last,
-                         criterion=q.CRITERION,subjects=scopes.NAMES)
+            org_research._create(db,q.NOW,store.member(db,q.AUTHOR),q.TASK["title"],first+" "+last,
+                                 q.CRITERION,list(scopes.NAMES),rule=None)
         for prefix in ("1) ","1. ","(1) ","1.2) ","> 1) ","## ","* "):
             with self.subTest(prefix=prefix),self.write() as db:
                 task=dict(scopes.RED,title=title,kind="review",helpers=0,
@@ -245,8 +217,8 @@ class SourceIdentity(TestCase):
     def test_v4_partial_copy_loses_its_award_and_keeps_the_original_vote(self):
         with self.write() as db:
             brief="4 clients need a compatibility check. Give each version."
-            scopes.owner(db,"assign",trial_rule=None,title=q.TASK["title"],brief=brief,
-                         criterion=q.CRITERION,subjects=scopes.NAMES)
+            org_research._create(db,q.NOW,store.member(db,q.AUTHOR),q.TASK["title"],brief,
+                                 q.CRITERION,list(scopes.NAMES),rule=None)
             with patch.object(org_research,"reserved",return_value=False):
                 job=self.f.launch(db,choice=dict(scopes.RED,kind="review",title="RPC notes",helpers=0,
                     brief="1) 4 clients need a compatibility check.\n2) Give each version.",verify=q.CRITERION))

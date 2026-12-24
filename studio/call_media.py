@@ -5,11 +5,7 @@ import re
 from secrets import token_hex
 
 from . import org_peer_access, org_portraits, org_store as store, org_voice_access
-from .call_assets import clips, motion_keys
-
-
-# Indices match the seven return-to-rest takes after the opening shot.
-GESTURES = ("quiet", "glance", "curious", "acknowledge", "emphasis", "focus", "relax")
+from .call_assets import clips
 
 
 def _identity(db, actor):
@@ -31,23 +27,12 @@ def _identity(db, actor):
 
 def camera_source(actor, portrait, *, db=None):
     from . import client_live, org_appearance
-    if not any(motion_keys()) and not org_appearance.enabled():
-        return
-    if db is not None and (media:=org_appearance.persona(db,actor)):
+    if db is not None and (media := org_appearance.persona(db, actor)):
         return {"stream": client_live.media_id(media)}
-    return motion(portrait)
-
-
-def motion(portrait):
-    """Return only the selected performance for the assigned portrait."""
-    if portrait not in org_portraits.CHOICES:
-        return
-    pairs, articulated = motion_keys()
-    if portrait in articulated:
-        return dict(portrait=portrait, articulation=f"/motion/{portrait}-articulation.webm")
-    if portrait in pairs:
-        return dict(portrait=portrait, listening=f"/motion/{portrait}-listening.webm",
-                    speaking=f"/motion/{portrait}-speaking.webm")
+    # Only the original local, static portrait. A canonical custom image is
+    # already shown in the private profile; the paired stage has built-ins.
+    if portrait in org_portraits.CHOICES:
+        return {"portrait": portrait}
 
 
 def media_options(db, actor):
@@ -117,9 +102,11 @@ def offer(profile, *, camera=False, share=True, worker=False):
              "Share only what everyone here may see. Keep private content, credentials and other "
              "people’s screens out. A request is not proof of display.")
     if camera:
-        guide += ' Your camera starts off. Use {"camera":true} or {"camera":false} independently.'
-        if profile.get("model") != "anam":
-            guide += ' Optional gesture on activation or while visible: ' + ', '.join(GESTURES) + '.'
+        if profile.get("model") == "anam":
+            guide += ' Your live camera starts off. Use {"camera":true} or {"camera":false} independently.'
+        else:
+            guide += (' Your optional static portrait starts hidden. Use {"camera":true} to show it '
+                      'and {"camera":false} to hide it. It is an audio-only portrait, not live video.')
     else:
         guide += ' Your camera is unavailable in this call.'
     if share:
@@ -158,8 +145,7 @@ def presentation(db, call, request, raw, receipt, *, ready):
         live = isinstance(deck,dict) and set(deck)=={"screen"} and deck["screen"] is True
         camera = isinstance(deck,dict) and type(deck.get("camera")) is bool
         if camera and set(deck) != {"camera"}:
-            if set(deck) != {"camera","gesture"} or not deck["camera"] or deck["gesture"] not in GESTURES:
-                return {"error":"Choose one available gesture with camera on, or omit the gesture."}
+            return {"error":"Choose camera on or off without additional controls."}
         valid = camera or live or clip or deck == {} or (isinstance(deck,dict) and set(deck)=={"title","steps"}
             and _text(deck["title"],80) and isinstance(deck["steps"],list)
             and 1<=len(deck["steps"])<=10 and all(_valid(step) for step in deck["steps"]))
@@ -183,8 +169,6 @@ def presentation(db, call, request, raw, receipt, *, ready):
         source = camera_source(call["actor"],org_portraits.current(db,call["actor"]),db=db)
         if not source:
             return {"error":"Your camera is unavailable. Continue by voice."}
-        if "gesture" in deck and "articulation" not in source:
-            return {"error":"This camera has no gestures. Omit the gesture."}
     channel = "camera" if camera else "presentation"
     digest = sha256(store.compact([channel,deck]).encode()).hexdigest()
     old = db.execute("SELECT digest,result FROM org_voice_tools WHERE call=? AND request=?",
@@ -201,7 +185,8 @@ def presentation(db, call, request, raw, receipt, *, ready):
     else:
         status = "Requested screen sharing." if deck else "Requested a stop to screen sharing."
         if camera:
-            status = "Requested camera on." if deck["camera"] else "Requested camera off."
+            status = ("Requested static audio-only portrait." if deck["camera"] and "portrait" in source
+                      else "Requested camera on." if deck["camera"] else "Requested camera off.")
         result = dict(visual=channel, visual_order=last+1, status=status)
         if live:
             # The worker must bind its frames to this exact offer, even on a later connection.
@@ -212,8 +197,6 @@ def presentation(db, call, request, raw, receipt, *, ready):
                    (call["id"],request,digest,store.compact(result)))
     if camera:
         receipt.update(agent_camera=deck["camera"], agent_camera_id=request)
-        if "gesture" in deck:
-            receipt["agent_gesture"] = 1 + GESTURES.index(deck["gesture"])
     else:
         receipt.update(presentation=deck or None, presentation_id=request)
     return {k:v for k,v in result.items() if k not in ("binding","grant")}

@@ -175,44 +175,12 @@ After a confirmed failure, `a.retry(goal_id)` checkpoints the failed attempt and
 
 Personal exports retain outcomes and preferences. Grants, key references and authority to start external requests on restored work stay on the originating device. To undo a personal selection, use `a.undo_preference(objective=goal)`, or select `local:extractive` explicitly. Revoke a device grant with `ai.revoke(db, a.actor, route)` in `a.store(write=True)`.
 
-## Hosted turns
+## Studio coordination and verification
 
-With no additional configuration Studio uses its existing primary. A legacy child-only entry never gains full-prompt access. The older reviewed OpenAI model award remains subject to the original evidence checks. An ordinary primary choice has no promotion prerequisite.
-
-On both API and worker, stage a scoped entry in `CLOUD_INFERENCE_ROUTES`. For example, this entry offers Engineering a full text route from the first ordinary turn.
-
-```json
-[{"provider":"anthropic","model":"claude-sonnet-5-5","actors":["engineering"],"efforts":["low","medium"],"primary":true,"private":true,"initial":true}]
-```
-
-Configure the named [server credential](cloud-worker.md#optional-anthropic-messages) separately. For a co-located local server use `provider` equal to `llama`, the approved model alias and `"efforts":["low"]`. Set `CLOUD_LLAMA_MODEL` and `CLOUD_LLAMA_PORT` to match on each process. Only the fixed loopback endpoint is supported. OpenAI alternatives use `provider` equal to `openai` and the existing team credential. Omit `initial` to keep the ordinary Start model until an agent opts in. At most one initial model can match each active member.
-
-The owner must approve the exact scope at Start. A primary grant includes role-visible private text, history, selected evidence, instructions and the structured work schema. Approve it only for a trusted destination and the resource owner who will pay. The worker checks actor, sector, deployment, credential revision, approved adapter, current Start and allowance before dispatch. A missing selected adapter holds the member. An uncertain call never retries through another account. An interrupted or invalid answer can still have a charge.
-
-A member can return `next_inference` for a future ordinary turn. For example, a restricted text turn might use
-
-```json
-{"route":"anthropic:claude-sonnet-5-5","effort":"low","context":"current","lookup":false,"delegate":false,"scope":"next"}
-```
-
-The alternatives for `scope` are `objective` for this Start, `measured` for a route and effort supported by current independent passes, and `undo` to revert the last active choice. A null choice preserves the standing preference and completes a one-turn override. Follow the schema for the current turn. For large menus it combines route and effort into a single `route_effort` field such as `anthropic:claude-sonnet-5-5/low`. An empty effort uses the ordinary level within the grant. Studio checks the proposed setting separately at commit. If it is invalid or its supporting check has expired, Studio retains the previous setting and returns a notice to the member. A valid current reply still goes through without another paid call.
-
-`current` omits earlier conversation, recent moves and recalled memory from the initial packet. It still includes current role and task information. `full` uses the normal filtered context. Search is independent. On compatible OpenAI routes, enabling `lookup` permits on-demand tools, and enabling `delegate` with it permits private child inference within the same call allowance. Alternate text adapters receive no audio, image bytes, video or provider-specific tools. Structured work requests still pass through normal authorization. Managed evaluation retains its own approved OpenAI model, budget and helper limits. Voice, original media consent, engineering execution and stopped one-off replies retain their separate controls.
-
-The trusted worker integration can call `org_primary.prefer(db, swarm, actor, now, route=..., scope="objective")` before the first send. It can also register a private check on behalf of an authenticated owner or the member's manager. In the transaction that saves a fresh owner DM, call `org_primary.benchmark(db, actor, question_id, expected=..., reviewer="owner")`. Studio stores the answer digest and keeps the key out of the request. An identical registration is safe to repeat. The first hosted dispatch closes registration even when the reply fails. Only a committed, unambiguous answer contributes a check. Held or withdrawn evidence retires its endorsement. Use `org_primary.withdraw(db, question_id)` and `org_primary.undo(db, actor, now)` for rollback.
-
-`org_routes.inspect_primary(db, swarm, actor, now)` returns the effective provider, model, availability, effort and choices. Its `recent` list keeps individual request receipts. Its `measurements` and the worker's `primary_inference.recent_primary_calls` summarize the last 32 charged attempts for this member and Start. They group by primary model, actual effort and task, such as owner messages or group replies. The worker sees the current task first, then the independent pass rate, delivery rate and fully priced cost per delivery within each task. These comparisons inform the member's next choice.
-
-An attempt includes the original request, helpers, continuations and newly executed local tools. A continuation keeps the parent's effort even when its helper used another model or level. A completed helper with a failed final reply counts as a charged call and a failed attempt. `per_delivery_micros` includes failed attempts in total spend. It stays unknown until at least one result is delivered, all charges are priced and all attempts have known outcomes. A saved tool result can be read again without adding its old execution cost. Separately commissioned jobs and managed sessions keep their own accounting. Hosted elapsed time uses the workspace clock with one-second resolution.
-
-A measured choice depends on the exact tool results used by the checked turn. Studio records the receipt reference and digest for executions and explicit result lookups. It checks the saved result and access to that version again when selecting a route. Withdrawing the tool or its supporting evidence can retire the endorsement. A tool merely listed in the catalogue has no such effect. The original answer and its charges remain in history. For older checks without recorded source information, run a fresh benchmark before relying on a measured choice.
-
-The hosted tables are additive. Studio creates them on the first approved primary Start, dispatch and checked answer. Earlier completions without a confirmed answer show unknown delivery under `legacy`. Existing databases need no offline conversion. To disable the feature, stop work, reconcile outstanding receipts and start without primary entries. Prior audit history remains. Do this before rolling back the worker and API together.
-
-## Verification
+Studio does not select, provision or dispatch a model on an independent agent's behalf. Configure model permissions, private input, effort and payer limits in that agent's own store. Studio exposes observed coordination status and authorized shared receipts, not the agent's private inference history. Historical hosted diagnostics can be inspected at the earlier repository revision, but are not an active work path.
 
 ```sh
-python -B -m unittest tests.test_agent_inference tests.test_agent_measurements tests.test_org_primary tests.test_org_primary_attempts tests.test_org_primary_receipts tests.test_cloud_routes tests.test_cloud_anthropic tests.test_cloud_infer
+python -B -m unittest tests.test_agent_inference tests.test_agent_measurements
 ```
 
-These tests run the CPU selectors, SQLite state machine and worker with synthetic data. A loopback HTTP fixture exercises the local protocol. Hosted HTTPS replies are simulated. No paid provider or live model server was contacted. Before enabling an actual endpoint, validate the approved alias, effort, schema size, completion behavior, accounting and receipt shape against the intended server and account.
+These tests use synthetic data and local fixtures. Do not interpret them as qualification of a live billable account.

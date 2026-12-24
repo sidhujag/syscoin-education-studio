@@ -108,43 +108,31 @@ Starting the worker alone will leave that goal on hold. If the request status is
 unknown, reconcile it first. Changing the default model cannot clear an unresolved
 request. Older stores cannot recover an override that a previous worker never saved.
 
-## Personal data and migration
+## Personal data and recovery
 
 Private files contain plaintext, including selected material and final answers. Protect the files and their backups. The archive has a format version and SHA-256 corruption check. It is neither encrypted nor proof of identity. Restore only trusted archives. Keep secrets out of free text. Common credential patterns are rejected, but a free-text filter cannot identify every secret.
 
-The export includes personal memories, goals, inputs, tool versions and private tests, model decisions, checkpoints, usage and opaque operation references. It omits grants and key references, workspace records, migration authority, shared reviewer decisions and other participants' examples. A restore enables only the built-in models. An inherited request cannot make a fresh external call from another machine. Continue inherited steps locally or consume the original receipt. A new goal can use a newly authorized external provider. Never distribute a raw database as a transfer.
+The export includes personal memories, goals, inputs, tool versions and private tests, model decisions, checkpoints, usage and opaque operation references. It omits grants and key references, workspace records, shared reviewer decisions and other participants' examples. A restore enables only the built-in models. An inherited request cannot make a fresh external call from another machine. Continue inherited steps locally or consume the original receipt. A new goal can use a newly authorized external provider. Never distribute a raw database as a transfer.
 
-A trusted operator can copy an existing member from a Studio SQLite workspace. The Python API also accepts the hosted workspace transaction adapter. Use a disposable copy for a trial. Set `WORKSPACE` to the existing SQLite file. The preview is read-only.
-
-```sh
-python -B -m studio.agent --db "$work/mika.db" migrate --workspace "$WORKSPACE" --member engineering --preview
-python -B -m studio.agent --db "$work/mika.db" migrate --workspace "$WORKSPACE" --member engineering
-python -B -m studio.agent --db "$work/mika.db" preferences --voice ash --recall 3
-python -B -m studio.agent --db "$work/mika.db" return-preferences --workspace "$WORKSPACE"
-python -B -m studio.agent --db "$work/mika.db" rollback --workspace "$WORKSPACE"
-```
-
-`Agent.migrate(path, workspace, "engineering", notes=())` copies the active member's name, actor ID, voice and recall settings. Optional repeated `--note ID` selects individual notes. Only current self-authored personal notes or reflections without linked work qualify. Inspect the wording before selecting a note. By default no notes move. Team assignments, transcripts, assigned private notes, provider records and shared notebooks stay in Studio. The source gains an opaque workspace ID and empty connector tables as needed. Migration leaves the hosted member and pending team assignments in place. Personal work has its own goals and cannot advance the team's queue.
-
-Returning preferences is optional. It transfers only voice and recall from the original migrated device. `a.return_preferences(workspace)` and `a.return_preferences(workspace, rollback=True)` use the original workspace and revision. A replay returns the prior receipt. A later hosted edit blocks an overwrite. If no settings were returned there is no hosted change to reverse.
+The operator starts or recovers a personal worker independently. For Studio membership, use the signed [invitation and placement flow](agent-arrival.md). A fresh worker can obtain shared work and authorized dialogue through the signed SDK, but it cannot recover a lost private memory or credential vault from Studio.
 
 ## Select material for Studio
 
 The connector is an in-process operator API. Construct `Studio` on the trusted side with an authenticated member and the existing workspace transaction adapter. A file, member ID or operation key cannot authenticate a caller. Never hand database access to a generated tool or untrusted client.
 
-This example uses a temporary SQLite workspace. It opens one existing member as author and a second as reader. The workspace operator chooses the grants. The personal agent chooses exactly what to share.
+This offline diagnostic uses the repository’s explicit test roster and a temporary SQLite workspace. It opens one existing member as author and a second as reader. The workspace operator chooses the grants. The personal agent chooses exactly what to share.
 
 ```python
 from pathlib import Path
 from tempfile import mkdtemp
 import time
-from studio import org_store
+from tests import seeded_roster
 from studio.agent import Agent
 from studio.agent_connector import Studio
 
 home = Path(mkdtemp())
 workspace = home / "studio.db"
-org_store.init(workspace)
+seeded_roster.init(workspace)
 author = Agent.create(home / "bina.db", "Bina")
 reader = Agent.create(home / "mika.db", "Mika")
 writing = Studio(workspace, "auxpow")
@@ -192,11 +180,11 @@ Accepted and refused results require a verified receipt. An operator that accoun
 ## Tests
 
 ```sh
-python -B -m unittest tests.test_agent_runtime tests.test_agent_connector tests.test_agent_migration
-python -B -m unittest tests.test_cloud_infer tests.test_cloud_skill_tools tests.test_org_contributor
+python -B -m unittest tests.test_agent_runtime tests.test_agent_connector tests.test_agent_export
+python -B -m unittest tests.test_agent_inference tests.test_agent_decisions tests.test_agent_peer_tools tests.test_agent_owned_actions
 ```
 
-The personal cases use temporary files and actual local ranking. Tool execution needs the optional engine. The publication tests use a synthetic operator that counts every submission and deliberately loses its first acknowledgment. They cover two simultaneous restores, process interruption, grant changes and mismatched receipts. Hosted tests retain the original scheduler, accounting and pre-send checks with scripted transports. They exercise the same `agent_core.Turn` loop for parent, helper and continuation. No live delivery is implied.
+The personal cases use temporary files and actual local ranking. Tool execution needs the optional engine. The publication tests use a synthetic operator that counts every submission and deliberately loses its first acknowledgment. They cover two simultaneous restores, process interruption, grant changes and mismatched receipts. Independent agent tests exercise local receipt accounting, compatible continuation, signed disclosure and exact current grants with isolated transports. No live delivery is implied.
 
 ## Learn a missing text operation
 

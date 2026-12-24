@@ -10,6 +10,7 @@ from studio import org_arrival_media, org_channel_media
 from studio import org_people, org_replies, org_spoken, org_store as store, org_updates
 from studio.client_dialogue import MAIL_PAGE
 from tests import test_org_people_chat as setup
+from tests import seeded_roster
 
 
 _SOURCE = "private_result_001"
@@ -88,7 +89,7 @@ class AppChat(TestCase):
         self.assertFalse(self.room.poll())
         self.assertNotIn("org_app_cards", self.tables())
         card = self.call("owner", "share", **share)["item"]
-        store.init(self.p.path, now=self.p.now)
+        seeded_roster.init(self.p.path, now=self.p.now)
         self.assertEqual(self.call("owner", "share", **share)["item"], card)
         self.assertRaises(store.Conflict, self.call, "owner", "share", **dict(share, mode="snapshot"))
         first = self.hint(self.guest)
@@ -164,43 +165,25 @@ class AppChat(TestCase):
             self.assertIn(chat._BODY, item["content"])
             self.assertNotIn(_SUMMARY, item["content"])
 
-    def test_unrelated_shares_leave_stopped_reply_now_intact_even_after_dispatch(self):
-        from tests.test_cloud_direct import Direct
-        direct = Direct()
-        self.addCleanup(direct.doCleanups)
-        direct.setUp()
-        direct.s.apps = SimpleNamespace(read=lambda: self.hub)
-        dest = dict(thread="owner:coordinator", root=0)
-        fields = dict(app="desk", revision="rev", source=_SOURCE, destination=dest)
-
-        def share(request):
-            with store.database(direct.path, write=True) as db:
-                args = db, direct.now, self.hub, "owner"
-                preview = chat.dispatch(*args, dict(action="preview", **fields))
-                return chat.dispatch(*args, dict(action="share", mode="snapshot", request_id=request,
-                                                 stamp=preview["stamp"], **fields))["item"]
-
-        prior = direct.post()
-        ticket = direct.post("What should we check now?")
-        card = share("prior_to_dispatch")
-        with patch("time.time", return_value=direct.now):
-            page = json.loads(direct.s.owner_action("messages", {}, "coordinator").body)
-        self.assertEqual(page["items"][-1]["app_card"], card)
-        self.assertEqual(page["direct"]["id"], ticket["event_id"])
-        self.assertRaises(store.Conflict, direct.ask, prior)
-        response = direct.transport.getresponse.side_effect
-
-        def during():
-            share("after_dispatch_001")
-            return response()
-
-        direct.transport.getresponse.side_effect = during
-        receipt = direct.ask(ticket)
-        self.assertEqual(receipt["state"], "answered")
-        self.assertEqual(direct.ask(ticket), receipt)
-        self.assertEqual(len(direct.sent), 1)
-        self.assertNotIn(_SUMMARY, str(direct.sent))
-        self.assertNotIn(chat._BODY, str(direct.sent))
+    def test_unrelated_app_card_never_consumes_signed_owner_message(self):
+        # An independent recipient sees only the owner's explicit DM, even
+        # when a card is inserted between polling and signed delivery.
+        self.room.t.owner(body="Earlier discussion")
+        from studio import agent_arrival_mail as mail
+        ticket = self.room.t.owner(body="What should we check now?")["event_id"]
+        first = self.post("owner",self.dm,mode="snapshot",request="before_owner_answer")
+        inbox = mail.poll(self.room.t.a,self.p.exchange)["result"]["messages"]
+        self.assertIn(ticket,[row["id"] for row in inbox])
+        self.assertNotIn(first["event"],[row["id"] for row in inbox])
+        self.post("owner",self.dm,mode="snapshot",request="during_owner_answer")
+        before = len(self.p.sent)
+        receipt = mail.deliver(self.room.t.a,ticket,"Check build status.",self.p.exchange)
+        self.assertEqual(mail.deliver(self.room.t.a,ticket,"Check build status.",self.p.exchange),receipt)
+        self.assertNotIn(_SUMMARY,str(self.p.sent[before:]))
+        self.assertNotIn(chat._BODY,str(self.p.sent[before:]))
+        with self.p.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=?",(ticket,)).fetchone()[0],1)
 
     def test_live_vote_replay_retraction_and_filtered_updates(self):
         a = self.post("owner", self.main)
@@ -276,7 +259,7 @@ class AppChat(TestCase):
             db.execute("UPDATE org_discussion_rooms SET dirty=1 WHERE thread=?", (self.room.thread,))
         card = self.post("owner", dest)
         self.assertEqual(self.shared(self.guest, dest)[0]["event"], card["event"])
-        store.init(self.p.path, now=self.p.now)
+        seeded_roster.init(self.p.path, now=self.p.now)
         self.assertEqual(self.shared(self.agent, dest)[0]["event"], card["event"])
 
     def test_rejoin_never_revives_post_or_vote(self):
@@ -383,7 +366,7 @@ class AppChat(TestCase):
         choice = dict(self.dm, reply_to=a)
         share = self.prepare(self.agent, choice)
         result = self.call(self.agent, "share", **share)
-        store.init(self.p.path, now=self.p.now)
+        seeded_roster.init(self.p.path, now=self.p.now)
         self.assertEqual(self.call(self.agent, "share", **share), result)
         self.assertEqual([m["id"] for m in self.room.poll()], [b])
         self.assertEqual(self.room.t.history()[-1]["answers"], [a])
@@ -570,7 +553,7 @@ class AppChat(TestCase):
                 self.assertEqual(first["post_id"], preview()["post_id"])
                 post = self.post(actor, self.main, request=first["post_id"])
                 self.vote(actor, post, 0)
-                store.init(self.p.path, now=self.p.now)
+                seeded_roster.init(self.p.path, now=self.p.now)
                 second = preview()
                 self.assertEqual(second["previous"], dict(mode="live", request_id=first["post_id"]))
                 self.assertNotEqual(second["post_id"], first["post_id"])

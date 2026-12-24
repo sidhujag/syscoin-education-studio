@@ -8,7 +8,7 @@ from studio import org_peer_placement, org_shared_work, org_store
 from studio.agent import Agent
 from studio.agent_store import digest, encode
 from tests import test_peer_placement as setup
-from tests.test_org_formation import current, place
+from tests.independent_fixtures import current, place
 
 
 def member(packet, name="Bo"):

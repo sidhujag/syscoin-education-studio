@@ -48,7 +48,8 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
         return x
 
     def test_appearance_and_call_consent_are_independent_choices(self):
-        import os
+        from studio import cloud_appearance, org_store
+        from tests.test_appearance import MemoryAssets, png
         client = self.connect()
         previous = client.portrait()["portrait"]
         other = self.coordinator.portrait()
@@ -56,9 +57,18 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
         with self.assertRaisesRegex(ValueError, "founder"):
             client.portrait(member=other["member_id"], choice=choice, previous=other["portrait"])
         self.assertEqual(self.coordinator.portrait(), other)
-        with patch.dict(os.environ, STUDIO_SHARED_VOICE="1"):
-            before = client.voice()
+        # Canonical mode cannot bypass the founder's review with a stock face.
+        with self.assertRaises(org_store.Conflict):
             client.portrait(choice=choice, previous=previous)
+        with patch.dict("os.environ",STUDIO_SHARED_VOICE="1"), \
+                patch.object(cloud_appearance,"Assets",return_value=MemoryAssets()):
+            self.team.service.pool=object()
+            before = client.voice()
+            raw=png((23,47,61))
+            candidate=client.appearances.propose(raw,rights="synthetic",previous=0)
+            application=client.status()["id"]
+            self.assertEqual(self.coordinator.appearances.read(candidate,application=application),raw)
+            self.coordinator.appearances.review(candidate,application=application,decision="accept")
             self.assertEqual(before, client.voice())
             self.assertFalse(before["enabled"])
             on = client.voice(enabled=True, worker=True)
@@ -66,7 +76,7 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
             self.assertFalse(on["meet"])
             again = sdk.Client(self.path, self.team.exchange)
             self.assertEqual(again.voice(), on)
-            self.assertEqual(again.portrait()["portrait"], choice)
+            self.assertEqual(again.appearances.status()["canonical"]["sha256"],candidate["sha256"])
             self.assertFalse(again.voice(enabled=False)["enabled"])
             self.assertFalse(client.voice()["enabled"])
 

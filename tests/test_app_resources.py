@@ -483,8 +483,10 @@ class Services(TestCase):
     def test_approval_scopes_both_recipients_once_per_preview(self):
         s = self.s
         with s.w.db() as db:
+            placed = [r[0] for r in db.execute("SELECT member FROM org_arrivals WHERE state='placed' AND sponsor='' ORDER BY id")]
+            self.assertTrue(set(s.w.members) <= set(placed))
             expected = [(member, org_peer_resources.token(db, s.w.now, member, "services"))
-                        for member in s.w.members]
+                        for member in placed]
             with patch.object(org_peer_access, "Scope", wraps=org_peer_access.Scope) as snapshots:
                 preview = org_peer_services.approval(db, s.w.now, s.deployment)
                 self.assertEqual(preview, [s.deployment, expected])
@@ -492,7 +494,8 @@ class Services(TestCase):
         with s.w.db(write=True) as db:
             db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (s.w.members[1],))
             _, changed = org_peer_services.approval(db, s.w.now, s.deployment)
-            self.assertEqual(changed, [expected[0], (s.w.members[1], None)])
+            self.assertEqual(changed, [(member, None if member == s.w.members[1] else scope)
+                                      for member, scope in expected])
         s.share(False)
         with s.w.db() as db:
             self.assertIsNone(org_peer_services.approval(db, s.w.now, s.deployment))

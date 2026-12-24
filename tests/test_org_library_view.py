@@ -7,7 +7,7 @@ from studio import guide_sources, org_coordination, org_founder, org_guides, org
 from studio import org_peer_resources, org_peers, org_shared_work, org_store as store, org_worklog
 from studio.agent_peers import Client
 from studio.agent_store import digest, encode
-from tests import test_org_agent_library as signed, test_org_guides as guides
+from tests import test_org_agent_library as signed, independent_fixtures as guides
 from tests.peer_workspace import peer_workspace
 from tests.test_peer_records import evidence, need, recipe
 

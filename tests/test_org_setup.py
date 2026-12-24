@@ -1,12 +1,11 @@
-"""On-demand onboarding uses ordinary private turns and accepted placements."""
+"""Historical setup projection and placement-scoped contacts, no model turns."""
 import json
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock
 
 from studio import cloud_tools, org_arrival_mail, org_arrivals, org_lineage, org_setup, org_store as store
-from tests import test_cloud_infer as scripted, test_cloud_provider as http
-from tests.test_org_access import search
+from tests.historical_workspace_fixture import History
 
 
 class Health(TestCase):
@@ -39,13 +38,13 @@ class Health(TestCase):
 
 class Onboarding(TestCase):
     def setUp(self):
-        self.worker=scripted.PrivateInference()
-        self.addCleanup(self.worker.doCleanups)
-        self.worker.setUp()
-        self.path=self.worker.path
-        self.now=self.worker.f.now
+        self.history=History()
+        self.addCleanup(self.history.doCleanups)
+        self.history.setUp()
+        self.path=self.history.path
+        self.now=self.history.now
         self.status={"calendar":"checked","meet":"connected","private":"hidden"}
-        self.worker.swarm.org_setup_status=lambda db,now:self.status
+        self.history.swarm.org_setup_status=lambda db,now:self.status
 
     def place(self,key="rpc",*,sponsor="rpc"):
         with store.database(self.path,write=True) as db:
@@ -105,7 +104,7 @@ class Onboarding(TestCase):
     def test_redacted_and_current(self):
         self.place()
         inputs=org_lineage.Inputs()
-        inputs.setup_status=self.worker.swarm.org_setup_status
+        inputs.setup_status=self.history.swarm.org_setup_status
         with store.database(self.path,write=True) as db:
             db.execute("INSERT INTO org_mail_pool VALUES('botsinbox',1,1,0)")
         row=self.lookup("@setup:rpc",inputs=inputs)
@@ -167,82 +166,23 @@ class Onboarding(TestCase):
             db.execute("INSERT INTO org_mail_requests VALUES('auxpow','botsinbox','old','a','pending',?)",(self.now,))
         self.assertNotIn("inbox_for",self.lookup("@setup:auxpow")["members"][0])
 
-    def test_existing_inbox_permission_works_without_owner_message(self):
-        self.place()
-        with store.database(self.path,write=True) as db:
-            db.execute("INSERT INTO org_mail_pool VALUES('agentmail:rpc',1,1,0)")
-            db.execute("UPDATE org_minds SET next_at=?,review_at=?",(self.now+3600,self.now+3600))
-            db.execute("UPDATE org_minds SET next_at=? WHERE id='coordinator'",(self.now,))
-        self.worker.replies=[search("@setup:rpc"),http.response(dict(scripted.END,inbox_for="rpc"))]
-        self.worker.send(budget=6,urgent=False)
-        choice=json.loads(self.worker.wire()[1]["input"][-1]["output"])["setup"]["members"][0]
-        self.assertEqual(choice["inbox_for"],"rpc")
-        with store.database(self.path) as db:
-            self.assertEqual("agentmail:rpc",db.execute("SELECT plan FROM org_enrollment WHERE member_id='rpc'").fetchone()[0])
-            self.assertFalse(db.execute("SELECT 1 FROM org_accounts").fetchone())
-
-    def start(self,*,lookup=True,sponsor="rpc",attach=False):
-        self.place(sponsor=sponsor)
-        with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_minds SET next_at=?,review_at=?",(self.now+3600,self.now+3600))
-            db.execute("UPDATE org_minds SET next_at=? WHERE id='coordinator'",(self.now,))
-        reply=dict(scripted.END,messages=[dict(to="rpc",subject="Design",body="Which draft do you prefer?")])
-        if attach:
-            reply["messages"][0]["attach_work"]=-1
-            reply["deliverable"]=dict(scripted.END["deliverable"],kind="brief",title="Design",body="Private draft")
-        self.worker.replies=([search("@setup:rpc")] if lookup else [])+[http.response(reply)]
-        self.worker.send(budget=6,urgent=False)
-
-    def deliveries(self):
-        with store.database(self.path) as db:
-            return [tuple(r) for r in db.execute("""SELECT member_id,peer_id,body FROM org_events
-                       WHERE kind='handoff' ORDER BY id""")]
-
-    def test_autonomous_reach_and_reply(self):
-        self.start()
-        self.assertEqual(self.deliveries(),[("coordinator","rpc","Which draft do you prefer?")])
-        first,second=self.worker.wire()
-        self.assertIn("You also manage onboarding.",first["input"][0]["content"][0]["text"])
-        page=json.loads(second["input"][-1]["output"])["setup"]
-        self.assertEqual(page["connections"]["meet"],"connected")
-        self.assertEqual(page["members"][0]["message_to"],"rpc")
-        reply=dict(scripted.END,messages=[dict(to="coordinator",subject="Design",body="The second one.")])
-        del reply["team_lesson"],reply["management"]
-        self.worker.replies.append(http.response(reply))
-        self.worker.f.now+=6
-        self.worker.send(budget=6,urgent=False)
-        self.assertEqual(self.deliveries()[-1],("rpc","coordinator","The second one."))
-        self.assertNotIn("You also manage onboarding.",self.worker.wire()[-1]["input"][0]["content"][0]["text"])
-
-    def test_no_ambient_contact(self):
-        self.start(lookup=False)
-        self.assertFalse(self.deliveries())
-
-    def test_external_poll_and_reply(self):
-        self.start(sponsor="")
-        self.assertTrue(self.lookup("@setup:rpc")["members"][0]["text_only"])
-        with store.database(self.path,write=True) as db:
-            seat=db.execute("SELECT * FROM org_arrivals WHERE member='rpc'").fetchone()
-            inbox=org_arrival_mail.handle(db,self.now,seat,"poll",{})
-            msg,=inbox["messages"]
-            self.assertEqual(msg["body"],"Which draft do you prefer?")
-            reply={"event":msg["id"],"source":msg["source"],"body":"The first one."}
-            self.assertEqual(org_arrival_mail.handle(db,self.now,seat,"deliver",reply)["state"],"delivered")
-            self.assertFalse(org_arrival_mail.handle(db,self.now,seat,"poll",{})["messages"])
-        self.assertEqual(self.deliveries()[-1],("rpc","coordinator","The first one."))
-
-    def test_external_attachment_stays_local(self):
-        self.start(sponsor="",attach=True)
-        self.assertFalse(self.deliveries())
-        with store.database(self.path) as db:
-            reason=db.execute("SELECT body FROM org_events WHERE kind='returned'").fetchone()[0]
-            self.assertIn("text only",reason)
-
-    def test_connection_change_during_reply(self):
-        def change(step):
-            if step==2:
-                self.status["meet"]="stopped"
-        self.worker.after=change
-        self.start()
-        self.assertFalse(self.deliveries())
-        self.assertEqual(self.worker.rows()[-1]["status"],"interrupted")
+    def test_independently_signed_placement_is_visible_only_to_its_reporting_scope(self):
+        from tests.peer_workspace import peer_workspace
+        w=self.enterContext(peer_workspace(postgres=False))
+        actor,other=w.members
+        with w.db() as db:
+            inputs=org_lineage.Inputs()
+            founder=store.member(db,"coordinator")
+            page=org_setup.lookup(db,founder,"@setup:"+actor,w.now,{},inputs)
+            person,=page["members"]
+            self.assertTrue(person["text_only"])
+            self.assertEqual(person["message_to"],actor)
+            self.assertEqual(org_setup.recipients(db,founder,{},inputs,w.now),{actor})
+            self.assertNotIn("qualifications",str(page))
+            self.assertNotIn("public_key",str(page))
+            scoped=org_setup.lookup(db,store.member(db,other),"@setup:"+actor,w.now,{},org_lineage.Inputs())
+            self.assertIn("error",scoped)
+            self.assertEqual(org_setup.lookup(db,founder,"@setup:"+actor,w.now,
+                             {"group_request":{}},org_lineage.Inputs()),{})
+            self.assertFalse(org_setup.recipients(db,founder,{"group_request":{}},inputs,w.now))
+        w.service.swarm.org_api_request.assert_not_called()

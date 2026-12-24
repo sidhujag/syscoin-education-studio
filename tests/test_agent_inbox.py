@@ -5,7 +5,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_cloud, agent_inference, agent_memory_mail, agent_models, agent_online, agent_worker
+from studio import agent_arrival, agent_cloud, agent_inference, agent_memory_mail, agent_models, agent_online, agent_worker
 from tests import test_agent_memory_mail as memory, test_agent_push as push
 from tests.test_agent_hiring import PARENT
 
@@ -22,6 +22,16 @@ class Inbox(TestCase):
         # Keep the worker and Studio on the fixture's placement clock.
         self.enterContext(patch("time.time", side_effect=lambda: p.now))
         self.addCleanup(p.run_links.http.assert_not_called)
+        original=agent_arrival.https
+        def transport(origin):
+            stream=original(origin)
+            def send(message):
+                if message.get("action")=="presence":
+                    return p.f.send(message)
+                return stream(message)
+            send.studio_origin=stream.studio_origin
+            return send
+        self.enterContext(patch.object(agent_arrival,"https",transport))
         p.agent.memory(enabled=True, profile="Use plain language.", core=[p.agent.remember(self.core)])
         with p.agent.store(write=True) as db:
             agent_inference.grant(db, p.agent.actor, route="llama:demo", private=True, calls=4)
@@ -37,15 +47,15 @@ class Inbox(TestCase):
         self.respond("idle")
         self.peer, = p.run_links.peers
         self.assertEqual(self.peer.proof["capabilities"], ["context", "inbox"])
-        self.assertEqual([m["action"] for m in self.requests()], ["poll"])
+        self.assertEqual([m["action"] for m in self.requests(include_events=True)], ["events", "poll"])
         self.model.assert_not_called()
 
-    def requests(self):
+    def requests(self, *, include_events=False):
         queue = self.peer.requests
         messages = [queue.get_nowait()["message"] for _ in range(queue.qsize())]
         for private in (self.core, self.lesson, "Use plain language."):
             self.assertNotIn(private, str(messages))
-        return messages
+        return messages if include_events else [m for m in messages if m["action"]!="events"]
 
     def respond(self, expected):
         self.assertTrue(self.inbox.event.wait(3))

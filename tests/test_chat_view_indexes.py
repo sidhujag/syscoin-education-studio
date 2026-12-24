@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 
 from studio import cloud_briefing, cloud_view, org_chat, org_discussions, org_store as store
+from tests import seeded_roster
 
 
 class ViewIndexes(TestCase):
@@ -14,7 +15,7 @@ class ViewIndexes(TestCase):
 
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "workspace.sqlite"
-        store.init(self.path, self.now)
+        seeded_roster.init(self.path, self.now)
         with store.database(self.path, write=True) as db:
             self.shared = store.event(db, self.now-1, "engineering", "progress", "Started")
             # A progress report may instead be a private answer.
@@ -78,5 +79,5 @@ class ViewIndexes(TestCase):
             org_discussions.upgrade(db)
             self.assertEqual(schema(), version)
         self.assertEqual(self.read()[0], original)
-        store.init(self.path, self.now)
+        seeded_roster.init(self.path, self.now)
         self.assertEqual(self.read()[0], original)

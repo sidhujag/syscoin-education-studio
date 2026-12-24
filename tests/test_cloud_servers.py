@@ -14,7 +14,7 @@ if not os.getenv("STUDIO_TEST_PG_URL") or not importlib.util.find_spec("asyncssh
 import asyncssh
 from studio import cloud_ssh as transport, cloud_resources as vault, cloud_servers as servers
 from studio import org_fleet, org_delivery, org_compute, org_store as store
-from tests import test_pg_dispatch as dispatch
+from tests.independent_pg_fixture import IndependentService
 from tests import test_vercel_http as web
 
 SAMPLE=dict(cores=8,load100=10,ram_available_mib=32000,disk_free_mib=70000,disk_total_mib=86000)
@@ -255,126 +255,47 @@ class Access(TestCase):
 
 class Monitoring(TestCase):
     def setUp(self):
-        f=self.f=dispatch.SharedDispatch()
+        f=self.f=IndependentService()
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.now=f.now
         self.path=f.owner.swarm.db_path
 
-    def test_durable_alert_delivered_once_and_cleared_on_recovery(self):
-        now=self.now
-        self.f.start(50)
-        def record(t,status="failed"):
-            with store.database(self.path,write=True) as db:
-                org_fleet.sample(db,"sequencer",1,"Testnet sequencers",now+t,SAMPLE,service=status)
-        record(0)
-        record(30)
-        record(60)
-        with store.database(self.f.cold().swarm.db_path) as db:
-            alerts=db.execute("SELECT * FROM org_events WHERE kind='infrastructure'").fetchall()
-            self.assertEqual(len(alerts),1)
-            self.assertEqual(alerts[0]["peer_id"],"engineering")
-            self.assertIn("Testnet sequencers",str(org_delivery.packet(db,"engineering")))
-            self.assertEqual(org_fleet.inventory(db,now+65)[0]["issue"],"Monitored service failed")
-        record(70,"active")
-        with store.database(self.path,write=True) as db:
-            self.assertNotIn("Testnet sequencers",str(org_delivery.packet(db,"engineering")))
-            org_fleet.watch(db,now+170)
-            org_fleet.watch(db,now+200)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE kind='infrastructure' AND unread").fetchone()[0],1)
-            self.assertIn("overdue",str(org_delivery.packet(db,"engineering")))
-            org_fleet.configure(db,"sequencer",2,"",now+203)
-            self.assertNotIn("overdue",str(org_delivery.packet(db,"engineering")))
 
-    def test_declined_job_withdraws_the_offer_until_a_new_sample(self):
-        self._decline_job()
-
-    def test_report_committed_before_refusal_must_be_rechecked(self):
-        self._decline_job("failed")
-
-    def test_lost_recheck_does_not_restore_an_old_offer(self):
-        self._decline_job("lost")
-
-    def test_overlap_can_confirm_recovery_without_repeating_a_job(self):
-        self._decline_job("active")
-
-    def _decline_job(self, recheck=None):
+    def test_independent_owner_monitor_persists_health_without_faking_an_agent_notification(self):
         public=userkey()
-        body=request(dict(fingerprint=public.get_fingerprint(),host_key=public.export_public_key().decode()),userkey())
-        body["host"]="8.8.8.8"
-        with patch.object(transport,"call",return_value=(SAMPLE,"active",IMAGE)):
-            self.f.action("resource",**body)
-            self.f.start(50)
-            now=int(time.time())
-            with store.database(self.path,write=True) as db:
-                actor=store.member(db,"operations")
-                ctx={}
-                org_compute.attach(db,actor,now,ctx,dict(properties={},required=[]))
-                org_compute.stage(db,actor,1,now,ctx,dict(job=0,action="cpu",program="print(42)",purpose="Check"))
-            config,=servers._configs(self.f.worker)
-            task=servers._probe(self.f.worker,*config)
-            slot,revision,_=config
-            def refuse(info,job=None,**options):
-                if job is None:
-                    self.assertEqual(options,{"timeout":8})
-                    if recheck=="lost":
-                        raise ValueError("Monitor timed out.")
-                    return SAMPLE,recheck,IMAGE
-                # The monitor reads healthy during handoff. Its reply can
-                # arrive on either side of the refused dispatch receipt.
-                with store.database(self.path,write=True) as db:
-                    # Tie the overlap to the actual dispatch sample. Job
-                    # staging can precede that sample by a clock tick.
-                    self.sampled_at,=db.execute("""SELECT checked FROM org_server_observations
-                        WHERE slot=? AND revision=?""",(slot,revision)).fetchone()
-                    self.late=org_fleet.begin_probe(db,slot,revision)
-                    if recheck:
-                        self.assertTrue(org_fleet.sample(db,slot,revision,"RPC",self.sampled_at,SAMPLE,
-                            service="active",offer=True,probe=self.late))
-                return "unavailable"
-            with patch.object(transport,"call",side_effect=refuse) as transport_call:
-                servers._execute(self.f.worker,*task)
-            self.assertEqual(transport_call.call_count,2 if recheck else 1)
-            self.assertEqual(sum(len(c.args)>1 for c in transport_call.call_args_list),1)
-            with store.database(self.f.cold().swarm.db_path,write=True) as db:
-                self.assertFalse(org_fleet.sample(db,slot,revision,"RPC",self.sampled_at+1,SAMPLE,
-                    service="active",offer=True,probe=self.late))
-                self.assertEqual(bool(db.execute("SELECT 1 FROM org_compute_hosts").fetchone()),recheck=="active")
-                self.assertEqual(org_compute.evidence(db,task[-1]["job"])["state"],"failed")
-            self.assertTrue(servers._probe(self.f.worker,*config,monitor_only=True))
-            with store.database(self.path) as db:
-                self.assertTrue(db.execute("SELECT 1 FROM org_compute_hosts").fetchone())
-
-    def test_controlled_dispatch_backpressure_and_receipt(self):
-        public=userkey()
-        body=request(dict(fingerprint=public.get_fingerprint(),host_key=public.export_public_key().decode()),userkey())
-        body["host"]="8.8.8.8"
-        calls=[]
-        def login(config,task=None):
-            calls.append(bool(task))
-            return "[42]" if task else (SAMPLE,"active",IMAGE)
-        self.enterContext(patch.object(transport,"call",side_effect=login))
-        self.f.action("resource",**body)
-        self.now=int(time.time())
-        self.f.start(50)
-        with store.database(self.path,write=True) as db:
-            actor=store.member(db,"operations")
-            ctx={}
-            org_compute.attach(db,actor,self.now,ctx,dict(properties={},required=[]))
-            self.assertIn("RPC and explorers",str(ctx))
-            self.assertTrue(ctx["compute_pool"]["cpu"])
-            self.assertNotIn("8.8.8.8",str(ctx))
-            org_compute.stage(db,actor,1,self.now,ctx,dict(job=0,action="cpu",program="print(42)",purpose="Check"))
-        with ThreadPoolExecutor(2) as runner:
-            servers.tick(self.f.worker,runner)
-            servers.tick(self.f.cold(),runner)
-        self.assertEqual(calls.count(True),1)
+        raw=request(dict(fingerprint=public.get_fingerprint(),host_key=public.export_public_key().decode()),userkey())
+        raw["host"]="8.8.8.8"
+        calls=self.enterContext(patch.object(transport,"call",return_value=(SAMPLE,"active",IMAGE)))
+        saved=self.f.action("resource",**raw)
+        slot=saved["selected"]
+        self.assertTrue(saved["servers"][slot]["available"])
+        now=int(time.time())
+        def refresh(offset,result):
+            calls.return_value=result
+            with patch.object(time,"time",return_value=now+offset):
+                self.assertEqual(servers.refresh(self.f.worker)["refreshed"],1)
+                return self.f.action("resources")["servers"][slot]
+        self.assertEqual(refresh(30,(SAMPLE,"failed",IMAGE))["issue"],"Monitored service failed")
+        failed=refresh(60,(SAMPLE,"failed",IMAGE))
+        self.assertFalse(failed["available"])
+        self.assertEqual(failed["service"],"failed")
+        # No central turn or opaque legacy infrastructure event masquerades
+        # as an independently signed message. CPU grant pressure is covered
+        # separately by the signed supervisor status and revocation tests.
         with store.database(self.path) as db:
-            self.assertEqual(org_compute.overview(db,self.now)["jobs"][0]["output"],"[42]")
-            self.assertEqual(org_compute.evidence(db,1)["environment"]["image"],IMAGE)
-        self.f.stop()
-        with store.database(self.path,write=True) as db:
-            for sec in (10,40,70):
-                org_fleet.sample(db,"faucet",1,"Faucet",self.now+sec,{**SAMPLE,"disk_free_mib":30},offer=True)
-            self.assertFalse(db.execute("SELECT * FROM org_compute_hosts WHERE slot='faucet'").fetchone())
-            self.assertFalse(db.execute("SELECT * FROM org_events WHERE kind='infrastructure' AND unread").fetchone())
+            self.assertFalse(store.settings(db)["enabled"])
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE kind='infrastructure'").fetchone())
+        self.f.owner=self.f.cold()
+        ready=refresh(70,(SAMPLE,"active",IMAGE))
+        self.assertTrue(ready["available"])
+        self.assertFalse(ready["issue"])
+        with patch.object(time,"time",return_value=now+160):
+            stale=self.f.action("resources")["servers"][slot]
+            self.assertFalse(stale["available"])
+            self.assertIn("overdue",stale["issue"])
+        self.assertNotIn(slot,self.f.action("resource",slot=slot,revision=1,action="revoke")["servers"])
+        calls.reset_mock()
+        self.assertEqual(servers.refresh(self.f.worker)["checked"],0)
+        calls.assert_not_called()

@@ -1,120 +1,92 @@
-"""Private Meet speech stays off Studio; legacy historical corrections remain scoped."""
+"""Current signed Meet/mail privacy and historical source rechecks, offline."""
 import asyncio
-import json
 from threading import Event
 from unittest import TestCase
-from unittest.mock import patch
 
-from studio import cloud_captions, cloud_meet, cloud_voice, org_attendance, org_knowledge, org_spoken
-from studio import org_store as store
-from tests import test_cloud_direct as stopped, test_meet_receipts as live, test_org_attendance as calls
-from tests.test_cloud_provider import reply, response
+from studio import cloud_captions, cloud_meet, cloud_voice, org_knowledge, org_spoken, org_store as store
+from studio import org_voice_recall
+from tests import test_meet_receipts as live, test_independent_voice_mail as room
+from tests import test_agent_memory_mail as mail
 from tests.meet_legacy_fixture import seed
 
 
-QUESTION = "¿Qué opinas?"
-HUMAN = "The mock-up has a copper stripe."
-AGENT = "I prefer the teal version."
-MORE = "We should set a date for the launch."
+QUESTION="What do you think of the launch color?"
+HUMAN="The launch color is dark green."
+AGENT="That fits the current palette."
+MORE="Maybe a brighter launch shade?"
 
 
-def say(service, ticket, *parts):
-    lines = [dict(id=str(ms), role=role, text=text, **{"from": ms, "to": ms+750})
-             for ms, role, text in parts]
-    return cloud_voice.process(service, ticket, dict(lines=lines), meeting=True)["saved"]
+def say(service,ticket,*parts):
+    lines=[dict(id="part_"+str(ms),role=role,text=text,**{"from":ms,"to":ms+750})
+           for ms,role,text in parts]
+    return cloud_voice.process(service,ticket,dict(lines=lines),meeting=True)["saved"]
 
 
-class Stopped(TestCase):
+class SignedMeetDialogue(TestCase):
     def setUp(self):
-        self.d = d = stopped.Direct()
-        self.addCleanup(d.doCleanups)
-        d.setUp()
-        d.s.config.deployment = "test"
-        self.enterContext(patch("time.time", side_effect=lambda: d.now))
-        actor = calls.PEER
-        with store.database(d.path, write=True) as db:
-            invite = org_attendance.sync(db, {actor:calls.event(actor,d.now)}, d.now)[actor]
-        self.ticket = invite.ticket
-        cloud_voice.reserve(d.s,actor,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
-        cloud_voice.mark_live(d.s,invite.ticket,"test")
-        d.now += 2
-        self.assertEqual(say(d.s,invite.ticket,(0,"user",HUMAN),(900,"assistant",AGENT)),0)
+        self.v=room.VoiceMail()
+        self.addCleanup(self.v.doCleanups)
+        self.v.setUp()
+        self.ticket=self.v.join()
+        self.p=self.v.p
+        self.p.now+=2
+        self.assertEqual(say(self.v.service,self.ticket,(0,"user",HUMAN),(900,"assistant",AGENT)),0)
 
-    def legacy(self):
-        # Retained records from before the private Meet cutover, not new ingress.
-        lines=[dict(id=str(ms),role=role,text=body,**{"from":ms,"to":ms+750})
-               for ms,role,body in ((0,"user",HUMAN),(900,"assistant",AGENT))]
-        self.assertEqual(seed(self.d.s,self.ticket,lines,now=self.d.now),2)
-
-    def ask(self, during=None, question=QUESTION, expected="answered"):
-        d = self.d
-        data = d.post(question,calls.PEER)
-        returned = []
-        def result():
-            if during:
+    def ask(self,during=None,question=QUESTION):
+        key=self.v.dm(question)
+        self.v.pump()
+        if during:
+            def answer(*args,**kwargs):
                 during()
-            returned.append(True)
-            return reply(response({"answer":"Me gusta el contraste.","meet_action":"none"}))
-        d.transport.getresponse.side_effect = result
-        receipt = d.ask(data)
-        self.assertEqual(returned,[True])
-        self.assertEqual(receipt["state"],expected)
-        return json.loads(d.sent[-1]["input"])
-
-    def more(self):
-        self.d.now += 3
-        self.assertEqual(say(self.d.s,self.ticket,(2100,"user",MORE)),0)
-
-    def test_voice_continues_while_replying(self):
-        packet = self.ask(self.more)
+                return mail.offer("That seems appropriate.")
+            self.v.model.side_effect=answer
+        else:
+            self.v.model.side_effect=None
+            self.v.model.return_value=mail.offer("That seems appropriate.")
+        self.v.worker.wake()
+        self.assertEqual(self.v.chat()["items"][-1]["answers"],[key])
+        packet=self.v.worker.packet()
         for text in (HUMAN,AGENT,MORE):
             self.assertNotIn(text,str(packet))
-        again=self.ask()
-        self.assertNotIn(MORE,str(again))
-        with store.database(self.d.path) as db:
+        return packet
+
+    def no_speech(self):
+        with self.p.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
-        self.assertEqual(len(self.d.sent),2)
 
-    def test_voice_continues_on_same_topic(self):
-        self.ask(self.more,"What did they say about the launch?")
+    def more(self):
+        self.p.now+=3
+        self.assertEqual(say(self.v.service,self.ticket,(2100,"user",MORE)),0)
 
-    def test_voice_continues_before_send(self):
-        def preparing(*args):
-            self.more()
-            return []
-        with patch("studio.cloud_media.previews",side_effect=preparing):
-            self.assertNotIn(MORE,str(self.ask()))
+    def test_voice_continues_while_replying_on_same_topic(self):
+        self.ask(self.more)
+        self.ask(question="What did they say about the launch?")
+        self.no_speech()
+        self.assertEqual(self.v.model.call_count,2)
 
     def test_context_survives_many_new_results(self):
         def burst():
-            self.d.now += 4
+            self.p.now+=4
             for i in range(4):
-                batch = [(2100+20*(i*20+j),"user","Copper sample number "+str(i*20+j)) for j in range(20)]
-                self.assertEqual(say(self.d.s,self.ticket,*batch),0)
-        self.ask(burst,"Which copper sample?")
+                batch=[(2100+20*(i*20+j),"user","Copper sample number "+str(i*20+j)) for j in range(20)]
+                self.assertEqual(say(self.v.service,self.ticket,*batch),0)
+        packet=self.ask(burst,question="Which copper sample?")
+        self.assertNotIn("Copper sample number",str(packet))
+        self.no_speech()
 
-    def test_new_result_does_not_displace_personal_lookup(self):
-        self.ask(self.more,"@personal")
-
-    def test_chat_burst_keeps_current_exchange_within_window(self):
+    def test_chat_burst_keeps_current_explicit_exchange(self):
         for i in range(12):
-            self.d.post("Private note "+str(i),calls.PEER)
-        items = self.ask()["history"]
-        self.assertEqual(len(items),10)
-        self.assertFalse([i for i in items if i.get("current_visit")])
-        self.assertNotIn(HUMAN,str(items))
-        self.assertNotIn(AGENT,str(items))
-        self.assertEqual(items[-1]["text"],"Private note 11")
+            key=self.v.worker.ask("Private note "+str(i))
+            # Previously consumed typed records; no model calls just to seed history.
+            with self.p.db() as db:
+                db.execute("UPDATE org_events SET unread=0 WHERE id=?",(key,))
+        packet=self.ask()
+        self.assertIn(QUESTION,str(packet))
+        self.no_speech()
 
-    def test_stale_heartbeat_has_no_current_speech(self):
-        self.d.now += 41
-        packet = self.ask()
-        self.assertEqual(packet["meet"]["state"],"connecting")
-        self.assertFalse(any(i.get("current_visit") for i in packet["history"]))
-
-    def test_real_relay_holds_partial_then_replies_before_departure(self):
-        packets = []
-        ready = Event()
+    def test_real_relay_holds_partial_then_replies_without_new_speech_history(self):
+        packets=[]
+        ready=Event()
         async def events():
             yield live.words("Choose dark",2100,2500,"input")
             yield live.Item(type="session.usage.updated",usage=live.Item(seconds=3))
@@ -126,111 +98,74 @@ class Stopped(TestCase):
             yield live.Item(type="session.usage.updated",usage=live.Item(seconds=4))
             self.assertTrue(await asyncio.to_thread(ready.wait,3))
         def save(batch):
-            self.d.now += 1
-            terminal = batch.pop("terminal",False)
-            receipt = cloud_voice.process(self.d.s,self.ticket,batch,meeting=True,terminal=terminal)
+            self.p.now+=1
+            terminal=batch.pop("terminal",False)
+            self.assertNotIn("lines",batch)
+            receipt=cloud_voice.process(self.v.service,self.ticket,batch,meeting=True,terminal=terminal)
             if "seconds" in batch:
-                packets.append(self.ask())
+                page=self.v.f.a.history("Choose dark green",transport=self.p.exchange)["studio"]
+                packets.append(page)
                 ready.set()
             return receipt
-        asyncio.run(cloud_meet.relay(live.Peer(),events(),"test",calls.PEER,cloud_meet.Floor(),save))
-        first, second = packets
+        asyncio.run(cloud_meet.relay(live.Peer(),events(),"test",self.v.actor,cloud_meet.Floor(),save))
+        first,second=packets
         self.assertNotIn("Choose dark",str(first))
         for text in ("Choose dark green.","Agreed.",HUMAN,AGENT):
             self.assertNotIn(text,str(second))
-        with store.database(self.d.path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
-
-    def test_legacy_speaker_correction_still_cancels(self):
-        self.legacy()
-        track = cloud_captions.Captions(None,"test",0)
-        def identify(name):
-            track.ingest([dict(speaker_uuid="a",speaker_name=name,timestamp_ms=0,duration_ms=750,
-                               transcription=dict(transcript=HUMAN))],[],self.d.now)
-            self.assertTrue(track.reconcile(self.d.path,self.ticket))
-        identify("Blair")
-        packet = self.ask(lambda:identify("Jordan"),expected="unconfirmed")
-        self.assertEqual(packet["history"][0]["display_name"],"Blair")
-
-    def test_legacy_private_voice_correction_still_cancels(self):
-        self.legacy()
-        d = self.d
-        def change():
-            cloud_voice.end(d.s,self.ticket,departed=True)
-            ticket = "private_session_00001"
-            cloud_voice.reserve(d.s,calls.PEER,ticket)
-            cloud_voice.mark_live(d.s,ticket,"private")
-            line = {"id":"1","role":"user","from":0,"to":200,"text":"Actually use blue instead."}
-            self.assertEqual(cloud_voice.process(d.s,ticket,dict(lines=[line]))["saved"],1)
-        self.ask(change,expected="unconfirmed")
-
-    def test_legacy_withdrawn_line_still_cancels(self):
-        self.legacy()
-        def change():
-            with store.database(self.d.path,write=True) as db:
-                note = db.execute("SELECT note FROM org_spoken WHERE speaker='user'").fetchone()[0]
-                org_knowledge.withdraw(db,note,now=self.d.now)
-        self.ask(change,expected="unconfirmed")
-
-
-class Running(TestCase):
-    def setUp(self):
-        self.meet = meet = calls.Attendance()
-        self.addCleanup(meet.doCleanups)
-        meet.setUp()
-        self.ticket = ticket = meet.join(calls.PEER)
-        self.f = f = meet.f
-        f.now += 2
-        self.assertEqual(say(meet.service,ticket,(0,"user",HUMAN),(900,"assistant",AGENT)),0)
-
-    def test_voice_continues_while_replying(self):
-        f = self.f
-        def more():
-            self.assertEqual(say(self.meet.service,self.ticket,(2100,"user",MORE)),0)
-        for visit in (more,None):
-            event = f.owner_action("message",member_id=calls.PEER,body=QUESTION)["event_id"]
-            self.assertTrue(f.tick(after=5,during=visit,meet_action="none",
-                                   meet_status=False,other_answer="",report="Me gusta el contraste."))
-            self.assertEqual(f.one("SELECT unread FROM org_events WHERE id=?",event)[0],0)
-        for packet in f.sent:
-            self.assertNotIn("recent_dialogue",packet)
-            for text in (HUMAN,AGENT,MORE):
-                self.assertNotIn(text,str(packet))
-        with self.meet.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
-        self.assertEqual(len(f.sent),2)
+        self.no_speech()
 
     def test_rejoin_reveals_no_prior_or_new_visit_speech(self):
-        f = self.f
-        f.ask(calls.PEER,"Can you reconnect?")
-        self.assertTrue(f.tick(meet_action="rejoin"))
-        cloud_voice.end(self.meet.service,self.ticket,departed=True)
-        ticket = self.meet.join(calls.PEER)
-        self.assertEqual(say(self.meet.service,ticket,(0,"user",MORE)),0)
-        f.ask(calls.PEER,QUESTION)
-        self.assertTrue(f.tick(after=6,meet_action="none"))
-        self.assertNotIn("recent_dialogue",f.sent[-1])
-        for text in (HUMAN,AGENT,MORE):
-            self.assertNotIn(text,str(f.sent[-1]))
-
-    def test_no_other_member_speech(self):
-        self.f.ask(calls.ACTOR,QUESTION)
-        self.assertTrue(self.f.tick(after=5,meet_action="none"))
-        self.assertNotIn(HUMAN,str(self.f.sent[-1]))
-        self.assertNotIn(AGENT,str(self.f.sent[-1]))
+        cloud_voice.end(self.v.service,self.ticket,departed=True)
+        self.p.now+=960
+        self.ticket=self.v.join()
+        self.assertEqual(say(self.v.service,self.ticket,(0,"user",MORE)),0)
+        self.ask()
+        self.no_speech()
 
     def test_restricted_history_does_not_add_transcript(self):
-        key = self.f.ask(calls.PEER,QUESTION)
-        packet = dict(messages=[dict(id=key,body=QUESTION)])
-        trace = []
-        with self.meet.db() as db:
-            org_spoken.attach(db,store.member(db,calls.PEER),self.f.now,packet,trace,include_history=False)
+        key=self.v.dm(QUESTION)
+        packet=dict(messages=[dict(id=key,body=QUESTION)])
+        trace=[]
+        with self.p.db() as db:
+            org_spoken.attach(db,store.member(db,self.v.actor),self.p.now,packet,trace,include_history=False)
         self.assertNotIn("recent_dialogue",packet)
         self.assertFalse(trace)
 
-    def test_group_question_does_not_request_personal_dialogue(self):
-        group = self.f.owner_action("create_group",title="Design",members=[calls.ACTOR,calls.PEER])["group_id"]
-        self.f.owner_action("group_message",group_id=group,revision=1,body="@Mika "+QUESTION)
-        self.assertTrue(self.f.tick(after=5,meet_action="none"))
-        self.assertIn("group_request",self.f.sent[-1])
-        self.assertNotIn("recent_dialogue",self.f.sent[-1])
+    def test_other_signed_actor_has_no_transcript(self):
+        self.ask()
+        own=self.v.f.a.history("launch color",transport=self.p.exchange)["studio"]
+        other=self.p.agent.history("launch color",transport=self.p.exchange)["studio"]
+        for text in (HUMAN,AGENT):
+            self.assertNotIn(text,str((own,other)))
+        self.no_speech()
+
+    def legacy(self):
+        lines=[dict(id=str(ms),role=role,text=body,**{"from":ms,"to":ms+750})
+               for ms,role,body in ((0,"user",HUMAN),(900,"assistant",AGENT))]
+        self.assertEqual(seed(self.v.service,self.ticket,lines,now=self.p.now),2)
+        with self.p.db() as db:
+            return org_voice_recall.rows(db,self.v.actor,self.p.now)
+
+    def test_legacy_speaker_correction_invalidates_only_original_read(self):
+        track=cloud_captions.Captions(None,"test",0)
+        self.legacy()
+        track.spacing([dict(id="0",role="user",text=HUMAN,**{"from":0,"to":750})])
+        def identify(name):
+            track.ingest([dict(speaker_uuid="a",speaker_name=name,timestamp_ms=0,duration_ms=750,
+                               transcription=dict(transcript=HUMAN))],[],self.p.now)
+            self.assertTrue(track.reconcile(self.p.service.swarm.db_path,self.ticket))
+        identify("Blair")
+        with self.p.db() as db:
+            old=org_voice_recall.rows(db,self.v.actor,self.p.now)
+            self.assertTrue(org_voice_recall.current(db,self.v.actor,old,self.p.now))
+        identify("Jordan")
+        with self.p.db() as db:
+            self.assertFalse(org_voice_recall.current(db,self.v.actor,old,self.p.now))
+
+    def test_legacy_withdrawn_line_invalidates_original_read(self):
+        old=self.legacy()
+        with self.p.db() as db:
+            self.assertTrue(org_voice_recall.current(db,self.v.actor,old,self.p.now))
+            note=db.execute("SELECT note FROM org_spoken WHERE speaker='user'").fetchone()[0]
+            org_knowledge.withdraw(db,note,now=self.p.now)
+            self.assertFalse(org_voice_recall.current(db,self.v.actor,old,self.p.now))

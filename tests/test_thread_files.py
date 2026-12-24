@@ -5,12 +5,12 @@ from unittest import TestCase
 
 from studio import cloud_briefing, cloud_thread_files as library
 from studio import org_chat, org_chat_cleanup, org_store as store, org_work
-from tests import test_org_runtime as runtime
+from tests import historical_workspace_fixture as runtime
 
 
 class ThreadFiles(TestCase):
     def setUp(self):
-        f = self.f = runtime.OrganizationRuntime()
+        f = self.f = runtime.History()
         self.addCleanup(f.doCleanups)
         f.setUp()
 
@@ -121,10 +121,10 @@ class ThreadFiles(TestCase):
             self.page("trash:"+key)
 
     def test_original_media_metadata_only_beyond_first_page(self):
-        from studio import cloud_understand
+        from tests.legacy_media_fixture import SCHEMA
         key, removed = self.messages(["Clips", "Removed"])
         with store.database(self.f.path, write=True) as db:
-            db.execute(cloud_understand._SCHEMA)
+            db.execute(SCHEMA)
             db.execute("""INSERT INTO org_clip_access(event,actor,attachment,model,route,expires,receipt)
                          VALUES(?,'engineering','b','private-model',1,?,?)""",
                        (key, self.f.now+60, store.compact(dict(state="completed", tokens=20))))

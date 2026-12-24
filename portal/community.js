@@ -70,7 +70,6 @@ export function communityPanel(api){
           e.status===403?"Check your invitation and the exact viewer address.":
           e.status===400&&payload?.action==="developer_result"?"Check the observer’s signature, sample, challenge and submission window.":
           e.status===400&&payload?.kind==="zksys-build"?"Check the observer’s public key and project details.":
-          e.status===400&&payload?.action==="exchange_detail"?"Use one short observation without links, codes or personal details. Escribe una observación breve sin enlaces, códigos ni datos personales.":
           e.status===400?"Check the text and the invitation. Use a public Syscoin GitHub or X link, or leave it blank.":
           "Could not confirm the update. Try again or refresh.";
       }
@@ -203,20 +202,7 @@ export function communityPanel(api){
     if(!x)return;
     const t=(en,spanish)=>es?spanish:en;
     const act=(action,values={})=>send(action,{post:post.id,scope:x.scope,...values});
-    const role=t("AI Community lead","Responsable de Comunidad · IA");
-    if(x.state==="offer"&&!owner){
-      const ask=section(t("Ask the AI Community lead","Consultar a la IA de Comunidad"));
-      const [f,go]=form(t("Share this topic","Compartir este tema"),body=>{
-        if(confirm(t("Share only this topic with the AI lead for this question?",
-                     "¿Compartir solo este tema con la IA para esta pregunta?")))
-          act("ask_lead",{...body,consent:true});
-      });
-      ask.dataset.key="topic-"+post.id+"-"+x.scope;
-      f.append(node("small","",t("Optional. Studio’s AI provider receives the topic. Your original question stays with the owner. The lead can decline.",
-        "Opcional. El proveedor de IA recibe el tema. Solo el responsable humano ve la pregunta original. La IA puede declinar.")));
-      field(f,t("Topic","Tema"),"topic",0,{"":t("Choose a topic","Elige un tema"),...x.topics});
-      f.append(go);ask.append(f);box.append(ask);return;
-    }
+    const role=t("Earlier AI exchange","Intercambio anterior con IA");
     box.append(node("strong","",role+(x.topic?" · "+x.topic:"")));
     if(x.opening)box.append(node("p","answer",x.opening));
     if(x.detail)box.append(node("small","",x.kind==="teach"?t("Contributor insight","Aporte del participante"):
@@ -224,39 +210,21 @@ export function communityPanel(api){
     if(x.answer)box.append(node("small","",x.state==="review"?"AI draft · visible only to you":role),
       node("p","answer",x.answer));
     const note={
-      waiting:t("Waiting for a regular team turn.","A la espera de un turno normal del equipo."),
-      working:t("Awaiting a confirmed reply. Studio won’t resend.","Esperando la respuesta. Studio no repetirá el envío."),
+      waiting:t("Earlier unanswered request. Ask the owner or close this record.","Solicitud anterior sin respuesta. Consulta al responsable o cierra este registro."),
+      working:t("Earlier reply remains unconfirmed. Studio won’t resend.","La respuesta anterior no está confirmada. Studio no repetirá el envío."),
       unconfirmed:t("No confirmed reply. Ask the owner for help. Studio won’t resend.","No hay respuesta confirmada. Consulta al responsable. Studio no repetirá el envío."),
-      checking:t("This note is with the owner for review.","El responsable está revisando este aporte."),
-      ready:t("Approved for the lead’s next available turn.","Aprobado para el próximo turno disponible de la IA."),
+      checking:t("Earlier note. Ask the owner directly or close this record.","Aporte anterior. Consulta al responsable directamente o cierra este registro."),
+      ready:t("Earlier approved note. No AI reply is scheduled.","Aporte anterior aprobado. No hay ninguna respuesta de IA programada."),
       review:t("The owner must review the reply first.","El responsable debe revisar la respuesta."),
       declined:t("No reply was shared. The owner can still help.","No se compartió una respuesta. El responsable aún puede ayudarte."),
       ended:t("This exchange is no longer active.","Este intercambio ha terminado.")
     }[x.state];
     if(note)box.append(node("small","",note));
-    if(owner&&["checking","review"].includes(x.state)){
-      const question=x.state==="checking";
-      box.append(button(question?"Approve note for AI review":"Share reviewed reply",()=>{
-        if(confirm(question?"I checked the note for private information. Send this exact note to the AI lead on a regular turn?":
-          "I checked the reply for accuracy and privacy. Share this exact text in Studio with this contributor?"))
+    if(owner&&x.state==="review"){
+      box.append(button("Share reviewed reply",()=>{
+        if(confirm("I checked the reply for accuracy and privacy. Share this exact recorded text in Studio with this contributor?"))
           act("approve_exchange",{approved:true});
       }));
-    }
-    if(!owner&&x.state==="invited"){
-      const add=section(t("Teach or challenge","Aportar o cuestionar"));
-      const [f,go]=form(t("Send for review","Enviar para revisión"),body=>{
-        if(confirm(t("Let the owner review this one note and share it with the AI lead if approved?",
-          "¿Permitir que el responsable revise este aporte y lo comparta con la IA si lo aprueba?")))
-          act("exchange_detail",{...body,consent:true});
-      });
-      add.dataset.key="insight-"+post.id+"-"+x.scope;
-      f.append(node("small","",t("One optional note per question. Approved notes go to Studio’s AI provider. Leave out links, codes and personal details.",
-        "Un aporte opcional por pregunta. Los aportes aprobados se envían al proveedor de IA. No incluyas enlaces, códigos ni datos personales.")));
-      field(f,t("How can we learn?","¿Qué podemos aprender?"),"kind",0,{
-        "":t("Choose one","Elige una opción"),teach:t("Share a new obstacle or tip","Explicar un obstáculo o consejo"),
-        challenge:t("Challenge the explanation","Cuestionar la explicación")});
-      field(f,t("What did you observe?","¿Qué observaste?"),"detail",220);
-      f.append(go);add.append(f);box.append(add);
     }
     if(!owner&&["invited","answered"].includes(x.state))
       box.append(button(t("Confirm resolution","Confirmar solución"),()=>{
@@ -316,7 +284,6 @@ export function communityPanel(api){
     for(const box of panel.querySelectorAll("[data-key]")){
       if(sent?.action==="invite"&&box.dataset.key===(sent.project||"new"))continue;
       if(["proposal","question"].includes(sent?.action)&&box.dataset.key==="post-"+sent.member)continue;
-      if(sent?.post&&box.dataset.key.startsWith("topic-"+sent.post+"-"))continue;
       forms.set(box.dataset.key,box);
     }
     const open=new Set([...panel.querySelectorAll("[data-project][open]")].map(box=>box.dataset.project));

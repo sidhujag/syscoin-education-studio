@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_cases as cases, org_store as store
-from tests import test_org_runtime as turns
+from tests import historical_workspace_fixture as turns
 
 
 ISSUE = "https://github.com/syscoin/syscoin/issues/123"
@@ -18,7 +18,7 @@ BRIEF = dict(approved=True, title="Quickstart failure", lead_id="developers", du
 
 class DailyQueue(TestCase):
     def setUp(self):
-        self.r = turns.OrganizationRuntime()
+        self.r = turns.History()
         self.addCleanup(self.r.doCleanups)
         self.r.setUp()
         self.r.stop()

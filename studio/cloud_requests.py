@@ -3,11 +3,14 @@ import json
 import re
 import time
 
-from . import cloud_services, org_grants, org_readers, org_requests as requests, org_runtime, org_store as store
+from . import cloud_services, org_grants, org_readers, org_requests as requests, cloud_service_authority as authority, org_store as store
 
 
 _LEASE=120
-_NEXT="""SELECT * FROM org_service_requests WHERE state='queued' OR (state='dispatch' AND deadline<=?)
+_NEXT="""SELECT * FROM org_service_requests
+         WHERE (state='queued' OR (state='dispatch' AND deadline<=?))
+         AND (substr(request,1,5)='peer:' OR NOT (SELECT enabled FROM org_control WHERE id=1)
+              OR (epoch>=0 AND epoch!=(SELECT epoch FROM org_control WHERE id=1)))
          ORDER BY state='dispatch' DESC,id LIMIT 1"""
 
 
@@ -16,19 +19,17 @@ def _current(db,swarm,row,plan,now,response=None):
         from . import org_peer_services
         if not org_peer_services.current(db,now,row,getattr(swarm,"org_deployment","")):
             return False
-    elif not org_runtime.api_authorized(db,swarm) or store.settings(db)["epoch"]!=row["epoch"]:
+    else:
+        # Retired hosted requests can only be settled. A prior central
+        # reservation is not a signed independent service authorization.
         return False
-    if (org_runtime._shutdown(swarm) or not org_grants.current(db,now,row["claim"])
+    if (authority.shutdown(swarm) or not org_grants.current(db,now,row["claim"])
             or not requests.question_current(db,row["actor"],now,row["question"])
             or not requests.source_current(db,row["id"])):
         return False
     who=store.member(db,row["actor"],active=False)
     if not who["active"] or org_readers.reading(who) or requests.role(who)!=row["role"]:
         return False
-    if row["request"].startswith("managed:"):
-        from . import cloud_session_services
-        if not cloud_session_services.authorized(db,swarm,row,now,response):
-            return False
     if not db.execute("""SELECT 1 FROM org_grant_claims WHERE id=? AND actor=? AND action=? AND target=?
             AND request_id=? AND evidence=?""",(row["claim"],row["actor"],row["action"],row["target"],
             org_grants._digest(row["request"]),org_grants._digest(row["digest"]))).fetchone():
@@ -81,7 +82,9 @@ def tick(service,clock=time.time):
     with store.database(swarm.db_path,write=True) as db:
         now=int(clock())
         row=db.execute(_NEXT,(now,)).fetchone()
-        if not row or not org_runtime.maintenance_allowed(db, swarm, epoch=None if row["epoch"]==-1 else row["epoch"]):
+        if (not row or authority.shutdown(swarm) or
+                (not row["request"].startswith("peer:") and not authority.maintenance_allowed(
+                    db,swarm,epoch=None if row["epoch"]==-1 else row["epoch"]))):
             return False
         if row["state"]=="dispatch":
             requests.report(db,row,now,"unknown")

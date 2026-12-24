@@ -11,6 +11,7 @@ from studio.agent import Agent
 from studio.agent_connector import Studio, Unavailable
 from tests import test_agent_decisions as fixture
 from tests.test_agent_tools import copy_tool
+from tests import seeded_roster
 
 
 NOW = 1_800_000_000
@@ -26,7 +27,7 @@ class Connected(TestCase):
         self.h.setUp()
         self.agent = self.h.a
         self.team = self.h.root / "team"
-        org_store.init(self.team, NOW)
+        seeded_roster.init(self.team, NOW)
         self.now = NOW
         self.reader = Studio(self.team, "engineering", clock=lambda: self.now)
         self.link()

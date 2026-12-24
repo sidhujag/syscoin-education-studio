@@ -6,6 +6,7 @@ from unittest.mock import patch
 from studio import agent_arrival, agent_history, agent_resources, agent_shared, guide_sources
 from studio import org_episodes, org_personality, org_recall, org_semantic, org_store, pg_workspace
 from tests import test_org_public_semantic as public
+from tests import seeded_roster
 
 
 class Encoder(public.Encoder):
@@ -38,7 +39,7 @@ class VectorSources(TestCase):
             VALUES(?,1,1,2,'test','completed')""", (member,)).lastrowid
 
     def test_scoped_profiles_traits_and_past_outlooks(self):
-        with patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo"):
+        with seeded_roster.workspace():
             path = pg_workspace.Workspace(self.f.pool, None)
         with path.org_database(write=True) as db:
             for member, marker in (("auxpow", "weakhit"), ("rpc", "stronghit")):

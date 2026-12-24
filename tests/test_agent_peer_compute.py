@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from studio import agent_arrival as wire, agent_cloud, agent_peer_compute as client
 from studio import org_fleet, org_formation, org_peer_compute as cpu, org_shared_work
 from tests.peer_workspace import peer_workspace
-from tests.test_org_formation import current
+from tests.independent_fixtures import current
 from tests.test_peer_records import HTTPStatusError
 
 

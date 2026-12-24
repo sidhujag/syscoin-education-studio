@@ -7,7 +7,7 @@ import time
 
 from psycopg.types.json import Jsonb
 
-from . import cloud_machine, cloud_resources as vault, org_compute, org_fleet, org_runtime, org_store
+from . import cloud_machine, cloud_resources as vault, org_compute, org_fleet, cloud_service_authority as authority, org_store
 from .cloud_vault import Conflict, VaultError
 
 
@@ -240,7 +240,7 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
     if swarm.org_shutdown.is_set():
         return
     with org_store.database(swarm.db_path,write=True) as db:
-        if not monitor_only and not org_runtime.maintenance_allowed(db,swarm):
+        if authority.shutdown(swarm):
             return
         probe=org_fleet.begin_probe(db,slot,revision)
     if probe is None:
@@ -250,7 +250,7 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
     except ValueError:
         # The last good timestamp ages normally. Withdraw the CPU offer immediately.
         with org_store.database(swarm.db_path,write=True) as db:
-            if ((monitor_only or org_runtime.maintenance_allowed(db,swarm))
+            if (not authority.shutdown(swarm)
                     and org_fleet.current_probe(db,slot,revision,probe)):
                 db.execute("DELETE FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision))
         return
@@ -262,7 +262,7 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
             return
         with org_store.database(swarm.db_path,write=True) as db:
             now=int(time.time())
-            if not monitor_only and not org_runtime.maintenance_allowed(db,swarm):
+            if authority.shutdown(swarm):
                 return
             if not _record(pg,db,slot,revision,info,now,result,probe):
                 return
@@ -276,12 +276,6 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
             peers=org_peer_compute.installed(db)
             if peers and org_peer_compute.busy(db,now,slot):
                 return
-            # Keep the sponsored queue behind its own gate and give it first
-            # use of spare CPU. Stopped sponsorship never authorizes a job.
-            if org_runtime.api_authorized(db,swarm):
-                task=org_compute.exchange(db,now,f"{slot}:{revision}","cpu",{},image=result[2])
-                if "job" in task:
-                    return slot,revision,info,{**task,"image":result[2]}
             if peers:
                 task=org_peer_compute.claim(db,now,slot,revision,result[2],
                                             deployment=getattr(swarm,"org_deployment",""))
@@ -302,7 +296,6 @@ def _execute_peer(service,slot,revision,info,task):
                 return False
             with org_store.database(swarm.db_path,write=write) as db:
                 return (info.get("jobs") is True and not swarm.org_shutdown.is_set()
-                        and org_runtime.maintenance_allowed(db,swarm)
                         and check(db,int(time.time()),slot,revision,job,
                                   deployment=getattr(swarm,"org_deployment","")))
 
@@ -336,47 +329,10 @@ def _execute_peer(service,slot,revision,info,task):
 
 
 def _execute(service, slot, revision, info, task):
+    # Never execute an old centrally assigned batch. Only a verified
+    # independent peer claim can start new server work.
     if task.get("peer") is True:
         return _execute_peer(service,slot,revision,info,task)
-    from . import cloud_ssh
-    swarm=service.swarm
-    with vault._database(service,reporter=True) as (pg,_):
-        if not pg.execute("SELECT 1 FROM studio_resources WHERE slot=%s AND revision=%s",
-                          (slot,revision)).fetchone():
-            return
-        with org_store.database(swarm.db_path) as db:
-            if (swarm.org_shutdown.is_set() or not org_runtime.api_authorized(db,swarm)
-                    or not db.execute("""SELECT 1 FROM org_compute j,org_control c WHERE j.id=? AND
-                        j.epoch=c.epoch AND j.state='running' AND j.deadline>?""",
-                        (task["job"],int(time.time()))).fetchone()):
-                return
-            observation=db.execute("""SELECT generation FROM org_server_observations
-                WHERE slot=? AND revision=? AND NOT removed""",(slot,revision)).fetchone()
-    try:
-        output=cloud_ssh.call(info,task)
-        recheck=False
-        with vault._database(service,reporter=True) as (pg,_):
-            if not pg.execute("SELECT 1 FROM studio_resources WHERE slot=%s AND revision=%s FOR UPDATE",
-                              (slot,revision)).fetchone():
-                return
-            with org_store.database(swarm.db_path,write=True) as db:
-                if output=="unavailable":
-                    # A monitor that completed during this handoff may have
-                    # sampled either side of the final refusal. Retire both
-                    # offers before one read-only check resolves the overlap.
-                    recheck=bool(observation and db.execute("""SELECT 1 FROM org_server_observations
-                        WHERE slot=? AND revision=? AND NOT removed AND sampled>?""",
-                        (slot,revision,observation[0])).fetchone())
-                    _withhold(db,slot,revision)
-                    output="failed"
-                org_compute.exchange(db,int(time.time()),f"{slot}:{revision}","cpu",
-                                     dict(job=task["job"],output=output))
-    except ValueError:
-        # No second execution after an uncertain handoff. The job deadline
-        # converts an absent or malformed receipt to unknown.
-        return
-    if recheck:
-        _probe(service,slot,revision,info,monitor_only=True)
 
 
 def _configs(service):
@@ -419,9 +375,8 @@ def refresh(service):
 
 def tick(service, runners):
     """Sample registered servers in parallel. Long batches never block monitoring."""
-    with org_store.database(service.swarm.db_path) as db:
-        if not org_runtime.maintenance_allowed(db,service.swarm):
-            return
+    if authority.shutdown(service.swarm):
+        return
     configs=_configs(service)
     if configs:
         with ThreadPoolExecutor(max_workers=8) as probes:
@@ -432,7 +387,7 @@ def tick(service, runners):
         if not org_fleet.installed(db):
             return
     with org_store.database(service.swarm.db_path,write=True) as db:
-        if org_runtime.maintenance_allowed(db,service.swarm):
+        if not authority.shutdown(service.swarm):
             from . import org_peer_compute
             now=int(time.time())
             org_fleet.watch(db,now)

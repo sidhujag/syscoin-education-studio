@@ -1,23 +1,14 @@
-"""Grant-bound draft deliveries, separate from local patch approval and project CI.
-
-The first lease crosses the publication boundary exactly once. Recovery can
-only read GitHub, even if the previous worker died before saving a PR number.
-"""
+"""Bound historical draft-delivery evidence; no central publication or polling."""
 from datetime import datetime, timezone
 from hashlib import sha1, sha256
 import json
-from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
 import time
-import uuid
 
 from . import cloud_github, cloud_snapshot, cloud_source, org_coding, org_engineering as eng, org_patch
-from . import cloud_revision, org_runtime, org_store
-from .org_store import compact, database
+from . import cloud_revision, org_store
+from .org_store import compact
 
-_LEASE=420
-_OPEN="('queued','dispatch','unknown','draft','open','merged')"
 _REFERENCE=re.compile(r"tree ([0-9a-f]{40})\nparent ([0-9a-f]{40})\n"
                       r"author Studio Engineering <studio@example.invalid> ([0-9]{1,12}) [+]0000\n"
                       r"committer Studio Engineering <studio@example.invalid> ([0-9]{1,12}) [+]0000\n\n"
@@ -31,11 +22,6 @@ def _grants():
 
 def installed(db):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_drafts'").fetchone())
-
-
-def pending(db,until):
-    return installed(db) and bool(db.execute(f"""SELECT 1 FROM org_drafts
-        WHERE state IN {_OPEN} AND due<=? LIMIT 1""",(until,)).fetchone())
 
 
 def _request_id(row):
@@ -190,42 +176,6 @@ def capture(work,head):
         return org_patch._git(work,"cat-file","commit",head).decode()
 
 
-def _objects(repo,task):
-    """Rebuild the tree by applying the retained, screened diff to the pinned parent."""
-    parent=task["advance"]["parent"] if "advance" in task else task["base"]
-    commit=_commit(task["raw"],parent,task["head"])
-    with cloud_source.checkout(repo) as source, TemporaryDirectory(prefix="studio-draft-") as temp:
-        work=Path(temp).resolve()/"checkout"
-        org_patch.checkout(source,task["base"],work)
-        def git(*args,**kw):
-            return org_patch._git(work,*args,**kw)
-        git("apply","--cached","--whitespace=nowarn","-",data=task["patch"].encode())
-        if git("write-tree").strip().decode()!=commit["tree"]:
-            raise eng.Refused("The reviewed patch does not reproduce the tested tree.")
-        base_tree=git("rev-parse",task["base"]+"^{tree}").strip().decode()
-        changes=git("diff-index","--cached","--no-renames","--raw","--no-abbrev","-z",task["base"])
-        rows=changes.removesuffix(b"\0").split(b"\0")
-        if not 2<=len(rows)<=128 or len(rows)%2:
-            raise eng.Refused("Choose a bounded patch.")
-        files=[]
-        for fields,name in zip(rows[::2],rows[1::2]):
-            _,mode,_,oid,action=fields.decode().split()
-            path=name.decode()
-            org_patch._path(path)
-            if mode not in ("100644","100755") or action not in ("A","M"):
-                raise eng.Refused("Only ordinary text changes can enter a draft.")
-            data=git("cat-file","blob",oid)
-            if len(data)>org_patch._MAX_FILE:
-                raise eng.Refused("File exceeds the patch limit.")
-            files.append(dict(path=path,mode=mode,sha=oid,data=data))
-        return dict(commit=commit,base_tree=base_tree,files=files)
-
-
-def _valid(db,swarm,now,task):
-    if org_runtime.api_authorized(db,swarm) and not swarm.org_shutdown.is_set():
-        return _verified(db,now,task)
-
-
 def _verified(db,now,task):
     row=db.execute("""SELECT j.* FROM org_coding j JOIN org_cloud_jobs h ON h.job_id=j.id
                       AND h.repo=j.repo AND h.base=j.base AND h.registration=j.registration
@@ -247,180 +197,6 @@ def _verified(db,now,task):
     except eng.Refused:
         return
     return dict(repo)
-
-
-def _claim(service,now):
-    swarm=service.swarm
-    with database(swarm.db_path,write=True) as db:
-        if not org_runtime.api_authorized(db,swarm) or swarm.org_shutdown.is_set():
-            return
-        row=db.execute(f"""SELECT d.*,j.repo,j.branch,j.base,j.patch,j.revision,j.engineer_id,j.lead,
-                     j.case_id FROM org_drafts d JOIN org_coding j ON j.id=d.job
-                     WHERE d.state IN {_OPEN} AND d.due<=? ORDER BY d.due,d.job LIMIT 1""",(now,)).fetchone()
-        if not row:
-            return
-        task=dict(row)
-        repo=_valid(db,swarm,now,task)
-        grants=_grants()
-        initial=row["state"]=="queued"
-        pending=row["state"] in ("dispatch","unknown")
-        revision=cloud_revision.installed(db) and db.execute("""SELECT original,token
-            FROM org_draft_revisions JOIN org_drafts ON job=original WHERE child=?""",(row["job"],)).fetchone()
-        if revision:
-            if initial and revision["token"]:
-                # Let the in-flight original poll commit its new evidence (or recover its lease) first.
-                db.execute("UPDATE org_drafts SET due=? WHERE job=?",(now+5,task["job"]))
-                return
-            task["parked"]=not initial
-            if repo and not cloud_revision.permitted(db,now,task):
-                repo=None
-        elif initial and row["number"]:
-            repo=None  # An existing draft can never fall through to new-branch creation.
-        elif repo and not _permitted(db,now,task):
-            repo=None
-        elif repo and cloud_revision.installed(db):
-            task["collect_runs"]=bool(db.execute(
-                "SELECT 1 FROM org_draft_revisions WHERE original=?",(row["job"],)).fetchone())
-        if repo and initial and unresolved_case(db,row["repo"],row["base"],case_id=row["case_id"]):
-            # A duplicate case may already be queued by a previous release.
-            repo=None
-        if repo and initial:
-            key=_request_id(row)
-            target=task["advance"]["target"] if revision else row["repo"]
-            task["claim"]=grants.claim(db,now,row["engineer_id"],"draft_pr",target,key,
-                                       evidence=row["head"],grant_id=row["grant_id"])
-            if task["claim"] is None:
-                repo=None
-            elif revision:
-                # Keep the first observed failure as historical evidence. Only the child polls this PR now.
-                db.execute("UPDATE org_drafts SET state='prior' WHERE job=?",(revision["original"],))
-                task["parked"]=True
-        if not repo:
-            if row["state"]=="dispatch":
-                grants.finish(db,now,row["claim"],"unknown")
-            db.execute("UPDATE org_drafts SET state=?,updated=?,token='',raw='',due=0 WHERE job=?",
-                       ("unresolved" if pending else "held",now,row["job"]))
-            return
-        task["token"]=uuid.uuid4().hex
-        task["source"]=repo
-        db.execute("""UPDATE org_drafts SET state=?,claim=?,token=?,due=? WHERE job=?""",
-                   ("dispatch" if initial else row["state"],task["claim"],task["token"],now+_LEASE,row["job"]))
-        return task
-
-
-def _save(service,task,now,report,sent):
-    with database(service.swarm.db_path,write=True) as db:
-        row=db.execute("SELECT * FROM org_drafts WHERE job=? AND token=?",(task["job"],task["token"])).fetchone()
-        if not row:
-            return
-        pending=row["state"] in ("dispatch","unknown")
-        if report and "advance" in task and (row["due"]<=now or not _valid(db,service.swarm,now,task)
-                or not _permitted(db,now,task)):
-            report=None
-        previous=json.loads(row["report"])
-        verified=False
-        if report:
-            report=dict(report)
-            verified=report.pop("_failed_base",None)==task["base"]
-            number=report["number"]
-            state=report["status"]
-            if pending:
-                _grants().finish(db,now,row["claim"],"succeeded",receipt=f"pull-{number}")
-            delay=3600 if state=="merged" else 300
-        else:
-            number=row["number"]
-            state=row["state"]
-            if pending:
-                state="held" if task["state"]=="queued" and not sent else "unknown"
-                if row["state"]=="dispatch":
-                    _grants().finish(db,now,row["claim"],"failed" if state=="held" else "unknown")
-            if row["tries"]>=11:
-                state="unresolved"
-            if state=="held" and "advance" in task:
-                db.execute("UPDATE org_drafts SET state='draft',due=? WHERE job=? AND state='prior'",
-                           (now,task["advance"]["original"]))
-            delay=min(3600,60*2**min(row["tries"],6))
-        changed=report!=previous if report else row["state"]!=state
-        db.execute("""UPDATE org_drafts SET state=?,token='',raw='',number=?,tries=?,due=?,
-                     updated=?,report=? WHERE job=?""",
-                   (state,number,0 if report else row["tries"]+1,now+delay,
-                    now if changed or row["tries"] or not report else row["updated"],
-                    compact(report) if report else row["report"],row["job"]))
-        from . import org_ci_followup
-        followup=org_ci_followup.observe(db,task,now,verified and not pending and row["due"]>now
-                                        and not service.swarm.org_shutdown.is_set()
-                                        and org_runtime.api_authorized(db,service.swarm))
-        if followup and task.get("collect_runs"):
-            db.execute("UPDATE org_draft_revisions SET runs=? WHERE original=? AND runs=''",
-                       (compact(report.get("check_runs",{})),task["job"]))
-        if changed:
-            body=f"Engineering case #{task['case_id']} · tested {task['head']}"
-            if not report:
-                detail="Draft delivery needs review. Check the provider. Studio will not repost."
-            elif report.get("ci_note"):
-                detail=f"Pull request #{number} · CI {report['ci']}. "+report["ci_note"]
-            elif report["ci"]=="failed":
-                detail=f"Draft #{number} has failing checks. Review the tested head and propose a revision."
-                if "advance" in task:
-                    detail=f"Draft #{number} still has failing checks. Review it manually. No further update is authorized."
-                elif followup:
-                    detail=(f"Draft #{number} has failing checks. Only the assigned engineer can propose "
-                            "a private revision using failed_draft. The lead reviews it independently.")
-            else:
-                detail=f"Pull request #{number} · {state} · CI {report['ci']}."
-                if report.get("tag"):
-                    detail+=" Included in "+report["tag"]+"."
-            attention=not report or report["ci"]=="failed"
-            db.execute("""UPDATE org_events SET unread=0 WHERE kind='case' AND member_id='studio'
-                AND unread=1 AND title=? AND peer_id IN (?,?)""",(body,task["lead"],task["engineer_id"]))
-            org_store.event(db,now,"studio","case",body,detail,peer=task["lead"],notify=True,attention=attention)
-            if (attention or previous.get("ci")=="failed") and task["lead"]!=task["engineer_id"]:
-                org_store.event(db,now,"studio","case",body,detail,peer=task["engineer_id"],notify=True)
-
-
-def tick(service,clock=time.time):
-    """A task gets one publication lease. Expired leases can only inspect the same branch."""
-    client=getattr(service,"org_pull",None)
-    if client is None:
-        return False
-    path=service.swarm.db_path
-    with database(path) as db:
-        if not pending(db,int(clock())):
-            return False
-    task=_claim(service,int(clock()))
-    if not task:
-        return False
-    sent=False
-    def guard(write):
-        nonlocal sent
-        now=int(clock())
-        with database(path) as db:
-            owned=db.execute("SELECT 1 FROM org_drafts WHERE job=? AND token=? AND due>?",
-                             (task["job"],task["token"],now)).fetchone()
-            if not owned or not _valid(db,service.swarm,now,task) or not _permitted(db,now,task):
-                raise eng.Refused("The original approval is no longer current.")
-            if write:
-                if task["state"]!="queued" or not _grants().current(db,now,task["claim"]):
-                    raise eng.Refused("The GitHub permission is no longer current.")
-                sent=True
-    report=None
-    try:
-        guard(False)
-        if "advance" in task:
-            if task["state"]=="queued":
-                client.revise(task,_objects(task["source"],task),guard)
-            report=client.check_revision(task,guard)
-        elif task["state"]=="queued":
-            objects=_objects(task["source"],task)
-            number=client.publish(task,objects,guard)
-            report=dict(number=number,status="draft",head=task["head"],ci="pending",failed=[])
-        else:
-            report=client.observe(task,guard)
-    except Exception:
-        # Never persist remote errors, client internals, checkout contents or tokens.
-        pass
-    _save(service,task,int(clock()),report,sent)
-    return True
 
 
 def read(db,job,*,now=None):

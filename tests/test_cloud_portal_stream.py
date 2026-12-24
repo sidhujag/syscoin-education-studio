@@ -15,7 +15,7 @@ if (not all(find_spec(name) for name in ("fastapi","cryptography","psycopg","psy
 from fastapi.testclient import TestClient
 from fastapi import WebSocketDisconnect
 from studio import cloud, cloud_identity, cloud_portal_stream as stream, cloud_updates
-from tests import test_cloud_direct as local
+from tests import neutral_portal_fixture as local
 
 
 ORIGIN = "https://studio.example.invalid"
@@ -34,13 +34,13 @@ class Stream(TestCase):
     def setUp(self):
         for target in ("socket.socket.connect","socket.getaddrinfo"):
             self.enterContext(patch(target,side_effect=AssertionError("offline")))
-        fixture = local.Direct()
+        fixture = local.Projection()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         self.enterContext(patch("time.time",return_value=fixture.now))
         self.user = cloud_identity.Principal("owner@example.invalid","owner",fixture.now+900,0)
         self.service = fixture.s
-        self.service.config = SimpleNamespace(origin=ORIGIN,alias=ALIAS,model="test-chat",workers=2)
+        self.service.config = SimpleNamespace(origin=ORIGIN,alias=ALIAS,model="",workers=2)
         self.service.identity = Mock()
         self.service.identity.validate.side_effect = lambda token:self.user if token==TOKEN else None
         self.opened = self.closed = 0
@@ -96,8 +96,8 @@ class Stream(TestCase):
         from studio import call_media, org_appearance
         roster={"member":dict(avatar_id="face",voice_id="voice")}
         with patch.dict(os.environ,STUDIO_ANAM=json.dumps(roster),
-                        STUDIO_MOTION_PORTRAITS="", STUDIO_ARTICULATED_PORTRAITS="",STUDIO_CANONICAL_APPEARANCE="0"):
-            self.assertIsNone(call_media.camera_source("member","p01"))
+                        STUDIO_CANONICAL_APPEARANCE="0"):
+            self.assertEqual(call_media.camera_source("member","p01"),{"portrait":"p01"})
             # Stale global avatar maps cannot select a provider. Canonical
             # signed worker readiness is tested on the actor-local route.
             self.assertIsNone(org_appearance.persona(None,"member"))

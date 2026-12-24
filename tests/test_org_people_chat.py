@@ -5,6 +5,7 @@ from unittest.mock import patch
 from studio import agent_arrival, agent_arrival_mail as mail, agent_models, org_chat, org_groups, org_people
 from studio import org_people_chat as chat, org_people_view, org_replies, org_store as store
 from tests import test_agent_worker_mail as worker
+from tests import seeded_roster
 
 
 class HumanChat(TestCase):
@@ -113,7 +114,7 @@ class HumanChat(TestCase):
 
     def test_lost_receipt_after_join_and_actor_scoped_retry(self):
         first = self.post("@Leo Grey Please check.")
-        store.init(self.p.path, now=self.p.now)
+        seeded_roster.init(self.p.path, now=self.p.now)
         other = self.add(self.room, 2, "Jo Lane", "jo@example.org")
         self.assertEqual(self.post("@Leo Grey Please check."), first)
         with self.assertRaises(store.Conflict):
@@ -290,7 +291,7 @@ class HumanChat(TestCase):
                 store.retire(db, self.p.now, store.member(db, self.t.member), "New role.", False, owner=True)
         else:
             self.assertEqual(agent_arrival.call(self.t.a, "leave", {}, self.p.exchange)["state"], "left")
-        store.init(self.p.path, now=self.p.now)
+        seeded_roster.init(self.p.path, now=self.p.now)
         self.active_channel(self.room)
         first = self.post("When do we start?", revision=4)["event_id"]
         with self.assertRaises(store.Conflict):

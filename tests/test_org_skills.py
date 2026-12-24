@@ -7,6 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_compute, org_lineage, org_skill_ops as ops, org_skills as skills, org_store as store
+from tests import seeded_roster
 
 NOW = 1_800_000_000
 PUBLIC = ["aida-memory","architecture"]
@@ -36,7 +37,7 @@ def approved(db, *, author="auxpow", reviewer="protocol", question=PROPOSE):
 class Registry(TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "work.db"
-        store.init(self.path,NOW)
+        seeded_roster.init(self.path,NOW)
         for target in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
             self.enterContext(patch(target,side_effect=AssertionError("Offline only.")))
 
@@ -276,7 +277,7 @@ class ComputeReceipts(TestCase):
             self.skipTest("The lookup-v1 worker is not included in this build.")
         from studio import org_fleet, org_knowledge
         path = Path(self.enterContext(TemporaryDirectory()))/"work.db"
-        store.init(path,NOW)
+        seeded_roster.init(path,NOW)
         with store.database(path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
             approved(db,question=dict(PROPOSE,field="lookup_speedup"))

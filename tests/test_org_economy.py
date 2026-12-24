@@ -6,9 +6,10 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import (org_economy as eco, org_runtime, org_skill_comparison as checks, org_skill_ops as ops,
+from studio import (org_economy as eco, org_turn_history, org_skill_comparison as checks, org_skill_ops as ops,
                     org_skills as skills, org_store as store)
 from tests.test_org_skills import apply, NOW, PUBLIC
+from tests import seeded_roster
 
 
 def tool(db,author,name,steps,field="source_words"):
@@ -49,16 +50,13 @@ def allocate(db,contribution,now=NOW,replace=0):
                         revision=eco.revision(db),replace=replace)
 
 
-def turn(db,actor,now=NOW):
-    return org_runtime._reserve(db,store.settings(db),actor,now,slot="Org worker 1")[0]
-
 
 class Economy(TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory()))/"example.db"
         for target in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
             self.enterContext(patch(target,side_effect=AssertionError("No live calls.")))
-        store.init(self.path,NOW)
+        seeded_roster.init(self.path,NOW)
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1,budget=8")
             self.old = tool(db,"auxpow","original",["sort","sort","sort","max"])
@@ -218,46 +216,7 @@ class Economy(TestCase):
             eco.release(db,"coordinator",NOW,moved,"Another blocker.",revision=eco.revision(db))
             self.assertEqual(eco.overview(db,NOW)["capacity"]["free"],1)
             self.assertEqual(store.settings(db)["budget"],4)
-            self.assertEqual(org_runtime.allowance(db,NOW)["calls"],0)
-
-    def test_consumed_priority_cannot_be_spent_again_even_after_transfer_rollback_or_restart(self):
-        with store.database(self.path,write=True) as db,patch.object(checks,"_timed",clock):
-            initial = adopt(db,self.old)
-            allocate(db,initial)
-            ticket = turn(db,"auxpow")
-            self.assertFalse(eco.consume(db,"rpc",NOW,ticket))
-            self.assertTrue(eco.consume(db,"auxpow",NOW,ticket))
-            self.assertFalse(eco.consume(db,"auxpow",NOW,ticket))
-            db.execute("UPDATE org_turns SET charged=1,status='completed',sent_at=?,finished_at=? WHERE id=?",
-                       (NOW,NOW+1,ticket))
-            new = adopt(db,self.best)
-            self.assertTrue(new["earned"] and new["spent"])
-            with self.assertRaises(ValueError):
-                allocate(db,new)
-            skills.adopt(db,"engineering-team",NOW,3,1,"rollback","Undo replacement.")
-        with store.database(self.path,write=True) as db:
-            self.assertEqual(eco.summary(db,"auxpow",NOW)["available"],0)
-            self.assertEqual(eco.overview(db,NOW)["capacity"]["used"],1)
-            self.assertEqual(eco.overview(db,NOW+store.DAY)["capacity"]["used"],0)
-            with self.assertRaises(ValueError):
-                allocate(db,initial,now=NOW+store.DAY)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_priority_debits").fetchone()[0],1)
-
-    def test_unspent_release_and_stop_expiry_reserve(self):
-        with store.database(self.path,write=True) as db:
-            grant = allocate(db,adopt(db,self.old))
-            ticket = turn(db,"auxpow")
-            self.assertTrue(eco.consume(db,"auxpow",NOW,ticket))
-            self.assertFalse(eco.overview(db,NOW)["allocations"])
-            db.execute("UPDATE org_turns SET status='interrupted',finished_at=? WHERE id=?",(NOW,ticket))
-            self.assertEqual(eco.overview(db,NOW)["allocations"][0]["id"],grant)
-            self.assertFalse(eco.overview(db,NOW+store.DAY)["allocations"])
-            db.execute("UPDATE org_control SET reserve=8")
-            self.assertIsNone(eco.preferred(db,NOW,["rpc","auxpow"],1))
-            db.execute("UPDATE org_control SET enabled=0,reserve=0,epoch=epoch+1")
-            self.assertIsNone(eco.preferred(db,NOW,["rpc","auxpow"],1))
-            db.execute("UPDATE org_control SET enabled=1")
-            self.assertIsNone(eco.preferred(db,NOW,["rpc","auxpow"],1))
+            self.assertEqual(org_turn_history.allowance(db,NOW)["calls"],0)
 
     def test_agent_offer_adoption_grant_and_scope(self):
         with store.database(self.path,write=True) as db:
@@ -286,24 +245,6 @@ class Economy(TestCase):
             self.assertEqual(eco.summary(db,"auxpow",NOW)["available"],1)
             allocate(db,first)
             self.assertEqual(eco.summary(db,"auxpow",NOW)["allocated"],1)
-
-    def test_two_per_author_and_rolling_headroom_defend_stale_caller(self):
-        with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET budget=20,reserve=4")
-            for actor in ("rpc","operations"):
-                allocate(db,adopt(db,self.old,actor))
-            third = adopt(db,self.old,"protocol-research")
-            self.assertEqual(eco.overview(db,NOW)["capacity"]["free"],2)
-            with self.assertRaises(ValueError):
-                allocate(db,third)
-            self.assertEqual(eco.summary(db,"auxpow",NOW)["reputation"],3)
-            for _ in range(16):
-                ticket = turn(db,"rpc")
-                db.execute("UPDATE org_turns SET charged=1,status='completed',sent_at=?,finished_at=? WHERE id=?",
-                           (NOW,NOW+1,ticket))
-            self.assertIsNone(eco.preferred(db,NOW,["rpc","auxpow"],1))
-            self.assertFalse(eco.consume(db,"auxpow",NOW,turn(db,"auxpow")))
-            self.assertEqual(eco.overview(db,NOW)["capacity"]["used"],0)
 
     def test_inconsistent_timings_or_invalid_metric_do_not_transfer_a_credit(self):
         with store.database(self.path,write=True) as db:
@@ -373,40 +314,6 @@ class Economy(TestCase):
             self.assertEqual(len(eco.evidence(db,NOW+64)),2)
             allocate(db,restored,now=NOW+65)
             self.assertEqual(eco.preferred(db,NOW+66,["rpc","operations"],1),"operations")
-
-    def test_superseded_inputs_cannot_recycle_old_runs_or_spent_priority(self):
-        from studio import org_knowledge
-        with store.database(self.path,write=True) as db:
-            ident=tool(db,"operations","bench_peak",["max"],field="lookup_speedup")
-            job=self.benchmark(db,NOW,1)
-            legacy=eco._RECEIPTS[:-1]+", UNIQUE(consumer,code))"
-            with patch.object(eco,"_SCHEMA",tuple(legacy if s==eco._RECEIPTS else s for s in eco._SCHEMA)):
-                initial=adopt(db,ident,now=NOW+2,refs=[str(job)])
-            original=tuple(db.execute("SELECT * FROM org_contributions").fetchone())
-            allocate(db,initial,now=NOW+2)
-            ticket=turn(db,"operations",NOW+3)
-            self.assertTrue(eco.consume(db,"operations",NOW+3,ticket))
-            db.execute("UPDATE org_turns SET charged=1,status='completed',sent_at=?,finished_at=? WHERE id=?",
-                       (NOW+3,NOW+4,ticket))
-            stale=self.benchmark(db,NOW+60,2)
-            note=db.execute("SELECT note FROM org_compute WHERE id=?",(job,)).fetchone()[0]
-            org_knowledge.supersede(db,note,now=NOW+80,title="Updated run",body="Remeasure.",
-                                    source="Independent check.")
-            self.assertEqual(adopt(db,ident,now=NOW+90,refs=[str(stale)])["id"],initial["id"])
-            self.assertEqual(tuple(db.execute("SELECT * FROM org_contributions").fetchone()),original)
-            self.assertEqual(eco._uses(db,"rpc"),[])
-            fresh=self.benchmark(db,NOW+120,3)
-            revised=adopt(db,ident,now=NOW+122,refs=[str(fresh)])
-            self.assertTrue(revised["earned"] and revised["spent"])
-            with self.assertRaises(ValueError):
-                allocate(db,revised,now=NOW+123)
-            eco.withdraw(db,"rpc",NOW+124,revised["id"],"No longer using this.")
-            org_knowledge.withdraw(db,db.execute("SELECT note FROM org_compute WHERE id=?",(fresh,)).fetchone()[0],
-                                   now=NOW+125)
-            latest=self.benchmark(db,NOW+180,4)
-            self.assertEqual(adopt(db,ident,now=NOW+182,refs=[str(latest)])["status"],"withdrawn")
-            self.assertEqual(eco._uses(db,"rpc"),[])
-            self.assertEqual(len(eco.evidence(db,NOW+183)),2)
 
     def test_rollback_can_refresh_the_restored_revisions_own_evidence(self):
         from studio import org_knowledge

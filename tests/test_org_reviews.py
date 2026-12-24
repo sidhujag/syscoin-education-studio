@@ -4,8 +4,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from studio import org_brain as brain, org_growth as growth, org_reviews as reviews
-from studio import org_runtime as runtime, org_store as store, org_work
-from tests.test_org_management import proposal
+from studio import org_store as store, org_work
+from tests import seeded_roster
 
 NOW=1_800_000_000
 
@@ -33,7 +33,7 @@ def submit(db,actor,now,context,answers):
 class Reviews(TestCase):
     def setUp(self):
         self.path=Path(self.enterContext(TemporaryDirectory()))/"staff.sqlite"
-        store.init(self.path,NOW-30)
+        seeded_roster.init(self.path,NOW-30)
         with store.database(self.path,write=True) as db:
             reviews.install(db)
             db.execute("UPDATE org_minds SET review_at=? WHERE id IN "
@@ -91,19 +91,17 @@ class Reviews(TestCase):
         with store.database(self.path,write=True) as db:
             actor="engineering-team"
             person=store.member(db,"engineering-tools")
-            previous=0
-            for code in ("return 4 / data['count']", "return 4 / data['count'] if data['count'] else None"):
-                spec=org_work.prepare(dict(kind="program",title="Scale",body="Handle empty counts.",
-                    fixture='{"count":0}',code=code,revision_of=previous),{})
-                previous=org_work.save(db,NOW,person,spec,[])
-                growth.capture(db,person,NOW,{},previous,None,"",None)
+            # Historical owner-accepted evidence is still visible; no arithmetic
+            # shape heuristic can manufacture a repair or a new role.
             before=growth.baseline(db,person)[0]
+            accepted=growth._record(db,NOW,person["id"],"owner_accept","historical-review",
+                                   "Tested change accepted","Owner accepted evidence.")
             growth._record(db,NOW,person["id"],"verified","404","Missing task","Unsubstantiated")
             c=packet(db,actor,NOW)
             report=next(r for r in c["review_cycle"]["reports"] if r["id"]==person["id"])
             proof=report["milestone"]
-            self.assertEqual(report["proof"]["kind"],"repair")
-            self.assertEqual(report["proof"]["calculation"]["failed_work"],1)
+            self.assertEqual(proof,accepted)
+            self.assertEqual(report["proof"]["kind"],"owner_accept")
             self.assertFalse(reviews._advance(db,person,person["id"],NOW,proof,"Self approval"))
             submit(db,actor,NOW,c,[assess(report,"advance")])
             self.assertEqual(reviews.level(db,person["id"]),before+1)
@@ -112,16 +110,13 @@ class Reviews(TestCase):
             self.assertEqual(growth.baseline(db,store.member(db,person["id"]))[0],before+1)
             self.assertEqual(db.execute("SELECT count(*) FROM org_advances").fetchone()[0],1)
 
-    def test_expert_hire_changes_the_floor_and_replacement_starts_fresh(self):
+    def test_retired_expert_hire_no_longer_creates_a_hosted_role(self):
         with store.database(self.path,write=True) as db:
-            who=store.member(db,"engineering-team")
-            change=proposal("hire",rank="expert",role="Dev toolchain compiler reviewer")
-            runtime._decision(db,NOW,who,change,packet(db,who["id"],NOW))
-            ident=db.execute("SELECT id FROM org_members WHERE role=?",(change["role"],)).fetchone()[0]
-            self.assertEqual(growth.baseline(db,store.member(db,ident))[0],2)
-            self.assertEqual(reviews.level(db,ident),2)
-            successor=store.retire(db,NOW+1,store.member(db,ident),"New scope.",True)
-            self.assertEqual(reviews.level(db,successor),0)
+            before=db.execute("SELECT count(*) FROM org_members").fetchone()[0]
+            with self.assertRaises(ValueError):
+                store.hire(db,NOW,store.member(db,"engineering-team"),"expert",
+                           role="Dev toolchain compiler reviewer")
+            self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0],before)
 
     def test_no_progress_rotates_long_teams_without_penalizing_them(self):
         with store.database(self.path,write=True) as db:

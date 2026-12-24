@@ -28,48 +28,28 @@ import paint
 def check_staged_media(root):
     """Decode the actual public files with the codecs used for a call."""
     count = 0
-    for folder in ("clips", "motion"):
-        for path in sorted((root/folder).glob("*.webm")):
-            clip = display.Clip(path)
-            try:
-                total, last = 0, -1
-                for frame in chain((clip.next,), clip.frames):
-                    if frame.time is None or frame.time <= last or not 0 <= frame.time < 80:
-                        raise ValueError(f"Invalid frame time in {path.name}")
-                    last = frame.time
-                    total += 1
-                if total < 2:
-                    raise ValueError(f"No motion in {path.name}")
-                if path.stem.endswith("-articulation") and (frame.width%2 or frame.height%2):
-                    raise ValueError(f"Uneven performance grid in {path.name}")
-                if path.stem.endswith("-articulation") and (frame.width,frame.height)==(640,512):
-                    if total != 8*64 or abs(last-511/24) > .002:
-                        raise ValueError(f"Incomplete performance in {path.name}")
-                    for part in (5,0,7,2,6,1,4,3):
-                        when = display.TAKE * part
-                        clip.begin_take(when)
-                        if abs(clip.at(0).time-when) > .002:
-                            raise ValueError(f"Wrong seek target in {path.name}")
-                        for t in (18,44,63):
-                            result = clip.at(t/24+.002)
-                            if result is None or abs(result.time-(when+t/24)) > .002:
-                                raise ValueError(f"Wrong playback time in {path.name}")
-                    # Use real complete takes. A cue belongs to one camera request
-                    # even when the same packet keeps the display alive.
-                    actor = display.Performance(clip, 0)
-                    packet = display.Packet.accept(state(portrait=path.stem.split("-")[0],
-                        motion="articulation",gesture=4))
-                    actor.at(packet,4)
-                    if actor.part != 4:
-                        raise ValueError("The requested movement did not play")
-                    for t in (8,12):
-                        actor.at(packet,t)
-                        if actor.part == 4:
-                            raise ValueError("A refresh repeated the movement")
-                print("Verified silent video", path.name, total, flush=True)
-                count += 1
-            finally:
-                clip.close()
+    painter=display.Display(root)
+    try:
+        for key in ("p01","p02","p16"):
+            picture=painter.render(display.Packet.accept(state(portrait=key,motion="portrait")))
+            assert picture.shape==(720,1280,4)
+    finally:
+        painter.close()
+    for path in sorted((root/"clips").glob("*.webm")):
+        clip = display.Clip(path)
+        try:
+            total, last = 0, -1
+            for frame in chain((clip.next,), clip.frames):
+                if frame.time is None or frame.time <= last or not 0 <= frame.time < 80:
+                    raise ValueError(f"Invalid frame time in {path.name}")
+                last = frame.time
+                total += 1
+            if total < 2:
+                raise ValueError(f"No motion in {path.name}")
+            print("Verified silent video",path.name,total,flush=True)
+            count += 1
+        finally:
+            clip.close()
     return count
 
 
@@ -94,7 +74,7 @@ def pattern(path, tones, frames=18):
 
 def state(**changes):
     raw = dict(name="Juniper", motion=False, portrait="", camera_order=2, sequence=1,
-               speaking=False, deck=None, expires=int(time.time()*1000)+3000)
+               deck=None, expires=int(time.time()*1000)+3000)
     return dict(raw, **changes)
 
 
@@ -115,13 +95,13 @@ class Frames(unittest.TestCase):
         self.output = display.Display(ROOT)
         self.addCleanup(self.output.close)
 
-    def test_a_movement_is_bound_to_its_current_visible_camera(self):
-        initial = state(motion="articulation",portrait="p01",gesture=3)
+    def test_old_motion_or_speech_cues_are_rejected_not_rendered(self):
+        initial = state(motion="portrait",portrait="p01")
         packet = display.Packet.accept(initial)
         display.Packet.accept(dict(initial,sequence=2),packet)
-        display.Packet.accept(dict(initial,gesture=2,camera_order=3),packet)
-        for invalid in (dict(initial,gesture=5),state(gesture=1),dict(initial,gesture=True),
-                        dict(initial,gesture=0),dict(initial,gesture=8)):
+        for invalid in (dict(initial,gesture=2),dict(initial,levels=[]),
+                        dict(initial,heard_at=1),dict(initial,speaking=False),
+                        dict(initial,motion=True),dict(initial,motion="articulation")):
             with self.assertRaises(ValueError):
                 display.Packet.accept(invalid,packet)
 
@@ -131,28 +111,21 @@ class Frames(unittest.TestCase):
                 display.Packet.accept(state(deck={"clip":value}))
         for key in ("p00","p17","P01","p01.webm","p01/../p02",""):
             with self.assertRaises(ValueError):
-                display.Packet.accept(state(motion=True,portrait=key))
-        for invalid in (state(deck={"clip":"absent"}),state(motion=True,portrait="p16")):
-            with self.assertRaises(ValueError):
-                self.output.render(display.Packet.accept(invalid))
-
-    def test_turn_timestamp_survives_refresh_without_renewing_attention(self):
-        prior = None
-        for elapsed in (0, 1, 2):
-            with patch.object(display.time,"time",return_value=200+elapsed), \
-                    patch.object(display.time,"monotonic",return_value=10+elapsed):
-                prior = display.Packet.accept(state(heard_at=200000),prior)
-                self.assertAlmostEqual(prior.heard_at(),10)
-                self.assertLess(display.Packet.accept(state()).heard_at(),0)
-                for invalid in (-1,True,210000):
-                    with self.assertRaises(ValueError):
-                        display.Packet.accept(state(heard_at=invalid))
+                display.Packet.accept(state(motion="portrait",portrait=key))
+        with self.assertRaises(ValueError):
+            self.output.render(display.Packet.accept(state(deck={"clip":"absent"})))
+        with TemporaryDirectory() as missing:
+            painter=display.Display(Path(missing))
+            try:
+                with self.assertRaises(ValueError):
+                    painter.render(display.Packet.accept(state(motion="portrait",portrait="p16")))
+            finally:
+                painter.close()
 
     def test_replacement_withdrawal_and_late_packets(self):
-        first = display.Packet.accept(state(deck=deck(),portrait="p01", motion="articulation"))
+        first = display.Packet.accept(state(deck=deck(),portrait="p01", motion="portrait"))
         repeat = display.Packet.accept(dict(first.data), first)
         self.assertEqual(first.deck_start, repeat.deck_start)
-        self.assertEqual(first.camera_start, repeat.camera_start)
         for change in (dict(sequence=0),dict(camera_order=1),dict(deck=deck("Another")),
                        dict(portrait="p02"),dict(motion=True),dict(expires=0),dict(sequence=False)):
             with self.assertRaises(ValueError):
@@ -161,7 +134,7 @@ class Frames(unittest.TestCase):
         with self.assertRaises(ValueError):
             display.Packet.accept(first.data,empty)
         self.output.render(empty)
-        self.assertEqual(self.output.cameras,[])
+        self.assertIsNone(self.output.portrait)
         with self.assertRaises(ValueError):
             display.Packet.accept(state(),replace(empty,deadline=time.monotonic()-1))
         with self.assertRaises(ValueError):
@@ -195,62 +168,28 @@ class Frames(unittest.TestCase):
                 display.Packet.accept(invalid)
 
     def test_slide_progress_stop_and_camera_only(self):
-        p = display.Packet.accept(state(deck=deck(),motion="articulation",portrait="p01"))
+        p = display.Packet.accept(state(deck=deck(),motion="portrait",portrait="p01"))
         image = self.output.render(p)
         self.assertEqual(image.shape,(720,1280,4))
         self.assertEqual(self.output.slide[:2],(0,0))
-        self.assertEqual(len(self.output.cameras),1)
+        self.assertIsNotNone(self.output.portrait)
         self.output.render(replace(p,deck_start=p.deck_start-5))
         self.assertEqual(self.output.slide[:2],(0,1))
         self.output.render(replace(p,deck_start=p.deck_start-8))
         self.assertEqual(self.output.slide[:2],(1,0))
         self.output.render(display.Packet.accept(dict(p.data,deck=None,sequence=2),p))
         self.assertIsNone(self.output.slide)
-        self.assertEqual(len(self.output.cameras),1)
+        self.assertIsNotNone(self.output.portrait)
 
-    def test_four_aligned_levels_and_return_to_listening(self):
-        start = int(time.time()*1000)
-        with patch.object(display.time,"time", return_value=start/1000):
-            def tone(level,speaking=True,age=0):
-                p = display.Packet.accept(state(motion="articulation",portrait="p01",speaking=speaking,
-                                                levels=[[start-age,level]]))
-                return self.output.render(p)[360,320,0]
-            for i,v in enumerate((26,85,150,225)):
-                self.assertAlmostEqual(int(tone(i)),v,delta=8)
-            self.assertAlmostEqual(int(tone(3,False)),26,delta=8)
-            self.assertAlmostEqual(int(tone(3,True,101)),26,delta=8)
-
-    def test_speech_transition_keeps_the_current_frame_and_clears_on_silence(self):
-        # Distinct jaw luminance and a moving background, on one decoder clock.
-        pixels = np.full((512,640,4), 30, np.uint8)
-        pixels[368:,320:480] = 230
-        clip = SimpleNamespace(video=SimpleNamespace(duration=round(8*display.TAKE*av.time_base)),
-                               at=lambda _: av.VideoFrame.from_ndarray(pixels, format="bgra"))
-        actor = display.Performance(clip, 0)
-        start = int(time.time()*1000)
-
-        def draw(i, level, speaking=True):
-            pixels[0,0] = i
-            with patch.object(display.time, "time", return_value=start/1000):
-                p = display.Packet.accept(state(motion="articulation", portrait="p01",
-                                                speaking=speaking, levels=[[start,level]]))
-                image = actor.at(p, i/24)
-            self.assertEqual(int(image[0,0,0]), i)
-            return int(image[180,320,0])
-
-        self.assertEqual(draw(0,0), 30)
-        start_lip = draw(1,3)
-        self.assertTrue(30 < start_lip < 190)
-        self.assertTrue(start_lip < draw(2,3) < 230)
-        self.assertGreater(draw(3,0), 30)
-        self.assertEqual(draw(4,3,False), 30)
-        draw(5,3)
-        self.assertEqual(draw(10,0), 30)
-
-    def test_independent_listening_and_talking_files(self):
-        for speaking,tone in ((False,35),(True,190),(False,35)):
-            p = display.Packet.accept(state(motion=True, portrait="p02", speaking=speaking))
-            self.assertAlmostEqual(int(self.output.render(p)[345,128,0]),tone,delta=8)
+    def test_static_faces_never_animate_or_borrow_a_neighbouring_tile(self):
+        for key,tone in (("p01",26),("p02",35),("p03",220),("p16",75)):
+            packet=display.Packet.accept(state(motion="portrait",portrait=key))
+            first=self.output.render(packet)
+            repeat=self.output.render(display.Packet.accept(dict(packet.data),packet))
+            self.assertEqual(int(first[360,640,0]),tone)
+            np.testing.assert_array_equal(first,repeat)
+            self.assertEqual(self.output.portrait.shape[2],4)
+            self.assertTrue(self.output.label[0][2])  # explicit audio-only caption
 
     def test_same_clip_does_not_rewind_on_repeated_updates(self):
         p = display.Packet.accept(state(deck={"clip":"paper"}))
@@ -429,8 +368,7 @@ async def exercise():
         summary('Connected')
         ms=lambda:round(time.time()*1000)
         def make(seq=0,order=0,deck=None,cam=False,ttl=1600):
-            return dict(name="Juniper",camera_order=order,sequence=seq,portrait="p01" if cam else "",motion="articulation" if cam else False,deck=deck,speaking=cam,expires=ms()+ttl,
-                    levels=[[ms()+i*50,i%4] for i in range(8)] if cam else [])
+            return dict(name="Juniper",camera_order=order,sequence=seq,portrait="p01" if cam else "",motion="portrait" if cam else False,deck=deck,expires=ms()+ttl)
         title=dict(title="Two easy folds",steps=[dict(title="Start at the center",text="Line up both edges, then check the fold.",items=["Left edge","Right edge"],visual="flow")])
         async def hold(tag,secs,*args,**extras):
             begin=now()
@@ -505,7 +443,7 @@ async def simultaneous_publishers(*, streams=False):
                 # Test patches away from labels and the moving pattern.
                 def value(x,y0):
                     return round(float(y[y0:y0+14,x:x+22].mean()))
-                movies[i].append((clock(),value(270,123),value(1182,351),int(y.max())))
+                movies[i].append((clock(),value(320,123),value(1150,351),int(y.max())))
         except MediaStreamError:
             pass
 
@@ -537,7 +475,7 @@ async def simultaneous_publishers(*, streams=False):
                          **(dict(motion="stream",camera=jpeg((26,220)[i])) if cam else {}),
                          **(dict(deck={"screen":True},frame=jpeg((80,141)[i])) if show else {}))
         return state(name=("Juniper","Sage")[i], portrait=("p01","p03")[i] if cam else "",
-                     motion="articulation" if cam else False, camera_order=orders[i][0],
+                     motion="portrait" if cam else False, camera_order=orders[i][0],
                      sequence=orders[i][1], deck={"clip":("paper","markers")[i]} if show else None)
 
     previous = [(False,False),(False,False)]
@@ -575,16 +513,16 @@ async def simultaneous_publishers(*, streams=False):
         await connect(0)
         await connect(1)
         # Video-range luma of each synthetic camera and presentation.
-        await check(1,(True,False),(True,False),[(38,38),(205,205)])
-        await check(2,(True,True),(True,False),[(85,38),(205,205)])
+        await check(1,(True,False),(True,False),[(38,None),(205,None)])
+        await check(2,(True,True),(True,False),[(85,38),(205,None)])
         await check(3,(True,True),(True,True),[(85,38),(137,205)])
         await check(4,(False,True),(True,True),[(85,None),(137,205)])
-        await check(5,(True,False),(False,True),[(38,38),(137,None)])
+        await check(5,(True,False),(False,True),[(38,None),(137,None)])
         await check(6,(True,True),(True,True),[(85,38),(137,205)])
         await feeds[0].packets.put(None)
         await check(7,None,(True,True),[None,(137,205)])
         assert feeds[0].closed and not feeds[1].closed
-        await check(8,None,(True,False),[None,(205,205)])
+        await check(8,None,(True,False),[None,(205,None)])
         for sound in sounds:
             assert sound and max(s[1] for s in sound) <= 4 and clock()-sound[-1][0] < .6
         print("Independent receiver frames", [len(m) for m in movies],
@@ -604,9 +542,11 @@ if __name__ == "__main__":
     assert not aioice.ice.get_host_addresses(use_ipv4=True,use_ipv6=False), "Use only the network-disabled test container."
     with TemporaryDirectory() as tmp:
         ROOT = Path(tmp)
-        pattern(ROOT/"motion/p01-articulation.webm",(26,85,150,225))
-        pattern(ROOT/"motion/p02-listening.webm",(35,)*4)
-        pattern(ROOT/"motion/p02-speaking.webm",(190,)*4)
+        assert cv2.imwrite(str(ROOT/"p01.png"),np.full((1254,1254,3),26,np.uint8))
+        atlas=np.full((1254,1254,3),75,np.uint8)
+        atlas[:314,:314]=35
+        atlas[:314,314:627]=220
+        assert cv2.imwrite(str(ROOT/"team.png"),atlas)
         pattern(ROOT/"clips/paper.webm",(80,175,125,45))
         if display.ROOT.is_dir():
             print("Staged videos", check_staged_media(display.ROOT), flush=True)
@@ -616,7 +556,6 @@ if __name__ == "__main__":
         # peers on loopback within this isolated namespace.
         with patch.object(aioice.ice,"get_host_addresses",return_value=["127.0.0.1"]):
             asyncio.run(exercise())
-            pattern(ROOT/"motion/p03-articulation.webm",(220,)*4)
             pattern(ROOT/"clips/paper.webm",(80,)*4, 300)
             pattern(ROOT/"clips/markers.webm",(141,)*4, 300)
             asyncio.run(simultaneous_publishers())

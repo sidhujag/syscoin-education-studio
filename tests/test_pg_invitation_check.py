@@ -1,4 +1,4 @@
-"""Two hosted instances, a temporary PostgreSQL workspace and synthetic Calendar responses."""
+"""Two independent service instances, a temporary PostgreSQL workspace and synthetic Calendar responses."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -9,7 +9,7 @@ import time
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from tests import test_pg_dispatch as dispatch
+from tests.independent_pg_fixture import IndependentService
 from studio import cloud_invitation_reader as reader, org_store as store
 
 
@@ -23,7 +23,7 @@ class InvitationCheck(TestCase):
         self.enterContext(patch.dict(os.environ, CONFIG))
         self.read_pages = reader.Reader._fetch
         self.fetch = self.enterContext(patch.object(reader.Reader, "_fetch", autospec=True, return_value=[]))
-        self.f = f = dispatch.SharedDispatch()
+        self.f = f = IndependentService()
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.addCleanup(self.assertEqual, f.calls, [])
@@ -33,7 +33,7 @@ class InvitationCheck(TestCase):
             db.executemany("""INSERT INTO org_accounts
                 (member_id,channel,provider,account_id,handle,key_ref,checked_at)
                 VALUES(?,'email','agentmail',?,?,'fixture',?)""",
-                [(key,key,key+"@example.org",f.now) for key in ("engineering","coordinator")])
+                [(f.members[key],key,key+"@example.org",f.now) for key in ("engineering","coordinator")])
 
     def deploy(self, deployment):
         f = self.f
@@ -73,12 +73,10 @@ class InvitationCheck(TestCase):
         self.assertEqual(self.member("coordinator")["recent_changes"][0]["change"],"no longer listed")
         self.assertNotIn("Another call",str(first))
         self.assertNotIn("meet",self.page("engineering"))
-        with store.database(self.f.owner.swarm.db_path,write=True) as db:
-            db.execute("UPDATE org_calendar_updates SET shown=observed")
         self.fresh_poll([])
         self.assertEqual(self.member(),first)
         with store.database(self.f.owner.swarm.db_path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_calendar_updates WHERE shown IS NULL").fetchone()[0],0)
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calendar_updates'").fetchone())
         self.fresh_poll([event])
         self.assertNotIn("recent_changes",self.member())
 
@@ -98,10 +96,10 @@ class InvitationCheck(TestCase):
     def member(self, actor="engineering", now=None):
         swarm = self.f.owner.swarm
         with store.database(swarm.db_path) as db:
-            return swarm.org_calendar(db,actor,int(time.time()) if now is None else now)
+            return swarm.org_calendar(db,self.f.members[actor],int(time.time()) if now is None else now)
 
     def page(self, actor, **data):
-        result = self.f.owner.owner_action("messages",data,actor)
+        result = self.f.owner.owner_action("messages",data,self.f.members[actor])
         self.assertEqual(result.status_code,200)
         return json.loads(result.body)
 
@@ -191,7 +189,7 @@ class InvitationCheck(TestCase):
         self.tick()
         self.assertTrue(self.member()["invitations"])
         with store.database(self.f.owner.swarm.db_path,write=True) as db:
-            db.execute("UPDATE org_accounts SET member_id='marketing' WHERE member_id='engineering'")
+            db.execute("UPDATE org_accounts SET member_id=? WHERE member_id=?",(self.f.members["marketing"],self.f.members["engineering"]))
         self.assertIsNone(self.member())
         self.assertNotIn("calendar",self.page("engineering"))
         self.assertEqual(self.member("marketing"),{"state":"unavailable"})
@@ -200,7 +198,7 @@ class InvitationCheck(TestCase):
     def test_mailbox_replaced_while_fetching_invalidates_the_result(self):
         def change(_,now):
             with store.database(self.f.owner.swarm.db_path,write=True) as db:
-                db.execute("UPDATE org_accounts SET account_id='other' WHERE member_id='engineering'")
+                db.execute("UPDATE org_accounts SET account_id='other' WHERE member_id=?",(self.f.members["engineering"],))
             return [self.event()]
         self.fetch.side_effect = change
         self.tick()
@@ -232,25 +230,22 @@ class InvitationCheck(TestCase):
             pending.result(timeout=5)
         self.assertEqual(self.member()["invitations"][0]["title"],"Current result")
 
-    def test_standby_does_not_read_a_running_teams_calendar(self):
-        self.f.start(40)
+    def test_shutdown_worker_does_not_read_an_independent_teams_calendar(self):
         standby = self.f.cold(replace(self.f.config,deployment="dpl_other"))
+        standby.swarm.org_shutdown.set()
         self.tick(standby)
         self.fetch.assert_not_called()
         self.tick()
         self.assertEqual(self.fetch.call_count,1)
-        self.f.stop()
         self.age()
         self.tick()
         self.assertEqual(self.fetch.call_count,2)
 
-    def test_an_old_result_cannot_cross_stop_and_a_new_deployment_start(self):
-        self.f.start(40)
+    def test_an_old_result_cannot_cross_shutdown_and_a_new_deployment(self):
         previous = self.f.worker
         def switch(_,now):
-            self.f.stop()
+            previous.swarm.org_shutdown.set()
             self.deploy("dpl_two")
-            self.f.start(40)
             return [self.event(title="Previous deployment")]
         self.fetch.side_effect = switch
         self.tick(previous)
@@ -264,9 +259,7 @@ class InvitationCheck(TestCase):
         self.tick()
         self.assertEqual(self.member()["invitations"][0]["title"],"New deployment")
 
-    def test_two_stopped_deployments_cannot_starve_one_another(self):
-        self.f.start(40)
-        self.f.stop()
+    def test_two_deployment_bindings_cannot_starve_one_another(self):
         old = self.f.worker
         self.deploy("dpl_two")
         self.fetch.return_value = [self.event(title="Older build")]

@@ -64,7 +64,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser}={}){
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
-      const read=["knowledge","worklog","thread_files","meet-host","personal-profiles","inbox","community","session","snapshot","messages","conversation","conversations","briefing","settings","engineering","resources","learning","peers","member-inspection","member-standing"].includes(op)
+      const read=["knowledge","worklog","thread_files","meet-host","inbox","community","session","snapshot","messages","conversation","conversations","briefing","settings","engineering","resources","learning","peers","member-inspection","member-standing"].includes(op)
         ||(["cleanup","assembly"].includes(op)&&req.method()==="GET");
       const expected=["messages","conversation","member-inspection","member-standing"].includes(op)?["op","member"]:["op"];
       if(op==="thread_files")expected.push("member","category");
@@ -116,7 +116,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser}={}){
     await p.goto(origin+page);
     if(page==="/#settings"&&role==="owner"){
       await p.waitForSelector('#settings[data-ready="true"]');
-      if(host)await p.click("#agent-host > summary");
+      if(host)await p.click("#hosting > summary");
     }else await p.locator(page.startsWith("/signin")?"#google button":"#workspace").waitFor();
   }
   return {p,open,user,config,handlers,reads,posts,scripts};
@@ -207,98 +207,175 @@ for(const width of [320,1180])test("Reading the Spanish tutorial is optional and
   assert.equal(await panel.evaluate(e=>e.scrollWidth-e.clientWidth),0);
 });
 
-for(const width of [320,1180])test("Case learning asks, challenges and confirms separately at "+width,async t=>{
-  const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width});
-  user.community=true;
+for(const width of [320,1180])test("Earlier contributor exchange shares only the recorded draft and can be withdrawn at "+width,async t=>{
+  const owner=await portal(t,{width}),guest=await portal(t,{role:"viewer",width});
+  owner.user.community=guest.user.community=true;
   const post={id:41,ticket:27,kind:"question",body:"Pregunta personal",state:"pending",
-    exchange:{scope:"first",state:"offer",topics:{network:"Red de prueba"}}};
+    exchange:{state:"checking",scope:"first",topic:"Red de prueba",opening:"¿Qué etiqueta falta?",
+      kind:"challenge",detail:"En horizontal cambia el nombre."}};
   const person={id:9,revision:1,state:"active",posts:[post]};
-  const project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"es-zksys",
+  const project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"es-zksys",evidence:[],
     start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
-  handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+  const view=isOwner=>{
+    const p=structuredClone(project),row=p.members[0].posts[0];
+    if(!isOwner&&row.exchange?.state==="review")delete row.exchange.answer;
+    return {owner:isOwner,can_invite:false,now,projects:[p]};
+  };
+  owner.handlers.community=()=>view(true);guest.handlers.community=()=>view(false);
   let lost=true;
-  handlers.contribute=body=>{
+  function exact(body){
     assert.equal(body.member,person.id);assert.equal(body.revision,person.revision);
-    assert.equal(body.post,41);assert.equal(body.scope,post.exchange.scope);
-    assert.ok(!Object.hasOwn(body,"body")&&!Object.hasOwn(body,"ticket"));
-    if(body.action==="ask_lead"){
-      assert.ok(body.consent);assert.equal(body.topic,"network");
-      post.exchange={state:"invited",scope:"second",opening:"¿Qué etiqueta falta?"};
-    }else if(body.action==="exchange_detail"){
-      assert.equal(body.kind,"challenge");assert.ok(body.consent);
-      assert.equal(body.detail,"En horizontal cambia el nombre.");
-      if(lost){lost=false;return "drop";}
-      post.exchange={...post.exchange,state:"checking",scope:"third",kind:body.kind,detail:body.detail};
-    }else if(body.action==="confirm_exchange"){
-      assert.equal(post.exchange.state,"answered");assert.ok(body.confirmed);
-      post.state="resolved";post.exchange.state="resolved";
-    }else if(body.action==="withdraw_exchange")delete post.exchange;
-    else assert.fail(body.action);
-    person.revision++;return handlers.community();
+    assert.equal(body.post,post.id);assert.equal(body.scope,post.exchange.scope);
+    assert.ok(!Object.hasOwn(body,"body")&&!Object.hasOwn(body,"ticket")&&!Object.hasOwn(body,"detail"));
+  }
+  owner.handlers.contribute=body=>{
+    exact(body);assert.equal(body.action,"approve_exchange");assert.equal(body.approved,true);
+    assert.equal(post.exchange.state,"review");
+    if(lost){lost=false;return "drop";}
+    post.exchange.state="answered";post.exchange.scope="answered";person.revision++;
+    return view(true);
   };
-  await open("/#activity");await p.click("#community > summary");
-  const panel=p.locator("#community-panel"),click=async name=>{
-    p.once("dialog",d=>d.accept());
-    await panel.getByRole("button",{name,exact:true}).click();
+  guest.handlers.contribute=body=>{
+    exact(body);
+    if(body.action==="confirm_exchange"){
+      assert.equal(post.exchange.state,"answered");assert.equal(body.confirmed,true);
+      post.state="resolved";post.exchange.state="resolved";post.exchange.scope="resolved";
+    }else if(body.action==="withdraw_exchange"){
+      assert.equal(post.exchange.state,"resolved");delete post.exchange;post.state="reopened";
+    }else assert.fail(body.action);
+    person.revision++;return view(false);
   };
-  await panel.getByText("Consultar a la IA de Comunidad").click();
-  await panel.locator("[name=topic]").selectOption("network");
-  p.once("dialog",d=>d.dismiss());await panel.getByText("Compartir este tema").click();
-  assert.equal(posts.length,0);
-  await click("Compartir este tema");
-  await panel.getByText("Aportar o cuestionar").click();
-  await panel.locator("[name=kind]").selectOption("challenge");
-  await panel.locator("[name=detail]").fill("En horizontal cambia el nombre.");
-  await click("Enviar para revisión");await panel.getByText(/Could not confirm/).waitFor();
-  await click("Enviar para revisión");await panel.getByText(/está revisando/).waitFor();
-  assert.equal(posts.at(-1).body.request_id,posts.at(-2).body.request_id);
-  assert.equal(await panel.getByText("Confirmar solución").count(),0);
-  post.exchange={...post.exchange,state:"answered",scope:"fourth",answer:"Comprueba la etiqueta completa."};
-  await panel.getByText("Actualizar proyectos").click();
-  await panel.getByText("Comprueba la etiqueta completa.").waitFor();
-  assert.equal(await panel.evaluate(e=>e.scrollWidth-e.clientWidth),0);
-  await click("Confirmar solución");await panel.getByText("Confirmaste la solución").waitFor();
-  await click("Retirar intercambio");await panel.getByText("En horizontal cambia el nombre.").waitFor({state:"hidden"});
+  for(const x of [owner,guest]){
+    await x.open("/#activity");await x.p.click("#community > summary");
+  }
+  const op=owner.p.locator("#community-panel"),gp=guest.p.locator("#community-panel");
+  await op.locator('[data-project="trial"] > summary').click();
+  await op.getByText(/Earlier note\. Ask the owner directly/).waitFor();
+  await gp.getByText(/Aporte anterior\. Consulta al responsable/).waitFor();
+  for(const panel of [op,gp]){
+    assert.equal(await panel.locator('[name=topic], [name=detail]').count(),0);
+    assert.doesNotMatch(await panel.innerText(),/Ask the AI Community lead|Consultar a la IA de Comunidad|Teach or challenge|Aportar o cuestionar|Approve note for AI review/);
+  }
+  assert.equal(await op.getByText("Share reviewed reply").count(),0);
+  assert.equal(await gp.getByText("Confirmar solución").count(),0);
+  // Only an already recorded review can be published. A refresh does not
+  // create this draft or send anything to a model; the fixture is archival.
+  post.exchange={...post.exchange,state:"review",scope:"review",answer:"Comprueba la etiqueta completa."};
+  const refresh=async(page,panel,label)=>{
+    const done=page.waitForResponse(r=>r.url().endsWith("op=community"));
+    await panel.getByText(label).click();await done;
+    await page.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+  };
+  await refresh(owner.p,op,"Refresh projects");await refresh(guest.p,gp,"Actualizar proyectos");
+  await op.getByText(post.exchange.answer,{exact:true}).waitFor();
+  await gp.getByText(/debe revisar la respuesta/).waitFor();
+  assert.equal(await gp.getByText(post.exchange.answer,{exact:true}).count(),0);
+  assert.equal(await gp.getByText("Share reviewed reply").count(),0);
+  assert.equal(await gp.getByText("Confirmar solución").count(),0);
+  const approve=op.getByRole("button",{name:"Share reviewed reply",exact:true});
+  owner.p.once("dialog",d=>d.dismiss());await approve.click();assert.equal(owner.posts.length,0);
+  owner.p.once("dialog",d=>d.accept());await approve.click();await op.getByText(/Could not confirm/).waitFor();
+  owner.p.once("dialog",d=>d.accept());await approve.click();
+  await op.getByText("Share reviewed reply").waitFor({state:"hidden"});
+  assert.equal(owner.posts.length,2);assert.deepEqual(owner.posts[0].body,owner.posts[1].body);
+  await refresh(guest.p,gp,"Actualizar proyectos");
+  await gp.getByText(post.exchange.answer,{exact:true}).waitFor();
+  const confirm=gp.getByRole("button",{name:"Confirmar solución",exact:true});
+  guest.p.once("dialog",d=>d.dismiss());await confirm.click();assert.equal(guest.posts.length,0);
+  guest.p.once("dialog",d=>d.accept());await confirm.click();await gp.getByText("Confirmaste la solución").waitFor();
+  guest.p.once("dialog",d=>d.accept());await gp.getByText("Retirar intercambio").click();
+  await gp.getByText("En horizontal cambia el nombre.").waitFor({state:"hidden"});
+  await gp.getByText("Pregunta personal").waitFor();await gp.getByText("Sigue pendiente").waitFor();
+  assert.deepEqual(guest.posts.map(r=>r.body.action),["confirm_exchange","withdraw_exchange"]);
+  for(const panel of [op,gp])assert.equal(await panel.evaluate(e=>e.scrollWidth-e.clientWidth),0);
 });
 
-for(const width of [320,390])test("Contributor drafts survive refresh in their own exchange only at "+width,async t=>{
+for(const width of [320,390])test("Contributor normal question drafts survive only their own current form at "+width,async t=>{
   const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width});
   user.community=true;
-  const post={id:41,ticket:27,kind:"question",body:"Pregunta personal",state:"pending",
-    exchange:{scope:"original",state:"invited",topic:"Red de prueba",opening:"¿Qué etiqueta falta?"}};
-  const person={id:9,revision:1,state:"active",posts:[post]};
+  const person={id:9,revision:1,state:"active",posts:[]};
   const project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"es-zksys",
     start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
   const projects=[project];
   handlers.community=()=>({owner:false,can_invite:false,now,projects});
   await open("/#activity");await p.click("#community > summary");
-  const panel=p.locator("#community-panel"),kind=panel.locator("[name=kind]"),note=panel.locator("[name=detail]");
-  await panel.getByText("Aportar o cuestionar").click();
-  await kind.selectOption("teach");
-  const copy="El selector solo aparece cuando cierro la guía.";
-  await note.fill(copy);
+  const panel=p.locator("#community-panel"),form=panel.locator('[data-key="post-9"]');
+  const kind=form.locator('[name=action]'),note=form.locator('[name=body]');
+  await kind.selectOption("question");
+  const copy="El selector solo aparece cuando cierro la guía.";await note.fill(copy);
   const refresh=async()=>{
     const done=p.waitForResponse(r=>r.url().endsWith("op=community"));
     await panel.getByText("Actualizar proyectos").click();await done;
     await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
   };
-  await refresh();
-  assert.equal(await panel.locator("[role=status]").textContent(),"");
-  assert.ok(await note.isVisible());assert.equal(await note.inputValue(),copy);
-  await kind.selectOption("challenge");await note.focus();
-  await note.evaluate(e=>e.setSelectionRange(3,11));
-  projects.push({...project,id:"other",label:"Otro proyecto",members:[{id:10,revision:1,state:"invited",posts:[]}]});
+  await refresh();assert.ok(await note.isVisible());assert.equal(await note.inputValue(),copy);
+  await kind.selectOption("proposal");await note.focus();await note.evaluate(e=>e.setSelectionRange(3,11));
+  projects.push({...project,id:"other",label:"Otro proyecto",members:[{id:10,revision:1,state:"active",posts:[]}]});
   await p.clock.fastForward(22000);await panel.getByText(/Otro proyecto/).waitFor();
-  assert.equal(await note.inputValue(),copy);assert.equal(await kind.inputValue(),"challenge");
+  assert.equal(await note.inputValue(),copy);assert.equal(await kind.inputValue(),"proposal");
+  assert.equal(await panel.locator('[data-key="post-10"] [name=body]').inputValue(),"");
   assert.deepEqual(await note.evaluate(e=>[document.activeElement===e,e.selectionStart,e.selectionEnd]),[true,3,11]);
   p.once("dialog",d=>d.dismiss());await p.click('[data-view="team"]');
   await p.waitForURL("**/#activity");assert.equal(await note.inputValue(),copy);
-  person.revision++;post.exchange.scope="changed";
-  await refresh();assert.equal(await kind.inputValue(),"");assert.equal(await note.inputValue(),"");
+  // The old membership is no longer visible. A new project or actor never
+  // receives the unsent draft from the retired member's form.
+  projects.shift();await refresh();await note.waitFor({state:"hidden"});
+  assert.equal(await panel.locator('[data-key="post-10"] [name=body]').inputValue(),"");
   user.community=false;
   await p.clock.fastForward(5600);await p.locator("#community").waitFor({state:"hidden"});
-  assert.equal(await note.count(),0);
+  assert.equal(await panel.locator('[name=body]').count(),0);
   assert.ok(!reads.includes("learning")&&!reads.includes("briefing"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("New human contributor question and owner answer stay private without hosted offer at "+width,async t=>{
+  const owner=await portal(t,{width}),guest=await portal(t,{role:"viewer",width}),other=await portal(t,{role:"viewer",width});
+  for(const x of [owner,guest,other])x.user.community=true;
+  other.user.email="other@example.invalid";
+  const member={id:9,revision:1,state:"active",posts:[]},elsewhere={id:10,revision:1,state:"active",posts:[]};
+  const project={id:"trial",kind:"es-zksys",label:"Prueba",brief:"Usa la guía.",evidence:[],
+    start:now-1,initial_end:now+604799,end:now+1209599};
+  const show=(own,members)=>({owner:own,can_invite:false,now,projects:[{...project,members}]});
+  owner.handlers.community=()=>show(true,[member,elsewhere]);guest.handlers.community=()=>show(false,[member]);
+  other.handlers.community=()=>show(false,[elsewhere]);
+  const question="¿Cuál es mi siguiente paso privado?",answer="Revisa tu etiqueta del explorador.";
+  guest.handlers.contribute=body=>{
+    assert.equal(body.member,member.id);assert.equal(body.revision,member.revision);
+    if(body.action==="question"){
+      assert.equal(body.body,question);member.posts.push({id:61,ticket:21,state:"pending",kind:"question",body:question});
+    }else{
+      assert.equal(body.action,"resolve");assert.equal(body.post,61);member.posts[0].state="resolved";
+    }
+    member.revision++;return guest.handlers.community();
+  };
+  owner.handlers.contribute=body=>{
+    assert.equal(body.action,"answer");assert.equal(body.member,member.id);assert.equal(body.revision,member.revision);
+    assert.equal(body.post,61);assert.equal(body.body,answer);assert.equal(body.approved,true);
+    member.posts[0].state="replied";member.posts[0].reply=answer;member.revision++;
+    return owner.handlers.community();
+  };
+  for(const x of [owner,guest,other]){
+    await x.open("/#activity");await x.p.click("#community > summary");
+  }
+  const op=owner.p.locator("#community-panel"),gp=guest.p.locator("#community-panel"),xp=other.p.locator("#community-panel");
+  await op.locator('[data-project="trial"] > summary').click();
+  await gp.locator('[data-key="post-9"] [name=body]').fill(question);
+  await gp.getByRole("button",{name:"Enviar al responsable"}).click();await gp.getByText(question,{exact:true}).waitFor();
+  assert.equal(await gp.locator('[name=topic], [name=detail]').count(),0);
+  assert.doesNotMatch(await gp.innerText(),/Consultar a la IA de Comunidad|Aportar o cuestionar/);
+  await op.getByText("Refresh projects").click();await op.getByText(question,{exact:true}).waitFor();
+  const reply=op.locator('[data-key="reply-61-pending"] [name=body]');await reply.fill(answer);
+  owner.p.once("dialog",d=>d.accept());await op.getByRole("button",{name:"Share reply",exact:true}).click();
+  await op.getByText(answer,{exact:true}).waitFor();
+  await gp.getByText("Actualizar proyectos").click();await gp.getByText(answer,{exact:true}).waitFor();
+  await xp.getByText("Actualizar proyectos").click();
+  await other.p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+  assert.equal(await xp.getByText(question,{exact:true}).count(),0);assert.equal(await xp.getByText(answer,{exact:true}).count(),0);
+  assert.equal(await xp.getByRole("button",{name:"Share reply",exact:true}).count(),0);
+  await gp.getByText("Se resolvió",{exact:true}).click();await gp.getByText("Confirmaste la solución").waitFor();
+  assert.deepEqual(owner.posts.map(r=>r.body.action),["answer"]);
+  assert.deepEqual(guest.posts.map(r=>r.body.action),["question","resolve"]);
+  assert.deepEqual(other.posts,[]);
+  for(const x of [guest,other])assert.ok(!x.reads.includes("settings")&&!x.reads.includes("briefing"));
 });
 
 test("Community owner confirms one invitation without exposing Studio management to the viewer",async t=>{
@@ -959,350 +1036,107 @@ test("Departments · group search shows roles and uses the reporting tree for te
   assert.deepEqual(posts,[]);
 });
 
-test("Departments · custom display labels create no sponsor slots or grants",async t=>{
-  const {p,open,handlers,config,posts}=await routed(t,{width:320});
+test("Departments · custom display labels cannot create central provider settings",async t=>{
+  const {p,open,handlers,config,posts}=await portal(t,{width:320});
   const [,lead,staff]=handlers.snapshot().members;
   lead.sector="openai";staff.sector="__proto__";
-  config.sessions={revision:4,daily:0,reserved:0,active:0,team_caps:{},teams:{}};
-  config.inference_routes=extraModels();
-  config.inference_routes.choices[0].sectors=["engineering","__proto__","constructor"];
-  await open("/#settings",{host:true});await p.click("#model-options summary");
-  assert.match(await p.innerText("#model-choices"),/Engineering, __proto__, constructor/);
-  assert.deepEqual(await p.locator("#slot option").evaluateAll(list=>list.map(row=>row.value)),
-    ["openai","engineering","marketing","developers","community"]);
-  assert.deepEqual(await p.locator("#managed-fields input").evaluateAll(list=>list.map(row=>row.id)),
-    ["studio","engineering","developers","marketing","community"].map(key=>"managed-cap-"+key));
-  assert.equal(await p.locator("#model-choices input:checked").count(),0);
+  // An earlier payload cannot create a model slot or turn budget on Studio.
+  config.routes={openai:{configured:true,hint:"…0001",revision:3},"__proto__":{configured:true}};
+  config.sessions={revision:4,daily:12,team_caps:{constructor:5}};
+  config.inference_routes={active:["synthetic"]};
+  await open("/#settings");
+  assert.match(await p.innerText("#settings"),/Agents manage their own models, credentials and budgets/);
+  for(const id of ["slot","model-options","managed-fields","secret","go","stop","concurrency"])
+    assert.equal(await p.locator("#"+id).count(),0,id);
   assert.deepEqual(posts,[]);
 });
 
-test("Saving a key starts nothing. Start requires a positive chosen budget and explicit consent. Stop sends one new receipt",async t=>{
-  const {p,open,config,handlers,posts}=await portal(t,{width:390});
-  config.key={configured:false,revision:0};
-  handlers["save-key"]=()=>config.key={configured:true,hint:"…0001",revision:1,updated_at:now};
-  handlers.control=body=>{
-    config.enabled=config.authorized=body.action==="start";
-    config.version++;
-    if(config.enabled){config.budget=body.budget;config.goal=body.goal;}
-    return {ok:true};
-  };
-  await open("/#settings",{host:true});
-  assert.equal(await p.isDisabled("#go"),true);
-  assert.equal(await p.inputValue("#limit"),"");
-  assert.equal(await p.isChecked("#confirm"),false);
-  await p.fill("#newkey",key);
-  await p.press("#newkey","Enter");
-  assert.equal(await p.inputValue("#newkey"),key);
-  assert.deepEqual(posts,[]);
-  await p.click("#save");
-  await p.waitForSelector("#go:enabled");
-  assert.equal(await p.inputValue("#newkey"),"");
-  await p.fill("#goal","Review docs");
-  for(const input of ["","0","10001"]){
-    await p.fill("#limit",input);
-    await p.check("#confirm");
-    await p.click("#go");
-    assert.equal(await p.locator("#limit").evaluate(el=>el.validity.valid),false);
-  }
-  await p.fill("#limit","17");
-  assert.equal(await p.isChecked("#confirm"),false);
-  await p.click("#go");
-  assert.deepEqual(posts,[{op:"save-key",body:{value:key,revision:0}}]);
-  await p.check("#confirm");
-  await p.click("#go");
-  await p.waitForSelector("#stop:enabled");
-  assert.equal(await p.isDisabled("#newkey"),true);
-  assert.equal(await p.textContent("#running"),"Enabled");
-  await p.click("#stop");
-  await p.waitForSelector("#go:enabled");
-  assert.equal(await p.isChecked("#confirm"),false);
-  const start=posts[1].body.request_id,stop=posts[2].body.request_id;
-  for(const id of [start,stop])assert.match(id,/^[a-f0-9-]{36}$/);
-  assert.notEqual(start,stop);
-  assert.deepEqual(posts.slice(1),[
-    {op:"control",body:{version:7,request_id:start,action:"start",confirm_spend:true,goal:"Review docs",budget:17,model:"test-model",key_revision:1}},
-    {op:"control",body:{version:8,request_id:stop,action:"stop"}}
-  ]);
-});
-
-test("No first heartbeat blocks paid Start and leaves key management available in owner Settings",async t=>{
-  const {p,open,config,reads,posts}=await portal(t,{width:390});
-  config.worker_online=false;
-  config.last_seen=null;
-  await open();
-  assert.equal(reads.includes("settings"),false);
-  await p.click("#prefs");await p.click("#agent-host > summary");
-  await p.waitForSelector("#worker-warning");
-  assert.match(await p.textContent("#heartbeat"),/offline.*no heartbeat yet/i);
-  assert.match(await p.textContent("#worker-warning"),/Studio worker.*PostgreSQL.*one worker/);
-  assert.equal(await p.isDisabled("#go"),true);
-  assert.equal(await p.isDisabled("#confirm"),true);
-  for(const selector of ["#save","#remove","#newkey","#show"])assert.equal(await p.isEnabled(selector),true);
-  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-  await p.click('[data-view="activity"]');
-  await p.waitForSelector("#activity");
-  assert.equal(await p.isVisible("#heartbeat"),false);
-  assert.equal(await p.isVisible("#worker-warning"),false);
-  assert.deepEqual(posts,[]);
-});
-
-test("Heartbeat loss clears approval, keeps the draft and never starts work on recovery",async t=>{
-  const {p,open,config,posts}=await portal(t);
-  await open("/#settings",{host:true});
-  assert.match(await p.textContent("#heartbeat"),/online.*just now/i);
-  await p.fill("#goal","Check the docs");
-  await p.fill("#limit","4");
-  await p.check("#confirm");
-  config.worker_online=false;
-  config.last_seen=now-300;
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#worker-warning");
-  assert.match(await p.textContent("#heartbeat"),/5m ago/);
-  assert.equal(await p.isDisabled("#go"),true);
-  config.worker_online=true;
-  config.last_seen=now;
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#go:enabled");
-  assert.equal(await p.isVisible("#worker-warning"),false);
-  assert.equal(await p.isChecked("#confirm"),false);
-  assert.equal(await p.inputValue("#goal"),"Check the docs");
-  assert.equal(await p.inputValue("#limit"),"4");
-  await p.click("#go");
-  assert.deepEqual(posts,[]);
-});
-
-test("A failed settings refresh clears the last heartbeat and approval until a fresh check",async t=>{
-  const {p,open,config,handlers,posts}=await portal(t);
-  await open("/#settings",{host:true});
-  await p.fill("#goal","Review documentation");
-  await p.fill("#limit","4");
-  await p.check("#confirm");
-  handlers.settings=()=>({status:503,error:"Unavailable"});
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#alert");
-  assert.equal(await p.isVisible("#heartbeat"),false);
-  assert.equal(await p.isDisabled("#go"),true);
-  handlers.settings=()=>config;
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#heartbeat");
-  assert.equal(await p.isChecked("#confirm"),false);
-  assert.equal(await p.inputValue("#goal"),"Review documentation");
-  assert.deepEqual(posts,[]);
-});
-
-for(const width of [320,1180])test("Held checks show the affected model and usage before Resume at "+width,async t=>{
+for(const width of [320,1180])test("Independent Settings never offers central inference controls at "+width,async t=>{
   const {p,open,config,posts}=await portal(t,{width});
-  config.enabled=config.authorized=true;
-  config.held_turns=[
-    {turn_id:2,member_id:"coordinator",name:"Aster",
-     detail:"Private check was rate limited. anthropic:claude-sonnet-5-5 · Token usage unknown."},
-    {turn_id:7,member_id:"eng",name:"Sam",
-     detail:"Final reply · openai:test-model · Interrupted. Reported 27 input and 13 output tokens."}];
-  await open("/#settings",{host:true});
-  const held=p.locator("#held-turns");
-  await held.locator("small").first().waitFor();
-  assert.deepEqual(await held.locator("small").allTextContents(),config.held_turns.map(item=>item.detail));
-  assert.equal(await held.evaluate(e=>e.scrollWidth-e.clientWidth),0);
-  p.once("dialog",d=>d.dismiss());
-  await held.getByRole("button",{name:"Resume member"}).first().click();
+  Object.assign(config,{enabled:true,authorized:true,budget:4,active:2,model:"obsolete-test-model",
+    routes:{openai:{configured:true,hint:"…0001"}},sessions:{daily:500},
+    held:{state:"unknown",model:"obsolete-test-model"},capacity:{limit:1,effective:0}});
+  await open("/#settings");
+  assert.match(await p.textContent("#heartbeat"),/Studio service online/);
+  assert.match(await p.textContent("#settings"),/Agents manage their own models, credentials and budgets/);
+  assert.doesNotMatch(await p.innerText("#settings"),/obsolete-test-model|…0001|Start paid|Resume held/);
+  assert.equal(await p.locator("#go,#stop,#resume,#managed,#slot,#model-options,#concurrency,#limit,#secret").count(),0);
+  await p.clock.fastForward(22000);
+  assert.deepEqual(posts,[]);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
+test("Coordination service heartbeat loss and recovery cannot start agent work",async t=>{
+  const {p,open,config,posts}=await portal(t);
+  await open("/#settings");
+  await p.getByText(/Studio service online/).waitFor();
+  config.worker_online=false;config.last_seen=null;
+  await p.clock.fastForward(5100);await p.getByText(/Studio service offline.*No heartbeat yet/).waitFor();
+  assert.match(await p.textContent("#worker-warning"),/Independent agents can continue working locally/);
+  config.worker_online=true;config.last_seen=now+1;
+  await p.clock.fastForward(5100);await p.getByText(/Studio service online/).waitFor();
+  assert.ok(await p.isHidden("#worker-warning"));
   assert.deepEqual(posts,[]);
 });
 
-test("A held turn waits for explicit confirmation and resumes only that attempt",async t=>{
-  const {p,open,config,handlers,posts}=await portal(t,{width:320});
-  config.enabled=config.authorized=true;
-  config.held_turns=[{turn_id:17,member_id:"coordinator",name:"Aster"}];
-  handlers.control=()=>{config.held_turns=[];return {ok:true};};
-  await open("/#settings",{host:true});
-  const resume=p.getByRole("button",{name:"Resume member"});
-  await resume.waitFor();
-  assert.match(await p.textContent("#held-turns"),/paid call.*Aster.*#17/);
-  p.once("dialog",d=>d.dismiss());
-  await resume.click();
-  assert.deepEqual(posts,[]);
-  p.once("dialog",d=>d.accept());
-  await resume.click();
-  await p.waitForSelector("#held-turns",{state:"hidden"});
-  assert.equal(posts.length,1);
-  assert.deepEqual(posts[0],{op:"control",body:{action:"resume_turn",turn_id:17,
-    confirm_spend:true,version:7,request_id:posts[0].body.request_id}});
-  assert.match(posts[0].body.request_id,/^[a-f0-9-]{36}$/);
-});
-
-test("A lost Resume only clears the warning once that specific hold is gone",async t=>{
-  const {p,open,config,handlers,posts}=await portal(t,{width:320});
-  config.enabled=config.authorized=true;
-  config.held_turns=[{turn_id:17,member_id:"coordinator",name:"Aster"}];
-  handlers.control=()=>"drop";
-  await open("/#settings",{host:true});
-  handlers.settings=()=>"drop";
-  p.on("dialog",d=>d.accept());
-  await p.getByRole("button",{name:"Resume member"}).click();
-  await p.waitForSelector("#alert:has-text('Connection interrupted')");
-  handlers.settings=()=>config;
-  await p.clock.fastForward(5500);
-  await p.waitForSelector("#held-turns button:enabled");
-  assert.match(await p.textContent("#alert"),/No confirmation/);
-  config.held_turns=[{turn_id:18,member_id:"coordinator",name:"Aster"}];
-  await p.clock.fastForward(5500);
-  await p.waitForSelector("#held-turns:has-text('#18')");
-  assert.match(await p.textContent("#alert"),/Turn #17 is no longer on hold/);
-  assert.equal(posts.length,1);
-});
-
-test("An offline worker can be stopped even after owner freshness expires",async t=>{
-  const {p,open,user,config,handlers,posts}=await portal(t);
-  config.enabled=config.authorized=true;
-  config.worker_online=false;
-  config.last_seen=now-7200;
-  user.fresh_until=now-1;
-  handlers.control=()=>{config.enabled=false;config.version++;return {ok:true};};
-  await open("/#settings",{host:true});
-  assert.match(await p.textContent("#heartbeat"),/offline.*2h ago/i);
-  assert.match(await p.textContent("#worker-warning"),/stop hosted work/i);
-  await p.click("#stop");
-  await p.waitForSelector("#start");
-  assert.equal(await p.isDisabled("#go"),true);
-  assert.deepEqual(posts.map(m=>[m.op,m.body.action]),[["control","stop"]]);
-});
-
-test("Owner sees the rolling cap and can still stop. Capacity returning does not submit a new Start",async t=>{
+test("A failed Settings refresh removes stale service status until a new read",async t=>{
   const {p,open,config,handlers,posts}=await portal(t);
-  config.enabled=config.authorized=true;
-  config.budget=2;
-  await open("/#settings",{host:true});
-  assert.equal(await p.textContent("#budget"),"2 / 2");
-  assert.match(await p.textContent("#status"),/limit reached.*24-hour/i);
-  assert.equal(await p.isEnabled("#stop"),true);
-  const current=handlers.snapshot;
-  handlers.snapshot=()=>({...current(),usage:{calls:1,budget:2}});
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#budget:has-text('1 / 2')");
-  assert.doesNotMatch(await p.textContent("#status"),/limit reached/i);
+  await open("/#settings");
+  handlers.settings=()=>({status:503,error:"Unavailable"});
+  await p.clock.fastForward(5100);await p.waitForSelector("#alert");
+  await p.waitForFunction(()=>!document.querySelector("#settings").dataset.ready);
+  assert.doesNotMatch(await p.textContent("#heartbeat"),/Studio service online|last heartbeat/i);
+  handlers.settings=()=>config;
+  await p.clock.fastForward(5100);await p.waitForSelector('#settings[data-ready="true"]');
+  assert.match(await p.textContent("#heartbeat"),/Studio service online/);
   assert.deepEqual(posts,[]);
 });
 
-test("The same account losing its owner role clears private settings",async t=>{
-  const {p,open,user,posts}=await portal(t);
-  await open("/#settings",{host:true});
-  await p.click("#show");
-  await p.waitForSelector("#secret");
+test("The same account losing the owner role closes private coordination Settings",async t=>{
+  const {p,open,user,posts,reads}=await portal(t);
+  await open("/#settings");
+  assert.ok(await p.isVisible("#heartbeat"));
   user.role="viewer";
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#account:has-text('· viewer')");
-  assert.equal(await p.textContent("#secret"),"");
+  await p.clock.fastForward(5100);await p.waitForSelector("#account:has-text('· viewer')");
   assert.equal(await p.isVisible("#prefs"),false);
   assert.equal(await p.isVisible("#settings"),false);
   assert.equal(await p.isVisible("#heartbeat"),false);
-  assert.deepEqual(posts,[{op:"reveal-key",body:{}}]);
+  const prior=reads.filter(x=>x==="settings").length;
+  await p.clock.fastForward(11000);assert.equal(reads.filter(x=>x==="settings").length,prior);
+  assert.deepEqual(posts,[]);
 });
 
-test("Key reveal clears the value after 15 seconds and immediately on navigation",async t=>{
-  const {p,open,posts}=await portal(t);
-  await open("/#settings",{host:true});
-  assert.equal(await p.isVisible("#reauth"),false);
-  assert.equal(await p.textContent("#secret"),"");
-  await p.click("#show");
-  await p.waitForSelector("#secret");
-  assert.equal(await p.textContent("#secret"),key);
-  await p.clock.fastForward(13000);
-  assert.equal(await p.isVisible("#secret"),true);
-  await p.clock.fastForward(2100);
-  assert.equal(await p.textContent("#secret"),"");
-  assert.equal(await p.isVisible("#secret"),false);
-  await p.click("#show");
-  await p.waitForSelector("#secret");
-  await p.click('[data-view="team"]');
-  await p.waitForSelector("#team");
-  assert.equal(await p.textContent("#secret"),"");
-  assert.deepEqual(posts,[{op:"reveal-key",body:{}},{op:"reveal-key",body:{}}]);
-});
-
-test("Expired approval returns through Google confirmation to Settings without replaying the action",async t=>{
+test("Expired owner confirmation returns to Settings without starting or replaying work",async t=>{
   const {p,user,handlers,posts,open}=await portal(t);
   handlers.login=()=>{user.fresh_until=now+300;return user;};
-  handlers["reveal-key"]=()=>({error:"Sign in again.",status:428});
-  await open("/#settings",{host:true});
+  await open("/#settings");
   assert.equal(await p.isVisible("#reauth"),false);
-  user.fresh_until=now-1;
-  await p.click("#show");
+  user.fresh_until=now-1;await p.clock.fastForward(5100);
   await p.waitForSelector("#reauth");
-  assert.match(await p.textContent("#alert"),/confirm.*Google/i);
-  assert.equal(await p.textContent("#secret"),"");
-  await p.click("#reauth a");
-  await p.click("#google button");
+  await p.click("#reauth a");await p.click("#google button");
   await p.waitForSelector('#settings[data-ready="true"]');
   assert.equal(await p.isVisible("#reauth"),false);
-  assert.deepEqual(posts.map(m=>m.op),["reveal-key","nonce","login"]);
+  assert.deepEqual(posts.map(m=>m.op),["nonce","login"]);
 });
 
-test("Expired approval still permits stopping a running team",async t=>{
-  const {p,user,config,handlers,posts,open}=await portal(t);
-  user.fresh_until=now-1;
-  config.enabled=config.authorized=true;
-  config.active=1;
-  handlers.control=()=>{config.enabled=false;config.version++;return {ok:true};};
-  await open("/#settings",{host:true});
-  await p.waitForSelector("#reauth");
-  assert.equal(await p.isDisabled("#show"),true);
-  await p.click("#stop");
-  await p.waitForSelector("#start");
-  assert.equal(await p.isDisabled("#save"),true);
-  assert.equal(await p.isDisabled("#go"),true);
-  assert.deepEqual(posts.map(m=>m.body.action),["stop"]);
-});
-
-test("A changed provider key revision clears spend confirmation before starting",async t=>{
-  const {p,open,config,posts}=await portal(t);
-  await open("/#settings",{host:true});
-  await p.fill("#goal","Test goal");
-  await p.fill("#limit","20");
-  await p.check("#confirm");
-  config.key={...config.key,revision:4,hint:"…0002"};
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#keyhint:has-text('0002')");
-  assert.equal(await p.isChecked("#confirm"),false);
+test("Email and calendar health are independent of the coordination daemon",async t=>{
+  const {p,config,open,posts}=await portal(t,{width:320});
+  config.mail={linked:5,attention:0,recent:4};
+  config.calendar={state:"unknown",seen:null};
+  await open("/#settings");
+  assert.match(await p.textContent("#heartbeat"),/Studio service online/);
+  assert.match(await p.textContent("#mail-health"),/5 linked.*4 checked.*Manage independent inboxes/);
+  assert.match(await p.textContent("#calendar-health"),/Meet unavailable.*never checked in/);
+  config.worker_online=false;await p.clock.fastForward(5100);
+  await p.getByText(/Studio service offline/).waitFor();
+  assert.match(await p.textContent("#mail-health"),/Checks paused/);
+  assert.match(await p.textContent("#calendar-health"),/Meet unavailable.*never checked in/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(posts,[]);
 });
 
-test("Changing the goal or limit cancels consent. Enter on either input cannot start paid work",async t=>{
-  const {p,open,handlers,posts}=await portal(t);
-  handlers.control=()=>({ok:true});
-  await open("/#settings",{host:true});
-  await p.fill("#goal","Test goal");
-  await p.fill("#limit","20");
-  await p.check("#confirm");
-  await p.press("#confirm","Enter");
-  await p.press("#limit","Enter");
-  await p.fill("#limit","35");
-  assert.equal(await p.isChecked("#confirm"),false);
-  await p.check("#confirm");
-  await p.fill("#goal","Changed goal");
-  assert.equal(await p.isChecked("#confirm"),false);
-  await p.click('[data-view="team"]');
-  await p.waitForSelector("#team");
-  assert.deepEqual(posts,[]);
-});
-
-test("An unconfirmed Start is never replayed by polling. A deliberate retry retains the request ID",async t=>{
-  const {p,open,handlers,posts,config}=await portal(t);
-  handlers.control=()=>"drop";
-  await open("/#settings",{host:true});
-  await p.fill("#goal","Test goal");
-  await p.fill("#limit","8");
-  await p.check("#confirm");
-  await p.click("#go");
-  await p.waitForSelector("#alert");
-  await p.waitForSelector("#go:enabled");
-  assert.match(await p.textContent("#alert"),/no confirmation/i);
-  await p.clock.fastForward(5100);
-  assert.equal(posts.length,1);
-  handlers.control=()=>{config.enabled=config.authorized=true;config.version++;return {ok:true};};
-  await p.click("#go");
-  await p.waitForSelector("#stop");
-  assert.deepEqual(posts,[posts[0],posts[0]]);
-});
-
+// Historical engineering fixtures below still use a recorded old provider
+// envelope to inspect earlier receipts. It is not a current Settings route.
 async function routed(t,options={}){
   const client=await portal(t,options);
   const {config,handlers}=client;
@@ -1319,269 +1153,6 @@ async function routed(t,options={}){
   return client;
 }
 
-test("Settings distinguish one saved key from eight simultaneous turns and separate review from release",async t=>{
-  const {p,open,posts}=await routed(t,{width:320});
-  await open("/#settings",{host:true});
-  assert.match(await p.textContent("#model"),/1 key saved/);
-  assert.match(await p.textContent("#turns"),/up to 8 simultaneous turns.*0 active/i);
-  assert.match(await p.textContent("#inheritance"),/Default.*Aster.*Key for.*Save key.*share one call budget/i);
-  assert.match(await p.textContent("#settings"),/Key changes reset permissions for managed sessions and Studio fixes/i);
-  assert.match(await p.textContent("#host-scope"),/Hosted.*organization.*OpenAI.*Vercel Sandbox.*Review.*tested patch.*GitHub and production unchanged/is);
-  assert.match(await p.textContent(".scope"),/Google Meet.*status unavailable/is);
-  assert.deepEqual(await p.locator("#slot option").evaluateAll(nodes=>nodes.map(n=>n.value)),
-    ["openai","engineering","marketing","developers","community"]);
-  assert.equal(await p.inputValue("#concurrency"),"2");
-  assert.equal(await p.inputValue("#limit"),"");
-  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-  assert.deepEqual(posts,[]);
-});
-
-test("Email and calendar have independent receipts even with the worker online",async t=>{
-  const {p,config,open}=await portal(t,{width:320});
-  config.mail={linked:5,attention:0,recent:4};
-  config.calendar={state:"unknown",seen:null};
-  await open("/#settings",{host:true});
-  assert.match(await p.textContent("#heartbeat"),/Worker online/);
-  assert.match(await p.textContent("#mail-health"),/5 linked.*4 checked.*paused/);
-  assert.match(await p.textContent("#calendar-health"),/Meet unavailable.*never checked in/);
-  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-});
-test("Team overrides add, reveal, replace, and remove only the selected key at the global revision",async t=>{
-  const {p,open,posts}=await routed(t);
-  const teamKey=key+"2020",replacement=key+"3030";
-  await open("/#settings",{host:true});
-  await p.selectOption("#slot","engineering");
-  assert.match(await p.textContent("#keyhint"),/uses the default/i);
-  assert.equal(await p.isVisible("#show"),false);
-  assert.equal(await p.isVisible("#remove"),false);
-  await p.fill("#newkey",teamKey);
-  await p.click("#save");
-  await p.waitForSelector("#keyhint:has-text('2020')");
-  assert.match(await p.textContent("#model"),/2 keys saved/);
-  await p.click("#show");
-  await p.waitForSelector("#secret");
-  await p.fill("#newkey",replacement);
-  p.once("dialog",d=>d.accept());
-  await p.click("#save");
-  await p.waitForSelector("#keyhint:has-text('3030')");
-  assert.equal(await p.textContent("#secret"),"");
-  p.once("dialog",d=>d.accept());
-  await p.click("#remove");
-  await p.waitForSelector("#keyhint:has-text('default')");
-  assert.match(await p.textContent("#model"),/1 key saved/);
-  assert.equal(await p.isVisible("#remove"),false);
-  await p.selectOption("#slot","openai");
-  await p.click("#show");
-  await p.waitForSelector("#secret");
-  assert.deepEqual(posts,[
-    {op:"save-key",body:{slot:"engineering",value:teamKey,revision:3}},
-    {op:"reveal-key",body:{slot:"engineering",revision:4}},
-    {op:"save-key",body:{slot:"engineering",value:replacement,revision:4}},
-    {op:"save-key",body:{slot:"engineering",value:null,revision:5}},
-    {op:"reveal-key",body:{revision:6}}
-  ]);
-});
-
-test("A team key cannot replace the required default. Default writes retain their original shape",async t=>{
-  const {p,open,posts,config}=await routed(t);
-  config.key.configured=false;
-  config.routes.marketing={configured:true,revision:3,hint:"…1000",updated_at:now};
-  await open("/#settings",{host:true});
-  await p.selectOption("#slot","marketing");
-  assert.equal(await p.isDisabled("#go"),true);
-  assert.match(await p.textContent("#status"),/default.*key/i);
-  await p.selectOption("#slot","openai");
-  await p.fill("#newkey",key);
-  await p.click("#save");
-  await p.waitForSelector("#go:enabled");
-  p.once("dialog",d=>d.accept());
-  await p.click("#remove");
-  await p.waitForSelector("#keyhint:has-text('No default')");
-  assert.equal(await p.isDisabled("#go"),true);
-  assert.deepEqual(posts,[
-    {op:"save-key",body:{value:key,revision:3}},{op:"save-key",body:{value:null,revision:4}}
-  ]);
-});
-
-test("Switching teams confirms discarding the current input. Saving freezes the destination until refresh",async t=>{
-  const {p,open,handlers,posts}=await routed(t);
-  const ack=Promise.withResolvers(),save=handlers["save-key"];
-  handlers["save-key"]=async body=>{await ack.promise;return save(body);};
-  await open("/#settings",{host:true});
-  await p.selectOption("#slot","developers");
-  await p.fill("#newkey",key+"1111");
-  p.once("dialog",d=>d.dismiss());
-  await p.selectOption("#slot","marketing");
-  assert.equal(await p.inputValue("#slot"),"developers");
-  assert.equal(await p.inputValue("#newkey"),key+"1111");
-  p.once("dialog",d=>d.accept());
-  await p.selectOption("#slot","community");
-  assert.equal(await p.inputValue("#newkey"),"");
-  await p.fill("#newkey",key+"2222");
-  await p.click("#save");
-  assert.equal(await p.isDisabled("#slot"),true);
-  assert.equal(await p.isDisabled("#newkey"),true);
-  ack.resolve();
-  await p.waitForSelector("#keyhint:has-text('2222')");
-  assert.equal(await p.isEnabled("#slot"),true);
-  assert.deepEqual(posts,[{op:"save-key",body:{slot:"community",value:key+"2222",revision:3}}]);
-});
-
-test("Switching away and back before reveal completes keeps the old result hidden",async t=>{
-  const {p,open,handlers,posts}=await routed(t);
-  const ack=Promise.withResolvers();
-  handlers["reveal-key"]=()=>ack.promise;
-  await open("/#settings",{host:true});
-  const response=p.waitForResponse(r=>r.url().includes("op=reveal-key"));
-  await p.click("#show");
-  await p.selectOption("#slot","marketing");
-  await p.selectOption("#slot","openai");
-  ack.resolve({value:key});
-  await (await response).finished();
-  await p.clock.fastForward(100);
-  assert.equal(await p.textContent("#secret"),"");
-  assert.deepEqual(posts,[{op:"reveal-key",body:{revision:3}}]);
-});
-
-test("A key rotation during reveal keeps the obsolete response hidden",async t=>{
-  const {p,open,handlers,posts}=await routed(t);
-  const ack=Promise.withResolvers();
-  handlers["reveal-key"]=()=>ack.promise;
-  await open("/#settings",{host:true});
-  const response=p.waitForResponse(r=>r.url().includes("op=reveal-key"));
-  await p.click("#show");
-  handlers["save-key"]({slot:"engineering",value:key+"5555"});
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#model:has-text('2 keys saved')");
-  ack.resolve({value:key});
-  await (await response).finished();
-  await p.clock.fastForward(100);
-  assert.equal(await p.textContent("#secret"),"");
-  assert.deepEqual(posts,[{op:"reveal-key",body:{revision:3}}]);
-});
-
-test("Another team's key edit cancels spend approval and requires review before saving a preserved entry",async t=>{
-  const {p,open,handlers,posts}=await routed(t);
-  await open("/#settings",{host:true});
-  await p.selectOption("#slot","developers");
-  await p.fill("#newkey",key+"7777");
-  await p.fill("#limit","99");
-  await p.fill("#goal","Review the changelog");
-  await p.selectOption("#concurrency","5");
-  await p.check("#confirm");
-  handlers["save-key"]({slot:"marketing",value:key+"9000"});
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#model:has-text('2 keys saved')");
-  assert.equal(await p.inputValue("#slot"),"developers");
-  assert.equal(await p.inputValue("#newkey"),key+"7777");
-  assert.equal(await p.inputValue("#limit"),"99");
-  assert.equal(await p.inputValue("#goal"),"Review the changelog");
-  assert.equal(await p.inputValue("#concurrency"),"5");
-  assert.equal(await p.isChecked("#confirm"),false);
-  p.once("dialog",d=>d.dismiss());
-  await p.click("#save");
-  assert.deepEqual(posts,[]);
-  p.once("dialog",d=>d.accept());
-  await p.click("#save");
-  await p.waitForSelector("#keyhint:has-text('7777')");
-  assert.deepEqual(posts,[{op:"save-key",body:{slot:"developers",revision:4,value:key+"7777"}}]);
-});
-
-test("A 409 never resubmits a team edit automatically, and switching to the previous version of the API drops the team draft",async t=>{
-  const {p,open,config,handlers,posts}=await routed(t);
-  handlers["save-key"]=()=>({status:409,error:"Settings changed."});
-  await open("/#settings",{host:true});
-  await p.selectOption("#slot","engineering");
-  await p.fill("#newkey",key+"1234");
-  await p.click("#save");
-  await p.waitForSelector("#save:enabled");
-  assert.equal(await p.inputValue("#newkey"),key+"1234");
-  delete config.routes;delete config.capacity;
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#routes",{state:"hidden"});
-  assert.equal(await p.inputValue("#newkey"),"");
-  assert.equal(await p.isVisible("#concurrency"),false);
-  assert.deepEqual(posts,[{op:"save-key",body:{value:key+"1234",slot:"engineering",revision:3}}]);
-});
-
-test("The selected simultaneous turn count is part of paid consent and Start, never Stop",async t=>{
-  const {p,open,posts,config,handlers}=await routed(t);
-  handlers.control=body=>{
-    config.enabled=config.authorized=body.action==="start";
-    config.version++;
-    if(config.enabled){
-      config.capacity={limit:body.concurrency,effective:body.concurrency,reason:"",retry_at:0};
-      config.active=2;
-    }else config.active=0;
-    return {ok:true};
-  };
-  await open("/#settings",{host:true});
-  assert.deepEqual(await p.locator("#concurrency option").allTextContents(),["1","2","3","4","5","6","7","8"]);
-  await p.fill("#limit","40");
-  await p.fill("#goal","Check release notes");
-  await p.check("#confirm");
-  await p.selectOption("#concurrency","6");
-  assert.equal(await p.isChecked("#confirm"),false);
-  await p.click("#go");
-  assert.deepEqual(posts,[]);
-  await p.check("#confirm");
-  await p.click("#go");
-  await p.waitForSelector("#stop:enabled");
-  assert.match(await p.textContent("#turns"),/2 active/);
-  assert.match(await p.textContent("#capacity"),/cap 6.*limit 6/i);
-  assert.equal(await p.isDisabled("#save"),true);
-  await p.click("#stop");
-  await p.waitForSelector("#go:enabled");
-  assert.deepEqual(posts.map(m=>m.op),["control","control"]);
-  assert.deepEqual(posts[0].body,{action:"start",request_id:posts[0].body.request_id,version:7,model:"test-model",
-    key_revision:3,confirm_spend:true,goal:"Check release notes",budget:40,concurrency:6});
-  assert.deepEqual(posts[1].body,{action:"stop",version:8,request_id:posts[1].body.request_id});
-});
-
-test("A lower server ceiling clamps the next grant and clears approval without discarding the owner's goal",async t=>{
-  const {p,open,config,posts}=await routed(t);
-  await open("/#settings",{host:true});
-  await p.fill("#goal","Research docs");
-  await p.fill("#limit","5");
-  await p.selectOption("#concurrency","8");
-  await p.check("#confirm");
-  config.workers=1;config.capacity.limit=config.capacity.effective=1;
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#turns:has-text('Up to 1')");
-  assert.deepEqual(await p.locator("#concurrency option").allTextContents(),["1"]);
-  assert.equal(await p.inputValue("#concurrency"),"1");
-  assert.equal(await p.isChecked("#confirm"),false);
-  assert.equal(await p.inputValue("#goal"),"Research docs");
-  assert.deepEqual(posts,[]);
-});
-
-test("A shared cooldown remains visible across Start, cap recovery and return to full speed",async t=>{
-  const {p,open,config,handlers,posts}=await routed(t,{width:390});
-  config.capacity={limit:2,effective:0,retry_at:now+600,reason:"Provider asked Studio to wait."};
-  handlers.control=body=>{
-    config.enabled=config.authorized=true;
-    config.version++;config.budget=body.budget;
-    return {ok:true};
-  };
-  await open("/#settings",{host:true});
-  assert.match(await p.textContent("#recovery"),/all teams.*retry after.*Starting now keeps.*Provider asked/i);
-  await p.fill("#goal","Review the docs");
-  await p.fill("#limit","22");
-  await p.check("#confirm");
-  await p.click("#go");
-  await p.waitForSelector("#stop:enabled");
-  assert.equal(posts[0].body.concurrency,2);
-  assert.match(await p.textContent("#recovery"),/all teams.*retry after/i);
-  config.capacity={limit:2,effective:1,retry_at:0,reason:"Recovering."};
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#recovery:has-text('Recovering')");
-  assert.match(await p.textContent("#capacity"),/cap 1.*limit 2/i);
-  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-  config.capacity={limit:2,effective:2,retry_at:0,reason:""};
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#recovery",{state:"hidden"});
-  assert.equal(posts.length,1);
-});
 
 test("Session expiry clears the workspace and returns to sign-in without choosing an account",async t=>{
   const {p,open,posts,handlers}=await portal(t);
@@ -1729,106 +1300,58 @@ test("Viewer cannot open the engineering tab or trigger any engineering request"
   assert.deepEqual([...requests,...posts],[]);
 });
 
-test("Review opens with work first and keeps repository instructions optional on mobile",async t=>{
-  const {p,open,user,data}=await engineering(t,{width:390});
+test("Review opens with existing work first and never offers hosted assignment on mobile",async t=>{
+  const {p,open,user,data,posts}=await engineering(t,{width:390});
   await open("/#engineering");
   const job=await p.waitForSelector("#job-list button");
-  assert.match(await job.textContent(),/Ready for review/);
-  assert.ok((await job.boundingBox()).y<(await p.locator("#issue").boundingBox()).y);
+  assert.match(await job.textContent(),/Format the amount.*ready/s);
+  assert.match(await p.textContent("#engineering-board"),/own hosts/);
+  assert.equal(await p.locator("#assignment,#issue,#assign,#repository,#share").count(),0);
   user.engineering_enabled=false;
   Object.assign(data,{jobs:[],repositories:[],ready:false});
   await p.clock.fastForward(5500);
   await p.waitForSelector("#review-empty:visible");
-  assert.equal(await p.isVisible("#setup code"),false);
-  await p.click("#setup summary");
-  assert.equal(await p.isVisible("#setup code"),true);
+  assert.match(await p.textContent("#setup"),/attach tested work/);
+  assert.deepEqual(posts,[]);
 });
 
-test("Unconfigured owners get setup steps. A previously queued job can be cancelled without a new grant",async t=>{
+test("An earlier queued job remains readable but cannot start, cancel or impersonate an active hosted worker",async t=>{
   const {p,open,user,data,job,extra,posts}=await engineering(t);
   user.engineering_enabled=false;user.fresh_until=now-10;
   Object.assign(data,{ready:false,repositories:[],reason:"No approved repositories."});
   Object.assign(job,{status:"queued",current:false,cancellable:true,reviewable:false,historical:true,
-    title:"Repository registration changed",detail:"Restore the approved commit in CLOUD_REPOSITORIES and restart the worker.",
+    title:"Repository registration changed",detail:"Earlier worker registration was changed.",
     repo:"",head:"",registration:"",base:"",engineer:"",calls:1,sandbox_starts:1});
   for(const field of Object.keys(extra))delete extra[field];
   await open("/#engineering");
-  assert.match(await p.textContent("#setup"),/CLOUD_REPOSITORIES.*OIDC/s);
-  assert.equal(await p.isVisible("#assignment"),false);
+  assert.equal(await p.locator("#assignment").count(),0);
   assert.equal(await p.textContent("#job-list strong"),"#12 · Repository registration changed");
   assert.equal(await p.textContent("#job-list small"),"queued");
   await p.click("#job-list button");
-  await p.waitForSelector("#cancel-job:enabled");
-  assert.match(await p.textContent("#job-content"),/Restore the approved commit/);
+  await p.waitForSelector("#job-content details");
+  assert.match(await p.textContent("#job-content"),/Earlier worker registration was changed/);
   assert.match(await p.textContent("#job-content"),/1 API call · 1 sandbox attempt/);
   assert.doesNotMatch(await p.textContent("#job-content"),/Base |Patch|undefined/);
-  p.once("dialog",d=>d.dismiss());
-  await p.click("#cancel-job");
+  assert.equal(await p.locator("#cancel-job,#reassign,#accept").count(),0);
   assert.deepEqual(posts,[]);
-  p.once("dialog",d=>d.accept());
-  await p.click("#cancel-job");
-  await p.waitForSelector("#alert");
-  assert.deepEqual(posts,[{op:"assignment",body:{request_id:posts[0].body.request_id,version:7,
-    action:"cancel_coding",case_id:4,revision:3,job_id:12}}]);
 });
 
-test("The owner approves the selected pin, source sharing, API calls and paid Sandbox once per issue",async t=>{
-  const {p,open,repo,requests,posts}=await engineering(t,{width:320});
-  await open();
-  assert.deepEqual(requests,[]);
-  await p.click("#engineering-tab");
-  await p.selectOption("#repository",repo.registration);
-  assert.match(await p.textContent("#pin"),new RegExp(repo.base));
-  assert.match(await p.textContent("#cost"),/5 calls.*10.*Vercel/i);
-  assert.match(await p.textContent("#assignment"),/OpenAI.*Vercel Sandbox/i);
-  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-  await p.fill("#issue","Broken format");
-  await p.check("#share");
-  await p.press("#share","Enter");
-  await p.fill("#issue","Preserve zeros");
-  assert.equal(await p.isChecked("#share"),false);
-  await p.click("#assign");
-  assert.deepEqual(posts,[]);
-  await p.check("#share");
-  const poll=p.waitForResponse(r=>r.url().endsWith("op=engineering"));
-  await p.clock.fastForward(5100);await (await poll).finished();
-  assert.equal(await p.isChecked("#share"),true);
-  await p.click("#assign");
-  await p.waitForSelector("#alert");
-  assert.match(posts[0].body.request_id,/^[a-f0-9-]{36}$/);
-  assert.deepEqual(posts,[{op:"assignment",body:{request_id:posts[0].body.request_id,version:7,action:"code_issue",
-    repo:repo.name,base:repo.base,registration:repo.registration,model:"test-model",key_revision:3,
-    description:"Preserve zeros",approved:true,confirm_source:true,confirm_sandbox:true,background:true}}]);
-  assert.equal(await p.isChecked("#share"),false);
-  assert.equal(await p.inputValue("#issue"),"");
-  assert.ok(requests.every(r=>r.id===null));
-});
-
-test("A rotated key, replaced repository pin or unavailable worker invalidates the pending approval",async t=>{
-  const {p,open,data,repo,posts}=await engineering(t);
+test("Stale hosted setup flags never restore assignment controls after refresh",async t=>{
+  const {p,open,data,repo,posts}=await engineering(t,{width:320});
   await open("/#engineering");
-  await p.selectOption("#repository",repo.registration);
-  await p.fill("#issue","Preserve this draft");
-  await p.check("#share");
-  data.key_revision++;
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#share:not(:checked)");
-  await p.check("#share");
-  repo.base="c".repeat(40);repo.registration="next-pin";
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#alert");
-  assert.equal(await p.inputValue("#repository"),"");
-  assert.equal(await p.isChecked("#share"),false);
-  assert.equal(await p.inputValue("#issue"),"Preserve this draft");
-  await p.selectOption("#repository","next-pin");
-  data.online=data.ready=false;data.reason="Wait for the worker.";
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#engineering-status:has-text('Wait for the worker')");
-  assert.equal(await p.isDisabled("#assign"),true);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  for(const mutate of [
+    ()=>data.key_revision++,()=>{repo.base="c".repeat(40);repo.registration="next-pin";},
+    ()=>{data.online=data.ready=false;data.reason="Wait for the worker.";},
+    ()=>{data.online=data.ready=true;}
+  ]){
+    mutate();await p.clock.fastForward(5100);
+    assert.equal(await p.locator("#assignment,#issue,#share,#assign,#reset-issue").count(),0);
+  }
   assert.deepEqual(posts,[]);
 });
 
-for(const enabled of [true,false])test("Previous Studio patch can close without approval, engineering="+enabled,async t=>{
+for(const enabled of [true,false])test("Previous Studio patch is read-only even with stale engineering="+enabled,async t=>{
   const {p,open,job,extra,posts,user}=await engineering(t,{width:390});
   user.engineering_enabled=enabled;
   Object.assign(job,{current:false,historical:true,dismissible:true,reviewable:false});
@@ -1836,25 +1359,23 @@ for(const enabled of [true,false])test("Previous Studio patch can close without 
   await open("/#engineering");
   assert.match(await p.textContent("#job-list small"),/ready · previous deployment/);
   await p.click("#job-list button");
-  await p.waitForSelector("#dismiss-job:enabled");
+  await p.waitForSelector("#download:enabled");
   assert.equal(await p.textContent("#job pre"),extra.patch);
-  assert.equal(await p.locator("#accept,#revise").count(),0);
-  p.once("dialog",d=>d.accept());
-  await p.click("#dismiss-job");
-  await p.waitForSelector("#alert:has-text('Closed without approval')");
-  assert.deepEqual(posts,[{op:"assignment",body:{request_id:posts[0].body.request_id,version:7,
-    action:"close_improvement",case_id:4,revision:3,job_id:12,head:job.head,approved:true}}]);
+  assert.equal(await p.locator("#accept,#revise,#dismiss-job").count(),0);
+  await p.click("#close-job");
+  assert.ok(await p.isHidden("#job"));
+  assert.deepEqual(posts,[]);
 });
 
-test("Patch and checks load only when opened. Download matches exact source and acceptance binds the reviewed head",async t=>{
-  const {p,open,job,extra,requests,posts}=await engineering(t,{width:390});
+test("Patch and checks load only when opened; historical download matches exact source",async t=>{
+  const {p,open,extra,requests,posts}=await engineering(t,{width:390});
   extra.drafts=[{channel:"X",text:"A private draft <b>for review</b>."}];
   extra.pull={state:"draft",ci:"unknown",failed:[],ci_note:"Automatic repair held. Check required results."};
   await open("/#engineering");
   assert.deepEqual(requests,[{before:null,id:null}]);
   assert.equal(await p.locator("#job pre").count(),0);
   await p.click("#job-list button");
-  await p.waitForSelector("#accept:enabled");
+  await p.waitForSelector("#download:enabled");
   assert.deepEqual(requests.at(-1),{before:null,id:"12"});
   assert.equal(await p.textContent("#job pre"),extra.patch);
   assert.equal(await p.locator("#job pre b").count(),0);
@@ -1868,100 +1389,74 @@ test("Patch and checks load only when opened. Download matches exact source and 
   await p.click("#download");
   const file=await download;
   assert.equal(await require("node:fs/promises").readFile(await file.path(),"utf8"),extra.patch);
+  assert.equal(await p.locator("#accept,#revise,#review-note").count(),0);
   assert.deepEqual(posts,[]);
-  await p.fill("#review-note","Reviewed tests");
-  p.once("dialog",d=>d.accept());
-  await p.click("#accept");
-  await p.waitForSelector("#alert");
-  assert.deepEqual(posts,[{op:"assignment",body:{request_id:posts[0].body.request_id,version:7,action:"review_code",
-    case_id:4,revision:3,job_id:12,head:job.head,decision:"accept",approved:true,note:"Reviewed tests"}}]);
 });
 
-test("Revision requests require a note and a separate explicit assignment to run again",async t=>{
-  const {p,open,job,handlers,posts}=await engineering(t);
-  handlers.assignment=body=>{
-    if(body.action==="review_code")Object.assign(job,{status:"revision_requested",reviewable:false,reassignable:true,revision:4});
-    return {job_id:12};
-  };
+test("Earlier revision requests remain visible without reassigning a hosted worker",async t=>{
+  const {p,open,job,extra,posts}=await engineering(t);
+  Object.assign(job,{status:"revision_requested",reviewable:false,reassignable:true,revision:4});
+  extra.review_note="Keep the examples.";
   await open("/#engineering");
   await p.click("#job-list button");
-  await p.click("#revise");
+  await p.waitForSelector("#download");
+  assert.match(await p.textContent("#job-content"),/Keep the examples/);
+  assert.equal(await p.locator("#reassign,#reset-issue,#assign,#revise").count(),0);
   assert.deepEqual(posts,[]);
-  await p.fill("#review-note","Keep the examples.");
-  p.once("dialog",d=>d.accept());
-  await p.click("#revise");
-  await p.waitForSelector("#job-list :has-text('revision requested')");
-  assert.equal(posts[0].body.decision,"revise");
-  await p.click("#job-list button");
-  await p.click("#reassign");
-  assert.equal(await p.isChecked("#share"),false);
-  assert.equal(await p.isDisabled("#repository"),true);
-  assert.equal(posts.length,1);
-  await p.click("#reset-issue");
-  assert.equal(await p.isDisabled("#repository"),false);
-  await p.click("#job-list button");
-  await p.click("#reassign");
-  await p.check("#share");
-  await p.click("#assign");
-  await p.waitForSelector("#assignment-title:has-text('Assign an issue')");
-  assert.equal(posts.length,2);
-  assert.deepEqual(posts[1].body,{request_id:posts[1].body.request_id,version:7,action:"code_issue",
-    case_id:4,revision:4,previous_job_id:12,repo:job.repo,base:job.base,registration:job.registration,
-    model:"test-model",key_revision:3,description:"",approved:true,confirm_source:true,confirm_sandbox:true,background:true});
 });
 
-test("A new head on refresh disarms the open review and keeps its note. An old receipt cannot approve the new head",async t=>{
+test("A new head on refresh disarms an open historical download",async t=>{
   const {p,open,job,posts}=await engineering(t);
   await open("/#engineering");
   await p.click("#job-list button");
-  await p.fill("#review-note","Please keep");
+  await p.waitForSelector("#download:enabled");
   job.head="9".repeat(40);
   await p.clock.fastForward(5100);
-  await p.waitForSelector("#accept:disabled");
+  await p.waitForSelector("#download:disabled");
   assert.match(await p.textContent("#job-alert"),/changed/i);
-  assert.equal(await p.inputValue("#review-note"),"Please keep");
   await p.click("#close-job");
+  assert.equal(await p.locator("#job pre").count(),0);
   await p.click("#job-list button");
-  await p.waitForSelector("#download");
-  assert.equal(await p.isVisible("#accept"),false);
+  await p.waitForSelector("#download:enabled");
+  assert.match(await p.textContent("#job-content"),new RegExp(job.head));
+  assert.equal(await p.locator("#accept").count(),0);
   assert.deepEqual(posts,[]);
 });
 
-test("A reviewed receipt does not offer a second decision even if the card still says ready",async t=>{
+test("A reviewed receipt remains read-only even if the historical card still says ready",async t=>{
   const {p,open,extra,posts}=await engineering(t);
   extra.receipt.patch_review="approved";
   await open("/#engineering");
   await p.click("#job-list button");
   await p.waitForSelector("#download");
-  assert.equal(await p.isVisible("#accept"),false);
-  assert.equal(await p.isVisible("#revise"),false);
+  assert.equal(await p.locator("#accept,#revise").count(),0);
   assert.deepEqual(posts,[]);
 });
 
-test("A late job detail cannot overwrite a different patch or its review",async t=>{
+test("A late job detail cannot overwrite a different historical patch",async t=>{
   const {p,open,data,job,extra,handlers,posts}=await engineering(t);
   const slow=Promise.withResolvers();
   const second={...job,id:18,case_id:9,title:"Other job"};
   data.jobs.push(second);
   handlers.engineering=(_,before,id)=>id==="12"?slow.promise:
-    id==="18"?{...data,jobs:[{...second,...extra,patch:"second patch"}]}:data;
+    id==="18"?{...data,jobs:[{...second,...extra,patch:"second patch",review_note:"Review for the other job"}]}:data;
   await open("/#engineering");
   const response=p.waitForResponse(r=>r.url().includes("&job=12"));
   await p.locator("#job-list button").first().click();
   await p.click("#close-job");
   await p.locator("#job-list button").last().click();
-  await p.fill("#review-note","Review for the other job");
+  await p.waitForSelector("#download");
   slow.resolve({...data,jobs:[{...job,...extra}]});
   await (await response).finished();
   await p.clock.fastForward(100);
   assert.match(await p.textContent("#job-title"),/Other job/);
   assert.equal(await p.textContent("#job pre"),"second patch");
-  assert.equal(await p.inputValue("#review-note"),"Review for the other job");
+  assert.match(await p.textContent("#job-content"),/Review for the other job/);
   assert.deepEqual(posts,[]);
 });
 
-test("Paging the list never preloads patches and retains an unsent issue",async t=>{
-  const {p,open,data,job,repo,handlers,requests,posts}=await engineering(t);
+test("Paging the historical list never preloads patches",async t=>{
+  const {p,open,data,job,handlers,requests,posts}=await engineering(t);
   data.before=12;
   const read=handlers.engineering;
   handlers.engineering=(_,before,id)=>{
@@ -1969,34 +1464,13 @@ test("Paging the list never preloads patches and retains an unsent issue",async 
     return before?{...result,jobs:[{...job,id:8}],before:null}:result;
   };
   await open("/#engineering");
-  await p.selectOption("#repository",repo.registration);
-  await p.fill("#issue","Keep me");
   await p.click("#older-jobs");
   await p.waitForSelector("#job-list :has-text('#8')");
   await p.click("#latest-jobs");
   await p.waitForSelector("#job-list :has-text('#12')");
   assert.deepEqual(requests.map(r=>r.before),[null,"12",null]);
   assert.ok(requests.every(r=>!r.id));
-  assert.equal(await p.inputValue("#issue"),"Keep me");
   assert.deepEqual(posts,[]);
-});
-
-test("Lost assignment confirmation preserves the issue and exact retry ID without automatic resubmission",async t=>{
-  const {p,open,handlers,repo,posts}=await engineering(t);
-  handlers.assignment=()=>"drop";
-  await open("/#engineering");
-  await p.selectOption("#repository",repo.registration);
-  await p.fill("#issue","Preserve this request");
-  await p.check("#share");
-  await p.click("#assign");
-  await p.waitForSelector("#alert");
-  await p.waitForSelector("#assign:enabled");
-  assert.equal(await p.inputValue("#issue"),"Preserve this request");
-  assert.equal(posts.length,1);
-  handlers.assignment=()=>({job_id:14});
-  await p.click("#assign");
-  await p.waitForSelector("#alert:has-text('#14')");
-  assert.deepEqual(posts,[posts[0],posts[0]]);
 });
 
 async function resourcesPage(t,options={}){
@@ -2165,9 +1639,13 @@ test("Work gives an initiative and a private follow-up without sending on click"
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 });
 
-for(const width of [320,1180])test("Paused chat replies show who needs review without another send at "+width,async t=>{
-  const {p,user,open,handlers,posts,config}=await portal(t,{width});
-  config.enabled=config.authorized=user.briefing=true;
+for(const width of [320,1180])test("Historical chat holds identify affected replies without scheduling a new turn at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  const snapshot=handlers.snapshot();
+  snapshot.shared_work={enabled:false};
+  snapshot.members.forEach(m=>m.independent=true);
+  handlers.snapshot=()=>snapshot;
   let pauses=["coordinator"];
   handlers.messages=member=>({member,items:[],reply_holds:pauses.filter(id=>id===member)});
   handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Launch",preview:"Notes",created_at:now}],retired:[]});
@@ -2177,7 +1655,8 @@ for(const width of [320,1180])test("Paused chat replies show who needs review wi
   handlers["group-message"]=()=>({event_id:5,responders:["eng","coordinator"]});
   await open();await p.click("#ask-aster");
   await p.waitForSelector("#reply-hold:has-text('Aster')");
-  assert.match(await p.innerText("#reply-hold"),/paused.*Settings.*Agent host/);
+  assert.match(await p.innerText("#reply-hold"),/paused.*existing reply history separately from current agent activity/);
+  assert.doesNotMatch(await p.innerText("#reply-hold"),/Agent host|Settings/);
   await p.fill("#draft","Keep this question");
   pauses=[];await p.clock.fastForward(4000);
   await p.waitForSelector("#reply-hold",{state:"hidden"});
@@ -2188,17 +1667,19 @@ for(const width of [320,1180])test("Paused chat replies show who needs review wi
   await p.fill("#draft","@Sam @Aster What is ready?");
   pauses=["coordinator"];await p.click("#post");
   await p.waitForSelector("#reply-hold:has-text('Aster')");
-  await p.waitForFunction(()=>document.querySelector("#receipt").textContent==="Waiting for Sam.");
+  await p.waitForFunction(()=>document.querySelector("#receipt").textContent.includes("Saved.")&&
+    document.querySelector("#receipt").textContent.includes("Open shared work"));
   assert.equal(await p.textContent("#group-status"),"Waiting for Sam.");
   assert.equal(await p.evaluate(()=>document.querySelector("#chat").scrollWidth<=document.querySelector("#chat").clientWidth),true);
   pauses=["coordinator","eng"];await p.clock.fastForward(4000);
   await p.waitForSelector("#reply-hold:has-text('Sam')");
-  assert.equal(await p.innerText("#receipt"),"");
+  assert.doesNotMatch(await p.innerText("#receipt"),/Waiting for|Reply now/);
   assert.equal(await p.textContent("#group-status"),"");
   await p.click("#close");await p.click('[data-view="team"]');
   await p.click('[data-member="dev-1"]');await p.waitForSelector("#detail[open]");
   assert.equal(await p.isVisible("#reply-hold"),false);
   assert.deepEqual(posts.map(r=>r.op),["group-message"]);
+  assert.equal(posts[0].body.direct,undefined);
 });
 
 test("Changed group members cannot receive an older draft without a new confirmation",async t=>{
@@ -2219,54 +1700,21 @@ test("Changed group members cannot receive an older draft without a new confirma
   assert.deepEqual(posts,[{op:"group-message",body:{group_id:4,revision:3,body:"Proposal",version:7,request_id:posts[0].body.request_id}}]);
 });
 
-test("Clore rental delegation is separate from saving keys and can be revoked",async t=>{
-  const {p,posts,handlers,inventory}=await resourcesPage(t,{width:390});
-  inventory.compute={enabled:false,revision:1,leases:[],issue:""};
-  inventory.providers.clore={configured:true,revision:3,hint:"••••test"};
-  handlers.compute=payload=>({...inventory.compute,enabled:payload.action==="allow",revision:payload.revision+1,
-    currency:"usd",budget:payload.budget});
+test("Clore credentials remain explicitly scoped without automatic rental",async t=>{
+  const {p,posts,inventory,code}=await resourcesPage(t,{width:390});
+  // A historical lease flag cannot restore a retired automatic payer.
+  inventory.compute={enabled:true,revision:1,leases:[],issue:""};
   await p.click("#resource-refresh");await p.selectOption("#provider","clore");
-  await p.waitForSelector("#rent-start");assert.ok(await p.isDisabled("#rent-start"));
-  await p.check("#rent-ok");await p.fill("#compute-budget","5");
-  assert.ok(await p.isDisabled("#rent-start"));
-  await p.check("#rent-ok");await p.click("#rent-start");await p.waitForSelector("#rent-off");
-  assert.deepEqual(posts[0],{op:"compute",body:{action:"allow",revision:1,key_revision:3,confirm_spend:true,currency:"usd",budget:"5"}});
-  await p.click("#rent-off");await p.waitForSelector("#rent-start");
-  assert.deepEqual(posts[1],{op:"compute",body:{action:"disable",revision:2}});
-});
-
-
-test("Managed work needs one explicit allowance decision with the current provider key",async t=>{
-  const {p,config,handlers,posts,open}=await portal(t,{width:360});
-  config.sessions={revision:0,daily:0,active:0,reserved:0};
-  config.usage={inputs:1000,outputs:300,measured:960,cached:480,unknown:0};
-  handlers.sessions=body=>{
-    config.sessions={...config.sessions,daily:body.daily,revision:body.revision+1};
-    return config.sessions;
-  };
-  await open("/#settings",{host:true});await p.click("#managed summary");
-  assert.match(await p.textContent("#measured-usage"),/480 cached.*50%/);
-  assert.match(await p.textContent("#managed-status"),/Chat and voice memory work without/);
-  assert.equal(await p.locator("#managed-form [type=checkbox]").count(),0);
-  await p.fill("#managed-budget","5.75");
-  await p.keyboard.press("Enter");
-  p.once("dialog",dialog=>dialog.dismiss());
-  await p.click("#managed-enable");
-  assert.equal(posts.length,0);
-  config.key.revision=4;
-  await p.clock.fastForward(6000);
-  await p.waitForFunction(()=>document.querySelector("#managed-enable").textContent.includes("$5.75"));
-  let prompt;
-  p.once("dialog",dialog=>{prompt=dialog.message();return dialog.accept();});
-  await p.click("#managed-enable");await p.waitForSelector("#managed-disable");
-  assert.match(prompt,/\$5\.75 per rolling 24 hours/);
-  assert.deepEqual(posts[0],{op:"sessions",body:{model:config.model,key_revision:4,revision:0,
-    daily:575,confirm_spend:true}});
-  await p.click("#managed-disable");
-  await p.waitForSelector("#managed-enable");
-  assert.deepEqual(posts[1],{op:"sessions",body:{daily:0,revision:1}});
-  assert.equal(posts.length,2);
-  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  assert.match(await p.textContent("#provider-help"),/does not automatically rent compute/);
+  for(const selector of ["#rent-start","#rent-ok","#rent-off","#compute-budget"])
+    assert.equal(await p.locator(selector).count(),0);
+  await p.fill("#compute-key",code);await p.click("#compute-save");
+  await p.waitForSelector("#compute-remove");
+  assert.equal(await p.inputValue("#compute-key"),"");
+  p.once("dialog",d=>d.accept());await p.click("#compute-remove");
+  await p.waitForSelector("#provider-state:has-text('No key saved')");
+  assert.deepEqual(posts.map(({op,body})=>[op,body.action,body.slot,body.revision]),
+    [["resource","save","clore",0],["resource","remove","clore",1]]);
 });
 
 test("Completed task headlines distinguish review outcomes from execution",async t=>{
@@ -2461,16 +1909,14 @@ test("Meet DM · an ordinary quoted draft follows refreshed reads of the same vi
     request_id:body.request_id,meet_reference:current.reference});
 });
 
-test("Meet DM · independent Reply now keeps its exact request",async t=>{
-  const {send,handlers,posts,p,current}=await meetChat(t,{direct:true});
-  handlers.reply=()=>({state:"answered"});
-  const reply=p.waitForResponse(r=>r.url().endsWith("op=reply"));
+test("Meet DM · obsolete direct model flag cannot authorize a provider reply",async t=>{
+  const {send,posts,p,current}=await meetChat(t,{direct:true});
   const saved=await send("Give me the short version.");
-  await reply;
   assert.equal(saved.body.meet_reference,current.reference);
-  assert.equal(saved.body.direct,true);
-  assert.deepEqual(posts[1],{op:"reply",body:{member_id:"coordinator",event_id:8,version:7,
-    model:"test-model",confirm_spend:true}});
+  assert.equal(saved.body.direct,undefined);
+  assert.ok(await p.isHidden("#direct-mode"));
+  await p.clock.fastForward(5000);
+  assert.deepEqual(posts,[saved]);
 });
 
 for(const state of ["return","staying out","connecting","leaving","ready","departure unconfirmed"])
@@ -2585,18 +2031,19 @@ test("Meet DM · a lost save stays unbound after an unrelated member joins",asyn
   assert.equal(await p.locator("#messages .meet-delivery").count(),0);
 });
 
-test("Meet DM · paging, another member, group and steering stay separate",async t=>{
+test("Meet DM · paging, another member and group stay separate",async t=>{
   const {p,send,handlers,page}=await meetChat(t);
   await p.click("#older");await p.waitForSelector('#messages:has-text("Earlier page")');
   assert.ok(await p.isHidden("#meet-guidance"));
   assert.equal("meet_reference" in (await send("From the archive")).body,false);
   await p.waitForSelector('#messages [data-message="7"]');
   page.task={id:27,title:"Review examples"};
-  handlers.steer=()=>({delivery:"queued"});
-  await p.clock.fastForward(4100);await p.click("#steer");
-  assert.ok(await p.isHidden("#meet-guidance"));
-  const steering=await send("Focus on setup");
-  assert.equal(steering.op,"steer");assert.equal("meet_reference" in steering.body,false);
+  await p.clock.fastForward(4100);
+  assert.ok(await p.isHidden("#steer"));
+  const taskNote=await send("Focus on setup");
+  assert.equal(taskNote.op,"message");
+  assert.equal(taskNote.body.meet_reference,page.meet.reference);
+  assert.equal("task_id" in taskNote.body,false);
   await p.click("#close");await p.click("#branches button");
   await p.waitForSelector("#messages .empty");
   const other=await send("For Sam");
@@ -2612,14 +2059,19 @@ test("Meet DM · paging, another member, group and steering stay separate",async
   assert.equal(group.op,"group-message");assert.equal("meet_reference" in group.body,false);
 });
 
-test("Meet DM · a caption on a photo stays in chat",async t=>{
-  const {p,send,handlers}=await meetChat(t);
-  handlers.upload=()=>({ok:true});
+test("Meet DM · a caption on an actor-approved photo stays in chat",async t=>{
+  const {p,page,user,handlers,posts}=await previewDM(t);
+  user.voice=page.voice=true;
+  page.meet={state:"connected",reference:"e".repeat(20),ends:now+300,actions:["leave","rejoin"]};
+  await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
+  handlers.upload=()=>({ok:true});handlers.message=()=>({event_id:17});
   await pasteMedia(p,false);await p.waitForSelector(".thumb img[src]");
   assert.ok(await p.isHidden("#meet-guidance"));
-  const image=await send("Photo caption");
-  assert.equal(image.body.media.length,1);
-  assert.equal("meet_reference" in image.body,false);
+  await p.fill("#draft","Photo caption");await p.click("#post");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  const image=posts.find(x=>x.op==="message").body;
+  assert.equal(image.media.length,1);assert.equal(image.meet_reference,undefined);
+  assert.equal(image.analyze,undefined);
 });
 
 async function liveCall(t,width=390,pending=false,independent=false,configuration={},fixture){
@@ -2712,6 +2164,7 @@ for(const mode of ["settle","bad pair","stale generation","hangup"])test("Render
       ["r",{candidateType:"relay",address:mode==="bad pair"?"1.1.1.1":relay.ip,port:50001}]
     ]);
     const channel={readyState:"open",send(raw){probe.sent.push(JSON.parse(raw));}};
+    probe.emit=event=>channel.onmessage({data:JSON.stringify(event)});
     window.RTCPeerConnection=class {
       constructor(config){probe.peer=this;probe.peers++;probe.config=config;
         this.connectionState="new";this.iceConnectionState="new";this.iceGatheringState="complete";}
@@ -2789,6 +2242,13 @@ for(const mode of ["settle","bad pair","stale generation","hangup"])test("Render
       await p.clock.runFor(110);
       await p.waitForSelector("#mute");
       assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled]),[true,true,true]);
+      await p.evaluate(()=>{
+        relayProbe.emit({type:"session.input_transcript.delta",event_id:"first-rendered-speech",delta:"private-rendered-user",start_ms:1,end_ms:200});
+        relayProbe.emit({type:"session.output_draft.delta",event_id:"private-rendered-draft",delta:"private-rendered-draft",start_ms:200,end_ms:300});
+        relayProbe.emit({type:"response.event",event:{type:"response.completed",response:{id:"rendered-usage",usage:{input_tokens:5,output_tokens:1}}}});
+      });
+      await p.waitForSelector("#hangup");
+      assert.ok(await p.evaluate(()=>relayProbe.frame.enabled&&relayProbe.frame.readyState==="live"&&!relayProbe.closed));
       if(mode==="settle"){
         // The first qualified audio attempt may be blocked by the browser.
         await p.waitForSelector("#hear");
@@ -2818,10 +2278,18 @@ for(const mode of ["settle","bad pair","stale generation","hangup"])test("Render
         assert.ok(await p.isHidden("#hear"));
       }
       await p.click("#hangup");
+      await p.evaluate(()=>relayProbe.emit({type:"session.closed",reason:"close_requested",usage:{seconds:15}}));
     }
   }
   await p.clock.runFor(1600);
   await p.waitForFunction(()=>relayProbe.closed);
+  if(["settle","stale generation"].includes(mode)){
+    for(let i=0;i<100&&!posts.some(x=>x.body.action==="end");i++)await new Promise(r=>setTimeout(r,10));
+    assert.ok(posts.some(x=>x.body.action==="end"&&x.body.confirmed===true));
+    const updates=posts.filter(x=>x.body.action==="update").map(x=>JSON.parse(x.body.payload));
+    assert.ok(updates.some(x=>x.seconds===15));
+    assert.ok(updates.every(x=>!("lines" in x)&&!JSON.stringify(x).includes("private-rendered-")));
+  }
   assert.equal(posts.filter(x=>x.op==="voice"&&x.body.action==="start").length,1);
   assert.equal(posts.filter(x=>x.op==="voice"&&x.body.action==="prepare").length,1);
 });
@@ -2962,8 +2430,8 @@ for(const width of [390,1240])test("Voice keeps both speakers across interruptio
   assert.equal(posted[0].member,"coordinator");
   assert.equal(new Set(posted.map(x=>x.ticket)).size,1);
   const batch=posted.find(m=>m.action==="update");
-  assert.deepEqual(JSON.parse(batch.payload).lines.map(l=>[l.role,l.text]),
-    [["user","Can we"],["assistant","Sure."],["user"," start later?"]]);
+  assert.ok(!("lines" in JSON.parse(batch.payload)));
+  assert.doesNotMatch(batch.payload,/Can we|Sure\.|start later/);
   assert.equal(JSON.parse(batch.payload).tools.length,1);
   assert.equal(await p.locator("#messages").getByText("Can we start later?").count(),0);
 });
@@ -3019,10 +2487,10 @@ test("Live confirms ordered private context before the cursor advances, even acr
   }
 });
 
-for(const responsePrivateTranscript of [true,false])test("Actor-local private captions never enter Studio update payloads ("+responsePrivateTranscript+")",async t=>{
-  const {p,posts}=await liveCall(t,390,false,true,{privateTranscript:true,responsePrivateTranscript});
+for(const [privateTranscript,responsePrivateTranscript] of [[true,true],[true,false],[false,false]])test("Private captions never enter Studio update payloads ("+privateTranscript+","+responsePrivateTranscript+")",async t=>{
+  const {p,posts}=await liveCall(t,390,false,true,{privateTranscript,responsePrivateTranscript});
   await p.waitForSelector("#mute");
-  assert.match(await p.getAttribute("#call","title"),/transcript stays on the agent/i);
+  assert.match(await p.getAttribute("#call","title"),/Studio does not save call transcripts/i);
   await p.evaluate(()=>{
     const kinds=["session.input_transcript.delta","session.output_transcript.delta","session.output_draft.delta"];
     kinds.forEach((type,i)=>emitLive({type,event_id:"private-"+i,delta:"private-captions-"+i,start_ms:100*i,end_ms:100*i+80}));
@@ -3041,14 +2509,15 @@ for(const responsePrivateTranscript of [true,false])test("Actor-local private ca
   assert.ok(updates.some(row=>row.seconds===4));
 });
 
-test("The transcript is split at a DM acknowledgement even when speech alone would batch",async t=>{
+test("Private speech cannot change the confirmed DM acknowledgement cursor",async t=>{
   const {p,handlers}=await liveCall(t);
   await p.waitForSelector("#mute");
-  const lines=[],original=handlers.voice;
+  const updates=[],original=handlers.voice;
   handlers.voice=body=>{
     if(body.action!=="update")return original(body);
     const req=JSON.parse(body.payload);
-    for(const item of req.lines)lines.push([item.text,req.through]);
+    updates.push(req);
+    assert.ok(!("lines" in req));
     return req.through===11?{events:[]}:{through:11,events:[{type:"session.thinking.append",content:"A DM."}]};
   };
   await p.evaluate(()=>emitLive({type:"response.event",event:{type:"response.completed",response:{id:"r1"}}}));
@@ -3061,8 +2530,10 @@ test("The transcript is split at a DM acknowledgement even when speech alone wou
     say("Later",940);
     emitLive({type:"response.event",event:{type:"response.completed",response:{id:"r2"}}});
   });
-  for(let i=0;i<100&&lines.length<2;i++)await new Promise(r=>setTimeout(r,10));
-  assert.deepEqual(lines,[["Earlier",undefined],["Later",11]]);
+  for(let i=0;i<100&&updates.length<2;i++)await new Promise(r=>setTimeout(r,10));
+  assert.deepEqual(updates.map(r=>r.through),[undefined,11]);
+  assert.doesNotMatch(JSON.stringify(updates),/Earlier|Later/);
+  assert.ok(await p.isVisible("#hangup"));
   await p.click("#hangup");
 });
 
@@ -3071,7 +2542,7 @@ for(const width of [320,1180])test("Independent voice · a live call survives a 
   await p.waitForSelector("#mute");
   await p.fill("#draft","Keep this private");
   await p.click("#profile-toggle");
-  assert.match(await p.innerText("#member-voice-note"),/paid OpenAI.*transcripts/);
+  assert.match(await p.innerText("#member-voice-note"),/Studio does not save call transcripts/);
   assert.match(await p.innerText("#sector"),/Studio voice/);
   assert.match(await p.innerText("#messages"),/Voice follow-up/);
   assert.ok(await p.locator("#sector").evaluate(el=>el.scrollWidth<=el.clientWidth));
@@ -3102,8 +2573,10 @@ test("Independent voice · operator funding works without a hosted model or key"
   const {p,handlers,posts}=await liveCall(t,320,false,true,{...independentConfig,model:"",founder_pending:false});
   await p.waitForSelector("#mute");
   await p.click("#profile-toggle");
-  assert.match(await p.innerText("#member-voice-note"),/paid OpenAI voice/);
-  for(const id of ["#member-preferences","#member-inspection","#direct-mode","#attach"])assert.ok(await p.isHidden(id),id);
+  assert.match(await p.innerText("#member-voice-note"),/agent’s own voice connection.*Studio does not save call transcripts/);
+  for(const id of ["#member-preferences","#direct-mode","#attach"])assert.ok(await p.isHidden(id),id);
+  // Independent members retain the generic owner inspection control.
+  assert.ok(await p.isVisible("#member-inspection"));
   await p.click("#hangup");await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:5}}));
   await p.waitForSelector("#call:enabled");await p.click("#close");
   await p.click("#prefs");await p.waitForSelector('#settings[data-ready="true"]');
@@ -3419,7 +2892,7 @@ for(const width of [320,1180])test("Private screen · explicit sharing, mute, st
     assert.equal(item.op,"voice");
     assert.equal(item.body.action,"update");
     const payload=JSON.parse(item.body.payload);
-    assert.deepEqual([payload.lines,payload.tools],[[],[]]);
+    assert.ok(!("lines" in payload));assert.deepEqual(payload.tools,[]);
     assert.doesNotMatch(item.body.payload,/screenshot|video|screen|image|base64/i);
   }
   await share.click();
@@ -3626,47 +3099,34 @@ test("Native WebRTC exchanges audio and Live data events with an offline peer",a
   await p.waitForFunction(()=>synthetic.getAudioTracks()[0].readyState==="ended");
   await p.evaluate(()=>{responder.close();return wave.close();});
   const batches=posts.filter(m=>m.op==="voice"&&m.body.action==="update").map(m=>JSON.parse(m.body.payload));
-  assert.equal(batches.flatMap(b=>b.lines)[0].text,"Listo.");
+  assert.ok(batches.every(b=>!("lines" in b)));
+  assert.doesNotMatch(JSON.stringify(batches),/Listo\./);
   assert.deepEqual(batches.flatMap(b=>b.responses),[{id:"resp1",inputs:40,outputs:7,cached:5}]);
   assert.equal(batches[0].seconds,2);
 });
 
 
-test("Steering in a private chat is explicit, bound to the original task and recoverable",async t=>{
+test("A legacy task direction cannot turn ordinary DMs into central steering",async t=>{
   const {p,handlers,config,posts,open}=await portal(t,{width:390});
   config.enabled=true;
-  let task={id:27,title:"Compare the release instructions"},delivered=false;
-  handlers.messages=member=>({member,task,items:delivered?[{id:44,member_id:"owner",created_at:now,
-    body:"Focus on Linux"}]:[],directions:delivered?{"44":{task:27,status:"accepted"}}:{}});
-  handlers.message=()=>({ok:true});
-  handlers.steer=()=>{delivered=true;return {ok:true,delivery:"queued"};};
-  await open();
-  await p.click("#root button");
-  await p.waitForSelector("#steer");
-  await p.fill("#draft","Can we chat?");
-  await p.click("#post");
-  await p.waitForFunction(()=>!document.querySelector("#draft").value);
-  assert.equal(posts[0].op,"message");
-  assert.equal("task_id" in posts[0].body,false);
-  await p.click("#steer");
-  await p.fill("#draft","Focus on Linux");
-  await p.click("#post");
-  await p.waitForFunction(()=>document.querySelector("#messages").textContent.includes("Received by session"));
-  assert.equal(posts[1].op,"steer");
-  assert.equal(posts[1].body.task_id,27);
-  assert.equal(posts[1].body.member_id,"coordinator");
+  let task={id:27,title:"Compare the release instructions"};
+  handlers.snapshot().members[0].independent=true;
+  handlers.messages=member=>({member,task,items:[{id:44,member_id:"owner",created_at:now,
+    body:"Focus on Linux"}],directions:{"44":{task:27,status:"accepted"}}});
+  handlers.message=()=>({event_id:45});
+  await open();await p.click("#ask-aster");await p.waitForSelector("#messages article");
+  assert.ok(await p.isHidden("#steer"));
+  assert.match(await p.textContent("#messages"),/Focus on Linux/);
   await p.fill("#draft","Old task notes");
   task={id:28,title:"Another check"};
-  await p.clock.fastForward(16000);
-  await p.waitForFunction(()=>document.querySelector("#post").disabled);
-  assert.match(await p.textContent("#target-task"),/27 ended/);
+  await p.clock.fastForward(4100);
   assert.equal(await p.inputValue("#draft"),"Old task notes");
-  assert.equal(posts.length,2);
-  await p.click("#steer");
-  assert.equal(await p.textContent("#post"),"Send");
-  assert.equal(await p.inputValue("#draft"),"Old task notes");
+  await p.click("#post");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(posts.map(r=>r.op),["message"]);
+  assert.equal(posts[0].body.task_id,undefined);
+  assert.equal(posts[0].body.member_id,"coordinator");
 });
-
 
 test("The private phone button mutes immediately and accepts only final events on hang-up",async t=>{
   const {p,posts}=await liveCall(t,390);
@@ -3688,7 +3148,7 @@ test("The private phone button mutes immediately and accepts only final events o
   const commands=posts.filter(r=>r.op==="voice").map(r=>r.body);
   assert.deepEqual(commands.map(r=>r.action),["start","update","end"]);
   const last=JSON.parse(commands[1].payload);
-  assert.equal(last.lines[0].text,"Lo confirmo.");
+  assert.ok(!("lines" in last));assert.doesNotMatch(JSON.stringify(last),/Lo confirmo/);
   assert.deepEqual(last.tools,[]);
   assert.equal(last.seconds,13);
   assert.equal(commands[2].confirmed,true);
@@ -3696,7 +3156,7 @@ test("The private phone button mutes immediately and accepts only final events o
 
 for(const [failure,expected] of [
   ["duration","Call ended. Final usage unconfirmed."],
-  ["update","Call ended. The last words may not have saved."],
+  ["update","Call ended. Final update unconfirmed."],
   ["end","Call ended. Studio could not confirm the final update."],
   ["none","Call ended."]
 ])test("Private call status survives a message refresh during hang-up · "+failure,async t=>{
@@ -3772,42 +3232,25 @@ test("Remote work reuses the existing conversation with Aster without starting w
   assert.deepEqual(posts,[]);
 });
 
-test("Optional continuous fixes bind the deployment and can be withdrawn without enabling the workers",async t=>{
-  const {p,open,posts,config,handlers}=await portal(t,{width:390});
-  const base="7".repeat(40),registration="f".repeat(32);
-  config.maintenance={ready:true,base,registration,requested:false,enabled:false,revision:0};
-  handlers.maintenance=data=>{
-    config.maintenance={...config.maintenance,enabled:data.enabled,requested:data.enabled,revision:data.revision+1};
-    return config.maintenance;
-  };
+test("Historical continuous fixes configuration cannot create a central work grant",async t=>{
+  const {p,open,posts,config}=await portal(t,{width:390});
+  config.maintenance={ready:true,base:"7".repeat(40),registration:"f".repeat(32),
+    requested:false,enabled:false,revision:0};
   await open("/#settings");
-  await p.click("#maintenance summary");
-  const dialogs=[];
-  p.on("dialog",d=>{ dialogs.push(d.message());return dialogs.length===1?d.dismiss():d.accept(); });
-  await p.click("#maintenance-enable");
-  assert.equal(posts.length,0);
-  assert.match(dialogs[0],/7777777777.*five test-model.*ten.*background processing.*six core/);
-  await p.click("#maintenance-enable");
-  await p.waitForSelector("#maintenance-disable");
-  assert.deepEqual(posts[0],{op:"maintenance",body:{enabled:true,revision:0,approved:true,
-    registration,base,model:"test-model",key_revision:3,background:true}});
-  await p.click("#maintenance-disable");
-  await p.waitForSelector("#maintenance-enable");
-  assert.deepEqual(posts[1],{op:"maintenance",body:{enabled:false,revision:1}});
-  assert.equal(posts.length,2);
+  for(const selector of ["#maintenance-enable","#maintenance-disable"])
+    assert.equal(await p.locator(selector).count(),0);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  assert.deepEqual(posts,[]);
 });
 
-test("An unverified private build does not expose an active ongoing grant",async t=>{
-  const {p,open,config}=await portal(t);
-  config.maintenance={ready:false,base:"",registration:"",requested:true,enabled:false,revision:4};
+test("Historical unverified private build cannot restore automatic execution",async t=>{
+  const {p,open,config,posts}=await portal(t);
+  config.maintenance={ready:false,base:"",registration:"",requested:true,enabled:true,revision:4};
   await open("/#settings");
-  await p.click("#maintenance summary");
-  assert.equal(await p.isDisabled("#maintenance-enable"),true);
-  assert.ok(await p.isVisible("#maintenance-disable"));
-  assert.match(await p.textContent("#maintenance-state"),/Review required/);
+  for(const selector of ["#maintenance-enable","#maintenance-disable"])
+    assert.equal(await p.locator(selector).count(),0);
+  assert.deepEqual(posts,[]);
 });
-
 
 test("A provider key enables member inbox requests without showing rental controls",async t=>{
   const {p,code}=await resourcesPage(t,{width:390});
@@ -4020,11 +3463,12 @@ test("Team assembly · an independent colleague gets queued text on their own wo
   assert.equal(await p.textContent("#receipt"),"Message saved.");
 });
 
-test("Shared work · independent group messages use a neutral receipt with hosted work stopped",async t=>{
+test("Shared work · paused independent group saves the message without promising a reply",async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width:320});
   user.briefing=true;
   const snapshot=handlers.snapshot();
   snapshot.members.find(m=>m.id==="eng").independent=true;
+  snapshot.shared_work={enabled:false,explicit:true,goal:"Coordinate builds",revision:3};
   handlers.snapshot=()=>snapshot;
   handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Launch",preview:"Notes",created_at:now}],retired:[]});
   handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},items:[]});
@@ -4034,124 +3478,111 @@ test("Shared work · independent group messages use a neutral receipt with hoste
   await p.fill("#draft","@Sam Can you check this build?");
   await p.click("#post");
   await p.waitForFunction(()=>document.getElementById("draft").value==="");
-  assert.equal(await p.textContent("#receipt"),"Message saved.");
+  const receipt=await p.textContent("#receipt");
+  assert.match(receipt,/^Saved\./);
+  assert.match(receipt,/Open shared work in Settings/i);
+  assert.ok(!receipt.includes("Waiting for Sam"));
   assert.deepEqual(posts.map(x=>x.op),["group-message"]);
 });
 
-for(const width of [320,1170])test("Stopped DMs get one reply without a worker and preserve the next draft at "+width,async t=>{
+for(const width of [320,1170])test("Ordinary DMs save once and independent replies preserve the next draft at "+width,async t=>{
   const {p,open,user,handlers,config,posts}=await portal(t,{width});
   user.direct_model=config.model;config.worker_online=false;user.fresh_until=now-1;
-  let finish,items=[],direct;
-  handlers.messages=member=>({member,items,direct});
+  const items=[];
+  handlers.messages=member=>({member,items});
   handlers.message=body=>{
     items.push({id:12,member_id:"owner",body:body.body,created_at:now});
-    direct={id:12,state:"saved"};
     return {event_id:12,version:7};
   };
-  handlers.reply=async()=>{
-    direct.state="pending";
-    await new Promise(resolve=>{finish=resolve;});
-    items.push({id:13,member_id:"eng",body:"Tuesday works.",created_at:now});
-    direct=null;
-    return {id:12,state:"answered",report:13};
-  };
   await open();await p.click("#branches button");
-  await p.waitForSelector("#direct-mode");
-  assert.equal(await p.isChecked("#direct-now"),true);
-  assert.match(await p.textContent("#direct-mode label"),/1 API call/);
+  await p.waitForSelector("#draft");
+  assert.equal(await p.locator("#direct-mode,#direct-now,#direct-ask").count(),0);
   await p.fill("#draft","Which day?");
   await p.press("#draft","Enter");
-  await p.waitForSelector("#messages article");
-  assert.equal(await p.isDisabled("#post"),true);
+  await p.waitForSelector("#messages article:has-text('Which day?')");
   await p.fill("#draft","Next question");
-  await p.press("#draft","Enter");
-  await p.clock.fastForward(3600);
-  assert.equal(posts.length,2);
-  assert.equal(posts[0].op,"message");
-  assert.equal(posts[0].body.direct,true);
-  assert.deepEqual(posts[1],{op:"reply",body:{member_id:"eng",event_id:12,
-    version:7,model:config.model,confirm_spend:true}});
-  finish();
+  items.push({id:13,member_id:"eng",body:"Tuesday works.",created_at:now});
+  await p.clock.fastForward(4200);
   await p.waitForSelector("#messages article:has-text('Tuesday works.')");
   assert.equal(await p.inputValue("#draft"),"Next question");
-  assert.equal(await p.isEnabled("#post"),true);
-  assert.equal(await p.isVisible("#direct-ask"),false);
+  assert.ok(await p.isEnabled("#post"));
   assert.ok(await p.evaluate(()=>document.querySelector("#detail").scrollWidth<=innerWidth));
-  assert.equal(posts.length,2);
+  assert.equal(posts.length,1);
+  assert.deepEqual(posts[0].body,{member_id:"eng",body:"Which day?",version:7,request_id:posts[0].body.request_id});
 });
 
-test("A saved private DM offers a reply after five minutes and a lost receipt never replays",async t=>{
+test("A prior saved or unconfirmed hosted receipt never offers another dispatch",async t=>{
   const {p,open,user,config,handlers,posts}=await portal(t);
   user.direct_model=config.model;user.fresh_until=now-1;
   const direct={id:3,state:"saved"},items=[{id:3,member_id:"owner",body:"Any updates?",created_at:now}];
   handlers.messages=member=>({member,items,direct});
-  handlers.reply=()=>{
-    direct.state="unconfirmed";
-    return "drop";
-  };
   await open();await p.click("#ask-aster");
-  await p.waitForSelector("#direct-ask");
-  assert.equal(posts.length,0);
-  await p.click("#direct-ask");
-  await p.waitForFunction(()=>document.querySelector("#receipt").textContent.includes("No automatic retry"));
-  await p.clock.fastForward(4200);
-  assert.equal(await p.isVisible("#direct-ask"),false);
-  await open();await p.click("#ask-aster");
-  await p.waitForFunction(()=>document.querySelector("#receipt").textContent.includes("may have been billed"));
-  assert.deepEqual(posts.map(i=>i.op),["reply"]);
+  await p.waitForSelector("#messages article:has-text('Any updates?')");
+  await p.fill("#draft","Next thought");
+  direct.state="unconfirmed";await p.clock.fastForward(6500);
+  assert.equal(await p.inputValue("#draft"),"Next thought");
+  assert.equal(await p.locator("#direct-ask,#direct-mode").count(),0);
+  assert.deepEqual(posts,[]);
 });
 
-for(const result of ["pending","drop"])test("An unconfirmed one-off receipt replaces "+result+" without replay",async t=>{
+test("Lost ordinary DM save preserves draft and explicit retry ID without another model call",async t=>{
   const {p,open,user,config,handlers,posts}=await portal(t);
   user.direct_model=config.model;
-  const direct={id:3,state:"saved"},items=[{id:3,member_id:"owner",body:"Any updates?",created_at:now}];
-  handlers.messages=member=>({member,items,direct});
-  handlers.reply=()=>{direct.state="pending";return result==="drop"?"drop":{state:"pending"};};
-  await open();await p.click("#ask-aster");
-  await p.click("#direct-ask");
-  await p.waitForFunction(()=>/Reply in progress|Checking/.test(document.querySelector("#receipt").textContent));
-  await p.fill("#draft","Next thought");
-  direct.state="unconfirmed";
+  const items=[];
+  handlers.messages=member=>({member,items});
+  handlers.message=body=>{
+    if(items.length)return {event_id:3};
+    items.push({id:3,member_id:"owner",body:body.body,created_at:now});
+    return "drop";
+  };
+  await open();await p.click("#ask-aster");await p.waitForSelector("#draft");
+  await p.fill("#draft","Any updates?");await p.click("#post");
+  await p.waitForSelector("#receipt:has-text('confirmation')");
   await p.clock.fastForward(6500);
-  await p.waitForFunction(()=>document.querySelector("#receipt").textContent.includes("may have been billed"));
-  assert.equal(await p.inputValue("#draft"),"Next thought");
-  assert.deepEqual(posts.map(i=>i.op),["reply"]);
+  assert.equal(await p.inputValue("#draft"),"Any updates?");
+  assert.equal(posts.length,1);
+  await p.click("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(posts,[posts[0],posts[0]]);
+  assert.equal(await p.locator("#messages article").count(),1);
 });
 
-test("Explicit queue, an existing draft on Stop, and running DMs stay ordinary messages",async t=>{
+test("Legacy hosted status changes never convert ordinary DMs into hosted requests",async t=>{
   const {p,open,user,config,handlers,posts}=await portal(t);
   user.direct_model=config.model;
   handlers.message=()=>({event_id:4});
-  await open();await p.click("#ask-aster");
-  await p.uncheck("#direct-now");await p.fill("#draft","Save this");await p.click("#post");
+  await open();await p.click("#ask-aster");await p.waitForSelector("#draft");
+  await p.fill("#draft","Save this");await p.click("#post");
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
   config.enabled=true;config.version++;
-  await p.clock.fastForward(4000);await p.waitForSelector("#direct-mode",{state:"hidden"});
+  await p.clock.fastForward(4200);
   await p.fill("#draft","Normal work");await p.click("#post");
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
   await p.fill("#draft","Keep this queued");
   config.enabled=false;config.version++;
-  await p.clock.fastForward(4200);await p.waitForSelector("#direct-mode");
-  assert.equal(await p.isChecked("#direct-now"),false);
+  await p.clock.fastForward(4200);
+  assert.equal(await p.locator("#direct-mode,#direct-now").count(),0);
   await p.click("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
   assert.deepEqual(posts.map(r=>[r.op,r.body.direct]),Array(3).fill(["message",undefined]));
 });
 
-test("An in-flight answer stays in its own chat when the owner switches members",async t=>{
-  const {p,open,user,config,handlers,posts}=await portal(t);
-  user.direct_model=config.model;
+test("An ordinary delayed save cannot overwrite another chat or send its next draft",async t=>{
+  const {p,open,handlers,posts}=await portal(t);
   let release;
-  handlers.message=()=>({event_id:5});
-  handlers.reply=()=>new Promise(resolve=>{release=()=>resolve({state:"unconfirmed",notice:"Prior chat"});});
+  handlers.message=()=>new Promise(resolve=>{release=()=>resolve({event_id:5});});
   await open();await p.click("#ask-aster");await p.fill("#draft","What happened?");
-  const sent=p.waitForRequest(r=>r.url().includes("op=reply"));
-  await p.click("#post");await sent;await p.click("#close");await p.click("#branches button");
+  const sent=p.waitForRequest(r=>r.url().includes("op=message"));
+  await p.click("#post");await sent;
+  // While the exact save is pending the active composer stays bound to its chat.
+  await p.click("#close");assert.ok(await p.isVisible("#detail"));
+  assert.equal(posts.length,1);
+  release();await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  await p.click("#close");await p.click("#branches button");
   await p.fill("#draft","Question for Sam");
-  release();
-  await p.clock.fastForward(4000);await p.waitForSelector("#messages article:has-text('note for eng')");
+  await p.clock.fastForward(4200);await p.waitForSelector("#messages article:has-text('note for eng')");
   assert.equal(await p.inputValue("#draft"),"Question for Sam");
   assert.equal(await p.textContent("#receipt"),"");
-  assert.deepEqual(posts.map(i=>i.op),["message","reply"]);
+  assert.deepEqual(posts.map(i=>i.op),["message"]);
+  assert.equal(posts[0].body.member_id,"coordinator");
 });
 
 for(const width of [320,1170])test("Chat suggestions are cached, editable, and never send themselves at "+width,async t=>{
@@ -4392,7 +3823,7 @@ for(const [width,video] of [[320,false],[1180,true]])test("Independent previews 
   assert.equal(posts.filter(row=>row.op==="media"&&row.body.part===0).length,1);
 });
 
-test("Independent previews · audio stays out and a hosted chat keeps its original options",async t=>{
+test("Independent previews · audio stays out and a non-granted agent cannot attach",async t=>{
   const {p,posts}=await previewDM(t);
   await p.setInputFiles("#files",silence());
   await p.waitForSelector("#receipt:has-text('visual previews only')");
@@ -4403,10 +3834,10 @@ test("Independent previews · audio stays out and a hosted chat keeps its origin
     document.querySelector("#draft").dispatchEvent(new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true}));
   });
   assert.ok(await p.isHidden("#attachments"));
-  await p.click("#close");await p.click("#ask-aster");await p.waitForSelector("#direct-mode");
-  assert.match(await p.getAttribute("#files","accept"),/audio\/wav/);
-  await p.setInputFiles("#files",silence());await p.waitForSelector(".analyze input");
-  assert.equal(await p.isChecked(".analyze input"),false);assert.deepEqual(posts,[]);
+  await p.click("#close");await p.click("#ask-aster");await p.waitForSelector("#messages");
+  assert.ok(await p.isHidden("#attach")&&await p.isHidden("#direct-mode"));
+  assert.equal(await p.locator(".analyze input").count(),0);
+  await pasteMedia(p);assert.ok(await p.isHidden("#attachments"));assert.deepEqual(posts,[]);
 });
 
 test("Independent previews · a fresh opt-in is required and losing it preserves the draft",async t=>{
@@ -4471,7 +3902,8 @@ test("Independent previews · size and count limits survive a stale read on a ph
 for(const video of [false,true])test("Media in chat · "+(video?"drop video":"paste photo")+" · lost reply, reopen and playback",async t=>{
   const {p,open,handlers,posts}=await portal(t,{width:390});
   const uploads=new Map(),rows=[];
-  handlers.messages=member=>({member,items:rows});
+  handlers.snapshot().members[1].independent=true;
+  handlers.messages=member=>({member,items:rows,media_previews:member==="eng"});
   handlers.upload=req=>{uploads.set(req.id,req);return {ok:true};};
   handlers.media=req=>({data:uploads.get(req.id)[req.part===-1?"preview":"data"]});
   handlers.message=req=>{
@@ -4599,7 +4031,8 @@ test("All chats discovers older pages, pairs, empty groups and restored replies"
 test("An expired upload restarts once, deletion keeps the original message",async t=>{
   const {p,open,handlers,posts}=await portal(t,{width:390});
   const rows=[];let file,first=true;
-  handlers.messages=member=>({member,items:rows});
+  handlers.snapshot().members[1].independent=true;
+  handlers.messages=member=>({member,items:rows,media_previews:member==="eng"});
   handlers.upload=req=>{file=req;return {ok:true};};
   handlers.media=()=>({data:file.preview});
   handlers.message=req=>{
@@ -4664,67 +4097,38 @@ for(const width of [320,1180])test("SSH enrollment verifies before sharing a key
   assert.equal(await p.inputValue("#ssh-phrase"),"");
 });
 
-test("Runpod grants are scoped to prepaid compute and separate from Clore",async t=>{
-  const {p,posts,handlers,inventory}=await resourcesPage(t,{width:390});
-  inventory.compute={enabled:true,runpod:false,revision:3,leases:[],issue:""};
+test("Runpod credentials stay separate from Clore without automatic rental",async t=>{
+  const {p,posts,inventory,code}=await resourcesPage(t,{width:390});
+  inventory.compute={enabled:true,runpod:true,revision:3,leases:[],issue:""};
   inventory.providers.runpod={configured:true,revision:2,hint:"…test"};
-  handlers.compute=payload=>({...inventory.compute,runpod:payload.action==="allow",revision:payload.revision+1,
-                               runpod_limit:payload.budget});
-  await p.click("#resource-refresh");await p.waitForSelector("#rent-start");
-  assert.equal(await p.isVisible("#currency"),false);
-  assert.ok(await p.isDisabled("#rent-start"));
-  await p.fill("#compute-budget","3");await p.check("#rent-ok");await p.click("#rent-start");
-  await p.waitForSelector("#rent-off");
-  assert.deepEqual(posts[0].body,{action:"allow",provider:"runpod",revision:3,key_revision:2,
-    currency:"usd",budget:"3",confirm_spend:true});
-  await p.click("#rent-off");await p.waitForSelector("#rent-start");
-  assert.deepEqual(posts[1].body,{provider:"runpod",revision:4,action:"disable"});
+  await p.click("#resource-refresh");await p.selectOption("#provider","runpod");
+  assert.match(await p.textContent("#provider-help"),/Check access lists pods.*does not automatically rent/);
+  for(const selector of ["#currency","#rent-start","#rent-ok","#rent-off","#compute-budget"])
+    assert.equal(await p.locator(selector).count(),0);
+  await p.click("#compute-check");await p.waitForSelector("#resource-status:has-text('3 pods')");
   await p.selectOption("#provider","clore");
-  assert.equal(await p.inputValue("#compute-budget"),"");
+  assert.equal(await p.inputValue("#compute-key"),"");
+  assert.match(await p.textContent("#provider-help"),/Check access lists orders/);
+  await p.fill("#compute-key",code);await p.click("#compute-save");
+  await p.waitForSelector("#compute-show");
+  assert.deepEqual(posts.map(({op,body})=>[op,body.action,body.slot,body.revision]),
+    [["resource","check","runpod",2],["resource","save","clore",0]]);
 });
 
-for(const width of [320,1180]){
-  test("Hosted browser prompts use the task and clear sign-in values at "+width,async t=>{
-    const {p,user,handlers,open,posts}=await portal(t,{width});
-    user.briefing=true;
-    let prompt={origin:"https://docs.example.invalid",ticket:"a".repeat(64),kind:"browser_origin_access",
-      stage:"pending",reason:"Check the current release."};
-    const card=()=>({id:4,title:"Check release",lead_id:"dev-1",category:"Task",browser:prompt,
-      status:"running",updated_at:now});
-    handlers.briefing=()=>({items:[card()],threads:[],retired:[]});
-    handlers.browser=()=>{
-      prompt=prompt.kind==="browser_origin_access"?{origin:"https://docs.example.invalid",
-        ticket:"b".repeat(64),kind:"browser_authentication",stage:"pending",
-        fields:{email:{kind:"email",label:"Enter email",required:true},code:{kind:"code",label:"Confirm code",required:true}},
-        options:{mail:{label:"Email code",fields:["email"]},auth:{label:"Verification",fields:["code"]}}}:null;
-      return {accepted:true};
-    };
-    await open("/#activity");
-    const button=text=>p.getByRole("button",{name:text,exact:true});
-    await button("Review website").click();
-    assert.match(await p.textContent(".site-request"),/Alex Reed.*docs\.example\.invalid/);
-    await button("Later").click();
-    assert.equal(posts.length,0);
-    await button("Review website").click();await button("Allow site").click();
-    await button("Review sign-in").click();
-    assert.deepEqual(posts,[{op:"browser",body:{job:4,ticket:"a".repeat(64),decision:"approve"}}]);
-    await p.selectOption(".site-request select","mail");
-    await p.fill(".site-request input","test@example.invalid");
-    await p.selectOption(".site-request select","auth");
-    assert.equal(await p.inputValue(".site-request input"),"");
-    await p.fill(".site-request input","only-to-provider");
-    await p.clock.fastForward(5400);
-    assert.equal(await p.inputValue(".site-request input"),"only-to-provider");
-    assert.equal(await p.evaluate(()=>document.querySelector(".site-request").scrollWidth<=document.querySelector(".site-request").clientWidth),true);
-    await button("Sign in").click();
-    await p.waitForSelector(".site-request",{state:"detached"});
-    await p.waitForSelector("#initiatives button:has-text('Review sign-in')",{state:"detached"});
-    assert.deepEqual(posts[1],{op:"browser",body:{job:4,ticket:"b".repeat(64),decision:"submit",
-      method:"auth",fields:{code:"only-to-provider"}}});
-    assert.equal(posts.length,2);
-    assert.ok(!(await p.content()).includes("only-to-provider"));
-  });
-}
+for(const width of [320,1180])test("Retired hosted browser requests remain inert on historical tasks at "+width,async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width});
+  user.briefing=true;
+  const browser={origin:"https://docs.example.invalid",ticket:"a".repeat(64),kind:"browser_authentication",
+    stage:"pending",fields:{code:{kind:"code",label:"Confirm code",required:true}},
+    options:{auth:{label:"Verification",fields:["code"]}}};
+  handlers.briefing=()=>({items:[{id:4,title:"Check release",lead_id:"dev-1",category:"Task",
+    browser,status:"running",updated_at:now}],threads:[],retired:[]});
+  await open("/#activity");await p.getByText("Check release",{exact:true}).waitFor();
+  assert.equal(await p.getByRole("button",{name:/Review website|Review sign-in|Allow site/}).count(),0);
+  assert.equal(await p.locator(".site-request").count(),0);
+  assert.deepEqual(posts,[]);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
 
 for(const width of [320,1180])test("Unconfirmed credit requests stay editable and unsent at "+width,async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width});
@@ -5188,7 +4592,8 @@ for(const source of ["experiments","community"])test("Work renewal warns before 
 for(const width of [320,1170]){
   test("Storyboard renewal guards drafts and returns to Work without approving at "+width,async t=>{
     const {p,open,user,handlers,posts,media}=await storyboardPage(t,width);
-    user.fresh_until=now-1;
+    hostingFixture(handlers);
+    handlers.assembly=()=>({...activeAssembly,access:{...accessView}});
     handlers.storyboard=body=>{
       assert.equal(body.action,"approve");
       if(user.fresh_until<now)return {status:428,error:"Sign in again."};
@@ -5196,17 +4601,21 @@ for(const width of [320,1170]){
     };
     handlers.login=()=>{user.fresh_until=now+300;return user;};
     const project=p.locator('#activity #initiatives article[data-key="Project-'+media.project_id+'"] > details > summary');
-    await open("/#settings",{host:true});await p.fill("#goal","Unsent project direction");
-    await p.click("[data-view=activity]");await project.click();
+    await open("/#settings");await p.click("#hosting > summary");
+    await p.fill("#shared-goal","Unsent project direction");
+    let dialog=p.waitForEvent("dialog"), click=p.click("[data-view=activity]");
+    let warning=await dialog;assert.match(warning.message(),/unsaved edits/i);await warning.dismiss();await click;
+    await p.waitForURL("**/#settings");
+    assert.equal(await p.inputValue("#shared-goal"),"Unsent project direction");
+    dialog=p.waitForEvent("dialog");click=p.click("[data-view=activity]");
+    await (await dialog).accept();await click;await p.waitForURL("**/#activity");
+    user.fresh_until=now-1;await project.click();
     p.once("dialog",d=>d.accept());await p.getByText("Review rights and claims").click();
     const renew=p.locator(".storyboard").getByRole("link",{name:"Confirm with Google"});
     await renew.waitFor();
     assert.equal(await p.locator('a[href*="confirm=1"]:visible').count(),1);
-    let warning;
-    p.once("dialog",d=>{warning=d.message();return d.dismiss();});await renew.click();
-    assert.match(warning,/unsaved edits/);assert.equal(await p.inputValue("#goal"),"Unsent project direction");
-    assert.equal(p.url(),origin+"/#activity");assert.equal(posts.length,1);
-    p.once("dialog",d=>d.accept());await renew.click();
+    assert.equal(posts.length,1);
+    await renew.click();
     await p.waitForSelector("#google button");assert.equal(p.url(),origin+"/signin.html?confirm=1#activity");
     await p.click("#google button");await project.waitFor();
     assert.equal(p.url(),origin+"/#activity");
@@ -5328,42 +4737,20 @@ function silence(){
   return {name:"quiet.wav",mimeType:"audio/wav",buffer:raw};
 }
 
-for(const [width,video] of [[320,false],[390,true],[1180,false]])test("Native recording opt-in, timeline and reset at "+width,async t=>{
+// Prior recorded analysis stays readable, but there is no new central native-audio
+// or model upload authority. The fixture represents a sealed historical receipt.
+for(const [width,video] of [[320,false],[390,true],[1180,false]])test("Historical recording receipt, timeline and local playback at "+width,async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width});
   user.direct_model="gpt-6.3-astra";
-  const files=new Map(),rows=[];
-  handlers.messages=member=>({member,items:rows});
-  handlers.upload=entry=>{files.set(entry.id,entry);return {ok:true};};
-  handlers.media=entry=>({data:files.get(entry.id)[entry.part===-1?"preview":"data"]});
-  handlers.message=entry=>{
-    const {id,mime,size}=files.get(entry.media[0]);
-    const info=video?{state:"sampled",duration:0.5,has_audio:true,samples:[{frames:[.05,.3],count:2,audio_start:null}],
-      gaps:1,cleanup:"expiry_requested"}:{state:"audio_sent"};
-    rows.push({id:8,body:entry.body,member_id:"owner",created_at:now,
-      media:[{id,mime,size,analysis:[{...info,actor:"eng"}]}]});
-    return {event_id:8};
-  };
+  handlers.snapshot().members[1].independent=true;
+  const info=video?{state:"sampled",duration:0.5,has_audio:true,samples:[{frames:[.05,.3],count:2,audio_start:null}],
+    gaps:1,cleanup:"expiry_requested"}:{state:"audio_sent"};
+  const wav=silence().buffer,id="a".repeat(32);
+  handlers.messages=member=>({member,media_previews:member==="eng",items:[{id:8,body:"Earlier recorded lesson",member_id:"owner",created_at:now,
+    media:[{id,mime:video?"video/webm":"audio/wav",size:wav.length,analysis:[{...info,actor:"eng"}]}]}]});
+  handlers.media=body=>({data:body.part===-1?"":wav.toString("base64")});
   await open();await p.click("#branches button");
-  if(await p.isVisible("#direct-mode"))await p.uncheck("#direct-now");
-  if(video)await pasteMedia(p,true);
-  else await p.setInputFiles("#files",silence());
-  const toggle=p.locator(".analyze input");
-  await toggle.waitFor();assert.equal(await toggle.isChecked(),false);
-  p.once("dialog",d=>d.dismiss());await toggle.click();
-  assert.equal(await toggle.isChecked(),false);
-  let warning;
-  p.once("dialog",d=>{warning=d.message();return d.accept();});
-  await toggle.click();assert.equal(await toggle.isChecked(),true);
-  assert.match(warning,/token costs/);
-  if(video)assert.match(warning,/1-hour file expiry/);
-  await p.fill("#draft","Where is the marker?");
-  await p.click("#post");
   await p.locator(".analysis summary").click();
-  assert.equal(posts.filter(x=>x.op==="message").length,1);
-  const request=posts.find(x=>x.op==="message").body;
-  assert.equal(request.analyze,user.direct_model);
-  assert.ok(!request.direct);
-  assert.equal(request.media.length,1);
   if(video){
     assert.match(await p.textContent(".analysis summary"),/check deletion/);
     await p.getByText(/0.5s · audio track/).waitFor();
@@ -5371,17 +4758,16 @@ for(const [width,video] of [[320,false],[390,true],[1180,false]])test("Native re
     await p.getByText(/No audio confirmed/).waitFor();
     await p.getByText(/Deletion unconfirmed/).waitFor();
   }else{
-    assert.equal(files.get(request.media[0]).preview,"");
-    assert.equal(posts.filter(x=>x.op==="media").length,0);
     await p.getByText(/Audio sent inline/).waitFor();
     await p.click(".preview.audio-file");
     await p.waitForSelector(".chat-file audio");
     await p.waitForFunction(()=>document.querySelector(".chat-file audio")?.readyState>0);
-    assert.equal(posts.filter(x=>x.op==="media").length,1);
+    assert.equal(posts.filter(x=>x.op==="media"&&x.body.part===0).length,1);
   }
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  await p.setInputFiles("#files",silence());
-  assert.equal(await toggle.isChecked(),false);
+  await p.setInputFiles("#files",silence());await p.waitForSelector("#receipt:has-text('visual previews only')");
+  assert.equal(await p.locator(".analyze input").count(),0);
+  assert.ok(posts.every(x=>x.op==="media"));
 });
 
 test("Native recording shows a refused recipient beside a completed group analysis",async t=>{
@@ -5402,410 +4788,36 @@ test("Native recording shows a refused recipient beside a completed group analys
   assert.equal(posts.filter(r=>["media","group-message"].includes(r.op)).length,0);
 });
 
-test("Recording stays private unless the owner chooses the original on this exact message",async t=>{
-  const {p,open,handlers,posts,user}=await portal(t);
-  user.direct_model="gpt-6.3-astra";
+test("A current visual preview never grants central original analysis",async t=>{
+  const {p,handlers,posts}=await previewDM(t);
   handlers.message=()=>({event_id:6});handlers.upload=()=>({ok:true});
-  await open();await p.click("#branches button");
-  if(await p.isVisible("#direct-mode"))await p.uncheck("#direct-now");
-  await p.setInputFiles("#files",silence());
-  p.once("dialog",d=>d.accept());await p.click(".analyze input");
-  await p.setInputFiles("#files",silence());
+  await pasteMedia(p,true);await p.waitForSelector(".thumb img[src]");
+  await pasteMedia(p);await p.locator(".thumb img[src]").nth(1).waitFor();
   assert.equal(await p.locator(".analyze").count(),0);
   await p.locator(".thumb .remove").last().click();
-  assert.equal(await p.isChecked(".analyze input"),false);
-  await p.click("#post");
-  await p.waitForSelector("#attachments",{state:"hidden"});
-  assert.ok(!Object.hasOwn(posts.find(x=>x.op==="message").body,"analyze"));
+  await p.click("#post");await p.waitForSelector("#attachments",{state:"hidden"});
+  const message=posts.find(x=>x.op==="message").body;
+  assert.equal(message.media.length,1);assert.equal(message.analyze,undefined);
 });
 
-test("Native recording consent expires when the group audience changes",async t=>{
+test("Current visual preview consent expires when the group audience changes",async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width:390});
-  user.briefing=true;
+  user.briefing=user.channel_previews=true;
   user.direct_model="gpt-6.3-astra";
   let revision=2;
   handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Launch",preview:"Notes",created_at:now}],retired:[]});
   handlers.conversation=thread=>({thread,group:{id:4,revision,members:revision===2?["eng"]:["eng","dev-1"]},items:[]});
   handlers.upload=()=>({ok:true});handlers["group-message"]=()=>({id:6});
-  await open("/#activity");await p.click("#conversations button");await p.fill("#draft","Listen here.");
-  await p.setInputFiles("#files",silence());
-  p.once("dialog",d=>d.accept());await p.click(".analyze input");
-  assert.equal(await p.isChecked(".analyze input"),true);
+  await open("/#activity");await p.click("#conversations button");await p.fill("#draft","Review this.");
+  await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  assert.equal(await p.locator(".analyze input").count(),0);
   revision=3;await p.clock.fastForward(4000);await p.waitForSelector("#audience");
-  assert.equal(await p.isDisabled("#post"),true);
+  assert.equal(await p.isDisabled("#post"),true);assert.deepEqual(posts,[]);
   p.once("dialog",d=>d.accept());await p.click("#audience");
-  assert.equal(await p.isChecked(".analyze input"),false);
-  assert.match(await p.textContent("#receipt"),/analysis reset/);
   await p.click("#post");await p.waitForSelector("#receipt:has-text('Saved')");
   const request=posts.find(x=>x.op==="group-message");
-  assert.equal(request.body.revision,3);
-  assert.equal(request.body.analyze,undefined);
-});
-
-for(const width of [320,1180])test("Departments · only eligible hosted teams get optional limits at "+width,async t=>{
-  const {p,config,handlers,posts,open}=await portal(t,{width});
-  const custom="環境調査 & 水質研究";
-  const teams=Object.fromEntries([custom,"__proto__","constructor","toString"].map(key=>
-    [key,{can_set:true,reserved:0,remaining:0,models:{}}]));
-  teams["Former team"]={can_set:false,reserved:75,remaining:0,models:{trial:{unknown:1}}};
-  const plan=config.sessions={revision:2,daily:0,reserved:75,teams,department_revision:"first"};
-  handlers.sessions=body=>{
-    Object.assign(plan,{daily:body.daily,revision:body.revision+1,team_caps:body.team_caps||{}});
-    teams[custom].remaining=body.team_caps?.[custom]||0;
-    teams.__proto__.remaining=body.team_caps?.__proto__||0;
-    return body.daily?"drop":plan;
-  };
-  await open("/#settings",{host:true});await p.click("#managed-details");
-  await p.fill("#managed-budget","5");await p.click("#managed-cap-summary");
-  const field=key=>p.locator("#managed-fields").getByLabel(key,{exact:true});
-  assert.equal(await field("Former team").count(),0);
-  assert.equal(await field(custom).getAttribute("placeholder"),"Off");
-  assert.equal(await field("Engineering").getAttribute("placeholder"),"Shared");
-  await field(custom).fill("5.01");assert.ok(await p.isDisabled("#managed-enable"));
-  await field(custom).fill("2.75");await field("__proto__").fill("1");await field("constructor").fill("0");
-  let prompt;
-  p.once("dialog",d=>{prompt=d.message();return d.accept();});
-  await p.click("#managed-enable");await p.waitForSelector("#managed-disable");
-  assert.ok(prompt.includes(custom+" · $2.75")&&prompt.includes("__proto__ · $1.00")&&prompt.includes("constructor · $0.00"));
-  assert.deepEqual(posts[0].body.team_caps,{[custom]:275,["__proto__"]:100,constructor:0});
-  assert.equal(posts[0].body.department_revision,"first");
-  assert.match(await p.innerText("#alert"),/saved session allowance matches/);
-  await p.click("#managed-breakdown summary");
-  const totals=await p.innerText("#managed-totals");
-  assert.match(totals,/__proto__ · \$1.00 limit.*\$1.00 available/);
-  assert.match(totals,/constructor · \$0.00 limit/);
-  assert.match(totals,/toString · Off/);
-  assert.match(totals,/Former team · Off.*\$0.75 reserved.*No new sessions/);
-  assert.match(await p.innerText("#managed-reserve"),/1 unconfirmed cost/);
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  await p.click("#managed-disable");await p.waitForSelector("#managed-enable");
-  assert.equal(await field(custom).inputValue(),"");
-  assert.match(await p.innerText("#managed-totals"),/Former team · Off.*\$0.75 reserved/);
-  assert.equal(posts.length,2);
-});
-
-test("Departments · recheck limits after leadership changes and retain the original reservations",async t=>{
-  const {p,config,handlers,posts,open}=await portal(t,{width:320});
-  const row={can_set:true,reserved:0,remaining:0},plan=config.sessions={
-    revision:1,daily:0,reserved:0,teams:{Ecology:row},department_revision:"prior"};
-  handlers.sessions=body=>{
-    Object.assign(plan,{revision:2,daily:body.daily,team_caps:body.team_caps,reserved:50,department_revision:"next"});
-    Object.assign(row,{stale:true,reserved:50});
-    return "drop";
-  };
-  await open("/#settings",{host:true});await p.click("#managed-details");
-  await p.fill("#managed-budget","5");await p.click("#managed-cap-summary");
-  const field=p.getByLabel("Ecology",{exact:true});
-  await p.fill("#managed-cap-engineering","1");await field.fill("3");
-  plan.department_revision="current";await p.clock.fastForward(5100);
-  await p.waitForSelector("#managed-departments-changed");assert.equal(await field.inputValue(),"");
-  assert.equal(await p.inputValue("#managed-cap-engineering"),"1");
-  await field.fill("2");p.once("dialog",d=>d.accept());await p.click("#managed-enable");
-  await p.waitForSelector("#managed-disable");await p.click("#managed-breakdown summary");
-  assert.equal(posts[0].body.department_revision,"current");
-  assert.match(await p.innerText("#alert"),/session allowance changed/);
-  assert.match(await p.innerText("#managed-totals"),/Ecology.*\$2.00 limit.*\$0.50 reserved.*\$0.00 available.*Review the new team/);
-  assert.equal(await field.inputValue(),"");assert.equal(posts.length,1);
-});
-
-test("Departments · a returning team starts blank, other team limits keep their drafts",async t=>{
-  const {p,config,handlers,posts,open}=await portal(t);
-  const teams={Ecology:{can_set:true},Outreach:{can_set:true}};
-  const plan=config.sessions={revision:1,daily:0,reserved:0,teams};
-  handlers.sessions=body=>{
-    Object.assign(plan,{daily:body.daily,revision:2,team_caps:{}});
-    return "drop";
-  };
-  await open("/#settings",{host:true});await p.click("#managed-details");
-  await p.fill("#managed-budget","5");await p.click("#managed-cap-summary");
-  const ecology=p.getByLabel("Ecology",{exact:true}),outreach=p.getByLabel("Outreach",{exact:true});
-  await ecology.fill("3");await outreach.fill("0");
-  teams.Ecology.can_set=false;await p.clock.fastForward(5100);await ecology.waitFor({state:"detached"});
-  teams.Ecology.can_set=true;await p.clock.fastForward(5100);await ecology.waitFor();
-  assert.equal(await ecology.inputValue(),"");assert.equal(await outreach.inputValue(),"0");
-  p.once("dialog",d=>d.accept());await p.click("#managed-enable");await p.waitForSelector("#managed-disable");
-  assert.deepEqual(posts[0].body.team_caps,{Outreach:0});
-  assert.match(await p.innerText("#alert"),/session allowance changed/);
-  assert.equal(posts.length,1);
-});
-
-for(const width of [320,1180])test("Team session caps keep zero and shared balances distinct at "+width,async t=>{
-  const {p,config,handlers,posts,open}=await portal(t,{width});
-  config.sessions={revision:4,daily:0,reserved:0,active:0,team_caps:{},teams:{}};
-  handlers.sessions=body=>{
-    config.sessions={revision:body.revision+1,daily:body.daily,active:0,reserved:175,
-      team_caps:body.team_caps||{},teams:{
-        engineering:{reserved:175,remaining:body.daily?75:0,models:{
-          "test-model":{reported:0,unknown:1,inputs:135,outputs:0,usage_unknown:1}}},
-        marketing:{reserved:0,remaining:0,models:{}},
-        studio:{reserved:0,remaining:body.daily?400:0,models:{}}}};
-    return config.sessions;
-  };
-  await open("/#settings",{host:true});await p.click("#managed > summary");
-  await p.fill("#managed-budget","5.75");await p.click("#managed-cap-summary");
-  assert.equal(await p.locator("#managed-fields input").count(),5);
-  for(const value of ["5.76","-1","2.345","1e2"," "]){
-    await p.fill("#managed-cap-engineering",value);
-    assert.ok(await p.isDisabled("#managed-enable"));
-    assert.ok(await p.isVisible("#managed-cap-error"));
-  }
-  await p.fill("#managed-cap-engineering","2.5");
-  await p.fill("#managed-cap-marketing","0");
-  assert.equal(posts.length,0);
-  await p.click("#managed-cap-summary");
-  assert.match(await p.textContent("#managed-cap-summary"),/2/);
-  let prompt;
-  p.once("dialog",dialog=>{prompt=dialog.message();return dialog.accept();});
-  await p.click("#managed-enable");
-  await p.waitForSelector("#managed-disable");
-  assert.match(prompt,/Engineering · \$2\.50\nMarketing · \$0\.00/);
-  assert.deepEqual(posts[0],{op:"sessions",body:{model:config.model,key_revision:3,revision:4,
-    daily:575,team_caps:{engineering:250,marketing:0},confirm_spend:true}});
-  await p.click("#managed-breakdown summary");
-  const lines=await p.textContent("#managed-totals");
-  assert.match(lines,/Engineering.*\$2.50 limit.*\$1.75 reserved.*\$0.75 available/);
-  assert.match(lines,/test-model.*\$0.00 reported.*1 unconfirmed.*135 input tokens.*0 output tokens/);
-  assert.match(lines,/Marketing.*\$0.00 limit/);
-  assert.match(lines,/Studio.*Shared.*\$4.00 available/);
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  await p.click("#managed-disable");await p.waitForSelector("#managed-enable");
-  assert.deepEqual(posts[1],{op:"sessions",body:{revision:5,daily:0}});
-  assert.equal(await p.inputValue("#managed-budget"),"");
-  assert.equal(await p.inputValue("#managed-cap-marketing"),"0.00");
-  assert.match(await p.textContent("#managed-totals"),/\$1.75 reserved/);
-  assert.equal(posts.length,2);
-});
-
-function extraModels(){
-  return {revision:"a".repeat(64),active:[],choices:[
-    {id:"openai:test-plus",provider:"openai",model:"test-plus",sectors:["engineering"],
-     actors:[],efforts:["low","medium","high","xhigh"],member:true},
-    {id:"lab:private-check",provider:"lab",model:"private-check",sectors:[],
-     actors:["dev-1"],efforts:["low","medium"],member:false}
-  ]};
-}
-
-for(const width of [320,1180])test("Primary model consent names the recipient and data at "+width,async t=>{
-  const {p,open,config,posts}=await routed(t,{width});
-  const spec=config.inference_routes=extraModels();
-  spec.choices.push({...spec.choices[1],id:"anthropic:test",provider:"anthropic",
-    model:"test",private:true,primary:true,initial:true});
-  spec.choices.push({...spec.choices[1],id:"llama:test",provider:"llama",
-    model:"test",private:true,primary:true});
-  await open("/#settings",{host:true});
-  await p.click("#model-options summary");
-  const panel=p.locator("#model-options");
-  for(const name of [/Anthropic.*Alex Reed.*Primary from first turn.*private messages/,
-                     /Local llama.cpp.*Alex Reed.*Optional primary.*private messages/]){
-    const box=panel.getByRole("checkbox",{name});
-    assert.equal(await box.isChecked(),false);
-    await box.check();
-  }
-  assert.equal(await panel.locator("input:checked").count(),2);
-  assert.equal(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
-  assert.equal(posts.length,0);
-});
-
-test("Extra model options separate proposals from current grants",async()=>{
-  const {modelOptions}=await import("../portal/access.js");
-  const spec=extraModels(), config={enabled:true,authorized:true,inference_routes:spec};
-  assert.deepEqual(modelOptions({}),[]);
-  assert.deepEqual(modelOptions(config),[]);
-  spec.active=["removed:archive",spec.choices[1].id];
-  assert.deepEqual(modelOptions(config),[spec.choices[1]]);
-  assert.deepEqual(modelOptions({...config,authorized:false}),[]);
-  assert.deepEqual(modelOptions({...config,enabled:false}),spec.choices);
-  assert.deepEqual(modelOptions({...config,inference_routes:{...spec,revision:""}}),[]);
-  assert.deepEqual(modelOptions({...config,inference_routes:{...spec,choices:[]}}),[]);
-});
-
-for(const width of [320,390,1180])test("Extra models require opt-in and stop clears the grant at "+width,async t=>{
-  const {p,open,config,posts,handlers}=await routed(t,{width});
-  const spec=config.inference_routes=extraModels();
-  config.staffing=false;
-  handlers.control=body=>{
-    config.enabled=config.authorized=body.action==="start";
-    config.version++;
-    spec.active=body.inference_routes?.routes||[];
-    return {ok:true};
-  };
-  await open("/#settings",{host:true});
-  assert.equal(await p.isVisible("#model-choices"),false);
-  await p.click("#model-options summary");
-  const panel=p.locator("#model-options");
-  const check=panel.getByRole("checkbox",{name:/lab.*private-check.*Alex Reed.*Private checks only/});
-  const plus=panel.getByRole("checkbox",{name:/OpenAI.*test-plus.*Engineering.*reviewed upgrades/});
-  assert.equal(await panel.locator(":checked").count(),0);
-  assert.equal(await plus.isVisible(),true);
-  assert.equal(await panel.evaluate(e=>e.scrollWidth<=e.clientWidth),true);
-  await p.fill("#goal","Review notes");
-  await p.fill("#limit","25");
-  await p.check("#confirm");
-  await check.check();
-  assert.equal(await p.isChecked("#confirm"),false);
-  assert.equal(await p.textContent("#model-state"),"1 selected");
-  await p.check("#confirm");
-  await plus.check();
-  await plus.uncheck();
-  assert.equal(await p.isChecked("#confirm"),false);
-  await p.click("#go");
-  assert.deepEqual(posts,[]);
-  await p.check("#confirm");
-  const poll=p.waitForResponse(r=>r.url().includes("op=settings"));
-  await p.clock.fastForward(5100);await (await poll).finished();
-  assert.equal(await check.isChecked(),true);
-  assert.equal(await p.isChecked("#confirm"),true);
-  await p.click("#go");
-  await p.waitForSelector("#stop:enabled");
-  assert.equal(await p.textContent("#model-state"),"1 active");
-  assert.equal(await panel.locator("input").count(),0);
-  assert.match(await panel.textContent(),/private-check/);
-  assert.doesNotMatch(await panel.textContent(),/test-plus/);
-  assert.deepEqual(posts,[{op:"control",body:{action:"start",request_id:posts[0].body.request_id,
-    version:7,model:"test-model",key_revision:3,confirm_spend:true,goal:"Review notes",budget:25,
-    staffing:false,concurrency:2,inference_routes:{revision:spec.revision,routes:["lab:private-check"]}}}]);
-  await p.click("#stop");
-  await p.waitForSelector("#go:enabled");
-  assert.equal(await panel.locator("input").count(),2);
-  assert.equal(await panel.locator(":checked").count(),0);
-  assert.equal(await p.isChecked("#confirm"),false);
-  assert.deepEqual(posts[1],{op:"control",body:{action:"stop",request_id:posts[1].body.request_id,version:8}});
-  await p.fill("#goal","Review notes");
-  await p.fill("#limit","25");
-  await p.check("#confirm");
-  await p.click("#go");
-  await p.waitForSelector("#stop:enabled");
-  assert.equal(await panel.isVisible(),false);
-  assert.equal(posts.length,3);
-  assert.equal("inference_routes" in posts[2].body,false);
-  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-});
-
-test("Extra models are absent by default and a changed catalog clears both draft choices and consent",async t=>{
-  const {p,open,config,posts,handlers}=await routed(t,{width:390});
-  await open("/#settings",{host:true});
-  assert.equal(await p.isVisible("#model-options"),false);
-  await p.fill("#goal","Keep this direction");
-  await p.fill("#limit","9");
-  await p.check("#confirm");
-  const spec=config.inference_routes=extraModels();
-  await p.clock.fastForward(5100);
-  await p.click("#model-options summary");
-  assert.equal(await p.isChecked("#confirm"),false);
-  const choices=p.locator("#model-choices input");
-  await choices.first().check();
-  await choices.last().check();
-  await p.check("#confirm");
-  handlers.control=()=>{
-    spec.revision="b".repeat(64);
-    return {status:409,error:"Review the updated model choices."};
-  };
-  await p.click("#go");
-  await p.waitForSelector("#go:enabled");
-  assert.equal(posts.length,1);
-  assert.deepEqual(posts[0].body.inference_routes,{revision:"a".repeat(64),routes:spec.choices.map(r=>r.id)});
-  assert.equal(await p.isChecked("#confirm"),false);
-  assert.equal(await p.locator("#model-choices :checked").count(),0);
-  assert.equal(await p.inputValue("#limit"),"9");
-  assert.equal(await p.inputValue("#goal"),"Keep this direction");
-  await choices.last().check();
-  await p.check("#confirm");
-  handlers["save-key"]({slot:"engineering",value:key+"1111"});
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#model:has-text('2 keys saved')");
-  assert.equal(await p.isChecked("#confirm"),false);
-  assert.equal(await p.locator("#model-choices :checked").count(),0);
-  await choices.first().check();
-  await p.check("#confirm");
-  delete config.inference_routes;
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#model-options",{state:"hidden"});
-  assert.equal(await p.isChecked("#confirm"),false);
-  assert.equal(await choices.count(),0);
-  assert.equal(posts.length,1);
-});
-
-test("Extra models survive a lost Start acknowledgement but cannot repeat a request by polling",async t=>{
-  const {p,open,config,posts,handlers}=await portal(t);
-  const spec=config.inference_routes=extraModels();
-  handlers.control=()=>"drop";
-  await open("/#settings",{host:true});
-  await p.click("#model-options summary");
-  await p.fill("#goal","Check pricing");
-  await p.fill("#limit","20");
-  await p.check("#model-choices input:first-child[value='openai:test-plus']");
-  await p.check("#confirm");
-  await p.click("#go");
-  await p.waitForSelector("#alert");
-  await p.waitForSelector("#go:enabled");
-  await p.clock.fastForward(5100);
-  assert.equal(posts.length,1);
-  assert.equal(await p.textContent("#model-state"),"1 selected");
-  handlers.control=body=>{
-    config.enabled=config.authorized=true;
-    config.version++;
-    spec.active=body.inference_routes.routes;
-    return {ok:true};
-  };
-  await p.click("#go");
-  await p.waitForSelector("#stop:enabled");
-  assert.deepEqual(posts,[posts[0],posts[0]]);
-  assert.equal(await p.textContent("#model-state"),"1 active");
-});
-
-for(const matches of [true,false])test("Lost Start checks the actual grant, matching = "+matches,async t=>{
-  const {p,open,config,posts,handlers}=await portal(t);
-  const spec=config.inference_routes=extraModels();
-  handlers.control=body=>{
-    Object.assign(config,{enabled:true,authorized:true,version:body.version+1,goal:body.goal,budget:body.budget});
-    spec.active=[spec.choices[matches?0:1].id];
-    return "drop";
-  };
-  await open("/#settings",{host:true});
-  await p.click("#model-options summary");
-  await p.fill("#goal","Check pricing");
-  await p.fill("#limit","20");
-  await p.check("#model-choices input[value='openai:test-plus']");
-  await p.check("#confirm");
-  await p.click("#go");
-  await p.waitForSelector("#stop:enabled");
-  assert.match(await p.textContent("#alert"),matches?/enabled with the settings you selected/:/different settings/);
-  await p.clock.fastForward(11000);
-  assert.equal(posts.length,1);
-  assert.equal(await p.inputValue("#goal"),"Check pricing");
-});
-
-test("Extra model drafts expire on stale settings or authentication and never appear for viewers",async t=>{
-  const {p,open,config,user,posts,handlers}=await portal(t);
-  config.inference_routes=extraModels();
-  await open("/#settings",{host:true});
-  await p.click("#model-options summary");
-  const choices=p.locator("#model-choices input");
-  await choices.first().check();
-  await p.check("#confirm");
-  handlers.settings=()=>"drop";
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#model-options",{state:"hidden"});
-  assert.equal(await p.isChecked("#confirm"),false);
-  assert.equal(await p.isDisabled("#go"),true);
-  handlers.settings=()=>config;
-  await p.clock.fastForward(5100);
-  await p.click("#model-options summary");
-  assert.equal(await p.locator("#model-choices :checked").count(),0);
-  await choices.last().check();
-  await p.check("#confirm");
-  user.fresh_until=now;
-  await p.clock.fastForward(5100);
-  await p.waitForSelector("#reauth");
-  assert.equal(await choices.last().isDisabled(),true);
-  assert.equal(await choices.last().isChecked(),false);
-  assert.equal(await p.isChecked("#confirm"),false);
-  assert.deepEqual(posts,[]);
-  const viewer=await portal(t,{role:"viewer"});
-  viewer.config.inference_routes=extraModels();
-  await viewer.open("/#settings");
-  assert.equal(await viewer.p.isVisible("#model-options"),false);
-  assert.equal(viewer.reads.includes("settings"),false);
+  assert.equal(request.body.revision,3);assert.equal(request.body.analyze,undefined);
+  assert.equal(request.body.share_previews,true);
 });
 
 for(const width of [320,1180])test("Storyboard hold clearance and reassigned correction at "+width,async t=>{
@@ -5847,203 +4859,25 @@ for(const width of [320,1180])test("Storyboard hold clearance and reassigned cor
   assert.deepEqual(posts.map(row=>row.body.action),["hold","release"]);
 });
 
-for(const width of [320,1180])test("Saved allowance survives team Stop and exposes uncertain cost at "+width,async t=>{
-  const {p,config,handlers,user,open,posts}=await portal(t,{width});
-  config.sessions={revision:8,daily:500,reserved:210,active:0,teams:{
-    studio:{reserved:210,remaining:290,reported:null,unknown:1,models:{"example":{unknown:1}}}
-  }};
-  handlers.sessions=body=>{
-    config.sessions={...config.sessions,revision:9,daily:body.daily};
-    return config.sessions;
-  };
-  await open("/#settings",{host:true});
-  const panel=p.locator("#managed");
-  assert.equal(await panel.getAttribute("open"),null);
-  assert.equal(await p.textContent("#managed-state"),"Allowance saved");
-  assert.match(await p.innerText("#managed-status"),/\$5\.00 per rolling 24 hours.*Host stopped/);
-  assert.match(await p.innerText("#managed-reserve"),/\$2\.10 reserved · 1 unconfirmed cost/);
-  assert.ok(await p.isVisible("#managed-disable"));
-  assert.ok(await p.isHidden("#managed-form"));
-  config.enabled=true;config.authorized=true;config.version++;
-  await p.clock.fastForward(6000);
-  await p.getByText(/Members decide when to request/).waitFor();
-  config.sessions.model="old-model";config.version++;
-  await p.clock.fastForward(6000);
-  await p.getByText(/Model changed.*Stop managed sessions.*new model/).waitFor();
-  assert.ok(await p.isEnabled("#managed-disable"));
-  config.sessions.model=config.model;config.version++;
-  assert.equal(posts.length,0);
-  config.sessions.reserved=575;
-  config.sessions.teams.studio.reserved=575;
-  await p.clock.fastForward(6000);
-  await p.getByText(/Above allowance/).waitFor();
-  assert.match(await p.innerText("#managed-status"),/fully reserved/);
-  config.enabled=false;config.authorized=false;config.version++;
-  config.worker_online=false;user.fresh_until=now-1;
-  await p.clock.fastForward(6000);
-  await p.getByText(/Host stopped. Applies on the next start/).waitFor();
-  assert.equal(posts.length,0);
-  assert.ok(await p.isEnabled("#managed-disable"));
-  await p.click("#managed-disable");
-  await p.locator("#managed-state").getByText("Off",{exact:true}).waitFor();
-  assert.deepEqual(posts,[{op:"sessions",body:{daily:0,revision:8}}]);
-  assert.match(await p.innerText("#managed-reserve"),/\$5\.75 reserved · 1 unconfirmed cost/);
-  assert.equal(await panel.getAttribute("open"),null);
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-});
-
-test("A different team cap does not confirm a lost allowance update",async t=>{
-  const {p,config,open,handlers,posts}=await portal(t,{width:320});
-  config.sessions={revision:3,daily:0,reserved:0,active:0,teams:{}};
-  handlers.sessions=body=>{
-    Object.assign(config.sessions,{revision:4,daily:body.daily,team_caps:{marketing:1}});
-    return "drop";
-  };
-  await open("/#settings",{host:true});await p.click("#managed-details");
-  await p.fill("#managed-budget","3");await p.click("#managed-cap-summary");
-  await p.fill("#managed-cap-marketing","0");
-  p.once("dialog",d=>d.accept());await p.click("#managed-enable");
-  await p.waitForSelector("#managed-disable");
-  assert.equal(posts[0].body.team_caps.marketing,0);
-  assert.match(await p.innerText("#alert"),/session allowance changed/);
-});
-
-test("Managed allowance keeps fresh owner, key and heartbeat gates without per-task prompts",async t=>{
-  const {p,config,user,open,handlers,posts}=await portal(t,{width:390});
-  config.sessions={revision:0,daily:0,reserved:0,active:0,teams:{}};
-  user.fresh_until=now-1;
-  await open("/#settings",{host:true});await p.click("#managed-details");
-  await p.fill("#managed-budget","25");
-  assert.ok(await p.isDisabled("#managed-enable"));
-  assert.match(await p.innerText("#managed-status"),/Confirm with Google/);
-  user.fresh_until=now+300;config.worker_online=false;
-  await p.clock.fastForward(6000);
-  await p.getByText(/Connect the worker to enable sessions/).waitFor();
-  assert.ok(await p.isDisabled("#managed-enable"));
-  config.worker_online=true;config.key.configured=false;
-  await p.clock.fastForward(6000);
-  await p.getByText(/Save a default key to enable sessions/).waitFor();
-  assert.ok(await p.isDisabled("#managed-enable"));
-  config.key.configured=true;
-  await p.clock.fastForward(6000);
-  await p.waitForFunction(()=>!document.querySelector("#managed-enable").disabled);
-  for(const value of ["0","0.00","0.001","-5","1e3","100000.01",""]){
-    await p.fill("#managed-budget",value);
-    assert.ok(await p.isDisabled("#managed-enable"));
-  }
-  assert.match(await p.innerText("#managed"),/Browser access and sign-ins need separate approval in Work/);
-  assert.equal(posts.length,0);
-  handlers.sessions=data=>{
-    config.sessions={...config.sessions,daily:data.daily,revision:1};
-    return "drop";
-  };
-  await p.fill("#managed-budget","0.01");
-  let prompts=0;
-  p.on("dialog",dialog=>{prompts++;return dialog.accept();});
-  await p.click("#managed-enable");
-  await p.locator("#managed-disable").waitFor();
-  await p.clock.fastForward(12000);
-  assert.equal(prompts,1);
-  assert.deepEqual(posts,[{op:"sessions",body:{daily:1,confirm_spend:true,key_revision:3,revision:0,model:config.model}}]);
-  assert.equal(await p.textContent("#managed-state"),"Allowance saved");
-  assert.match(await p.textContent("#alert"),/saved session allowance matches/);
-  assert.ok(await p.isHidden("#managed-form"));
-});
-
-test("Managed allowance keeps failed approvals off and respects exhausted team limits",async t=>{
-  const {p,config,handlers,posts,open}=await portal(t,{width:320});
-  config.sessions={revision:1,daily:0,reserved:0,teams:{}};
-  handlers.sessions=()=>{
-    config.sessions.revision=2;
-    return {status:409,error:"Review the current provider settings."};
-  };
-  await open("/#settings",{host:true});await p.click("#managed-details");
-  await p.fill("#managed-budget","12.00");
-  p.once("dialog",dialog=>dialog.accept());
-  await p.click("#managed-enable");
-  await p.getByText("Review the current provider settings.").waitFor();
-  await p.clock.fastForward(6000);
-  assert.equal(await p.textContent("#managed-state"),"Off");
-  assert.ok(await p.isHidden("#managed-disable"));
-  assert.equal(posts.length,1);
-  config.enabled=true;config.authorized=true;config.version++;
-  const teams=Object.fromEntries(["studio","engineering","community","marketing","developers"]
-    .map(team=>[team,{remaining:0,reserved:0,models:{}}]));
-  config.sessions={revision:3,daily:1200,reserved:0,teams};
-  await p.clock.fastForward(6000);
-  await p.getByText(/No team has spending room/).waitFor();
-  assert.equal(posts.length,1);
-  assert.ok(await p.isVisible("#managed-disable"));
-});
-
-for(const width of [320,1180])test("Dedicated public account setup clears tokens and preserves local-only case evidence "+width,async t=>{
-  const {p,inventory,handlers,posts}=await resourcesPage(t,{width});
-  assert.equal(await p.isVisible("#project-accounts"),false);
+for(const width of [320,1180])test("Prior public account and local-only case evidence stay visible without setup "+width,async t=>{
+  const {p,inventory,posts}=await resourcesPage(t,{width});
   inventory.public={accounts:[],posts:[],questions:[]};
   await p.click("#resource-refresh");
-  await p.click("#project-accounts > summary");
-  assert.equal(await p.locator("#project-links a").first().getAttribute("href"),"https://x.com/signup");
-  await p.click("#project-enable > summary");
-  await p.fill("#project-access","dummy-synthetic-provider");
-  await p.selectOption("#project-service","reddit");
-  assert.equal(await p.inputValue("#project-access"),"");
-  assert.equal(posts.length,0);
-  await p.click("#project-enable > summary");
-  await p.selectOption("#project-operator","eng");
-  await p.fill("#project-custodian","Sample Custodian");
-  await p.fill("#project-id","acct123");
-  await p.fill("#project-handle","StudioMember");
-  await p.fill("#project-community","Syscoin");
-  await p.fill("#project-budget","0");
-  await p.fill("#project-access","dummy-synthetic-provider");
-  await p.check("#project-approval");
-  const views={accounts:[{provider:"reddit",revision:1,state:"pending",handle:"StudioMember",custodian:"Sample Custodian",
-    account_id:"acct123",subreddit:"Syscoin",member_id:"eng",writable:0,purpose:"education",fee:0,issue:"",
-    outcomes:{accepted:0,corrections:0,uncertain:0,questions:1,answered:0,requester_confirmed:0,operations:0,fee_ceiling:0,repeated_text:0}}],
-    posts:[],questions:[{case_id:7,provider:"reddit",revision:1,status:"unanswered",draft:"",citation:"",
-       url:"https://www.reddit.com/r/syscoin/comments/tip/_/abc/"}]};
-  handlers.public=()=>views;
-  p.once("dialog",d=>d.accept());
-  await p.click("#project-save");
-  await p.waitForSelector("#project-current:has-text('pending')");
-  assert.equal(await p.inputValue("#project-access"),"");
-  assert.equal(posts.length,1);
-  assert.deepEqual(posts[0],{op:"public",body:{action:"save",provider:"reddit",revision:0,member_id:"eng",
-      custodian:"Sample Custodian",account_id:"acct123",handle:"StudioMember",purpose:"education",fee:0,
-      subreddit:"Syscoin",approved:true,writable:false,value:"dummy-synthetic-provider"}});
+  assert.ok(await p.isHidden("#project-accounts"));
+  inventory.public={accounts:[projectAccount({provider:"reddit",revision:1,state:"pending",account_id:"acct123",
+     subreddit:"Syscoin",writable:0})],posts:[],questions:[{case_id:7,provider:"reddit",account_id:"acct123",
+     revision:1,status:"unanswered",draft:"",url:"https://www.reddit.com/r/syscoin/comments/tip/_/abc/"}]};
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  assert.match(await p.innerText("#project-current"),/pending.*reddit:acct123/);
+  for(const id of ["#project-enable","#project-access","#project-budget","#project-community","#project-save"])
+    assert.equal(await p.locator(id).count(),0);
   await p.click("#project-receipts summary");
+  assert.ok(await p.isVisible("#project-receipts button:has-text('Save local answer')"));
+  await p.selectOption("#project-service","x");
+  assert.match(await p.innerText("#project-current"),/No project account connected/);
+  await p.selectOption("#project-service","reddit");
+  assert.match(await p.innerText("#project-current"),/reddit:acct123/);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-  assert.equal(await p.isVisible("#project-receipts button:has-text('Save local answer')"),true);
-  await p.click("#project-enable > summary");
-  await p.fill("#project-access","synthetic-second-credential");
-  await p.click("#project-accounts > summary");
-  await p.waitForFunction(()=>!document.querySelector("#project-access").value);
-  assert.equal(posts.length,1);
-});
-
-test("Remote work shows a temporary uncharged pause until the worker can check again",async t=>{
-  const {p,open,config,posts}=await portal(t,{width:320});
-  config.enabled=config.authorized=true;
-  config.unspent_wait={retry_at:now+3,recent:4,reason:"Hosted API request exceeded the local size limit.",member_id:"eng"};
-  await open("/#settings",{host:true});
-  await p.waitForSelector('#status:has-text("New turns paused")');
-  assert.match(await p.textContent("#status"),/size limit.*4 uncharged attempts.*Next check/);
-  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-  await p.clock.fastForward(5100);
-  await p.waitForSelector('#status:has-text("Work enabled.")');
-  assert.deepEqual(posts,[]);
-});
-
-test("Public reading ages stay with Remote work and clear with deployment opt-out",async t=>{
-  const {p,open,config,posts}=await portal(t,{width:320});
-  config.readings={summary:"Public readings · zkSYS Genesis #1,234 (20s ago) · Tanenbaum NEVM unavailable (20s ago) · GitHub 1/14 fresh, 1 failed"};
-  await open("/#settings",{host:true});
-  assert.match(await p.textContent("#heartbeat"),/online.*Genesis #1,234.*Tanenbaum NEVM unavailable.*GitHub 1\/14 fresh/);
-  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-  config.readings=null;
-  await p.clock.fastForward(5100);
-  await p.waitForFunction(()=>!document.getElementById("heartbeat").textContent.includes("Genesis"));
-  assert.match(await p.textContent("#heartbeat"),/online/);
   assert.deepEqual(posts,[]);
 });
 
@@ -6172,8 +5006,10 @@ test("Peer work · changing goals, unavailable data and retry never mix snapshot
 });
 
 async function learningPage(t,width,view,configure=()=>{}){
-  const page=await portal(t,{width}),{p,user,posts,handlers,open,reads}=page;
+  const page=await portal(t,{width}),{p,user,posts,handlers,open,reads,config}=page;
   await p.clock.pauseAt(new Date((now+2)*1000));
+  const shared_work={enabled:true,explicit:true};
+  Object.assign(config,{independent:true,founder_pending:false,shared_work});
   user.briefing=true;
   handlers.briefing=()=>({items:[],threads:[],retired:[]});
   const item={id:7,revision:2,title:"Faster first transfer",lead_id:"eng",hypothesis:"Show the fee first",
@@ -6181,18 +5017,18 @@ async function learningPage(t,width,view,configure=()=>{}){
     start:now-86400,end:now+86400,minimum:25,baseline:{numerator:2,denominator:8},
     observed:{numerator:6,denominator:10,missing:2},spend_micros:null,threshold:5,direction:"up",verified:false,stop_rule:"Stop on errors",
     cost_per_success_micros:null,reviewers:[],conflicts:[8],simulated:false};
-  const roster=handlers.snapshot().members.map(p=>({...p,simulated:false,
+  const roster=handlers.snapshot().members.map(p=>({...p,simulated:false,independent:true,
     rank:p.id==="coordinator"?"coordinator":p.id==="eng"?"manager":"staff"}));
   const data={now,roster,scope:"v1:"+"a".repeat(64),
-    actions:["draft_pr","social_read","publish","correct","rpc_rollout","service_read","service_write","service_compute"],
+    actions:["service_read","service_compute"],service_members:["eng","dev-1"],
     studies:[item,{...item,id:8,title:"Control",status:"inconclusive",reason:"Too few attempts"},
     {...item,id:9,title:"Sample exercise",simulated:true},{...item,id:10,status:"kept",title:"Saved method",
      lesson:"Make the fee visible",reviewers:[{name:"Sam",decision:"keep",reason:"Fewer retries"}]}],
-    grants:[],targets:[{action:"draft_pr",target:"studio@build-17",label:"Studio staging",minimum_micros:0}],
+    grants:[],targets:[{action:"service_read",target:"weather:service_read:"+"a".repeat(64),label:"Weather · read",minimum_micros:0}],
     outcomes:[{title:"First cohort",source:"receipt",status:"verified",detail:"Eight completions"}]};
   configure(data);
   const snapshot=handlers.snapshot;
-  handlers.snapshot=()=>({...snapshot(),members:data.roster});
+  handlers.snapshot=()=>({...snapshot(),members:data.roster,shared_work});
   handlers.learning=()=>data;
   const response=body=>{
     const result={id:body.id||3,revision:(body.revision||0)+1};
@@ -6206,7 +5042,7 @@ async function learningPage(t,width,view,configure=()=>{}){
   await open("/#"+view);await p.waitForSelector("#"+id);
   assert.equal(reads.includes("learning"),false);
   await click("#"+id+">summary");
-  await p.waitForSelector("#"+id+" .learn-item, #"+id+" button:has-text('Project accounts')");
+  await p.waitForSelector("#"+id+" .learn-item, #"+id+" p:has-text('No shared services are available')");
   assert.deepEqual(posts,[]);
   const inspect=title=>p.locator("#"+id+" summary").filter({hasText:title}).first().click();
   return {...page,item,data,click,inspect,response};
@@ -6487,28 +5323,28 @@ for(const width of [320,1180]){
     await inspect("New permission");
     const form="#permissions form ",review=form+"button";
     assert.ok(await p.isDisabled(review));assert.equal(await p.inputValue(form+"[name=actor]"),"");
-    await p.selectOption(form+"[name=actor]","eng");await p.check(form+"[name=team]");
+    await p.selectOption(form+"[name=actor]","eng");
     await p.selectOption(form+"[name=actor]","dev-1");
     assert.ok(await p.isHidden(form+"[name=team]"));assert.ok(!await p.isChecked(form+"[name=team]"));
-    await p.selectOption(form+"[name=actor]","eng");await p.check(form+"[name=team]");
+    await p.selectOption(form+"[name=actor]","eng");
     await p.selectOption(form+"[name=target]","0");await p.fill(form+"[name=limit]","2.00");
     await p.fill(form+"[name=max]","2.000001");await p.fill(form+"[name=evidence]","Two passing checks");
-    await p.fill(form+"[name=remedy]","Close draft");assert.ok(await p.isDisabled(review));
+    await p.fill(form+"[name=remedy]","Revoke read access");assert.ok(await p.isDisabled(review));
     await p.fill(form+"[name=max]","0.500001");
     const accepts=[false,true,true,true],prompts=[];
     p.on("dialog",d=>{prompts.push(d.message());return accepts.shift()?d.accept():d.dismiss()});
-    await click(review);assert.equal(posts.length,0);assert.match(prompts[0],/Sam.*team[\s\S]*studio@build-17/);
+    await click(review);assert.equal(posts.length,0);assert.match(prompts[0],/Sam[\s\S]*weather:service_read:/);
     handlers.learning_action=b=>{
       if(b.action==="grant")data.grants=[{...b,action:b.operation,id:3,status:"active",revision:1,spent_micros:0,
-        held_micros:2500,members:["dev-1","eng"],available:true}];
+        held_micros:2500,members:["eng"],available:true}];
       else Object.assign(data.grants[0],{revision:b.revision+1,status:b.action==="pause"?"paused":"revoked"});
       return response(b);
     };
     await click(review);await p.waitForSelector('#permissions .learn-message:has-text("Permission granted")');
     const first=posts[0].body;
-    assert.deepEqual(first,{action:"grant",scope:data.scope,operation:"draft_pr",actor:"eng",team:true,target:"studio@build-17",
+    assert.deepEqual(first,{action:"grant",scope:data.scope,operation:"service_read",actor:"eng",team:false,target:data.targets[0].target,
       day_limit:1,expires_at:now+86400,limit_micros:2000000,max_micros:500001,evidence:"Two passing checks",
-      remedy:"Close draft",confirm:true,request_id:first.request_id});
+      remedy:"Revoke read access",confirm:true,request_id:first.request_id});
     await inspect("#3");assert.match(await p.innerText("#permissions"),/Two passing checks/);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await click('#permissions button:text-is("Pause")');
@@ -6531,18 +5367,18 @@ test("Learning · viewer never fetches owner data or sees the controls",async t=
 test("Learning · roster change holds a selected grant until the owner refreshes",async t=>{
   const {p,inspect,handlers,posts,data,click}=await learningPage(t,320,"settings");
   await inspect("New permission");
-  await p.selectOption("#permissions [name=actor]","eng");await p.check("#permissions [name=team]");
+  await p.selectOption("#permissions [name=actor]","eng");
   const previous=handlers.snapshot();
   handlers.snapshot=()=>({...previous,members:previous.members.slice(0,1)});
   await p.clock.fastForward(5100);
   await p.waitForSelector('#permissions .learn-message:has-text("team changed")');
   assert.equal(await p.inputValue("#permissions [name=actor]"),"eng");
-  assert.ok(await p.isDisabled("#permissions [name=team]"));
+  assert.ok(await p.isDisabled("#permissions [name=actor]"));
   const refresh='#permissions button:text-is("Refresh")';
   p.once("dialog",d=>d.dismiss());await click(refresh);
   assert.equal(await p.inputValue("#permissions [name=actor]"),"eng");
-  data.targets=[];p.once("dialog",d=>d.accept());await click(refresh);
-  await p.waitForSelector('#permissions p:has-text("No eligible targets")');
+  data.targets=[];data.service_members=[];p.once("dialog",d=>d.accept());await click(refresh);
+  await p.waitForSelector('#permissions p:has-text("No shared services")');
   assert.equal(await p.locator("#permissions form").count(),0);assert.deepEqual(posts,[]);
 });
 
@@ -6551,7 +5387,7 @@ test("Learning · unknown grant cannot be retried after the exact target leaves"
   await inspect("New permission");
   const form="#permissions form ";
   await p.selectOption(form+"[name=actor]","eng");await p.selectOption(form+"[name=target]","0");
-  await p.fill(form+"[name=evidence]","Passing checks");await p.fill(form+"[name=remedy]","Close draft");
+  await p.fill(form+"[name=evidence]","Passing checks");await p.fill(form+"[name=remedy]","Revoke read access");
   handlers.learning_action=()=>"drop";p.on("dialog",d=>d.accept());
   await click(form+"button");const retry='#permissions button:text-is("Retry same request")';
   await p.waitForSelector(retry);
@@ -6679,35 +5515,29 @@ async function chooseGrant(page,actor="dev-1",target="0"){
   await page.p.fill(grantForm+"[name=remedy]","Revert the change.");
 }
 
-for(const width of [320,390])test("A sole patch reviewer gets a reason and unsaved permission stays editable at "+width,async t=>{
-  const spec={repo:"examples/app",base:"a".repeat(40),categories:["Correctness"],reviewers:["eng"],
-    checks:"Isolated Python tests",model:"example-model",calls:5,phases:5};
+for(const width of [320,390])test("Retired patch proposal is inert and unsaved service permission stays editable at "+width,async t=>{
   const page=await learningPage(t,width,"settings",data=>{
-    data.targets.push({action:"draft_pr",target:"private-patch:synthetic",label:"examples/app · aaaaaaaaaaaa",
-      minimum_micros:0,initiative:spec});
+    data.actions.push("draft_pr");
+    data.targets.push({action:"draft_pr",target:"private-patch:synthetic",label:"Old hosted patch",
+      minimum_micros:0,initiative:{repo:"examples/app",base:"a".repeat(40)}});
   });
   const {p,posts}=page;
-  await chooseGrant(page,"eng","1");
+  await chooseGrant(page,"eng","0");
   const item=name=>p.locator(grantForm+"[name="+name+"]"),save=p.locator(grantForm+"button");
-  const warning=p.locator(grantForm+"[role=status]").filter({hasText:"only Engineering reviewer"});
-  await item("category").selectOption("Correctness");
-  const goal="Preserve displayed precision.";
-  await item("goal").fill(goal);await item("private_patch").check();
-  assert.ok(await save.isDisabled()&&await warning.isVisible());
-  await item("team").check();
-  assert.ok(!await item("private_patch").isChecked()&&!await warning.isVisible());
-  await item("private_patch").check();assert.ok(await save.isEnabled());
-  await item("actor").selectOption("dev-1");await item("private_patch").check();
-  assert.ok(await save.isEnabled()&&!await warning.isVisible());
+  assert.equal(await item("target").locator("option").count(),2);
+  assert.equal(await item("private_patch").count(),0);
+  assert.ok(await item("team").isHidden());
+  const evidence="Preserve the original service receipt.";
+  await item("evidence").fill(evidence);
   for(const target of ["#permissions > summary",'[data-view="activity"]']){
     const dialog=p.waitForEvent("dialog").then(async d=>{const message=d.message();await d.dismiss();return message;});
     await p.click(target);
     assert.match(await dialog,/Discard unsaved/);await p.waitForURL("**/#settings");
-    assert.ok(await save.isEnabled());assert.equal(await item("goal").inputValue(),goal);
+    assert.ok(await save.isEnabled());assert.equal(await item("evidence").inputValue(),evidence);
   }
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   p.once("dialog",d=>d.accept());await p.click('[data-view="activity"]');
-  await p.locator("#activity").waitFor();assert.equal(await item("goal").count(),0);
+  await p.locator("#activity").waitFor();assert.equal(await item("evidence").count(),0);
   assert.deepEqual(posts,[]);
 });
 
@@ -6725,72 +5555,49 @@ test("A role change immediately clears an unsaved permission without a discard p
 });
 
 for(const width of [320,1180]){
-  test("Learning · separate private proposal scope, repair limit and owner confirmation "+width,async t=>{
-    const spec={repo:"examples/app",base:"a".repeat(40),categories:["Correctness","Reliability"],reviewers:["eng"],
-      checks:"Isolated Python tests",model:"example-model",calls:5,phases:5};
+  test("Learning · historic patch approval stays readable and cannot create new work "+width,async t=>{
+    const spec={repo:"examples/app",base:"a".repeat(40),category:"Correctness",goal:"Preserve displayed precision.",
+      terms:"Isolated Python tests",used:1,proposals:2,attempts:2,latest:"Case #4 · ready"};
     const page=await learningPage(t,width,"settings",data=>{
-      data.targets.push({action:"draft_pr",target:"private-patch:synthetic",label:"examples/app · aaaaaaaaaaaa",
+      data.actions.push("draft_pr");
+      data.targets.push({action:"draft_pr",target:"private-patch:synthetic",label:"Old hosted patch",
         minimum_micros:0,initiative:spec});
+      data.grants=[grantReceipt({operation:"draft_pr",actor:"dev-1",team:false,target:"private-patch:synthetic",
+        evidence:"Verify",remedy:"Withdraw",day_limit:1,expires_at:now+86400,
+        limit_micros:0,max_micros:0},["dev-1"],{available:false,initiative:spec})];
     });
     const {p,data,handlers,posts,response,click,inspect}=page;
-    await chooseGrant(page,"dev-1","1");
-    const item=name=>grantForm+"[name="+name+"]",save=grantForm+"button";
-    assert.ok(await p.isHidden(item("max"))&&await p.isDisabled(save));
-    assert.match(await p.innerText(grantForm),/5 paid Sandbox starts/);
-    await p.selectOption(item("category"),"Correctness");
-    await p.fill(item("goal"),"Preserve displayed precision.");
-    await p.check(item("private_patch"));await p.selectOption(item("attempts"),"2");
-    assert.ok(!await p.isChecked(item("private_patch"))&&await p.isDisabled(save));
-    await p.fill(item("proposals"),"11");await p.check(item("private_patch"));
-    assert.ok(await p.isDisabled(save));
-    await p.fill(item("proposals"),"2");await p.check(item("private_patch"));
-    assert.match(await p.innerText(grantForm),/10 paid Sandbox starts/);
+    await inspect("#3");
+    const history=await p.innerText("#permissions");
+    assert.match(history,/1 of 2[\s\S]+Case #4 · ready/);
+    assert.match(history,/Preserve displayed precision/);
+    assert.match(history,/Target unavailable/);
+    await chooseGrant(page);
+    assert.equal(await p.locator(grantForm+"[name=target] option").count(),2);
+    assert.equal(await p.locator(grantForm+"[name=private_patch]").count(),0);
+    handlers.learning_action=b=>{Object.assign(data.grants[0],{status:"revoked",revision:2});return response(b);};
+    p.once("dialog",d=>d.accept());await click('#permissions button:text-is("Revoke")');
+    await p.getByText(/Permission revoked/).waitFor();
+    assert.deepEqual(posts.map(x=>[x.body.action,x.body.id,x.body.revision]),[["revoke",3,1]]);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    const prompts=[];
-    p.once("dialog",d=>{prompts.push(d.message());return d.dismiss();});
-    await click(save);assert.equal(posts.length,0);
-    assert.match(prompts[0],/examples\/app[\s\S]+a{40}[\s\S]+Correctness[\s\S]+Preserve displayed precision/);
-    assert.doesNotMatch(prompts[0],/draft pull request|private-patch:|\$0/);
-    handlers.learning_action=b=>{
-      data.grants=[{...b,action:b.operation,id:3,revision:1,status:"active",available:true,
-        initiative:{...spec,category:b.category,goal:b.goal,proposals:b.proposals,attempts:b.attempts,
-          used:1,latest:"Case #4 · ready"},members:["dev-1"]}];
-      return response(b);
-    };
-    p.once("dialog",d=>d.accept());await click(save);
-    await p.waitForSelector('#permissions .learn-message:has-text("Permission granted")');
-    const b=posts[0].body;
-    assert.equal(b.target,"private-patch:synthetic");assert.equal(b.operation,"draft_pr");
-    assert.equal(b.limit_micros,0);assert.equal(b.max_micros,0);
-    assert.deepEqual([b.initiative,b.category,b.goal,b.proposals,b.attempts,b.confirm_source,b.confirm_sandbox],
-      [true,"Correctness","Preserve displayed precision.",2,2,true,true]);
-    assert.ok(Object.values(b).every(value=>["number","string","boolean"].includes(typeof value)));
-    await inspect("#3");assert.match(await p.innerText("#permissions"),/1 of 2[\s\S]+Case #4 · ready/);
-    await chooseGrant(page);assert.ok(await p.isHidden(item("goal"))&&await p.isVisible(item("max")));
-    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    p.once("dialog",d=>d.dismiss());await click(save);
   });
 
-  test("Learning · social operator, exact nested membership and minimum cost "+width,async t=>{
+  test("Learning · exact eligible actor, minimum cost and expiry "+width,async t=>{
     const page=await learningPage(t,width,"settings",data=>{
-      data.roster[2].rank="manager";
       data.roster.push({name:"Juno",id:"writer",role:"Writer",rank:"staff",manager_id:"dev-1",simulated:false},
         {name:"Reader",id:"sim",role:"Reader",rank:"staff",manager_id:"coordinator",simulated:true});
-      data.targets=[{action:"social_read",target:"x:42",operator:"writer",minimum_micros:400000,
-                     label:"x:42 · writer · identity check pending"}];
+      data.service_members=["eng","dev-1","sim"];
+      data.targets[0].minimum_micros=400000;
       data.scope="opaque/string + owner=47";
     });
     const {p,handlers,data,posts,click,response}=page;
     await chooseGrant(page,"eng");
     const options=await p.locator(grantForm+"[name=actor] option").evaluateAll(rows=>rows.map(r=>r.value));
-    assert.deepEqual(options.sort(),["","dev-1","eng","writer"]);
+    assert.deepEqual(options.sort(),["","dev-1","eng"]);
     const submit=grantForm+"button";
     await p.fill(grantForm+"[name=limit]","1");
-    await p.fill(grantForm+"[name=max]","0.4");
-    assert.match(await p.innerText(grantForm),/Include the account operator/);
-    assert.ok(await p.isDisabled(submit));
-    await p.check(grantForm+"[name=team]");
-    assert.match(await p.innerText(grantForm),/3 people · dev-1, eng, writer/);
+    assert.ok(await p.isHidden(grantForm+"[name=team]"));
+    assert.match(await p.innerText(grantForm),/1 person · eng/);
     await p.fill(grantForm+"[name=max]","0.399999");
     assert.match(await p.innerText(grantForm),/Minimum per action \$0\.40/);
     assert.ok(await p.isDisabled(submit));
@@ -6799,7 +5606,7 @@ for(const width of [320,1180]){
     assert.ok(await p.isDisabled(submit));
     await p.fill(grantForm+"[name=hours]","2");
     handlers.learning_action=body=>{
-      data.grants=[grantReceipt(body,["writer","dev-1","eng"])];
+      data.grants=[grantReceipt(body,["eng"])];
       data.scope="new token";
       return response(body);
     };
@@ -6809,8 +5616,8 @@ for(const width of [320,1180]){
     assert.equal(posts.length,1);
     assert.equal(posts[0].body.scope,"opaque/string + owner=47");
     assert.equal(posts[0].body.expires_at,now+7200);
-    assert.match(prompt,/3 people · dev-1, eng, writer/);
-    assert.match(prompt,/identity check pending/);
+    assert.match(prompt,/1 person · eng/);
+    assert.ok(prompt.includes(data.targets[0].target));
     assert.equal(posts[0].body.max_micros,400000);
     await page.inspect("#3");
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -6852,7 +5659,7 @@ for(const width of [320,1180]){
   });
 }
 
-for(const action of ["service_read","service_write","service_compute","publish","correct","rpc_rollout"]){
+for(const action of ["service_read","service_compute","service_write","publish","correct","rpc_rollout"]){
   test("Learning · exact advertised target for "+action,async t=>{
     const service=action.startsWith("service_"),kind=action.slice(8),rpc=action==="rpc_rollout";
     const target=service?"weather:"+action+":"+"a".repeat(64):rpc?"testnet:plan-14":"x:42";
@@ -6863,10 +5670,15 @@ for(const action of ["service_read","service_write","service_compute","publish",
         {action:"draft_pr",target:"unavailable",label:"Not offered",minimum_micros:0}];
     });
     const {p,handlers,data,posts,response,click}=page;
+    if(!["service_read","service_compute"].includes(action)){
+      assert.equal(await p.locator(grantForm).count(),0);
+      assert.match(await p.innerText("#permissions"),/No shared services are available/);
+      assert.deepEqual(posts,[]);return;
+    }
     await chooseGrant(page);
     assert.equal(await p.locator(grantForm+" [name=target] option").count(),2);
     assert.equal((await p.innerText(grantForm)).includes("this category on this connection only"),service);
-    const managed=["service_read","service_compute"].includes(action);
+    const managed=false;
     assert.equal((await p.innerText(grantForm)).includes("managed tasks under the same limits"),managed);
     assert.equal(await p.locator(grantForm+" input[type=checkbox]:visible").count(),0);
     handlers.learning_action=body=>{
@@ -6954,8 +5766,8 @@ test("Learning · fresh approval after a lost observation keeps one pending requ
 test("Learning · approval is cleared on re-review after a hire and does not silently expand",async t=>{
   const page=await learningPage(t,320,"settings");
   const {p,data,click,posts,inspect}=page;
-  await chooseGrant(page,"eng");await p.check(grantForm+"[name=team]");
-  assert.match(await p.innerText(grantForm),/2 people · dev-1, eng/);
+  await chooseGrant(page,"eng");assert.ok(await p.isHidden(grantForm+"[name=team]"));
+  assert.match(await p.innerText(grantForm),/1 person · eng/);
   data.roster.push({id:"new-hire",name:"River",role:"Tester",rank:"staff",manager_id:"eng",simulated:false});
   data.scope="roster updated";
   await p.clock.fastForward(5100);
@@ -6968,8 +5780,8 @@ test("Learning · approval is cleared on re-review after a hire and does not sil
   await p.selectOption(grantForm+"[name=actor]","eng");
   assert.ok(!await p.isChecked(grantForm+"[name=team]"));
   assert.match(await p.innerText(grantForm),/1 person · eng/);
-  await p.check(grantForm+"[name=team]");
-  assert.match(await p.innerText(grantForm),/3 people · dev-1, eng, new-hire/);
+  assert.ok(await p.isHidden(grantForm+"[name=team]"));
+  assert.equal(await p.locator(grantForm+"[name=actor] option[value=new-hire]").count(),0);
   assert.equal(posts.length,0);
 });
 
@@ -6995,86 +5807,58 @@ function projectAccount(extra={}){
   return {provider:"x",revision:1,state:"pending",member_id:"eng",custodian:"Sample Custodian",account_id:"42",
     handle:"StudioMember",subreddit:"",purpose:"education",fee:385000,writable:1,issue:"",outcomes,...extra};
 }
-async function configureProject(p){
-  await p.click("#project-enable > summary");
-  await p.selectOption("#project-operator","eng");
-  await p.fill("#project-custodian","Sample Custodian");
-  await p.fill("#project-id","42");
-  await p.fill("#project-handle","StudioMember");
-  await p.fill("#project-budget","0.385");
-  await p.fill("#project-access","dummy-synthetic-provider");
-  await p.check("#project-approval");await p.check("#project-write");
-}
-
 for(const width of [320,1180]){
-  test("Owner surface · permissions and verified read before publishing "+width,async t=>{
-    const page=await learningPage(t,width,"settings",data=>data.targets=[]);
-    const {p,data,handlers,posts,response,reads}=page;
-    const project={operators:["eng"],accounts:[],posts:[],questions:[]};
+  test("Owner surface · prior social permission can be reviewed and revoked without new publishing "+width,async t=>{
+    const {p,open,config,handlers,posts,reads}=await portal(t,{width});
+    Object.assign(config,independentConfig,{founder_pending:false});
+    const roster=handlers.snapshot().members.map(m=>({...m,simulated:false,independent:true}));
+    const data={now,roster,scope:"v1:"+"a".repeat(64),studies:[],actions:[],targets:[],grants:[
+      grantReceipt({operation:"social_read",actor:"eng",team:false,target:"x:42",
+        evidence:"Provider receipt",remedy:"Disconnect",day_limit:1,expires_at:now+86400,
+        limit_micros:385000,max_micros:385000},["eng"],{available:false})]};
+    handlers.learning=()=>data;
+    const project={accounts:[projectAccount({state:"ready"})],posts:[],questions:[]};
     handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},
       providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:project});
-    await p.getByRole("button",{name:/Project accounts/}).click();
-    await p.waitForSelector("#project-service");
+    await open("/#settings");await p.click("#resources > summary");
+    await p.click("#project-accounts > summary");
     assert.equal(reads.filter(op=>op==="resources").length,1);
-    await configureProject(p);
-    assert.deepEqual(await p.locator("#project-operator option").evaluateAll(all=>all.map(o=>o.value)),["","eng"]);
-    await p.fill("#project-budget","0.384999");await p.click("#project-save");
-    await p.getByText(/Use a confirmed cost/).waitFor();
-    assert.equal(posts.length,0);
-    const item=projectAccount(),target={action:"social_read",target:"x:42",label:"x:42 · eng · identity check pending",
-      operator:"eng",minimum_micros:item.fee};
-    handlers.public=b=>{
-      assert.equal(b.action,"save");assert.equal(b.member_id,item.member_id);
-      assert.ok(b.writable);assert.equal(b.fee,item.fee);assert.ok(b.approved);
-      project.accounts=[item];data.targets=[target];data.scope="verified-scope-1";return project;
-    };
-    p.on("dialog",d=>d.accept());
-    await p.fill("#project-budget","0.385");await p.click("#project-save");
-    await p.getByText("Connection saved.").waitFor();
-    assert.ok((await p.innerText("#project-next")).includes("Read social activity"));
-    await p.click("#project-permissions");await page.inspect("New permission");
-    assert.equal(posts.length,1);
-    await p.selectOption(grantForm+"[name=target]","0");
-    assert.equal(await p.inputValue(grantForm+"[name=actor]"),"eng");
-    assert.equal(await p.locator(grantForm+"[name=target] option").count(),2);
-    assert.ok(!await p.isChecked(grantForm+"[name=team]"));
-    await p.fill(grantForm+"[name=limit]","0.385");
-    await p.fill(grantForm+"[name=max]","0.385");
-    await p.fill(grantForm+"[name=evidence]","Check the provider receipt.");
-    await p.fill(grantForm+"[name=remedy]","Disconnect.");
-    handlers.learning_action=b=>{
-      data.scope="verified-scope-2";data.grants=[grantReceipt(b,["eng"])];return response(b);
-    };
-    await p.click(grantForm+"button");await p.getByText(/Permission granted/).waitFor();
-    assert.equal(posts.length,2);
-    assert.equal(posts[1].body.operation,"social_read");assert.equal(posts[1].body.scope,"verified-scope-1");
-    assert.equal(await p.inputValue("#project-access"),"");
-    item.state="ready";target.label="x:42 · eng";
-    data.targets.push({...target,action:"publish"},{...target,action:"correct"});
-    await p.click("#resource-refresh");await p.waitForSelector("#project-current:has-text('ready')");
+    assert.match(await p.innerText("#project-current"),/ready.*x:42/);
+    assert.equal(await p.locator("#project-enable").count(),0);
+    assert.equal(await p.locator("#project-access").count(),0);
     await p.click("#project-permissions");
-    await page.inspect("New permission");
-    assert.equal(await p.locator(grantForm+"[name=target] option").count(),4);
-    await p.selectOption(grantForm+"[name=target]","1");
-    assert.match(await p.innerText(grantForm),/send the post publicly/);
+    await p.locator("#permissions summary").filter({hasText:"#3"}).click();
+    assert.match(await p.innerText("#permissions"),/Provider receipt/);
+    assert.equal(await p.locator(grantForm).count(),0);
+    handlers.learning_action=b=>{
+      assert.equal(b.action,"revoke");assert.equal(b.id,3);assert.equal(b.revision,1);
+      Object.assign(data.grants[0],{status:"revoked",revision:2});
+      return {...data,result:{id:3,revision:2},request_id:b.request_id};
+    };
+    p.once("dialog",d=>d.accept());await p.click('#permissions button:text-is("Revoke")');
+    await p.getByText(/Permission revoked/).waitFor();
+    assert.equal(posts.length,1);assert.equal(posts[0].op,"learning_action");
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    assert.equal(posts.length,2);
   });
 
-  test("Owner surface · uncertain account save requires fresh inventory "+width,async t=>{
+  test("Owner surface · uncertain account disconnect requires fresh inventory "+width,async t=>{
     const {p,inventory,handlers,posts}=await resourcesPage(t,{width});
-    inventory.public={operators:["eng"],accounts:[],posts:[],questions:[]};
+    const account=projectAccount({state:"ready"});
+    inventory.public={accounts:[account],posts:[],questions:[]};
     await p.click("#resource-refresh");await p.click("#project-accounts > summary");
-    await configureProject(p);
-    handlers.public=()=>{inventory.public.accounts=[projectAccount()];return width===320?"drop":
-      {...inventory.public,accounts:[projectAccount({account_id:"43"})]};};
-    p.once("dialog",d=>d.accept());await p.click("#project-save");
+    handlers.public=b=>{
+      assert.deepEqual(b,{action:"remove",provider:"x",revision:1});
+      Object.assign(account,{state:"disconnected",revision:2});return width===320?"drop":
+        {...inventory.public,accounts:[projectAccount({state:"ready",account_id:"43"})]};
+    };
+    p.once("dialog",d=>d.accept());await p.click("#project-remove");
     await p.getByText(/No confirmation. Refresh Resources to check/).waitFor();
     await p.selectOption("#project-service","reddit");await p.selectOption("#project-service","x");
-    assert.equal(await p.inputValue("#project-access"),"");assert.ok(await p.isDisabled("#project-save"));
+    assert.ok(await p.isDisabled("#project-remove"));
     await p.click("#resource-refresh");
-    await p.waitForSelector("#project-current:has-text('x:42')");
-    assert.ok(await p.isEnabled("#project-remove"));assert.equal(posts.length,1);
+    await p.waitForSelector("#project-current:has-text('disconnected')");
+    assert.match(await p.innerText("#project-current"),/x:42/);
+    assert.ok(await p.isHidden("#project-remove"));assert.equal(posts.length,1);
     assert.ok(await p.isHidden("#project-result"));
   });
 
@@ -7152,38 +5936,45 @@ for(const width of [320,1180])test("Owner surface · unconfirmed Reddit post kee
   await p.selectOption("#project-service","reddit");
   await p.click("#project-receipts summary:has-text('Post #10')");
   const receipts=p.locator("#project-receipts");
-  await receipts.getByText(/Reconnect this account to r\/syscoin to verify/).waitFor();
+  await receipts.getByText(/Check the original post with the custodian. Do not repost./).waitFor();
   assert.equal(await receipts.getByText("Check native post ID").count(),0);
-  account.subreddit="SysCoin";account.revision++;
+  await receipts.getByText(/Destination r\/syscoin · By/).waitFor();
+  account.subreddit="DifferentTopic";account.revision++;
   await p.click("#resource-refresh");
-  await receipts.getByText("Check native post ID").waitFor();
+  await p.waitForSelector("#project-current:has-text('r/DifferentTopic')");
+  await receipts.getByText(/Check the original post with the custodian. Do not repost./).waitFor();
+  assert.equal(await receipts.getByText("Check native post ID").count(),0);
+  await receipts.getByText(/Destination r\/syscoin · By/).waitFor();
+  assert.doesNotMatch(await receipts.innerText(),/DifferentTopic/);
   assert.equal(posts.length,0);
 });
 
-for(const width of [320,1180])test("Owner surface · X measurement retry stays separate from delivery "+width,async t=>{
+for(const width of [320,1180])test("Owner surface · X historical observations never schedule another read "+width,async t=>{
   const {p,inventory,posts}=await resourcesPage(t,{width});
+  const note="No central retry is scheduled. The agent manages its own observations.";
   const post={id:10,provider:"x",account_id:"42",state:"sent",text:"Check the guide.",stage:"guide",
     digest:"sent",author:"eng",reviewer:"coordinator",samples:[],url:"https://x.com/StudioMember/status/111",
-    issue:"Public counters temporarily unavailable.",
-    measurement:{state:"retry",next_at:now+120,recorded:0,missing:2,
-      note:"First observation missing. A read-only retry is scheduled."}};
+    issue:"Public counters temporarily unavailable.",measurement:{state:"missing",next_at:null,recorded:0,missing:2,
+      note:"Earlier observation remains unconfirmed. "+note}};
   inventory.public={accounts:[projectAccount({state:"ready"})],posts:[post],questions:[]};
   await p.click("#resource-refresh");await p.click("#project-accounts > summary");
   const list=p.locator("#project-receipts");
   await list.getByText("Post #10 · provider accepted").click();
-  await list.getByText(/0\/2 observations.*read-only retry.*Next read from/).waitFor();
+  await list.getByText(/0\/2 observations.*unconfirmed.*No central retry/).waitFor();
   assert.equal(await list.locator("button").count(),0);
-  post.measurement={...post.measurement,state:"blocked",note:"Observation missing. Check read permission and remaining budget."};
+  post.measurement.note="Observation missing. "+note;
   await p.click("#resource-refresh");
-  await list.getByText(/Observation missing.*read permission/).waitFor();
-  assert.doesNotMatch(await list.innerText(),/Next read from|impression count 0|retry is scheduled/);
-  post.measurement={...post.measurement,state:"scheduled",recorded:1,missing:1,next_at:now+86400,
-    note:"Follow-up observation pending."};
+  await list.getByText(/Observation missing.*No central retry/).waitFor();
+  assert.doesNotMatch(await list.innerText(),/Next read from|impression count 0/);
+  post.measurement={...post.measurement,recorded:1,missing:1};
   post.issue="";
   post.samples=[{at:now,counters:{impression_count:82,reply_count:0}}];
   await p.click("#resource-refresh");
-  await list.getByText(/1\/2 observations.*Follow-up/).waitFor();
+  await list.getByText(/1\/2 observations.*No central retry/).waitFor();
   await list.getByText(/impression count 82.*reply count 0/).waitFor();
+  post.measurement={state:"complete",recorded:2,missing:0,next_at:null,note:"Both observations recorded."};
+  post.samples.push({at:now-86400,counters:{impression_count:10}});
+  await p.click("#resource-refresh");await list.getByText(/2\/2 observations.*Both observations recorded/).waitFor();
   assert.equal(posts.length,0);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
@@ -7200,20 +5991,14 @@ test("Owner surface · old account receipts and unconfirmed IDs stay distinct",a
   assert.match(await p.innerText("#project-receipts"),/Question #7 · unanswered · Previous account 41/);
   assert.ok(await p.isHidden("#project-receipts button:has-text('Check native post ID')"));
   await p.click("#project-receipts summary:has-text('Post #71')");
-  handlers.public=b=>{
-    assert.deepEqual(b,{action:"reconcile",post_id:71,approved:true,digest:"old",remote:"335"});
-    post.candidate=b.remote;
-    return project;
-  };
-  p.once("dialog",d=>d.accept("335"));await p.click("#project-receipts button:has-text('Check native post ID')");
-  await p.getByText(/Nothing was reposted/).waitFor();
+  await p.locator("#project-receipts details[data-ref='Post #71']").getByText(/Check the original post with the custodian/).waitFor();
   assert.ok(await p.isHidden("#project-receipts button:has-text('Check native post ID')"));
-  assert.equal(posts.length,1);
+  assert.equal(posts.length,0);
   user.fresh_until=now-1;
   await p.clock.fastForward(5100);await p.waitForSelector("#project-remove:disabled");
   await p.selectOption("#project-service","reddit");await p.selectOption("#project-service","x");
   assert.ok(await p.isDisabled("#project-remove"));
-  assert.equal(posts.length,1);
+  assert.equal(posts.length,0);
 });
 
 test("A background server poll cannot clear an unconfirmed reply warning",async t=>{
@@ -7451,94 +6236,75 @@ for(const width of [320,1180]){
     assert.match(questions[0],/June.*example@example.invalid/);
     assert.ok(questions[0].includes(mailContact.purpose));
     assert.ok(await p.isHidden(contactFields+"button"));
-    await inspect("New permission");
-    await p.selectOption(grantFields+"[name=target]","1");
-    assert.match(await p.innerText(grantFields),/June.*example@example.invalid.*Answer the setup question/);
-    await p.fill(grantFields+"[name=limit]","0.1");await p.fill(grantFields+"[name=max]","0.050001");
-    await p.fill(grantFields+"[name=evidence]","Retain receipt");
-    await p.fill(grantFields+"[name=remedy]","Withdraw the contact");
-    assert.ok(await p.isHidden(grantFields+"[name=included]"));
-    handlers.learning_action=b=>{
-      data.grants=[grantReceipt(b,["dev-1"],{included:false})];return response(b);
-    };
-    await click(grantFields+"button");await p.getByText(/Permission granted/).waitFor();
-    const grant=posts[1].body;
-    assert.equal(grant.actor,"dev-1");assert.equal(grant.team,false);
-    assert.equal(grant.operation,"email_send");assert.equal(grant.target,mailSend.target);
-    assert.equal(grant.max_micros,50001);assert.ok(!("included" in grant));
-    assert.ok(!JSON.stringify(grant).includes(inquiry.sender));
-    assert.ok(questions[1].includes(mailContact.purpose)&&questions[1].includes(inquiry.sender));
+    // Contact is current owner consent, but sending approval is a separate
+    // exact inbox action in Apps → Mail, never this generic hosted form.
+    assert.equal(await p.locator(grantFields).count(),0);
     await inspect("June · active");
     handlers.learning_action=b=>{
-      data.mail.contacts[0].status="withdrawn";data.grants[0].available=false;data.targets=[mailTarget];
+      data.mail.contacts[0].status="withdrawn";data.targets=[mailTarget];
       return mailResult(data,b,8,"withdrawn");
     };
     await click('#correspondence button:text-is("Withdraw consent")');
     await p.getByText(/Consent withdrawn/).waitFor();
-    assert.deepEqual(posts[2].body,{action:"mail_withdraw",id:8,request_id:posts[2].body.request_id});
+    assert.deepEqual(posts[1].body,{action:"mail_withdraw",id:8,request_id:posts[1].body.request_id});
     assert.ok(await p.isHidden("#correspondence button:has-text('Withdraw consent')"));
-    await inspect("New permission");
-    assert.equal(await p.locator(grantFields+"[name=target] option").count(),2);
+    assert.equal(await p.locator(grantFields).count(),0);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   });
-  test("Correspondence · included pricing can only be confirmed for the selected inbox "+width,async t=>{
-    const page=await mailPage(t,width,board=>board.targets.push({action:"draft_pr",target:"example/guide",label:"Example",minimum_micros:0}));
+  test("Correspondence · included pricing remains an exact prior inbox receipt "+width,async t=>{
+    const page=await mailPage(t,width,board=>{
+      board.grants=[grantReceipt({operation:"email_reply",actor:"dev-1",team:false,target:mailTarget.target,
+        evidence:"Keep receipt",remedy:"Pause replies",day_limit:1,expires_at:now+3600,
+        max_micros:0,limit_micros:0},["dev-1"],{included:true})];
+    });
     const {p,inspect,click,posts,data,response,handlers}=page;
-    await inspect("New permission");await p.selectOption(grantFields+"[name=target]","0");
-    assert.deepEqual(await p.locator(grantFields+"[name=actor] option").evaluateAll(choices=>choices.map(c=>c.value)),["","dev-1"]);
-    assert.ok(await p.isHidden(grantFields+"[name=actor]"));
-    assert.ok(await p.isHidden(grantFields+"[name=team]"));
-    await p.fill(grantFields+"[name=evidence]","Keep receipt");await p.fill(grantFields+"[name=remedy]","Pause replies");
-    assert.ok(await p.isDisabled(grantFields+"button"));
-    assert.match(await p.innerText(grantFields),/verified organizer/);
-    await p.check(grantFields+"[name=included]");
-    assert.ok(await p.isEnabled(grantFields+"button"));
-    await p.selectOption(grantFields+"[name=target]","1");
-    assert.ok(await p.isHidden(grantFields+"[name=included]"));
-    assert.ok(await p.isVisible(grantFields+"[name=actor]"));
-    await p.selectOption(grantFields+"[name=target]","0");
-    assert.ok(!await p.isChecked(grantFields+"[name=included]"));
-    await p.check(grantFields+"[name=included]");
+    await inspect("#3 · Reply");
+    assert.match(await p.innerText("#permissions"),/Included email pricing confirmed/);
+    assert.match(await p.innerText("#permissions"),/Approved people.*1 person · dev-1/s);
+    assert.equal(await p.locator(grantFields).count(),0);
     handlers.learning_action=b=>{
-      data.grants=[grantReceipt(b,["dev-1"],{included:true})];
-      return response(b);
+      assert.equal(b.action,"revoke");assert.equal(b.id,3);assert.equal(b.revision,1);
+      Object.assign(data.grants[0],{status:"revoked",revision:2});return response(b);
     };
-    p.once("dialog",d=>d.accept());await click(grantFields+"button");await p.getByText(/Permission granted/).waitFor();
-    assert.equal(posts.length,1);assert.equal(posts[0].body.included,true);assert.equal(posts[0].body.max_micros,0);
-    assert.equal(posts[0].body.operation,"email_reply");
-    await inspect("#3 · Reply");assert.match(await p.innerText("#permissions"),/Included email pricing confirmed/);
+    p.once("dialog",d=>d.accept());await click('#permissions button:text-is("Revoke")');
+    await p.getByText(/Permission revoked/).waitFor();
+    assert.equal(posts.length,1);assert.equal(posts[0].body.action,"revoke");
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   });
 }
 
 test("Correspondence · receive-only providers, retired actors and simulations cannot opt in",async t=>{
   const {p,posts}=await mailPage(t,390,board=>{
-    board.roster[2].simulated=true;
+    board.roster.find(m=>m.id==="dev-1").simulated=true;
     board.targets=[mailTarget,{...mailTarget,target:"botsinbox:123",operator:"eng"},{...mailTarget,operator:"former"}];
+    // A historical grant may remain visible even when no target is current.
+    board.grants=[grantReceipt({operation:"email_reply",actor:"former",team:false,target:mailTarget.target,
+      evidence:"Prior receipt",remedy:"Withdraw",day_limit:1,expires_at:now+3600,
+      limit_micros:0,max_micros:0},["former"],{available:false,included:true})];
   });
   assert.ok(await p.isHidden("#correspondence"));
-  assert.ok(await p.isHidden(grantFields+"[name=target]"));
+  assert.equal(await p.locator(grantFields).count(),0);
+  await p.locator("#permissions summary").filter({hasText:"#3"}).click();
+  assert.match(await p.innerText("#permissions"),/Target unavailable/);
   assert.equal(posts.length,0);
 });
 
-test("Correspondence · a manager’s inbox permission stays with its operator",async t=>{
+test("Correspondence · a prior manager’s inbox receipt stays with its operator",async t=>{
   const {p,inspect,click,posts,data,response,handlers}=await mailPage(t,390,board=>{
     board.targets=[{...mailTarget,operator:"eng"},mailSend];
     board.mail.contacts=[mailContact];
+    board.grants=[grantReceipt({operation:"email_reply",actor:"eng",team:false,target:mailTarget.target,
+      evidence:"Keep receipt",remedy:"Pause replies",day_limit:1,expires_at:now+3600,
+      max_micros:0,limit_micros:0},["eng"],{included:true})];
   });
-  await inspect("New permission");await p.selectOption(grantFields+"[name=target]","0");
-  assert.equal(await p.locator(grantFields+"[name=target] option").count(),2);
-  assert.equal(await p.inputValue(grantFields+"[name=actor]"),"eng");
-  assert.ok(await p.isHidden(grantFields+"[name=team]"));
-  await p.check(grantFields+"[name=included]");
-  await p.fill(grantFields+"[name=evidence]","Keep receipt");await p.fill(grantFields+"[name=remedy]","Pause replies");
-  handlers.learning_action=b=>{
-    data.grants=[grantReceipt(b,["eng"],{included:true})];
-    return response(b);
-  };
-  p.once("dialog",d=>d.accept());await click(grantFields+"button");await p.getByText(/Permission granted/).waitFor();
-  assert.equal(posts[0].body.actor,"eng");assert.equal(posts[0].body.team,false);
   await inspect("#3 · Reply");assert.match(await p.innerText("#permissions"),/1 person · eng/);
+  assert.equal(await p.locator(grantFields).count(),0);
+  handlers.learning_action=b=>{
+    assert.deepEqual([b.action,b.id,b.revision],["pause",3,1]);
+    Object.assign(data.grants[0],{status:"paused",revision:2});return response(b);
+  };
+  p.once("dialog",d=>d.accept());await click('#permissions button:text-is("Pause")');
+  await p.getByText(/Permission paused/).waitFor();assert.equal(posts.length,1);
 });
 
 test("Correspondence · a different inquiry clears consent and an expired inquiry cannot submit",async t=>{
@@ -7632,8 +6398,8 @@ async function registrationPage(t,width,status="available"){
   handlers.resource=body=>{
     assert.equal(body.actor,actor);assert.equal(body.scope,reg[actor].scope);
     assert.equal(body.revision,reg[actor].revision);assert.equal(body.confirm,true);
-    set(({approve_registration:"allowed",revoke_registration:"revoked",attach_registration:"pending",
-      verify_registration:"verified"})[body.action]);
+    assert.equal(body.action,"revoke_registration");
+    set("revoked");
     return inventory;
   };
   await refresh();await p.selectOption("#provider","agentmail");
@@ -7643,89 +6409,62 @@ async function registrationPage(t,width,status="available"){
 }
 
 for(const width of [320,1180]){
-  test("AgentMail registration · explicit permission for one member and withdrawal "+width,async t=>{
+  test("AgentMail registration · no fresh setup and exact prior permission withdrawal "+width,async t=>{
     const {p,posts,row,set,refresh}=await registrationPage(t,width);
-    assert.match(await p.innerText("#signup-title"),/Optional/);
-    await p.click("#signup-title");
-    assert.match(await p.innerText("#signup-note"),/Off until you approve.*manager.*verification/);
+    assert.ok(await p.isHidden("#mail-signup"));assert.ok(await p.isVisible("#compute-key"));
+    set("allowed");await refresh();
+    await p.getByText("Prior registration approved",{exact:true}).waitFor();
+    assert.ok(await p.isHidden("#signup-entry")&&await p.isDisabled("#signup-entry"));
     assert.ok(await p.isHidden("#compute-key"));
-    assert.equal(await p.inputValue("#signup-entry"),"");
-    for(const value of ["ab","Alex","a--b","-alex","alex-","a@b","alex name","q".repeat(33)]){
-      await p.fill("#signup-entry",value);assert.ok(await p.isDisabled("#signup-action"));
-    }
-    await p.fill("#signup-entry","alex-qa");
-    await p.press("#signup-entry","Enter");
-    assert.equal(posts.length,0);
     let prompt;
-    p.once("dialog",d=>{prompt=d.message();return d.dismiss();});
-    await p.click("#signup-action");
-    assert.match(prompt,/Alex Reed \(dev-1\).*alex-qa.*manager.*verification/is);assert.equal(posts.length,0);
-    const first=row();
-    p.once("dialog",d=>d.accept());await p.click("#signup-action");
-    await p.getByText("Registration approved",{exact:true}).waitFor();
-    assert.deepEqual(posts,[{op:"resource",body:{action:"approve_registration",actor:"dev-1",confirm:true,
-      scope:first.scope,revision:first.revision,username:"alex-qa"}}]);
-    assert.ok(await p.isHidden("#compute-key"));
+    p.once("dialog",d=>{prompt=d.message();return d.dismiss();});await p.click("#signup-action");
+    assert.match(prompt,/Withdraw the prior registration approval for Alex Reed \(dev-1\)/);assert.deepEqual(posts,[]);
     set("queued");await refresh();
-    const queued=row();
-    await p.getByText("Registration queued").waitFor();
+    const queued=row();await p.getByText("Registration queued").waitFor();
     p.once("dialog",d=>d.accept());await p.click("#signup-action");
     await p.getByText("Registration permission withdrawn").waitFor();
-    assert.deepEqual(posts[1].body,{action:"revoke_registration",actor:"dev-1",confirm:true,
-      scope:queued.scope,revision:queued.revision});
+    assert.deepEqual(posts,[{op:"resource",body:{action:"revoke_registration",actor:"dev-1",confirm:true,
+      scope:queued.scope,revision:queued.revision}}]);
     assert.ok(await p.isVisible("#compute-key"));assert.equal(await p.inputValue("#signup-entry"),"");
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   });
 
-  test("AgentMail registration · manual verification clears inputs and preserves leading zeros "+width,async t=>{
-    const {p,posts,row}=await registrationPage(t,width,"receive_only");
-    assert.equal(await p.inputValue("#signup-entry"),"");
-    assert.ok(await p.isHidden("#compute-show"));assert.ok(await p.isDisabled("#compute-key"));
-    const email="owner-check@example.invalid",code="004172";
-    await p.fill("#signup-entry","invalid");assert.ok(await p.isDisabled("#signup-action"));
-    await p.fill("#signup-entry",email);await p.press("#signup-entry","Enter");assert.deepEqual(posts,[]);
-    const prompts=[],attach=row();
-    p.on("dialog",d=>{prompts.push(d.message());return d.accept();});
-    await p.click("#signup-action");await p.getByText("Verification needed").waitFor();
-    assert.deepEqual(posts[0].body,{action:"attach_registration",actor:"dev-1",scope:attach.scope,
-      revision:attach.revision,confirm:true,human_email:email});
-    assert.equal(await p.inputValue("#signup-entry"),"");
-    assert.equal(await p.getAttribute("#signup-entry","type"),"password");
-    for(const value of ["12abcd","1234567","12345"]){
-      await p.fill("#signup-entry",value);assert.ok(await p.isDisabled("#signup-action"));
+  test("AgentMail registration · prior verification states are read-only, never collect a code "+width,async t=>{
+    const {p,posts,set,refresh}=await registrationPage(t,width,"receive_only");
+    for(const [state,title] of [["receive_only","Receive only"],["pending","Verification needed"],["verifying","Checking verification"]]){
+      set(state);await refresh();await p.getByText(title,{exact:true}).waitFor();
+      assert.ok(await p.isHidden("#signup-entry")&&await p.isDisabled("#signup-entry"));
+      assert.ok(await p.isHidden("#signup-action")&&await p.isDisabled("#signup-action"));
+      assert.ok(await p.isHidden("#compute"));
+      assert.equal(await p.inputValue("#signup-entry"),"");
     }
-    await p.fill("#signup-entry",code);await p.press("#signup-entry","Enter");
-    assert.equal(posts.length,1);
-    const pending=row();
-    await p.click("#signup-action");await p.getByText("Account verified").waitFor();
-    assert.deepEqual(posts[1].body,{action:"verify_registration",actor:"dev-1",scope:pending.scope,
-      revision:pending.revision,confirm:true,otp_code:code});
-    assert.equal(await p.inputValue("#signup-entry"),"");
-    const rendered=await p.evaluate(()=>[document.body.outerHTML,location.href,
-      JSON.stringify(localStorage),JSON.stringify(sessionStorage)].join(" "));
-    for(const value of [email,code])assert.ok(!rendered.includes(value)&&!prompts.join(" ").includes(value));
-    assert.ok(await p.isEnabled("#compute-show"));
+    set("verified");await refresh();await p.getByText("Account verified",{exact:true}).waitFor();
+    assert.ok(await p.isVisible("#compute-show"));
+    assert.ok(await p.isHidden("#signup-entry")&&await p.isHidden("#signup-action"));
+    assert.deepEqual(posts,[]);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   });
 }
 test("AgentMail registration · missing authority, existing keys, retired members and other providers stay out",async t=>{
-  const {p,inventory,actor,slot,posts,refresh,row,handlers}=await registrationPage(t,390);
-  await p.click("#signup-title");await p.fill("#signup-entry","alex-qa");
+  const {p,inventory,actor,slot,posts,refresh,row,set,handlers}=await registrationPage(t,390);
+  assert.ok(await p.isHidden("#mail-signup"));
   await p.selectOption("#provider","botsinbox");await p.selectOption("#mail-member",actor);
   assert.ok(await p.isHidden("#mail-signup"));assert.equal(await p.inputValue("#signup-entry"),"");
   await p.selectOption("#provider","agentmail");await p.selectOption("#mail-member","eng");
   assert.ok(await p.isHidden("#mail-signup"));await p.selectOption("#mail-member",actor);
-  row().can_approve=false;await refresh();assert.ok(await p.isHidden("#mail-signup"));
-  row().can_approve=true;
   for(const key of [slot,"botsinbox:"+actor]){
     inventory.providers[key]={revision:1,configured:true};await refresh();
     assert.ok(await p.isHidden("#mail-signup"));delete inventory.providers[key];
   }
-  await refresh();await p.click("#signup-title");await p.fill("#signup-entry","alex-qa");
+  set("allowed");await refresh();assert.ok(await p.isEnabled("#signup-action"));
   const snapshot=handlers.snapshot();
   handlers.snapshot=()=>({...snapshot,members:snapshot.members.filter(m=>m.id!==actor)});
-  await p.clock.fastForward(5100);await p.waitForSelector("#provider-help:has-text('left')");
-  assert.ok(await p.isHidden("#mail-signup"));assert.equal(await p.inputValue("#signup-entry"),"");
+  await p.clock.fastForward(5100);await p.waitForSelector("#provider-help:has-text('left')",{state:"attached"});
+  assert.ok(await p.isDisabled("#signup-action")&&await p.isHidden("#signup-action"));
+  assert.equal(await p.inputValue("#signup-entry"),"");
+  // The next authoritative stopped/left-member view expires an old approval.
+  set("expired");await refresh();
+  assert.ok(await p.isHidden("#signup-action"));
   assert.deepEqual(posts,[]);
 });
 test("AgentMail registration · an unconfirmed former member without a key is still visible and read-only",async t=>{
@@ -7748,68 +6487,62 @@ test("AgentMail registration · an unconfirmed former member without a key is st
   assert.deepEqual(posts,[]);
 });
 
-test("AgentMail registration · unresolved outcomes and late receipts cannot trigger a second request",async t=>{
-  const {p,posts,handlers,refresh,set,inventory}=await registrationPage(t,390,"pending");
+test("AgentMail registration · unresolved withdrawal and prior verification never automatically retry",async t=>{
+  const {p,posts,handlers,refresh,set,inventory}=await registrationPage(t,390,"queued");
   const waiting=Promise.withResolvers(),started=Promise.withResolvers();
   handlers.resource=()=>{started.resolve();return waiting.promise;};
-  await p.fill("#signup-entry","005551");p.on("dialog",d=>d.accept());await p.click("#signup-action");
-  await started.promise;
+  p.on("dialog",d=>d.accept());await p.click("#signup-action");await started.promise;
   assert.ok(await p.isDisabled("#signup-action"));assert.equal(await p.inputValue("#signup-entry"),"");
   assert.ok(await p.isDisabled("#mail-member"));
-  waiting.resolve("drop");
-  await p.getByText(/Registration not confirmed/).waitFor();
+  waiting.resolve("drop");await p.getByText(/Registration not confirmed/).waitFor();
   await p.clock.fastForward(35000);assert.equal(posts.length,1);
-  for(const status of ["unknown","held","registering","attaching","verifying"]){
+  for(const status of ["unknown","held","registering","attaching","verifying","pending"]){
     set(status);await refresh();
     assert.ok(await p.isHidden("#signup-action"));assert.ok(await p.isHidden("#compute-show"));
+    assert.ok(await p.isHidden("#signup-entry")&&await p.isDisabled("#signup-entry"));
   }
-  set("pending");await refresh();await p.fill("#signup-entry","001122");
-  handlers.resource=()=>inventory;
-  await p.click("#signup-action");await p.getByText(/Registration not confirmed/).waitFor();
-  assert.equal(posts.length,2);
+  assert.equal(posts.length,1);assert.equal(posts[0].body.action,"revoke_registration");
 });
-test("AgentMail registration · verification draft clears on cancellation, switch, close and expiry",async t=>{
+test("AgentMail registration · historical verification has no code input across member, close and expiry",async t=>{
   const {p,user,actor,posts}=await registrationPage(t,320,"pending");
   const field="#signup-entry";
-  await p.fill(field,"001122");p.once("dialog",d=>d.dismiss());await p.click("#signup-action");
-  assert.equal(await p.inputValue(field),"");
-  await p.fill(field,"001122");await p.selectOption("#mail-member","eng");await p.selectOption("#mail-member",actor);
-  assert.equal(await p.inputValue(field),"");
-  await p.fill(field,"001122");await p.click("#signup-title");await p.click("#signup-title");
-  assert.equal(await p.inputValue(field),"");
-  await p.fill(field,"001122");user.fresh_until=now-1;await p.clock.fastForward(5100);await p.waitForSelector("#reauth");
-  assert.equal(await p.inputValue(field),"");assert.ok(await p.isDisabled("#signup-action"));
-  assert.deepEqual(posts,[]);
-});
-test("AgentMail registration · a delayed receipt stays with the selected member after reopening",async t=>{
-  const {p,actor,set,handlers,inventory,posts}=await registrationPage(t,390);
-  const late=Promise.withResolvers(),started=Promise.withResolvers();
-  handlers.resource=async b=>{
-    assert.equal(b.actor,actor);
-    started.resolve();await late.promise;
-    set("allowed");return inventory;
+  const noCode=async()=>{
+    assert.ok(await p.isHidden(field)&&await p.isDisabled(field));
+    assert.equal(await p.inputValue(field),"");assert.ok(await p.isHidden("#signup-action"));
   };
-  await p.click("#signup-title");await p.fill("#signup-entry","alex-qa");
+  await noCode();await p.selectOption("#mail-member","eng");await p.selectOption("#mail-member",actor);
+  await noCode();await p.click("#signup-title");await p.click("#signup-title");await noCode();
+  user.fresh_until=now-1;await p.clock.fastForward(5100);await p.waitForSelector("#reauth");
+  await noCode();assert.deepEqual(posts,[]);
+});
+test("AgentMail registration · a delayed withdrawal stays with the selected member after reopening",async t=>{
+  const {p,actor,set,handlers,inventory,posts,row}=await registrationPage(t,390,"allowed");
+  const prior=row(),late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.resource=async b=>{
+    assert.deepEqual(b,{action:"revoke_registration",actor,scope:prior.scope,revision:prior.revision,confirm:true});
+    started.resolve();await late.promise;set("revoked");return inventory;
+  };
   p.once("dialog",d=>d.accept());await p.click("#signup-action");await started.promise;
   assert.ok(await p.isDisabled("#provider")&&await p.isDisabled("#mail-member"));
   await p.click("[data-view=team]");await p.waitForSelector("#team");
-  const finished=p.waitForResponse(r=>r.url().endsWith("op=resource"));
-  late.resolve();await (await finished).finished();
+  const finished=p.waitForResponse(r=>r.url().endsWith("op=resource"));late.resolve();await (await finished).finished();
   await p.click("#prefs");await p.click("#resources summary");await p.waitForSelector("#resource-body");
   assert.equal(await p.inputValue("#mail-member"),"");assert.ok(await p.isHidden("#mail-signup"));
-  await p.selectOption("#mail-member","eng");assert.ok(await p.isHidden("#mail-signup"));
-  await p.selectOption("#mail-member",actor);await p.getByText("Registration approved",{exact:true}).waitFor();
-  assert.equal(posts.length,1);
+  await p.selectOption("#provider","agentmail");await p.selectOption("#mail-member","eng");assert.ok(await p.isHidden("#mail-signup"));
+  await p.selectOption("#mail-member",actor);await p.getByText("Registration permission withdrawn",{exact:true}).waitFor();
+  assert.ok(await p.isHidden("#signup-action"));assert.equal(posts.length,1);
 });
 test("AgentMail registration · withdrawn authority and eligibility changes fail closed",async t=>{
-  const {p,handlers,posts,row,refresh}=await registrationPage(t,320);
-  await p.click("#signup-title");await p.fill("#signup-entry","alex-qa");
+  const {p,handlers,posts,refresh,set}=await registrationPage(t,320,"allowed");
   handlers.resource=()=>({status:409,error:"Review the new scope."});
   p.once("dialog",d=>d.accept());await p.click("#signup-action");
   await p.getByText(/Registration not confirmed/).waitFor();
   assert.equal(await p.inputValue("#signup-entry"),"");
-  row().scope="b".repeat(64);row().can_approve=false;await refresh();
-  assert.ok(await p.isHidden("#mail-signup"));assert.equal(posts.length,1);
+  // A provider request may already have occurred. Never turn that prior
+  // approval into an additional signup, verification or revoke dispatch.
+  set("registering");await refresh();
+  assert.ok(await p.isHidden("#signup-action")&&await p.isDisabled("#signup-action"));
+  assert.equal(posts.length,1);assert.equal(posts[0].body.action,"revoke_registration");
 });
 
 async function custodianPage(t,width){
@@ -7951,13 +6684,13 @@ function memberChoices(member,revision=0,voice="",recall=6){
   return {member,revision,voice,recall,default_voice:member==="eng"?"marin":"shimmer",
     voices:["marin","shimmer","ash","cedar"]};
 }
-async function guidanceChat(t,width,independent=true){
+async function guidanceChat(t,width){
   const page=await portal(t,{width}),{p,open,handlers}=page;
   const scope={current:{member:"eng",assignment:"assignment-1",revision:0,text:""}};
   const snapshot=handlers.snapshot;
-  handlers.snapshot=()=>{const data=snapshot();data.members[1].independent=independent;return data;};
+  handlers.snapshot=()=>{const data=snapshot();data.members[1].independent=true;return data;};
   handlers.messages=member=>({member,role_brief:scope.current,
-    ...(!independent?{preferences:memberChoices(member)}:{}),
+    preferences:memberChoices(member), // old server field must not restore operator controls
     items:[{id:4,member_id:member,body:"Note from "+member,created_at:now}]});
   handlers["role-brief"]=b=>({role_brief:scope.current={...b,revision:b.revision+1}});
   await open();await p.click("#branches button");await p.waitForSelector("#messages article");
@@ -7966,9 +6699,9 @@ async function guidanceChat(t,width,independent=true){
   return {...page,scope};
 }
 for(const width of [320,1180])test("Role guidance · save and clear leave a quoted draft and the operator's choices intact "+width,async t=>{
-  const {p,scope,posts}=await guidanceChat(t,width,width===320);
+  const {p,scope,posts}=await guidanceChat(t,width);
   const old=scope.current;
-  assert.equal(await p.isHidden("#member-preferences"),width===320);
+  assert.equal(await p.locator("#member-preferences,#member-voice,#member-recall").count(),0);
   assert.ok(await p.isDisabled("#role-save"));
   await p.click("#messages .reply-action");await p.fill("#draft","This stays here.");
   await p.fill("#role-brief","  Check who is waiting.  ");
@@ -8050,178 +6783,42 @@ test("Role guidance · compare a concurrent edit before replacing it, discard on
 
 async function preferenceChat(t,width=390){
   const page=await portal(t,{width}),{p,open,handlers}=page;
+  handlers.snapshot().members[1].independent=true;
+  handlers.snapshot().members[2].independent=true;
   const choices={eng:memberChoices("eng"),"dev-1":memberChoices("dev-1")};
   handlers.messages=member=>({member,preferences:choices[member],
     items:[{id:4,member_id:member,body:"Note from "+member,created_at:now}]});
   await open();await p.click("#branches button");await p.waitForSelector("#messages article");
-  assert.ok(await p.isHidden("#member-preferences"));
   await p.click("#profile-toggle");
-  assert.ok(await p.isHidden("#member-voice"));
-  await p.click("#member-preferences summary");
+  for(const id of ["#member-preferences","#member-voice","#member-recall"])assert.ok(await p.isHidden(id));
   return {...page,choices};
 }
-for(const width of [320,390,1180])test("Voice and memory · explicit save and default keep a quoted draft "+width,async t=>{
-  const {p,choices,handlers,posts,reads}=await preferenceChat(t,width);
-  handlers["member-preferences"]=b=>({preferences:choices.eng=memberChoices("eng",b.revision+1,b.voice,b.recall)});
-  assert.equal(await p.inputValue("#member-voice"),"");
-  assert.match(await p.innerText("#member-voice option:checked"),/Default.*Marin/);
-  assert.equal(await p.inputValue("#member-recall"),"6");
-  assert.ok(await p.isDisabled("#preference-save"));
-  await p.click("#messages .reply-action");await p.fill("#draft","Review before sending");
-  const before=reads.length;
-  await p.selectOption("#member-voice","ash");await p.selectOption("#member-recall","3");
-  assert.equal(reads.length,before);assert.deepEqual(posts,[]);
-  await p.clock.fastForward(3800);
-  assert.equal(await p.inputValue("#member-voice"),"ash");
-  assert.ok(await p.locator("#person-more").evaluate(b=>b.scrollWidth<=b.clientWidth));
-  await p.click("#preference-save");await p.waitForSelector("#preference-note:text-is('Saved.')");
-  assert.ok(await p.isDisabled("#preference-save"));
-  await p.selectOption("#member-voice","");await p.click("#preference-save");
-  await p.waitForSelector("#preference-note:text-is('Saved.')");
-  assert.deepEqual(posts,[{op:"member-preferences",body:{member:"eng",revision:0,voice:"ash",recall:3}},
-    {op:"member-preferences",body:{member:"eng",revision:1,voice:"",recall:3}}]);
-  assert.equal(await p.inputValue("#draft"),"Review before sending");
+for(const width of [320,1180])test("Agent voice and memory stay actor-owned even when old preferences arrive "+width,async t=>{
+  const {p,choices,handlers,posts,user}=await preferenceChat(t,width);
+  const old=choices.eng;
+  await p.click("#messages .reply-action");await p.fill("#draft","Keep for copying");
+  choices.eng=memberChoices("eng",2,"cedar",3);
+  await p.clock.fastForward(4100);
+  for(const id of ["#member-preferences","#member-voice","#member-recall"])assert.equal(await p.locator(id).count(),0);
+  assert.equal(await p.inputValue("#draft"),"Keep for copying");
   assert.match(await p.innerText("#quote"),/Note from eng/);
-  assert.ok(await p.isEnabled("#post"));
-});
-test("Voice and memory · edits while saving survive a late receipt and an older poll",async t=>{
-  const {p,handlers,posts,choices}=await preferenceChat(t);
-  const ack=Promise.withResolvers();
-  handlers["member-preferences"]=()=>ack.promise;
-  await p.selectOption("#member-voice","ash");await p.click("#preference-save");
-  await p.waitForSelector("#preference-note:text-is('Saving…')");
-  await p.selectOption("#member-voice","cedar");await p.fill("#draft","A new message");
-  assert.ok(await p.isDisabled("#preference-save"));
-  ack.resolve({preferences:memberChoices("eng",1,"ash")});
-  await p.waitForSelector("#preference-note:has-text('Earlier choices saved')");
-  await p.clock.fastForward(3800);
-  assert.equal(await p.inputValue("#member-voice"),"cedar");
-  await p.click("#preference-reset");assert.equal(await p.inputValue("#member-voice"),"ash");
-  choices.eng=memberChoices("eng",2,"shimmer",3);
-  await p.selectOption("#member-voice","cedar");await p.clock.fastForward(3800);
-  await p.waitForSelector("#preference-note:has-text('Changed elsewhere')");
-  assert.equal(await p.inputValue("#member-voice"),"cedar");
-  await p.click("#preference-reset");
-  assert.equal(await p.inputValue("#member-voice"),"shimmer");assert.equal(await p.inputValue("#member-recall"),"3");
-  assert.equal(await p.inputValue("#draft"),"A new message");assert.equal(posts.length,1);
-});
-for(const pollFirst of [true,false])
-test("Voice and memory · reselected original survives another tab saving "+(pollFirst?"before":"after")+" conflict",async t=>{
-  const {p,handlers,posts,choices}=await preferenceChat(t);
-  choices.eng=memberChoices("eng",1,"ash",3);
-  await p.clock.fastForward(3800);
-  await p.waitForFunction(()=>document.querySelector("#member-voice").value==="ash");
-  const ack=Promise.withResolvers(),started=Promise.withResolvers();
-  handlers["member-preferences"]=()=>{started.resolve();return ack.promise;};
-  await p.selectOption("#member-voice","shimmer");await p.click("#preference-save");await started.promise;
-  await p.selectOption("#member-voice","ash");await p.fill("#draft","Unsent message");
-  choices.eng=memberChoices("eng",2,"cedar",6);
-  const conflict=()=>ack.resolve({status:409,error:"Review."});
-  if(!pollFirst){
-    conflict();
-    await p.waitForSelector("#preference-note:has-text('Checking')");
-    assert.ok(await p.isHidden("#preference-reset"));
-  }
-  await p.clock.fastForward(3800);
-  await p.waitForSelector("#preference-note:has-text('Changed elsewhere')");
-  if(pollFirst){
-    const response=p.waitForResponse(r=>r.url().endsWith("op=member-preferences"));
-    conflict();await response;
-  }
-  assert.equal(await p.inputValue("#member-voice"),"ash");
-  assert.equal(await p.inputValue("#member-recall"),"3");
-  assert.ok(await p.isEnabled("#preference-save"));
-  await p.click("#preference-reset");
-  assert.equal(await p.inputValue("#member-voice"),"cedar");
-  assert.equal(await p.inputValue("#member-recall"),"6");
-  assert.equal(await p.inputValue("#draft"),"Unsent message");
-  assert.equal(posts.length,1);
-});
-test("Voice and memory · stale poll after losing receipt preserves a return to default",async t=>{
-  const {p,handlers,posts,choices}=await preferenceChat(t);
-  const ack=Promise.withResolvers(),started=Promise.withResolvers();
-  handlers["member-preferences"]=()=>{started.resolve();return ack.promise;};
-  await p.selectOption("#member-voice","cedar");await p.click("#preference-save");await started.promise;
-  await p.selectOption("#member-voice","");
-  ack.resolve("drop");
-  await p.waitForSelector("#preference-note:has-text('Checking')");
-  p.once("dialog",d=>d.dismiss());await p.click("#reports button");
-  assert.equal(await p.textContent("#person"),"Sam");
-  await p.clock.fastForward(3800);
-  await p.waitForSelector("#preference-note:has-text('Save unconfirmed')");
-  assert.ok(await p.isEnabled("#preference-save"));
-  choices.eng=memberChoices("eng",1,"cedar");
-  await p.clock.fastForward(3800);
-  await p.waitForSelector("#preference-note:has-text('Earlier choices saved')");
-  assert.equal(await p.inputValue("#member-voice"),"");
-  assert.ok(await p.isEnabled("#preference-save"));
-  await p.click("#preference-reset");
-  assert.equal(await p.inputValue("#member-voice"),"cedar");
-  assert.equal(posts.length,1);
-});
-for(const issue of ["lost","conflict","wrong member","wrong choice","old receipt"])
-test("Voice and memory · settle from the next chat read after "+issue,async t=>{
-  const {p,choices,handlers,posts}=await preferenceChat(t);
-  handlers["member-preferences"]=()=>{
-    if(issue==="lost"){choices.eng=memberChoices("eng",1,"ash");return "drop";}
-    if(issue==="conflict"){choices.eng=memberChoices("eng",1,"cedar");return {status:409,error:"Review."};}
-    return {preferences:memberChoices(issue==="wrong member"?"dev-1":"eng",issue==="old receipt"?0:1,
-      issue==="wrong choice"?"shimmer":"ash")};
-  };
-  await p.selectOption("#member-voice","ash");await p.click("#preference-save");
-  await p.waitForSelector("#preference-note:has-text('Checking')");
-  assert.ok(await p.isDisabled("#preference-save"));
-  await p.clock.fastForward(3800);
-  const status=issue==="lost"?"Saved.":issue==="conflict"?"Changed elsewhere":"Save unconfirmed";
-  await p.locator("#preference-note").filter({hasText:status}).waitFor();
-  assert.equal(await p.inputValue("#member-voice"),"ash");
-  assert.equal(await p.isDisabled("#preference-save"),issue==="lost");
-  if(issue==="conflict"){
-    await p.click("#preference-reset");assert.equal(await p.inputValue("#member-voice"),"cedar");
-  }
-  assert.equal(posts.length,1);
-});
-test("Voice and memory · protect unsaved choices and ignore late saves across members",async t=>{
-  const {p,handlers,posts}=await preferenceChat(t);
-  const ack=Promise.withResolvers(),started=Promise.withResolvers();
-  handlers["member-preferences"]=()=>{started.resolve();return ack.promise;};
-  await p.selectOption("#member-recall","3");
-  p.once("dialog",d=>d.dismiss());await p.click("#reports button");
-  assert.equal(await p.textContent("#person"),"Sam");
-  await p.click("#preference-save");await started.promise;
-  await p.click("#reports button");await p.waitForSelector("#messages:has-text('Note from dev-1')");
-  await p.click("#profile-toggle");await p.click("#member-preferences summary");
-  await p.fill("#draft","For Alex");
-  const response=p.waitForResponse(r=>r.url().endsWith("op=member-preferences"));
-  ack.resolve({preferences:memberChoices("eng",1,"",3)});await response;
-  await p.clock.fastForward(3800);
-  assert.equal(await p.textContent("#preference-note"),"");assert.equal(await p.inputValue("#member-recall"),"6");
-  assert.match(await p.innerText("#member-voice option:checked"),/Shimmer/);
-  assert.equal(await p.inputValue("#draft"),"For Alex");
-  assert.equal(posts.length,1);assert.equal(posts[0].body.member,"eng");
-});
-test("Voice and memory · hidden after retirement and unavailable in group or legacy chats",async t=>{
-  const {p,handlers,user,posts}=await preferenceChat(t);
-  await p.fill("#draft","Keep for copying");
   const snap=handlers.snapshot();
   handlers.snapshot=()=>({...snap,members:snap.members.filter(m=>m.id!=="eng")});
-  await p.clock.fastForward(3800);await p.waitForSelector("#former-note");
+  await p.clock.fastForward(4100);await p.waitForSelector("#former-note");
   assert.ok(await p.isHidden("#member-inspection"));
-  assert.ok(await p.isHidden("#member-preferences"));assert.equal(await p.inputValue("#draft"),"Keep for copying");
+  assert.equal(await p.inputValue("#draft"),"Keep for copying");
   p.once("dialog",d=>d.accept());await p.click("#close");await p.click("#root button");
   await p.waitForSelector("#messages article");await p.click("#profile-toggle");
-  assert.ok(await p.isHidden("#member-inspection"));
   assert.ok(await p.isHidden("#member-preferences"));
   user.briefing=true;
   handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:4",title:"Launch",created_at:now}]});
-  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["coordinator"]},
-    preferences:memberChoices("eng"),items:[]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["coordinator"]},preferences:old,items:[]});
   await p.click("#close");await p.click("#team-threads");await p.click("#conversations button");
   await p.waitForSelector("#manage-group");await p.click("#profile-toggle");
-  assert.ok(await p.isHidden("#member-inspection"));
-  assert.ok(await p.isHidden("#member-preferences"));assert.deepEqual(posts,[]);
+  assert.ok(await p.isHidden("#member-preferences")&&await p.isHidden("#member-inspection"));
+  assert.deepEqual(posts,[]);
 });
-test("Voice and memory · no viewer control or chat request",async t=>{
+test("Agent voice and memory · no viewer control or chat request",async t=>{
   const {p,open,posts,reads}=await portal(t,{role:"viewer",width:320});
   await open();await p.click("#branches button");await p.waitForSelector("#person-more");
   assert.ok(await p.isHidden("#member-preferences"));
@@ -8229,65 +6826,26 @@ test("Voice and memory · no viewer control or chat request",async t=>{
   assert.ok(!reads.includes("messages"));assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])test("Team schedule · quiet lead, checks and pauses "+width,async t=>{
-  const {p,open,handlers,config,posts,reads}=await portal(t,{width});
-  config.enabled=true;
+for(const width of [320,1180])test("Independent member profile ignores retired hosted schedules and preserves the draft at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{width});
   const lead=handlers.snapshot().members.find(m=>m.id==="eng");
-  Object.assign(lead,{last_turn:now-7*3600,working:false});
-  const schedule={member:"eng",at:now,enabled:true,next_at:now+3600,
-    included:{manager:"coordinator",at:now-1500},team:{reports:1,at:now-750}};
-  const packet={member:"eng",items:[],preferences:memberChoices("eng"),schedule};
-  handlers.messages=()=>packet;
-  await open();await p.click("#branches button");
+  Object.assign(lead,{independent:true,working:false,activity_status:{source:"reported",state:"waiting",at:now,expires:now+120}});
+  const packet={member:"eng",items:[],schedule:{member:"eng",at:now,enabled:true,next_at:now+3600,
+    included:{manager:"coordinator",at:now-1500},team:{reports:1,at:now-750}}};
+  handlers.messages=member=>member==="eng"?packet:{member,items:[]};
+  await open();await p.click("#branches button");await p.click("#profile-toggle");
+  await p.locator("#description").filter({hasText:/Waiting \(reported\)/i}).waitFor();
   assert.ok(await p.isHidden("#member-schedule"));
-  await p.click("#profile-toggle");await p.waitForSelector("#member-schedule");
-  assert.match(await p.innerText("#description"),/Last turn · 7h ago/);
-  const plan=p.locator("#member-schedule");
-  assert.match(await plan.innerText(),/Next routine turn planned for .+\nIncluded in Aster’s team check · .+\nTeam check · 1 direct report · /);
-  assert.ok(await p.locator("#person-more").evaluate(b=>b.scrollWidth<=b.clientWidth));
+  assert.doesNotMatch(await p.innerText("#person-more"),/routine turn|team check/);
   await p.fill("#draft","Can I help?");
-  const refresh=async pattern=>{
-    await p.clock.fastForward(3700);
-    await p.waitForFunction(source=>new RegExp(source).test(document.querySelector("#member-schedule").textContent),pattern.source);
-  };
-  schedule.next_at=0;schedule.team.reports=2;
-  await refresh(/Routine turn due/);
-  assert.match(await plan.innerText(),/2 direct reports/);
   packet.reply_holds=["eng"];
-  await refresh(/On hold/);
-  delete packet.reply_holds;config.enabled=false;
-  await refresh(/Routine turns paused/);
-  assert.doesNotMatch(await plan.innerText(),/due|planned/);
-  config.enabled=true;schedule.next_at=null;
-  await refresh(/No routine turn planned/);
+  await p.clock.fastForward(3800);
   assert.equal(await p.inputValue("#draft"),"Can I help?");
+  assert.ok(await p.isHidden("#member-schedule"));
+  assert.ok(await p.locator("#person-more").evaluate(b=>b.scrollWidth<=b.clientWidth));
   assert.ok(reads.every(op=>["session","snapshot","messages"].includes(op)));
   assert.deepEqual(posts,[]);
 });
-
-test("Team schedule · hide stale or mismatched checks and clear on a switch",async t=>{
-  const {p,open,handlers,config,posts}=await portal(t);
-  config.enabled=true;
-  const lead=handlers.snapshot().members.find(m=>m.id==="eng");
-  const schedule={member:"eng",at:now,enabled:true,next_at:now+3600,included:{manager:"coordinator",at:now-60}};
-  let available=true;
-  handlers.messages=member=>available?{member,items:[],preferences:memberChoices(member),schedule}:"drop";
-  await open();await p.click("#branches button");await p.click("#profile-toggle");
-  await p.waitForSelector("#member-schedule");
-  assert.match(await p.innerText("#member-schedule"),/Aster/);
-  assert.doesNotMatch(await p.innerText("#member-schedule"),/planned/);
-  available=false;await p.clock.fastForward(3700);
-  await p.waitForSelector("#member-schedule",{state:"hidden"});
-  lead.working=false;delete lead.manager_id;available=true;
-  await p.clock.fastForward(3700);await p.waitForSelector("#member-schedule");
-  await p.waitForFunction(()=>!document.querySelector("#description").textContent.includes("Aster"));
-  assert.doesNotMatch(await p.innerText("#member-schedule"),/Aster/);
-  await p.click("#close");await p.click("#root button");await p.click("#profile-toggle");
-  await p.waitForSelector("#member-preferences");
-  assert.equal(await p.textContent("#member-schedule"),"");
-  assert.deepEqual(posts,[]);
-});
-
 for(const width of [320,1180])test("Calendar invitations · distinguish worker checks from the Meet connector "+width,async t=>{
   const {p,config,open,handlers,reads,posts}=await portal(t,{width});
   config.calendar={state:"checked",seen:now-20};
@@ -8370,7 +6928,7 @@ for(const width of [320,1180])test("Calendar tag · copy the current private tag
   assert.deepEqual(posts,[]);
 });
 
-test("Calendar tag · reject stale confirmations and preserve verified addresses and hosted preferences",async t=>{
+test("Calendar tag · reject stale confirmations and preserve verified addresses without hosted preferences",async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width:390});
   user.voice=true;handlers.snapshot().members[1].independent=true;
   const first="[Studio:Sam-1679f0929e36d47df34c]",second="[Studio:Sam-56dcf14544c10af8732a]";
@@ -8401,8 +6959,8 @@ test("Calendar tag · reject stale confirmations and preserve verified addresses
   await p.waitForSelector("#recent .member-email");
   assert.equal(await p.textContent("#recent .member-email"),"aster@example.invalid");
   assert.ok(await p.isHidden("#calendar-invite"));
-  await p.click("#member-preferences summary");
-  assert.equal(await p.inputValue("#member-voice"),"ash");assert.equal(await p.inputValue("#member-recall"),"3");
+  assert.ok(await p.isHidden("#member-preferences"));
+  assert.equal(await p.locator("#member-voice,#member-recall").count(),0);
   assert.deepEqual(posts,[]);
 });
 
@@ -8537,9 +7095,10 @@ test("Independent voice · require both current permissions and ignore delayed r
 
 for(const width of [320,1180])test("Calendar invitations · first private page shows only the next match "+width,async t=>{
   const {p,handlers,open,posts,reads}=await portal(t,{width});
+  handlers.snapshot().members[1].independent=true;
   const near=calendarItem("Release <b>review</b>",1800);
   let calendar={state:"checked",invitations:[calendarItem("Later",7200),calendarItem("Ended",-900),near]};
-  handlers.messages=(member,before)=>({member,calendar,preferences:memberChoices(member),before:before?null:4,
+  handlers.messages=(member,before)=>({member,calendar,before:before?null:4,
     items:[{id:before?2:4,member_id:member,body:before?"Older message":"Hello",created_at:now-60}]});
   await open();await p.click("#branches button");await p.waitForSelector("#messages article");
   const line=p.locator("#member-calendar");
@@ -8567,10 +7126,10 @@ for(const width of [320,1180])test("Calendar invitations · first private page s
 });
 for(const width of [320,1180])test("Calendar invitations · private connector health and attendance "+width,async t=>{
   const {p,user,handlers,open,posts,reads}=await portal(t,{width});
-  user.voice=true;
+  user.voice=true;handlers.snapshot().members[1].independent=true;
   const calendar={state:"checked",meet_connector:"unknown",invitations:[calendarItem("Release",1800)]};
   let meet;
-  handlers.messages=member=>({member,items:[],preferences:memberChoices(member),calendar,meet});
+  handlers.messages=member=>({member,items:[],voice:true,calendar,meet});
   await open();await p.click("#branches button");await p.click("#profile-toggle");
   const line=p.locator("#member-meet");
   await line.filter({hasText:/Meet unavailable.*never checked in/}).waitFor();
@@ -8600,9 +7159,10 @@ for(const width of [320,1180])test("Calendar invitations · private connector he
 for(const timezoneId of ["America/Vancouver","America/Los_Angeles","UTC"])
 test("Calendar invitations · local wall time and date in "+timezoneId,async t=>{
   const {p,handlers,open}=await portal(t,{timezoneId,width:390});
+  handlers.snapshot().members[1].independent=true;
   const item={title:"Review",start:"2027-12-18T07:30:00Z",end:"2027-12-18T08:00:00Z",
     time_zone:"America/Vancouver",local_start:"2027-12-18T00:30:00-07:00"};
-  handlers.messages=member=>({member,items:[],preferences:memberChoices(member),
+  handlers.messages=member=>({member,items:[],
     calendar:{state:"checked",invitations:[item]}});
   await open();await p.click("#branches button");await p.click("#profile-toggle");
   const label=p.locator("#member-calendar");
@@ -8617,8 +7177,9 @@ test("Calendar invitations · local wall time and date in "+timezoneId,async t=>
 });
 test("Calendar invitations · delayed results cannot follow an owner into another chat",async t=>{
   const {p,handlers,open,posts}=await portal(t,{width:390});
+  handlers.snapshot().members[1].independent=true;handlers.snapshot().members[2].independent=true;
   const started=Promise.withResolvers(),late=Promise.withResolvers();
-  const packet=member=>({member,items:[],preferences:memberChoices(member),
+  const packet=member=>({member,items:[],
     calendar:{state:"checked",invitations:[calendarItem(member==="eng"?"Release":"Planning",3600)]}});
   handlers.messages=packet;
   await open();await p.click("#branches button");await p.click("#profile-toggle");
@@ -8636,8 +7197,9 @@ test("Calendar invitations · delayed results cannot follow an owner into anothe
 });
 test("Calendar invitations · hide links, addresses and details after retirement",async t=>{
   const {p,handlers,open,posts}=await portal(t);
+  handlers.snapshot().members[1].independent=true;
   const invitation=calendarItem("Review · guest@example.invalid",3600);
-  handlers.messages=member=>({member,preferences:memberChoices(member),items:[],
+  handlers.messages=member=>({member,items:[],
     calendar:{state:"checked",invitations:[invitation]}});
   await open();await p.click("#branches button");await p.click("#profile-toggle");
   const line=p.locator("#member-calendar");
@@ -8689,7 +7251,8 @@ async function cpuPreparationPage(t,width=390){
 for(const width of [320,1180])test("Prepare CPU jobs · confirm one named server and wait for capacity "+width,async t=>{
   const {p,inventory,handlers,posts}=await cpuPreparationPage(t,width);
   await p.selectOption("#server","explorer");
-  await p.fill("#compute-budget","3.25");await p.check("#rent-ok");
+  await p.selectOption("#provider","runpod");
+  assert.match(await p.textContent("#provider-state"),/4321/);
   const button=p.getByRole("button",{name:"Prepare CPU jobs",exact:true});
   let prompt;
   p.once("dialog",d=>{prompt=d.message();return d.dismiss();});
@@ -8708,7 +7271,9 @@ for(const width of [320,1180])test("Prepare CPU jobs · confirm one named server
   assert.equal(await p.inputValue("#server"),"explorer");
   assert.match(await p.innerText("#server-state"),/CPU unavailable.*Insufficient spare capacity/);
   assert.ok(await button.isHidden());
-  assert.equal(await p.inputValue("#compute-budget"),"3.25");assert.ok(await p.isChecked("#rent-ok"));
+  assert.equal(await p.inputValue("#provider"),"runpod");
+  assert.equal(await p.inputValue("#compute-key"),"");
+  assert.equal(await p.locator("#rent-start").count(),0);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   server.available=true;server.last_seen=now+25;
   await p.clock.fastForward(31000);await p.waitForSelector("#server-state:has-text('CPU available')");
@@ -8765,9 +7330,10 @@ test("Prepare CPU jobs · a single attempt and server-specific notice after "+re
   await p.click("#resource-refresh");await p.waitForSelector("#server-state:has-text('Replaced')");
   assert.ok(await notice.isHidden());assert.equal(posts.length,1);
 });
-test("Prepare CPU jobs · the complete server report refreshes other slots without touching account drafts",async t=>{
+test("Prepare CPU jobs · the complete server report refreshes other slots without changing provider settings",async t=>{
   const {p,inventory,handlers,posts,reads}=await cpuPreparationPage(t);
-  await p.fill("#compute-budget","3.25");await p.check("#rent-ok");
+  await p.selectOption("#provider","runpod");
+  assert.match(await p.textContent("#provider-state"),/4321/);
   const start=Promise.withResolvers(),ack=Promise.withResolvers();
   handlers.resource=()=>{start.resolve();return ack.promise;};
   const before=reads.filter(op=>op==="resources").length;
@@ -8783,7 +7349,9 @@ test("Prepare CPU jobs · the complete server report refreshes other slots witho
   await p.waitForSelector("#server-state:has-text('CPU available')");
   assert.equal(await p.inputValue("#server"),"sequencer");
   assert.match(await p.innerText("#provider-state"),/4321/);
-  assert.equal(await p.inputValue("#compute-budget"),"3.25");assert.ok(await p.isChecked("#rent-ok"));
+  assert.equal(await p.inputValue("#provider"),"runpod");
+  assert.equal(await p.inputValue("#compute-key"),"");
+  assert.equal(await p.locator("#rent-start").count(),0);
   await p.selectOption("#server","explorer");
   assert.match(await p.innerText("#server-state"),/CPU available/);assert.ok(await p.isHidden("#prepare-cpu"));
   await p.selectOption("#server","faucet");
@@ -8967,51 +7535,46 @@ test("Prepare CPU jobs · lost receipt also survives a failed "+kind+" read",asy
   assert.equal(posts.length,1);
 });
 
-for(const width of [320,1180])test("Research assignment keeps its subjects and version through a lost receipt at "+width,async t=>{
+for(const width of [320,1180])test("Earlier research only · empty board, historical amendment and exact lost receipt at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;
   let research=[];
   handlers.briefing=()=>({items:[],threads:[],retired:[],research,research_readers:["eng"]});
   handlers["research-scope"]=body=>{
     if(posts.length===1)return "drop";
-    research=[{...body,scope_id:7,author:body.member_id,title:"Client comparison",
-      scope_revision:posts.length===2?1:2,reviewer:"owner"}];
+    research=[{...research[0],...body,scope_revision:body.scope_revision+1,reviewer:"owner"}];
     return {ok:true,scope_id:7,scope_revision:research[0].scope_revision,decision:body.decision};
   };
   await open("/#activity");
-  await p.click("#research-scopes summary");
-  await p.click("#research-scopes button");
+  const board=p.locator("#research-scopes");
+  assert.ok(await board.isHidden());
+  assert.equal(await p.getByText("Assign public research",{exact:true}).count(),0);
+  research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Client comparison",
+    brief:"Compare all clients.",criterion:"Report method support.",subjects:["Red","Blue","Green","Amber"],
+    trial_rule:null,decision:"assign",reviewer:"owner"}];
+  await p.clock.fastForward(31000);
+  await board.waitFor();
+  await board.locator("summary").click();
+  assert.equal(await board.getByText("Assign public research",{exact:true}).count(),0);
+  await board.getByText("Amend scope").click();
   const form=p.locator("dialog[open] form");
-  assert.equal(await form.locator('select option[value="eng"]').count(),0);
-  await form.locator('[name="member_id"]').selectOption("dev-1");
-  await form.locator('[name="title"]').fill("Client comparison");
-  await form.locator('[name="brief"]').fill("Compare all clients.");
-  await form.locator('[name="criterion"]').fill("Report method support.");
-  await form.getByLabel("Compute evidence").selectOption("none");
   await form.locator('[name="subjects"]').fill("Red\nＲＥＤ");
-  await form.getByRole("button",{name:"Assign research"}).click();
+  await form.locator('[name="reason"]').fill("Clarify subject scope.");
+  await form.getByRole("button",{name:"Save new version"}).click();
   assert.equal(posts.length,0);
-  await form.locator('[name="subjects"]').fill("Red\nBlue\nGreen\nAmber");
-  await form.getByRole("button",{name:"Assign research"}).click();
+  await form.locator('[name="subjects"]').fill("Blue");
+  await form.locator('[name="brief"]').fill("Check Blue only.");
+  await form.locator('[name="reason"]').fill("One client per historical assignment.");
+  await form.getByRole("button",{name:"Save new version"}).click();
   await form.getByText(/Save unconfirmed/).waitFor();
   await p.clock.fastForward(4000);
   assert.equal(posts.length,1);
   await form.getByRole("button",{name:"Check save"}).click();
-  await p.getByText(/Required subjects · Red, Blue, Green, Amber/).waitFor();
+  await board.getByText(/Required subjects · Blue/).waitFor();
   assert.deepEqual(posts[0],posts[1]);
   assert.deepEqual(posts[0],{op:"research-scope",body:{version:7,request_id:posts[0].body.request_id,
-    member_id:"dev-1",decision:"assign",title:"Client comparison",brief:"Compare all clients.",
-    criterion:"Report method support.",trial_rule:null,subjects:["Red","Blue","Green","Amber"]}});
-  await p.getByRole("button",{name:"Amend scope"}).click();
-  await form.locator('[name="subjects"]').fill("Blue");
-  await form.locator('[name="brief"]').fill("Check Blue only.");
-  await form.locator('[name="reason"]').fill("One client per assignment.");
-  assert.ok(await form.evaluate(e=>e.scrollWidth<=e.clientWidth));
-  await form.getByRole("button",{name:"Save new version"}).click();
-  await p.getByText(/Required subjects · Blue/).waitFor();
-  assert.deepEqual(posts[2].body,{version:7,request_id:posts[2].body.request_id,
     member_id:"dev-1",decision:"amend",scope_id:7,scope_revision:1,brief:"Check Blue only.",
-    criterion:"Report method support.",trial_rule:null,subjects:["Blue"],reason:"One client per assignment."});
+    criterion:"Report method support.",trial_rule:null,subjects:["Blue"],reason:"One client per historical assignment."}});
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
@@ -9049,6 +7612,7 @@ for(const width of [320,1180])test("Research assignment · review missing terms 
   handlers.briefing=()=>({items:[],threads:[],retired:[],research:verified?[]:[item],benchmarks:["sample one","sample two"]});
   handlers["research-scope"]=body=>{
     verified=true;
+    if(width===1180&&posts.length===1)return "drop";
     return {ok:true,scope_id:4,scope_revision:3,job:47,decision:"verify",accepted:width===320};
   };
   await open("/#activity");
@@ -9064,7 +7628,18 @@ for(const width of [320,1180])test("Research assignment · review missing terms 
   await form.getByLabel("sample two").selectOption("3");
   await form.getByLabel("Reason for this decision").fill("Original approval.");
   await form.getByRole("button",{name:"Confirm original terms"}).click();
+  if(width===1180){
+    await form.getByText(/Save unconfirmed/).waitFor();
+    await p.clock.fastForward(31000);
+    await board.waitFor({state:"hidden"});
+    assert.ok(await form.isVisible());
+    assert.ok(await form.getByLabel("Compute evidence").isDisabled());
+    await form.getByRole("button",{name:"Check save"}).click();
+    assert.deepEqual(posts[0],posts[1]);
+  }
   await form.getByText(width===320?/saved receipts meet/:/remains uncredited/).waitFor();
+  await board.waitFor({state:"hidden"});
+  assert.ok(await form.isVisible());
   await form.getByRole("button",{name:"Done"}).click();
   const [request]=posts.filter(r=>r.op==="research-scope");
   assert.equal(request.body.scope_revision,3);
@@ -9072,13 +7647,18 @@ for(const width of [320,1180])test("Research assignment · review missing terms 
   assert.deepEqual(request.body.trial_rule,{trial_check:"meet_target",minimum_executions:6,
     benchmark_minimums:{"sample one":3,"sample two":3}});
   await board.getByText("Review earlier evidence").waitFor({state:"detached"});
+  await open("/#activity");
+  assert.ok(await board.isHidden());
+  assert.equal(await p.locator(".research-editor[open]").count(),0);
 });
 
-for(const width of [320,1180])test("Research assignment · explicit evidence, recovery and amendment at "+width,async t=>{
+for(const width of [320,1180])test("Earlier research amendment · explicit evidence and revision at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;
   const benchmarks=["experiment-one","other experiment"];
-  let item;
+  let item={scope_id:12,scope_revision:1,author:"dev-1",title:"Independent comparison",
+    brief:"Use an appropriate local comparison.",criterion:"All measurements must pass.",subjects:["Methods"],
+    trial_rule:null,decision:"assign",reviewer:"owner"};
   handlers.briefing=()=>({items:[],threads:[],retired:[],research:item?[item]:[],benchmarks});
   handlers["research-preview"]=body=>{
     const {benchmark_minimums,...rule}=body.trial_rule;
@@ -9086,15 +7666,14 @@ for(const width of [320,1180])test("Research assignment · explicit evidence, re
   };
   handlers["research-scope"]=body=>{
     const {benchmark_minimums,...rule}=body.trial_rule;
-    item={...body,author:"dev-1",scope_id:12,scope_revision:1,trial_rule:rule,benchmark_minimums,trial_approved:true,
+    item={...item,...body,scope_revision:body.scope_revision+1,trial_rule:rule,benchmark_minimums,trial_approved:true,
           reviewer:"owner"};
-    return {ok:true,scope_id:12,scope_revision:1,decision:body.decision};
+    return {ok:true,scope_id:12,scope_revision:item.scope_revision,decision:body.decision};
   };
   await open("/#activity");
   const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
-  await board.locator("summary").click();await board.getByText("Assign public research").click();
-  await form.getByLabel("Researcher").selectOption("dev-1");
-  await form.getByLabel("Assignment title").fill("Independent comparison");
+  await board.locator("summary").click();await board.getByText("Amend scope").click();
+  await form.getByLabel("Reason").fill("Confirm the actual experimental split.");
   await form.getByLabel("Public brief").fill("Use an appropriate local comparison.");
   await form.getByLabel("Success criterion").fill("All measurements must pass.");
   await form.getByLabel("Required subjects").fill("Methods");
@@ -9115,7 +7694,7 @@ for(const width of [320,1180])test("Research assignment · explicit evidence, re
   const subjects=form.getByLabel("Required subjects");
   const notice=form.getByText(/distinct subjects/);
   await subjects.fill("Methods\nMETHODS");
-  await form.getByRole("button",{name:"Assign research"}).click();
+  await form.getByRole("button",{name:"Save new version"}).click();
   await notice.waitFor();
   await activeReviewField(subjects);
   assert.equal(posts.length,1);
@@ -9124,7 +7703,8 @@ for(const width of [320,1180])test("Research assignment · explicit evidence, re
   await check.click();
   await form.getByText(/experiment-one × 3, other experiment × 1/).waitFor();
   assert.equal(await notice.isVisible(),false);
-  await form.getByRole("button",{name:"Assign research"}).click();
+  await form.getByRole("button",{name:"Save new version"}).click();
+  await board.getByText(/#12 v2/).waitFor();
   await board.getByRole("button",{name:"Amend scope"}).click();
   assert.deepEqual(posts.find(r=>r.op==="research-scope").body.trial_rule,approval);
   assert.equal(await counts[0].inputValue(),"3");
@@ -9144,10 +7724,12 @@ for(const width of [320,1180])test("Research assignment · explicit evidence, re
   assert.equal(await counts[1].inputValue(),"1");
 });
 
-for(const width of [320,1180])test("Research assignment · check required runs without approving anything at "+width,async t=>{
+for(const width of [320,1180])test("Earlier research amendment · check required runs without approving anything at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;
-  let item,release;
+  let item={scope_id:12,scope_revision:1,author:"dev-1",title:"Compare",
+    brief:"Initial report",criterion:"All runs must meet their targets.",subjects:["Benchmarks"],
+    trial_rule:null,decision:"assign",reviewer:"owner"},release;
   const rule={trial_check:"meet_target",minimum_executions:4};
   const split={"lookup-v1":3,"zksys-rpc-v1":1};
   handlers.briefing=()=>({items:[],threads:[],benchmarks:Object.keys(split),retired:[],research:item?[item]:[]});
@@ -9159,15 +7741,14 @@ for(const width of [320,1180])test("Research assignment · check required runs w
     return {trial_rule:rule,trial_approved:true,benchmark_minimums:body.trial_rule.benchmark_minimums};
   };
   handlers["research-scope"]=body=>{
-    item={...body,author:"dev-1",scope_id:12,scope_revision:1,trial_rule:rule,benchmark_minimums:split,
+    item={...item,...body,scope_revision:body.scope_revision+1,trial_rule:rule,benchmark_minimums:split,
       reviewer:"owner",trial_approved:true,waiting:"Waiting for the managed session allowance."};
-    return {ok:true,scope_id:12,scope_revision:1,decision:body.decision};
+    return {ok:true,scope_id:12,scope_revision:item.scope_revision,decision:body.decision};
   };
   await open("/#activity");
   const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
-  await board.locator("summary").click();await board.getByText("Assign public research").click();
-  await form.getByLabel("Researcher").selectOption("dev-1");
-  await form.getByLabel("Assignment title").fill("Compare");
+  await board.locator("summary").click();await board.getByText("Amend scope").click();
+  await form.getByLabel("Reason").fill("Private historical review.");
   const brief=form.getByLabel("Public brief"),criterion=form.getByLabel("Success criterion");
   await brief.fill("First draft");
   await criterion.fill("All runs must meet their targets.");
@@ -9194,7 +7775,7 @@ for(const width of [320,1180])test("Research assignment · check required runs w
   await breakdown.waitFor();
   assert.match(await breakdown.innerText(),/lookup-v1 × 3, zksys-rpc-v1 × 1/);
   assert.deepEqual(posts.map(r=>r.op),["research-preview","research-preview"]);
-  assert.deepEqual(Object.keys(posts[1].body).sort(),["brief","criterion","decision","title","trial_rule"]);
+  assert.deepEqual(Object.keys(posts[1].body).sort(),["brief","criterion","decision","member_id","scope_id","scope_revision","trial_rule"]);
   await form.getByLabel("Minimum distinct runs").selectOption("3");
   await breakdown.waitFor({state:"hidden"});
   await check.click();
@@ -9224,7 +7805,7 @@ for(const width of [320,1180])test("Research assignment · check required runs w
   await check.click();
   await breakdown.waitFor();
   await reviewActions(p,p.locator(".research-editor"));
-  await form.getByRole("button",{name:"Assign research"}).click();
+  await form.getByRole("button",{name:"Save new version"}).click();
   await board.getByText("Amend scope").click();
   await chooseRuns(2,2);
   await criterion.fill("Run two trials of each benchmark locally.");
@@ -9233,7 +7814,7 @@ for(const width of [320,1180])test("Research assignment · check required runs w
   await form.getByText(/lookup-v1 × 2, zksys-rpc-v1 × 2/).waitFor();
   const last=posts.at(-1);
   assert.equal(last.op,"research-preview");
-  assert.equal(last.body.scope_revision,1);
+  assert.equal(last.body.scope_revision,2);
   for(const key of ["reason","subjects","request_id","title"])assert.ok(!(key in last.body));
   assert.ok(await form.evaluate(el=>el.scrollWidth<=el.clientWidth));
   await form.getByRole("button",{name:"Cancel"}).click();
@@ -9280,10 +7861,12 @@ for(const width of [320,1180])test("Research assignment · stale edit stays read
   assert.deepEqual(posts.map(r=>r.op),["research-preview"]);
 });
 
-for(const width of [320,1180])test("Research assignment · clarify evidence, retry and keep the target on edit at "+width,async t=>{
+for(const width of [320,1180])test("Earlier research amendment · clarify evidence, retry and retain target at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;
-  let item;
+  let item={scope_id:12,scope_revision:1,author:"dev-1",title:"Benchmark drift",
+    brief:"Measure the difference on fresh runs.",criterion:"Report the measured values.",subjects:["Drift"],
+    decision:"propose"};
   handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],measurements:{Sample:{metric:"latency",unit:"ms"}},
     retired:[],research:item?[item]:[]});
   handlers["research-scope"]=body=>{
@@ -9295,18 +7878,17 @@ for(const width of [320,1180])test("Research assignment · clarify evidence, ret
   };
   await open("/#activity");
   const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
-  await board.locator("summary").click();await board.getByText("Assign public research").click();
+  await board.locator("summary").click();await board.getByText("Amend scope").click();
   const mode=form.getByLabel("Compute evidence",{exact:true}),count=form.getByLabel("Minimum distinct runs");
   const comparison=form.getByLabel("Comparator"),target=form.getByLabel("Target",{exact:true});
   assert.equal(await mode.count(),1);
   assert.equal(await mode.inputValue(),"");
   assert.ok(await count.isHidden());
-  await form.getByLabel("Researcher").selectOption("dev-1");
-  await form.getByLabel("Assignment title").fill("Benchmark drift");
+  await form.getByLabel("Reason").fill("Clarify past evidence.");
   await form.getByLabel("Public brief").fill("Measure the difference on fresh runs.");
   await form.getByLabel("Success criterion").fill("Report the measured values.");
   await form.getByLabel("Required subjects").fill("Drift");
-  const send=form.getByRole("button",{name:"Assign research"});
+  const send=form.getByRole("button",{name:"Save new version"});
   await send.click();
   assert.equal(posts.length,0);
   assert.ok(await mode.evaluate(el=>el===document.activeElement));
@@ -9360,9 +7942,9 @@ for(const width of [320,1180])test("Research assignment · clarify evidence, ret
   await form.getByLabel("Success criterion").fill("Report the values to three decimal places.");
   await form.getByLabel("Reason").fill("Clarify presentation.");
   await form.getByRole("button",{name:"Save new version"}).click();
-  await board.getByText(/#12 v2/).waitFor();
+  await board.getByText(/#12 v3/).waitFor();
   assert.deepEqual(posts[3].body.trial_rule,rule);
-  assert.equal(posts[3].body.scope_revision,1);
+  assert.equal(posts[3].body.scope_revision,2);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
@@ -9606,7 +8188,7 @@ test("Research proposal review, stale version and task credit remain distinct",a
     return {ok:true,scope_id:9,scope_revision:2,decision:"confirm"};
   };
   await open("/#activity");
-  await p.getByText(/Research assignments · 1 awaiting review/).click();
+  await p.getByText(/Earlier research assignments · 1 awaiting review/).click();
   await p.locator("#research-scopes").getByText(/Minimum distinct executions · 2 · All outputs must match/).waitFor();
   await p.getByRole("button",{name:"Review subjects"}).click();
   await p.locator("dialog[open]").getByText(/All outputs must match/).waitFor();
@@ -9639,15 +8221,23 @@ test("Research proposal review, stale version and task credit remain distinct",a
   assert.equal(posts.length,2);
 });
 
+async function inspectionChat(t,width=390){
+  const f=await portal(t,{width}),{p,open,handlers}=f;
+  const snapshot=handlers.snapshot();
+  handlers.snapshot=()=>({...snapshot,members:snapshot.members.map(m=>({...m,independent:true}))});
+  handlers.messages=member=>({member,items:[{id:4,member_id:member,body:"Note from "+member,created_at:now}]});
+  await open();await p.click("#branches button");await p.waitForSelector("#messages article");
+  await p.click("#profile-toggle");await p.waitForSelector("#member-inspection");
+  return f;
+}
 function inspectionReceipt(member,route="lab:local-one"){
-  return {member,as_of:now,mode:"running",settings:{voice:"ash",recall:3},
-    model:{route,effort:"low",context:"current",reason:"Next turn override.",available:true,tools:[],
-      shared:{calls:3,limit:8},choices:["local:alternate"],
-      checks:[{route,task:"owner",effort:"medium",checked:3,passed:2},{route,task:"owner",effort:"low",checked:1,passed:0}],
+  return {member,as_of:now,mode:"independent",settings:{voice:"ash",recall:3},
+    model:{source:"agent",route:"Agent-managed",reason:"Model selection and credentials stay on the worker.",
+      tools:[],choices:[],checks:[],
       recent:[{turn:8,route:"openai:previous",status:"completed",effort:"medium",input_tokens:23,
         output_tokens:8,cost_micros:null,elapsed_ms:900,at:now-1,step:"child"},
         {turn:7,route,status:"completed",effort:"low",input_tokens:10,output_tokens:2,cost_micros:0,at:now-2}]},
-    attention:["Turn #6 is unconfirmed. Check the provider receipt before using Resume in Settings."],
+    attention:["Turn #6 is unconfirmed. Check the original provider receipt before repeating."],
     decisions:[{kind:"tool",tool:"12345678",version:2,action:"rollback",at:now-4}],
     tools:[{id:"12345678",name:"Parser",version:2,state:"rolled_back",tested:3,passed:3,restored:1,
       independent:{tested:2,passed:2},regression:{tested:5,passed:5}},
@@ -9662,34 +8252,31 @@ function inspectionReceipt(member,route="lab:local-one"){
 }
 
 for(const width of [320,1180])test("Member inspection · owner only, explicit reads preserve chat at "+width,async t=>{
-  const {p,handlers,reads,posts}=await preferenceChat(t,width);
+  const {p,handlers,reads,posts}=await inspectionChat(t,width);
   const count=()=>reads.filter(op=>op==="member-inspection").length;
   handlers["member-inspection"]=member=>inspectionReceipt(member);
-  await p.click("#member-preferences summary");
   await p.click("#messages .reply-action");await p.fill("#draft","Check this first");
   await p.clock.fastForward(3800);
   assert.equal(count(),0);
   await p.click("#member-inspection > summary");
   const report=p.locator("#inspection-report");
-  await report.getByText("lab:local-one",{exact:true}).waitFor();
-  assert.match(await report.innerText(),/Check the provider receipt/);
+  await report.getByText("Agent-managed model",{exact:true}).waitFor();
+  assert.match(await report.innerText(),/Check the original provider receipt/);
   for(const summary of await report.locator("summary").all())await summary.click();
   const shown=await report.innerText();
-  assert.ok(shown.includes("Independent checks · lab:local-one · medium effort · Owner messages · 2/3"));
-  assert.ok(shown.includes("These checks can guide this member’s model choice. Personal checks alone earn no shared credit."));
-  assert.ok(shown.includes("Independent checks · lab:local-one · low effort · Owner messages · 0/1"));
-  for(const value of ["23 in / 8 out","Price unknown","$0.00","Saved voice ash","local:alternate","child","Next turn override.",
-    "Next review by Jess Lane","2 sign-offs left","Final review by Aster",
+  for(const value of ["Model selection and credentials stay on the worker.","lab:local-one","23 in / 8 out",
+    "Price unknown","$0.00","child","Next review by Jess Lane","2 sign-offs left","Final review by Aster",
     "Rolled back tool 12345678 v2","Restored v1","Shared now","Independent 2/2","Previous cases 5/5","Read from a service",
-    "$0.000001 per call","$1.25 per outcome","1 negative","3 of 8","1 unpriced",
+    "$0.000001 per call","$1.25 per outcome","1 negative","1 unpriced",
     "Shared cost split unknown · $0.05 reported"])assert.ok(shown.includes(value),value);
+  assert.doesNotMatch(shown,/Saved voice ash|Next turn override|Independent checks|3 of 8/);
   assert.ok(await p.locator("#person-more").evaluate(e=>e.scrollWidth<=e.clientWidth));
   assert.ok(await p.locator("#detail").evaluate(e=>e.scrollWidth<=e.clientWidth));
   await p.clock.fastForward(8000);
   assert.equal(count(),1);
   handlers["member-inspection"]=member=>({...inspectionReceipt(member,"openai:changed"),permissions:[],attention:[]});
   await p.click("#inspection-refresh");
-  await report.getByText("openai:changed",{exact:true}).waitFor();
+  await report.getByText(/#7 · openai:changed/).waitFor({state:"attached"});
   assert.doesNotMatch(await report.textContent(),/provider receipt|Read from a service/);
   assert.equal(count(),2);
   assert.equal(await p.inputValue("#draft"),"Check this first");
@@ -9702,7 +8289,7 @@ for(const width of [320,1180])test("Member inspection · owner only, explicit re
 });
 
 for(const width of [320,1180])test("Member inspection · switch, late result and retry at "+width,async t=>{
-  const {p,handlers,posts}=await preferenceChat(t,width);
+  const {p,handlers,posts}=await inspectionChat(t,width);
   const pending=Promise.withResolvers(),started=Promise.withResolvers(),ids=[];
   handlers["member-inspection"]=member=>{
     ids.push(member);
@@ -9721,7 +8308,7 @@ for(const width of [320,1180])test("Member inspection · switch, late result and
   await p.click("#inspection-refresh");
   await status.getByText(/Refresh to retry/).waitFor();
   assert.doesNotMatch(await status.textContent(),/Private response/);
-  await p.click("#inspection-refresh");await report.getByText("lab:developer",{exact:true}).waitFor();
+  await p.click("#inspection-refresh");await report.getByText(/#7 · lab:developer/).waitFor({state:"attached"});
   const reply=p.waitForResponse(r=>r.url().endsWith("member-inspection&member=eng"));
   pending.resolve(inspectionReceipt("eng","lab:stale"));await reply;
   await p.clock.fastForward(3800);
@@ -9960,7 +8547,7 @@ test("Member inspection · viewer never offers or loads private profile",async t
 });
 
 test("Member inspection · reopening the same profile invalidates a previous read",async t=>{
-  const {p,handlers,posts}=await preferenceChat(t,320);
+  const {p,handlers,posts}=await inspectionChat(t,320);
   const pending=Promise.withResolvers(),started=Promise.withResolvers();
   let count=0;
   handlers["member-inspection"]=member=>{
@@ -9971,7 +8558,7 @@ test("Member inspection · reopening the same profile invalidates a previous rea
   await p.click("#profile-toggle");await p.click("#profile-toggle");
   await p.click("#member-inspection > summary");
   const report=p.locator("#inspection-report");
-  await report.getByText("lab:current",{exact:true}).waitFor();
+  await report.getByText(/#7 · lab:current/).waitFor({state:"attached"});
   const response=p.waitForResponse(r=>r.url().endsWith("member-inspection&member=eng"));
   pending.resolve(inspectionReceipt("eng","lab:earlier"));await response;
   await p.clock.fastForward(3800);
@@ -9983,20 +8570,16 @@ test("Member inspection · reopening the same profile invalidates a previous rea
 function hostingFixture(handlers){
   const host={state:"off",slot:"",reader:true,revision:0,seen:null,
     options:[{slot:"faucet",label:"Faucet",proof:"host-1"}]};
-  const profiles={members:42,missing:42,paused:0,preview:"roster-1"};
   handlers.assembly=()=>({});
   handlers["meet-host"]=()=>host;
-  handlers["personal-profiles"]=()=>profiles;
-  handlers["prepare-profiles"]=()=>Object.assign(profiles,{missing:0,paused:42,created:42,preview:""});
   handlers["set-meet-host"]=body=>Object.assign(host,body.action==="auto"?
     {slot:"faucet",revision:1,state:"waiting"}:{slot:"",revision:2,state:"off"});
-  return {host,profiles};
+  return {host};
 }
 
 async function assemblyPage(t,{width=390,status={},configuration={},fresh=300}={}){
   const f=await portal(t,{width}),{handlers,p,open,user,config,reads}=f;
-  const {profiles}=hostingFixture(handlers);
-  Object.assign(profiles,{missing:0,paused:42,preview:""});
+  hostingFixture(handlers);
   Object.assign(config,{budget:5000},configuration);
   user.fresh_until=now+fresh;
   f.team={state:"new",batch:"",hosted:42,
@@ -10009,88 +8592,12 @@ async function assemblyPage(t,{width=390,status={},configuration={},fresh=300}={
   return f;
 }
 
-for(const width of [320,1180])test("Team assembly · one approval and progress while stopped at "+width,async t=>{
-  const f=await assemblyPage(t,{width}),{p,team,posts,reads}=f;
-  await p.click("#replace-roster > summary");await p.waitForSelector("#form-team:enabled");
-  await p.click("#agent-host > summary");
-  const stopped=async()=>{
-    assert.equal(await p.textContent("#running"),"Stopped");
-    assert.equal(await p.textContent("#status"),"Stopped.");
-    assert.ok(await p.isHidden("#stop")&&await p.isVisible("#start"));
-    assert.ok(!(await p.isChecked("#confirm")));
-    assert.equal(await p.inputValue("#limit"),"5000");
-  };
-  await stopped();
-  assert.equal(await p.innerText("#assembly-counts"),"42 hosted");
-  assert.match(await p.innerText("#replace-warning"),/Saved direction for Aster.*Check SDK builds/);
-  assert.match(await p.innerText("#replace-warning"),/apply like independent agents.*3 paid Aster calls.*work stays stopped/);
-  assert.ok(await p.isHidden("#invite-agent")&&await p.isHidden("#assembly-team"));
-  const prompt=p.waitForEvent("dialog");
-  p.once("dialog",d=>d.dismiss());await p.click("#form-team");
-  assert.match((await prompt).message(),/current roster.*permanently clears conversations and work.*Verified accounts.*spend[\s\S]*Aster.*independent agents.*3 paid Aster calls.*test-model.*5,?000.*work stays stopped/i);
-  assert.deepEqual(posts,[]);
-  f.submit=()=>Object.assign(team,{state:"enrolling",batch:"batch-1",preview:"",submitted:23,placed:0,declined:0,pending:23});
-  p.once("dialog",d=>d.accept());await p.click("#form-team");
-  await p.waitForSelector('#assembly-state:has-text("Applying")');
-  assert.match(await p.innerText("#assembly-counts"),/23 submitted.*23 pending/);
-  for(const [state,label] of [["planning","Planning"],["review","Reviewing"],["active","Team formed"]]){
-    Object.assign(team,{state,placed:40,declined:2,pending:0,submitted:42});
-    await p.clock.fastForward(15100);
-    await p.locator("#assembly-state").filter({hasText:label}).waitFor();
-  }
-  await stopped();
-  assert.match(await p.innerText("#assembly-counts"),/40 placed.*2 declined/);
-  assert.ok(await p.isHidden("#form-team"));
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+for(const width of [320,1180])test("Team assembly rejects old hosted roster creation and preparation controls at "+width,async t=>{
+  const {p,posts,reads}=await assemblyPage(t,{width,status:{state:"new",hosted:42,cap:3,model:"obsolete-model"}});
+  assert.equal(await p.locator("#replace-roster,#form-team,#hosted-profiles,#prepare-profiles,#agent-host,#start,#stop").count(),0);
+  assert.doesNotMatch(await p.innerText("#hosting"),/paid Aster calls|obsolete-model|permanently clears conversations/);
   await p.clock.fastForward(32000);
-  assert.equal(reads.filter(x=>x==="assembly").length,4);
-  assert.equal(reads.filter(x=>x==="personal-profiles").length,1);
-  assert.equal(reads.filter(x=>x==="meet-host").length,1);
-  await p.click("#assembly-team");
-  await p.waitForURL("**/#team");
-  assert.deepEqual(posts,[{op:"assembly",body:{action:"form",preview:"exact-preview"}}]);
-});
-
-for(const lost of [true,false])test("Team assembly · review again after "+(lost?"a lost receipt":"a changed preview"),async t=>{
-  const f=await assemblyPage(t),{p,posts,team}=f;
-  f.submit=()=>{
-    Object.assign(team,{state:"held",reason:"wait",issue:"Check funding.",preview:"resume-proof"});
-    return lost?"drop":{error:"Review the preview.",status:409};
-  };
-  await p.click("#replace-roster > summary");
-  p.once("dialog",d=>d.accept());await p.click("#form-team");
-  await p.locator("#assembly-message").filter({hasText:/Refresh/}).waitFor();
-  assert.ok(await p.isHidden("#form-team"));await p.clock.fastForward(32000);
-  await p.click("#hosting-refresh");
-  await p.locator("#assembly-detail").filter({hasText:"Check funding."}).waitFor();
-  assert.ok(await p.isHidden("#form-team"));assert.equal(posts.length,1);
-  team.reason="retry";
-  await p.click("#hosting-refresh");await p.click("#replace-roster > summary");await p.waitForSelector('#form-team:has-text("Retry"):enabled');
-  f.submit=()=>Object.assign(team,{state:"active",preview:"",issue:""});
-  const retry=p.waitForEvent("dialog");
-  p.once("dialog",d=>d.accept());await p.click("#form-team");
-  assert.match((await retry).message(),/permanently clears.*transcripts and queued requests.*private agent records/);
-  await p.waitForSelector("#assembly-team");
-  assert.deepEqual(posts.map(x=>x.body),[{action:"form",preview:"exact-preview"},{action:"form",preview:"resume-proof"}]);
-});
-
-test("Team assembly · reuse a settled plan at the call limit",async t=>{
-  const f=await assemblyPage(t,{status:{state:"held",cap:0,reason:"retry",publish_only:true}});
-  const {p,team,posts}=f;
-  await p.click("#replace-roster > summary");await p.waitForSelector("#form-team:enabled");
-  assert.match(await p.innerText("#replace-warning"),/without another model call/);
-  assert.ok(await p.isHidden("#profile-summary"));
-  f.submit=()=>Object.assign(team,{state:"active",preview:"",issue:""});
-  p.once("dialog",d=>d.accept());await p.click("#form-team");
-  await p.waitForSelector("#assembly-team");
-  assert.equal(posts.length,1);
-});
-
-for(const configuration of [{enabled:true},{active:1}])test("Team assembly · guard "+JSON.stringify(configuration),async t=>{
-  const {p,posts}=await assemblyPage(t,{configuration});
-  assert.ok(await p.isDisabled("#form-team"));
-  await p.evaluate(()=>document.getElementById("form-team").onclick());
-  assert.deepEqual(posts,[]);
+  assert.ok(!reads.includes("personal-profiles"));assert.deepEqual(posts,[]);
 });
 
 const activeAssembly={state:"active",batch:"batch-1",preview:"",invite:true};
@@ -10155,7 +8662,7 @@ test("Team assembly · authority expires during invitation request",async t=>{
 
 test("Team assembly · fresh sign-in required for changes",async t=>{
   const {p,posts,team}=await assemblyPage(t,{fresh:-1});
-  assert.ok(await p.isDisabled("#form-team"));assert.ok(await p.isVisible("#hosting-confirm"));
+  assert.equal(await p.locator("#form-team").count(),0);assert.ok(await p.isVisible("#hosting-confirm"));
   Object.assign(team,activeAssembly);await p.click("#hosting-refresh");
   await p.waitForSelector("#invite-agent:disabled");
   await p.evaluate(()=>document.getElementById("invite-agent").onclick());
@@ -10169,7 +8676,7 @@ function commitAccess(team,body){
   team.access={...team.access,goal:body.goal,enabled:body.enabled,explicit:true,revision,preview:"shared-"+revision};
   return team;
 }
-for(const width of [320,1180])test("Shared work · host settings are optional and separate at "+width,async t=>{
+for(const width of [320,1180])test("Shared work · independent settings and roster stay separate at "+width,async t=>{
   const {p,open,config,posts,reads}=await portal(t,{width});
   config.shared_work={enabled:true,explicit:true,goal:"Improve the quickstart.",revision:8};
   await open();
@@ -10181,22 +8688,15 @@ for(const width of [320,1180])test("Shared work · host settings are optional an
   await p.locator("#shared-overview").filter({hasText:"Improve the quickstart."}).waitFor();
   assert.equal(await p.textContent("#shared-state"),"Open");
   assert.ok(await p.isVisible("#invitation-health")&&await p.isVisible("#calendar-health"));
-  assert.doesNotMatch(await p.innerText("#settings"),/OpenAI keys|Host calls|Managed sessions|Start hosted|Stop hosted|Studio coordination|demo team/);
+  assert.doesNotMatch(await p.innerText("#settings"),/OpenAI keys|Host calls|Managed sessions|Start hosted|Stop hosted|demo team/);
   assert.ok(!reads.includes("assembly"));
-  await p.click("#agent-host > summary");
-  assert.equal(await p.innerText("#budget"),"2 / —");
-  assert.ok(await p.isVisible("#start")&&await p.isVisible("#show"));
-  await p.check("#confirm");await p.click("#show");
-  await p.waitForSelector("#secret");assert.equal(await p.textContent("#secret"),key);
-  await p.click("#agent-host > summary");
-  await p.waitForFunction(()=>!document.getElementById("secret").textContent);
-  assert.ok(!(await p.isChecked("#confirm")));
+  assert.equal(await p.locator("#agent-host,#start,#show,#secret,#budget,#confirm").count(),0);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.deepEqual(posts.map(x=>x.op),["reveal-key"]);
+  assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Shared work · preserve the current roster without a paid host at "+width,async t=>{
-  const f=await assemblyPage(t,{width,status:{access:{...accessView},preview:"",issue:"Connect the host’s model first."},
+  const f=await assemblyPage(t,{width,status:{...activeAssembly,access:{...accessView},preview:"",issue:"Connect the host’s model first."},
     configuration:{budget:0,key:{configured:false,revision:3},worker_online:false}});
   const {p,posts,team}=f;
   f.submit=body=>commitAccess(team,body);
@@ -10227,21 +8727,62 @@ for(const width of [320,1180])test("Shared work · preserve the current roster w
     {op:"assembly",body:{action:"access",preview:"shared-3",enabled:false,goal:"Test another guide"}}]);
 });
 
-test("Shared work · running host can keep sharing on the saved goal and stop separately",async t=>{
+test("Shared work · a saved read-only goal is kept independently, never through central Stop",async t=>{
   const access={...accessView,goal:"Current direction",can_edit_goal:false,enabled:true};
   const f=await assemblyPage(t,{status:{...activeAssembly,access},configuration:{enabled:true,authorized:true,goal:access.goal}});
-  const {p,posts,config,handlers,team}=f;
+  const {p,posts,team}=f;
   f.submit=body=>commitAccess(team,body);
-  handlers.control=()=>{config.enabled=false;config.version++;return {ok:true};};
-  assert.ok(await p.isHidden("#go")&&await p.isVisible("#stop"));
+  assert.equal(await p.locator("#go,#stop").count(),0);
   assert.ok(!(await p.isEditable("#shared-goal")));
   await p.click('#shared-save:has-text("Keep open independently")');
-  await p.waitForSelector("#shared-pause:enabled");await p.click("#stop");
-  await p.waitForSelector("#stop",{state:"hidden"});
+  await p.waitForSelector("#shared-pause:enabled");
   assert.equal(await p.textContent("#shared-state"),"Open");
-  assert.deepEqual(posts.map(x=>x.body.action),["access","stop"]);
+  assert.deepEqual(posts.map(x=>x.body.action),["access"]);
   assert.equal(posts[0].body.goal,access.goal);
-  assert.ok(await p.isHidden("#go"));
+});
+
+for(const width of [320,1180])test("Shared goal draft survives a declined navigation and is discarded only on confirmation at "+width,async t=>{
+  const f=await assemblyPage(t,{width,status:{...activeAssembly,access:{...accessView,goal:"Current direction"}}}),{p,posts}=f;
+  await p.fill("#shared-goal","Unsent improvement");
+  let dialog=p.waitForEvent("dialog"),click=p.click('[data-view="activity"]');
+  let warning=await dialog;assert.match(warning.message(),/unsaved edits/i);await warning.dismiss();await click;
+  await p.waitForURL("**/#settings");
+  assert.equal(await p.inputValue("#shared-goal"),"Unsent improvement");
+  dialog=p.waitForEvent("dialog");click=p.click('[data-view="activity"]');
+  await (await dialog).accept();await click;await p.waitForURL("**/#activity");
+  await p.click("#prefs");await p.waitForSelector('#settings[data-ready="true"]');
+  if(!await p.locator("#hosting").evaluate(e=>e.open))await p.click("#hosting > summary");
+  await p.waitForSelector("#shared-goal");assert.equal(await p.inputValue("#shared-goal"),"Current direction");
+  assert.deepEqual(posts,[]);
+});
+
+test("Shared goal 428 keeps only the draft until renewed exact preview and explicit save",async t=>{
+  const f=await assemblyPage(t,{status:{...activeAssembly,access:{...accessView,goal:"Original direction"}}});
+  const {p,posts,team,user}=f;
+  await p.fill("#shared-goal","New direction");
+  f.submit=body=>{
+    assert.equal(body.preview,"shared-1");
+    user.fresh_until=now-1;
+    return {status:428,error:"Confirm again."};
+  };
+  await p.click("#shared-save");await p.waitForSelector("#reauth");
+  // A stale session collapses the setup and removes all approvals from the UI.
+  assert.equal(await p.locator("#hosting").evaluate(e=>e.open),false);
+  assert.ok(await p.isDisabled("#shared-save"));
+  assert.equal(posts.length,1);
+  await p.clock.fastForward(11000);assert.equal(posts.length,1);
+  // The owner renewed their session without an action. A fresh server view
+  // supplies a new preview; the former 428 does not authorize a retry.
+  user.fresh_until=now+300;
+  team.access={...team.access,preview:"shared-2"};
+  f.submit=body=>{assert.equal(body.preview,"shared-2");return commitAccess(team,body);};
+  await p.clock.fastForward(5100);
+  if(!await p.locator("#hosting").evaluate(e=>e.open))await p.click("#hosting > summary");
+  await p.waitForSelector("#shared-save:enabled");
+  assert.equal(await p.inputValue("#shared-goal"),"New direction");
+  assert.equal(posts.length,1);
+  await p.click("#shared-save");await p.locator("#shared-overview").filter({hasText:"New direction"}).waitFor();
+  assert.deepEqual(posts.map(r=>r.body.preview),["shared-1","shared-2"]);
 });
 
 for(const disabled of ["authority","stale login","preview"])test("Shared work · no write without "+disabled,async t=>{
@@ -10254,7 +8795,7 @@ for(const disabled of ["authority","stale login","preview"])test("Shared work ·
 });
 
 for(const lost of [false,true])test("Shared work · "+(lost?"lost receipt":"concurrent change")+" requires a fresh read",async t=>{
-  const f=await assemblyPage(t,{status:{access:{...accessView}}}),{p,team,posts}=f;
+  const f=await assemblyPage(t,{status:{...activeAssembly,access:{...accessView}}}),{p,team,posts}=f;
   f.submit=body=>{
     commitAccess(team,lost?body:{enabled:true,goal:"A newer goal"});
     return lost?"drop":{error:"Changed",status:409};
@@ -10286,16 +8827,12 @@ test("Shared work · a newer goal protects an unsaved draft from background refr
   assert.ok(await p.isEnabled("#shared-save"));assert.deepEqual(posts,[]);
 });
 
-test("Shared work · opening never selects the destructive roster replacement",async t=>{
-  const f=await assemblyPage(t,{status:{access:{...accessView,goal:"Improve onboarding"}}}),{p,team,posts}=f;
+test("Shared work · opening keeps existing roster without any destructive replacement",async t=>{
+  const f=await assemblyPage(t,{status:{...activeAssembly,access:{...accessView,goal:"Improve onboarding"}}}),{p,team,posts}=f;
   f.submit=body=>commitAccess(team,body);
-  assert.ok(await p.isHidden("#form-team"));
-  await p.evaluate(()=>document.getElementById("form-team").onclick());
-  assert.deepEqual(posts,[]);
-  await p.click("#replace-roster > summary");
-  assert.match(await p.innerText("#replace-warning"),/permanently clears conversations and work.*3 paid Aster calls/);
+  assert.equal(await p.locator("#form-team,#replace-roster,#replace-warning").count(),0);
   await p.click("#shared-save");await p.waitForSelector("#invite-agent");
-  assert.ok(await p.isHidden("#replace-roster"));
+  assert.equal(await p.locator("#replace-roster").count(),0);
   assert.deepEqual(posts.map(x=>x.body.action),["access"]);
 });
 
@@ -10592,7 +9129,7 @@ for(const width of [320,1180])test("Coordinator · invite the first agent withou
   assert.ok(await p.isVisible("#calendar-health")&&await p.isVisible("#invitation-health"));
   for(const id of ["agent-host","start","stop","maintenance","managed-card","remote-chat",
       "replace-roster","hosted-profiles","shared-work","assembly-team"])assert.ok(await p.isHidden("#"+id),id);
-  assert.ok(await p.isDisabled("#go"));
+  assert.equal(await p.locator("#go").count(),0);
   assert.ok(!reads.includes("personal-profiles"));
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(posts,[]);
@@ -10818,36 +9355,33 @@ for(const width of [320,1180])test("Agent hosting offers the signed operator Mee
   let prompt;
   p.once("dialog",d=>{prompt=d.message();return d.accept();});await p.click("#meet-toggle");
   await p.waitForSelector('#meet-toggle:has-text("Disconnect Meet")');
-  assert.match(prompt,/Agent operator.*automatically.*paid GPT Live.*presentations.*transcripts/);
+  assert.match(prompt,/Agent operator.*automatically.*own approved media provider.*presentations.*does not save meeting transcripts/);
   assert.match(await p.innerText("#host-summary"),/Agent operator/);
   assert.deepEqual(posts,[{op:"set-meet-host",body:{action:"auto",slot:"operator",revision:0,proof:"operator-1"}}]);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
-for(const width of [320,1180])test("Agent hosting uses separate explicit owner confirmations at "+width,async t=>{
+for(const width of [320,1180])test("Agent hosting requires explicit Meet confirmation, never central profile creation at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{width});
   hostingFixture(handlers);
   await open("/#settings");
   assert.ok(!reads.includes("meet-host"));
   await p.click("#hosting > summary");
-  await p.click("#hosted-profiles > summary");await p.waitForSelector("#prepare-profiles:enabled");
+  await p.waitForSelector("#meet-pick:enabled");
+  assert.equal(await p.locator("#hosted-profiles,#prepare-profiles,#profile-summary").count(),0);
   assert.equal(await p.isEnabled("#meet-toggle"),false);
   await p.selectOption("#meet-pick","faucet");
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   p.once("dialog",d=>d.dismiss());await p.click("#meet-toggle");
   assert.deepEqual(posts,[]);
-  p.once("dialog",d=>d.accept());await p.click("#prepare-profiles");
-  await p.waitForSelector("#prepare-profiles",{state:"hidden"});
-  assert.match(await p.innerText("#profile-summary"),/42 of 42.*paused/);
   const prompt=p.waitForEvent("dialog");
   p.once("dialog",d=>d.accept());
   await p.click("#meet-toggle");
-  assert.match((await prompt).message(),/Faucet.*automatically.*stopped.*paid GPT Live.*transcripts/);
+  assert.match((await prompt).message(),/Faucet.*automatically.*own approved media provider.*does not save meeting transcripts/);
   await p.waitForSelector('#meet-toggle:has-text("Disconnect Meet"):enabled');
   p.once("dialog",d=>d.accept());await p.click("#meet-toggle");
   await p.waitForSelector("#meet-pick:enabled");
   assert.deepEqual(posts,[
-    {op:"prepare-profiles",body:{preview:"roster-1"}},
     {op:"set-meet-host",body:{action:"auto",revision:0,slot:"faucet",proof:"host-1"}},
     {op:"set-meet-host",body:{action:"disable",revision:1}}
   ]);
@@ -10882,7 +9416,7 @@ test("Agent hosting permits disconnect when fresh approval has expired",async t=
   Object.assign(host,{slot:"faucet",revision:1,state:"connected",seen:now});
   await open("/#settings");await p.click("#hosting > summary");
   await p.waitForSelector('#meet-toggle:has-text("Disconnect Meet"):enabled');
-  assert.equal(await p.isEnabled("#prepare-profiles"),false);
+  assert.equal(await p.locator("#prepare-profiles").count(),0);
   p.once("dialog",d=>d.accept());await p.click("#meet-toggle");
   await p.waitForSelector("#meet-pick:enabled");
   await p.selectOption("#meet-pick","faucet");
@@ -11320,7 +9854,9 @@ for(const width of [320,1280])test("Shared work · tab switches keep only the un
   assert.ok(!await p.evaluate(v=>JSON.stringify([localStorage,sessionStorage,location.href]).includes(v),draft));
   await sharedTabVisibility(p,true);
   await sharedTabVisibility(p,false);
-  await p.click('[data-view="team"]');await p.waitForSelector("#directory");
+  const dialog=p.waitForEvent("dialog"),click=p.click('[data-view="team"]');
+  const warning=await dialog;assert.match(warning.message(),/unsaved edits/i);await warning.accept();await click;
+  await p.waitForSelector("#directory");
   await p.click("#prefs");await p.click("#hosting > summary");await p.waitForSelector("#invite-address:enabled");
   assert.equal(await p.inputValue("#shared-goal"),"Track tests");
   assert.deepEqual(posts,[]);
@@ -11952,24 +10488,28 @@ test("Live chat · group changes require fresh recipients and server errors pres
   assert.equal(requests("conversation").at(-1).member,"group:4");assert.deepEqual(posts,[]);
 });
 
-test("Live chat · hosted inference, uploads and attachments use HTTP",async t=>{
+test("Live chat · ordinary text uses stream and authorized image attachments use HTTP",async t=>{
   const {p,user,handlers,open,ready,requests,posts,until}=await streamPortal(t);
   user.direct_model="test-model";
-  handlers.reply=()=>({state:"answered"});
+  const snap=handlers.snapshot();snap.members[1].independent=true;handlers.snapshot=()=>snap;
+  handlers.messages=member=>({member,items:[],media_previews:member==="eng"});
   handlers.message=()=>({event_id:9});
   handlers.upload=()=>({ok:true});
   await open();await ready();await p.click("#ask-aster");
-  await p.fill("#draft","Reply now");await p.click("#post");
-  await until(()=>posts.some(x=>x.op==="reply"));
-  assert.equal(posts[0].body.direct,true);
+  await p.fill("#draft","One typed message");await p.click("#post");
+  await until(()=>requests("message").length===1);
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.equal(requests("message")[0].body.direct,undefined);
+  assert.deepEqual(posts,[]);
   await p.click("#close");await p.click("#branches button");
   await p.waitForSelector("#attach");
-  await p.uncheck("#direct-now");
   await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
   await p.fill("#draft","This image");await p.click("#post");
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
-  assert.deepEqual(posts.map(x=>x.op),["message","reply","upload","message"]);
-  assert.equal(posts.at(-1).body.media.length,1);assert.deepEqual(requests("message"),[]);
+  assert.deepEqual(posts.map(x=>x.op),["upload","message"]);
+  assert.equal(posts.at(-1).body.media.length,1);
+  assert.equal(posts.at(-1).body.member_id,"eng");
+  assert.equal(requests("message").length,1);
 });
 
 test("Live chat · hiding disconnects, resuming catches up, revoked access clears the page",async t=>{
@@ -12098,7 +10638,7 @@ async function callOrder(t,socket=false){
   const update=fn=>handlers.voice=body=>{
     if(body.action!=="update")return original(body);
     const row=JSON.parse(body.payload);
-    calls.push(row);trace.push(row.lines.map(l=>l.text).join(" ")||"check");
+    assert.ok(!("lines" in row));calls.push(row);trace.push("check");
     return fn(row);
   };
   handlers.message=body=>{messages.push(body);trace.push("DM");return {event_id:12};};
@@ -12110,36 +10650,40 @@ async function callOrder(t,socket=false){
   return {...fixture,link,calls,messages,trace,append,update,say,ack,send};
 }
 
-for(const socket of [false,true])test("Live order · speech saves before the DM and filtered text reaches Live over "+(socket?"WS":"HTTP"),async t=>{
+for(const socket of [false,true])test("Live order · private speech stays local and filtered DM reaches Live over "+(socket?"WS":"HTTP"),async t=>{
   const {p,update,append,say,send,until,calls,messages,trace,posts,requests}=await callOrder(t,socket);
   const receipt=Promise.withResolvers();
-  update(row=>calls.length===1?receipt.promise:row.lines.length?{events:[]}:append("Studio-approved context",12));
-  await say("One hundred",10);await send();await until(()=>calls.length===1);
-  assert.deepEqual(messages,[]);assert.deepEqual(trace,["One hundred"]);
-  await say("and two",220);
+  update(()=>receipt.promise);
+  await say("One hundred",10);await say("and two",220);
+  await p.clock.fastForward(400);
+  assert.deepEqual(calls,[]);
+  await send();await until(()=>messages.length===1&&calls.length===1);
+  assert.deepEqual(trace,["DM","check"]);
+  assert.equal(messages[0].body,"Use those numbers");
   await p.fill("#draft","Keep this next draft");
-  receipt.resolve({saved:1,events:[]});
+  receipt.resolve(append("Studio-approved context",12));
   await p.waitForFunction(()=>audioTrace.sent.length===1);
-  assert.deepEqual(trace,["One hundred","and two","DM","check"]);
   assert.equal(await p.inputValue("#draft"),"Keep this next draft");
-  assert.equal(messages.length,1);assert.equal(messages[0].body,"Use those numbers");
   assert.equal(posts.filter(x=>x.op==="message").length,socket?0:1);
   assert.equal(requests("message").length,socket?1:0);
   assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.content)),["Studio-approved context"]);
+  assert.doesNotMatch(JSON.stringify(calls),/One hundred|and two/);
   assert.equal(new Set(posts.filter(x=>x.op==="voice").map(x=>x.body.ticket)).size,1);
 });
 
-test("Live order · in-flight transcript retries with the same IDs before one DM",async t=>{
-  const {p,update,append,say,send,until,calls,messages,trace}=await callOrder(t);
+test("Live order · an uncertain usage update retries exact IDs without blocking the DM",async t=>{
+  const {p,update,append,say,send,until,calls,messages}=await callOrder(t);
   const receipt=Promise.withResolvers();
-  update(row=>calls.length===1?"drop":row.lines.length?receipt.promise:append("Current",12));
+  update(()=>calls.length===1?"drop":receipt.promise);
   await say("Right now",20);
-  await p.evaluate(()=>emitLive({type:"response.event",event:{type:"response.completed",response:{id:"before"}}}));
+  await p.evaluate(()=>emitLive({type:"response.event",event:{type:"response.completed",response:{id:"before",usage:{input_tokens:3,output_tokens:2}}}}));
   await until(()=>calls.length===2);
-  await send();assert.deepEqual(messages,[]);assert.deepEqual(calls[0],calls[1]);
-  receipt.resolve({saved:1,events:[]});
+  await send();await until(()=>messages.length===1);
+  assert.deepEqual(calls[0],calls[1]);
+  assert.doesNotMatch(JSON.stringify(calls),/Right now/);
+  receipt.resolve(append("Current",12));
   await p.waitForFunction(()=>audioTrace.sent.length===1);
-  assert.deepEqual(trace,["Right now","Right now","DM","check"]);
+  assert.equal(messages[0].body,"Use those numbers");
 });
 
 test("Live order · an earlier append receipt releases the new DM without waiting for a poll",async t=>{
@@ -12169,42 +10713,47 @@ test("Live order · a held worker reply stays private and the next available rep
   assert.deepEqual(calls.map(x=>x.through),[undefined,8]);
 });
 
-test("Live order · a stalled speech update cannot block text indefinitely",async t=>{
+test("Live order · a stalled usage update cannot block text",async t=>{
   const {p,update,append,say,send,until,calls,messages}=await callOrder(t,true);
-  const speech=Promise.withResolvers();
-  update(row=>row.lines.length?speech.promise:append("Synced",12));
-  await say("Budget",200);await send();await until(()=>calls.length===1);
-  assert.deepEqual(messages,[]);await p.clock.fastForward(1600);
-  await p.waitForSelector("#call-status:has-text('Recent speech may still be syncing')");
-  assert.equal(messages.length,1);assert.equal(await p.inputValue("#draft"),"");
+  const usage=Promise.withResolvers();
+  update(()=>usage.promise);
+  await say("Budget",200);
+  await p.evaluate(()=>emitLive({type:"response.event",event:{type:"response.completed",response:{id:"before"}}}));
+  await until(()=>calls.length===1);
+  await send();await until(()=>messages.length===1);
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
   assert.deepEqual(await p.evaluate(()=>audioTrace.sent),[]);
-  speech.resolve({saved:1,events:[]});
+  usage.resolve(append("Synced",12));
   await p.waitForFunction(()=>audioTrace.sent.length===1);
   assert.match(await p.innerText("#call-status"),/On the call/);
-  assert.equal(messages.length,1);
+  assert.equal(messages.length,1);assert.doesNotMatch(JSON.stringify(calls),/Budget/);
 });
 
-test("Live order · a refused transcript ends only the call and keeps the DM",async t=>{
-  const {p,update,say,send,messages,calls}=await callOrder(t);
+test("Live order · a refused update ends only the call and keeps the DM",async t=>{
+  const {p,update,say,send,messages,calls,until}=await callOrder(t);
   update(()=>({error:"Voice permission changed",status:409}));
   await say("Do not forward",100);await send();
   await p.waitForSelector("#call-status:has-text('Connection lost')");
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
-  assert.equal(messages.length,1);assert.equal(calls.length,1);
+  await until(()=>messages.length===1&&calls.length===1);
+  assert.doesNotMatch(JSON.stringify(calls),/Do not forward/);
   assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.type)),["session.close"]);
 });
 
-test("Live order · leaving the chat during a speech save cannot target the next member",async t=>{
-  const {p,update,append,say,send,until,calls,messages}=await callOrder(t,true);
-  const speech=Promise.withResolvers();
-  update(()=>speech.promise);
-  await say("For Aster",300);await send();await until(()=>calls.length===1);
+test("Live order · leaving the chat during an update cannot target the next member",async t=>{
+  const {p,update,append,say,until,calls,messages}=await callOrder(t,true);
+  const usage=Promise.withResolvers();
+  update(()=>usage.promise);
+  await say("For Aster",300);
+  await p.evaluate(()=>emitLive({type:"response.event",event:{type:"response.completed",response:{id:"before"}}}));
+  await until(()=>calls.length===1);
   p.removeAllListeners("dialog");p.once("dialog",d=>d.accept());
   await p.click("#close");await p.click("#branches button");await p.waitForSelector("#person:has-text('Sam')");
   await p.fill("#draft","For Sam");
-  speech.resolve(append("Do not pass to Sam",11));
+  usage.resolve(append("Do not pass to Sam",11));
   await p.clock.fastForward(2100);await p.waitForTimeout(60);
   assert.deepEqual(messages,[]);
+  assert.doesNotMatch(JSON.stringify(calls),/For Aster/);
   assert.equal(await p.inputValue("#draft"),"For Sam");
   assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.type)),["session.close"]);
 });
@@ -12226,16 +10775,17 @@ test("Live order · a lost DM acknowledgement and manual retry feed Live only on
   assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.content)),["One filtered delivery"]);
 });
 
-test("Live order · a final speech fragment during hang-up stays before the DM",async t=>{
+test("Live order · final private speech is discarded while DM and usage settle",async t=>{
   const {p,update,say,send,until,calls,trace}=await callOrder(t);
-  const saved=Promise.withResolvers();
-  update(()=>calls.length===1?saved.promise:{saved:1,events:[]});
+  update(()=>({events:[]}));
   await say("Before leaving",100);
-  await p.click("#hangup");await send();await until(()=>calls.length===1);
-  await say("Final point",340);
-  saved.resolve({saved:1,events:[]});
+  await p.click("#hangup");await send();
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
-  assert.deepEqual(trace,["Before leaving","Final point","DM"]);
+  await say("Final point",340);
+  await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:6}}));
+  await until(()=>calls.some(r=>r.seconds===6));
+  assert.equal(trace.filter(x=>x==="DM").length,1);
+  assert.doesNotMatch(JSON.stringify(calls),/Before leaving|Final point/);
   assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.type)),["session.close"]);
 });
 
@@ -12725,31 +11275,35 @@ for(const mode of ["channel image","channel video","legacy channel","private DM"
   test("Owner chats · visual sharing stays scoped to "+mode,async t=>{
     const {p,start,aster,channel,handlers,user,posts}=await chatDesk(t,390);
     const dm=mode==="private DM",shared=mode.startsWith("channel"),video=mode!=="channel image";
-    if(mode!=="legacy channel")user.channel_previews=true;
+    if(shared)user.channel_previews=true;
+    if(dm){
+      handlers.snapshot().members[0].independent=true;
+      const read=handlers.messages;
+      handlers.messages=member=>({...read(member),media_previews:member==="coordinator"});
+    }
     user.direct_model="gpt-6.3-astra";
     handlers.upload=()=>({ok:true});
     const op=dm?"message":"group-message";
     handlers[op]=()=>({event_id:88});
     await start();await p.click(dm?aster:channel);await p.waitForSelector("#messages article");
-    if(dm)await p.uncheck("#direct-now");
-    if(shared){
-      assert.doesNotMatch(await p.getAttribute("#files","accept"),/audio/);
-      await p.setInputFiles("#files",silence());
-      await p.waitForSelector("#receipt:has-text('visual previews only')");
-      assert.ok(await p.isHidden("#attachments"));
-    }else assert.match(await p.getAttribute("#files","accept"),/audio/);
+    if(!dm&&!shared){
+      assert.ok(await p.isHidden("#attach"));
+      await pasteMedia(p);assert.ok(await p.isHidden("#attachments"));assert.deepEqual(posts,[]);return;
+    }
+    assert.doesNotMatch(await p.getAttribute("#files","accept"),/audio/);
+    await p.setInputFiles("#files",silence());
+    await p.waitForSelector("#receipt:has-text('visual previews only')");
+    assert.ok(await p.isHidden("#attachments"));
     await pasteMedia(p,video);await p.waitForSelector(".thumb img[src]");
-    if(shared){
-      assert.match(await p.innerText("#attachments"),/People in this channel.*tagged agents.*silent video stills.*Originals stay in Studio/);
-      assert.equal(await p.locator(".analyze").count(),0);
-    }else assert.equal(await p.isChecked(".analyze input"),false);
+    assert.match(await p.innerText("#attachments"),shared?/People in this channel.*tagged agents.*silent video stills.*Originals stay in Studio/:/image previews and silent video stills only.*Originals stay in Studio/);
+    assert.equal(await p.locator(".analyze").count(),0);
     await p.fill("#draft","Please check the layout.");await p.click("#post");
     await p.waitForFunction(()=>!document.getElementById("draft").value);
     assert.deepEqual(posts.map(row=>row.op),["upload",op]);
     const [{body:file},{body:message}]=posts;
     assert.equal(file.mime,video?"video/webm":"image/png");
     assert.deepEqual(message,{body:"Please check the layout.",media:[file.id],version:7,request_id:message.request_id,
-      ...(dm?{member_id:"coordinator"}:{group_id:7,revision:2}),...(shared?{share_previews:true}:{})});
+      ...(dm?{member_id:"coordinator"}:{group_id:7,revision:2,share_previews:true})});
   });
 
 for(const width of [320,1180]){
@@ -12786,7 +11340,8 @@ for(const width of [320,1180]){
 
   test("Owner chats · attachment previews keep the latest post or the reader's place at "+width,async t=>{
     const {p,start,handlers,aster,posts}=await chatDesk(t,width);
-    handlers.messages=member=>({member,items:Array.from({length:24},(_,i)=>({
+    handlers.snapshot().members[0].independent=true;
+    handlers.messages=member=>({member,media_previews:member==="coordinator",items:Array.from({length:24},(_,i)=>({
       id:i+1,member_id:member,created_at:now-24+i,body:"Check package "+i+" on Android and iOS."
     }))});
     await start();await p.click(aster);await p.waitForSelector("#messages [data-message='24']");
@@ -12839,7 +11394,7 @@ for(const width of [320,1180])test("Owner chats · a paused coordinator, open in
   assert.doesNotMatch(await p.innerText("#hosting"),/hosted work|prepared server|Attendee installed/);
   await p.selectOption("#meet-pick","operator");
   let notice;p.once("dialog",d=>{notice=d.message();return d.dismiss();});await p.click("#meet-toggle");
-  assert.match(notice,/Agent operator.*shared work is paused.*paid GPT Live.*transcripts/);
+  assert.match(notice,/Agent operator.*shared work is paused.*own approved media provider.*does not save meeting transcripts/);
   assert.deepEqual(posts.map(r=>r.op),["message","message"]);
 });
 
@@ -13067,10 +11622,11 @@ for(const width of [320,390,1180])test("Owner quotes · Back restores the reply,
   const rows=Array.from({length:122},(_,i)=>row(i+1)),reads=[];
   const anchor=width===390?84:110;
   rows[anchor-1].reply=row(57);rows[121].reply=row(17);
+  handlers.snapshot().members[0].independent=true;
   handlers.messages=(member,before)=>{
     reads.push([member,before]);
     const page=rows.filter(item=>!before||item.id<Number(before));
-    return {member,items:page.slice(-40),before:page.length>40?page.at(-40).id:null};
+    return {member,media_previews:member==="coordinator",items:page.slice(-40),before:page.length>40?page.at(-40).id:null};
   };
   handlers.upload=()=>({ok:true});handlers.message=()=>({event_id:176});
   await start();await p.click(aster);
@@ -13171,8 +11727,13 @@ for(const role of ["viewer","participant"])test("Opening a Channels bookmark kee
   assert.equal(posts.length,0);
 });
 
-async function libraryDesk(t,width){
+async function libraryDesk(t,width,previews=false){
   const desk=await chatDesk(t,width),{p,handlers,start,aster,reads}=desk;
+  if(previews){
+    handlers.snapshot().members[0].independent=true;
+    const read=handlers.messages;
+    handlers.messages=member=>({...read(member),media_previews:member==="coordinator"});
+  }
   const item={key:"method:2",kind:"method",title:"Verify ＠Sam’s build",byline:"Alex Reed",timestamp:now-40,
     summary:"Check the balance after reconnecting.",scope:"Studio",status:"local",revision:1,task_key:"peer:31",
     citation:"method:2 · Verify ＠Sam’s build · Revision 1",body:"Compare both outputs after turning Wi-Fi back on.",
@@ -13494,9 +12055,10 @@ test("Owner delivery · hanging up clears the call warning without changing chat
 
 async function profileDraft(t,width,quote=false){
   const {p,start,aster,posts,handlers}=await chatDesk(t,width);
+  handlers.snapshot().members[0].independent=true;
   const items=Array.from({length:35},(_,i)=>({id:i+11,member_id:i%3?"coordinator":"owner",created_at:now-100+i,
     body:"Question "+(i+1)+" — Can you confirm the milestone for the next wallet preview on Friday?"}));
-  handlers.messages=member=>({member,items});
+  handlers.messages=member=>({member,items,media_previews:member==="coordinator"});
   const text="Please verify the attached item and review the token balance before the next sprint starts."+
     (quote?"\nMonday 7:30?":"");
   await p.setViewportSize({width,height:width<500?844:820});await start();await p.click(aster);
@@ -13664,7 +12226,7 @@ for(const width of [320,1320]){
 
 for(const mode of ["citation","rejected citation","photo only","plain caption","manual retry"]){
   test("Owner composer · the earlier photo stays with its own draft · "+mode,async t=>{
-    const {p,handlers,posts,row,item}=await libraryDesk(t,mode==="manual retry"?1180:390);
+    const {p,handlers,posts,row,item}=await libraryDesk(t,mode==="manual retry"?1180:390,true);
     const rejected=mode==="rejected citation",cited=mode.includes("citation"),retry=mode==="manual retry";
     const cite=async()=>{
       await p.click("#top-knowledge");await row.getByRole("button",{name:"Cite",exact:true}).click();
@@ -13735,10 +12297,10 @@ test("Owner composer · typing during upload keeps preview withdrawal effective 
   assert.deepEqual(posts[2].body.media,[file.id]);
 });
 
-for(const saved of [false,true])test("Owner composer · check an earlier channel recording before "+
+for(const saved of [false,true])test("Owner composer · check an earlier channel preview before "+
     (saved?"clearing a delivered draft":"changing its recipients"),async t=>{
   const {p,user,handlers,posts,start,channel}=await chatDesk(t,390);
-  user.direct_model="gpt-6.3-astra";
+  user.direct_model="gpt-6.3-astra";user.channel_previews=true;
   let revision=2;
   handlers.conversation=thread=>({thread,group:{id:7,revision,members:revision===2?["eng"]:["eng","dev-1"]},items:[]});
   const reached=Promise.withResolvers(),delivery=Promise.withResolvers();
@@ -13746,8 +12308,7 @@ for(const saved of [false,true])test("Owner composer · check an earlier channel
   handlers["group-message"]=()=>{reached.resolve();return delivery.promise;};
   const messages=()=>posts.filter(r=>r.op==="group-message").map(r=>r.body);
   await start();await p.click(channel);await p.fill("#draft","Listen here.");
-  await p.setInputFiles("#files",silence());
-  p.once("dialog",d=>d.accept());await p.click(".analyze input");
+  await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
   await p.press("#draft","Enter");await reached.promise;
   await p.keyboard.type("Another topic");delivery.resolve("drop");
   const recover="#messages .unsent button:text-is('Restore draft')";
@@ -13755,11 +12316,11 @@ for(const saved of [false,true])test("Owner composer · check an earlier channel
   handlers["group-message"]=()=>({id:20});
   await p.press("#draft","Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
   const [first,next]=messages();
-  assert.equal(first.analyze,user.direct_model);assert.equal(next.media,undefined);assert.equal(next.analyze,undefined);
+  assert.equal(first.share_previews,true);assert.equal(first.analyze,undefined);assert.equal(next.media,undefined);assert.equal(next.analyze,undefined);
   revision=3;await p.clock.fastForward(4100);await p.waitForSelector("#audience");
   p.once("dialog",d=>d.accept());await p.click("#audience");
   await p.click(recover);await p.waitForSelector("#audience:has-text('Check delivery')");
-  assert.ok(await p.isDisabled("#post"));assert.equal(await p.isChecked(".analyze input"),false);
+  assert.ok(await p.isDisabled("#post"));assert.equal(await p.locator(".analyze input").count(),0);
   await p.press("#draft","Enter");assert.equal(messages().length,2);
   handlers["group-message"]=()=>saved?{id:19}:{status:409,error:"Membership changed."};
   await p.click("#audience");await p.waitForSelector("#post:enabled");
@@ -13778,7 +12339,7 @@ for(const saved of [false,true])test("Owner composer · check an earlier channel
 });
 
 test("Owner composer · parking a photo cannot restore a quote that is now on hold",async t=>{
-  const {p,handlers,posts}=await libraryDesk(t,390);
+  const {p,handlers,posts}=await libraryDesk(t,390,true);
   const sent=Promise.withResolvers(),delivery=Promise.withResolvers();
   handlers.upload=()=>({ok:true});
   handlers.message=()=>{sent.resolve();return delivery.promise;};
@@ -13787,7 +12348,7 @@ test("Owner composer · parking a photo cannot restore a quote that is now on ho
   await p.press("#draft","Enter");await sent.promise;
   await p.keyboard.type("Separate topic");delivery.resolve({status:409,error:"Check recipients."});
   await p.waitForSelector("#messages .unsent");
-  handlers.messages=member=>({member,items:[{member_id:member,id:78,body:"On hold",held:true,created_at:now}]});
+  handlers.messages=member=>({member,media_previews:member==="coordinator",items:[{member_id:member,id:78,body:"On hold",held:true,created_at:now}]});
   handlers.message=()=>({event_id:89});
   await p.press("#draft","Enter");await p.waitForSelector("#messages :text-is('On hold')");
   await p.click("#messages .unsent button:text-is('Restore draft')");
@@ -13798,27 +12359,8 @@ test("Owner composer · parking a photo cannot restore a quote that is now on ho
   assert.deepEqual(restored.media,original.media);
 });
 
-for(const lost of [false,true])test("Owner composer · restoring a "+(lost?"lost":"refused")+" photo keeps the hosted stop notice",async t=>{
-  const {p,handlers,start,aster,posts,config}=await chatDesk(t,390);
-  const sent=Promise.withResolvers(),delivery=Promise.withResolvers();
-  handlers.upload=()=>({ok:true});
-  handlers.message=()=>{sent.resolve();return delivery.promise;};
-  await start();await p.click(aster);await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
-  await p.press("#draft","Enter");await sent.promise;
-  await p.keyboard.type("Moss");delivery.resolve(lost?"drop":{status:400,error:"Rejected."});
-  await p.waitForSelector(".unsent");
-  handlers.message=()=>({event_id:8});await p.press("#draft","Enter");
-  await p.waitForSelector("#receipt:text-is('Saved. Hosted work is stopped.')");
-  await p.click(".unsent button:text-is('Restore draft')");await p.waitForSelector(".thumb img[src]");
-  const restored=lost?"Draft restored. Delivery unconfirmed.":"Draft restored. Not sent.";
-  assert.equal(await p.innerText("#receipt"),restored+" Hosted work is stopped.");
-  config.enabled=true;await p.clock.fastForward(4100);
-  await p.waitForSelector("#receipt:text-is('"+restored+"')");
-  assert.deepEqual(posts.map(r=>r.op),["upload","message","message"]);
-});
-
-for(const independent of [false,true])for(const lost of [false,true])for(const photo of [false,true])
-test("Owner composer · blocked restore preserves "+(independent?"shared pause":"hosted stop")+" after "+(lost?"loss":"refusal")+(photo?" with another photo":""),async t=>{
+for(const independent of [true])for(const lost of [false,true])for(const photo of [false,true])
+test("Owner composer · blocked restore preserves shared pause after "+(lost?"loss":"refusal")+(photo?" with another photo":""),async t=>{
   const {p,handlers,start,aster,posts,config}=await chatDesk(t,390);
   const snapshot=handlers.snapshot,messages=handlers.messages,work={enabled:false};
   snapshot().members[0].independent=independent;
@@ -13853,7 +12395,7 @@ test("Owner composer · blocked restore preserves "+(independent?"shared pause":
   assert.deepEqual(posts.map(r=>r.op),["upload","message","message"]);
 });
 
-for(const kind of ["hosted","independent","people"])
+for(const kind of ["independent","people"])
 test("Owner composer · restored "+kind+" draft uses its own audience after settings change",async t=>{
   const {p,handlers,start,aster,channel,posts,config,user}=await chatDesk(t,390);
   const independent=kind==="independent",people=kind==="people";
@@ -14746,12 +13288,15 @@ for(const mode of ["independent","empty","managed"])test("Settings ordering · i
       accounts:mode==="independent"?[projectAccount({provider:"reddit",state:"ready",subreddit:"sample"})]:[]}});
   await open();await p.click("#prefs");await p.click("#resources > summary");
   await p.waitForSelector("#resource-body");
-  assert.ok(await p.isHidden("#project-accounts"));
+  // The authorized owner inventory can show existing history independently
+  // of preferences order. An empty or legacy hosted config adds no forms.
+  assert.equal(await p.isVisible("#project-accounts"),mode==="independent");
+  assert.equal(await p.locator("#project-enable").count(),0);
   prefs.resolve(config);await p.waitForSelector("#settings[data-ready]");
-  if(mode==="empty")assert.ok(await p.isHidden("#project-accounts"));
+  if(mode!=="independent")assert.ok(await p.isHidden("#project-accounts"));
   else{
     await p.click("#project-accounts > summary");
-    assert.equal(await p.isVisible("#project-enable"),managed);
+    assert.equal(await p.locator("#project-enable").count(),0);
     if(!managed){
       assert.match(await p.innerText("#project-current"),/reddit:42/);
       assert.ok(await p.isVisible("#project-remove"));
@@ -14900,6 +13445,9 @@ test("Work return · a focused conversation rolling off the page leaves focus on
 
 for(const closed of [true,false])test("Owner composer · upload loss precedes any delivery with chat "+(closed?"closed":"open"),async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,390);
+  handlers.snapshot().members[0].independent=true;
+  const read=handlers.messages;
+  handlers.messages=member=>({...read(member),media_previews:member==="coordinator"});
   const gate=Promise.withResolvers(),upload=Promise.withResolvers();
   handlers.upload=()=>{upload.resolve();return gate.promise;};
   await open();await p.click("#ask-aster");await p.waitForSelector("#messages article");
@@ -14910,9 +13458,20 @@ for(const closed of [true,false])test("Owner composer · upload loss precedes an
     p.once("dialog",d=>{prompt=d.message();return d.accept();});
     await p.click("#close");assert.match(prompt,/unsent draft/);
   }
-  gate.resolve("drop");await p.waitForSelector("#post:enabled",{state:"attached"});
-  if(closed)assert.doesNotMatch(await p.textContent("#alert"),/confirm|Aster/);
-  else{
+  const failed=p.waitForEvent("requestfailed",{predicate:req=>req.url().endsWith("op=upload")});
+  gate.resolve("drop");await failed;
+  if(closed){
+    // A closed composer correctly has no enabled send button. Reopening must
+    // create a clean draft, never resume or publish the earlier upload.
+    await p.waitForSelector("#detail",{state:"hidden"});
+    assert.doesNotMatch(await p.textContent("#alert"),/confirm|Aster/);
+    await p.click("#branches button");await p.waitForSelector("#messages article");
+    assert.equal(await p.inputValue("#draft"),"");
+    assert.ok(await p.isHidden("#attachments"));
+    await p.fill("#draft","For the new recipient");
+    assert.ok(await p.isEnabled("#post"));
+  }else{
+    await p.waitForSelector("#post:enabled",{state:"attached"});
     await p.waitForSelector('#receipt:has-text("Message not sent")');
     assert.equal(await p.inputValue("#draft"),"Check this photo");
     assert.ok(await p.isVisible(".thumb"));
@@ -14942,33 +13501,45 @@ test("Owner composer · a lost receipt is visible in a long Team directory witho
   assert.deepEqual(posts.map(r=>r.body.body),["First","Second"]);
 });
 
-for(const changed of [false,true])test("Project accounts · a delayed disconnect after Settings "+(changed?"changes mode":"recovers"),async t=>{
+for(const changed of [false,true])test("Project accounts · a delayed disconnect "+(changed?"cannot replace a reopened account":"survives an unrelated settings outage"),async t=>{
   const {p,open,handlers,config,posts}=await portal(t,{width:390});
   await p.clock.pauseAt(new Date((now+2)*1000));
-  const outside={...config,...independentConfig,founder_pending:false};
-  handlers.settings=()=>changed?config:outside;
+  Object.assign(config,independentConfig,{founder_pending:false});
   const reddit=projectAccount({provider:"reddit",state:"ready",account_id:"r43",subreddit:"sample"});
   const x=projectAccount({state:"ready",account_id:"701",revision:13});
-  const data={accounts:[reddit,x],posts:[],questions:[]},receipt=Promise.withResolvers();
+  const data={accounts:[reddit,x],posts:[],questions:[]},receipt=Promise.withResolvers(),started=Promise.withResolvers();
   handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},
     providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:data});
-  handlers.public=()=>receipt.promise;
+  handlers.public=()=>{started.resolve();return receipt.promise;};
   await open("/#settings");await p.click("#resources > summary");await p.click("#project-accounts > summary");
   await p.selectOption("#project-service","x");
   let prompt;
   p.once("dialog",d=>{prompt=d.message();return d.accept();});
-  await p.click("#project-remove");await p.waitForSelector("#project-remove:disabled");
+  await p.click("#project-remove");await started.promise;
+  // General settings are not authority for a pending historical receipt.
   handlers.settings=()=>({status:503,error:"Unavailable."});
-  await p.clock.runFor(5150);await p.waitForSelector("#project-accounts",{state:"hidden"});
-  handlers.settings=()=>outside;
-  await p.clock.runFor(5150);await p.waitForSelector("#project-current");
+  await p.clock.runFor(5150);
+  assert.ok(await p.isVisible("#project-accounts"));
+  assert.ok(await p.isDisabled("#project-remove"));
+  assert.equal(await p.inputValue("#project-service"),"x");
+  handlers.settings=()=>config;
+  await p.clock.runFor(5150);
+  if(changed){
+    await p.click("#resources > summary");await p.waitForSelector("#resource-body",{state:"hidden"});
+    await p.click("#resources > summary");await p.click("#project-accounts > summary");
+    await p.selectOption("#project-service","reddit");
+    assert.match(await p.innerText("#project-current"),/ready.*reddit:r43/);
+  }
   assert.equal(await p.inputValue("#project-service"),changed?"reddit":"x");
-  Object.assign(x,{state:"disconnected",revision:14});receipt.resolve(data);
+  const reply=p.waitForResponse(r=>r.url().endsWith("op=public"));
+  Object.assign(x,{state:"disconnected",revision:14});receipt.resolve(data);await reply;
   await p.waitForSelector("#project-service:enabled");
   assert.match(prompt,/x:701/);
+  await p.waitForSelector("#project-current:has-text('"+(changed?"reddit:r43":"disconnected")+"')");
   assert.match(await p.innerText("#project-current"),changed?/ready.*reddit:r43/:/disconnected.*x:701/);
   assert.equal(await p.isVisible("#project-remove"),changed);
-  assert.equal(await p.isVisible("#project-result"),!changed);
+  if(!changed)await p.getByText(/Disconnected. Existing public posts/).waitFor();
+  else assert.ok(await p.isHidden("#project-result"));
   assert.ok(await p.isHidden("#project-enable"));
   assert.deepEqual(posts,[{op:"public",body:{action:"remove",provider:"x",revision:13}}]);
 });
@@ -15424,10 +13995,9 @@ for(const width of [320,1180])test("Private video · follow once, stop and reope
 
 for(const [width,height] of [[320,568],[390,844],[568,320],[740,360],[844,390],[1180,740]])
 test("Private video · a changing screen fits without taking the draft or hiding a camera at "+width,async t=>{
-  const motion={portrait:"p01",articulation:"/motion/p01-articulation.webm"};
+  const motion={portrait:"p01"};
   const {p,handlers}=await screenCall(t,{width,mode:"camera",motion});
-  await p.route(origin+motion.articulation,route=>
-    route.fulfill({contentType:"video/webm",path:path.join(__dirname,"../portal",motion.articulation)}));
+
   await p.setViewportSize({width,height});
   const show=async(target,label)=>{
     const state=await p.locator(target).evaluate(el=>{
@@ -15506,13 +14076,13 @@ test("Private video · a rejected second source leaves the original display live
 
 for(const [width,height] of [[320,760],[390,844],[844,390],[1180,760]]){
   test("Private video · retry the teacher view alongside a lesson at "+width,async t=>{
-    const motion={portrait:"p01",articulation:"/motion/p01-articulation.webm"};
+    const motion={portrait:"p01"};
     const {p,handlers,posts}=await screenCall(t,{width,mode:"camera",motion});
     await p.setViewportSize({width,height});
     let reads=0;
-    await p.route(origin+motion.articulation,route=>++reads===1?
+    await p.route(origin+"/p01.png",route=>++reads===1?
       route.fulfill({status:404,body:"Unavailable"}):
-      route.fulfill({contentType:"video/webm",path:path.join(__dirname,"../portal",motion.articulation)}));
+      route.fulfill({contentType:"image/png",path:path.join(__dirname,"../portal/p01.png")}));
     const deck={title:"Studio",steps:[{title:"Camera",text:"Look at the preview."}]};
     const signal={agent_camera_id:"start",agent_camera:true,presentation_id:"lesson",presentation:deck};
     handlers.voice=body=>body.action==="update"?{events:[],...signal}:{};
@@ -15520,7 +14090,7 @@ for(const [width,height] of [[320,760],[390,844],[844,390],[1180,760]]){
     await callUpdate(p,"first");
     await p.waitForSelector("#retry-video");
     assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
-    assert.match(await p.innerText(".call-feedback"),/video is unavailable/);
+    assert.match(await p.innerText(".call-feedback"),/portrait is unavailable/);
     await callUpdate(p,"same");
     assert.equal(reads,1);
     await p.click("#retry-video");
@@ -15544,78 +14114,13 @@ for(const [width,height] of [[320,760],[390,844],[844,390],[1180,760]]){
   });
 }
 
-test("Private video · a worker movement cannot undo a local hide or restart an ended camera",async t=>{
-  const motion={portrait:"p01",articulation:"/motion/p01-articulation.webm"};
-  const {p,handlers,posts}=await screenCall(t,{width:390,mode:"camera",motion});
-  const view=p.locator(".call-room canvas");
-  const reads=[];
-  await p.route(origin+motion.articulation,route=>{
-    reads.push(route.request().url());
-    return route.fulfill({contentType:"video/webm",path:require("path").join(__dirname,"../portal",motion.articulation)});
-  });
-  let signal;
-  handlers.voice=body=>body.action==="update"?{events:[],...signal}:{};
-  async function send(id,on,gesture){
-    signal={agent_camera_id:id,agent_camera:on,agent_gesture:gesture};
-    await callUpdate(p,"turn-"+posts.length);
-  }
-  await p.evaluate(()=>{
-    const ctx=CanvasRenderingContext2D.prototype,draw=ctx.drawImage;
-    window.moves=[];
-    ctx.drawImage=function(image,...args){
-      draw.call(this,image,...args);
-      if(image.videoHeight===512){
-        const take=Math.floor(Math.round(image.currentTime*24)/64);
-        if(take!==moves.at(-1))moves.push(take);
-      }
-    };
-  });
-  const devices=()=>p.evaluate(()=>[probe.requests.length,probe.picks.length,probe.video(),probe.sent.length]);
-  const before=await devices();
-  await send("orphan",undefined,5);
-  assert.equal(await view.count(),0);
-  await send("on",true,6);
-  await view.waitFor();
-  await p.waitForFunction(()=>moves.length>=2,null,{timeout:7000});
-  assert.deepEqual(await p.evaluate(()=>moves.slice(0,2)),[0,6]);
-  await p.tap("#call-more");
-  await p.getByRole("button",{name:/Hide .* video/}).tap();
-  assert.ok(await view.isHidden());
-  await send("next",true,2);
-  await send("on",true,6);
-  assert.ok(await view.isHidden());
-  await p.tap("#call-more");
-  await p.getByRole("button",{name:/Show .* video/}).tap();
-  await p.waitForFunction(()=>moves.length>=3,null,{timeout:7000});
-  assert.deepEqual(await p.evaluate(()=>moves.slice(0,3)),[0,6,2]);
-  await p.waitForFunction(()=>moves.length>=4,null,{timeout:7000});
-  assert.notEqual(await p.evaluate(()=>moves[3]),2);
-  await send("off",false);
-  await send("next",true,2);
-  assert.equal(await view.count(),0);
-  assert.equal(reads.length,1);
-  assert.deepEqual(await devices(),before);
-});
-
-test("Private video · a motion source is not an invitation to show it or capture the caller",async t=>{
-  const motion={portrait:"p01",listening:"/motion/p01-listening.webm",speaking:"/motion/p01-speaking.webm"};
+test("Private video · static portrait is audio-only and cannot be reopened by stale receipts",async t=>{
+  const motion={portrait:"p01"};
   const {p,handlers,posts}=await screenCall(t,{width:390,mode:"camera",motion});
   const view=p.locator(".call-room canvas");
   assert.equal(await view.count(),0);
-  // The page's ordinary asset interceptor rejects any premature motion request.
-  // Serve a synthetic two-frame loop and verify the decoded changes on screen.
-  const bytes=await p.evaluate(async()=>{
-    const {video}=await import("./storyboard.js");
-    const frames=["blue","green"].map((color,i)=>({start_ms:i*400,end_ms:(i+1)*400,
-      svg:'<svg width="1280" height="720" xmlns="http://www.w3.org/2000/svg">'+
-        '<rect width="1280" height="720" fill="'+color+'"/></svg>'}));
-    return [...new Uint8Array(await (await video({frames,duration_ms:800},()=>true,()=>{})).arrayBuffer())];
-  });
-  const reads=[];
-  for(const src of [motion.listening,motion.speaking])await p.route(origin+src,route=>{
-    reads.push(src);
-    return route.fulfill({contentType:"video/webm",body:Buffer.from(bytes)});
-  });
+  const oldRequests=[];
+  await p.route(origin+"/motion/*",route=>{oldRequests.push(route.request().url());return route.abort();});
   let signal;
   handlers.voice=body=>body.action==="update"?{events:[],...signal}:{};
   async function camera(id,on){
@@ -15625,20 +14130,21 @@ test("Private video · a motion source is not an invitation to show it or captur
   await p.fill("#draft","One more question");
   await camera("cam1",true);
   await view.waitFor();
-  for(const channel of [2,1])await p.waitForFunction(channel=>{
-    const pixel=document.querySelector(".call-room canvas").getContext("2d").getImageData(640,360,1,1).data;
-    return pixel[channel]>100&&pixel[3-channel]<30;
-  },channel);
+  assert.match(await view.getAttribute("aria-label"),/portrait.*audio only/);
+  assert.equal(await p.innerText(".portrait-audio"),"Portrait · audio only");
+  const pixels=()=>view.evaluate(e=>e.toDataURL());
+  const first=await pixels();
+  await p.clock.fastForward(3500);
+  assert.equal(await pixels(),first);
+  assert.equal(await p.locator(".call-room video").count(),0);
   assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
-  await callShot(p,"motion-390");
-  await checkCallBar(p);
   await p.tap("#call-more");
-  await p.getByRole("button",{name:/Hide Aster.s video/}).tap();
+  await p.getByRole("button",{name:/Hide Aster.s portrait/}).tap();
   assert.ok(await view.isHidden());
   await camera("cam1",true);
   assert.ok(await view.isHidden());
   await p.tap("#call-more");
-  await p.getByRole("button",{name:/Show Aster.s video/}).tap();
+  await p.getByRole("button",{name:/Show Aster.s portrait/}).tap();
   assert.ok(await view.isVisible());
   await p.locator("#call-more").press("Enter");
   assert.equal(await p.evaluate(()=>document.activeElement.id),"agent-camera");
@@ -15648,7 +14154,7 @@ test("Private video · a motion source is not an invitation to show it or captur
   assert.equal(await p.evaluate(()=>probe.audio().readyState),"live");
   await camera("cam1",true);
   assert.equal(await view.count(),0);
-  assert.deepEqual(reads.sort(),[motion.listening,motion.speaking]);
+  assert.deepEqual(oldRequests,[]);
   assert.equal(await p.inputValue("#draft"),"One more question");
   assert.deepEqual(await p.evaluate(()=>[probe.requests.length,probe.picks.length,probe.video(),probe.sent.length]),[1,0,null,0]);
 });
@@ -15744,11 +14250,12 @@ test("Private video · presentation receipts do not replay a stopped demonstrati
   assert.ok(posts.slice(1).every(({op,body})=>op==="voice"&&body.action==="update"&&!JSON.parse(body.payload).tools.length));
 });
 
-async function meetProfile(t,{width=390,independent=false}={}){
+async function meetProfile(t,{width=390,independent=true}={}){
   const page=await portal(t,{width}),{p,user,handlers,open}=page;
   user.voice=true;
   const lead=handlers.snapshot().members.find(m=>m.id==="eng");
   Object.assign(lead,{portrait:"p02",independent});
+  handlers.snapshot().members.find(m=>m.id==="dev-1").independent=independent;
   handlers.messages=member=>({member,items:[],...(independent?{voice:true}:{preferences:memberChoices(member)})});
   const settings={revision:0,binding:"a".repeat(64),portrait:"p02",camera:false,present:false};
   handlers.voice=data=>{
@@ -15766,12 +14273,12 @@ async function meetProfile(t,{width=390,independent=false}={}){
 }
 
 for(const width of [320,1180])test("Meet video · only deliberate saves change the two outputs at "+width,async t=>{
-  const {p,posts}=await meetProfile(t,{width,independent:width===320});
+  const {p,posts}=await meetProfile(t,{width,independent:true});
   await p.fill("#draft","Keep my DM");await p.clock.fastForward(4100);
   assert.deepEqual(posts,[]);
   if(width===320)await p.tap("#meet-video summary");
   else await p.locator("#meet-video summary").press("Enter");
-  const camera=p.getByRole("checkbox",{name:"Camera",exact:true});
+  const camera=p.getByRole("checkbox",{name:"Live camera or static portrait",exact:true});
   const present=p.getByRole("checkbox",{name:"Share screen",exact:true});
   await camera.waitFor();
   await callShot(p,"meet-settings-open-"+width);

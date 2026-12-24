@@ -17,7 +17,7 @@ class Enrollment(TestCase):
     def setUp(self):
         f = self.f = setup.IndependentVoice()
         self.addCleanup(f.doCleanups)
-        f.setUp()
+        f.setUp(paired=False)
         self.t, self.service = f.team, f.service
         self.deployment = self.service.config.deployment
         self.enterContext(patch.dict(os.environ, STUDIO_LIVE_OPERATOR=""))

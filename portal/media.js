@@ -60,8 +60,8 @@ async function sample(entry){
   }
 }
 
-export function mediaDraft({api,hint,feedback,locked,changed,model,remember}) {
-  let entries=[],mode="hosted",revision=0;
+export function mediaDraft({api,hint,feedback,locked,changed,remember}) {
+  let entries=[],mode="none",revision=0;
   // An in-flight draft can finish uploading while the next one is typed.
   // Only its own restore action can put those files back in the composer.
   const parked=new Set();
@@ -72,7 +72,7 @@ export function mediaDraft({api,hint,feedback,locked,changed,model,remember}) {
   function setMode(next){
     if(mode===next)return;
     mode=next;revision++;
-    const limited=mode!=="hosted";
+    const limited=true;
     input.accept=limited?types.split(",").filter(t=>!t.startsWith("audio/")).join(","):types;
     input.disabled=!available();
     attach.title=limited?"Add photos or videos · Previews only":title;
@@ -104,39 +104,9 @@ export function mediaDraft({api,hint,feedback,locked,changed,model,remember}) {
       strip.append(node("small","","People in this channel and tagged agents with preview access can see images or silent video stills. Originals stay in Studio."));
       return;
     }
-    if(mode!=="hosted"){
-      strip.append(node("small","",available()?
-        "This agent can receive image previews and silent video stills only. Originals stay in Studio.":
-        "Previews unavailable. Remove the attachments to send text."));
-      return;
-    }
-    const entry=entries[0],recording=entries.some(e=>!e.mime.startsWith("image/"));
-    if(!recording){strip.append(node("small","","Members get image previews."));return;}
-    if(entries.length!==1||entry.file.size>8*1024*1024||!/^gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?$/.test(model?.()||"")){
-      strip.append(node("small","","Members get previews and silent video stills. Audio stays in Studio. "+
-        "For analysis, attach one recording up to 8 MiB on GPT-6.3 Astra."));
-      return;
-    }
-    const label=node("label","analyze"),toggle=node("input");
-    toggle.type="checkbox";toggle.checked=!!entry.analyze;
-    toggle.onchange=()=>{
-      if(locked()){toggle.checked=!!entry.analyze;return;}
-      if(toggle.checked&&!confirm("Share this original with OpenAI once per current recipient using "+model()+" within 24 hours? "+
-        "Other routes receive neither the original nor a preview. Check Analysis for each recipient. "+
-        "This can increase token costs for each reply. "+
-        (entry.mime.startsWith("video/")?
-          "Video and sound use unrestricted hosted processing. Studio requests file deletion after the reply and a 1-hour file expiry. ":
-          "Audio goes inline with the model request. ")+
-        "Normal provider retention may apply. Share only with permission.")){
-        toggle.checked=false;
-      }
-      entry.analyze=toggle.checked?model():"";
-    };
-    label.append(toggle,document.createTextNode(entry.mime.startsWith("video/")?
-      "Analyze original video and audio · paid":"Analyze original audio · paid"));
-    strip.append(label,node("small","",entry.mime.startsWith("audio/")?
-      "Unchecked, audio stays in Studio. Up to 20 minutes for analysis.":
-      "Unchecked, members get silent video stills only."));
+    strip.append(node("small","",available()?
+      "This agent can receive image previews and silent video stills only. Originals stay in Studio.":
+      "Previews unavailable. Remove the attachments to send text."));
   }
   function park(files){
     for(const f of files)if(entries.includes(f))parked.add(f);
@@ -157,14 +127,12 @@ export function mediaDraft({api,hint,feedback,locked,changed,model,remember}) {
   function add(list){
     if(locked()||!available())return;
     const files=Array.from(list);
-    if(files.some(f=>!formats.has(normalize(f.type))||!f.size||mode!=="hosted"&&f.type.startsWith("audio/")))
+    if(files.some(f=>!formats.has(normalize(f.type))||!f.size||f.type.startsWith("audio/")))
       return feedback(mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
-        mode==="previews"?"Choose a photo or video. This agent receives visual previews only.":
-        "Choose a photo, MP4, MOV, WebM, WAV, MP3, M4A or Ogg.");
+        "Choose a photo or video. This agent receives visual previews only.");
     if(entries.length+files.length>4||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
       return feedback("Use up to four attachments, 24 MiB total.");
     feedback();
-    for(const entry of entries)entry.analyze="";
     for(const file of files){
       const f={id:crypto.randomUUID(),file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
       entries.push(f);
@@ -207,14 +175,7 @@ export function mediaDraft({api,hint,feedback,locked,changed,model,remember}) {
     }
     return valid()&&available()&&revision===current&&files.every(kept);
   }
-  function resetAnalysis(){
-    const all=[...entries,...parked];
-    if(!all.some(f=>f.analyze))return false;
-    for(const entry of all)entry.analyze="";
-    draw();
-    return true;
-  }
-  return {list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,park,restore,discard,resetAnalysis,setMode,available};
+  return {list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,park,restore,discard,setMode,available};
 }
 
 function evidence(rows,name){

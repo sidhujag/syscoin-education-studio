@@ -2,9 +2,9 @@
 from hashlib import sha256
 from unittest import TestCase
 
-from studio import org_chat, org_chat_cleanup as trash, org_clean_start as clean
+from studio import org_chat, org_chat_cleanup as trash
 from studio import org_groups, org_people as api, org_store as store, pg_workspace
-from tests import test_org_group_sources as sources
+from tests import seeded_roster
 
 
 NOW = 1_800_000_000
@@ -17,7 +17,7 @@ ADDRESS = sha256(EMAIL.lower().encode()).hexdigest()
 class People(TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.image = pg_workspace._bootstrap(None)
+        cls.image = seeded_roster.image(None)
 
     def open(self, image):
         self.db = store.connect(":memory:")
@@ -217,42 +217,32 @@ class People(TestCase):
         self.assertEqual(api.people(self.db, key), [])
         self.assertNotEqual(self.add(key), who)
 
-    def test_clean_start_invalidates_old_grants_and_approval_and_releases_reserved_names(self):
-        key = self.first
-        before = clean.activity(self.db)
-        who = self.add(key)
-        after = clean.activity(self.db)
-        self.assertNotEqual(before, after)
-        self.add(self.second)
-        self.assertNotEqual(after, clean.activity(self.db))
-        other = self.add(key, "lin@example.org", "Lin Su")
-        self.remove(key, other)
-        image = clean.build(self.db, NOW)
-        for item in (who, other, ADDRESS, "sam miller"):
-            self.assertNotIn(item.encode(), image)
-        self.open(image)
-        self.assertEqual(api.names(self.db, [who, other]), {})
-        self.assertIsNone(api.identity(self.db, ADDRESS))
-        self.assertEqual(api.channels(self.db, who), [])
-        new = self.room("Workshop")
-        self.assertGreater(new, self.second)
-        with self.assertRaises(store.Conflict):
-            self.add(key, revision=4)
-        fresh = self.add(new)
-        self.assertNotEqual(fresh, who)
-        self.assertIsNone(self.db.execute("PRAGMA foreign_key_check").fetchone())
 
 
 class Title(TestCase):
     def test_room_grant_never_unmasks_a_withdrawn_title(self):
-        run = sources.GroupSources()
-        self.addCleanup(run.doCleanups)
-        run.setUp()
-        run.join()
-        with store.database(run.f.path, write=True) as db:
-            actor = api.change(db, run.f.now, dict(action="add", group_id=1, revision=2,
-                email=EMAIL, name=NAME), owner=OWNER)["id"]
-            self.assertEqual(api.channels(db, actor)[0]["title"], sources.TITLE)
-        run.correct()
-        with store.database(run.f.path) as db:
-            self.assertEqual(api.channels(db, actor)[0]["title"], "Group #1 · source on hold")
+        from studio import org_sessions, org_knowledge, org_review_links
+        # Seed a completed historical review receipt and its exact heading link.
+        # Current projection is tested, never a hosted review turn.
+        db=store.connect(":memory:")
+        self.addCleanup(db.close)
+        db.deserialize(seeded_roster.image(None))
+        title="Result — Prior sample"
+        group=org_chat.change(db,NOW,dict(action="create_group",title=title,body="Historical finding",members=["engineering"]))
+        room=group["group_id"]
+        event=org_chat.post(db,NOW,dict(group_id=room,revision=1,body="Historical finding"))["event_id"]
+        note=org_knowledge.remember(db,sector="engineering",member_id="engineering",kind="lesson",
+                                    title="Recorded evidence",body="Prior sample",source="Historical receipt",now=NOW)
+        turn=db.execute("INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status) VALUES('engineering',1,?,?,?,'completed')",(NOW,NOW+30,"historical")).lastrowid
+        org_sessions.install(db)
+        job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,title,kind,brief,helpers,cents,created,updated,state,event_id,note)
+          VALUES(?,'engineering','engineering','historical','fixture',1,1,'Reviewed','research','Prior sample',0,0,?,?,'completed',?,?)""",(turn,NOW,NOW,event,note)).lastrowid
+        org_review_links.bind(db,event,{job})
+        db.execute("""CREATE TABLE org_group_titles(room INTEGER REFERENCES org_chat_groups(id),event INTEGER NOT NULL,
+          job INTEGER NOT NULL,PRIMARY KEY(room,job),FOREIGN KEY(event,job) REFERENCES org_review_events(event,job)) WITHOUT ROWID""")
+        db.execute("INSERT INTO org_group_titles VALUES(?,?,?)",(room,event,job))
+        revision=org_chat._group(db,room)["revision"]
+        actor=api.change(db,NOW,dict(action="add",group_id=room,revision=revision,email=EMAIL,name=NAME),owner=OWNER)["id"]
+        self.assertEqual(api.channels(db,actor)[0]["title"],title)
+        db.execute("UPDATE org_notes SET withdrawn_at=? WHERE id=?",(NOW+1,note))
+        self.assertEqual(api.channels(db,actor)[0]["title"],f"Group #{room} · source on hold")

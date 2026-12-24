@@ -5,7 +5,7 @@ from unittest import TestCase
 from studio import agent_arrival_mail, cloud_memory, cloud_voice, org_direction, org_pods
 from studio import org_role_briefs as briefs, org_store as store
 from tests import test_agent_initiative as workers, test_agent_mail_context as conversation
-from tests import test_org_runtime as hosted
+from tests import historical_workspace_fixture as hosted
 
 
 GUIDANCE = "Notice who is waiting. Find a small, reversible way to help. Stay quiet when nothing needs attention."
@@ -17,7 +17,7 @@ def assign(db, who, body=GUIDANCE):
 
 class Assignments(TestCase):
     def setUp(self):
-        self.team = hosted.OrganizationRuntime()
+        self.team = hosted.History()
         self.addCleanup(self.team.doCleanups)
         self.team.setUp()
 

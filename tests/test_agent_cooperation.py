@@ -16,6 +16,7 @@ from studio.agent_connector import Studio
 from studio.agent_cooperation import Challenge, Problem
 from studio.agent_store import digest
 from studio.agent_volunteer import Volunteer
+from tests import seeded_roster
 
 
 OBJECTIVE = "Which dependency failed?"
@@ -31,7 +32,7 @@ def charter(root, *, create=False, workspace=None, slots=None, grants=None,
     workspace = workspace or root / "studio.db"
     if create:
         if slots is None:
-            org_store.init(workspace)
+            seeded_roster.init(workspace)
         with Studio(workspace, "protocol")._db(write=True) as db:
             db.execute("UPDATE org_control SET goal=?", (OBJECTIVE,))
     agents = {}

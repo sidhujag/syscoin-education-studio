@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest import TestCase
 
 from tests import test_vercel_http as web
-from studio import org_chat, org_groups, org_store as store
+from studio import cloud_assembly, org_chat, org_groups, org_store as store
 
 URL = web.API+"cleanup"
 
@@ -18,14 +18,21 @@ class ArchiveHTTP(TestCase):
     def seed(self,count):
         now=int(web.time.time())
         with store.database(self.service.swarm.db_path,write=True) as db:
-            actor="community-spanish"
+            # The fixture joins and places real independent signers. Seed only
+            # the previously recorded group history, not a hosted roster or turn.
+            actor=self.engineering
             for i in range(count):
                 g=org_chat.change(db,now,dict(action="create_group",title=f"Example {i}",
-                    members=[actor,"spanish-examples"]),actor=actor)["group_id"]
+                    members=[actor,self.marketing]),actor=actor)["group_id"]
                 org_chat.post(db,now,dict(group_id=g,revision=1,
                     body=f"For reference only. Example {i}."),actor=actor,opening=True)
             for room in org_groups.groups(db,now).values():
                 org_groups._record(db,now,room,"owner","archived")
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+        # Cleanup authority is separately authorized by explicit current pause.
+        access=cloud_assembly.status(self.service)["access"]
+        cloud_assembly.change(self.service,dict(action="access",preview=access["preview"],
+            enabled=False,goal=access["goal"]),authorize=lambda:True)
 
     def test_owner_only_page_contract(self):
         self.seed(129)
@@ -50,7 +57,9 @@ class ArchiveHTTP(TestCase):
         self.assertEqual(c.get(URL).json()["empty_archives"]["total"],128)
         self.assertEqual(c.post(URL,json=dict(restore=result.json()["deleted"])).status_code,200)
         self.assertEqual(c.get(URL).json()["empty_archives"]["total"],129)
-        self.assertFalse(c.get(web.API+"settings").json()["enabled"])
+        settings=c.get(web.API+"settings").json()
+        self.assertFalse(settings["shared_work"]["enabled"])
+        self.assertNotIn("enabled",settings)
 
     def test_two_tabs_and_repeat_after_lost_result(self):
         self.seed(4)

@@ -7,6 +7,7 @@ from uuid import uuid4
 from studio import agent_apps, cloud_learning, cloud_mail, org_mail, org_store as store
 from tests.test_agent_app_turn import guided
 from tests import test_app_mail_actions as actions, test_org_outbound as fixture
+from tests import seeded_roster
 
 
 class MailReading(TestCase):
@@ -63,7 +64,7 @@ class MailReading(TestCase):
         draft = w.worker("draft", **args)["data"]
         w.f.now = tick  # arrive polls at tick + 121, one second after review
         self.arrive(*(dict(subject=f"Later {i}") for i in range(count)))
-        store.init(w.f.path, w.f.now)
+        seeded_roster.init(w.f.path, w.f.now)
         items = w.worker("choices")["data"]["items"]
         self.assertEqual(len(items), 6)
         self.assertEqual(any(i["id"] == args["id"] for i in items), count == 5)
@@ -225,7 +226,7 @@ class MailReading(TestCase):
         client.preferences(app, subscribed=True)
         self.assertEqual(client.changes(), [])
         self.arrive(dict(subject="Spring edition", text="Please check the sample index."))
-        store.init(w.f.path, w.f.now)
+        seeded_roster.init(w.f.path, w.f.now)
         first, = w.client().changes()
         self.assertEqual(set(first), {"app", "revision", "name", "stamp"})
         selected, = self.search()
@@ -343,7 +344,7 @@ class MailReading(TestCase):
         self.assertEqual(link["arguments"], dict(query="fIlTeR", cursor=first["data"]["next"]))
         self.assertEqual(len(first["data"]["items"]), 6)
         self.arrive(dict(subject="Later", text="Review filter"))
-        store.init(w.f.path, w.f.now)
+        seeded_roster.init(w.f.path, w.f.now)
         second = w.worker("search_inbox", **link["arguments"])["data"]
         self.assertIsNone(second["next"])
         items = first["data"]["items"] + second["items"]

@@ -1,0 +1,45 @@
+"""Provider-free, synthetic Calendar invitation shared by Meet tests."""
+from studio.cloud_calendar import Invitation
+
+ACTOR = "spanish-examples"
+PEER = "engineering"
+
+def event(actor, now):
+    return Invitation(actor,"room","https://meet.google.com/abc-defg-hij",now-30,now+900,
+                      actor+"@example.invalid")
+
+
+def signed_workspace(case, *, child=False):
+    """One actor-owned operator and (optionally) a separately signed child.
+
+    Real invitation, placement, grant and workspace; provider transport alone
+    is simulated by callers after the current authenticated Binding.
+    """
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+    from studio import agent_arrival, cloud_operator_live
+    from tests.test_peer_placement import Placement
+
+    team = Placement()
+    case.addCleanup(team.doCleanups)
+    team.setUp()
+    service = team.service
+    service.config.model = ""
+    service.swarm.org_index = SimpleNamespace(query=lambda _:None)
+    service.vault = SimpleNamespace(metadata=lambda:dict(configured=False,revision=1),
+        for_sector=Mock(side_effect=AssertionError("No central provider credential")))
+    service.pool = SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *a:[])))
+    case.addCleanup(service.vault.for_sector.assert_not_called)
+    case.enterContext(patch.dict("os.environ",STUDIO_SHARED_VOICE="1",STUDIO_LIVE_OPERATOR="synthetic"))
+    case.enterContext(patch.object(cloud_operator_live,"route",return_value="synthetic-paired-operator"))
+    case.enterContext(patch.object(cloud_operator_live,"operator",return_value=agent_arrival.public_key(team.agent)))
+    case.assertTrue(agent_arrival.voice(team.agent,team.exchange,enabled=True)["enabled"])
+    actor="coordinator"
+    if child:
+        member=team.submit("Meet stage attendee")
+        team.call(team.decision())
+        actor=agent_arrival.call(member,"status",{},team.exchange)["member"]
+        case.assertNotEqual(actor,"coordinator")
+        case.assertTrue(agent_arrival.voice(member,team.exchange,enabled=True,approver=team.agent)["enabled"])
+    return team,actor

@@ -4,11 +4,10 @@ A roster ID owns its existing profile, memory, contacts and reviewed model
 selection. Only deviations from its first-use defaults require new storage.
 Reads, including old workspaces, never start a worker or write a row.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from hashlib import sha256
-from typing import Callable
 
-from . import cloud_sponsor, org_store as store
+from . import org_store as store
 from .client_live import VOICES
 
 _SCHEMA = """CREATE TABLE IF NOT EXISTS org_pod_settings(
@@ -67,43 +66,3 @@ def configure(db,actor,*,revision,voice,recall):
         ON CONFLICT(actor) DO UPDATE SET revision=excluded.revision,voice=excluded.voice,recall=excluded.recall""",
         (actor,revision+1,voice,recall))
     return Settings(actor,revision+1,voice,recall)
-
-
-@dataclass(frozen=True, slots=True)
-class Pod:
-    """One member on a shared executor. Discard after a turn, including its tools.
-
-    The durable roster and settings supply identity on the next wake. Neither
-    the mutable worker pool nor a connection key is handed to the model.
-    """
-    identity: cloud_sponsor.Member
-    turn: int
-    model: str
-    request: Callable = field(repr=False)
-    notes: Callable = field(repr=False)
-
-    def current_member(self,db):
-        member=store.member(db,self.identity.actor)
-        if member["sector"]!=self.identity.sector:
-            raise store.Conflict("Member assignment changed.")
-        return member
-
-
-def open_turn(db,swarm,key,actor,sector,model,clock,*,profile=None):
-    """Open from a reserved turn only. All further requests retain the original member."""
-    identity=cloud_sponsor.turn(db,key,actor,sector,model)
-    def request(step):
-        from . import org_runtime
-        provider=org_runtime.api_request(swarm,identity,key=step,clock=clock)
-        if profile is not None:
-            from . import org_primary
-            if isinstance(profile,org_primary.Selection):
-                return org_primary.Request(provider,profile,identity.sector)
-        return provider
-    def notes():
-        records=getattr(swarm,"org_private_records",None)
-        if records is None:
-            return None
-        from . import org_private_records
-        return org_private_records.notes_for(records,identity.actor)
-    return Pod(identity,key,model,request,notes)

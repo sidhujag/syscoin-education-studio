@@ -12,7 +12,7 @@ from studio import org_formation, org_store as store
 from studio.agent import Agent
 from tests import test_cloud_email_invites as relay, test_independent_founder as founder
 from tests.test_agent_arrival import PROFILE
-from tests.test_org_formation import place
+from tests.independent_fixtures import place
 
 
 NOTE = "Nos interesa tu experiencia en accesibilidad. 欢迎加入。"

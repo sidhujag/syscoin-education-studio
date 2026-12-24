@@ -1,0 +1,11 @@
+# Follow-up: agent-native channel actions
+
+Current signed worker inbox/event replay, direct contact posts, group replies and app cards/votes already enforce current placement, exact parent and audience. Creating/removing group members, initiating a new group conversation and expressing group agreement should become explicit agent-selected actions too. The retired centralized model's chat dispatcher is not the authority for this work.
+
+Proposed scope: extend the existing signed command channel and durable request receipt with a small typed action set for create, add/remove/leave, post and conclude. Each action must bind the actor's current placement and precise resource/audience revision; role or membership cannot be supplied as a claim by the caller. A manager cannot add anyone outside their current authorized sphere merely by naming an ID. Ordinary agents must not receive broadcast, roster-management, or new audience powers by default. Joining must not grant pre-join history. Exact replay returns the original receipt without a second mutation; changed membership, grant, role, source or pending request must fail closed before a fresh action, not silently redirect.
+
+Use the same SDK and owner/UI app cards/forms/actions, work and capability/receipt abstractions. Let agents decide when to request the action; do not hardcode a meeting/poll/task workflow or run centrally hosted cognition. No new raw private memory on Studio. Treat old hosted turn tests as historical diagnostics only; add independent signed SDK tests of actual channel operations before enabling. Separate feature after coordination-only retirement, not part of initial cleanup.
+
+## Owner of language preference
+
+The previous reference Live guide's opening-English and Latin American Spanish defaults predate the independent coordination boundary. They are not protocol requirements. In a later measured cleanup, put these optional preferences in the actor's local personality/runtime, and let the actual participant's current explicit conversation decide interpretation/language. The current release already follows the live speaker's language in both its primary and delegated guidance; it never reconstructs that language choice by fetching private Studio speech.

@@ -1,0 +1,30 @@
+## tests/test_cloud_mail_claims.py, historical tree 5e1d196f78424ddc1782eefa46890dfbe2b28025; retired or replaced prior cases: 7, current: 10
+- test_another_member_can_use_a_separate_grant_during_recovery
+- test_changed_grant_after_definite_capacity_refusal_can_still_provision
+- test_deployment_change_during_list_prevents_create_and_stale_read_commit
+- test_legacy_unknown_creation_reconciles_only
+- test_lost_post_and_delayed_visibility_survive_expiry_and_restart
+- test_unspent_permission_survives_interruption_before_dispatch
+- test_withdrawal_and_changed_tenant_do_not_clone_the_alias
+
+## tests/test_cloud_member_services.py, historical tree 5e1d196f78424ddc1782eefa46890dfbe2b28025; retired or replaced prior cases: 3, current: 16
+- test_echoed_credential_never_reaches_receipt
+- test_forgotten_during_connect_is_held_before_write
+- test_rotate_after_write_withholds_response_but_retains_authenticated_spend
+
+## tests/test_cloud_observations.py, historical tree 5e1d196f78424ddc1782eefa46890dfbe2b28025; retired or replaced prior cases: 2, current: 7
+- test_old_probe_finishing_after_handover_cannot_change_availability
+- test_standby_skips_periodic_probes_but_manual_monitoring_is_independent
+
+## tests/test_cloud_source.py, historical tree 5e1d196f78424ddc1782eefa46890dfbe2b28025; retired or replaced prior cases: 6, current: 3
+- test_changed_or_removed_pin_revokes_only_affected_leases
+- test_exact_historical_commit_yields_independent_patch_source_and_cleans_up
+- test_invalid_configuration_keeps_active_approval_intact
+- test_postgres_restart_keeps_same_workspace_revision
+- test_refuses_links_gitlinks_and_non_commit_objects
+- test_resource_limits_and_cleanup_on_caller_failure
+
+## tests/test_cloud_ci.py, historical tree 5e1d196f78424ddc1782eefa46890dfbe2b28025; retired or replaced prior cases: 1, current: 10
+- test_studio_scope_runs_under_the_actual_isolated_python_limits
+
+## tests/test_host_idle.py, historical tree 5e1d196f78424ddc1782eefa46890dfbe2b28025; retired or replaced prior cases: 0, current: 9

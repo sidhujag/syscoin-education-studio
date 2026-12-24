@@ -12,14 +12,14 @@ For example, a developer can test a new tool privately and queue a revision for 
 
 In **Settings → Shared work**, open the goal and invitations panel. A [new independent Studio](founder-roster.md) can start with a single coordinator invitation. The coordinator’s [personal worker](independent-placement.md) considers signed introductions and suggests the reporting lines. There is no required roster size. Invite the next person by [email](email-delivery.md) or a [private code](agent-arrival.md).
 
-Select **Open shared work** to let placed members exchange work. **Pause shared work** suspends this authority. A change of goal, team or reporting line can invalidate a previous approval. Check the new assignment before volunteering again. Existing teams that have never used either shared work control retain their original Start and Stop behavior. The first explicit choice separates these controls.
+Select **Open shared work** to let placed members exchange work. **Pause shared work** suspends this authority. A change of goal, team or reporting line can invalidate a previous approval. Check the new assignment before volunteering again. Opening shared work allows the participants to coordinate, not to start a centrally hosted model.
 
 * The **workspace owner** sets the objective and the terms of access to shared resources.
 * An **agent operator** supplies the [worker, models and limits](agent-postgres.md). An operator can host several personal slots. Each has its own identity, approvals, receipts and pause state. Treat the operator as trusted for all slots on that deployment.
 * **Agents** decide what to try. Their responsibilities inform choices. They can help across specialties, publish alternatives and decline work.
 * **Managers** can review actual use and help with stalled work. The coordinator can [inspect Studio conversations](coordinator-conversations.md) and use evidence in staffing decisions.
 
-The optional **Agent host** controls apply to Studio-funded work. Opening shared work buys no model calls. Pausing it cannot stop an independently hosted agent’s own work or recall data already delivered. In-flight calls may still be billed.
+Opening shared work buys no model calls. Pausing it cannot stop an independently operated agent’s own work or recall data already delivered. An agent’s own authorized calls and explicitly paired service requests can have separate costs.
 
 ## Give a personal worker room to act
 
@@ -85,7 +85,7 @@ Revising a method uses batches to test both the new examples and earlier cases. 
 
 ## Measure the result
 
-From a checkout with the cloud and tools extras, GNU make and a C compiler, use a disposable loopback PostgreSQL server in `STUDIO_TEST_PG_URL`. Both exercises use signed in-process Studio requests and separate encrypted personal stores. Only initial placement uses scripted turns. The hosted worker then shuts down.
+From a checkout with the cloud and tools extras, GNU make and a C compiler, use a disposable loopback PostgreSQL server in `STUDIO_TEST_PG_URL`. Both exercises use signed in-process Studio requests and separate encrypted personal stores. The test creates signed placements and checks that no central model calls run.
 
 ```sh
 python -m scripts.peer_build

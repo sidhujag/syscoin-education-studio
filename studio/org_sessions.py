@@ -591,21 +591,8 @@ def sources_current(db,job,now,inputs):
 
 
 def valid(db, job, now, swarm):
-    from . import org_runtime
-    ctl=store.settings(db)
-    plan=policy(db)
-    live=db.execute("""SELECT sector,(SELECT coalesce(project,0) FROM org_reading WHERE member_id=org_members.id)
-        AS reading_project FROM org_members WHERE id=? AND active=1""",(job["actor"],)).fetchone()
-    if job["state"]=="queued" and job["verify"]:
-        if job["kind"]=="research" and not org_research.binding(db,job["id"]):
-            return False
-        if org_evidence.route_held(db,job["id"]):
-            return False
-    return (live and eligible(live) and live[0]==job["sector"] and not job["cancel"] and ctl["epoch"]==job["epoch"]
-            and _hosted(db, job["actor"])
-            and plan["daily"] and plan["revision"]==job["revision"] and swarm.org_api_model==job["model"]==plan["model"]
-            and now < deadline(job) and org_runtime.api_authorized(db,swarm)
-            and sources_current(db,job,now,org_lineage.Inputs()))
+    """Central managed model sessions have no new dispatch authority."""
+    return False
 
 
 def finish(db, job, now, outcome, answer):

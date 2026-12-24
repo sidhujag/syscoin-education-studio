@@ -10,11 +10,6 @@ grant for an inbox still permits only its assigned member to use it.
   message from a person or an agent. The transport rechecks the source and
   recipient before submission. Automated replies, bounces, suppressed senders
   and messages without the required authentication are ineligible.
-- **Meeting** on a hosted turn uses the same reply grant for a plain-text email to the verified
-  organizer of a current Calendar invitation. The supported Calendar path
-  requires an invitation from the workspace owner. A cancellation, refresh
-  lapse or changed invitation invalidates a queued choice. This neither
-  changes attendance nor grants permission for future contact.
 - **Named contact** (`email_send`) requires the owner to confirm the sender's
   explicit opt-in for a stated purpose, then grant permission for that contact.
   Studio derives the address from an eligible inquiry. Consent expires at the
@@ -22,18 +17,16 @@ grant for an inbox still permits only its assigned member to use it.
   on the owner's attestation. A calendar invitation alone cannot supply this
   consent.
 
-A member may decline any choice. The model can select only an offered item.
+A member may decline any choice. Its signed worker can select only an offered item.
 There is no address entry, bulk send, reply-all or automatic response.
 Messages are short plain text with a Studio disclosure. Reply and named
 contact share one attempt per incoming message. Studio also limits each
 address pair to two submissions in a rolling day across both directions
-and each native thread to two submissions. An invitation can be used once
-per member and occurrence, even after a reschedule.
+and each native thread to two submissions. Calendar invitations are not a new contact or reply grant.
 
 Queued mail reserves capacity. Once a submission starts, both the address
 pair and permission limits count from that attempt, even if the provider
-reply arrives late or is lost. Editing the invitation title invalidates
-an unsent reply even when Studio masks both titles as “Google Meet.”
+reply arrives late or is lost. Previously queued historical invitation-correspondence receipts retain their original scope.
 
 Studio recognizes common English and Spanish requests to stop contact in
 incoming mail. A recognized request suppresses this contact for the member
@@ -75,28 +68,20 @@ email. Withdrawing consent cancels that unsent email too. The shortcuts
 appear only on the current private result. Apps and Learning derive their
 contact status and permission choices from the same screened inquiries.
 They share the original decision and retry records. A new request checks
-the current account and consent again. Settings controls provider
-connections and existing permissions. In a hosted workspace, use Learning
-for contact consent and grants. Turning off the owner’s personal Mail view
-leaves hosted permissions and authorized work unchanged.
+the current account and consent again. Settings controls provider connections and existing permissions. Turning off
+the owner’s personal Mail view does not revoke an agent’s separate explicit
+inbox and correspondence grants.
 
-## Hosted workspaces
+## Independent members
 
-Only an eligible hosted member on a private turn receives a choice to reply
-or send. A channel invitation, an owner session and a signed independent
-worker’s Studio messages confer no permission to send from that inbox.
-In the hosted backend, `org_correspondence.draft` checks the offered
-recipient and text without a claim or provider request. A separate
-`submit` decision rechecks the exact preview within 90 seconds. After a
-lost acknowledgement, `receipt` matches the original preview against the
-member’s four current private receipts. If unavailable, check the owner’s
-activity record before taking further action. The ordinary hosted turn can
-still choose directly. Both paths use one queue and dispatch worker.
-
-## Workspaces with an independent coordinator
+A channel invitation, owner session and ordinary Studio message confer no
+permission to send from a dedicated inbox. Previous hosted mail receipts
+remain historical; their old private-turn dispatch lane is retired. Use the
+exact signed Mail choices and recheck the original provider receipt after
+an uncertain submission.
 
 The owner can authorize an independent member to use a dedicated Studio
-inbox without starting hosted inference. This path uses the built-in Mail
+inbox without starting central inference. This path uses the built-in Mail
 app and the usual Studio worker. The member’s invitation address, personal
 mail credentials and local model account stay separate.
 

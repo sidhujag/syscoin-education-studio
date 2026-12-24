@@ -133,9 +133,11 @@ def slide(deck, index, active):
     return out
 
 
-def caption(name, width):
+def caption(name, width, *, portrait=False):
     if not _text(name, 128):
         raise ValueError()
     out = canvas(width, 76, "0b181a")
-    label(out, name, 14, 2, width-28, 72, 24, INK, "Sans Bold", centered=True)
+    label(out, name, 14, 2, width-28, 50 if portrait else 72, 24, INK, "Sans Bold", centered=True)
+    if portrait:
+        label(out, "Portrait · audio only", 14, 52, width-28, 22, 14, MINT, centered=True)
     return out

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from tests import test_pg_dispatch as dispatch
+from tests.independent_pg_fixture import IndependentService
 import psycopg
 import studio
 from studio import cloud_daemon as daemon, cloud_meet_host, org_semantic, pg_encoder
@@ -40,13 +40,10 @@ class Encoder:
 
 class External(TestCase):
     def setUp(self):
-        f = self.f = dispatch.SharedDispatch()
+        f = self.f = IndependentService()
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.enterContext(patch.dict(os.environ, STUDIO_REMOTE_WORKER="1", VERCEL="0"))
-        self.enterContext(patch.object(daemon.cloud_source,"configure",return_value=True))
-        self.pull = self.enterContext(patch.object(daemon.org_runtime,"process_one"))
-        self.addCleanup(self.pull.assert_not_called)
         self.meet = self.enterContext(patch.object(cloud_meet_host,"run",side_effect=self.host))
         self.load = self.enterContext(patch.object(daemon,"_memory_index",
             side_effect=lambda:org_semantic.Index(Encoder())))
@@ -96,7 +93,7 @@ class External(TestCase):
     def test_single_scheduler_even_across_deployments_and_shutdown_drain(self):
         first,other = self.service(),self.service("worker-b")
         saved = self.f.action("message",member_id="coordinator",body="Remember the tram.",
-                              version=1,request_id="one")
+                              version=self.f.owner.settings()["version"],request_id="one")
         unread = "SELECT id FROM org_events WHERE kind='message' AND unread=1"
         self.assertIn((saved["event_id"],),self.f.rows(self.f.owner,unread))
         first.release.clear()

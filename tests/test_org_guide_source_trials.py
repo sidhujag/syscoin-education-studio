@@ -4,7 +4,6 @@ from unittest.mock import patch
 
 from studio import guide_sources, org_experiments, org_guides, org_knowledge, org_lineage, org_store as store
 from tests import test_org_guide_methods as methods, test_org_review_memory as reviews
-from tests.test_org_runtime import mail
 
 
 class TrialSources(TestCase):
@@ -14,8 +13,9 @@ class TrialSources(TestCase):
         self.addCleanup(t.doCleanups)
         t.setUp()
         job,self.note=t.result()
-        t.turn(t.boss,quality=reviews.q.vote(job),messages=[mail("auxpow","Check this. "+reviews.FACT)])
-        context=t.turn("auxpow")
+        body="Check this. "+reviews.FACT
+        event=t.handoff(job,"auxpow",body)
+        context=t.message(event,body)
         self.assertIn(reviews.FACT,str(context["messages"]))
         f=self.methods=methods.GuideMethods()
         f.t=methods.fixtures.Learning()

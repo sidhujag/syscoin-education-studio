@@ -38,149 +38,71 @@ class Followup(TestCase):
     def inbox(self):
         return mail.poll(Agent(self.team.agent.path), self.team.exchange)["result"]["messages"]
 
-    def stale(self):
+    def assert_private(self,receipt):
+        self.assertEqual(receipt["saved"],0)
+        self.assertNotIn("message_id",receipt)
+        self.assertFalse(self.inbox())
         with self.team.db() as db:
-            note, = db.execute("SELECT note FROM org_spoken ORDER BY note LIMIT 1").fetchone()
-            self.assertTrue(org_knowledge.withdraw(db, note, now=self.team.now))
+            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
-    def test_original_words_cold_worker_and_lost_answer_ack(self):
-        ref = self.process(calls.line(QUESTION), request=QUESTION.lower().rstrip("."))
-        message, = self.inbox()
-        self.assertEqual((message["id"], message["body"], message["subject"]),
-                         (ref["message_id"], QUESTION, "Voice follow-up"))
-        self.assertFalse([e for e in ref["events"] if e["type"]=="session.thinking.append"])
-        self.assertEqual(self.process(request=QUESTION, key="repeated")["message_id"], message["id"])
-        self.assertFalse(result(self.process(request="Use different words."))["queued"])
+    def test_speech_cannot_queue_even_with_exact_request_replay_or_changed_words(self):
+        for i,(lines,words) in enumerate((([],QUESTION),([calls.line(QUESTION)],QUESTION),
+                    ([calls.line(QUESTION)],QUESTION.lower().rstrip(".")),
+                    ([calls.line("Do not publish that.")],"Publish that."),
+                    ([dict(calls.line("Publish that."), role="assistant",id="reply")],"Publish that."))):
+            with self.subTest(i=i):
+                receipt=self.process(*lines,request=words,key=f"request-{i}")
+                self.assertIn("own worker",result(receipt)["error"])
+                self.assert_private(receipt)
+                self.assert_private(self.process(*lines,request=words,key=f"request-{i}"))
+        self.assertFalse(self.call.messages()["items"])
 
+    def test_late_split_and_out_of_order_fragments_never_become_central_work(self):
+        parts=[calls.line("Please check"),calls.line("the build logs.",800)]
+        self.assert_private(self.process(request="Please check the build logs."))
+        self.team.now+=2
+        self.assert_private(self.process(parts[1]))
+        self.assert_private(self.process(parts[0],request="Please check the build logs.",key="late"))
+        self.team.now+=47
+        self.assert_private(self.process(*parts,request="Please check the build logs.",key="aged"))
+
+    def test_cancellation_sharing_changes_and_old_speech_never_reopen_a_request(self):
+        self.assert_private(self.process(request=QUESTION))
+        self.team.share(False)
+        self.assert_private(self.process(calls.line(QUESTION),request=QUESTION))
+        self.team.share(True)
+        self.assert_private(self.process(calls.line("No, wait.",2100),request=QUESTION,key="cancelled"))
+        self.assert_private(self.process(calls.line(QUESTION),request=QUESTION,key="repeated"))
+        self.call.send("Still online?")
+        self.assertEqual([m["body"] for m in self.inbox()],["Still online?"])
+
+    def test_typed_owner_request_cold_worker_and_lost_answer_ack(self):
+        self.assert_private(self.process(calls.line(QUESTION),request=QUESTION))
+        event=self.call.send(QUESTION)
+        message,=self.inbox()
+        self.assertEqual((message["id"],message["body"]),(event,QUESTION))
+        update=self.process()
+        self.assertIn(QUESTION,"".join(e.get("content","") for e in update["events"]))
         def lose(packet):
-            response = self.team.exchange(packet)
-            if packet["action"] == "deliver":
+            response=self.team.exchange(packet)
+            if packet["action"]=="deliver":
                 raise TimeoutError
             return response
         with self.assertRaises(TimeoutError):
-            mail.run_one(Agent(self.team.agent.path), lose, route="local:extractive")
-        self.assertEqual(mail.run_one(Agent(self.team.agent.path), self.team.exchange)["state"], "idle")
-        original, answer = self.call.messages()["items"]
-        self.assertEqual(original["subject"], "Voice follow-up")
-        self.assertEqual((answer["answers"], answer["body"]), ([message["id"]], "Build 2 failed."))
-        next_page = self.process(through=ref["through"])
-        self.assertIn("Build 2 failed.", next_page["events"][0]["content"])
+            mail.run_one(Agent(self.team.agent.path),lose,route="local:extractive")
+        self.assertEqual(mail.run_one(Agent(self.team.agent.path),self.team.exchange)["state"],"idle")
+        original,answer=self.call.messages()["items"]
+        self.assertEqual((answer["answers"],answer["body"]),([event],"Build 2 failed."))
+        next_page=self.process(through=update["through"])
+        self.assertIn("Build 2 failed.",str(next_page["events"]))
         self.assertFalse(self.process(through=next_page["through"])["events"])
         with self.team.agent.store() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
         with self.team.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
-
-    def test_late_transcript_and_socket_replay(self):
-        self.assertTrue(result(self.process(request=QUESTION))["pending"])
-        self.team.now += 4
-        self.process(dict(calls.line("Of course."), role="assistant", id="reply"))
-        receipt = self.process(calls.line(QUESTION))
-        queued = result(self.process(calls.line(QUESTION), request=QUESTION))
-        self.assertEqual(queued["message_id"], receipt["message_id"])
-        self.assertFalse([k for k in queued if k.startswith("_")])
-        self.assertEqual([m["id"] for m in self.inbox()], [receipt["message_id"]])
-
-    def test_split_utterance_reassembles_in_speech_order(self):
-        self.team.now += 2
-        one, two = calls.line("Please check"), calls.line("the build logs.", 800)
-        self.process(two)
-        self.process(one, request="Please check the build logs.")
-        msg, = self.inbox()
-        self.assertEqual(msg["body"], "Please check the build logs.")
-        self.stale()
-        self.assertEqual(self.inbox(), [])
-        self.assertNotIn("build logs", str(self.call.messages()["items"]))
-
-    def test_tool_then_out_of_order_owner_fragments_across_two_batches(self):
-        self.team.now += 2
-        words = "Please check the build logs."
-        self.process(request=words)
-        self.team.now += 2
-        self.process(calls.line("the build logs.", 800))
-        self.assertFalse(self.inbox())
-        self.process(calls.line("Please check"))
-        self.assertEqual([m["body"] for m in self.inbox()], [words])
-
-    def test_older_cancelled_speech_in_same_late_packet_never_resumes(self):
-        self.team.now += 3
-        self.process(request=QUESTION)
-        self.process(calls.line("Cancel that."), calls.line(QUESTION, 1600))
-        self.assertFalse(self.inbox())
-
-    def test_typed_update_between_speech_and_tool_blocks_a_stale_request(self):
-        self.process(calls.line(QUESTION))
-        self.call.send("Never mind.")
-        self.assertFalse(result(self.process(request=QUESTION))["queued"])
-        self.assertEqual([m["body"] for m in self.inbox()], ["Never mind."])
-
-    def test_pending_replaced_by_cancellation_and_ordinary_messages_keep_flowing(self):
-        self.process(request=QUESTION)
-        self.process(calls.line("Wait, cancel that."))
-        self.team.now += 2
-        self.process(calls.line(QUESTION, 1600))
-        self.assertFalse(result(self.process(request=QUESTION))["queued"])
-        self.assertEqual(self.inbox(), [])
-        self.call.send("Check the other build, please.")
-        self.assertEqual([m["body"] for m in self.inbox()], ["Check the other build, please."])
-
-    def test_newer_dm_prevents_pending_commit(self):
-        self.process(request=QUESTION)
-        self.call.send("Cancel that, thanks.")
-        self.process(calls.line(QUESTION))
-        self.assertEqual([m["body"] for m in self.inbox()], ["Cancel that, thanks."])
-
-    def test_different_utterance_cannot_be_rewritten_by_model(self):
-        self.process(calls.line("Do not publish that."), request="Publish that.")
-        self.process(dict(calls.line("Publish that."), role="assistant", id="assistant"))
-        self.assertFalse(self.inbox())
-        with self.team.db() as db:
-            saved = db.execute("SELECT result FROM org_voice_tools").fetchone()[0]
-            self.assertNotIn("Publish", saved)
-        fresh = self.process(request="Do not publish that.", key="fresh")
-        self.assertTrue(result(fresh)["queued"])
-        self.assertEqual(self.inbox()[0]["body"], "Do not publish that.")
-
-    def test_matching_older_request_after_newer_speech_is_held(self):
-        self.team.now += 3
-        self.process(calls.line("Please create a team."), calls.line("No, wait.", 2100),
-                     request="Please create a team.")
-        self.assertFalse(self.inbox())
-
-    def test_aged_speech_and_expired_request_are_not_authority(self):
-        self.process(calls.line(QUESTION))
-        self.team.now += 47
-        self.process(request=QUESTION)
-        self.team.now += 9
-        self.process(calls.line(QUESTION, 46200))
-        self.assertFalse(self.inbox())
-        self.assertFalse(result(self.process(request=QUESTION))["queued"])
-
-    def test_movement_of_shared_grant_cancels_pending(self):
-        self.process(request=QUESTION)
-        self.team.share(False)
-        self.team.share(True)
-        self.process(calls.line(QUESTION))
-        self.assertFalse(self.inbox())
-
-    def test_disabled_sharing_never_queues_and_idle_voice_remains_usable(self):
-        self.team.share(False)
-        self.assertFalse(result(self.process(calls.line(QUESTION), request=QUESTION))["queued"])
-        self.team.share(True)
-        self.assertFalse(result(self.process(request=QUESTION))["queued"])
-        self.assertFalse(self.inbox())
-        self.call.send("Still online?")
-        self.assertEqual(self.inbox()[0]["body"], "Still online?")
-
-    def test_withdrawal_between_poll_and_delivery(self):
-        self.process(calls.line(QUESTION), request=QUESTION)
-        msg, = self.inbox()
-        self.stale()
-        self.assertFalse(self.inbox())
-        with self.assertRaises(ValueError):
-            mail.deliver(self.team.agent, msg["id"], "That build failed.", self.team.exchange)
-        self.call.send("Next question.")
-        self.assertEqual([m["body"] for m in self.inbox()], ["Next question."])
+            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
 
     def test_no_other_actor_or_public_room_can_originate_private_work(self):
         with self.team.db() as db:
@@ -214,71 +136,16 @@ class Followup(TestCase):
         data = dict(query, lookup=view["lookup"], check=loaded["result"]["check"], body="Two seats remain.")
         return agent_arrival.call(self.team.agent, "deliver", data, self.team.exchange)["result"]["event"]
 
-    def test_another_private_lookup_is_never_replayed_to_voice(self):
-        self.process(calls.line(QUESTION), request=QUESTION)
+    def test_typed_private_worklog_lookup_stays_in_its_dm_even_while_call_active(self):
+        self.call.send(QUESTION)
         self.deliver_lookup(lookup="worklog")
         self.assertEqual(self.call.messages()["items"][-1]["body"], "Two seats remain.")
-        self.assertFalse(self.process()["events"])
-
-    def test_resource_answer_with_prior_explicit_anchor_stays_in_dm(self):
-        old = self.call.send("How many staff are on the team?")
-        self.inbox()
-        mail.deliver(self.team.agent, old, "I will check.", self.team.exchange)
-        through = self.process()["through"]
-        self.process(calls.line(QUESTION), request=QUESTION, through=through)
-        self.deliver_lookup(other_question=old, anchors=True)
-        self.assertFalse(self.process()["events"])
-
-    def test_ordinary_recent_dm_keeps_the_voice_resource_return(self):
-        old = self.call.send("How many staff are on the team?")
-        self.inbox()
-        mail.deliver(self.team.agent, old, "I will check.", self.team.exchange)
-        through = self.process()["through"]
-        self.process(calls.line(QUESTION), request=QUESTION, through=through)
-        self.deliver_lookup(anchors=True)
-        self.assertTrue(self.origins[0]["earlier"])
-        only, = self.process()["events"]
-        self.assertIn("Two seats remain.", only["content"])
-        self.assertNotIn("How many staff", only["content"])
-
-    def test_recalled_speech_keeps_the_resource_reply_in_dm(self):
-        self.process(calls.line("The build target is Tamarack."))
-        self.team.now += 3
-        self.process(calls.line(QUESTION, 2100), request=QUESTION)
-        self.deliver_lookup(anchors=True)
-        self.assertIn("Tamarack", str(self.origins[0]["speech"]))
-        self.assertFalse(self.process()["events"])
-
-    def test_direct_resource_return_needs_unchanged_shared_authorization(self):
-        self.process(calls.line(QUESTION), request=QUESTION)
-        self.deliver_lookup()
-        self.team.share(False)
-        self.team.share(True)
-        self.assertFalse(self.process()["events"])
-
-    def test_resource_return_does_not_outlive_source(self):
-        self.process(calls.line(QUESTION), request=QUESTION)
-        self.deliver_lookup()
-        self.stale()
-        self.assertFalse(self.process()["events"])
-        self.assertNotIn("Two seats", str(self.call.messages()["items"]))
-
-    def test_resource_reply_after_hangup_cannot_enter_the_next_call(self):
-        self.process(calls.line(QUESTION), request=QUESTION)
-        voice.end(self.call.service, calls.PRIVATE)
-        ticket = calls.PRIVATE+"2"
-        voice.reserve(self.call.service, calls.ACTOR, ticket)
-        voice.mark_live(self.call.service, ticket, "synthetic")
-        self.deliver_lookup()
-        self.assertFalse(voice.process(self.call.service, ticket, {})["events"])
-        with self.team.db() as db:
-            self.assertNotIn("Two seats", str(org_spoken.history(db, calls.ACTOR, self.team.now)))
-        self.assertEqual(self.call.messages()["items"][-1]["body"], "Two seats remain.")
+        self.assertNotIn("Two seats remain.",str(self.process()["events"]))
 
     def test_ordinary_typed_resource_reply_is_still_isolated(self):
         self.call.send(QUESTION)
         self.deliver_lookup()
-        self.assertFalse(self.process()["events"])
+        self.assertNotIn("Two seats remain.",str(self.process()["events"]))
 
 
 class ResourceFollowup(TestCase):
@@ -288,60 +155,48 @@ class ResourceFollowup(TestCase):
         r.setUp()
         self.enterContext(patch.dict(os.environ, STUDIO_SHARED_VOICE="1"))
         self.enterContext(patch.object(voice, "time", SimpleNamespace(time=lambda:resource.team.NOW)))
-        agent_arrival.voice(r.f.agent, r.f.send, enabled=True)
-        self.service = SimpleNamespace(config=SimpleNamespace(model="synthetic", deployment="test-build"),
-            swarm=SimpleNamespace(db_path=r.f.path, model_provider=None, org_index=None),
-            vault=SimpleNamespace(metadata=lambda:dict(configured=True, revision=1)))
+        self.assertTrue(agent_arrival.voice(r.f.agent, r.f.send, enabled=True, worker=True)["enabled"])
+        self.service = SimpleNamespace(config=SimpleNamespace(model="synthetic",deployment="test-build"),
+            swarm=SimpleNamespace(db_path=r.f.path,model_provider=None,org_index=None),
+            vault=SimpleNamespace(metadata=lambda:dict(configured=False,revision=0)))
         voice.reserve(self.service, calls.ACTOR, calls.PRIVATE)
+        voice.preflight(self.service,calls.PRIVATE,admitted=True)
         voice.mark_live(self.service, calls.PRIVATE, "synthetic")
 
-    def test_cold_signed_operator_capacity_request_and_live_result(self):
-        r, s = self.r, self.service
-        self.assertEqual(r.h.sweep(), "idle")
-        request = "Please check how many more workers the server can host."
-        r.result = "There is room for two more workers."
-        inputs = dict(lines=[calls.line(request)], tools=[task(request)])
-        saved = voice.process(s, calls.PRIVATE, inputs)
+    def test_cold_signed_typed_capacity_request_preserves_private_receipt(self):
+        r,s=self.r,self.service
+        self.assertEqual(r.h.sweep(),"idle")
+        request="Please check how many more workers the server can host."
+        r.result="There is room for two more workers."
+        inputs=dict(lines=[calls.line(request)],tools=[task(request)])
+        refused=voice.process(s,calls.PRIVATE,inputs)
+        self.assertNotIn("message_id",refused)
+        self.assertEqual(refused["saved"],0)
+        self.assertEqual(r.wake(),"idle")
+        r.ask(request)
+        self.assertEqual(r.wake(),"ready")
+        self.assertEqual(r.wake(),"waiting")
+        self.assertNotIn("message_id",voice.process(s,calls.PRIVATE,inputs))
+        self.assertEqual(r.wake(),"waiting")
+        self.assertEqual(r.h.sweep(),"completed")
+        self.assertEqual(r.wake(),"completed")
+        self.assertEqual(r.calls[-1]["receipt"]["response"]["remaining"],2)
+        self.assertEqual(r.answers(),[r.result])
+        self.assertEqual(r.wake(),"idle")
+        self.assertEqual(len(r.calls),3)
         with r.f.db() as db:
-            org_sessions.install(db)
-            org_review_links.bind(db, saved["message_id"], {1})
-            self.assertTrue(org_review_links.installed(db))
-        self.assertEqual(r.wake(), "ready")
-        self.assertEqual(r.wake(), "waiting")
-        self.assertEqual(voice.process(s, calls.PRIVATE, inputs)["message_id"], saved["message_id"])
-        self.assertEqual(r.wake(), "waiting")
-        self.assertEqual(r.h.sweep(), "completed")
-        self.assertEqual(r.wake(), "completed")
-        self.assertEqual(r.calls[-1]["receipt"]["response"]["remaining"], 2)
-        self.assertEqual(r.answers(), [r.result])
-        self.assertEqual(r.wake(), "idle")
-        self.assertEqual(len(r.calls), 3)
-        with r.f.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0], 1)
-        result = voice.process(s, calls.PRIVATE, dict(through=saved["through"]))
-        only, = result["events"]
-        self.assertIn(r.result, only["content"])
-        self.assertFalse(voice.process(s, calls.PRIVATE, dict(through=result["through"]))["events"])
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],1)
+            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+        self.assertNotIn(r.result,str(voice.process(s,calls.PRIVATE,{})["events"]))
 
-    def test_voice_originates_operator_launch_and_coordinator_reviews_placements(self):
-        # Reuse exactly the ordinary signed operator staffing journey. Only
-        # the source of its initial owner request changes from typed to spoken.
-        r, s = self.r, self.service
-        r.result = "Two people applied. I will review their roles."
-        def speak(words):
-            start = dict(lines=[calls.line(words)], tools=[task(words)])
-            unconfirmed = voice.process(s, calls.PRIVATE, start)
-            self.assertEqual(voice.process(s, calls.PRIVATE, start), dict(unconfirmed, saved=0))
-            self.through = unconfirmed["through"]
-            return unconfirmed["message_id"]
-        with patch.object(r, "ask", side_effect=speak):
-            r.form(["Release quality"], [1])
-        result = voice.process(s, calls.PRIVATE, dict(through=self.through))
-        # Voice reuses the confirmed per-person receipt sent to the owner's DM.
-        report, = r.answers()
-        only, = result["events"]
-        self.assertIn(report, only["content"])
-        self.assertNotIn(r.result, only["content"])
-        self.assertFalse(voice.process(s, calls.PRIVATE, dict(through=result["through"]))["events"])
-        self.assertNotIn("join1_", str(result))
+    def test_typed_operator_launch_and_coordinator_reviews_placements(self):
+        r,s=self.r,self.service
+        r.result="Two people applied. I will review their roles."
+        r.form(["Release quality"], [1])
+        report,=r.answers()
+        updates=voice.process(s,calls.PRIVATE,{})
+        self.assertNotIn(report,str(updates["events"]))
+        self.assertNotIn("join1_",str(updates))
         self.assertFalse(r.f.posts)
+        with r.f.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())

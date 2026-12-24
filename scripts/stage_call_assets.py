@@ -6,21 +6,11 @@ from studio import call_assets
 
 
 def stage(portal, output):
-    portraits, articulated = call_assets.motion_keys()
-    for key, names in (("STUDIO_MOTION_PORTRAITS", portraits),
-                       ("STUDIO_ARTICULATED_PORTRAITS", articulated)):
-        if len(names) != len(set(names)) or not set(names).issubset(call_assets.PORTRAITS):
-            raise SystemExit(f"Invalid {key}. Use unique, comma-separated keys.")
-    if set(portraits).intersection(articulated):
-        raise SystemExit("STUDIO_MOTION_PORTRAITS and STUDIO_ARTICULATED_PORTRAITS must not overlap.")
     try:
         clips = call_assets.clips(strict=True)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    files = [f"motion/{key}-{state}.webm" for key in portraits for state in ("listening", "speaking")]
-    # Four aligned performances share one 2x2 video and playback clock.
-    files.extend(f"motion/{key}-articulation.webm" for key in articulated)
-    files.extend(f"clips/{key}.webm" for key in clips)
+    files = [f"clips/{key}.webm" for key in clips]
     if not files:
         return
 

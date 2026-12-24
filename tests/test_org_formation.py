@@ -6,11 +6,12 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, cloud_provider, model, org_arrivals, org_economy, org_formation as formation
+from studio import agent_arrival, model, org_arrivals, org_economy, org_formation as formation
 from studio import org_capacity, org_grants, org_knowledge, org_roster, org_store as store
 from studio.agent import Agent
 from tests import test_org_economy as economy, test_org_grants as grants, test_org_learning as learning
 from tests import test_org_quality as quality
+from tests import seeded_roster
 
 
 NOW = grants.NOW
@@ -35,7 +36,7 @@ class Formation(TestCase):
             self.enterContext(patch(target, side_effect=AssertionError("Stay offline.")))
         self.tmp = Path(self.enterContext(TemporaryDirectory()))
         self.path = self.tmp/"workspace"
-        store.init(self.path, NOW)
+        seeded_roster.init(self.path, NOW)
         self.db = self.enterContext(store.database(self.path, write=True))
         self.clients = []
 
@@ -87,7 +88,6 @@ class Formation(TestCase):
         for row in people.values():
             self.assertEqual(set(row), {"name","role","region","qualifications","introduction","application","current"})
         spec = formation.schema(self.db, "launch", NOW)
-        cloud_provider._strict(spec)
         ids = self.applications()
         plan = dict(placements=[
             place(ids["Mika Soren"], ids["Bina Voss"], "developers", role="  Demo   writer "),
@@ -120,7 +120,7 @@ class Formation(TestCase):
         with self.assertRaises(ValueError):
             formation.apply(self.db, "launch", NOW, plan)
         self.db.commit()
-        store.init(self.path, NOW+100)
+        seeded_roster.init(self.path, NOW+100)
         self.assertEqual(store.member(self.db, "engineering")["parent_id"], "auxpow")
         self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchall())
 
@@ -162,25 +162,6 @@ class Formation(TestCase):
         result = formation.apply(self.db, "launch", NOW, dict(placements=[]))
         self.assertEqual((result["placed"], result["active"]), (1, 1))
 
-    def test_planned_chart_survives_clean_image_with_simulated_readers(self):
-        from studio import org_clean_start
-        self.submit("Aster Venn", "coordinator")
-        self.submit("Bina Voss", "auxpow")
-        self.db.execute("INSERT INTO org_reading VALUES('rpc',NULL)")
-        packet = formation.packet(self.db, "launch", NOW)
-        plan = dict(placements=[place(self.applications()["Bina Voss"])])
-        with closing(store.connect(":memory:")) as fresh:
-            fresh.deserialize(org_clean_start.build(self.db, NOW+1))
-            fresh.execute("PRAGMA foreign_keys=ON")
-            fresh.execute("BEGIN")
-            self.assertEqual(formation.packet(fresh,"launch",NOW+1), packet)
-            result = formation.apply(fresh,"launch",NOW+1,plan)
-            self.assertEqual(result["active"], 2)
-            self.assertFalse(store.member(fresh,"rpc",active=False)["active"])
-            self.assertFalse(fresh.execute("PRAGMA foreign_key_check").fetchall())
-        self.submit("Nyx Feld","rpc")
-        with self.assertRaises(store.Conflict):
-            self.applications()
 
     def test_left_applicant_cannot_be_replaced_under_an_offered_reference(self):
         original = self.submit("Jules")

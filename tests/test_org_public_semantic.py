@@ -7,7 +7,7 @@ from studio import agent_arrival, agent_history, agent_resources, agent_shared
 from studio import guide_sources, org_field_reports, org_guide_catalog as catalog, org_guides as guides
 from studio import org_multilingual, org_peers, org_semantic as semantic, org_store as store, pg_workspace
 from tests import test_peer_placement
-from tests.test_assembly_journey import _Pool, _Workspace
+from tests.independent_fixtures import _Pool, _Workspace
 from tests.test_org_semantic import Vectors
 
 
@@ -269,8 +269,7 @@ class PublicIndex(TestCase):
 
     def test_block_workspace_rolls_back_withdrawal_and_its_vectors_together(self):
         self.reports("stronghit")
-        with patch.object(pg_workspace, "_bootstrap", return_value=self.path.read_bytes()):
-            pool = _Pool()
+        pool = _Pool(workspace_image=self.path.read_bytes())
         self.addCleanup(pool.db.close)
         self.assertEqual(self.index.update(_Workspace(pool)), 3)
         with self.assertRaises(InterruptedError), store.database(_Workspace(pool),write=True) as db:

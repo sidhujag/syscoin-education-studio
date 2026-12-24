@@ -3,14 +3,14 @@ import json
 from unittest import TestCase
 
 from studio import cloud_briefing, org_coordination, org_delivery, org_projects, org_store, org_work
-from tests import test_org_runtime as scripted
+from tests import historical_workspace_fixture as historical
 
 
 class ProjectVisibility(TestCase):
     manager, lead = "engineering-team", "rpc"
 
     def setUp(self):
-        self.f = f = scripted.OrganizationRuntime()
+        self.f = f = historical.History()
         self.addCleanup(f.doCleanups)
         f.setUp()
         f.update("UPDATE org_minds SET next_at=?,review_at=0", f.now+2*org_store.DAY)
@@ -19,40 +19,6 @@ class ProjectVisibility(TestCase):
         turn = dict(action="create", id=0, title=f"Course {i}", body=f"Check release {i}.",
                     lead_id=self.lead, status="active")
         return org_projects.apply(db, org_store.member(db,self.manager), self.f.now, turn, work)
-
-    def test_six_unread_assignments_each_get_a_turn_without_more_invites(self):
-        f = self.f
-        with org_store.database(f.path,write=True) as db:
-            for i in range(1,7):
-                self.assign(db,i)
-        turns = []
-        reviewed = []
-
-        def answer(name, model, context, schema, *args, **kwargs):
-            if context["you"]["id"]==self.lead:
-                cards = context["projects"]
-                pending = [p["id"] for p in cards if p["updated_by"]==self.manager]
-                turns.append((len(context["messages"]),len(cards)))
-                if pending:
-                    reviewed.append(pending[0])
-                    f.answer["project"] = dict(action="update", id=pending[0], title="",
-                        body="I reviewed the exercise.", status="", lead_id="")
-                f.answer["revisit_minutes"] = 10
-            else:
-                f.answer["revisit_minutes"] = 480
-            return f.provider(name,model,context,schema,*args,**kwargs)
-
-        f.request.side_effect = answer
-        for step in range(15):
-            f.restart()
-            f.tick(after=605 if step else 5)
-            if len(reviewed)==6:
-                break
-        self.assertCountEqual(reviewed,range(1,7))
-        self.assertEqual(turns,[(6,6)]+[(0,4)]*5)
-        self.assertEqual(f.one("SELECT count(*) FROM org_projects WHERE update_count=2")[0],6)
-        self.assertEqual(tuple(f.one("""SELECT count(*),sum(unread) FROM org_events
-                            WHERE kind='project' AND peer_id=?""",self.lead)),(6,0))
 
     def test_routine_turns_cycle_without_notices_and_keep_pinned_evidence(self):
         f = self.f
@@ -112,43 +78,41 @@ class ProjectVisibility(TestCase):
                 self.assertIn(key,[p["id"] for p in cards])
                 org_projects.presented(db,self.lead,org_projects.offered(db,self.lead,cards))
 
-    def test_held_turn_does_not_move_the_cursor(self):
+    def test_held_change_does_not_move_the_read_cursor(self):
         f = self.f
         with org_store.database(f.path,write=True) as db:
             for i in range(1,7):
                 self.assign(db,i)
             db.execute("UPDATE org_events SET unread=0")
-        f.ask(self.lead)
-        self.assertTrue(f.tick(after=5,project=dict(action="update",id=999,title="",
-                         body="Unavailable.",status="",lead_id="")))
-        self.assertEqual(f.sent[-1]["projects"][0]["id"],6)
-        self.assertEqual(f.one("""SELECT count(*) FROM org_events
-                                  WHERE kind='returned' AND title='Project change held'""")[0],1)
+            who=org_store.member(db,self.lead)
+            cards = org_projects.context(db,who)
+            self.assertEqual(cards[0]["id"],6)
+            with self.assertRaises(ValueError):
+                org_projects.apply(db,who,f.now,dict(action="update",id=999,title="",
+                    body="Unavailable.",status="",lead_id=""))
+            self.assertEqual(org_projects.context(db,who)[0]["id"],6)
+            org_projects.presented(db,self.lead,org_projects.offered(db,self.lead,cards))
         f.restart()
-        f.ask(self.lead)
-        self.assertTrue(f.tick(after=5))
-        self.assertEqual(f.sent[-1]["projects"][0]["id"],6)
-        f.restart()
-        f.ask(self.lead)
-        self.assertTrue(f.tick(after=5))
-        self.assertEqual(f.sent[-1]["projects"][0]["id"],5)
+        with org_store.database(f.path) as db:
+            self.assertEqual(org_projects.context(db,org_store.member(db,self.lead))[0]["id"],5)
 
-    def test_new_project_created_in_the_turn_cannot_reset_the_rotation(self):
-        f = self.f
-        def personal(n):
-            return dict(action="create",id=0,title=f"Module {n}",body="Write a lesson.",
-                        lead_id=self.manager,status="active")
+    def test_new_project_does_not_reset_the_read_rotation(self):
+        f=self.f
         with org_store.database(f.path,write=True) as db:
+            who=org_store.member(db,self.manager)
+            def personal(n):
+                return org_projects.apply(db,who,f.now,dict(action="create",id=0,title=f"Module {n}",
+                    body="Write a lesson.",lead_id=self.manager,status="active"))
             for i in range(1,7):
-                org_projects.apply(db,org_store.member(db,self.manager),f.now,personal(i))
-        seen = []
-        for i in range(7,13):
-            f.restart()
-            f.ask(self.manager,f"Prepare another training module, number {i}.")
-            self.assertTrue(f.tick(after=5,project=personal(i)))
-            seen.append(f.sent[-1]["projects"][0]["id"])
-        self.assertEqual(f.one("SELECT count(*) FROM org_projects")[0],12)
-        self.assertEqual(seen,[6,5,4,3,2,1])
+                personal(i)
+            seen=[]
+            for i in range(7,13):
+                cards=org_projects.context(db,who)
+                seen.append(cards[0]["id"])
+                org_projects.presented(db,self.manager,org_projects.offered(db,self.manager,cards))
+                personal(i)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_projects").fetchone()[0],12)
+            self.assertEqual(seen,[6,5,4,3,2,1])
 
     def test_work_pages_do_not_count_withdrawn_projects_or_expose_private_inputs(self):
         f = self.f

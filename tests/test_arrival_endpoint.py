@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from studio import agent_arrival as client, agent_store, cloud, cloud_assembly, org_arrivals, org_store
 from studio.agent import Agent
+from tests import seeded_roster
 
 
 _ORIGIN = "https://studio.example.invalid"
@@ -28,7 +29,7 @@ class Endpoint(TestCase):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.agent = Agent.create(root / "personal", _PROFILE["name"])
         self.path = root / "workspace"
-        org_store.init(self.path, _NOW)
+        seeded_roster.init(self.path, _NOW)
         with org_store.database(self.path, write=True) as db:
             db.execute(cloud_assembly._TABLE)
             db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap)

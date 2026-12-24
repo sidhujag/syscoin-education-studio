@@ -38,7 +38,7 @@ class Channels(TestCase):
 
     def create(self, title):
         return self.owner_post("group", action="create_group", title=title,
-                               members=["engineering", "developers"], teams=[])["group_id"]
+                               members=[self.engineering, self.marketing], teams=[])["group_id"]
 
     def owner_page(self):
         return self.ok(self.client.get(API + f"conversation&member=group:{self.room}"))
@@ -78,7 +78,7 @@ class Channels(TestCase):
         anonymous = self.open()
         self.assertEqual(anonymous.post(GRANTS, json=data).status_code, 401)
         self.sign_in(expected=403)
-        for fields in (dict(email="OWNER@example.org"), dict(name="Aster Venn"), dict(role="owner")):
+        for fields in (dict(email="OWNER@example.org"), dict(name="Coordinator Lead"), dict(role="owner")):
             self.assertEqual(self.client.post(GRANTS, json={**data, **fields}).status_code, 400)
         with patch.object(self.service.identity, "_clock", return_value=self.owner["fresh_until"]):
             self.assertEqual(self.client.post(GRANTS, json=data).status_code, 428)
@@ -110,9 +110,12 @@ class Channels(TestCase):
                        "messages&member=coordinator"):
                 with self.subTest(op=op):
                     self.assertEqual(client.get(API + op).status_code, 403)
-            for op in ("control", "message", "group", "group-message", "voice", "seen", "assignment", "contribute"):
+            for op in ("message", "group", "group-message", "voice", "seen", "contribute"):
                 with self.subTest(op=op):
                     self.assertEqual(client.post(API + op, json={}).status_code, 403)
+            for op in ("control", "assignment"):
+                # Retired centrally hosted routes do not exist for any role.
+                self.assertEqual(client.post(API + op, json={}).status_code, 404)
             self.assertEqual(client.get(API + "channel-read&member=dm:coordinator").status_code, 400)
             self.assertEqual(client.post(POST, json=self.post(actor="owner")).status_code, 400)
             self.assertEqual(client.post(POST, json=self.post(), headers={"Origin":"https://other.example.org"}).status_code, 403)
@@ -129,9 +132,9 @@ class Channels(TestCase):
         self.assertEqual(self.ok(client.get(url))["items"], [])
         self.assertEqual(client.post(POST, json=self.post(reply_to=prior)).status_code, 409)
         event = self.owner_post("group-message", group_id=self.room, revision=2, body="Friday build.")["event_id"]
-        payload = self.post(body="@Mika Soren Did this build pass?", reply_to=event)
+        payload = self.post(body="@Engineering Lead Did this build pass?", reply_to=event)
         first = self.ok(client.post(POST, json=payload))
-        self.assertEqual(first["responders"], ["engineering"])
+        self.assertEqual(first["responders"], [self.engineering])
         cold = self.cold(client)
         self.assertEqual(self.ok(cold.post(POST, json=payload)), first)
         self.assertEqual(cold.post(POST, json=self.post(body="Different.")).status_code, 409)

@@ -7,6 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_projects, org_roster as roster
+from tests import seeded_roster
 
 
 class RosterTests(TestCase):
@@ -16,18 +17,18 @@ class RosterTests(TestCase):
             path=Path(tmp)/"workspace.db"
             with patch("studio.org_chat.upgrade",side_effect=RuntimeError("interrupted")):
                 with self.assertRaisesRegex(RuntimeError,"interrupted"):
-                    org_store.init(path,100)
+                    seeded_roster.init(path,100)
             with org_store.database(path) as db:
                 self.assertFalse(db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'org_%'").fetchone())
-            org_store.init(path,101)
-            org_store.init(path,102)
+            seeded_roster.init(path,101)
+            seeded_roster.init(path,102)
             with org_store.database(path) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0],len(self.members()))
                 self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
 
     def setUp(self):
         self.db = self.open_db(":memory:")
-        roster.bootstrap(self.db, 100)
+        seeded_roster.bootstrap(self.db, 100)
         self.db.commit()
 
     def open_db(self, path):
@@ -108,7 +109,7 @@ class RosterTests(TestCase):
         path = Path(folder) / "roster.sqlite"
         db = self.open_db(path)
         with db:
-            roster.bootstrap(db, 100)
+            seeded_roster.bootstrap(db, 100)
             roster.retire(db, "wallet-dev", "Project wrapped up.", 110)
             lead = roster.retire(db, "developers", "New focus.", 120)
             custom = roster.add(db, lead, "staff", "Rin Poe", "Mobile developer", "", 125)
@@ -128,7 +129,7 @@ class RosterTests(TestCase):
     def test_caller_owns_transaction_including_bootstrap(self):
         db = self.open_db(":memory:")
         db.execute("BEGIN IMMEDIATE")
-        roster.bootstrap(db, 100)
+        seeded_roster.bootstrap(db, 100)
         roster.add(db, "protocol", "manager", "", "", "", 101)
         roster.retire(db, "engineering", "Change lead.", 102)
         db.rollback()

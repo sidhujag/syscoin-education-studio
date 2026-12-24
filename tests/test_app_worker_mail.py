@@ -9,6 +9,7 @@ from studio import agent_apps, app_mail, cloud_apps, cloud_correspondence, cloud
 from studio import org_apps, org_correspondence as mail, org_mail, org_store as store
 from studio.agent import Agent
 from tests import test_independent_founder as founder, test_org_outbound as fixture
+from tests import seeded_roster
 
 
 class WorkerMail(TestCase):
@@ -132,6 +133,24 @@ class WorkerMail(TestCase):
     def status(self):
         return self.worker("mail_status",request=self.request)["data"]["submissions"][0]["status"]
 
+    def test_signed_busy_inbox_never_extends_original_queue_window(self):
+        self.related()
+        with self.f.db(True) as db:
+            row = db.execute("SELECT deadline,claim FROM org_mail_outbox WHERE id=?",(self.receipt["id"],)).fetchone()
+            deadline, claim = row
+            db.execute("UPDATE org_accounts SET lease='poll',deadline=? WHERE member_id='coordinator'",(deadline+60,))
+        self.requests.clear()
+        self.key.reset_mock()
+        self.f.now=deadline-1
+        self.assertFalse(self.deliver())
+        self.f.now=deadline
+        self.assertTrue(self.deliver())
+        self.assertFalse(self.deliver())
+        self.assertFalse(self.requests or self.posts or self.key.called)
+        self.assertEqual(self.status(),"cancelled")
+        with self.f.db() as db:
+            self.assertEqual(tuple(db.execute("SELECT outcome,spent_micros FROM org_grant_claims WHERE id=?",(claim,)).fetchone()),("failed",0))
+
     def test_owner_refresh_sees_settings_without_an_external_app_or_provider_read(self):
         from studio import cloud_view
 
@@ -248,7 +267,7 @@ class WorkerMail(TestCase):
                         scope=board["scope"], expires_at=self.f.now+7200)
         result = self.owner(**request)["item"]["data"]
         self.f.now += 1
-        store.init(self.f.path, self.f.now)
+        seeded_roster.init(self.f.path, self.f.now)
         with self.f.db(True) as db:
             saved = cloud_learning.decide(db, self.f.now, decision, deployment=deployment)
             self.assertEqual(saved["result"], result)
@@ -281,7 +300,7 @@ class WorkerMail(TestCase):
     def test_profile_and_shared_scope_survive_cold_restart(self):
         self.related()
         self.f.now += 3
-        store.init(self.f.path,self.f.now)
+        seeded_roster.init(self.f.path,self.f.now)
         self.s.apps = self.s.swarm.org_apps = org_apps.Hub(owner="test",native=(app_mail.APP,))
         self.assertEqual(self.status(),"queued")
         self.assertTrue(self.deliver())
@@ -407,7 +426,7 @@ class WorkerMail(TestCase):
             raise TimeoutError()
         with self.assertRaises((TimeoutError,ValueError)):
             agent_apps.Client(self.f.agent,dropped).call(app,tool,args,request_id=self.request)
-        store.init(self.f.path,self.f.now+1)
+        seeded_roster.init(self.f.path,self.f.now+1)
         self.assertEqual(self.status(),"queued")
         self.assertNotIn("data",self.client().call(app,tool,args,request_id=self.request))
         self.assertEqual(self.client().receipt(app,self.request)["state"],"succeeded")
@@ -416,7 +435,7 @@ class WorkerMail(TestCase):
         self.assertTrue(self.deliver())
         self.assertEqual(self.status(),"unknown")
         self.assertEqual(len(self.posts),1)
-        store.init(self.f.path,self.f.now+2)
+        seeded_roster.init(self.f.path,self.f.now+2)
         self.assertFalse(self.deliver())
         with self.f.db() as db:
             claims = list(map(tuple,db.execute("SELECT outcome,max_micros FROM org_grant_claims")))
@@ -494,7 +513,7 @@ class WorkerMail(TestCase):
     def place_other(self):
         from studio import agent_arrival
         from tests.test_agent_arrival import PROFILE
-        from tests.test_org_formation import place
+        from tests.independent_fixtures import place
         invitation = self.f.api(dict(action="invite",batch=self.f.api()["batch"]))["invitation"]
         other = Agent.create(self.f.root/"other","Lee")
         profile = dict(PROFILE,name="Lee Hart",role="Release writer")
@@ -567,7 +586,7 @@ class WorkerMail(TestCase):
             cloud_mail.tick(self.s,clock=self.clock)
             self.assertEqual(self.requests,["/v0/inboxes"])
             self.assertEqual(self.worker("mail_status")["data"]["status"],"on hold")
-            store.init(self.f.path,self.f.now)
+            seeded_roster.init(self.f.path,self.f.now)
             cloud_mail.tick(self.s,clock=self.clock)
             self.assertEqual(len(aliases),1)
             self.approve()
@@ -655,7 +674,7 @@ class WorkerMail(TestCase):
         self.assertEqual((hours["minimum"],hours["maximum"],hours["default"]),(1,2160,24))
         request, end = self.open_for()
         self.f.now = end
-        store.init(self.f.path,end)
+        seeded_roster.init(self.f.path,end)
         self.assertNotIn("data",self.owner(**request)["item"])
         with self.assertRaises(store.Conflict):
             self.owner(**dict(request,request_id=uuid4().hex))
@@ -673,7 +692,7 @@ class WorkerMail(TestCase):
         self.assertRaises(ValueError,self.grant,hours=2161)
         self.grant(hours=2160)
         self.assertEqual(self.option("email_reply")["grant_expires"],end)
-        store.init(self.f.path,self.f.now)
+        seeded_roster.init(self.f.path,self.f.now)
         self.f.now += store.DAY
         cloud_mail.tick(self.s,clock=self.clock)
         self.submit(self.review())

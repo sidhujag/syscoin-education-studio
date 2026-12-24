@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_directory, org_inboxes as inbox, org_store as store
-from tests import test_org_runtime as scripted
+from tests import historical_workspace_fixture as scripted
 
 
 def item(name, at, *, invite=False, hidden=False):
@@ -15,7 +15,7 @@ def item(name, at, *, invite=False, hidden=False):
 
 class InboxTests(TestCase):
     def setUp(self):
-        self.f = scripted.OrganizationRuntime()
+        self.f = scripted.History()
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
         self.f.update("UPDATE org_minds SET next_at=?,review_at=0", self.f.now+store.DAY)
@@ -37,35 +37,13 @@ class InboxTests(TestCase):
         self.f.stop()
         self.deliver([item("Meeting",self.f.now,invite=True)])
         self.f.restart()
-        self.assertFalse(self.f.tick())
         self.assertFalse(inbox.refresh(self.f.path, clock=lambda:self.f.now+3600))
         self.assertEqual(self.read.call_count,2)
         self.assertEqual(self.f.usage()["calls"],0)
         with store.database(self.f.path) as db:
             self.assertTrue(inbox.pending_invite(db,"rpc",self.f.now))
 
-    def test_new_invitation_precedes_ordinary_backlog(self):
-        self.deliver([item(str(i),self.f.now-1) for i in range(20)]+[item("Meet",self.f.now,invite=True)])
-        self.assertTrue(self.f.tick())
-        packet = self.f.sent[-1]["inbox"]["notifications"]
-        self.assertEqual((len(packet),packet[0]["kind"]),(20,"calendar invitation"))
-        self.assertEqual(set(packet[0]),{"id","kind","channel","at"})
-        self.assertEqual(self.unread(),1)
-        self.assertFalse(self.f.tick(after=10))
 
-    def test_delivery_during_turn_keeps_wake_and_new_unread_identity(self):
-        f = self.f
-        self.deliver([item("Old",f.now-30*store.DAY+1)])
-        f.ask("rpc")
-        def late():
-            f.now += 2
-            self.deliver([])
-            self.deliver([item("New",f.now,invite=True)])
-        self.assertTrue(f.tick(during=late,revisit_minutes=1440))
-        f.restart()
-        self.assertEqual(self.unread(),1)
-        self.assertTrue(f.tick(after=6))
-        self.assertEqual(f.sent[-1]["inbox"]["notifications"][0]["kind"],"calendar invitation")
 
     def test_failed_batch_is_atomic_and_releases_lease(self):
         self.deliver([item("First",self.f.now),item("Later",self.f.now+301)])

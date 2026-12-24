@@ -10,6 +10,7 @@ import zlib
 
 from tests import test_cloud_portal_stream as portal
 from studio import cloud, cloud_identity, pg_store, pg_workspace
+from tests import seeded_roster
 
 
 class Blocks:
@@ -24,9 +25,10 @@ class Blocks:
         self.modes = []
         self.images = {0:b""}
         self.revision = 1
-        self.images[1] = pg_workspace._bootstrap(None, founder_only=True)
+        self.images[1] = seeded_roster.image(None, founder_only=True)
         self.since = []
         self.revoke_on_read = False
+        self.status = None
 
     def budget(self, revision, value):
         with closing(sqlite3.connect(":memory:")) as db:
@@ -71,10 +73,10 @@ class Blocks:
             return Mock(fetchone=lambda:(0,))
         if "FROM studio_calendar_check" in query:
             events.append("calendar")
-            return Mock(fetchone=lambda:None)
+            return Mock(fetchone=lambda:(self.status,"current") if self.status else None)
         if "FROM studio_presence_workers" in query:
             events.append("presence")
-            return Mock(fetchone=lambda:None)
+            return Mock(fetchone=lambda:(self.status, True, True) if self.status else None)
         if "advisory_xact_lock" in query or "CREATE TABLE" in query:
             return []
         raise AssertionError(query)
@@ -104,7 +106,7 @@ class PortalReads(TestCase):
         self.assertEqual(result.status_code,200)
         return json.loads(result.body)["usage"]["budget"]
 
-    def test_warm_projections_have_one_checkout_and_always_read_the_header(self):
+    def test_warm_projections_read_fresh_headers_and_optional_voice_separately(self):
         self.assertFalse(cloud._PROJECTIONS & cloud.WRITES)
         self.assertEqual(self.snapshot(),0)
         self.assertEqual(self.pg.checkouts,[["auth","share","blocks"]])
@@ -113,7 +115,7 @@ class PortalReads(TestCase):
                 self.pg.checkouts.clear()
                 reply = self.get(op,**({"member":"coordinator"} if op=="messages" else {}))
                 self.assertEqual(reply.status_code,200,reply.text)
-                self.assertEqual(self.pg.checkouts,[["auth","share"]])
+                self.assertEqual(self.pg.checkouts,[["auth","share"]]+([["share"]] if op=="messages" else []))
 
     def test_cold_and_changed_images_become_incremental_bases(self):
         self.assertEqual(self.snapshot(),0)
@@ -150,32 +152,37 @@ class PortalReads(TestCase):
             self.service.handle("message",{},portal.TOKEN,None,"")
             invoke.assert_called_once()
 
-    def test_workspace_releases_before_shared_voice_funding_check(self):
-        def metadata():
+    def test_workspace_releases_before_optional_actor_voice_check(self):
+        # Pair consent is evaluated in the workspace; optional current renderer
+        # lookup runs after that projection, with no central credential read.
+        def media(*args):
             self.assertFalse(vars(self.pool.local))
-            return {"configured":True}
-        self.service.vault.metadata.side_effect = metadata
-        with patch("studio.org_arrival_mail.external",return_value={"coordinator"}), \
-                patch("studio.org_voice_access.funding",return_value="studio"):
+            return None
+        with patch("studio.org_voice_access.funding",return_value="operator"), \
+                patch("studio.cloud_voice.media_for",side_effect=media) as lookup:
             reply = self.get("messages",member="coordinator")
         self.assertEqual(reply.status_code,200)
         self.assertTrue(reply.json()["voice"])
-        self.service.vault.metadata.assert_called_once()
+        self.assertTrue(reply.json()["private_transcript"])
+        lookup.assert_called_once_with(self.service,"coordinator")
+        self.service.vault.metadata.assert_not_called()
 
     def test_settings_reads_fresh_status_after_releasing_the_workspace(self):
         self.service.config.deployment = "fixture"
-        def routes():
-            with self.pool.connection() as pg:
-                pg.checkouts[-1].append("routes")
-                return {"openai":{"revision":version}}
-        self.service.vault.routes.side_effect = routes
         for version in (1,2):
+            self.pg.status = self.web.user.expires_at-100*version
             self.pg.checkouts.clear()
             reply = self.get("settings")
             self.assertEqual(reply.status_code,200,reply.text)
-            self.assertEqual(reply.json()["key"]["revision"],version)
+            self.assertEqual(reply.json()["calendar"],{"seen":self.pg.status,"state":"current"})
+            self.assertEqual(reply.json()["last_seen"],self.pg.status)
+            self.assertTrue(reply.json()["worker_online"])
+            self.assertTrue(reply.json()["independent"])
+            self.assertNotIn("key",reply.json())
+            self.assertNotIn("routes",reply.json())
+            self.service.vault.routes.assert_not_called()
             self.assertEqual(self.pg.checkouts,[["auth","share"]+(["blocks"] if version==1 else []),
-                                               ["media","calendar","presence","routes"]])
+                                               ["media","calendar","presence"]])
 
     def test_session_missing_or_viewer_cannot_open_owner_messages(self):
         for token in (None, "", "malformed"):
@@ -193,12 +200,12 @@ class PortalReads(TestCase):
             self.pg.checkouts.clear()
             self.pg.modes.clear()
             self.assertEqual(self.web.request(ws,1,"messages",member="coordinator")["items"],[])
-            self.assertEqual(self.pg.checkouts,[["auth"],["auth","share","blocks"],["auth"]])
+            self.assertEqual(self.pg.checkouts,[["auth"],["auth","share","blocks"],["share"],["auth"]])
             self.assertEqual(self.pg.modes,[True,False,True])
             self.pg.revoke_on_read = True
             ws.send_json(portal.frame(2,"messages",member="coordinator"))
             self.web.close_code(ws,4401)
-            self.assertEqual(self.pg.checkouts[-3:],[["auth"],["auth","share"],["auth"]])
+            self.assertEqual(self.pg.checkouts[-4:],[["auth"],["auth","share"],["share"],["auth"]])
             self.assertFalse(self.pg.autocommit)
 
     def test_only_independent_session_reads_change_mode_even_after_failure(self):

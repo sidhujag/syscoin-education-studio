@@ -9,10 +9,12 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from scripts import developer_pilot as pilot, developer_sample as sample
+from scripts import developer_sample as sample
+from tests import historical_developer_fixture as pilot
 from studio import cloud_learning, developer_evidence as proof, org_community, org_developers as developer
 from studio import org_experiments, org_learning as studies, org_store as store
 from tests import test_org_learning
+from tests import seeded_roster
 
 
 DAY, WEEK = store.DAY, org_community.WEEK
@@ -34,7 +36,7 @@ class CommunityGuard(TestCase):
         running = f.begin(subject, "return_7d")
         f.period(new, subject, completions=0, resolved=2, returns=5)
         human.now += WEEK
-        store.init(human.path, human.now)
+        seeded_roster.init(human.path, human.now)
         with store.database(human.path, write=True) as db:
             self.assertEqual(studies.tick(db,human.now),1)
             self.assertEqual(studies.tick(db,human.now),0)
@@ -110,7 +112,7 @@ class Cohorts(TestCase):
         for target in ("socket.socket.connect","socket.getaddrinfo"):
             self.enterContext(patch(target,side_effect=AssertionError("Offline test only")))
         self.folder = Path(self.enterContext(TemporaryDirectory()))
-        self.p = pilot.Pilot(self.folder)
+        self.p = pilot.HistoricalDeveloper(self.folder)
         self.start = self.p.now
         self.old, self.new = self.p.people[:6], self.p.people[6:12]
         self.alice, self.bob = self.old[:2]
@@ -401,7 +403,11 @@ class Cohorts(TestCase):
             final = self.change(actor,"review",final,receipt=final["receipt"],decision="verify",
                                 reason="Checked the exercise.",evidence_ref="check-"+actor)
         self.assertTrue(final["verified"])
-        with store.database(p.path) as db:
+        # Reconstruct an earlier active historical study pin, without a
+        # provider, to prove source withdrawal invalidates that exact offer.
+        with store.database(p.path,write=True) as db:
+            db.execute("UPDATE org_control SET enabled=1")
+            org_experiments.install(db)
             context = dict(you=dict(id="coordinator"),messages=[])
             org_experiments.offer(db,store.member(db,"coordinator"),p.now,context,dict(properties={}))
             self.assertEqual(context["experiments"]["task"]["step"],"decide")
@@ -411,26 +417,3 @@ class Cohorts(TestCase):
             self.assertFalse(org_experiments.current(db,p.now,context))
             self.assertNotIn("developer",cloud_learning._study(studies.get(db,p.now,1),db))
             self.assertEqual(studies.lessons(db,p.now),[])
-
-    def test_aster_adopts_then_rejects_a_failed_independent_repeat(self):
-        summary = pilot.run(self.folder)
-        self.assertEqual(summary["local_executions"],52)
-        self.assertEqual(summary["baseline"]["denominator"],5)
-        self.assertEqual([d["actor"] for d in summary["decisions"]],["coordinator","coordinator"])
-        first, repeat = summary["trial"], summary["repeat"]
-        for case, n, choice in ((first,5,"adopt"),(repeat,1,"reject")):
-            self.assertTrue(case["verified"] and case["shared"])
-            self.assertEqual(case["decision"],choice)
-            self.assertEqual(case["observed"],dict(numerator=n,denominator=6,missing=0))
-            self.assertEqual(len(set(case["reviewers_checked"])),2)
-            self.assertTrue(set(case["reviewers_checked"]).isdisjoint(
-                {"coordinator",pilot.AUTHOR,pilot.MANAGER,"community-spanish"}))
-        self.assertEqual(repeat["reused_from"],first["id"])
-        self.assertEqual(summary["prior_lesson"]["lesson"],first["lesson"])
-        self.assertEqual(summary["retired_after_repeat"],[first["id"]])
-        self.assertEqual([r["id"] for r in summary["recommendations_after_repeat"]],[repeat["id"]])
-        self.assertEqual(summary["after_withdrawal"],["withdrawn","withdrawn"])
-        directory = Path(summary["output"])
-        self.assertEqual(json.loads((directory/"summary.json").read_text()),summary)
-        self.assertEqual(len(list(directory.glob("*.pyz"))),18)
-        self.assertEqual(len((directory/"synthetic-runs.jsonl").read_text().splitlines()),26)

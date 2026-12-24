@@ -12,7 +12,7 @@ _CHANGED = "Refresh the coordinator invitation before continuing."
 def initial(sources):
     """Always start from a fresh image. There is no conversion of a saved roster."""
     from . import cloud_assembly, org_arrivals, org_shared_work, pg_workspace
-    image = pg_workspace._bootstrap(sources, pending_founder=True)
+    image = pg_workspace._bootstrap(sources)
     with closing(sqlite3.connect(":memory:")) as db:
         db.deserialize(image)
         db.row_factory = sqlite3.Row

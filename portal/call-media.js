@@ -1,6 +1,6 @@
 import {$, node} from "./ui.js";
 import {portraitImage} from "./portraits.js";
-import {createPresence} from "./presence.js";
+import {createPortrait} from "./presence.js";
 import {createStage} from "./stage.js";
 
 // Check capabilities without enumerating devices or prompting for permission.
@@ -360,7 +360,7 @@ export function callMedia(call,readScreen){
   visual.append(room,preview,stageHost);
   panel.append(visual);
   const bar=$("call-bar"),tools=$("call-tools");
-  const feedback=node("div","call-feedback"),notice=node("span"),retry=button("retry-video","Retry video");
+  const feedback=node("div","call-feedback"),notice=node("span"),retry=button("retry-video",call.avatar?"Retry video":"Retry portrait");
   notice.setAttribute("role","status");
   feedback.hidden=true;
   feedback.append(notice,retry);
@@ -398,7 +398,8 @@ export function callMedia(call,readScreen){
   }
   bar.addEventListener("keydown",escape,true);
   options(false);refresh();
-  let current,talking=!!call.talking,hiddenByCaller=false;
+  let current,hiddenByCaller=false;
+  const visualName=call.avatar?"video":"portrait";
   function videoOption(visible){
     const restore=!visible&&document.activeElement===camera;
     camera.hidden=!visible;
@@ -411,7 +412,7 @@ export function callMedia(call,readScreen){
     current=null;
     retry.hidden=!canRetry;
     feedback.hidden=false;
-    notice.textContent=member.name+"’s video is unavailable.";
+    notice.textContent=member.name+"’s "+visualName+" is unavailable.";
   }
   function video(enabled){
     if(document.activeElement===retry)$("mute").focus({preventScroll:true});
@@ -419,7 +420,7 @@ export function callMedia(call,readScreen){
     notice.textContent="";
     current?.stop();current=null;
     room.replaceChildren();room.hidden=true;
-    camera.textContent=(hiddenByCaller?"Show ":"Hide ")+member.name+"’s video";
+    camera.textContent=(hiddenByCaller?"Show ":"Hide ")+member.name+"’s "+visualName;
     if(!enabled){videoOption(false);return;}
     if(call.avatar){
       if(!motion?.stream||!call.video)return unavailable(false);
@@ -437,37 +438,30 @@ export function callMedia(call,readScreen){
       player.play().catch(()=>player.onerror?.());
       return;
     }
-    if(!image||motion?.portrait!==portrait)return unavailable(false);
-    current=createPresence({portrait,image,source:motion,audio:call.audio,onChange(state){
-      if(state==="stopped")return;
-      if(state!=="ready")return unavailable(state==="error");
-      // A photo already appears in chat. Only expand for decoded moving frames.
+    if(!image||motion?.portrait!==portrait||Object.keys(motion).length!==1)return unavailable(false);
+    current=createPortrait(image,state=>{
+      if(state!=="portrait")return unavailable(true);
       room.hidden=hiddenByCaller;
       videoOption(true);
-    }});
-    current.speaking(talking);
-    current.canvas.setAttribute("aria-label",member.name+"’s video");
-    room.append(current.canvas);
+    });
+    current.canvas.setAttribute("role","img");
+    current.canvas.setAttribute("aria-label",member.name+"’s portrait (audio only)");
+    room.append(current.canvas,node("span","portrait-audio","Portrait · audio only"));
+
   }
   retry.onclick=()=>{if(!feedback.hidden)video(true);};
   camera.onclick=()=>{
     room.hidden=hiddenByCaller=!room.hidden;
-    camera.textContent=(room.hidden?"Show ":"Hide ")+member.name+"’s video";
+    camera.textContent=(room.hidden?"Show ":"Hide ")+member.name+"’s "+visualName;
   };
   return {
-    camera(id,value,gesture){
+    camera(id,value){
       if(typeof id!=="string"||seen.has(id)||typeof value!=="boolean")return;
       seen.add(id);
       if(value!==!!current||!feedback.hidden)video(value);
-      current?.gesture?.(gesture);
     },
     connected:capture.connected,
     resume:capture.resume,
-    listening(){current?.listening?.();},
-    speaking(value){
-      talking=value;
-      current?.speaking?.(value);
-    },
     offer(id,deck){
       if(typeof id==="string"&&!seen.has(id)&&stage.offer(deck,id))seen.add(id);
     },

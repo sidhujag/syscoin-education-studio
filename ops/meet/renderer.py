@@ -57,6 +57,7 @@ def video_track(display, root):
             return (active and packet and not active.expired() and not packet.expired()
                     and packet.order==active.order
                     and packet.data["portrait"]==active.data["portrait"]
+                    and packet.data["motion"]==active.data["motion"]
                     and packet.data["name"]==active.data["name"]
                     and packet.data["deck"]==active.data["deck"]
                     and bool(packet.data.get("camera"))==bool(active.data.get("camera"))
@@ -95,8 +96,8 @@ def video_track(display, root):
             frame.pts = int((now - self.started) * 90000)
             frame.time_base = Fraction(1,90000)
             # Documents need occasional progress updates. Reserve higher
-            # rates for actual footage and articulation.
-            moving = packet and (packet.data["motion"] or "clip" in (packet.data["deck"] or {}))
+            # rates only for actual footage and silent presentation clips.
+            moving = packet and (packet.data["motion"] == "stream" or "clip" in (packet.data["deck"] or {}))
             self.next = now + (1/24 if moving else 1/8)
             return frame
 
@@ -231,11 +232,13 @@ def preflight(display, root):
         raise ValueError()
     painter = display.Display(root)
     try:
-        packet = display.Packet.accept(dict(name="Studio",motion=False,portrait="",speaking=False,
+        packet = display.Packet.accept(dict(name="Studio",motion=False,portrait="",
             deck={"title":"Review","steps":[{"title":"Example","text":"日本語 · हिन्दी · ਪੰਜਾਬੀ · العربية · 👋"}]},
             sequence=1,camera_order=0,expires=int(time.time()*1000)+4000))
         painter.render(packet)
-        for asset in root.glob("*/*.webm"):
+        for key in ("p01","p16"):
+            painter.render(display.Packet.accept(dict(packet.data,portrait=key,motion="portrait")))
+        for asset in root.glob("clips/*.webm"):
             clip = display.Clip(asset)
             try:
                 clip.at(0).to_ndarray(format="bgra")

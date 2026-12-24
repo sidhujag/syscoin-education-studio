@@ -15,8 +15,8 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import client_json, cloud_identity, cloud_media, cloud_provider, cloud_vault, cloud_view
-from . import org_capacity, org_chat, org_replies, org_routes, org_runtime, org_store, organization
+from . import client_json, cloud_identity, cloud_media, cloud_vault, cloud_view
+from . import org_capacity, org_chat, org_replies, org_store, organization
 from .pg_store import Pool, controls
 from .pg_workspace import Workspace
 from .catalog import _load_catalog
@@ -30,12 +30,12 @@ ROOT = Path(__file__).resolve().parents[1]
 _PROJECTIONS = {"snapshot","messages","conversation","conversations","inbox","thread_files",
                 "worklog","briefing","knowledge","peers","learning","member-inspection","member-standing",
                 "settings","engineering"}
-READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation", "conversations",
+READS = {"meet-host","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation", "conversations",
          "channel-list","channel-read",
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
-WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
-          "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
-          "member-preferences", "role-brief", "research-scope","research-preview","assembly","task-link","calculation-check","apps","portrait"}
+WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","storyboard", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
+          "resource", "heartbeat", "batch", "group", "group-message", "upload", "media", "remove-media",  "voice", "contribute", "learning_action","public",
+           "role-brief", "research-scope","research-preview","assembly","task-link","calculation-check","apps","portrait"}
 
 
 @dataclass(frozen=True)
@@ -49,7 +49,6 @@ class Config:
     workers: int = 8
     deployment: str = ""
     alias: str = ""
-    inference_routes: tuple = ()
     apps_file: str = field(default="", repr=False)
 
     @classmethod
@@ -61,42 +60,35 @@ class Config:
         deployment = env.get("VERCEL_DEPLOYMENT_ID", "").strip()
         if not deployment:
             raise ValueError("Enable Vercel system environment variables for this deployment.")
+        if env.get("CLOUD_API_MODEL","").strip() or env.get("CLOUD_INFERENCE_ROUTES","[]").strip() not in ("","[]"):
+            raise ValueError("Set model accounts on the independent agent, not Studio.")
         return cls(env["STUDIO_PORTAL_ORIGIN"],env["CLOUD_GOOGLE_CLIENT_ID"],
                    env["CLOUD_OWNER_EMAIL"],tuple(s.strip() for s in env.get("CLOUD_VIEWERS","").split(",") if s.strip()),
                    env["CLOUD_VAULT_KEY"], env.get("CLOUD_API_MODEL", ""), int(env.get("CLOUD_WORKERS","8")),
                    deployment, alias=env.get("STUDIO_PORTAL_ALIAS", ""),
-                   inference_routes=org_routes.parse(env.get("CLOUD_INFERENCE_ROUTES","[]")),
                    apps_file=env.get("STUDIO_APPS_FILE",""))
 
     def check(self):
         for origin in (self.origin, self.alias or self.origin):
             if not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", origin):
                 raise ValueError("Use the exact HTTPS portal origin without a trailing slash.")
+        if self.model:
+            raise ValueError("Set model accounts on the independent agent, not Studio.")
         if type(self.workers) is not int or not 1 <= self.workers <= len(org_capacity.SLOTS):
-            raise ValueError("Use one to eight simultaneous turns.")
+            raise ValueError("Use one to eight service workers.")
 
 
 class Service:
-    def __init__(self, config, pool, *, inference_adapters=None, member_cipher=None):
+    def __init__(self, config, pool, *, member_cipher=None):
         config.check()
         self.config, self.pool = config,pool
         self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
         self.vault = cloud_vault.Vault(pool,config.encryption)
-        if inference_adapters is None and config.inference_routes:
-            from . import cloud_anthropic, org_primary
-            inference_adapters={}
-            if driver:=cloud_anthropic.adapter(config.inference_routes,os.environ):
-                inference_adapters[cloud_anthropic.PROVIDER]=driver
-            if driver:=org_primary.llama(config.inference_routes,os.environ):
-                inference_adapters["llama"]=driver
         self.swarm = SimpleNamespace(
             db_path=Workspace(pool,ROOT/"sources"), catalog=_load_catalog(ROOT/"sources"),
-            model_provider="api",
             org_community_viewers=lambda:config.viewers,
-            org_api_request=cloud_provider.Provider(None, for_sector=self.vault.for_sector),
-            org_api_model=config.model, org_deployment=config.deployment,
-            org_routes=config.inference_routes, org_inference_adapters=dict(inference_adapters or {}),
-            org_parallelism=config.workers, org_shutdown=threading.Event(), org_cloud_engineering=True,
+            org_deployment=config.deployment,org_parallelism=config.workers,
+            org_shutdown=threading.Event(),
             org_server_capacity=self.server_capacity)
         from . import cloud_services, cloud_snapshot, org_private_records
         namespace=self.swarm.db_path.record_namespace
@@ -120,13 +112,10 @@ class Service:
         # The worker checks built-in subscriptions and approvals even on a
         # workspace with no separately configured MCP service.
         self.swarm.org_apps = self.apps
-        if not org_runtime.api_model(self.swarm):
-            # The persisted roster determines whether Studio must run a model.
-            # A later environment edit cannot convert an existing hosted team.
-            from . import org_founder
-            with org_store.database(self.swarm.db_path) as db:
-                if config.model != "" or not org_founder.independent(db):
-                    raise ValueError("Select an API model.")
+        from . import org_founder
+        with org_store.database(self.swarm.db_path) as db:
+            if not org_founder.independent(db) or org_store.settings(db)["enabled"]:
+                raise ValueError("Studio requires an independent signed team without hosted work.")
 
     def server_capacity(self):
         from . import cloud_resources
@@ -162,48 +151,27 @@ class Service:
 
     def settings(self):
         from . import org_shared_work, org_founder
-        from . import org_dispatch,org_sessions,cloud_usage,cloud_maintenance,org_inboxes,cloud_events,cloud_invitation_reader
+        from . import cloud_usage, org_inboxes, cloud_invitation_reader
         with org_store.database(self.swarm.db_path) as db:
-            ctl = org_store.settings(db)
-            running = bool(ctl["enabled"])
-            shared_work = org_shared_work.summary(db,ctl)
-            independent = org_founder.independent(db)
-            founder_pending = independent and org_founder.pending(db)
-            authorized = org_runtime.api_authorized(db, self.swarm)
-            now = int(time.time())
-            active = org_capacity.active(db, now)
-            capacity = org_capacity.status(db, now, self.config.workers)
-            wait = org_runtime.unspent_status(db,now)
-            held_turns = org_dispatch.held(db,now)
-            sessions = org_sessions.overview(db,now)
-            notifications=cloud_events.status(db)
-            usage = cloud_usage.summary(db,now)
-            maintenance=cloud_maintenance.view(self,db,now)
+            ctl=org_store.settings(db)
+            shared_work=org_shared_work.summary(db,ctl)
+            founder_pending=org_founder.pending(db)
+            now=int(time.time())
+            usage=cloud_usage.summary(db,now)
             mail=org_inboxes.health(db,now)
             reader=getattr(self,"calendar_reader",None)
             invitations=reader.status(db,now) if reader else None
-            choices=org_routes.settings(db,self.swarm)
-            from . import cloud_readings
-            readings=cloud_readings.status(db,now,running=authorized)
         with self.pool.connection() as pg:
             media=cloud_media.usage(pg)
             calendar=pg.execute(f"""SELECT floor(extract(epoch FROM seen))::bigint,
                  {cloud_invitation_reader.MEET_STATE_SQL}
                  FROM studio_calendar_check WHERE id=1""",(self.config.deployment,)).fetchone()
-            last_seen, online = self.presence()
-            routes = self.vault.routes()
-        return dict(key=routes["openai"],routes=routes,media=media,capacity=capacity,enabled=running,authorized=authorized,
-                    last_seen=last_seen,worker_online=online,sessions=sessions,usage=usage,mail=mail,readings=readings,
-                    provider_events=notifications,
+            last_seen,online=self.presence()
+        return dict(media=media,last_seen=last_seen,worker_online=online,usage=usage,mail=mail,
                     **({"invitation_check":invitations} if invitations else {}),
                     calendar=dict(seen=calendar[0],state=calendar[1]) if calendar else dict(seen=None,state="unknown"),
-                    version=ctl["version"], goal=ctl["goal"], budget=ctl["budget"], active=active, held_turns=held_turns,
-                    staffing=bool(ctl["staffing"]),maintenance=maintenance,shared_work=shared_work,
-                    independent=independent,founder_pending=founder_pending,
-                    **({"inference_routes":choices} if choices else {}),
-                    failures=ctl["failures"], model=self.config.model, workers=self.config.workers,
-                    **({"unspent_wait":wait} if wait else {}),
-                    provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
+                    version=ctl["version"],goal=ctl["goal"],staffing=bool(ctl["staffing"]),
+                    shared_work=shared_work,independent=True,founder_pending=founder_pending)
 
     def owner_action(self, op, data, member, *, session_end=None, session_scope=None):
         if op=="calculation-check":
@@ -276,10 +244,6 @@ class Service:
                     return response(org_chat.seen(db,data))
                 return response(org_chat_cleanup.move(db,now,data) if writing else
                                 org_chat_cleanup.preview(db,now,page=data.get("page",1)))
-        if op=="reply":
-            from . import cloud_direct
-            # The provider call must run outside the save transaction.
-            return response(cloud_direct.reply(self,data))
         if op=="storyboard":
             from . import org_storyboard
             return response(org_storyboard.action(self.swarm,data))
@@ -311,37 +275,18 @@ class Service:
         if op in ("resources","resource"):
             from . import cloud_resources
             return response(cloud_resources.read(self) if op=="resources" else cloud_resources.edit(self,data))
-        if op=="browser":
-            from . import cloud_browser
-            return response(cloud_browser.respond(self,data))
-        if op=="compute":
-            from . import cloud_rental
-            return response(cloud_rental.change(self,data))
-        if op=="member-preferences":
-            from . import org_pods
-            if set(data)!={"member","revision","voice","recall"}:
-                raise ValueError("Submit only the current member's preferences.")
-            with org_store.database(self.swarm.db_path,write=True) as db:
-                from . import org_arrival_mail
-                if data["member"] in org_arrival_mail.external(db):
-                    raise org_store.Conflict("This member manages their preferences on their own worker.")
-                updated=org_pods.configure(db,data["member"],revision=data["revision"],
-                                           voice=data["voice"],recall=data["recall"])
-            return response({"preferences":updated.view()})
         if op == "messages":
             if not org_chat.ID.fullmatch(member):
                 return error(400, "Choose one member.")
             before = organization._cursor(data, "before")
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
-                from . import app_meet, cloud_briefing, cloud_direct, org_voice_access
+                from . import app_meet, cloud_briefing, org_voice_access
                 history,items,visible=cloud_briefing.owner_history(db,now,"dm:"+member,before,
                     apps=getattr(self,"apps",None))
                 attendance = app_meet.owner_context(db, self, member, now, latest=not before)
-                direct = cloud_direct.latest(db,member,now) if not before else None
                 from . import org_perspective, org_steering
                 learning = org_perspective.changes(db, member, now)
-                task = org_steering.active(db,now,member)
                 steering = org_steering.receipts(db,visible)
                 # A busy conversation must not push the latest reports out of view.
                 reports = [dict(row) for row in db.execute("""SELECT id,title,kind,created_at
@@ -353,19 +298,13 @@ class Service:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
                 cloud_media.describe(self.pool,items,db=db)
-                from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media, org_role_briefs
+                from . import org_arrival_media, org_role_briefs
                 brief=org_role_briefs.profile(db,member)
                 # The owner can edit the profile from any page. A fresh read
                 # recovers a lost save receipt or a conflict in another tab.
-                prefs=None if member in org_arrival_mail.external(db) else org_pods.preferences(db,member)
-                schedule=org_checkins.schedule(db,member,now) if prefs else None
-                shared_voice=org_voice_access.funding(db,member,self) if not prefs else ""
-                private_transcript=bool(shared_voice=="operator" and
-                    org_voice_access.worker(db,member,self.config.deployment))
-                previews=not prefs and org_arrival_media.available(db,member)
-            # Vault metadata uses a separate connection. Do not hold the
-            # workspace lock while checking actual funding availability.
-            from . import client_live
+                shared_voice=org_voice_access.funding(db,member,self)
+                private_transcript=shared_voice=="operator"
+                previews=org_arrival_media.available(db,member)
             # Optional call setup must not gate the text conversation.
             try:
                 from . import cloud_voice
@@ -376,77 +315,33 @@ class Service:
                         provider="unavailable"
             except ValueError:
                 provider = "unavailable"
-            available=provider!="unavailable" and (shared_voice=="operator" or shared_voice=="studio" and self.vault.metadata()["configured"])
+            available=provider!="unavailable" and shared_voice=="operator"
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
                     "work","work_unavailable","meet_delivery","tasks","subject","app_card")
             return response({"member":member, **attendance, "items":[{k:item[k] for k in keys if k in item}
                                                        for item in items],
                              "before":history["before"], "reports":reports,**history["owner"],
-                             **({"preferences":prefs.view(),"schedule":schedule} if prefs else {"voice":available}),
+                             "voice":available,
                              **({"voice_provider":provider} if provider else {}),
                              **({"private_transcript":True} if private_transcript else {}),
                              **({"media_previews":True} if previews else {}),
                              **({"role_brief":brief} if brief else {}),
-                             **({"direct":direct} if direct else {}),
-                             **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
+                             **({"directions":steering} if steering else {}),
                              **({"learning":learning} if learning else {})})
-        guarded = op in ("control","save-key","reveal-key","assignment","sessions","maintenance")
-        with controls(self.pool) if guarded else self.pool.connection() as pg:
-            if op=="maintenance":
-                from . import cloud_maintenance
-                return response(cloud_maintenance.change(self,pg,data))
-            if op == "sessions":
-                from . import cloud_sessions
-                return response(cloud_sessions.configure(self,data))
-            if op == "assignment":
-                from . import cloud_engineering
-                return response(cloud_engineering.act(self,data))
-            if op in ("save-key","reveal-key"):
-                slot = data.get("slot","openai")
-                if slot not in cloud_vault.SLOTS:
-                    return error(400, "Choose a team or the default.")
-            if op == "reveal-key":
-                if data:
-                    if (set(data) - {"slot","revision"} or type(data.get("revision")) is not int
-                            or data["revision"] < 0):
-                        return error(400, "Provide the current key revision.")
-                    if self.vault.metadata()["revision"] != data["revision"]:
-                        return error(409, "The keys changed. Refresh before revealing a key.")
-                return response({"value":self.vault.read(slot)})
-            if op == "save-key":
-                if set(data)-{"slot"} != {"value","revision"} or type(data["revision"]) is not int:
-                    return error(400, "Provide a key or explicitly remove it.")
-                value = data["value"]
-                if value is not None and (not isinstance(value, str) or not value.startswith("sk-") or len(value)<20):
-                    return error(400, "Enter an OpenAI API key.")
-                state = self.settings()
-                if state["enabled"] or state["active"]:
-                    return error(409, "Stop the workers and let in-flight calls finish first.")
-                result = self.vault.write(value, data["revision"], slot)
-                # Standing spending permissions apply to the prior keys only.
-                from . import org_sessions, cloud_maintenance
-                with org_store.database(self.swarm.db_path, write=True) as db:
-                    cloud_maintenance.revoke_for_key_change(db,int(time.time()))
-                    grant = org_sessions.policy(db)
-                    if grant and grant["daily"]:
-                        org_sessions.configure(db,int(time.time()),dict(revision=grant["revision"],daily=0),
-                                               model=self.config.model,key_revision=result["revision"])
-                return response(result)
+        with self.pool.connection() as pg:
             if op=="remove-media":
                 return response(cloud_media.remove(pg,data))
             if op in ("media","upload"):
                 return response(cloud_media.transfer(self,pg,data,upload=op=="upload"))
             fields = {"version","request_id"}
-            if op in ("message","group-message","steer") and "citations" in data:
+            if op in ("message","group-message") and "citations" in data:
                 fields.add("citations")
             if op in ("message","group-message"):
-                fields.update(k for k in ("reply_to","media","analyze") if k in data)
+                fields.update(k for k in ("reply_to","media") if k in data)
             if op=="message":
-                fields.update(k for k in ("direct","meet_reference") if k in data)
-            if op in ("message","steer"):
+                fields.update(k for k in ("meet_reference",) if k in data)
+            if op=="message":
                 fields |= {"member_id","body"}
-                if op=="steer":
-                    fields.add("task_id")
             elif op=="group":
                 from . import org_groups
                 action = data.get("action")
@@ -462,56 +357,21 @@ class Service:
                 fields |= {"group_id","revision","body"}
                 if "share_previews" in data:
                     fields.add("share_previews")
-            elif op == "control":
-                fields.add("action")
-                if data.get("action") == "start":
-                    fields |= {"budget","goal","model","key_revision","confirm_spend"}
-                    if "inference_routes" in data:
-                        fields.add("inference_routes")
-                    if "staffing" in data:
-                        fields.add("staffing")
-                        if type(data["staffing"]) is not bool:
-                            return error(400,"Choose a staffing preference.")
-                    if "concurrency" in data:
-                        fields.add("concurrency")
-                        if (type(data["concurrency"]) is not int
-                                or not 1 <= data["concurrency"] <= self.config.workers):
-                            return error(400, "Choose a valid number of simultaneous turns.")
-                elif data.get("action") == "resume_turn":
-                    fields |= {"turn_id","confirm_spend"}
-                    if data.get("confirm_spend") is not True:
-                        return error(400, "Confirm that another call may be billed.")
-                elif data.get("action") != "stop":
-                    return error(400, "Choose a work control.")
             else:
                 return error(404, "Unknown action.")
             if set(data) != fields:
                 return error(400, "Review the fields and try again.")
-            if op in ("message","steer"):
+            if op=="message":
                 data["action"] = op
             elif op=="group-message":
                 data["action"] = "group_message"
-            elif data["action"] == "start":
-                if not self.presence()[1]:
-                    return error(409, "Wait for the Studio worker to connect before starting.")
-                key = self.vault.metadata()
-                if not key["configured"]:
-                    return error(409, "Save your OpenAI key first.")
-                rev = data.pop("key_revision")
-                if (data.pop("model") != self.config.model or type(rev) is not int or rev != key["revision"]):
-                    return error(409, "Provider settings changed. Review them again.")
-                if data.pop("confirm_spend") is not True:
-                    return error(400, "Confirm paid API calls before starting.")
-                data.update(reserve=0, testnet=False)
-            # Receipt and file ownership commit together, including when a retry
-            # finds the previous event through organization.act.
+            # Receipt and preview ownership commit together, including retries.
             if op in ("message","group-message") and "media" in data:
                 from . import org_arrival_media
-                result = organization.act(self.swarm,data,validate_previews=lambda ids: org_arrival_media.validate(pg,ids))
+                result=organization.act(self.swarm,data,validate_previews=lambda ids:org_arrival_media.validate(pg,ids))
+                cloud_media.bind(pg,data["media"],result["event_id"],analyze=False)
             else:
-                result = organization.act(self.swarm, data)
-            if op in ("message","group-message") and "media" in data:
-                cloud_media.bind(pg,data["media"],result["event_id"],analyze="analyze" in data)
+                result=organization.act(self.swarm,data)
             return response(result)
 
     def setup_status(self,db,now):
@@ -598,15 +458,12 @@ class Service:
             if user.role=="owner" or getattr(self.config, "viewers", ()):
                 info["community"] = True
             if user.role=="owner":
-                from . import cloud_engineering
-                info["engineering_enabled"] = cloud_engineering.enabled()
                 info["briefing"] = True
                 info["conversations"] = True
                 info["channel_previews"] = True
                 info["standing"] = True
                 info["voice"] = True
                 info["realtime"] = True
-                info["direct_model"] = self.config.model
             return response(info)
         if user.role == "participant":
             return error(403, "Open an invited channel.")
@@ -642,9 +499,8 @@ class Service:
                 return response(cloud_assembly.change(self,data,authorize=authorize))
             except PermissionError:
                 return error(428, "Confirm with Google to manage agent hosting.")
-        if op in ("meet-host", "set-meet-host", "personal-profiles", "prepare-profiles"):
-            from . import cloud_meet_host, cloud_personal_slots
-            handler = cloud_meet_host if op in ("meet-host", "set-meet-host") else cloud_personal_slots
+        if op in ("meet-host","set-meet-host"):
+            from . import cloud_meet_host as handler
             if op in READS:
                 return response(handler.status(self))
             # The owner can always switch off a paid voice host while signed in.
@@ -707,12 +563,8 @@ class Service:
                 **({"session_scope":scope} if scope else {}))
         # A private reply or call is confirmed individually in the owner session.
         # Keep the shorter confirmation window for administration and standing grants.
-        if (op in ("save-key","reveal-key","resource","browser","public") or (op=="compute" and data.get("action")!="disable")
-                or (op=="storyboard" and data.get("action") in ("approve","release"))
-                or (op=="sessions" and data.get("daily")!=0)
-                or (op=="maintenance" and data.get("enabled") is not False)
-                or (op=="control" and data.get("action") in ("start","resume_turn"))
-                or (op=="assignment" and data.get("action")!="cancel_coding")):
+        if (op in ("resource","public")
+                or (op=="storyboard" and data.get("action") in ("approve","release"))):
             if not auth.validate(session, fresh=True):
                 return error(428, "You’re signed in. Confirm with Google for this change.")
         return self.owner_action(op, data, member)
@@ -756,12 +608,9 @@ def _valid_body(op, data):
         return isinstance(value,list) and all(isinstance(i,str) for i in value)
 
     for key,value in data.items():
-        if op in ("message","group-message","steer") and key=="citations":
+        if op in ("message","group-message") and key=="citations":
             from . import org_library_view
             if not org_library_view.valid_citations(value):
-                return False
-        elif op=="sessions" and key=="team_caps":
-            if not isinstance(value,dict) or any(type(n) is not int for n in value.values()):
                 return False
         elif op in ("research-scope","research-preview") and key=="trial_rule" and value is not None:
             if (not isinstance(value,dict) or value.keys()-{"trial_check","minimum_executions","comparator","target","benchmark_minimums"}
@@ -769,13 +618,6 @@ def _valid_body(op, data):
                            for k,v in value.items() if k!="benchmark_minimums")
                     or not isinstance(value.get("benchmark_minimums",{}),dict)
                     or any(type(n) is not int for n in value.get("benchmark_minimums",{}).values())):
-                return False
-        elif op=="control" and data.get("action")=="start" and key=="inference_routes":
-            if (not isinstance(value,dict) or set(value)!={"revision","routes"}
-                    or not isinstance(value["revision"],str) or not strings(value["routes"])):
-                return False
-        elif op=="browser" and data.get("decision")=="submit" and key=="fields":
-            if not isinstance(value,dict) or any(not isinstance(v,str) for v in value.values()):
                 return False
         elif type(value) not in (str,int,bool,type(None)) and not (key in lists and strings(value)):
             return False
@@ -837,9 +679,6 @@ def routes(service=None):
         if request.query_params.get("op")=="arrival":
             from . import cloud_assembly
             return await cloud_assembly.endpoint(request,get_service)
-        if request.query_params.get("op")=="openai-events":
-            from . import cloud_events
-            return await cloud_events.endpoint(request,get_service)
         header = request.headers
         if header.getlist("x-studio-request") != ["1"]:
             return error(403, "Use the Studio portal.")

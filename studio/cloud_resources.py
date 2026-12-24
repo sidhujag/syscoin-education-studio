@@ -134,6 +134,7 @@ def _report(service, db, cipher):
         from . import org_enrollment_signup, org_public
         result["registration"] = org_enrollment_signup.view(org,now,result["providers"])
         for actor,card in result["registration"].items():
+            card["can_approve"]=False
             slot="agentmail:"+actor
             if card["status"] in org_enrollment_signup.RESERVED and slot in result["providers"]:
                 result["providers"][slot]["hint"]=""
@@ -320,7 +321,7 @@ def edit(service, data):
 
 def reporter(service, op, token, data):
     """Keep a paired host's revision locked through the whole report or exchange."""
-    from . import org_compute, org_fleet, org_runtime, org_store
+    from . import org_compute, org_fleet, org_store
     if not isinstance(token,str):
         raise PermissionError(_DENIED)
     if op == "batch" and token.startswith("sg_"):
@@ -366,4 +367,4 @@ def reporter(service, op, token, data):
                  WHERE slot=? AND revision=? AND seen>?""",(slot,row[1],now-90)).fetchone():
                 return {"stop":True}
             return org_compute.exchange(db,now,f"{slot}:{row[1]}","cpu",data,
-                                        accept=org_runtime.api_authorized(db,service.swarm),image=image)
+                                        accept=False,image=image)

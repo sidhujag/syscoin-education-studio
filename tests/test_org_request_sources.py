@@ -1,120 +1,105 @@
-"""Review corrections reach service requests and recipes before the next use."""
-import json
+"""Current signed service receipts respect withdrawn prior evidence references."""
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_services, org_knowledge, org_requests, org_store as store
-from tests import test_org_requests as services, test_org_review_memory as review
+from studio import cloud_services, org_knowledge, org_reference_sources, org_requests, org_sessions, org_store as store
+from tests import test_peer_services as signed
 
 
 class ServiceSources(TestCase):
-    def fixture(self, case):
-        item=case()
-        self.addCleanup(item.doCleanups)
-        item.setUp()
-        return item
-
     def setUp(self):
-        self.r=r=self.fixture(review.ReviewMemory)
-        self.t=t=self.fixture(services.Requests)
-        job,self.source=r.result()
-        r.turn(r.boss,"Review the compatibility check.",quality=review.q.vote(job),memory=review.NOTE)
-        t.path,t.now=r.f.path,r.f.now
-        profile=services.profile("service_write")
-        op=profile["spec"]["paths"]["/items/{id}"]["post"]
-        op["requestBody"]=dict(required=True,content={"application/json":dict(schema=dict(
-            type="object",properties=dict(observation=dict(type="string")),required=["observation"]))})
-        with patch.object(services,"profile",return_value=profile):
-            t.permit("service_write",actor=r.boss,expires_at=t.now+3600)
+        self.t=t=signed.SignedServices()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        t.prepare()
+        self.item=t.call(t.request)
+        # Synthetic prior completed evidence only. Never construct a
+        # hosted dispatch opportunity or infer a dependency from a prompt.
+        with t.w.db(write=True) as db:
+            now=t.w.now-2
+            who=store.member(db,t.actor)
+            self.source=store.remember(db,now,t.actor,"personal",who,"note","Compatibility finding",
+                "Red v12 returned a block hash.","Historical reviewed result")
+            event=store.event(db,now,t.actor,"progress","Historical result")
+            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
+                VALUES(?,0,?,?,'historical','completed')""",(t.actor,now,now+1)).lastrowid
+            org_sessions.install(db)
+            self.job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,
+                title,kind,brief,helpers,cents,created,updated,state,event_id,note)
+                VALUES(?,?,?,'historical','prior-fixture',0,0,'Compatibility','research','Prior result',0,0,
+                ?,?,'completed',?,?)""",(turn,t.actor,who["sector"],now,now,event,self.source)).lastrowid
 
-    def use(self,text=review.FACT,*,share=False):
-        r,t=self.r,self.t
-        item=dict(action="share" if share else "send",target=t.target,operation="check",question=0,
-                  arguments="{}" if share else json.dumps(dict(id="comparison",observation=text)),
-                  recipe=text if share else "")
-        packet=r.turn(r.boss,"Which Red v12 compatibility check comes next?",service_request=item)
-        self.assertIn(review.FACT,str(packet["memory"]))
-        r.f.restart()
-        t.service.swarm=r.f.swarm
-        t.now=r.f.now+1
+    def bind(self):
+        with self.t.w.db(write=True) as db:
+            org_reference_sources.bind(db,"service",self.item["id"],1,[("arg0",self.job,self.source)])
+            self.assertTrue(org_requests.source_current(db,self.item["id"]))
 
     def correct(self):
-        with store.database(self.t.path,write=True) as db:
+        t=self.t
+        with t.w.db(write=True) as db:
             org_knowledge.supersede(db,self.source,title="Retest",body="Red failed verification.",
-                                    now=self.t.now,source="New result")
+                    now=t.w.now,source="New result")
 
     def run_once(self,state,calls):
-        self.assertTrue(self.t.tick())
-        self.assertFalse(self.t.tick())
-        self.assertEqual(self.t.calls,calls)
-        self.assertEqual(self.t.status(self.r.boss)[0]["state"],state)
+        t=self.t
+        self.assertTrue(t.tick())
+        self.assertFalse(t.tick())
+        self.assertEqual(t.transport.call_count,calls)
+        result=t.call(t.lookup)
+        self.assertEqual(result["state"],state)
+        return result
 
-    def test_correction_after_enqueue_holds_the_quoted_request(self):
-        self.use()
+    def test_correction_after_enqueue_holds_exact_linked_request(self):
+        self.bind()
         self.correct()
-        self.run_once("held",0)
+        self.assertEqual(self.run_once("held",0)["spent_micros"],0)
 
-    def test_source_withdrawn_during_dispatch_keeps_receipt_but_withholds_response(self):
-        self.use()
-        self.t.callback=lambda:self.r.withdraw(self.source)
-        self.run_once("withheld",1)
-        item=self.t.status(self.r.boss)[0]
-        self.assertEqual(item["spent_micros"],25)
-        self.assertIsNone(item["response"])
+    def test_correction_during_dispatch_keeps_receipt_but_withholds_response(self):
+        self.bind()
+        def transport(*a,**k):
+            self.correct()
+            return 200,b'{"state":"worker-only","cost":25}'
+        self.t.transport.side_effect=transport
+        result=self.run_once("withheld",1)
+        self.assertEqual(result["spent_micros"],25)
+        self.assertNotIn("response",result)
 
     def test_correction_at_final_authorization_releases_unspent_claim(self):
-        self.use()
-        execute=cloud_services.execute
-        def pending(plan,*,authorized):
-            self.assertTrue(authorized())
+        self.bind()
+        original=cloud_services.dispatcher
+        def dispatcher(*a,**k):
+            send,verify=original(*a,**k)
+            def pending(plan,*,authorized):
+                self.assertTrue(authorized())
+                self.correct()
+                self.assertFalse(authorized())
+                return send(plan,authorized=authorized)
+            return pending,verify
+        with patch.object(cloud_services,"dispatcher",side_effect=dispatcher):
+            self.assertEqual(self.run_once("held",0)["spent_micros"],0)
+
+    def test_explicitly_unrelated_request_still_runs(self):
+        self.correct()
+        self.assertEqual(self.run_once("succeeded",1)["response"],{"state":"worker-only"})
+
+    def test_receipt_after_later_correction_retains_cost_without_response(self):
+        self.bind()
+        self.assertIn("response",self.run_once("succeeded",1))
+        self.correct()
+        result=self.t.call(self.t.lookup)
+        self.assertEqual(result["spent_micros"],25)
+        self.assertNotIn("response",result)
+        self.assertFalse(self.t.tick())
+        self.t.transport.assert_called_once()
+
+    def test_unknown_request_is_not_replayed_after_source_correction(self):
+        self.bind()
+        def lost(*a,**k):
             self.correct()
-            self.assertFalse(authorized())
-            return execute(plan,authorized=authorized)
-        with patch.object(cloud_services,"execute",side_effect=pending):
-            self.run_once("held",0)
-        self.assertEqual(self.t.status(self.r.boss)[0]["spent_micros"],0)
-
-    def test_unrelated_request_still_runs(self):
-        self.use("Prepare a separate release checklist.")
-        self.correct()
-        self.run_once("succeeded",1)
-
-    def test_receipt_after_later_correction_preserves_cost_without_reoffering_response(self):
-        self.use()
-        self.run_once("succeeded",1)
-        row=self.t.status(self.r.boss)[0]
-        with store.database(self.t.path) as db:
-            self.assertIn("response",org_requests.receipt(db,self.r.boss,self.t.now,row))
-        self.correct()
-        with store.database(self.t.path) as db:
-            item=org_requests.receipt(db,self.r.boss,self.t.now,row)
-            self.assertEqual(item["spent_micros"],25)
-            self.assertNotIn("response",item)
-
-    def test_shared_recipe_follows_only_quoted_evidence(self):
-        self.use(share=True)
-        self.assertTrue(self.r.active(review.FACT))
-        self.r.withdraw(self.source)
-        self.assertFalse(self.r.active(review.FACT))
+            raise TimeoutError()
+        self.t.transport.side_effect=lost
+        result=self.run_once("unknown",1)
+        self.assertIsNone(result["spent_micros"])
+        self.t.w.now+=180
         self.assertFalse(self.t.tick())
-
-    def test_unknown_write_is_never_replayed_after_source_correction(self):
-        self.use()
-        def lost():
-            self.correct()
-            raise TimeoutError
-        self.t.callback=lost
-        self.run_once("unknown",1)
-        self.assertIsNone(self.t.status(self.r.boss)[0]["spent_micros"])
-        self.r.f.restart()
-        self.t.service.swarm=self.r.f.swarm
-        self.t.now+=180
-        self.assertFalse(self.t.tick())
-        self.assertEqual(self.t.calls,1)
-
-    def test_independent_recipe_survives_correction(self):
-        text="Send the project code in the reference field."
-        self.use(text,share=True)
-        self.correct()
-        self.assertTrue(self.r.active(text))
-        self.assertFalse(self.t.tick())
+        self.t.transport.assert_called_once()

@@ -11,6 +11,7 @@ import sys
 import time
 
 from studio import agent_inference as ai, agent_models, agent_store, agent_tools, agent_wasm, org_expenses, source_ref
+from tests import seeded_roster
 from studio.agent import Agent
 from studio.agent_store import digest
 
@@ -168,7 +169,7 @@ def _attach(root):
     from studio import org_store
     folder = root / "connected"
     writer, reader = _links(root)
-    org_store.init(writer.workspace)
+    seeded_roster.init(writer.workspace)
     with org_store.database(writer.workspace, write=True) as db:
         db.execute("UPDATE org_control SET goal=?", (GOAL,))
     report = _read(root / "offline" / "report.json")

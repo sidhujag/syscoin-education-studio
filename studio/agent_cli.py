@@ -162,14 +162,6 @@ def _parser():
         commands.add_parser(key)
     for key in ("restore", "export"):
         commands.add_parser(key).add_argument("archive", type=Path)
-    if find_spec(f"{__package__}.agent_migration") is not None:
-        migration = commands.add_parser("migrate", help="Copy one member from a trusted Studio SQLite workspace")
-        migration.add_argument("--member", required=True)
-        migration.add_argument("--note", action="append", type=int, default=[])
-        migration.add_argument("--preview", action="store_true")
-        migration.add_argument("--workspace", type=Path, required=True)
-        for name in ("return-preferences", "rollback"):
-            commands.add_parser(name).add_argument("--workspace", type=Path, required=True)
     return parser
 
 
@@ -187,13 +179,6 @@ def _dispatch(factory, a):
         return factory.create(path, a.name, actor=a.actor).inspect()["person"]
     if command == "restore":
         return factory.restore(path, a.archive).inspect()["person"]
-    if command in ("migrate", "return-preferences", "rollback") and not a.workspace.is_file():
-        raise ValueError("Choose an existing Studio database.")
-    if command == "migrate":
-        if a.preview:
-            from .agent_migration import preview
-            return preview(a.workspace, a.member, notes=a.note)
-        return factory.migrate(path, a.workspace, a.member, notes=a.note).inspect()["person"]
     agent = factory(path)
     if command == "session":
         from . import agent_session_controls
@@ -284,8 +269,6 @@ def _dispatch(factory, a):
         return {"goal": a.goal, "state": "ready"}
     if command == "export":
         return agent.export(a.archive)
-    if command in ("return-preferences", "rollback"):
-        return agent.return_preferences(a.workspace, rollback=command == "rollback")
     return getattr(agent, command)()
 
 

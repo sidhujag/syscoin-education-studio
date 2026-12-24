@@ -10,6 +10,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from studio import cloud_briefing, cloud_identity, cloud_view, org_cases, org_community as human, org_store as store
+from tests import seeded_roster
 
 
 class Community(TestCase):
@@ -24,7 +25,7 @@ class Community(TestCase):
         self.b,self.c=self.viewers[:2]
         self.s=SimpleNamespace(swarm=SimpleNamespace(db_path=self.path),
                  config=SimpleNamespace(owner=self.a.email,viewers=tuple(p.email for p in self.viewers)))
-        store.init(self.path,self.now)
+        seeded_roster.init(self.path,self.now)
 
     def read(self,user):
         return human.route(self.s,user,now=self.now)["projects"]
@@ -92,7 +93,7 @@ class Community(TestCase):
         self.submit(self.b,"question",body="Where is the violet screen?",
                     source="https://github.com/syscoin/syscoin/issues/407")
         q=self.member(self.b)["posts"][0]
-        store.init(self.path,self.now)
+        seeded_roster.init(self.path,self.now)
         self.assertIsNotNone(q["ticket"])
         self.assertNotIn("violet",str(self.read(self.c)))
         self.assertNotIn("Lantern",str(self.read(self.c)))
@@ -176,7 +177,7 @@ class Community(TestCase):
         self.assertNotIn("Hidden",str(self.metrics()))
         self.assertNotIn("example.invalid",str(self.metrics()))
         self.now+=86400
-        store.init(self.path,self.now)
+        seeded_roster.init(self.path,self.now)
         self.assertEqual(a,self.metrics()["return_7d"])
         self.submit(self.b,"withdraw")
         revised=self.metrics()["return_7d"]

@@ -5,6 +5,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import org_knowledge as knowledge, org_semantic as semantic, pg_workspace
+from tests import seeded_roster
 
 
 class Encoder:
@@ -29,7 +30,7 @@ class Vectors(TestCase):
         self.index = self.new_index()
 
     def open(self, native=True):
-        with patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo", STUDIO_PGVECTOR=str(int(native))):
+        with seeded_roster.workspace(), patch.dict(os.environ, STUDIO_PGVECTOR=str(int(native))):
             return pg_workspace.Workspace(self.pool, None)
 
     def new_index(self):

@@ -13,7 +13,8 @@ from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 import zlib
 
-from studio import org_runtime, org_store, pg_workspace
+from studio import org_founder, org_store, pg_workspace
+from tests import seeded_roster
 
 
 SOURCES = Path(__file__).resolve().parents[1] / "sources"
@@ -110,7 +111,7 @@ class PostgresWorkspaceTest(TestCase):
         self.workspace()
         self.assertEqual(prior,self.snapshot())
 
-    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
+    @seeded_roster.workspace()
     def test_existing_member_starts_regular_work_without_relabelling_history(self):
         from studio import org_store
         actor="africa-workshops"
@@ -132,8 +133,7 @@ class PostgresWorkspaceTest(TestCase):
             self.assertEqual(items,[(old,"Keep this old sample.",1),(new,"Return to the community.",0)])
         self.assertEqual(prior,self.snapshot())
 
-    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
-    def test_simultaneous_start_seeds_one_complete_read_only_workspace(self):
+    def test_simultaneous_start_seeds_one_complete_pending_workspace(self):
         ready = Barrier(4)
 
         def start(_):
@@ -153,7 +153,9 @@ class PostgresWorkspaceTest(TestCase):
         for workspace in workspaces:
             with org_store.database(workspace) as db:
                 self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
-                self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0], 42)
+                self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0], 1)
+                self.assertTrue(org_founder.pending(db))
+                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
                 self.assertFalse(org_store.settings(db)["enabled"])
                 self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
                 with self.assertRaises(sqlite3.OperationalError):
@@ -306,11 +308,11 @@ class PostgresWorkspaceTest(TestCase):
             state(self.workspace(separate=True))
         self.assertEqual(self.snapshot(), damaged)
 
-    def test_repeated_owner_settings_reads_load_workspace_blocks_only_once(self):
+    def test_repeated_owner_settings_reads_reuse_the_loaded_workspace(self):
         from studio.cloud import Config, Service
         config = Config("https://portal.example.invalid", "test.apps.googleusercontent.com",
                         "owner@example.invalid", (), base64.urlsafe_b64encode(bytes(range(32))).decode(),
-                        "synthetic")
+                        "",deployment="fixture")
         service = Service(config, self.pool)
         service.swarm.org_api_request = Mock(side_effect=AssertionError("Unexpected provider call"))
         before = self.snapshot()
@@ -319,7 +321,9 @@ class PostgresWorkspaceTest(TestCase):
                 reply = service.owner_action("settings", {}, None)
                 self.assertEqual(reply.status_code, 200)
         self.assertEqual([n for sql, n in calls if "FROM studio_workspace" in sql], [1, 1, 1])
-        self.assertEqual([n for sql, n in calls if "FROM studio_block" in sql], [before[0][1]])
+        # Service construction validates the independent founder against the exact image.
+        # Subsequent settings reads need only the revision header.
+        self.assertEqual([n for sql, n in calls if "FROM studio_block" in sql], [])
         service.swarm.org_api_request.assert_not_called()
         self.assertEqual(self.snapshot(), before)
 
@@ -381,20 +385,15 @@ class PostgresWorkspaceTest(TestCase):
                 self.assertEqual(saved, current)
                 version, previous = actual, current
 
-    def test_idle_worker_poll_reads_one_header_without_blocks_or_provider_calls(self):
+    def test_revision_poll_reads_one_header_without_blocks_or_writes(self):
         workspace = self.workspace()
         before = self.snapshot()
-        provider = Mock(side_effect=AssertionError("Unexpected provider call"))
-        swarm = SimpleNamespace(db_path=workspace, model_provider="api", org_api_model="synthetic",
-                                org_api_request=provider)
-        self.assertEqual(org_runtime.api_model(swarm), "synthetic")
-        self.assertFalse(org_runtime.process_one(swarm))
+        expected=workspace.revision()
         with queries() as calls:
             for _ in range(5):
-                self.assertFalse(org_runtime.process_one(swarm))
-        self.assertEqual(len(calls), 5)
-        for sql, count in calls:
+                self.assertEqual(workspace.revision(),expected)
+        self.assertEqual(len(calls),5)
+        for sql,count in calls:
             self.assertTrue(sql.startswith("SELECT ") and "FROM studio_workspace" in sql)
-            self.assertEqual(count, 1)
-        provider.assert_not_called()
-        self.assertEqual(self.snapshot(), before)
+            self.assertEqual(count,1)
+        self.assertEqual(self.snapshot(),before)

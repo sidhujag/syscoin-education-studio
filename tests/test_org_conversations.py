@@ -6,6 +6,7 @@ import sqlite3
 
 from studio import org_chat as chat, org_conversations as rail, org_store as store
 from tests import test_empty_archives, test_org_group_sources
+from tests import seeded_roster
 
 
 class Conversations(TestCase):
@@ -15,7 +16,7 @@ class Conversations(TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "workspace.sqlite"
-        store.init(self.path, self.now)
+        seeded_roster.init(self.path, self.now)
 
     def room(self, db, title):
         return chat.change(db, self.now, dict(action="create_group", title=title,
@@ -116,7 +117,7 @@ class Conversations(TestCase):
                           actor="engineering", answer=True)
             db.execute("UPDATE org_events SET created_at=? WHERE body='Post 0'", (self.now+5,))
             self.assertEqual(rail.page(db)["channels"][0]["updated_at"], self.now+5)
-        store.init(self.path, self.now+10)
+        seeded_roster.init(self.path, self.now+10)
         with store.database(self.path) as db:
             self.assertEqual(rail.page(db)["channels"][0]["updated_at"], self.now+5)
 

@@ -9,7 +9,7 @@ from studio.agent_store import encode
 from tests import peer_reviews
 from tests import test_peer_placement as placement
 from tests.test_agent_tools import copy_tool
-from tests.test_org_formation import place
+from tests.independent_fixtures import place
 from tests.test_peer_records import evidence, need, recipe, records
 
 

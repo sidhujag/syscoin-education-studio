@@ -12,6 +12,7 @@ from studio import agent_tools, org_expenses, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio, Unavailable
 from studio.agent_store import digest
+from tests import seeded_roster
 
 
 NOW = 1_800_000_000
@@ -62,7 +63,7 @@ class Connector(TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.now = NOW
         self.workspace = self.root / "workspace"
-        org_store.init(self.workspace, self.now)
+        seeded_roster.init(self.workspace, self.now)
         self.a = Agent.create(self.root / "author", "Bina")
         self.b = Agent.create(self.root / "consumer", "Mika")
         self.operator = Operator()
@@ -169,7 +170,7 @@ class Connector(TestCase):
     def test_preexisting_archives_do_not_retarget_another_workspace(self):
         self.arm()
         other = self.root / "other"
-        org_store.init(other, self.now)
+        seeded_roster.init(other, self.now)
         service = Studio(other, "auxpow", transport=self.operator, clock=lambda: self.now)
         service.authorize(self.a, kinds=["publication"], expires=NOW + 500)
         self.assertEqual(self.a.connect(service)[0]["state"], "held")
@@ -346,7 +347,7 @@ class Connector(TestCase):
         restored = Agent.restore(self.root / "moved", self.root / "cancelled")
 
         other = self.root / "other"
-        org_store.init(other, self.now)
+        seeded_roster.init(other, self.now)
         alternate = Studio(other, "auxpow", clock=lambda: self.now)
         alternate.authorize(restored, kinds=["tool"], expires=NOW + 500)
         self.assertEqual(restored.connect(alternate)[0]["state"], "withdrawing")

@@ -1,4 +1,4 @@
-"""Durable mail actions in synthetic SQLite workspaces. No services or credentials."""
+"""Retained historical mail receipts and exact shared mail policy. No new hosted sender."""
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from studio import (cloud_correspondence as worker, cloud_mail, model, org_capacity,
                     org_correspondence as mail, org_grants as grants, org_outbound, org_store as store)
 from tests.test_org_grants import payload
+from tests import seeded_roster
 
 NOW=1_800_000_000
 ACTOR="visual"
@@ -50,7 +51,7 @@ class Correspondence(TestCase):
         self.meetings=self.enterContext(patch.object(mail,"_meetings",side_effect=lambda db,actor,now,ident=None:
             [row for row in self.links if actor==ACTOR and (ident is None or ident==row["id"])]))
         self.key=self.enterContext(patch.object(cloud_mail,"_key",return_value=object()))
-        store.init(self.path,NOW)
+        seeded_roster.init(self.path,NOW)
         with self.write() as db:
             db.execute("UPDATE org_control SET enabled=1,budget=36")
             org_capacity.start(db,1,NOW,deployment="workspace-a",ceiling=1)
@@ -114,6 +115,19 @@ class Correspondence(TestCase):
         with store.database(self.path) as db:
             return list(map(tuple,db.execute(sql,params)))
 
+    def stop_historical(self):
+        with self.write() as db:
+            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1")
+
+    def prior_attempt(self,db,key,*,started,finished=None,status=None,receipt=""):
+        """Synthetic persisted historical boundary, not a current send."""
+        row=db.execute("SELECT * FROM org_mail_outbox WHERE id=?",(key,)).fetchone()
+        db.execute("UPDATE org_grant_claims SET started=? WHERE id=?",(started,row["claim"]))
+        db.execute("UPDATE org_mail_outbox SET status='sending',deadline=? WHERE id=?",(started+90,key))
+        if finished is not None:
+            current=db.execute("SELECT * FROM org_mail_outbox WHERE id=?",(key,)).fetchone()
+            mail.settle(db,finished,current,status,"Prior provider receipt",receipt=receipt)
+
     def test_no_authority_from_pool_or_setup_and_no_wrong_member(self):
         with self.write() as db:
             self.assertFalse(self.packet(db)[0])
@@ -142,31 +156,25 @@ class Correspondence(TestCase):
         self.assertFalse(self.tick())
         self.key.assert_not_called()
 
-    def test_worker_exact_once_competing_restarts_actor_and_receipt(self):
+    def test_historical_queue_exact_once_competing_restarts_no_dispatch(self):
         with self.write() as db:
             self.issue(db)
             context,result=self.stage(db)
             self.assertIsInstance(mail.apply(db,store.member(db,ACTOR),context,result,NOW),store.Held)
             self.assertEqual(grants._usage(db,NOW,1)[2],1)
-        store.init(self.path,NOW+1)
+        self.assertFalse(self.tick())  # same old running epoch cannot be recovered as a fresh send
+        self.stop_historical()
+        seeded_roster.init(self.path,NOW+1)
         with ThreadPoolExecutor(4) as pool:
             self.assertEqual(sum(pool.map(self.tick,[NOW+1]*8)),1)
-        self.assertEqual(len(self.adapter.posts),1)
-        account,args=self.adapter.posts[0]
-        self.assertEqual((account,args["to"],args["expected"]),("visual-account",AGENT,ADDRESS))
-        self.assertEqual(args["message_id"],"<message-1@example.invalid>")
-        self.assertIn("digital member",args["text"])
         self.assertFalse(self.tick(NOW+2000))
+        self.assertFalse(self.adapter.posts)
+        self.key.assert_not_called()
         with self.write() as db:
             row,=mail.view(db,NOW+2)["items"]
-            self.assertEqual(row["status"],"accepted")
-            self.assertIn("unconfirmed",row["issue"])
-            self.assertNotIn("private-native",str(row))
-            self.assertFalse(self.packet(db)[0].get("mail_choices"))
-            self.assertFalse(self.packet(db,"operations")[0])
-            self.assertEqual(self.packet(db)[0]["mail_receipts"][0]["status"],"accepted")
+            self.assertEqual(row["status"],"cancelled")
             self.assertEqual(tuple(db.execute("SELECT subject,body FROM org_mail_outbox").fetchone()),("",""))
-            self.assertEqual(tuple(db.execute("SELECT outcome,spent_micros FROM org_grant_claims").fetchone()),("succeeded",0))
+            self.assertEqual(tuple(db.execute("SELECT outcome,spent_micros FROM org_grant_claims").fetchone()),("failed",0))
 
     def test_contact_requires_current_inquiry_and_distinct_owner_consent(self):
         with self.write() as db:
@@ -184,28 +192,26 @@ class Correspondence(TestCase):
             context,result=self.select(db)
             self.stage(db,"email_send")
             self.assertIsInstance(mail.apply(db,store.member(db,ACTOR),context,result,NOW),store.Held)
-        self.assertTrue(self.tick())
-        _,args=self.adapter.posts[0]
-        self.assertEqual(args["to"],AGENT)
-        self.assertIn("consent_id",args)
-        self.assertNotIn("message_id",args)
+        with self.write() as db:
+            self.prior_attempt(db,1,started=NOW+1,finished=NOW+2,status="accepted",receipt="prior-contact")
+        self.assertFalse(self.adapter.posts)
         with self.write() as db:
             mail.edit(db,NOW+3,dict(action="mail_withdraw",id=contact["id"]))
             c=mail.view(db,NOW+3)["contacts"][0]
             self.assertEqual((c["status"],c["confirmed_at"],c["withdrawn"]),("withdrawn",NOW,NOW+3))
         self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("accepted",)])
 
-    def test_withdraw_while_checking_cancels_before_submission(self):
+    def test_withdraw_historical_checking_cancels_before_submission(self):
         with self.write() as db:
             self.contact(db)
             self.issue(db,"email_send")
             self.stage(db,"email_send")
-        def withdraw():
-            with self.write() as db:
-                mail.edit(db,NOW+1,dict(action="mail_withdraw",id=1))
-        self.adapter.before=withdraw
-        self.assertTrue(self.tick())
+            db.execute("UPDATE org_mail_outbox SET status='checking' WHERE id=1")
+            mail.edit(db,NOW+1,dict(action="mail_withdraw",id=1))
+        self.stop_historical()
+        self.assertFalse(self.tick())
         self.assertFalse(self.adapter.posts)
+        self.key.assert_not_called()
         self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("cancelled",)])
 
     def test_no_unoffered_target_unsafe_body_or_changed_incoming_field(self):
@@ -223,32 +229,6 @@ class Correspondence(TestCase):
             self.assertFalse(mail.installed(db))
         self.assertFalse(self.tick())
 
-    def test_permission_account_role_source_or_stop_change_at_final_boundary(self):
-        changes=("UPDATE org_control SET enabled=0","UPDATE org_control SET epoch=epoch+1",
-             "UPDATE org_accounts SET handle='other@example.invalid'","UPDATE org_accounts SET account_id='other'",
-             "UPDATE org_mail_pool SET revision=revision+1","UPDATE org_accounts SET key_ref=''",
-             "UPDATE org_api_capacity SET deployment='older'","UPDATE org_notifications SET redacted=1",
-             "UPDATE org_accounts SET lease='reading'","UPDATE org_accounts SET lease='reading',deadline=1800000180",
-             "UPDATE org_notifications SET calendar=1",
-             "UPDATE org_grant_claims SET evidence='other'",
-             "UPDATE org_members SET role='New role' WHERE id='visual'",
-             "INSERT INTO org_reading(member_id) VALUES('visual')","UPDATE org_grants SET status='paused'",
-             "UPDATE org_members SET active=0,retired_at=1800000001 WHERE id='visual'")
-        with self.write() as db:
-            self.issue(db)
-            self.stage(db)
-            snapshot=db.serialize()
-        for change in changes:
-            with self.subTest(change=change):
-                self.path.write_bytes(snapshot)
-                def edit():
-                    with self.write() as db:
-                        db.execute(change)
-                self.adapter.before=edit
-                self.assertTrue(self.tick())
-                self.assertFalse(self.adapter.posts)
-                self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("cancelled",)])
-                self.assertFalse(self.tick())
 
     def invite(self):
         self.links=[dict(id="local-card",origin="stable-instance",sender="host@example.invalid",
@@ -261,10 +241,9 @@ class Correspondence(TestCase):
             context,_=self.stage(db,"meeting")
             self.assertNotIn("host@example.invalid",str(context))
             self.assertNotIn("local-card",str(context))
-        self.assertTrue(self.tick())
-        _,args=self.adapter.posts[0]
-        self.assertEqual(args["to"],"host@example.invalid")
-        self.assertFalse({"message_id","consent_id","binding"}.intersection(args))
+        with self.write() as db:
+            self.prior_attempt(db,1,started=NOW+1,finished=NOW+2,status="accepted",receipt="prior-invitation")
+        self.assertFalse(self.adapter.posts)
         self.links[0].update(id="changed",at=NOW+20)
         with self.write() as db:
             self.assertNotIn("meeting",[c["action"] for c in self.packet(db)[0]["mail_choices"]])
@@ -279,79 +258,77 @@ class Correspondence(TestCase):
             self.links[0].update(id="changed")
             self.assertIsInstance(mail.apply(db,store.member(db,ACTOR),context,result,NOW),store.Held)
             self.stage(db,"meeting")
-        self.adapter.before=self.links.clear
+        self.links.clear()
+        self.stop_historical()
         self.assertTrue(self.tick())
         self.assertFalse(self.adapter.posts)
         self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("cancelled",)])
 
-    def test_unconfirmed_send_never_retries_and_preserves_the_upper_bound(self):
+    def test_unconfirmed_historical_send_never_retries_and_preserves_upper_bound(self):
         with self.write() as db:
             self.issue(db,max_micros=19,limit_micros=19,included=False)
             self.stage(db)
-        def timeout():
-            raise TimeoutError("private provider detail")
-        self.adapter.after=timeout
-        self.assertTrue(self.tick())
-        store.init(self.path,NOW+2)
+            self.prior_attempt(db,1,started=NOW+1)
+        self.stop_historical()
+        self.assertFalse(self.tick(NOW+89))
+        self.assertTrue(self.tick(NOW+91))
         with self.write() as db:
-            self.inbound(db,2,sender="another@example.invalid")
-            self.assertNotIn("mail_choices",self.packet(db)[0])
-            row,=mail.view(db,NOW)["items"]
+            row,=mail.view(db,NOW+92)["items"]
             self.assertEqual(row["status"],"unknown")
             self.assertNotIn("provider detail",store.compact(row))
-            self.assertEqual(grants.view(db,NOW+3)[0]["held_micros"],19)
+            self.assertEqual(grants.view(db,NOW+93)[0]["held_micros"],19)
             self.assertEqual(tuple(grants._usage(db,NOW+2*store.DAY,1)),(0,19,1))
             with self.assertRaises(store.Conflict):
-                mail.edit(db,NOW+4,dict(action="mail_cancel",id=1))
+                mail.edit(db,NOW+94,dict(action="mail_cancel",id=1))
         self.assertFalse(self.tick(NOW+2*store.DAY))
-        self.assertEqual(len(self.adapter.posts),1)
+        self.assertFalse(self.adapter.posts)
+        self.key.assert_not_called()
 
-    def test_crash_during_post_is_unknown_on_next_worker_never_resent(self):
+    def test_crash_during_historical_post_is_unknown_on_next_worker_never_resent(self):
         with self.write() as db:
             self.issue(db)
             self.stage(db)
-        def exit_worker():
-            raise SystemExit
-        self.adapter.after=exit_worker
-        with self.assertRaises(SystemExit):
-            self.tick()
-        with self.write() as db:
+            self.prior_attempt(db,1,started=NOW+1)
             db.execute("UPDATE org_accounts SET lease='poll',deadline=?",(NOW+180,))
+        self.stop_historical()
         self.assertFalse(self.tick(NOW+2))
         self.assertTrue(self.tick(NOW+92))
         self.assertFalse(self.tick(NOW+3600))
-        self.assertEqual(len(self.adapter.posts),1)
+        self.assertFalse(self.adapter.posts)
+        self.key.assert_not_called()
         self.assertEqual(self.rows("SELECT outcome FROM org_grant_claims"),[("unknown",)])
 
     def test_late_native_confirmation_resolves_only_original_claim(self):
         with self.write() as db:
             self.issue(db)
             self.stage(db)
-        def confirm_later():
-            self.assertTrue(self.tick(NOW+92))
-            self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("unknown",)])
-            with self.write() as db:
-                db.execute("UPDATE org_control SET enabled=0")
-                grants.manage(db,NOW+93,dict(action="revoke",id=1,revision=1),[])
-        self.adapter.after=confirm_later
-        self.assertTrue(worker.tick(self.service,clock=lambda:NOW+(94 if self.adapter.posts else 1)))
-        self.assertEqual(len(self.adapter.posts),1)
+            self.prior_attempt(db,1,started=NOW+1)
+        self.stop_historical()
+        self.assertTrue(self.tick(NOW+92))
+        self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("unknown",)])
+        with self.write() as db:
+            grants.manage(db,NOW+93,dict(action="revoke",id=1,revision=1),[])
+            row=db.execute("SELECT * FROM org_mail_outbox WHERE id=1").fetchone()
+            mail.settle(db,NOW+94,row,"accepted","Historical provider receipt",receipt="old-exact-receipt")
+            mail.settle(db,NOW+95,db.execute("SELECT * FROM org_mail_outbox WHERE id=1").fetchone(),
+                        "accepted","Duplicate receipt",receipt="old-exact-receipt")
+        self.assertFalse(self.adapter.posts)
+        self.key.assert_not_called()
         self.assertEqual(self.rows("SELECT outcome FROM org_grant_claims"),[("succeeded",)])
         self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("accepted",)])
 
-    def test_explicit_refusal_and_cancelled_queue_are_never_reposted(self):
+    def test_historical_refusal_and_cancelled_queue_are_never_reposted(self):
         with self.write() as db:
             self.issue(db)
             self.stage(db)
             self.assertEqual(mail.edit(db,NOW,dict(action="mail_cancel",id=1))["status"],"cancelled")
             self.inbound(db,2)
             self.stage(db)
-        def refuse():
-            raise org_outbound.Refused("private detail")
-        self.adapter.after=refuse
-        self.assertTrue(self.tick())
-        self.assertFalse(self.tick())
-        self.assertEqual(len(self.adapter.posts),1)
+            self.prior_attempt(db,2,started=NOW+1,finished=NOW+2,status="failed")
+        self.stop_historical()
+        self.assertFalse(self.tick(NOW+3))
+        self.assertFalse(self.adapter.posts)
+        self.key.assert_not_called()
         self.assertEqual(self.rows("SELECT outcome FROM org_grant_claims"),[("failed",),("failed",)])
         self.assertEqual(self.rows("SELECT status FROM org_mail_outbox ORDER BY id"),[("cancelled",),("failed",)])
 
@@ -365,6 +342,7 @@ class Correspondence(TestCase):
             self.stage(db,"email_send")
         with self.write() as db:
             suppress(db)
+        self.stop_historical()
         self.assertTrue(self.tick(NOW+60))
         self.assertTrue(self.tick(NOW+61))
         self.key.assert_not_called()
@@ -381,9 +359,10 @@ class Correspondence(TestCase):
             self.stage(db)
             self.stage(db,actor="operations")
             self.assertNotIn("mail_choices",self.packet(db)[0])
-        self.assertTrue(self.tick())
-        self.assertTrue(self.tick())
-        self.assertEqual(len(self.adapter.posts),2)
+        with self.write() as db:
+            self.prior_attempt(db,1,started=NOW+1,finished=NOW+2,status="accepted",receipt="prior-one")
+            self.prior_attempt(db,2,started=NOW+1,finished=NOW+2,status="accepted",receipt="prior-two")
+        self.assertFalse(self.adapter.posts)
         with self.write() as db:
             later=NOW+store.DAY+1
             db.execute("UPDATE org_accounts SET checked_at=?",(later,))
@@ -404,21 +383,11 @@ class Correspondence(TestCase):
             self.stage(db)
             self.stage(db)
             self.assertNotIn("mail_choices",self.packet(db)[0])
-        now=NOW+119
-        def before():
-            nonlocal now
-            now=NOW+121
-        def after():
-            nonlocal now
-            now=NOW+125
-            if lost:
-                raise TimeoutError
-        self.adapter.before,self.adapter.after=before,after
-        self.assertTrue(worker.tick(self.service,clock=lambda:now))
-        self.adapter.before=self.adapter.after=lambda:None
-        self.assertTrue(self.tick(NOW+126))
+        with self.write() as db:
+            self.prior_attempt(db,1,started=NOW+121,finished=NOW+125,status="unknown" if lost else "accepted",receipt="" if lost else "prior-one")
+            self.prior_attempt(db,2,started=NOW+126,finished=NOW+127,status="accepted",receipt="prior-two")
         rollover=NOW+121+store.DAY
-        store.init(self.path,rollover-1)
+        seeded_roster.init(self.path,rollover-1)
         self.assertFalse(self.tick(rollover-1))
         with self.write() as db:
             db.execute("UPDATE org_accounts SET checked_at=?",(rollover-1,))
@@ -429,10 +398,10 @@ class Correspondence(TestCase):
             item,=ctx["mail_choices"]
             picked=dict(correspondence=dict(id=item["id"],action="email_reply",subject="",text="Third example."))
             self.assertIn("queued",mail.apply(db,store.member(db,ACTOR),ctx,picked,rollover))
+        self.stop_historical()
         self.assertTrue(self.tick(rollover+1))
         self.assertFalse(self.tick(rollover+2))
-        self.assertEqual(len({p["message_id"] for _,p in self.adapter.posts}),3)
-        self.assertEqual(len(self.adapter.posts),3)
+        self.assertFalse(self.adapter.posts)
         self.assertEqual(self.rows("""SELECT created,started,finished,status FROM org_mail_outbox o
             JOIN org_grant_claims c ON c.id=o.claim WHERE o.id=1"""),
             [(NOW,NOW+121,NOW+125,"unknown" if lost else "accepted")])
@@ -466,23 +435,11 @@ class Correspondence(TestCase):
             self.assertEqual(tuple(grants._usage(db,NOW,1)),(0,6,1))
             db.execute("UPDATE org_mail_pool SET revision=revision+1")
             self.assertEqual(grants.view(db,NOW)[0]["status"],"paused")
+        self.stop_historical()
         self.assertTrue(self.tick())
         self.key.assert_not_called()
         self.assertEqual(self.rows("SELECT outcome,spent_micros FROM org_grant_claims"),[("failed",0)])
 
-    def test_missing_key_before_verification_releases_reservation_and_stays_closed(self):
-        with self.write() as db:
-            self.issue(db,max_micros=31,limit_micros=31,included=False)
-            self.stage(db)
-        self.key.side_effect=ValueError("Private connection data")
-        self.assertTrue(self.tick())
-        self.assertFalse(self.adapter.posts)
-        self.assertEqual(self.rows("SELECT outcome,spent_micros FROM org_grant_claims"),[("failed",0)])
-        with self.write() as db:
-            self.assertFalse(self.packet(db)[0].get("mail_choices"))
-            status,=mail.view(db,NOW)["items"]
-            self.assertEqual(status["status"],"cancelled")
-            self.assertNotIn("Private connection data",str(status))
 
     def test_grant_bound_to_contact_until_optout_or_withdrawal(self):
         with self.write() as db:
@@ -507,46 +464,6 @@ class Correspondence(TestCase):
             self.assertFalse(mail.installed(db))
             self.assertEqual(grants._usage(db,NOW,1)[2],0)
 
-    def test_different_model_cannot_take_the_same_deployments_mail(self):
-        with self.write() as db:
-            self.issue(db)
-            self.stage(db)
-        with patch.object(self.swarm,"org_api_model","other"):
-            self.assertFalse(self.tick())
-            self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("queued",)])
-            self.key.assert_not_called()
-        self.assertTrue(self.tick())
-        self.assertEqual(len(self.adapter.posts),1)
-
-    def test_preflight_timeout_and_superseded_worker_do_not_start_submission(self):
-        with self.write() as db:
-            self.issue(db)
-            self.stage(db)
-        self.swarm.org_deployment="old"
-        self.assertFalse(self.tick())
-        self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("queued",)])
-        self.swarm.org_deployment="workspace-a"
-        self.adapter.before=lambda:self.assertTrue(self.tick(NOW+92))
-        self.assertTrue(self.tick())
-        self.assertFalse(self.adapter.posts)
-        self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("cancelled",)])
-        self.assertFalse(self.tick(NOW+400))
-
-    def test_rotated_credential_or_lost_dispatch_evidence_blocks_post(self):
-        with self.write() as db:
-            self.issue(db)
-            self.stage(db)
-        self.key.side_effect=[object(),object()]
-        self.assertTrue(self.tick())
-        self.assertFalse(self.adapter.posts)
-        self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("cancelled",)])
-        with self.write() as db:
-            self.inbound(db,2)
-            self.stage(db)
-            db.execute("UPDATE org_mail_outbox SET body='Changed' WHERE id=2")
-        self.assertTrue(self.tick())
-        self.assertFalse(self.adapter.posts)
-        self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("cancelled",)]*2)
 
     def test_reused_native_receipt_gives_no_second_success(self):
         with self.write() as db:
@@ -554,16 +471,13 @@ class Correspondence(TestCase):
             self.stage(db)
             self.inbound(db,2,sender="different@example.invalid")
             self.stage(db)
-        send=self.adapter.send
-        repeated=lambda *args,**kwargs: send(*args,**kwargs) and "one-native-receipt"
-        self.enterContext(patch.object(org_outbound,"send",repeated))
-        self.assertTrue(self.tick())
-        self.assertTrue(self.tick())
+            self.prior_attempt(db,1,started=NOW+1,finished=NOW+2,status="accepted",receipt="one-native-receipt")
+            self.prior_attempt(db,2,started=NOW+3,finished=NOW+4,status="accepted",receipt="one-native-receipt")
+        self.stop_historical()
         self.assertFalse(self.tick(NOW+180))
-        self.assertEqual(self.rows("SELECT status FROM org_mail_outbox ORDER BY id"),
-                         [("accepted",),("unknown",)])
-        self.assertEqual(self.rows("SELECT outcome FROM org_grant_claims ORDER BY id"),
-                         [("succeeded",),("unknown",)])
+        self.assertFalse(self.adapter.posts)
+        self.key.assert_not_called()
+        self.assertEqual(self.rows("SELECT status FROM org_mail_outbox ORDER BY id"),[("accepted",),("unknown",)])
 
     def test_ineligible_nonmail_context_excludes_private_receipts(self):
         with self.write() as db:
@@ -592,9 +506,9 @@ class Correspondence(TestCase):
             self.assertEqual([c["action"] for c in self.packet(db)[0]["mail_choices"]],
                              ["email_reply","email_send"])
             self.stage(db,"email_send")
-        self.assertTrue(self.tick())
-        _,fields=self.adapter.posts[0]
-        self.assertEqual((fields["to"],fields["consent_id"]),(AGENT,"<message-2@example.invalid>"))
+        with self.write() as db:
+            self.prior_attempt(db,1,started=NOW+1,finished=NOW+2,status="accepted",receipt="prior-consented-inquiry")
+        self.assertFalse(self.adapter.posts)
 
     def test_restored_calendar_cancels_both_ordinary_routes_before_key_access(self):
         with self.write() as db:
@@ -606,7 +520,8 @@ class Correspondence(TestCase):
             self.stage(db)
             self.stage(db,"email_send")
             db.execute("UPDATE org_notifications SET calendar=1")
-        store.init(self.path,NOW+1)
+        self.stop_historical()
+        seeded_roster.init(self.path,NOW+1)
         with self.write() as db:
             self.assertIsNone(grants.find(db,NOW+1,ACTOR,"email_send",target))
             self.assertEqual(mail.view(db,NOW+1)["contacts"][0]["status"],"unavailable")
@@ -632,92 +547,19 @@ class Correspondence(TestCase):
         self.stage(db)
         db.execute("UPDATE org_accounts SET lease='poll',deadline=? WHERE member_id=?",(NOW+180,ACTOR))
 
-    def test_poll_defers_only_queued_actor_then_sends_once_under_original_claim(self):
-        with self.write() as db:
-            self.polling(db)
-            self.account(db,"operations","operations@example.invalid")
-            self.inbound(db,2,actor="operations")
-            self.issue(db,actor="operations")
-            self.stage(db,actor="operations")
-        self.assertTrue(self.tick())
-        self.assertFalse(self.tick())
-        self.assertEqual([a for a,_ in self.adapter.posts],["operations-account"])
-        self.assertEqual(self.rows("SELECT status,deadline,claim FROM org_mail_outbox WHERE actor=?",ACTOR),
-                         [("queued",NOW+900,1)])
-        store.init(self.path,NOW+2)
-        with self.write() as db:
-            self.assertEqual(tuple(grants._usage(db,NOW+2,1)),(0,6,1))
-            db.execute("UPDATE org_accounts SET lease=NULL,deadline=0,checked_at=?",(NOW+2,))
-        self.assertTrue(self.tick(NOW+3))
-        self.assertFalse(self.tick(NOW+4))
-        self.assertEqual([a for a,_ in self.adapter.posts],["operations-account","visual-account"])
-        self.assertEqual(self.rows("SELECT outcome FROM org_grant_claims ORDER BY id"),[("succeeded",)]*2)
 
-    def test_poll_opt_out_rechecked_before_preclaim(self):
-        with self.write() as db:
-            self.polling(db)
-        self.assertFalse(self.tick())
-        with self.write() as db:
-            suppress(db)
-            db.execute("UPDATE org_accounts SET lease=NULL,deadline=0,checked_at=?",(NOW+2,))
-        self.assertTrue(self.tick(NOW+3))
-        self.key.assert_not_called()
-        self.assertFalse(self.adapter.posts)
-        self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("cancelled",)])
-        self.assertEqual(self.rows("SELECT outcome,spent_micros FROM org_grant_claims"),[("failed",0)])
-
-    def test_poll_never_extends_original_queue_window(self):
+    def test_stopped_historical_queue_does_not_wait_for_old_poll_lease(self):
         with self.write() as db:
             self.polling(db)
             db.execute("UPDATE org_accounts SET deadline=?,checked_at=?",(NOW+980,NOW+800))
-        self.assertFalse(self.tick(NOW+899))
-        self.assertTrue(self.tick(NOW+900))
+        self.stop_historical()
+        self.assertTrue(self.tick(NOW+899))
+        self.assertFalse(self.tick(NOW+900))
         self.assertFalse(self.tick(NOW+901))
         self.key.assert_not_called()
         self.assertFalse(self.adapter.posts)
         self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("cancelled",)])
 
-    def test_automatic_poll_skips_checking_sender_only_then_resumes(self):
-        with self.write() as db:
-            self.issue(db)
-            self.stage(db)
-            self.account(db,"operations","second@example.invalid")
-            db.execute("UPDATE org_accounts SET next_at=?",(NOW,))
-        reads=[]
-        def read(_,row,*,check):
-            check()
-            reads.append(row["member_id"])
-            return []
-        def refresh():
-            return mail.org_inboxes.refresh(self.path,clock=lambda:NOW+1,providers={"agentmail":4})
-        def during_verification():
-            refresh()
-            refresh()
-        self.adapter.before=during_verification
-        with patch.object(mail.org_inboxes,"_read",side_effect=read):
-            self.assertTrue(self.tick())
-            self.assertEqual(reads,["operations"])
-            self.assertTrue(refresh())
-            self.assertEqual(reads,["operations",ACTOR])
-        self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("accepted",)])
-        self.assertFalse(self.tick())
-        self.assertEqual(len(self.adapter.posts),1)
-
-    def test_manual_poll_can_still_observe_an_opt_out_during_verification(self):
-        with self.write() as db:
-            self.issue(db)
-            self.stage(db)
-        def read(_,row,*,check):
-            check()
-            with self.write() as db:
-                suppress(db,row["member_id"])
-            return []
-        self.adapter.before=lambda:mail.org_inboxes.refresh(self.path,actor=ACTOR,clock=lambda:NOW+1)
-        with patch.object(mail.org_inboxes,"_read",side_effect=read) as poll:
-            self.assertTrue(self.tick())
-            poll.assert_called_once()
-        self.assertFalse(self.adapter.posts)
-        self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("cancelled",)])
 
     def test_expired_preflight_never_starves_automatic_poll(self):
         with self.write() as db:
@@ -729,19 +571,15 @@ class Correspondence(TestCase):
             self.assertFalse(mail.org_inboxes.refresh(self.path,clock=lambda:NOW+89))
             self.assertTrue(mail.org_inboxes.refresh(self.path,clock=lambda:NOW+90))
             read.assert_called_once()
+        self.stop_historical()
         self.assertTrue(self.tick(NOW+90))
         self.assertFalse(self.adapter.posts)
         self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("cancelled",)])
 
-    def _handover(self,*,start=False):
-        from studio import organization
+    def _handover(self):
+        self.stop_historical()
         swarm=SimpleNamespace(**{**vars(self.swarm),"org_deployment":"workspace-b","org_shutdown":Event()})
-        now=NOW if start else NOW+5
-        for action in (("stop","start") if start else ("stop",)):
-            with store.database(self.path) as db:
-                version=store.settings(db)["version"]
-            organization.act(swarm,dict(action=action,request_id="switch-"+action,version=version,budget=36),now=now)
-        store.init(self.path,now)
+        seeded_roster.init(self.path,NOW+5)
         return SimpleNamespace(swarm=swarm)
 
     def test_replacement_worker_releases_stopped_queue_without_a_new_start(self):
@@ -760,28 +598,12 @@ class Correspondence(TestCase):
         self.key.assert_not_called()
         self.assertFalse(self.adapter.posts)
 
-    def test_old_worker_cannot_cancel_or_send_after_another_build_starts(self):
-        replacement=self._handover(start=True)
-        with self.write() as db:
-            self.issue(db)
-            self.stage(db)
-        self.assertFalse(self.tick(NOW+15))
-        self.key.assert_not_called()
-        self.assertEqual(self.rows("SELECT status,deployment FROM org_mail_outbox"),[("queued","workspace-b")])
-        self.assertTrue(worker.tick(replacement,clock=lambda:NOW+16))
-        self.assertFalse(worker.tick(replacement,clock=lambda:NOW+17))
-        self.assertEqual(len(self.adapter.posts),1)
-        self.assertEqual(self.rows("SELECT status FROM org_mail_outbox"),[("accepted",)])
 
     def test_replacement_keeps_possible_charge_after_stop_during_submission(self):
         with self.write() as db:
             self.issue(db,max_micros=60,limit_micros=60,included=False)
             self.stage(db)
-        def crash():
-            raise SystemExit
-        self.adapter.after=crash
-        with self.assertRaises(SystemExit):
-            self.tick()
+            self.prior_attempt(db,1,started=NOW+1)
         self.swarm.org_shutdown.set()
         self.key.reset_mock()
         replacement=self._handover()
@@ -792,7 +614,7 @@ class Correspondence(TestCase):
         with store.database(self.path) as db:
             self.assertEqual(grants.view(db,NOW+92)[0]["held_micros"],60)
         self.key.assert_not_called()
-        self.assertEqual(len(self.adapter.posts),1)
+        self.assertFalse(self.adapter.posts)
 
     def test_stop_settles_queue_even_during_active_poll(self):
         with self.write() as db:

@@ -1,8 +1,7 @@
-"""Real worker commits, repeated cold reads and revocation of one approved span."""
+"""Historical project fields and exact reviewed sources, without a hosted turn."""
 from unittest import TestCase
-from unittest.mock import patch
 
-from studio import cloud_briefing, org_directory, org_evidence, org_knowledge, org_store as store
+from studio import cloud_briefing, org_delivery, org_knowledge, org_project_sources, org_projects, org_review_links, org_store as store, org_work
 from tests import test_org_quality as q, test_org_review_memory as fixture
 
 
@@ -23,7 +22,7 @@ def update(body,**changes):
 
 
 def work(body,prior=0):
-    return dict(kind="brief",title="Client reference",body=body,revision_of=prior)
+    return dict(kind="brief",title="Client reference",body=body,revision_of=prior,code="",fixture="")
 
 
 class ProjectSources(TestCase):
@@ -33,11 +32,29 @@ class ProjectSources(TestCase):
         t.setUp()
         self.f,self.boss=t.f,t.boss
 
+    def project(self,decision,*,actor=None,context=None,deliverable=None):
+        """Seed the exact saved historical write, not a simulated worker response."""
+        actor=actor or self.boss
+        context=context or dict(you=dict(id=actor))
+        with store.database(self.f.path,write=True) as db:
+            who=store.member(db,actor)
+            self.f.now+=1
+            before=db.execute("SELECT coalesce(max(id),0) FROM org_project_updates").fetchone()[0]
+            artifact=None
+            if deliverable:
+                spec=org_work.prepare(deliverable,{})
+                artifact=org_work.save(db,self.f.now,who,spec,[])
+                org_review_links.bind_work(db,context,artifact,spec)
+            key=org_projects.apply(db,who,self.f.now,decision,artifact)
+            row=org_project_sources.recorded(db,key,before,actor)
+            if row:
+                org_project_sources.bind(db,context,row)
+            return key
+
     def review(self,project,**extra):
         job,self.source=self.t.result()
-        packet=self.t.turn(self.boss,quality=q.vote(job),project=project,**extra)
-        self.assertIn(FACT,packet["quality_inbox"][0]["result"])
-        self.assertEqual(self.f.one("SELECT status FROM org_quality WHERE job=?",job)[0],"met")
+        self.context=self.t.reviewed(job)
+        self.project(project,context=self.context,**extra)
 
     def card(self):
         board=cloud_briefing.read(self.f.swarm,self.f.now+2)
@@ -48,144 +65,64 @@ class ProjectSources(TestCase):
         self.assertEqual(item["title"],detail["title"])
         return detail
 
-    def latest_only(self):
-        self.t.turn(self.boss,project=create())
-        self.t.turn(LEAD)  # The assignment was already delivered.
-        self.review(update(QUOTE))
-        self.assertFalse(self.f.rows("SELECT 1 FROM org_events WHERE peer_id=? AND unread",LEAD))
-
     def test_creation_and_original_notice_retire_but_independent_update_and_work_survive(self):
         self.review(create(body=QUOTE))
-        self.t.turn(self.boss,project=update(LAYOUT,attach_work=-1),deliverable=work(PLAN))
+        self.project(update(LAYOUT),deliverable=work(PLAN))
         before=self.card()
         self.assertEqual(before["body"],QUOTE)
         self.t.withdraw(self.source)
         after=self.card()
         self.assertEqual(after["held_fields"],["body"])
-        self.assertEqual((after["title"],after["body"],after["latest"],after["work"]["body"]),(TITLE,"",LAYOUT,PLAN))
-        packet=self.t.turn(LEAD,"Is anything ready?")
-        self.assertNotIn(FACT,str(packet))
-        self.assertEqual(packet["projects"][0]["last_update"],LAYOUT)
-        self.assertEqual(packet["my_work"]["inspect"]["body"],PLAN)
-        self.assertEqual(tuple(self.f.one("SELECT body,unread FROM org_events WHERE kind='project'")),
-                         ("Project #1 (active)\n"+QUOTE,0))
-        self.assertEqual([v[0] for v in self.f.rows("SELECT body FROM org_project_updates ORDER BY id")],[QUOTE,LAYOUT])
+        self.assertEqual((after["title"],after["body"],after["latest"],after["work"]["body"]),
+                         (TITLE,"",LAYOUT,PLAN))
+        event=self.f.one("SELECT id,body FROM org_events WHERE kind='project'")
+        self.assertEqual(event["body"],"Project #1 (active)\n"+QUOTE)
+        with store.database(self.f.path) as db:
+            self.assertEqual(org_review_links.hidden(db,[event["id"]]),{event["id"]})
+            messages,*_=org_delivery.packet(db,LEAD,now=self.f.now+2)
+            self.assertFalse(any(m["id"]==event["id"] for m in messages))
+        self.assertEqual([v[0] for v in self.f.rows("SELECT body FROM org_project_updates ORDER BY id")],
+                         [QUOTE,LAYOUT])
 
     def test_quote_reused_from_a_brief_does_not_taint_the_creation_or_notice(self):
-        self.review(create(attach_work=-1),deliverable=work(QUOTE))
-        packet=self.t.turn(self.boss,"Update our summary.",project=update(QUOTE,attach_work=-1),
-                           deliverable=work("Rechecked: "+FACT,1))
-        self.assertEqual(packet["my_work"]["inspect"]["body"],QUOTE)
+        self.review(create(),deliverable=work(QUOTE))
+        self.project(update(QUOTE),context=self.context,deliverable=work("Rechecked: "+FACT,1))
         self.assertIn(FACT,self.card()["work"]["body"])
         self.t.withdraw(self.source)
         after=self.card()
         self.assertEqual(after["held_fields"],["latest","work"])
         self.assertNotIn("work",after)
         self.assertEqual((after["body"],after["latest"]),(PLAN,""))
-        packet=self.t.turn(LEAD,"What can I read?")
-        self.assertNotIn(FACT,str(packet))
-        self.assertEqual(packet["projects"][0]["last_update"],"")
-        self.assertTrue(any(m["kind"]=="project" and PLAN in m["body"] for m in packet["messages"]))
 
-    def test_correction_in_flight_without_an_attachment_or_notification(self):
-        self.latest_only()
-        def correct():
-            with store.database(self.f.path,write=True) as db:
-                org_knowledge.supersede(db,self.source,now=self.f.now+1,title="Correction",
-                                        body="Run the new version.",source="New trial")
-        packet=self.t.turn(LEAD,"What did we check?",during=correct,project=update(QUOTE),
-                           memory=QUOTE,report=QUOTE)
-        self.assertIn(FACT,packet["projects"][0]["last_update"])
-        self.assertEqual(self.f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"interrupted")
-        self.assertEqual(len(self.f.rows("SELECT * FROM org_project_updates")),2)
-        self.assertFalse(self.t.active(QUOTE))
-        self.assertNotIn(FACT,str(self.t.turn(LEAD)))
+    def test_changed_source_invalidates_exact_published_fields_without_rewriting_history(self):
+        self.project(create())
+        self.review(update(QUOTE))
+        with store.database(self.f.path,write=True) as db:
+            who=store.member(db,LEAD)
+            context=dict(projects=org_projects.context(db,who))
+            pin=set()
+            org_project_sources.visible(db,context["projects"],pin)
+            self.assertTrue(pin)
+            self.assertTrue(org_project_sources.current(db,pin))
+            org_knowledge.supersede(db,self.source,now=self.f.now+1,title="Correction",
+                                    body="Run the new version.",source="New trial")
+            self.assertFalse(org_project_sources.current(db,pin))
+        self.f.restart()
+        self.assertEqual(self.card()["latest"],"")
+        self.assertEqual(self.f.one("SELECT body FROM org_project_updates WHERE id=2")[0],QUOTE)
 
-    def test_withdrawal_before_send_is_free_and_keeps_the_owner_question(self):
-        self.latest_only()
-        self.f.ask(LEAD,"What did we check?")
-        count=len(self.f.sent)
-        self.assertTrue(self.f.tick(after=10,task=fixture.IDLE,before=lambda:self.t.withdraw(self.source)))
-        self.assertEqual(len(self.f.sent),count)
-        self.assertEqual(tuple(self.f.one("SELECT status,charged FROM org_turns ORDER BY id DESC LIMIT 1")),
-                         ("interrupted",0))
-        packet=self.t.turn(LEAD)
-        self.assertIn("What did we check?",str(packet["messages"]))
-        self.assertNotIn(FACT,str(packet))
-
-    def test_old_milestone_does_not_interrupt_an_independent_new_update(self):
-        self.latest_only()
-        self.t.turn(self.boss,project=update(LAYOUT))
-        packet=self.t.turn(LEAD,"Layout status?",during=lambda:self.t.withdraw(self.source),
-                           project=update("The headings are ready."))
-        self.assertEqual(packet["projects"][0]["last_update"],LAYOUT)
-        self.assertEqual(self.f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"completed")
-        after=self.card()
-        self.assertNotIn("held_fields",after)
-        self.assertEqual(after["latest"],"The headings are ready.")
-        self.assertIn(QUOTE,[r[0] for r in self.f.rows("SELECT body FROM org_project_updates")])
-
-    def test_new_quote_copied_from_current_milestone_retires_with_its_note(self):
-        self.latest_only()
-        repeated="Our checklist says "+FACT
-        packet=self.t.turn(LEAD,project=update(repeated),memory=repeated)
-        self.assertIn(QUOTE,str(packet["projects"]))
-        self.assertTrue(self.t.active(repeated))
-        self.assertEqual(self.card()["latest"],repeated)
+    def test_duplicate_creation_does_not_rebind_independent_project(self):
+        first=self.project(create())
+        self.review(create())
+        self.assertEqual(first,1)
         self.t.withdraw(self.source)
-        self.assertFalse(self.t.active(repeated))
-        self.assertEqual(self.card()["held_fields"],["latest"])
-        self.assertNotIn(FACT,str(self.t.turn(self.boss)))
+        self.assertEqual(self.card()["body"],PLAN)
+        self.assertFalse(self.f.rows("SELECT 1 FROM org_events WHERE kind='project' AND unread=0"))
 
-    def test_title_and_blocker_survive_as_links_only_as_long_as_the_fields_do(self):
-        self.review(create(title=FACT,body=QUOTE,status="blocked"))
-        self.t.turn(LEAD,project=update(LAYOUT))
-        self.t.withdraw(self.source)
-        after=self.card()
-        self.assertEqual(after["held_fields"],["blocker","body","title"])
-        self.assertEqual((after["title"],after["blocker"],after["latest"]),("Project #1","",LAYOUT))
-        with store.database(self.f.path) as db:
-            self.assertNotIn(FACT,str(org_directory.work(db,store.member(db,LEAD),self.f.now+1,"Project #1")))
-        self.t.turn(self.boss,project=update(PLAN,title=TITLE,status="active"))
-        current=self.card()
-        self.assertEqual((current["title"],current["latest"],current["held_fields"]),(TITLE,PLAN,["body"]))
-
-    def test_duplicate_creation_never_rebinds_an_independent_preexisting_project(self):
-        self.t.turn(self.boss,project=create(body=QUOTE))
-        self.review(create(body=QUOTE))
-        self.t.withdraw(self.source)
-        self.assertEqual(len(self.f.rows("SELECT * FROM org_project_updates")),1)
-        self.assertNotIn("held_fields",self.card())
-        self.assertEqual(self.card()["body"],QUOTE)
-
-    def test_new_assignment_notice_does_not_inherit_a_replaced_body(self):
-        self.review(create(body=QUOTE))
-        next_lead="zk-research"
-        self.t.turn(self.boss,project=update(LAYOUT,lead_id=next_lead))
-        self.t.withdraw(self.source)
-        packet=self.t.turn(next_lead)
-        notice,=[m for m in packet["messages"] if m.get("kind")=="project"]
-        self.assertIn(LAYOUT,notice["body"])
-        self.assertNotIn(FACT,str(packet))
-        self.assertEqual(self.card()["held_fields"],["body"])
-
-    def test_inherited_title_reaches_new_notice_without_hiding_current_milestone(self):
+    def test_title_source_follows_current_title_not_unrelated_later_update(self):
         self.review(create(title=FACT))
-        next_lead="zk-research"
-        self.t.turn(self.boss,project=update(LAYOUT,lead_id=next_lead))
+        self.project(update(PLAN,title="Independent agenda"))
         self.t.withdraw(self.source)
-        packet=self.t.turn(next_lead,"Is my assignment current?")
-        self.assertNotIn(FACT,str(packet))
-        self.assertIn(LAYOUT,str(packet["projects"]))
-        self.assertEqual(self.card()["held_fields"],["title"])
-
-    def test_corrected_checks_invalidate_the_project_without_replaying_execution(self):
-        self.latest_only()
-        def amend():
-            self.f.update("UPDATE org_quality SET checks=? WHERE job=1",'{"failed":1}')
-        with patch.object(org_evidence,"_resolve",side_effect=AssertionError):
-            packet=self.t.turn(LEAD,"Status?",during=amend,memory=QUOTE)
-            self.assertIn(QUOTE,str(packet["projects"]))
-            self.assertEqual(self.f.one("SELECT status FROM org_turns ORDER BY id DESC LIMIT 1")[0],"interrupted")
-            self.assertFalse(self.t.active(QUOTE))
-            self.assertEqual(self.card()["held_fields"],["latest"])
+        after=self.card()
+        self.assertEqual(after["title"],"Independent agenda")
+        self.assertEqual(after["latest"],PLAN)

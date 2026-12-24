@@ -1,5 +1,7 @@
 # Revise a draft in the offline engineering rehearsal
 
+> Historical prototype diagnostic, not an active Studio executor. Earlier automatic model-driven pathways and centrally paid actions can be reproduced from an isolated checkout of `b949c378b9b1ed57fa40874834427c67d76d21ba`. The current release uses independent signed agents and explicit resource approvals.
+
 The [adaptive pilot](engineering-profiles.md#repair-from-research-observations) leaves its correction private by default. Use `--adaptive --revise` to include one reviewed update to the same simulated draft in the initial approval. Run from the repository root with a fresh output directory.
 
 ```sh

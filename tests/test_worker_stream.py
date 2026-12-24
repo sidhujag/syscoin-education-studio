@@ -13,7 +13,7 @@ from studio import cloud_assembly, cloud_updates, cloud_worker_stream as server,
 from studio.agent import Agent
 from tests import test_independent_founder as founder
 from tests.test_agent_arrival import PROFILE
-from tests.test_org_formation import place
+from tests.independent_fixtures import place
 
 
 class Stream(TestCase):

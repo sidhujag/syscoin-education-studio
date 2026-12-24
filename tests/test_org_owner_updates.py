@@ -1,10 +1,9 @@
-"""Private, optional updates share the ordinary work turn and chat read cursor."""
+"""Historical owner update receipt and current read permissions, without model execution."""
 import json
 from unittest import TestCase
 
-from studio import cloud_view, org_chat, org_decisions, org_dialogue, org_store
-from tests import test_org_runtime as runtime
-
+from studio import cloud_view, org_brain, org_chat, org_decisions, org_dialogue, org_store, org_work
+from tests import historical_workspace_fixture as runtime
 
 NEWS="We reproduced the missing Spanish caption on two phones."
 
@@ -15,25 +14,53 @@ def update(text=NEWS,**extra):
 
 class PrivateUpdates(TestCase):
     def setUp(self):
-        self.f=f=runtime.OrganizationRuntime()
+        self.f=f=runtime.History()
         self.addCleanup(f.doCleanups)
         f.setUp()
 
-    def turn(self,actor="coordinator",messages=None,**choice):
+    def save_work(self, actor, spec):
+        """Explicitly reconstruct a past stored revision (never run a provider)."""
         f=self.f
-        f.update("UPDATE org_minds SET next_at=CASE WHEN id=? THEN 0 ELSE ? END,review_at=0",
-                 actor,f.now+org_store.DAY)
-        before=len(f.sent)
-        self.assertTrue(f.tick(after=600,messages=[update()] if messages is None else messages,**choice))
-        self.assertEqual(len(f.sent),before+1)
-        self.assertEqual(f.sent[-1]["you"]["id"],actor)
+        with org_store.database(f.path,write=True) as db:
+            return org_work.save(db,f.now,org_store.member(db,actor),
+                org_work.prepare(dict(code="",fixture="",revision_of=0) | spec,None),[])
+
+    def record(self, actor="coordinator", messages=None, *, deliverable=None, reports=()):
+        """Seed exact historical update rows; no implicit report/decision/hosted turn."""
+        f=self.f
+        f.now+=600
+        work=None
+        if deliverable:
+            # The old receipt has explicit revision links; current reads must
+            # never resolve an old attachment to new data.
+            spec=dict(code="",fixture="",revision_of=0)
+            spec.update(deliverable)
+            work=self.save_work(actor,spec)
+        with org_store.database(f.path,write=True) as db:
+            who=org_store.member(db,actor)
+            context=org_brain.prepare(db,who,[],f.now)[0]
+            return [org_chat.owner_update(db,f.now,who,context,message,work,reports=reports)
+                    for message in ([update()] if messages is None else messages)]
+
+    def record_report(self, actor, body, *, question=None, decision=False, title="Caption review", work=None):
+        """Create the known archived event and its explicit exact associations."""
+        f=self.f
+        with org_store.database(f.path,write=True) as db:
+            event=org_store.event(db,f.now,actor,"owner" if decision else "progress",title,body,
+                                  attention=decision,work_id=work)
+            if question:
+                org_chat.answer(db,actor,event,[dict(id=question,body="Recorded question")])
+                db.execute("UPDATE org_events SET unread=0 WHERE id=?",(question,))
+            if decision:
+                org_decisions.direct(db,f.now,event,dict(messages=[]),dict(signal="owner",report=body))
+            return event
 
     def notes(self):
         return self.f.rows("SELECT id,body FROM org_events WHERE kind='owner_update' ORDER BY id")
 
     def test_fyi_is_private_durable_and_requires_no_answer(self):
         f=self.f
-        self.turn()
+        self.record()
         f.restart()
         (key,body),=self.notes()
         self.assertEqual(body,NEWS)
@@ -48,42 +75,41 @@ class PrivateUpdates(TestCase):
             org_chat.seen(db,dict(thread="dm:coordinator",through=key))
             self.assertEqual(org_chat.inbox(db,f.now)["unread"],0)
         self.assertFalse(f.rows("SELECT id FROM org_events WHERE unread OR attention"))
-        self.assertEqual(len(f.sent),1)
+        f.request.assert_not_called()
 
     def test_read_does_not_trigger_reminders_and_does_not_clear_newer_updates(self):
         f=self.f
-        self.turn("engineering")
+        self.record("engineering")
         first=self.notes()[0][0]
-        self.turn("engineering",[update("Two tests passed.")])
-        self.turn("engineering",[update("Progress without a new result.")])
+        self.record("engineering",[update("Two tests passed.")])
+        self.record("engineering",[update("Progress without a new result.")])
         self.assertEqual(len(self.notes()),2)
         with org_store.database(f.path,write=True) as db:
             org_chat.seen(db,dict(thread="dm:engineering",through=first))
             self.assertEqual(org_chat.inbox(db,f.now)["unread"],1)
         f.restart()
-        self.turn("engineering",[update(NEWS.swapcase().replace(" ","  "))])
+        self.record("engineering",[update(NEWS.swapcase().replace(" ","  "))])
         self.assertEqual(len(self.notes()),2)
-        self.turn("engineering",[update("The Spanish caption passed on a third phone.")])
+        self.record("engineering",[update("The Spanish caption passed on a third phone.")])
         self.assertEqual(len(self.notes()),3)
+        f.request.assert_not_called()
 
     def test_duplicate_update_does_not_overwrite_a_real_owner_answer(self):
-        self.turn()
+        self.record()
         question=self.f.ask("coordinator","Who checked the caption?")
-        self.turn(report="The translation lead checked it.")
+        self.record_report("coordinator","The translation lead checked it.",question=question)
         self.assertEqual(len(self.notes()),1)
         self.assertEqual(self.f.one("""SELECT e.body FROM org_chat_answers a JOIN org_events e
             ON e.id=a.report WHERE a.message=?""",question)[0],"The translation lead checked it.")
 
     def test_read_reply_cannot_return_as_a_reformatted_update(self):
         f=self.f
-        f.ask("engineering","What did the team reproduce?")
-        self.turn("engineering",[],report=NEWS)
+        question=f.ask("engineering","What did the team reproduce?")
+        report=self.record_report("engineering",NEWS,question=question)
         with org_store.database(f.path,write=True) as db:
-            thread="dm:engineering"
-            report=org_chat.history(db,f.now,thread)["items"][-1]["id"]
-            org_chat.seen(db,dict(thread=thread,through=report))
+            org_chat.seen(db,dict(thread="dm:engineering",through=report))
         f.restart()
-        self.turn("engineering",[update(NEWS.swapcase().replace(" ","  "))])
+        self.record("engineering",[update(NEWS.swapcase().replace(" ","  "))])
         self.assertEqual(self.notes(),[])
         with org_store.database(f.path) as db:
             self.assertEqual(org_chat.inbox(db,f.now)["unread"],0)
@@ -91,7 +117,8 @@ class PrivateUpdates(TestCase):
     def test_approval_stays_open_even_after_reading_the_update(self):
         f=self.f
         question="May I publish the approved glossary?"
-        self.turn("marketing",signal="owner",report=question,title="Glossary")
+        self.record("marketing")
+        self.record_report("marketing",question,decision=True,title="Glossary")
         f.restart()
         with org_store.database(f.path,write=True) as db:
             key=self.notes()[0][0]
@@ -101,21 +128,21 @@ class PrivateUpdates(TestCase):
             self.assertEqual([item["kind"] for item in org_chat.inbox(db,f.now)["latest"]],["decision"])
 
     def test_coaching_reply_cannot_be_redirected_to_owner(self):
-        self.turn(messages=[],management=dict(action="coach",member_id="engineering",
-                  reason="What would help with caption testing?"))
-        key=self.f.one("SELECT id FROM org_events WHERE kind='coach'")[0]
-        self.turn("engineering",[update(check_in=key)])
+        f=self.f
+        with org_store.database(f.path,write=True) as db:
+            key=org_store.event(db,f.now,"coordinator","coach","Caption testing","What would help?",peer="engineering")
+        self.record("engineering",[update(check_in=key)])
         self.assertFalse(self.notes())
 
     def test_no_update_without_an_explicit_manager_message(self):
-        self.turn(messages=[])
-        self.turn("engineering",[update("Please connect an inbox provider for our team.")])
-        self.turn("rpc")
+        self.record(messages=[])
+        self.record("engineering",[update("Please connect an inbox provider for our team.")])
+        self.record("rpc")
         self.assertFalse(self.notes())
 
-    def test_new_owner_question_during_an_update_is_not_marked_answered(self):
-        f=self.f
-        self.turn(during=lambda:f.ask("coordinator","When can I check the fix?"))
+    def test_new_owner_question_is_not_marked_answered_by_an_independent_update(self):
+        self.f.ask("coordinator","When can I check the fix?")
+        self.record()
         self.assertEqual(len(self.notes()),1)
-        self.assertTrue(f.one("SELECT unread FROM org_events WHERE kind='message' AND member_id='owner'")[0])
-        self.assertFalse(f.rows("SELECT * FROM org_chat_answers"))
+        self.assertTrue(self.f.one("SELECT unread FROM org_events WHERE kind='message' AND member_id='owner'")[0])
+        self.assertFalse(self.f.rows("SELECT * FROM org_chat_answers"))

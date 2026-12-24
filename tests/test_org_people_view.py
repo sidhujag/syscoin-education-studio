@@ -5,6 +5,7 @@ from unittest import TestCase
 
 from studio import org_chat, org_people, org_people_chat, org_people_view as view, org_store as store
 from studio import org_task_threads
+from tests import seeded_roster
 
 
 OWNER = "owner@example.org"
@@ -38,7 +39,7 @@ def post(db, room, text, *, author="owner", parent=None, now=NOW):
 class Channel(TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory()))/"workspace"
-        store.init(self.path,NOW)
+        seeded_roster.init(self.path,NOW)
         with store.database(self.path,write=True) as db:
             self.g = create(db,"Packaging")
             self.old = post(db,self.g,"Before either viewer arrived.")
@@ -301,7 +302,11 @@ class PublicTasks(TestCase):
             data = view.overview(db,NOW,self.sam)
             self.assertEqual(set(data),{"id","name","channels","members","tasks","portrait","owner_portrait"})
             self.assertEqual((data["portrait"],data["owner_portrait"]), ("",""))
-            self.assertTrue(all(set(m)=={"id","name","role","portrait"} for m in data["members"]))
+            for member in data["members"]:
+                self.assertTrue({"id","name","role"} <= set(member) <=
+                    {"id","name","role","portrait","appearance_managed","appearance_status"})
+                if "appearance_managed" in member:
+                    self.assertTrue(member["appearance_managed"])
             card, = data["tasks"]
             self.assertEqual(card,dict(key=self.key,title="Failed build",state="working",
                 updated=NOW,workers=[self.worker],links=[dict(thread=self.thread,id=self.item)]))
@@ -402,14 +407,15 @@ class ReviewedSource(TestCase):
         self.addCleanup(case.doCleanups)
         case.setUp()
         now = case.f.now + 5
+        claim = handoff.fixture.FACT
         with store.database(case.f.path,write=True) as db:
             room = create(db,"Results")
             sam = add(db,room)
-            head = post(db,room,handoff.CLAIM,now=now)
+            head = post(db,room,claim,now=now)
             org_review_links.bind(db,head,{case.job})
             child = post(db,room,"Following up on this report.",parent=head,now=now)
-            self.assertEqual(view.conversation(db,now,sam,room,root=child)["root"]["body"],handoff.CLAIM)
-        case.correct()
+            self.assertEqual(view.conversation(db,now,sam,room,root=child)["root"]["body"],claim)
+        case.t.withdraw(case.source)
         with store.database(case.f.path) as db:
             self.assertEqual(view.overview(db,now,sam)["channels"][0]["latest"],0)
             self.assertEqual(view.conversation(db,now,sam,room)["items"],[])

@@ -386,8 +386,8 @@ class Personal(TestCase):
         self.assertEqual(wire.receipt(second)["state"],"submitted")
 
     def test_voice_waits_for_actual_placement_and_never_reinstalls_grants(self):
-        self.enterContext(patch.dict(os.environ,STUDIO_SHARED_VOICE="1"))
-        self.h.cfg = self.config(voice=True)
+        from dataclasses import replace
+        self.h.cfg=replace(self.f.paired_voice_config(local=True,self_start=True),memory=True)
         child = self.reserve()
         stamp = self.stamp(child)
         self.assertEqual(self.team(),["submitted"])

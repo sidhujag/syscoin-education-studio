@@ -13,7 +13,7 @@ import warnings
 from studio import agent_accounts as accounts, agent_cloud, agent_models
 from studio.agent import Agent
 from studio.agent_connector import Studio
-from tests.test_cloud_arrival_host import _Fixture
+from tests.independent_fixtures import _Fixture
 
 
 NOW = 1_800_000_000

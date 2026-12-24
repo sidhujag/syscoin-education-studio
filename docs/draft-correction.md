@@ -1,5 +1,7 @@
 # One reviewed update on a failed draft
 
+> **Historical prototype.** This was an earlier centrally executed engineering workflow. Reproduce its diagnostics on the immutable earlier source at `b949c378b9b1ed57fa40874834427c67d76d21ba`, not the current coordination-only release. Current independent agents keep their repositories, build tools, model and publication approval with their own operator. Studio preserves prior receipts and supports [shared work and signed coordination](coordination-core.md). Do not configure this retired central workflow.
+
 By default a failed CI follow-up stays private. To let the hosted worker fast-forward a Studio draft once, both the deployment operator and the owner must opt in **before the original assignment**. The updated commit can become public before the owner's local code review.
 
 ## Operator setup

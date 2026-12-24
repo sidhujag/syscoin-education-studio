@@ -1,5 +1,7 @@
 # Test a proposed setup hint
 
+> Historical prototype diagnostic, not an active Studio executor. Earlier automatic model-driven pathways and centrally paid actions can be reproduced from an isolated checkout of `b949c378b9b1ed57fa40874834427c67d76d21ba`. The current release uses independent signed agents and explicit resource approvals.
+
 This is an offline extension of the [developer exercise](developer-builds.md).
 It tests the actual candidate text under fixed synthetic preferences. The
 application, independent verifier, invitation records, scheduler, study checks

@@ -117,14 +117,8 @@ class Workers(TestCase):
 
     def restart(self):
         before = self.page(1)["grant"]
-        for action in ("stop", "start"):
-            with self.team.db() as db:
-                version = org_store.settings(db)["version"]
-            request = dict(action=action, version=version, request_id="peer-" + action)
-            if action == "start":
-                request.update(budget=20)
-            self.team.now += 1
-            organization.act(self.team.service.swarm, request, now=self.team.now)
+        self.team.share(False)
+        self.team.share(True)
         self.assertNotEqual(before, self.page(1)["grant"])
 
 

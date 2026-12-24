@@ -10,8 +10,9 @@ from uuid import UUID, uuid4
 
 from studio import agent_arrival_mail, cloud, cloud_media, org_arrival_media as media
 from studio import org_meet_chat, org_store as store, pg_workspace
-from tests import test_assembly_journey as assembly
+from tests import independent_fixtures as assembly
 from tests import test_arrival_context as owner
+from tests import seeded_roster
 
 JPEG = b"\xff\xd8\xff" + b"synthetic" + b"\xff\xd9"
 
@@ -120,7 +121,7 @@ class Mail(TestCase):
         self.assertEqual(len(initial[0]["media_check"]), 64)
         self.assertNotIn("media", initial[0])
         sent = self.f.call(self.bob, "deliver", reply)
-        store.init(self.f.p.path, self.f.p.now)
+        seeded_roster.init(self.f.p.path, self.f.p.now)
         self.denied(dict(req, preview=0))
         second = self.f.ask(self.bob, "What did we agree?")
         items, follow = self.read(second, event, sent["event"])
@@ -175,8 +176,8 @@ class Mail(TestCase):
             self.denied(dict(self.f.request(self.bob, event), preview=0))
         self.files.add(event, JPEG, mime="video/webm")
         with self.f.p.db() as db:
-            from studio import cloud_understand
-            db.execute(cloud_understand._SCHEMA)
+            from tests.legacy_media_fixture import SCHEMA
+            db.execute(SCHEMA)
             db.execute("""INSERT INTO org_clip_access(event,actor,attachment,model,route,expires)
                 VALUES(?,?,?,?,?,?)""", (event,self.f.b,"example","model",1,self.f.p.now+600))
         current, = self.inbox()
@@ -310,8 +311,11 @@ class Portal(TestCase):
     def test_revoke_unsupported_actions_and_incomplete_upload_leave_no_owner_message(self):
         self.poll(media_previews=True)
         data = self.data(self.upload())
-        for extra in (dict(meet_reference="a"*20), dict(analyze=True), dict(direct=True)):
-            self.assertRaises(store.Conflict, self.portal, "message", **data, **extra)
+        with self.assertRaises(store.Conflict):
+            self.portal("message", **data, meet_reference="a"*20)
+        for extra in (dict(analyze=True), dict(direct=True)):
+            response=cloud.Service.owner_action(self.service,"message",dict(data,**extra),self.f.b)
+            self.assertEqual(response.status_code,400)
         for other in (self.upload("audio/wav"), self.upload(complete=False), str(uuid4())):
             self.assertRaises(ValueError, self.portal, "message", **self.data(other))
         self.poll(media_previews=False)

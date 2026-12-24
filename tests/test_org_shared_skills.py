@@ -3,8 +3,8 @@ import json
 from threading import Event
 from unittest import TestCase
 
-from studio import org_economy as eco, org_runtime, org_skills as skills, org_store as store
-from tests import test_cloud_skill_tools as wire, test_org_runtime as runtime
+from studio import org_economy as eco, org_skills as skills, org_store as store
+from tests import historical_workspace_fixture as historical
 from tests.test_org_economy import allocate, run
 from tests.test_org_skills import action, apply, NOW, PROPOSE, PUBLIC
 
@@ -39,104 +39,10 @@ def packet(db,actor):
 
 class SharedSkills(TestCase):
     def setUp(self):
-        self.f = runtime.OrganizationRuntime()
+        self.f = historical.History()
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
-
-    def test_worker_review_reuse_credit_and_eligible_turn_across_restarts(self):
-        f = self.f
-        f.ask("operations","Propose a calculation for reuse across Studio.")
-        self.assertTrue(f.tick(skill=action(**SHARE)))
-        self.assertTrue(f.tick(after=20,skill=action(**CHECK)))
-        offer, = f.sent[-1]["skill_review"]
-        self.assertEqual((offer["scope"],offer["author"],offer["checks"]),("studio","operations",[]))
-        f.restart()
-        for left in (3,2,1):
-            self.assertTrue(f.tick(after=20,skill=action(**APPROVE)))
-            card, = f.sent[-1]["skill_review"]
-            self.assertEqual(card["decision"],"promote_studio or reject")
-            self.assertEqual(card["reviews_left"],left)
-        f.ask("marketing",TOPIC)
-        self.assertTrue(f.tick(after=20,skill=action(action="run",id=1,revision=1,refs=PUBLIC)))
-        card, = f.sent[-1]["skills"]
-        self.assertEqual(card["scope"],"studio")
-        self.assertNotIn("skill_measurements",f.sent[-1])
-        self.assertNotIn(SHARE["name"],json.dumps(f.sent[-1]))
-        with store.database(f.path) as db:
-            self.assertFalse(eco.installed(db))
-            trial, = skills.recent(db,"marketing",f.now)
-            self.assertTrue(trial["ok"])
-            self.assertFalse(any(PUBLIC[0] in row[0] for row in db.execute("SELECT body FROM org_events")))
-        f.restart()
-        f.ask("marketing","Evaluate that tool for this comparison.")
-        use = dict(action="adopt",id=trial["trial_id"],objective="largest_gap",reason="Compared these excerpts.",replace=0)
-        self.assertTrue(f.tick(after=20,economy=use))
-        self.assertEqual(f.sent[-1]["economy"]["uses"][0]["trial_id"],trial["trial_id"])
-        with store.database(f.path) as db:
-            proof = eco.receipt(db,f.now,1)
-            self.assertEqual((proof["user"],proof["author"],proof["reviewer"]),("marketing","operations","coordinator"))
-            self.assertEqual((proof["passed"],proof["checks"],proof["earned"],proof["cents"]),(6,6,True,None))
-            self.assertEqual(eco.summary(db,"operations",f.now)["reputation"],1)
-            self.assertFalse(eco.recent(db,"operations",f.now))
-            self.assertIsNone(eco.preferred(db,f.now,["auxpow","operations"],1))
-        f.ask("coordinator","Who earned a turn preference?")
-        self.assertTrue(f.tick(after=20,economy=dict(action="allocate",id=1,objective="",reason="Useful method.",replace=0)))
-        option, = f.sent[-1]["economy"]["candidates"]
-        self.assertEqual((option["author"],option["outcome"]),("operations","verified"))
-        self.assertFalse({"user","trial_id","observed","artifact_sha256"}.intersection(option))
-        self.assertNotIn(SHARE["name"],json.dumps(option))
-        f.restart()
-        f.update("UPDATE org_minds SET next_at=?,review_at=0",f.now+5000)
-        f.update("UPDATE org_minds SET next_at=?,last_at=? WHERE id IN ('auxpow','operations')",f.now,f.now)
-        with store.database(f.path) as db:
-            self.assertEqual(eco.preferred(db,f.now,["auxpow","operations"],1),"operations")
-            self.assertIsNone(eco.preferred(db,f.now,["auxpow","operations"],0))
-        # Two additional real reviews use the last slots in the first hour.
-        self.assertFalse(f.tick(after=901))
-        self.assertEqual(f.usage()["recent"],8)
-        self.assertTrue(f.tick(after=2700))
-        self.assertEqual([p["you"]["id"] for p in f.sent],["operations","engineering-team","engineering-team",
-                                                          "engineering","coordinator","marketing","marketing",
-                                                          "coordinator","operations"])
-        self.assertEqual(f.one("SELECT count(*) FROM org_priority_debits")[0],1)
-        self.assertEqual(f.one("SELECT count(*) FROM org_turns WHERE status='completed' AND charged=1")[0],9)
-        self.assertTrue(f.tick(after=10))
-        self.assertEqual(f.sent[-1]["you"]["id"],"auxpow")
-        self.assertEqual(f.one("SELECT count(*) FROM org_priority_debits")[0],1)
-
-    def test_provider_continuation_invalidated_by_withdrawal(self):
-        # The deferred tool and result both use the consumer's identity. Withdrawal
-        # between the local call and final commit must not refund either sent turn.
-        f = wire.http.HostedProvider()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-        swarm = f.started()
-        swarm.org_api_model = wire.MODEL
-        swarm.org_cloud_engineering = True
-        swarm.org_parallelism = 1
-        swarm.org_shutdown = Event()
-        with store.database(swarm.db_path,write=True) as db:
-            db.execute("UPDATE org_control SET budget=2")
-            db.execute("UPDATE org_api_start SET model=?,budget=2",(wire.MODEL,))
-            db.execute("UPDATE org_events SET unread=0 WHERE kind='control'")
-            approved(db)
-            store.event(db,NOW,"owner","message","Compare",TOPIC,peer="marketing",notify=True)
-        def answer():
-            if f.http.getresponse.call_count==1:
-                return wire.http.reply(wire.http.response(output=[*wire.loaded(),wire.function(nested=False)]))
-            with store.database(swarm.db_path,write=True) as db:
-                self.assertIn("withdrawn",apply(db,"operations",**WITHDRAW))
-            return wire.http.reply(wire.http.response(wire.END))
-        f.http.getresponse.side_effect = answer
-        self.assertTrue(org_runtime.process_one(swarm,clock=lambda:NOW))
-        self.assertEqual(f.http.request.call_count,2)
-        self.assertNotIn(SHARE["name"],str(f.http.request.call_args_list))
-        with store.database(swarm.db_path) as db:
-            self.assertEqual([tuple(t) for t in db.execute("SELECT member_id,status,charged FROM org_turns ORDER BY id")],
-                             [("marketing","completed",1),("marketing","interrupted",1)])
-            self.assertEqual(db.execute("SELECT actor FROM org_skill_trials WHERE phase='run'").fetchone()[0],"marketing")
-            self.assertFalse(skills.recent(db,"marketing",NOW))
-            self.assertFalse(eco.installed(db))
+        self.f.update("UPDATE org_control SET enabled=1")  # historical ledger record only
 
     def test_scope_is_explicit_for_each_revision_and_never_transmits_author_text(self):
         with store.database(self.f.path,write=True) as db:

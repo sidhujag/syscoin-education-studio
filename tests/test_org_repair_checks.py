@@ -7,14 +7,15 @@ from unittest.mock import patch
 from studio import organization, org_formation, org_growth, org_lab, org_projects, org_repairs
 from studio import org_reviews, org_signoffs, org_standing, org_store as store, org_study_evidence, org_work
 from tests import test_org_repairs as repairs, test_org_reviews as reviews
+from tests import seeded_roster
 
 
 NOW, ACTOR, MANAGER = repairs.NOW, repairs.ACTOR, repairs.MANAGER
 FIRST = "return sum(data) / len(data)"
 GUARD = FIRST + " if data else None"
-BEFORE = ("engineering-tools", 1, 0, 0)
-CHECKED = (ACTOR, 2, 0, 1)
-ADVANCED = (ACTOR, 3, 3, 1)
+BEFORE = (1, 0, 0)
+CHECKED = (2, 0, 1)
+ADVANCED = (3, 3, 1)
 
 
 def standing(db):
@@ -67,6 +68,13 @@ class Checks(TestCase):
                 self.fresh()
                 failed = self.prepare(0, repairs.DIVIDE, repairs.ZERO)
                 work = self.prepare(failed, expression, repairs.ONE)
+                with store.database(self.path) as db:
+                    card,=org_repairs.cards(db,ACTOR)
+                    self.assertEqual((card["method"],card["status"]),("none","unconfirmed"))
+                    self.assertNotIn("expected",card["cases"][0])
+                    self.assertEqual(standing(db),BEFORE)
+                self.assertEqual(self.act(request(card,controls=[(dict(total=18,count=3),6),
+                    (dict(total=24,count=2),12)]))["passed"],valid)
                 with store.database(self.path, write=True) as db:
                     self.assertEqual(tuple(db.execute("SELECT * FROM org_calculation_replays").fetchone()),
                                      (work, failed, 1))
@@ -89,22 +97,28 @@ class Checks(TestCase):
                         self.assertEqual(c["expected"], c["input"]["total"] / c["input"]["count"])
                         self.assertEqual(c["passed"], c["actual"] == c["expected"])
                     reviews.submit(db, MANAGER, NOW, context, [reviews.assess(report, "advance")])
-                store.init(self.path, NOW+90)
+                seeded_roster.init(self.path, NOW+90)
                 with store.database(self.path) as db:
                     self.assertEqual(standing(db), ADVANCED if valid else BEFORE)
                     self.assertEqual(org_standing.view(db, ACTOR, NOW)["calculation_repairs"], [card])
         self.assertNotEqual(packets[0], packets[1])
 
-    def test_arithmetic_checks_are_independent_of_names_and_display_text(self):
+    def test_ratio_names_and_descriptions_never_create_independent_expectations(self):
         source = "return data['distance'] / data['elapsed']"
         failure = self.prepare(0, source, '{"distance":-3.7,"elapsed":0}')
         self.prepare(failure, "return None if data['elapsed'] == 0 else " + source[7:],
                      '{"distance":7,"elapsed":2}')
         with store.database(self.path) as db:
-            self.assertEqual(standing(db), CHECKED)
+            self.assertEqual(standing(db), BEFORE)
             row, = org_repairs.cards(db, ACTOR)
-            self.assertEqual(row["method"], "arithmetic")
-            self.assertEqual(len(row["cases"]), 3)
+            self.assertEqual(row["method"], "none")
+            self.assertEqual(len(row["cases"]), 1)
+            self.assertNotIn("expected",row["cases"][0])
+        self.assertTrue(self.act(request(row,controls=[(dict(distance=12,elapsed=3),4),
+            (dict(distance=7,elapsed=4),1.75)]))["passed"])
+        with store.database(self.path) as db:
+            self.assertEqual(standing(db),CHECKED)
+            self.assertEqual(org_repairs.cards(db,ACTOR)[0]["method"],"owner")
 
     def test_original_expected_value_is_required_even_when_both_controls_match(self):
         with store.database(self.path, write=True) as db:
@@ -156,7 +170,7 @@ class Checks(TestCase):
             self.assertTrue(result["passed"])
             self.assertEqual(run.call_count, 3)
         with patch.object(org_lab, "run", side_effect=AssertionError("Repeated owner checks")):
-            store.init(self.path, NOW+30)
+            seeded_roster.init(self.path, NOW+30)
             self.assertEqual(self.act(data), result)
             for stale in (dict(data, expected="1"), dict(data, request_id="again")):
                 with self.assertRaises(store.Conflict):
@@ -214,18 +228,18 @@ class Checks(TestCase):
             self.assertEqual(standing(db), BEFORE)
         with patch.object(org_lab, "run", side_effect=AssertionError("Executed archived code")):
             for now in (NOW+1, NOW+2):
-                store.init(self.path, now)
+                seeded_roster.init(self.path, now)
                 with store.database(self.path) as db:
                     db.execute("PRAGMA query_only=ON")
                     self.assertEqual(standing(db), BEFORE)
                     self.assertEqual(org_reviews._reassess(db, ACTOR)[0]["milestone"], old)
                     card, = org_repairs.cards(db, ACTOR)
-                    self.assertEqual(card["cases"][0]["actual"], 99)
+                    self.assertEqual(card["cases"], [])  # No historical results synthesized.
         controls = [(dict(total=18, count=3), 6), (dict(total=24, count=2), 12)]
         self.assertFalse(self.act(request(card, controls=controls))["passed"])
         with store.database(self.path, write=True) as db:
             self.assertEqual(standing(db), BEFORE)
-            repairs.save(db, work, repairs.FIXED, repairs.ONE, now=NOW+10)
+            repairs.save(db, work, repairs.FIXED, repairs.ONE, now=NOW+10, reviewed=True)
             self.assertEqual(standing(db), CHECKED)
             proof = org_reviews._proof(db, ACTOR)
             self.assertTrue(org_reviews._advance(db, store.member(db, ACTOR), MANAGER, NOW+11, proof, "Checked"))
@@ -242,7 +256,7 @@ class Checks(TestCase):
                         work = repairs.save(db, fixture=repairs.ONE)
                     else:
                         failed = repairs.save(db, ok=False)
-                        work = repairs.save(db, failed, repairs.FIXED if valid else "return 99", repairs.ONE)
+                        work = repairs.save(db, failed, repairs.FIXED if valid else "return 99", repairs.ONE, reviewed=valid)
                     person, lead = store.member(db, ACTOR), store.member(db, MANAGER)
                     project = org_projects.apply(db, lead, NOW, dict(action="create", id=0, title="Latency",
                         body="Review latency.", status="active", lead_id=ACTOR))
@@ -275,14 +289,14 @@ class Checks(TestCase):
                 self.prepare(failed, code, repairs.ONE)
                 with store.database(self.path) as db:
                     card, = org_repairs.cards(db, ACTOR)
-                    self.assertEqual(card["status"], "mismatch")
-                    self.assertIsNone(card["cases"][0]["expected"])
+                    self.assertEqual(card["status"], "unconfirmed")
+                    self.assertNotIn("expected",card["cases"][0])
                     self.assertEqual(card["cases"][0]["actual"], 99)
                     self.assertEqual(standing(db), BEFORE)
                 with self.assertRaises(ValueError):
                     self.act(request(card, 99, [(dict(total=1, count=2), 99), (dict(total=3, count=4), 99)]))
                 self.assertEqual(self.act(request(card, 99, independent))["passed"], valid)
-                store.init(self.path, NOW+60)
+                seeded_roster.init(self.path, NOW+60)
                 with store.database(self.path) as db:
                     latest, = org_repairs.cards(db, ACTOR)
                     self.assertEqual(latest["method"], "owner")
@@ -337,7 +351,7 @@ class Checks(TestCase):
             self.assertEqual(tuple(db.execute("SELECT * FROM org_calculation_replays").fetchone()),
                              (work, failed, 0))
         self.assertTrue(self.act(request(card))["passed"])
-        store.init(self.path, NOW+1)
+        seeded_roster.init(self.path, NOW+1)
         with store.database(self.path) as db:
             self.assertEqual(standing(db), CHECKED)
             self.assertEqual(tuple(db.execute("SELECT * FROM org_calculation_replays").fetchone()),
@@ -345,11 +359,3 @@ class Checks(TestCase):
             latest, = org_repairs.cards(db, ACTOR)
             self.assertTrue(all(test["passed"] for test in latest["cases"]))
             self.assertEqual(latest["revision"], card["revision"]+1)
-
-    def test_empty_check_storage_preserves_an_existing_preview(self):
-        from studio import org_clean_start
-        with store.database(self.path, write=True) as db:
-            db.execute("DROP TABLE org_calculation_checks")
-            before = org_clean_start.activity(db)
-            org_repairs.upgrade(db, NOW)
-            self.assertEqual(org_clean_start.activity(db), before)

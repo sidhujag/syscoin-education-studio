@@ -4,9 +4,10 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_learning, cloud_services, cloud_tools, org_grants, org_lineage
+from studio import cloud_learning, cloud_tools, org_grants, org_lineage, org_requests
 from studio import org_store as store
 from tests import test_org_requests as fixture
+from tests import seeded_roster
 
 ACTOR=fixture.ACTOR
 FINGERPRINT=sha256(b"synthetic-service-record-19").hexdigest()
@@ -40,18 +41,26 @@ class Receipts(TestCase):
         with store.database(self.f.path,write=True) as db:
             return cloud_learning.decide(db,self.f.now,data)
 
+    def prior_receipt(self,state="succeeded",*,spent=25,receipt=True):
+        """Seed a previously committed service receipt, never dispatch old epoch work."""
+        with store.database(self.f.path,write=True) as db:
+            row=db.execute("SELECT * FROM org_service_requests ORDER BY id DESC LIMIT 1").fetchone()
+            self.assertIsNotNone(row)
+            if row["state"]=="queued":
+                db.execute("UPDATE org_service_requests SET state='dispatch',deadline=? WHERE id=?",
+                           (self.f.now+120,row["id"]))
+                row=db.execute("SELECT * FROM org_service_requests WHERE id=?",(row["id"],)).fetchone()
+            digest=sha256(f"historical-receipt:{row['id']}:{state}".encode()).hexdigest() if receipt else ""
+            org_requests.report(db,row,self.f.now,state,spent=spent,receipt=digest,
+                response=store.compact({"state":"private-result"}) if state=="succeeded" else None)
+        self.assertEqual(self.f.calls,0)
+
     def lost(self,*,args='{"id":"private-input"}'):
-        def crash():
-            raise fixture.PowerLoss
         self.assertIn("queued",self.f.submit(arguments=args))
-        self.f.callback=crash
-        with self.assertRaises(fixture.PowerLoss):
-            self.f.tick()
         self.f.now+=121
-        store.init(self.f.path,self.f.now)
-        self.assertTrue(self.f.tick())
+        self.prior_receipt("unknown",spent=None,receipt=False)
+        seeded_roster.init(self.f.path,self.f.now)
         self.assertFalse(self.f.tick())
-        self.f.callback=lambda:None
 
     def review(self,index=0,**fields):
         row=self.read()[index]
@@ -82,7 +91,7 @@ class Receipts(TestCase):
         receipt=self.record(request)
         self.assertFalse(self.current(inputs))
         self.assertEqual(self.accounting(),(0,80,1))
-        store.init(f.path,f.now+5)
+        seeded_roster.init(f.path,f.now+5)
         self.assertEqual(self.record(request),receipt)
         self.assertEqual(receipt["result"]["status"],"reviewed")
         self.assertNotIn("binding",self.read()[0])
@@ -100,7 +109,7 @@ class Receipts(TestCase):
         self.assertIn("held",f.submit())
         self.assertEqual(self.accounting(),(0,0,0))
         self.assertFalse(f.tick())
-        self.assertEqual(f.calls,1)
+        self.assertEqual(f.calls,0)
         self.assertEqual(f.rows("SELECT outcome,spent_micros FROM org_grant_claims"),[("unknown",None)])
         self.assertFalse(f.rows("SELECT id FROM org_work"))
         self.assertFalse(f.rows("SELECT message FROM org_chat_answers"))
@@ -109,16 +118,15 @@ class Receipts(TestCase):
         f=self.f
         f.permit(action="service_compute")
         self.assertIn("queued",f.submit())
-        def expire():
-            f.now+=121
-            self.assertTrue(f.tick())
-            self.assertEqual(self.read()[0]["state"],"unknown")
-            self.record(self.review(observation="declined"))
-            self.assertEqual(self.accounting(),(0,80,1))
-        f.callback=expire
-        self.assertTrue(f.tick())
+        self.prior_receipt("unknown",spent=None,receipt=False)
+        self.assertEqual(self.read()[0]["state"],"unknown")
+        self.record(self.review(observation="declined"))
+        self.assertEqual(self.accounting(),(0,80,1))
+        # An earlier authenticated late receipt settles cost even after the
+        # owner reviewed an unknown outcome; it cannot become new delivery.
+        self.prior_receipt("withheld",spent=25)
         self.assertEqual(self.accounting(),(25,0,1))
-        self.assertEqual(f.calls,1)
+        self.assertEqual(f.calls,0)
         row,=self.read()
         self.assertEqual((row["state"],row["spent_micros"],row["observation"]),("withheld",25,"declined"))
         self.assertNotIn("binding",row)
@@ -144,14 +152,13 @@ class Receipts(TestCase):
         with self.assertRaises(store.Conflict):
             self.record(self.review(request_id="second"))
         self.assertEqual(self.accounting(),(0,160,2))
-        self.assertEqual(f.calls,2)
+        self.assertEqual(f.calls,0)
 
     def test_partial_known_charge_and_unknown_delivery_stay_held(self):
         f=self.f
         f.permit()
         self.assertIn("queued",f.submit())
-        with patch.object(cloud_services,"_exchange",return_value=(202,b'{"cost":23,"state":"pending"}')):
-            self.assertTrue(f.tick())
+        self.prior_receipt("unknown",spent=23)
         self.assertEqual(self.accounting(),(23,57,1))
         self.record(self.review(observation="declined"))
         self.assertEqual(self.accounting(),(23,57,1))
@@ -162,10 +169,10 @@ class Receipts(TestCase):
         f.permit(day_limit=8,limit_micros=800)
         for n in range(4):
             self.assertIn("queued",f.submit(arguments=json.dumps({"id":str(n)})))
-            self.assertTrue(f.tick())
+            self.prior_receipt()
             f.update("UPDATE org_minds SET turns=turns+1 WHERE id=?",ACTOR)
         f.update("UPDATE org_events SET unread=0 WHERE kind='service'")
-        store.init(f.path,f.now)
+        seeded_roster.init(f.path,f.now)
         recent=self.lookup("@receipts")["service_receipts"]
         self.assertEqual([row["id"] for row in recent],[4,3,2])
         self.assertNotIn("private-result",str(recent))
@@ -176,7 +183,7 @@ class Receipts(TestCase):
         self.assertNotIn("ignored",str(detail))
         self.assertTrue(self.current(inputs))
         self.assertIn("queued",f.submit(arguments='{"id":"more"}'))
-        self.assertTrue(f.tick())
+        self.prior_receipt()
         self.assertTrue(self.current(inputs))
         f.revoke()
         self.assertFalse(self.current(inputs))
@@ -190,7 +197,7 @@ class Receipts(TestCase):
         f=self.f
         f.permit()
         self.assertIn("queued",f.submit())
-        self.assertTrue(f.tick())
+        self.prior_receipt()
         for context in (None,{},{"you":{"id":"rpc"}},*({"you":{"id":ACTOR},k:{"source":"Studio call"}}
                          for k in ("group_request","simulation","huddle","voice_request","voice_followup","team_result"))):
             with self.subTest(context=context):
@@ -207,59 +214,28 @@ class Receipts(TestCase):
         f.permit()
         question=f.ask()
         self.assertIn("queued",f.submit(f.offer(messages=[question]),question=question["id"]))
-        self.assertTrue(f.tick())
+        self.prior_receipt()
         inputs=org_lineage.Inputs()
         self.assertIn("private-result",str(self.lookup(inputs=inputs)))
         f.update("UPDATE org_events SET body='' WHERE id=?",question["id"])
         self.assertFalse(self.current(inputs))
         self.assertEqual(self.lookup()["service_receipts"],[])
 
-    def test_worker_recalls_a_consumed_result_without_another_service_dispatch(self):
-        from pathlib import Path
-        from studio import org_runtime, cloud_provider
-        from tests.hosted_fixture import hosted
-        from tests.test_cloud_context import content, MODEL
-        from tests.test_cloud_provider import reply, response
+    def test_authorized_historical_lookup_of_consumed_result_without_new_dispatch(self):
         f=self.f
         f.permit()
         self.assertIn("queued",f.submit())
-        self.assertTrue(f.tick())
-        def setup():
-            swarm=hosted(f.path,Path("sources").resolve())
-            swarm.org_api_model=MODEL
-            swarm.org_cloud_engineering=True
-            swarm.org_api_request=cloud_provider.Provider(lambda:"fixture")
-            f.update("UPDATE org_api_start SET model=?",MODEL)
-            f.update("UPDATE org_minds SET next_at=?,review_at=0",f.now+85000)
-            f.update("UPDATE org_minds SET next_at=0 WHERE id=?",fixture.ACTOR)
-            return swarm
-        result=dict(title="Checked",report="This is the answer.",focus="Inspect",outlook="",memory="",
-            signal="progress",revisit_minutes=60,messages=[],read="",reference="",service_request=None,
-            project=dict(action="",id=0,title="",body="",status="",lead_id=""),
-            deliverable=dict(kind="",title="",body="",code="",fixture="",revision_of=0))
-        bodies=[]
-        with patch.object(cloud_provider,"HTTPSConnection") as fake:
-            http=fake.return_value
-            def capture(method,path,*,body,headers): bodies.append(json.loads(body))
-            http.request.side_effect=capture
-            http.getresponse.side_effect=[reply(response(result)),reply(response(output=[
-                dict(type="reasoning",id="rs_2",summary=[],encrypted_content="synthetic"),
-                dict(type="function_call",id="fc_1",call_id="call_1",status="completed",
-                    arguments=json.dumps(dict(query="@receipts:1")),name="search_studio")])),reply(response(result))]
-            self.assertTrue(org_runtime.process_one(setup(),clock=lambda:f.now))
-            self.assertEqual(f.rows("SELECT unread FROM org_events WHERE kind='service'"),[(0,)])
-            f.now+=12
-            f.ask()
-            self.assertTrue(org_runtime.process_one(setup(),clock=lambda:f.now))
-        first,restored,follow=bodies
-        self.assertIn("private-result",str(content(first)["service_receipts"]))
-        self.assertIn("@receipts",str(restored))
-        self.assertNotIn("private-result",str(restored))
-        self.assertNotIn("private-input",str(bodies))
-        item,=json.loads(follow["input"][-1]["output"])["service_receipts"]
+        self.prior_receipt()
+        f.update("UPDATE org_events SET unread=0 WHERE kind='service'")
+        f.now+=12
+        seeded_roster.init(f.path,f.now)
+        item,=self.lookup()["service_receipts"]
         self.assertEqual(item["response"],{"state":"private-result"})
-        self.assertEqual(f.calls,1)
-        self.assertEqual(f.rows("SELECT status,charged FROM org_turns"),[("completed",1)]*3)
+        self.assertNotIn("private-input",str(item))
+        self.assertNotIn("private-result",str(self.lookup("@receipts")))
+        self.assertFalse(f.tick())
+        self.assertEqual(f.calls,0)
+        self.assertFalse(f.rows("SELECT id FROM org_turns"))
 
     def test_fresh_owner_only_local_review_across_cold_routes(self):
         from tests import test_cloud_learning
@@ -286,14 +262,14 @@ class Receipts(TestCase):
         self.assertEqual(current["result"],result["result"])
         self.assertEqual(current["service_reviews"][0]["state"],"unknown")
         self.assertEqual(current["grants"][0]["held_micros"],80)
-        self.assertEqual(self.f.calls,1)
+        self.assertEqual(self.f.calls,0)
 
     def test_team_member_owns_result_and_later_scope_or_contract_cannot_read_it(self):
         import os
         f=self.f
         f.permit(actor="engineering",team=True)
         self.assertIn("queued",f.submit())
-        self.assertTrue(f.tick())
+        self.prior_receipt()
         inputs=org_lineage.Inputs()
         self.assertIn("private-result",str(self.lookup(inputs=inputs)))
         for other in ("engineering","coordinator","rpc"):
@@ -318,8 +294,7 @@ class Receipts(TestCase):
             key=org_requests.enqueue(db,f.now,store.member(db,ACTOR),selected,plan,encoded,
                                       "managed:"+org_requests._key("fixture",ACTOR,"sample"))
             self.assertEqual(key,1)
-        with patch("studio.cloud_session_services.authorized",return_value=True):
-            self.assertTrue(f.tick())
+        self.prior_receipt()
         self.assertEqual(f.status()[0]["response"],{"state":"private-result"})
         self.assertNotIn("response",self.lookup()["service_receipts"][0])
 
@@ -327,14 +302,10 @@ class Receipts(TestCase):
         f=self.f
         f.permit()
         self.assertIn("queued",f.submit())
-        attempts=[]
-        def expire():
-            f.now+=121
-            self.assertTrue(f.tick())
-            attempts.append(self.review())
-        f.callback=expire
-        self.assertTrue(f.tick())
-        with self.assertRaises(store.Conflict):self.record(attempts[0])
+        self.prior_receipt("unknown",spent=None,receipt=False)
+        old=self.review()
+        self.prior_receipt("withheld",spent=25)
+        with self.assertRaises(store.Conflict):self.record(old)
         self.assertEqual(self.accounting(),(25,0,1))
         f.update("UPDATE org_minds SET turns=turns+1 WHERE id=?",ACTOR)
         self.lost(args='{"id":"second"}')
@@ -346,4 +317,4 @@ class Receipts(TestCase):
         f.now+=store.DAY+1
         self.assertEqual(self.accounting(),(25,80,1))
         self.assertFalse(f.tick())
-        self.assertEqual(f.calls,2)
+        self.assertEqual(f.calls,0)

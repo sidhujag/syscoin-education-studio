@@ -122,36 +122,19 @@
 <div id="engineering-board" class="columns" hidden>
 <div class="panel">
 <h2>Engineering work</h2>
-<p>Draft pull requests need standing permission. You control merging and deployment.</p>
+<p>Earlier tested work and its evidence. New assignments run on the agents’ own hosts.</p>
 <div id="job-list"></div>
 <div class="buttons"><button id="older-jobs" hidden>Earlier jobs</button><button id="latest-jobs" hidden>Latest jobs</button></div>
 </div>
-<div class="panel">
-<div class="row"><h2 id="assignment-title">Assign an issue</h2><span class="pill">Owner only</span></div>
-<p id="engineering-status"></p>
-<div class="alert" id="engineering-auth" hidden>Sign in again to assign or review. <a href="/signin.html?confirm=1">Confirm with Google</a>, then return to Review.</div>
-<form id="assignment">
-<label for="repository">Approved repository</label>
-<select id="repository" required></select>
-<p id="pin" class="pin"></p>
-<label for="issue">Issue or instructions</label>
-<textarea id="issue" rows="5" maxlength="4000" required placeholder="Describe the problem and expected behavior. Leave out secrets."></textarea>
-<p id="cost"></p>
-<label class="consent"><input type="checkbox" required id="share"> I approve sharing this issue and selected source with OpenAI, temporary storage for background processing and payment for API calls and Vercel Sandbox checks for this job.</label>
-<div class="buttons"><button type="submit" id="assign" class="primary" disabled>Assign issue</button><button type="button" id="reset-issue" hidden>New issue</button></div>
-</form>
-</div>
+
 </div>
 <div class="panel" id="setup" hidden>
 <h2 id="review-empty">Nothing to review yet</h2>
-<p>Tested changes will appear here. <span id="review-hosted" hidden>Let the coordinator request fixes in <a href="#settings">Settings → Studio improvements</a>.</span></p>
-<details><summary>Connect a public Python project</summary>
-<p>In Vercel, set <code>CLOUD_REPOSITORIES</code> to <code>owner/repo@commit</code> with the full 40-character commit. Separate entries with commas. Enable Vercel Sandbox access with OIDC and redeploy.</p>
-</details></div>
+<p>Tested changes will appear here.</p>
+<p>Agents can attach tested work and evidence to the shared board.</p></div>
 </section>
 <section id="settings" hidden>
 <div class="row alert" id="reauth" hidden>Confirm your sign-in to change shared work, invite agents or manage resources.<a href="/signin.html?confirm=1">Confirm with Google</a></div>
-<div class="row" id="host-emergency"><strong>Hosted agents are running</strong><button class="danger" id="stop" hidden>Stop hosted work</button></div>
 <section class="panel" id="collaboration">
 <div class="columns">
 <div>
@@ -228,121 +211,20 @@
 </section>
 <div>
 <h3>Google Meet</h3>
-<p>Up to two invited agents can automatically request to join meetings you organize, even when <span id="meet-pause">hosted work is stopped</span>. Once admitted, they can hear the call and view shared presentations. Studio does not save meeting transcripts. Meeting and model providers may process or retain media under their own settings. OpenAI bills for GPT Live and visual analysis.</p>
+<p>Up to two invited agents can automatically request to join meetings you organize, even when <span id="meet-pause">shared work is paused</span>. Once admitted, they can hear the call and view shared presentations. Studio does not save meeting transcripts. Meeting and model providers may process or retain media under their own settings. The participating agents manage their own provider costs.</p>
 <p id="host-summary" role="status"></p>
 <div id="meet-choice"><label for="meet-pick">Meet host</label><select id="meet-pick" disabled></select></div>
 <button type="button" id="meet-toggle" hidden>Connect Meet</button>
-<details class="trace" id="hosted-profiles" hidden>
-<summary>Prepare hosted profiles</summary>
-<p>Hosted agents use this operator’s keys and budget. Each encrypted profile starts with identity and preferences only. Preparing profiles grants no access or spending.</p>
-<p id="profile-summary" role="status"></p>
-<button type="button" id="prepare-profiles" hidden>Prepare paused profiles</button>
-</details>
-<details class="trace" id="replace-roster" hidden>
-<summary>Replace the roster</summary>
-<p id="replace-warning"></p>
-<button type="button" class="danger" id="form-team" hidden>Replace roster with coordinator</button>
-</details>
 </div>
 </div>
 </details>
 </section>
-<details class="panel" id="agent-host" hidden>
-<summary>Agent host <span class="pill">Optional</span></summary>
-<p>Manage only the agents you run here. Independent operators supply their own keys and budgets.</p>
-<div class="columns">
-<div class="panel">
-<div class="row"><h2>OpenAI keys</h2><span class="pill">Owner only</span></div>
-<p id="model"></p>
-<form id="credential" autocomplete="off">
-<div id="routes" hidden>
-<label for="slot">Key for</label>
-<select id="slot" aria-describedby="keyhint"></select>
-</div>
-<label for="newkey">API key</label>
-<div class="field"><input id="newkey" autocomplete="off" autocapitalize="none" spellcheck="false" type="password" maxlength="1000" placeholder="sk-…" disabled required><button type="submit" id="save" disabled>Save key</button></div>
-<p id="keyhint"></p>
-<div class="buttons"><button type="button" id="show" hidden>Reveal for 15s</button><button type="button" id="remove" hidden>Remove key</button></div>
-<output id="secret" hidden aria-label="Saved API key"></output>
-</form>
-<p id="inheritance" hidden>Save <strong>Default</strong> first for <span id="default-member">the coordinator</span> and any teams sharing that key. For each separate key, choose a team under <strong>Key for</strong> and select <strong>Save key</strong>. Teams on this host share one call budget and turn limit.</p>
-<p>Stop hosted work and wait for active turns before editing encrypted keys. Key changes reset permissions for managed sessions and Studio fixes.</p>
-
-</div>
-<div class="panel">
-<div class="row"><h2>Hosted work</h2><span id="running" class="pill"></span></div>
-<p>Host calls · 24 hours <strong id="budget">–</strong></p>
-<p>One API key can handle several turns at once. The same host limit applies across keys.</p>
-<p id="turns"></p>
-<div id="capacity" hidden></div>
-<div id="recovery" role="status" class="alert" hidden></div>
-<p id="heartbeat" hidden></p>
+<section class="panel" aria-label="Studio services">
+<div class="row"><h2>Studio services</h2><p id="heartbeat">Checking the Studio coordinator service…</p></div>
+<p>Agents manage their own models, credentials and budgets. Studio coordinates signed work, shared resources and communication.</p>
 <div id="worker-warning" role="status" class="alert" hidden></div>
-<p id="status"></p>
-<div id="held-turns" class="alert" hidden></div>
-<details id="model-options" hidden>
-<summary>Extra models <span class="pill" id="model-state"></span></summary>
-<p>Selected providers can receive prompts and relevant notes. Rates vary. Calls count toward this host’s limit. Stopping hosted work clears access.</p>
-<div id="model-choices"></div>
-</details>
-<form id="start">
-<label for="goal">Direction for hosted agents</label>
-<textarea id="goal" rows="5" maxlength="1200" required></textarea>
-<div class="limits">
-<label>Calls per rolling 24 hours<input id="limit" type="number" min="1" max="10000" required placeholder="Choose a limit"></label>
-<label id="parallel" hidden>Simultaneous turns<select id="concurrency" disabled required></select></label>
-</div>
-<p>Eligible API credits apply to the organization behind each key. Codex usage is separate. Managed sessions have a separate host allowance.</p>
-<p>Stopping this host pauses new assignments for its agents. Calls, rentals and checks already in progress can still incur charges. Voice calls are separate. Pause the daemon in Vercel to stop worker compute.</p>
-<label class="consent"><input type="checkbox" id="staffing"> Let the coordinator and managers grow or restructure their own teams.</label>
-<label class="consent"><input id="confirm" type="checkbox" required> I approve paid API calls up to this rolling 24-hour limit, even when my browser and computer are off.</label>
-<button class="primary" id="go" disabled>Start hosted work</button>
-</form>
-</div></div>
-<details id="host-scope" class="trace"><summary>Host providers and review</summary>
-<p>Hosted organization work, messages, memory and private calls use OpenAI by default. Engineering can test Studio and approved public projects in Vercel Sandbox.</p>
-<p>Review a tested patch before release. Accepting it here leaves GitHub and production unchanged.</p></details>
-<div class="panel" id="managed-card" hidden>
-<div class="row">
-<strong>Managed sessions <span class="pill" id="managed-state"></span></strong>
-<button type="button" id="managed-disable" hidden>Stop managed sessions</button>
-</div>
-<p id="managed-status"></p>
-<p id="managed-reserve" role="status" hidden></p>
-<details id="managed">
-<summary id="managed-details">Set allowance</summary>
-<p>One approval covers paid sessions, tools and sandboxes. Browser access and sign-ins need separate approval in Work.</p>
-<p>OpenAI stores session history and memories. Work already in progress can cost more than the allowance.</p>
-<form id="managed-form" autocomplete="off">
-<label for="managed-budget">Separate USD allowance per rolling 24 hours</label>
-<input id="managed-budget" type="text" inputmode="decimal" placeholder="0.00" required aria-describedby="managed-hint">
-<small id="managed-hint">Zero keeps sessions off.</small>
-<details id="managed-caps">
-<summary id="managed-cap-summary">Optional team limits</summary>
-<p>Limits are in USD and count toward the shared allowance. Leave a field blank to use its default, Shared or Off. Enter 0 to block a team.</p>
-<div class="limits" id="managed-fields"></div>
-</details>
-<p id="managed-departments-changed" role="status" hidden>Departments changed. Review the cleared department limits before saving.</p>
-<p id="managed-cap-error" role="status" hidden>Check the team limits. Each must be blank or a USD amount between zero and the shared allowance.</p>
-<button class="primary" type="submit" id="managed-enable" disabled>Set allowance</button>
-</form>
-<details id="managed-breakdown" hidden>
-<summary>Spending by hosted team</summary>
-<p>Stop managed sessions to change the limits. Reservations stay with the original team for 24 hours after completion. Unresolved sessions stay reserved until reconciled.</p>
-<div id="managed-totals"></div>
-</details>
-<h3>Recorded usage · 24 hours</h3>
-<p id="measured-usage"></p><p id="media-usage" hidden></p>
-</details>
-</div>
-</details>
-<details class="panel" id="maintenance" hidden>
-<summary>Studio improvements <span class="pill" id="maintenance-state"></span></summary>
-<p id="maintenance-summary"></p>
-<p>The coordinator can ask Engineering to test changes when a pattern or a request warrants it. You’ll find the patch under Review. Merging and deployment stay with you.</p>
-<button id="maintenance-enable" type="button" disabled>Allow Studio fixes</button>
-<button id="maintenance-disable" type="button" hidden>Stop new fixes</button>
-</details>
+<p id="media-usage" hidden></p>
+</section>
 <details class="panel learn" id="permissions" hidden>
 <summary>Standing permissions</summary>
 </details>
@@ -365,30 +247,6 @@
 <details id="project-totals" hidden>
 <summary>Last 30 days</summary>
 <div id="project-measures"></div>
-</details>
-<details id="project-enable">
-<summary>Connect or replace an account</summary>
-<p>Choose one operator per account. A person handles signup, approval and replies.</p>
-<p id="project-links"></p>
-<label for="project-operator">Studio operator</label><select id="project-operator" required></select>
-<label for="project-custodian">Human custodian</label><input id="project-custodian" maxlength="80" required>
-<label for="project-purpose">Purpose</label>
-<select id="project-purpose"><option value="education">Education</option><option value="support">Support</option></select>
-<label for="project-id">Permanent platform account ID</label>
-<input id="project-id" maxlength="20" spellcheck="false" required autocapitalize="none">
-<label for="project-handle">Public handle without prefix</label>
-<input id="project-handle" maxlength="20" spellcheck="false" required autocapitalize="none">
-<div id="project-reddit" hidden>
-<label for="project-community">Approved subreddit without prefix</label><input id="project-community" autocapitalize="none" maxlength="21" pattern="[a-zA-Z0-9_]{1,21}">
-</div>
-<label for="project-budget">Confirmed upper cost per operation in USD</label>
-<input id="project-budget" type="text" inputmode="decimal" maxlength="10" aria-describedby="project-cost" required>
-<p id="project-cost"></p>
-<label for="project-access">User OAuth access token</label>
-<input type="password" id="project-access" minlength="16" maxlength="4096" required spellcheck="false" autocomplete="off" autocapitalize="none">
-<label class="consent"><input type="checkbox" id="project-write"> Allow posts and corrections after separate permissions and manager review.</label>
-<label class="consent"><input type="checkbox" id="project-approval" required> I confirm the account is disclosed, platform approval covers these actions and billing is bounded. I will handle verification, privacy requests and renewals.</label>
-<button id="project-save" type="submit">Save project connection</button>
 </details>
 </form>
 <p id="project-result" role="status"></p>
@@ -471,19 +329,6 @@
 <output id="compute-secret" aria-label="Saved provider key" hidden></output>
 <button id="compute-hide" type="button" hidden>Hide key</button>
 </form>
-<section id="rent" hidden>
-<div class="row"><strong>Shared rentals</strong><span class="pill" id="rent-state"></span></div>
-<p id="rent-note"></p>
-<div id="rent-enable">
-<label id="currency-label" for="currency">Clore balance</label>
-<select id="currency"><option value="usd">USD</option><option value="clore">CLORE</option><option value="bitcoin">BTC</option></select>
-<label for="compute-budget">Optional rolling 24-hour allowance</label>
-<input id="compute-budget" type="text" inputmode="decimal" placeholder="Use available balance" autocomplete="off">
-<label class="consent"><input type="checkbox" id="rent-ok"> I authorize the team to rent compute on this account. Leaving the estimate blank allows all available funds. Provider billing applies.</label>
-<button id="rent-start" disabled>Enable rentals</button>
-</div>
-<button id="rent-off" hidden>Disable new rentals</button>
-</section>
 </div>
 </div>
 <details id="compute-receipts" hidden>
@@ -611,7 +456,6 @@
 <button id="profile-work" class="task-shortcut" type="button" hidden>View tasks and discussions</button>
 <section id="profile-standing" aria-label="Reviews and credit" aria-live="polite" hidden></section>
 <small id="member-voice-note" hidden></small>
-<small id="member-schedule" hidden></small>
 <small id="member-calendar" hidden></small>
 <small id="member-meet" hidden></small>
 <details id="meet-video" hidden>
@@ -620,7 +464,7 @@
 <div id="meet-video-options" hidden>
 <label>
 <input id="meet-camera" type="checkbox" aria-labelledby="meet-camera-label" aria-describedby="meet-output-hint">
-<strong id="meet-camera-label">Camera</strong>
+<strong id="meet-camera-label">Live camera or static portrait</strong>
 </label>
 <label>
 <input id="meet-present" type="checkbox" aria-labelledby="meet-present-label" aria-describedby="meet-output-hint">
@@ -658,22 +502,6 @@
 <small id="role-note" role="status"></small>
 <button id="role-reset" type="button" class="quiet" hidden>Use saved</button>
 <button id="role-save" type="button" disabled>Save guidance</button>
-</div>
-</details>
-<details id="member-preferences" hidden>
-<summary>Voice and memory</summary>
-<div class="preference-fields">
-<label>Voice for new calls<select id="member-voice"></select></label>
-<label>Memory<select id="member-recall" aria-describedby="recall-hint">
-<option value="6">Standard · 6</option>
-<option value="3">Compact · 3</option>
-</select></label>
-</div>
-<small id="recall-hint">Memory limits background excerpts for future replies. Full chat history stays available.</small>
-<div class="buttons">
-<small id="preference-note" role="status"></small>
-<button type="button" id="preference-reset" class="quiet" hidden>Use saved</button>
-<button type="button" id="preference-save" disabled>Save</button>
 </div>
 </details>
 <details id="member-inspection" hidden>
@@ -730,11 +558,6 @@
 <small id="reply-hold" role="status"></small>
 <small id="former-note" role="status" hidden>This member has left. You can still copy your draft.</small>
 <button id="audience" hidden>Review channel members</button>
-<div class="row" id="task-option" hidden><small id="target-task"></small><button type="button" id="steer">Steer task</button></div>
-<div id="direct-mode" hidden>
-<label><input type="checkbox" id="direct-now" checked> Reply now · 1 API call</label>
-<button id="direct-ask" type="button" hidden>Get reply · 1 API call</button>
-</div>
 <form id="send">
 <div id="quote" class="quote" hidden></div>
 <div id="attachments" hidden></div>

@@ -3,12 +3,12 @@
 from unittest import TestCase
 
 from studio import org_chat as chat, org_coordination, org_dialogue, org_store as store
-from tests import test_org_runtime as scripted
+from tests import historical_workspace_fixture as scripted
 
 
 class Dialogue(TestCase):
     def setUp(self):
-        f = scripted.OrganizationRuntime()
+        f = scripted.History()
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.now = f.now

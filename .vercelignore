@@ -44,7 +44,6 @@
 !/portal/learning.js
 !/portal/media.js
 !/portal/groups.js
-!/portal/access.js
 !/portal/ui.js
 !/portal/work.js
 !/portal/storyboard.js
@@ -61,14 +60,6 @@
 !/portal/stage.css
 !/portal/presence.js
 # Build inputs must already be safe for publication. The build selects exact keys.
-!/portal/motion
-/portal/motion/*
-!/portal/motion/p0[1-9]-listening.webm
-!/portal/motion/p0[1-9]-speaking.webm
-!/portal/motion/p0[1-9]-articulation.webm
-!/portal/motion/p1[0-6]-listening.webm
-!/portal/motion/p1[0-6]-speaking.webm
-!/portal/motion/p1[0-6]-articulation.webm
 !/portal/clips
 /portal/clips/*
 !/portal/clips/[a-z]*.webm

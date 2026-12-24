@@ -16,25 +16,24 @@ from unittest.mock import patch
 
 from studio import cloud_briefing, cloud_live_chat, cloud_live_screen, cloud_meet, cloud_voice, org_attendance as attendance
 from studio import org_meet_chat as queue, org_store as store
-from tests import test_org_runtime as scripted
-from tests.test_org_attendance import ACTOR, PEER, event
+from tests.signed_service_fixture import SignedServiceHistory
+from studio import agent_arrival_mail as mail
+from tests.meet_fixtures import event
 
 REQUEST="BRING ME INTO CONVO NOW!"
 
 
 class MeetQueue(TestCase):
     def setUp(self):
-        self.f=f=scripted.OrganizationRuntime()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-        self.enterContext(patch("time.time",side_effect=lambda:f.now))
-        self.service=SimpleNamespace(swarm=f.swarm,config=SimpleNamespace(deployment="local",model="fixture"),
-            vault=SimpleNamespace(metadata=lambda:dict(configured=True,revision=1)))
+        self.f=f=SignedServiceHistory(self)
+        self.actor,self.peer=f.actor,f.peer
+        self.service=f.service
 
     def db(self,write=False):
         return store.database(self.f.path,write=write)
 
-    def join(self,actor=ACTOR,*,invite=None):
+    def join(self,actor=None,*,invite=None):
+        actor=actor or self.actor
         if not invite:
             invite=event(actor,self.f.now)
             self.f.update("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
@@ -45,17 +44,19 @@ class MeetQueue(TestCase):
         cloud_voice.mark_live(self.service,invite.ticket,"live_"+invite.ticket)
         return invite
 
-    def ref(self,actor=ACTOR):
+    def ref(self,actor=None):
+        actor=actor or self.actor
         with self.db() as db:
             return attendance.view(db,actor,self.f.now)["reference"]
 
-    def send(self,actor=ACTOR,*,reference=None,body=REQUEST,**extra):
+    def send(self,actor=None,*,reference=None,body=REQUEST,**extra):
+        actor=actor or self.actor
         return self.f.owner_action("message",member_id=actor,body=body,
             meet_reference=self.ref(actor) if reference is None else reference,**extra)["event_id"]
 
-    def claim(self,visit,*,bot=None,deployment="local",revision=1):
+    def claim(self,visit,*,bot=None,deployment=None,revision=1):
         with self.db(True) as db:
-            return queue.claim(db,self.f.now,visit,bot or "bot_"+visit.actor,deployment,revision)
+            return queue.claim(db,self.f.now,visit,bot or "bot_"+visit.actor,deployment or self.service.config.deployment,revision)
 
     def current(self,visit,message):
         with self.db() as db:
@@ -78,7 +79,8 @@ class MeetQueue(TestCase):
         self.deliver(visit,report,text,sender=visit.actor)
         self.assertIsNone(self.claim(visit))
 
-    def deliveries(self,actor=ACTOR):
+    def deliveries(self,actor=None):
+        actor=actor or self.actor
         page=cloud_briefing.conversation(self.f.swarm,"dm:"+actor,None)
         return {m["id"]:m.get("meet_delivery") for m in page["items"]}
 
@@ -91,20 +93,20 @@ class MeetQueue(TestCase):
             self.assertIn("FROM studio_media",sql)
             return []
         self.service.pool=SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=media)))
-        def request(op,member=ACTOR,**data):
+        def request(op,member=self.actor,**data):
             result=cloud.Service.owner_action(self.service,op,data,member)
             self.assertEqual(result.status_code,200)
             return json.loads(result.body)
         visit=self.join()
-        fields=dict(member_id=ACTOR,body=REQUEST,request_id="owner-save",version=self.f.one(
+        fields=dict(member_id=self.actor,body=REQUEST,request_id="owner-save",version=self.f.one(
             "SELECT version FROM org_control")[0],meet_reference=request("messages")["meet"]["reference"])
         saved=request("message",**fields)
         message=saved["event_id"]
         def check(state):
-            for page in (request("messages"),request("conversation","dm:"+ACTOR)):
+            for page in (request("messages"),request("conversation","dm:"+self.actor)):
                 item,=page["items"]
                 self.assertEqual((item["id"],item["body"],item["meet_delivery"]),(message,REQUEST,state))
-        request("seen",thread="dm:"+ACTOR,through=message)
+        request("seen",thread="dm:"+self.actor,through=message)
         self.acknowledge(visit,message)
         check("pending")
         self.assertFalse(self.current(visit,message))
@@ -130,11 +132,13 @@ class MeetQueue(TestCase):
 
     def test_same_meet_other_member_cannot_claim_or_confirm(self):
         visit=self.join()
-        other=self.join(PEER)
-        stale=self.send(PEER,reference=self.ref())
+        other=self.join(self.peer)
+        with self.assertRaises(store.Conflict):
+            self.send(self.peer,reference=self.ref())
+        stale=self.f.owner_action("message",member_id=self.peer,body=REQUEST)["event_id"]
         message=self.send()
         self.assertIsNone(self.claim(other))
-        self.assertIsNone(self.claim(visit,bot="bot_"+PEER))
+        self.assertIsNone(self.claim(visit,bot="bot_"+self.peer))
         self.assertIsNone(self.claim(visit,deployment="new"))
         self.assertIsNone(self.claim(visit,revision=2))
         self.assertIsNone(self.claim(replace(visit,link=visit.link+"changed")))
@@ -143,14 +147,14 @@ class MeetQueue(TestCase):
         self.assertEqual(self.current(visit,message),("owner",REQUEST))
         self.acknowledge(other,message)
         self.acknowledge(other,stale)
-        self.assertEqual(self.deliveries(PEER),{stale:"missed"})
+        self.assertEqual(self.deliveries(self.peer),{stale:None})
         self.assertEqual(self.deliveries(),{message:"pending"})
         self.acknowledge(visit,message)
         self.assertEqual(self.deliveries(),{message:"received"})
 
     def test_mixed_request_and_ordinary_question_reach_only_the_bound_visit(self):
         visit=self.join()
-        unbound=self.f.owner_action("message",member_id=ACTOR,body=REQUEST)["event_id"]
+        unbound=self.f.owner_action("message",member_id=self.actor,body=REQUEST)["event_id"]
         mixed=REQUEST+" Keep the budget in this chat."
         question="When is our demo?"
         first=self.send(body=mixed)
@@ -164,26 +168,28 @@ class MeetQueue(TestCase):
             self.assertFalse(queue.pending(db,visit.ticket,self.f.now))
         self.assertIsNone(self.claim(visit))
 
-    def test_stale_visit_before_first_call_still_saves_the_dm(self):
-        message=self.send(reference="1"*20)
-        self.assertEqual(self.deliveries(),{message:"missed"})
+    def test_stale_visit_is_rejected_and_plain_dm_remains_available(self):
+        with self.assertRaises(store.Conflict):
+            self.send(reference="1"*20)
+        self.assertEqual(self.deliveries(),{})
+        message=self.f.owner_action("message",member_id=self.actor,body=REQUEST)["event_id"]
+        self.assertEqual(self.deliveries(),{message:None})
         self.assertIsNone(self.claim(self.join()))
 
-    def worker_answer(self,message,answer,**fields):
-        delivery=self.deliveries("coordinator")[message]
-        self.assertTrue(self.f.tick(after=2,meet_action="none",meet_status=False,other_answer="",
-                                    report=answer,**fields))
-        info=self.f.sent[-1]["meet"]
-        self.assertEqual(info["live_messages"],[dict(id=message,delivery=delivery)])
-        self.assertNotIn("call_on_owner_for",info)
-        self.assertNotIn("floor_requests",info)
-        schema=self.f.request.call_args.args[3]
-        self.assertNotIn("call_on_owner",schema["properties"]["meet_action"]["enum"])
+    def worker_answer(self,message,answer,*,during=None):
+        """A real external signature replies to exactly one captured private source."""
+        agent=self.f.team.agent
+        packet=mail.poll(agent,self.f.team.exchange)["result"]
+        msg,=[m for m in packet["messages"] if m["id"]==message]
+        if during:
+            during()
+        result=mail.deliver(agent,message,answer,self.f.team.exchange,source=msg["source"])["result"]
+        self.assertEqual(result["state"],"delivered")
         row=self.f.one("""SELECT e.body FROM org_events e JOIN org_chat_answers a ON a.report=e.id
                           WHERE a.message=?""",message)
         self.assertEqual(row[0],answer)
-        self.assertFalse(self.f.rows("SELECT 1 FROM org_events WHERE kind IN ('handoff','group')"))
-        self.assertEqual(self.f.usage()["calls"],1)
+        self.assertFalse(self.f.rows("SELECT 1 FROM org_turns"))
+        return result
 
     def test_a_text_answer_before_live_delivery_preserves_the_original_dm(self):
         visit=self.join("coordinator")
@@ -225,7 +231,7 @@ class MeetQueue(TestCase):
         message=self.send("coordinator",body=text)
         self.deliver(visit,message,text)
         answer="Our demo starts at 6 pm."
-        self.assertTrue(self.f.tick(after=2,meet_action="none",meet_status=True,other_answer=answer))
+        self.worker_answer(message,"I am connected. "+answer)
         body,=self.f.one("""SELECT e.body FROM org_events e JOIN org_chat_answers a ON a.report=e.id
                            WHERE a.message=?""",message)
         self.assertIn("connected",body)
@@ -245,28 +251,25 @@ class MeetQueue(TestCase):
         self.deliver(visit,first,text)
         question="Do you know the demo time?"
         second=self.send("coordinator",body=question)
-        answer="The Jade room. I haven't heard a time."
-        self.assertTrue(self.f.tick(after=2,meet_action="none",meet_status=False,meet_request=0,
-                                    other_answer="",report=answer))
-        context=self.f.sent[-1]
-        self.assertNotIn(spoken,str(context.get("recent_dialogue",[])))
-        self.assertEqual(context["meet"]["live_messages"],
-                         [dict(id=first,delivery="received"),dict(id=second,delivery="pending")])
-        page=cloud_briefing.conversation(self.f.swarm,"dm:coordinator",None)
-        reply,=[m for m in page["items"] if m["member_id"]=="coordinator"]
-        self.assertEqual(reply["body"],answer)
-        self.assertCountEqual(reply["answers"],[first,second])
+        packet=mail.poll(self.f.team.agent,self.f.team.exchange)["result"]
+        self.assertNotIn(spoken,str(packet))
+        self.assertEqual({m["id"] for m in packet["messages"]},{first,second})
+        self.worker_answer(first,"I only know my own local call context.")
+        self.worker_answer(second,"I have not heard a time.")
         self.deliver(visit,second,question)
-        self.deliver_reply(visit,first,answer)
+        for event,answer in ((first,"I only know my own local call context."),(second,"I have not heard a time.")):
+            report,=self.f.one("SELECT report FROM org_chat_answers WHERE message=?",event)
+            self.deliver(visit,report,answer,sender=visit.actor)
+        self.assertIsNone(self.claim(visit))
 
-    def test_reply_including_an_earlier_chat_only_question_stays_out_of_meet(self):
-        self.f.ask("coordinator","What is the private project nickname?")
+    def test_reply_to_earlier_chat_only_question_stays_out_of_meet(self):
+        previous=self.f.ask("coordinator","What is the private project nickname?")
         visit=self.join("coordinator")
         message=self.send("coordinator",body="What time is the demo?")
-        self.assertTrue(self.f.tick(after=2,meet_action="none",meet_status=False,meet_request=0,
-                                    other_answer="",report="Project Fox, 6 pm."))
-        self.assertEqual(self.f.one("SELECT count(*) FROM org_chat_answers")[0],2)
+        self.worker_answer(previous,"Project Fox.")
+        self.worker_answer(message,"6 pm.")
         self.deliver(visit,message,"What time is the demo?")
+        self.deliver_reply(visit,message,"6 pm.")
         self.assertIsNone(self.claim(visit))
 
     def test_a_follow_up_never_deletes_earlier_private_context(self):
@@ -281,9 +284,8 @@ class MeetQueue(TestCase):
 
     def test_unbound_dm_cannot_be_promoted_by_the_text_worker(self):
         visit=self.join("coordinator")
-        self.f.ask("coordinator","Call on me.")
-        self.assertTrue(self.f.tick(after=1,meet_action="none",meet_status=False))
-        self.assertNotIn("call_on_owner_for",self.f.sent[-1]["meet"])
+        message=self.f.ask("coordinator","Private owner question")
+        self.worker_answer(message,"Private reply")
         self.assertIsNone(self.claim(visit))
 
     def test_questions_quotes_negations_and_other_languages_are_data_in_order(self):
@@ -378,13 +380,13 @@ class MeetQueue(TestCase):
         visit=self.join()
         message=self.send()
         def act(intent):
-            cloud_voice.route(self.service,dict(action="meet",member=ACTOR,reference=self.ref(),intent=intent))
+            cloud_voice.route(self.service,dict(action="meet",member=self.actor,reference=self.ref(),intent=intent))
         act("leave")
         self.assertIsNone(self.claim(visit))
         cloud_voice.end(self.service,visit.ticket,departed=True)
         act("join")
         with self.db(True) as db:
-            newer=attendance.sync(db,{ACTOR:visit},self.f.now)[ACTOR]
+            newer=attendance.sync(db,{self.actor:visit},self.f.now)[self.actor]
         self.assertNotEqual(visit.ticket,newer.ticket)
         self.join(invite=newer)
         self.assertIsNone(self.claim(newer))
@@ -393,17 +395,14 @@ class MeetQueue(TestCase):
         self.acknowledge(visit,fresh)
         self.assertEqual(self.deliveries(),{message:"missed",fresh:"pending"})
 
-    def test_stopped_direct_dm_keeps_its_separate_private_reply(self):
-        visit=self.join()
-        self.f.owner_action("stop")
-        first=self.send(body="The demo changed to tomorrow.")
-        text="Please remind me which room it is in."
-        message=self.send(body=text,direct=True)
+    def test_retired_direct_model_flag_is_rejected_and_bound_dm_still_works(self):
+        visit=self.join("coordinator")
+        with self.assertRaises(ValueError):
+            self.send("coordinator",body="Retired direct mode",direct=True)
+        first=self.send("coordinator",body="The demo changed to tomorrow.")
         self.deliver(visit,first,"The demo changed to tomorrow.")
-        self.deliver(visit,message,text)
-        self.assertEqual(self.deliveries(),{first:"received",message:"received"})
-        self.assertEqual(tuple(self.f.one("SELECT message,turn_id FROM org_direct_replies")),(message,None))
-        self.assertEqual(self.f.one("SELECT enabled FROM org_control")[0],0)
+        self.worker_answer(first,"Confirmed.")
+        self.deliver_reply(visit,first,"Confirmed.")
         self.assertFalse(self.f.rows("SELECT 1 FROM org_turns"))
 
 
@@ -413,7 +412,7 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
         self.addCleanup(q.doCleanups)
         q.setUp()
         self.visit=q.join()
-        self.guide=cloud_live_chat.Guidance(q.service,self.visit,"bot_"+ACTOR,lambda:True,lambda:"")
+        self.guide=cloud_live_chat.Guidance(q.service,self.visit,"bot_"+self.q.actor,lambda:True,lambda:"")
         self.sent=[]
         self.frames=[]
 
@@ -468,7 +467,7 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
     async def test_actual_leave_after_claim_blocks_send(self):
         message=self.q.send(body="The slides are ready.")
         def leave():
-            cloud_voice.route(self.q.service,dict(action="meet",member=ACTOR,reference=self.q.ref(),intent="leave"))
+            cloud_voice.route(self.q.service,dict(action="meet",member=self.q.actor,reference=self.q.ref(),intent="leave"))
             return True
         self.guide.authorized=leave
         await self.pump()
@@ -477,7 +476,7 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
 
     async def test_private_reply_does_not_forward_history_or_dispatch_actions(self):
         previous="The earlier headcount was 185."
-        quoted=self.q.f.ask(ACTOR,previous)
+        quoted=self.q.f.ask(self.q.actor,previous)
         text="Please send the revised count to the team."
         message=self.q.send(body=text,reply_to=quoted)
         await self.pump()
@@ -493,9 +492,9 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
     def answer(self,message,text,*,isolated=False):
         from studio import org_chat,org_personal
         with self.q.db(True) as db:
-            report=store.event(db,self.q.f.now,ACTOR,"owner","Private reply",text,reply_to=message)
+            report=store.event(db,self.q.f.now,self.q.actor,"owner","Private reply",text,reply_to=message)
             owner=dict(id=message,kind="message",sender="owner",body="Which design?")
-            org_chat.answer(db,ACTOR,report,[owner])
+            org_chat.answer(db,self.q.actor,report,[owner])
             if isolated:
                 org_personal.isolate(db,report,dict(messages=[owner]))
             return report
@@ -525,7 +524,7 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
         self.assertNotIn("Isolated personal result",str(self.frames))
 
     async def test_chat_only_quote_does_not_enter_live_in_the_answer(self):
-        previous=self.q.f.ask(ACTOR,"The old badge is lilac.")
+        previous=self.q.f.ask(self.q.actor,"The old badge is lilac.")
         question=self.q.send(body="Remind me which color?",reply_to=previous)
         self.answer(question,"The old badge was lilac.")
         await self.pump()
@@ -596,7 +595,7 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
         message=self.q.send(body="🌿"*760+"Private tail")
         async def leave_after_first(key):
             if len(self.sent)==1:
-                cloud_voice.route(self.q.service,dict(action="meet",member=ACTOR,
+                cloud_voice.route(self.q.service,dict(action="meet",member=self.q.actor,
                     reference=self.q.ref(),intent="leave"))
             self.ack(key)
         await self.pump(leave_after_first)

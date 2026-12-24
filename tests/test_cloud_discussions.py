@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from studio import cloud, cloud_identity, org_chat, org_chat_cleanup, org_coordination, org_discussions
 from studio import org_groups, org_store as store
 from studio.org_discussions import Discussions
-from tests import test_cloud_direct as local
+from tests.neutral_portal_fixture import Projection
 
 ORIGIN = "https://studio.example.invalid"
 TOKEN = "b"*43
@@ -22,12 +22,12 @@ PEOPLE = ["coordinator","community","engineering","protocol"]
 
 class Discussion(TestCase):
     def setUp(self):
-        fixture=local.Direct()
+        fixture=Projection()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         self.now,self.path,self.service=fixture.now,fixture.path,fixture.s
         self.enterContext(patch("time.time",return_value=self.now))
-        self.service.config=SimpleNamespace(origin=ORIGIN,alias="",model="test-chat",workers=2)
+        self.service.config=SimpleNamespace(origin=ORIGIN,alias="",model="",workers=2,deployment="fixture")
         self.user=cloud_identity.Principal("owner@example.invalid","owner",self.now+900,0)
         self.service.identity=Mock()
         self.service.identity.validate.side_effect=lambda token:self.user if token==TOKEN else None

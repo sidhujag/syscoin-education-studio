@@ -51,30 +51,27 @@ class VoiceLoading(TestCase):
 
 
 class IdleWorker(TestCase):
-    def test_idle_scheduler_releases_last_failed_turn_before_shutdown(self):
-        stop = Event()
-        swarm = SimpleNamespace(org_shutdown=stop, db_path=None)
-        service = SimpleNamespace(swarm=swarm, config=SimpleNamespace(workers=1),
-                                  heartbeat=lambda: None)
-        seen = []
-        polls = []
-
+    def test_idle_service_scheduler_releases_failed_callback_without_replaying_it(self):
+        stop=Event()
+        swarm=SimpleNamespace(org_shutdown=stop,db_path=None)
+        service=SimpleNamespace(swarm=swarm,heartbeat=lambda:None)
+        seen,polls=[],[]
+        clock=[0]
         class Request:
             pass
 
-        def fail():
-            request = Request()
+        def fail(service):
+            request=Request()
             seen.append(ref(request))
-            raise RuntimeError("Synthetic turn failure")
+            raise RuntimeError("Synthetic service failure")
 
         class Pool(nullcontext):
-            def __init__(self, **kwargs):
+            def __init__(self,**kwargs):
                 super().__init__(self)
-
-            def submit(self, *args):
-                done = Future()
+            def submit(self,fn,*args):
+                done=Future()
                 try:
-                    fail()
+                    done.set_result(fn(*args))
                 except RuntimeError as error:
                     done.set_exception(error)
                 return done
@@ -82,23 +79,35 @@ class IdleWorker(TestCase):
         def poll(*args):
             gc.collect()
             polls.append(sum(request() is not None for request in seen))
-            if len(polls) == 3:
+            clock[0]+=1
+            if len(polls)==3:
                 stop.set()
 
-        for target, name, value in (
-            (cloud_daemon, "ThreadPoolExecutor", Pool),
-            (cloud_daemon, "_wait", poll),
-            (cloud_daemon, "_external", lambda *_: ()),
-            (cloud_daemon.org_store, "database", lambda *_: nullcontext(None)),
-            (cloud_daemon.org_store, "settings", lambda *_: dict(epoch=1, enabled=True)),
-            (cloud_daemon.org_runtime, "api_authorized", lambda *_: True),
-            (cloud_daemon.org_runtime, "_ready", lambda *_: not seen),
-            (cloud_daemon.org_capacity, "available", lambda *_: 1),
-            (cloud_daemon.cloud_source, "configure", lambda *a, **kw: True),
+        from studio import cloud_email_invites,cloud_mail,cloud_readings
+        for target,name,value in (
+            (cloud_daemon,"ThreadPoolExecutor",Pool),
+            (cloud_daemon,"_wait",poll),
+            (cloud_daemon,"_external",lambda *_:(fail,) if not seen else ()),
+            (cloud_daemon.org_store,"database",lambda *_:nullcontext(None)),
+            (cloud_daemon.time,"monotonic",lambda:clock[0]),
+            (cloud_mail,"pending",lambda *_:False),
+            (cloud_email_invites,"due",lambda *_:False),
+            (cloud_readings,"enabled",lambda:False),
         ):
-            self.enterContext(patch.object(target, name, value))
-        with self.assertLogs(cloud_daemon.LOG, level="ERROR") as logs:
-            cloud_daemon._schedule(service, 1, 30)
-        self.assertEqual(len(logs.records), 1)
-        self.assertEqual(len(seen), 1)
-        self.assertEqual(polls, [1, 0, 0])
+            self.enterContext(patch.object(target,name,value))
+        with self.assertLogs(cloud_daemon.LOG,level="ERROR") as logs:
+            cloud_daemon._schedule(service,1,30)
+        self.assertEqual(len(logs.records),1)
+        self.assertEqual(len(seen),1)
+        self.assertEqual(polls,[1,0,0])
+
+    def test_inflight_lane_is_not_reaped_or_duplicated(self):
+        running=Future()
+        done=Future()
+        done.set_result("finished")
+        cancelled=Future()
+        cancelled.cancel()
+        lanes={"active":running,"finished":done,"cancelled":cancelled}
+        cloud_daemon._reap(lanes)
+        self.assertEqual(lanes,{"active":running})
+        self.assertFalse(running.done())

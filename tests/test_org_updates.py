@@ -1,4 +1,5 @@
 """Signed exchanges in temporary blocks, plus an opt-in isolated PG integration."""
+from tests import seeded_roster
 import asyncio
 import os
 from unittest import IsolatedAsyncioTestCase, TestCase, skipUnless
@@ -8,8 +9,8 @@ from studio import agent_arrival, agent_arrival_mail as mail, agent_peers, agent
 from studio import cloud_updates, org_chat, org_peer_compute, org_store as store, org_updates, pg_workspace
 from tests import test_peer_compute as cpu, test_peer_hosts, test_peer_placement, test_peer_tasks
 from tests import test_peer_services
-from tests.test_assembly_journey import _Pool, _Workspace
-from tests.test_org_formation import current, place
+from tests.independent_fixtures import _Pool, _Workspace
+from tests.independent_fixtures import current, place
 from tests.test_peer_records import need, records
 
 
@@ -23,8 +24,7 @@ class Updates(TestCase):
         self.ada, self.bob, self.cam, self.dan = workers
         self.a, self.b, self.c, self.d = [agent_arrival.call(x,"status",{},p.exchange)["member"]
                                          for x in workers]
-        with patch.object(pg_workspace, "_bootstrap", return_value=p.path.read_bytes()):
-            self.pool = _Pool()
+        self.pool = _Pool(workspace_image=p.path.read_bytes())
         self.addCleanup(self.pool.db.close)
         self.ws = p.path = p.service.swarm.db_path = _Workspace(self.pool)
         self.publish = self.enterContext(patch.object(cloud_updates, "publish"))
@@ -321,7 +321,7 @@ class SignedServiceUpdates(TestCase):
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires the disposable loopback PostgreSQL fixture.")
 class Postgres(IsolatedAsyncioTestCase):
-    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
+    @seeded_roster.workspace()
     async def test_transaction_bound_dm_reaches_only_owner_and_recipient(self):
         from tests.pg_fixture import pg_pool
         from tests.test_cloud_updates import get, service

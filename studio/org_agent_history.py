@@ -3,7 +3,7 @@ from functools import lru_cache
 from itertools import islice
 
 from . import agent_history, org_chat, org_chat_cleanup, org_continuity, org_dialogue, org_group_sources
-from . import org_peer_access, org_peer_dialogue as dialogue, org_people, org_primary, org_review_links
+from . import org_peer_access, org_peer_dialogue as dialogue, org_people, org_review_links
 from . import org_store as store, org_task_threads
 from .agent_store import digest, encode
 
@@ -16,12 +16,6 @@ def _placement(db, now, actor):
             # Scope checks the active seat, blind reading and effective sharing
             # switch, including legacy workspaces where this still follows Start.
             org_peer_access.Scope(db, now, actor)
-            approval = org_primary._approval(db)
-            if approval:
-                epoch = approval["epoch"]
-                pref = org_primary._saved(db, epoch, actor, org_primary.scored(db, epoch, actor, now))
-                if pref and pref["context"] == "current":
-                    raise store.Conflict("This turn uses only current messages.")
             return row["placed"]
     raise store.Conflict("A current independent placement is required.")
 

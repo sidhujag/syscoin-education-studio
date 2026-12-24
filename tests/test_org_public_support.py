@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from studio import cloud_public as worker, org_cases, org_grants, org_public as ledger
 from studio import org_public_support as support, org_social, org_store as store
-from tests import test_org_public as project, test_org_runtime as scripted
+from tests import test_org_public as project, historical_workspace_fixture as scripted
 from tests.test_org_social import Reply, TOKEN, X_ME, post, mentions, comment, listing
 
 
@@ -20,17 +20,17 @@ FEEDBACK="https://x.com/PublicReader/status/815"
 class Support(unittest.TestCase):
     connect=project.Public.connect
     ready=project.Public.ready
-    tick=project.Public.tick
+    record_mentions=project.Public.record_mentions
     view=project.Public.view
     calls=project.Public.calls
 
     def setUp(self):
-        f=self.f=scripted.OrganizationRuntime()
+        f=self.f=scripted.History()
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.enterContext(patch.dict(os.environ,{"STUDIO_REDDIT_CONTACT":"StudioMember"}))
         self.http=self.enterContext(patch.object(org_social,"HTTPSConnection")).return_value
-        self.enterContext(patch.object(worker,"_key",return_value=TOKEN))
+        f.update("UPDATE org_control SET enabled=1")  # Prior historical scope for pure receipt replay only.
         self.enterContext(patch("time.time",side_effect=lambda:f.now))
         self.s=SimpleNamespace(swarm=f.swarm)
         self.addCleanup(lambda:self.assertEqual(self.calls(),[]))
@@ -48,7 +48,7 @@ class Support(unittest.TestCase):
         self.permission=self.grant()
         self.ready(writable=False,purpose="support")
         items=[post(501+i,at=self.f.now,text=text) for i,text in enumerate(questions or [QUESTION])]
-        self.assertTrue(self.tick(X_ME,mentions(*items)))
+        self.record_mentions(mentions(*items))
 
     def restart(self):
         self.f.restart()
@@ -74,108 +74,9 @@ class Support(unittest.TestCase):
         q,=self.view()["questions"]
         return worker.edit(self.s,dict(action=action,case_id=q["case_id"],revision=q["revision"],**data))
 
-    def test_x_real_turn_zero_writes_and_owner_followup(self):
-        self.intake()
-        f=self.f
-        self.restart()
-        f.ask("community","Draft this support answer. Separately, when will you follow up?")
-        claim="I posted the response and resolved it."
-        self.assertTrue(f.tick(after=5,support_answer=dict(case_id=1,revision=1,answer=ANSWER),
-            report=claim,memory=claim,team_lesson=claim,messages=[scripted.mail("engineering",claim)],
-            other_answer="I will check tomorrow."))
-        c,=f.sent
-        self.assertEqual(c["you"]["id"],"community")
-        brief,=c["support_questions"]
-        self.assertEqual((brief["case_id"],brief["revision"],brief["source"],brief["language"]),(1,1,SOURCE,"en"))
-        self.assertNotIn("project_accounts",c)
-        self.assertFalse(f.rows("SELECT id FROM org_events WHERE body=?",claim))
-        self.assertFalse(f.rows("SELECT id FROM org_notes WHERE body=?",claim))
-        report=f.one("SELECT body FROM org_events WHERE title='Project account'")[0]
-        self.assertIn("Nothing was sent.",report)
-        self.assertIn("I will check tomorrow.",report)
-        self.restart()
-        v=self.view()
-        q,=v["questions"]
-        self.assertEqual((q["status"],q["revision"],q["drafter"],q["draft"]),("drafted",2,"community",ANSWER+" "+SOURCE))
-        self.assertEqual(v["posts"],[])
-        self.assertEqual(v["accounts"][0]["outcomes"]["answered"],0)
-        self.assertEqual([r[0] for r in f.rows("SELECT action FROM org_grant_claims")],["social_read"]*2)
-        for private in ("PublicReader","CaseOrchid",TOKEN):
-            self.assertNotIn(private,str((c,v)))
-        self.assertNotIn("support_questions",self.packet())
-        self.assertIsInstance(self.answer(c),store.Held)
 
-    def test_reddit_checked_top_level_comment_spanish(self):
-        self.grant("reddit")
-        self.ready("reddit",writable=False,purpose="support")
-        at=self.f.now+1
-        self.f.now=at
-        article=listing(other=[{"kind":"t3","data":dict(name="t3_example",author_fullname="t2_acct123",
-            subreddit_type="public",is_self=True,subreddit="Syscoin")}])
-        base=dict(created_utc=at,parent_id="t3_example",link_id="t3_example")
-        visible=listing(comment("abc",**base,body="Orquídea. ¿Cuál es el ID de cadena de Tanenbaum?"),
-            comment("def",**base,subreddit_type="private",body="What is NEVM?"),
-            comment("ghi",**base,author="StudioMember",body="What is NEVM?"),
-            comment("jkl",**dict(base,parent_id="t1_abc"),body="What is NEVM?"))
-        self.http.getresponse.side_effect=[Reply([article,visible])]
-        with store.database(self.f.path,write=True) as db:
-            a=ledger.account(db,"reddit")
-            items=org_social.discussion(a,TOKEN,"t3_example",at-1)
-            self.assertEqual(ledger.collect(db,a,items,at),1)
-        self.f.ask("community","Prepare the answer for review.")
-        text="La red de pruebas NEVM de Tanenbaum usa el ID de cadena 5700."
-        self.assertTrue(self.f.tick(after=5,support_answer=dict(case_id=1,revision=1,answer=text)))
-        c,=self.f.sent
-        brief,=c["support_questions"]
-        self.assertEqual(brief["language"],"es")
-        base="https://www.reddit.com/r/syscoin/comments/example/_/"
-        q,=self.view()["questions"]
-        self.assertEqual((q["url"],q["draft"]),(base+"abc/",text+" "+SOURCE))
-        for private in ("Orquídea","Reader_1",TOKEN):
-            self.assertNotIn(private,str((c,q)))
-        with self.assertRaises(ValueError):
-            self.human("verify_answer",approved=True,observed=q["draft"],reply_url=base.replace("example","other")+"ack/")
-        self.human("verify_answer",approved=True,observed=q["draft"],reply_url=base+"reply/")
-        self.human("confirm",approved=True,evidence=base+"ack/")
-        self.assertEqual(self.view()["accounts"][0]["outcomes"]["requester_confirmed"],1)
 
-    def test_autonomous_private_safe_offer_and_authority_recheck(self):
-        self.intake()
-        self.restart()
-        f=self.f
-        self.assertTrue(f.tick(after=5))
-        self.assertEqual(f.sent[0]["you"]["id"],"marketing")
-        self.assertNotIn("support_questions",f.sent[0])
-        context=self.packet()
-        self.assertEqual(len(context["support_questions"]),1)
-        for member in ("coordinator","marketing","engineering"):
-            self.assertNotIn("support_questions",self.packet(member))
-            self.assertIsInstance(self.answer(context,actor=member),store.Held)
-        for mode in ("group_request","huddle","simulation","voice_request","voice_followup","reading_project"):
-            self.assertNotIn("support_questions",self.packet(**{mode:{}}))
-        def revoke():
-            with store.database(f.path,write=True) as db:
-                org_grants.manage(db,f.now,dict(action="revoke",**self.permission),[])
-        self.assertTrue(f.tick(after=5,during=revoke,support_answer=dict(case_id=1,revision=1,answer=ANSWER)))
-        self.assertEqual(f.sent[-1]["you"]["id"],"community")
-        self.assertTrue(f.sent[-1]["support_questions"])
-        self.assertFalse(f.rows("SELECT id FROM org_events WHERE member_id='owner'"))
-        self.assertFalse(self.view()["questions"][0]["draft"])
-        self.grant()
-        self.restart()
-        self.assertNotIn("support_questions",self.packet())
-        self.assertIsInstance(self.answer(context),store.Held)
 
-    def test_auto_draft_needs_no_owner_intervention(self):
-        self.intake()
-        f=self.f
-        self.assertTrue(f.tick(after=5))  # Operation receipt to the connected operator.
-        self.restart()
-        self.assertTrue(f.tick(after=5,support_answer=dict(case_id=1,revision=1,answer=ANSWER)))
-        self.assertEqual([c["you"]["id"] for c in f.sent],["marketing","community"])
-        self.assertFalse(f.rows("SELECT id FROM org_events WHERE member_id='owner'"))
-        self.assertEqual(self.view()["questions"][0]["draft"],ANSWER+" "+SOURCE)
-        self.assertEqual(self.view()["accounts"][0]["outcomes"]["accepted"],0)
 
     def test_no_indirect_contacts_or_unrelated_answers(self):
         self.intake(QUESTION,"@StudioMember Which network is Sami's private wallet using?",
@@ -211,14 +112,14 @@ class Support(unittest.TestCase):
         self.f.update("UPDATE org_control SET enabled=1")
         self.restart()
         self.connect(rev=2,writable=False,purpose="support")
-        self.assertTrue(self.tick(X_ME))
+        self.f.update("UPDATE org_public_accounts SET state='ready',checked=? WHERE provider='x'",self.f.now)
         self.assertNotIn("support_questions",self.packet())
         self.assertIsInstance(self.answer(c),store.Held)
 
     def test_duplicate_reobserved_question_and_stop_signal(self):
         self.intake(QUESTION,QUESTION)
         c=self.packet()
-        at=self.f.now-1
+        at=self.f.now
         def seen(*texts):
             with store.database(self.f.path,write=True) as db:
                 rows=[dict(id=str(501+i),text=t,at=at) for i,t in enumerate(texts)]
@@ -294,7 +195,7 @@ class Support(unittest.TestCase):
         def newer(first,count):
             self.f.now+=21605
             items=[post(first+i,at=self.f.now-i,text=QUESTION) for i in range(count)]
-            self.assertTrue(self.tick(X_ME,mentions(*items)))
+            self.record_mentions(mentions(*items))
             self.restart()
         newer(1001,22)
         pending=self.view()["questions"][0]
@@ -314,7 +215,7 @@ class Support(unittest.TestCase):
         self.assertNotIn(1,[q["case_id"] for q in self.view()["questions"]])
         with self.assertRaises(store.Conflict):worker.edit(self.s,ack)
         self.connect(rev=3,writable=False,purpose="support")
-        self.assertTrue(self.tick(X_ME))
+        self.f.update("UPDATE org_public_accounts SET state='ready',checked=? WHERE provider='x'",self.f.now)
         board=worker.edit(self.s,ack)
         self.assertEqual(board["accounts"][0]["outcomes"]["requester_confirmed"],1)
         self.assertTrue(next(q["confirmed"] for q in board["questions"] if q["case_id"]==1))
@@ -336,34 +237,6 @@ class Support(unittest.TestCase):
             self.assertEqual(support.classify(question,"StudioMember"),(subject,"en"))
             self.assertIn(support._DOCS+support._CARDS[subject][2],urls)
 
-    def test_exact_hosted_wire_schema_and_local_receipt(self):
-        import json
-        from studio import cloud_provider
-        from tests.test_cloud_provider import reply, response
-        self.intake()
-        self.f.ask("community","Prepare one local answer.")
-        self.f.swarm.org_api_request=cloud_provider.Provider(lambda:"offline-fixture")
-        result=dict(title="Answer",report="I already posted it.",focus="Check the source",
-            outlook="",memory="",signal="progress",revisit_minutes=60,messages=[],read="",
-            reference="",team_lesson="",other_answer="",
-            management=dict(action="",member_id="",rank="",role="",region="",reason=""),
-            project=dict(action="",id=0,title="",body="",status="",lead_id=""),
-            deliverable=dict(kind="",title="",body="",code="",fixture="",revision_of=0),
-            support_answer=dict(case_id=1,revision=1,answer=ANSWER))
-        with patch.object(cloud_provider,"HTTPSConnection") as connection:
-            http=connection.return_value
-            http.getresponse.return_value=reply(response(result))
-            self.assertTrue(self.f.tick(after=5))
-            http.request.assert_called_once()
-            data=json.loads(http.request.call_args.kwargs["body"])
-        wire=data["text"]["format"]["schema"]
-        self.assertIn("support_answer",wire["required"])
-        self.assertNotIn("public_post",wire["properties"])
-        self.assertIn("support_questions",str(data["input"]))
-        self.assertNotIn("PublicReader",str(data))
-        self.assertNotIn("CaseOrchid",str(data))
-        self.assertEqual(tuple(self.f.one("SELECT charged,input_tokens,output_tokens FROM org_turns")),(1,125,34))
-        self.assertEqual(self.view()["questions"][0]["draft"],ANSWER+" "+SOURCE)
 
     def test_pre_upgrade_feedback_cannot_be_reused_after_a_correction(self):
         self.intake()

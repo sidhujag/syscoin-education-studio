@@ -3,10 +3,10 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from tests import test_pg_dispatch as dispatch
-from tests.test_cloud_provider import reply, response
+from tests.independent_voice_pg_fixture import paired
+from tests.meet_fixtures import event
 from tests.test_org_semantic import Vectors
-from studio import (cloud_direct, cloud_provider, cloud_voice, org_episodes, org_knowledge,
+from studio import (cloud_meet, cloud_voice, org_episodes, org_knowledge,
                     org_semantic, org_store as store)
 
 
@@ -20,15 +20,16 @@ class Search(TestCase):
     query="When does the airport shuttle leave?"
 
     def setUp(self):
-        f=self.f=dispatch.SharedDispatch()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
+        self.f,self.route=paired(self)
+        f=self.f
         self.service=f.owner
         self.path=f.owner.swarm.db_path
         with store.database(self.path,write=True) as db:
-            self.note=store.remember(db,f.now-60,"owner","personal",store.member(db,self.actor),
+            self.note=store.remember(db,f.now-60,"owner","shared",store.member(db,self.actor),
                 "note","stronghit","Sale a las nueve.","Fixture")
-            store.remember(db,f.now-50,"owner","personal",store.member(db,"engineering"),
+            store.remember(db,f.now-55,"owner","personal",store.member(db,self.actor),
+                "note","stronghit","Own private phrase.","Fixture")
+            store.remember(db,f.now-50,"owner","personal",store.member(db,f.members["engineering"]),
                 "note","stronghit","Another member only.","Fixture")
         self.assertGreater(org_semantic.Index(Vectors()).update(self.path,limit=60),0)
         self.queries=[]
@@ -43,7 +44,7 @@ class Search(TestCase):
         self.queries.append((texts,query))
         # No checkout on the caller, and an independent connection can take
         # both locks immediately. A failed optional encode mustn't hide a wait.
-        if not getattr(self.f.pool.local,"connection",None):
+        if not getattr(self.service.pool.local,"connection",None):
             with self.f.worker.pool.connection() as pg:
                 row=pg.execute("""SELECT pg_try_advisory_xact_lock(
                     hashtext(current_schema()),hashtext('studio_controls'))""").fetchone()
@@ -58,17 +59,23 @@ class Search(TestCase):
         self.assertEqual(self.unlocked,[True])
 
     def open(self,room=""):
-        cloud_voice.reserve(self.service,self.actor,self.ticket,room=room)
+        if room:
+            invite=event(self.actor,self.f.now)
+            self.ticket=invite.ticket
+            with store.database(self.path,write=True) as db:
+                db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                    VALUES(?,'email','agentmail',?,?,'fixture',?)""",(self.actor,self.actor,invite.address,self.f.now))
+            cloud_voice.reserve(self.service,self.actor,self.ticket,room=invite.room,expiry=invite.end,invitation=invite)
+            cloud_meet._name(self.service,invite)
+            cloud_meet._bot(self.service,self.ticket,"synthetic")
+            cloud_voice.preflight(self.service,self.ticket,address=invite.address,admitted=True)
+        else:
+            cloud_voice.reserve(self.service,self.actor,self.ticket)
+            cloud_voice.preflight(self.service,self.ticket,admitted=True)
         cloud_voice.mark_live(self.service,self.ticket,"fixture")
 
     def ask(self,*tasks,meeting=False):
         return cloud_voice.process(self.service,self.ticket,dict(tools=list(tasks)),meeting=meeting)
-
-    def post(self,text,**extra):
-        saved=self.f.action("message",member_id=self.actor,body=text,version=1,direct=True,
-                            request_id="msg"+str(len(text)),**extra)
-        return dict(member_id=self.actor,event_id=saved["event_id"],model=self.f.config.model,
-                    version=1,confirm_spend=True)
 
     def test_live_search_uses_one_authorized_query(self):
         self.open()
@@ -76,6 +83,7 @@ class Search(TestCase):
         self.once()
         self.assertIn("nueve",str(result))
         self.assertNotIn("Another member",str(result))
+        self.assertNotIn("Own private phrase",str(result))
 
     def test_live_end_during_lookup_and_ended_ticket(self):
         self.open()
@@ -100,12 +108,15 @@ class Search(TestCase):
         with self.assertRaises(store.Conflict):
             self.ask(search(self.query))
         self.assertFalse(self.queries)
-        self.assertNotIn("nueve",str(self.ask(search(self.query),meeting=True)))
+        result=self.ask(search(self.query),meeting=True)
+        self.assertIn("nueve",str(result))
+        self.assertNotIn("Own private phrase",str(result))
+        self.assertNotIn("Another member",str(result))
         self.once()
 
-    def test_rotation_during_meet_search_still_accepts_the_final_meter_only(self):
+    def test_revocation_during_meet_search_still_accepts_the_final_meter_only(self):
         self.open("room")
-        self.during=lambda:self.f.action("save-key",value="sk-test-another-key-for-the-fixture",revision=1)
+        self.during=lambda:self.f.agents["coordinator"].voice(enabled=False)
         self.assertEqual(self.ask(search(self.query),meeting=True),dict(saved=0,events=[],leaving=True))
         cloud_voice.process(self.service,self.ticket,dict(seconds=7),meeting=True,terminal=True)
         self.assertEqual(self.f.rows(self.f.worker,"SELECT live_seconds,usage_final FROM org_calls"),[(7,1)])
@@ -130,72 +141,6 @@ class Search(TestCase):
         self.during=timeout
         self.assertIn("nueve",str(self.ask(search(self.query))))
         self.once()
-
-    def test_direct_rechecks_results_and_replay_does_not_repeat_lookup(self):
-        first=self.post("Original discussion only.")
-        ticket=self.post(self.query,reply_to=first["event_id"])
-        with patch.object(cloud_provider,"HTTPSConnection") as transport:
-            peer=transport.return_value
-            peer.getresponse.return_value=reply(response({"answer":"I checked."}))
-            for _ in range(2):
-                self.assertEqual(cloud_direct.reply(self.service,ticket)["state"],"answered")
-            peer.request.assert_called_once()
-            packet=json.loads(dispatch.turn_input(json.loads(peer.request.call_args.kwargs["body"])))
-            self.assertIn("nueve",str(packet["memory"]))
-            self.assertNotIn("Another member",str(packet))
-            self.assertIn("Original discussion",str(packet["messages"]))
-        self.once()
-
-    def test_direct_long_question_uses_same_search_as_packet(self):
-        body=(self.query+" Please check the morning trip."*10)
-        self.assertGreater(len(body),300)
-        self.query=body[:300].strip()
-        ticket=self.post(body)
-        with patch.object(cloud_provider,"HTTPSConnection") as transport:
-            peer=transport.return_value
-            peer.getresponse.return_value=reply(response({"answer":"I checked."}))
-            for _ in range(2):
-                self.assertEqual(cloud_direct.reply(self.service,ticket)["state"],"answered")
-            peer.request.assert_called_once()
-            packet=json.loads(dispatch.turn_input(json.loads(peer.request.call_args.kwargs["body"])))
-            self.assertIn("nueve",str(packet["memory"]))
-            self.assertNotIn("Another member",str(packet))
-            self.assertEqual(packet["messages"][0]["body"],body)
-        self.once()
-
-    def test_direct_private_suffix_prevents_remote_search(self):
-        body=self.query+" Please check the morning trip."*10
-        self.assertGreater(len(body),300)
-        ticket=self.post(body+" Keep this private please.")
-        with patch.object(cloud_provider,"HTTPSConnection") as transport:
-            peer=transport.return_value
-            peer.getresponse.return_value=reply(response({"answer":"I checked."}))
-            self.assertEqual(cloud_direct.reply(self.service,ticket)["state"],"answered")
-        self.assertFalse(self.queries)
-
-    def test_direct_newer_question_aborts_before_paid_turn(self):
-        ticket=self.post(self.query)
-        self.during=lambda:self.post("Who is driving?")
-        with self.assertRaises(store.Conflict):
-            cloud_direct.reply(self.service,ticket)
-        self.once()
-        self.assertFalse(self.f.calls)
-        self.assertFalse(self.f.rows(self.f.worker,"SELECT id FROM org_turns"))
-
-    def test_direct_withdrawal_during_answer_rechecks_same_vector(self):
-        ticket=self.post(self.query)
-        def complete():
-            self.withdraw()
-            return reply(response({"answer":"Earlier instructions."}))
-        with patch.object(cloud_provider,"HTTPSConnection") as transport:
-            peer=transport.return_value
-            peer.getresponse.side_effect=complete
-            self.assertEqual(cloud_direct.reply(self.service,ticket)["state"],"unconfirmed")
-            peer.request.assert_called_once()
-            self.assertIn("nueve",str(peer.request.call_args.kwargs["body"]))
-        self.once()
-        self.assertFalse(self.f.rows(self.f.worker,"SELECT * FROM org_chat_answers"))
-        self.assertEqual(self.f.rows(self.f.worker,"SELECT charged FROM org_turns"),[(1,)])
 
     def test_episode_rows_and_prior_questions_never_reach_the_worker(self):
         vector=Vectors().encode([self.query],query=True)[0]

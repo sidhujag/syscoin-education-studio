@@ -4,7 +4,7 @@ from dataclasses import replace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_apps, app_native, org_apps, org_clean_start, org_store as store
+from studio import agent_apps, app_native, org_apps, org_store as store
 from tests import test_studio_apps
 
 
@@ -151,16 +151,6 @@ class NativeApps(TestCase):
         self.assertFalse(self.client.changes())
         self.assertRaises(ValueError, self.client.acknowledge, first)
 
-    def test_formation_keeps_preferences_but_never_a_follow_with_no_source(self):
-        self.owner("preferences", pinned=True, subscribed=True)
-        self.change(subscribed=True)
-        with self.p.db() as db:
-            image = org_clean_start.build(db, self.p.now)
-        with closing(store.connect(":memory:")) as db:
-            db.deserialize(image)
-            rows = list(db.execute("SELECT actor,enabled,pinned,subscribed FROM org_app_preferences"))
-            self.assertEqual(list(map(tuple, rows)), [("owner", 1, 1, 0)])
-            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_app_follows'").fetchone())
 
     def test_missing_native_receipt_is_a_snapshot_until_exact_request_commits(self):
         key = agent_apps.request_id()

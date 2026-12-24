@@ -5,7 +5,7 @@ from unittest.mock import patch
 from studio import guide_sources, org_economy, org_experiments, org_guides, org_knowledge
 from studio import org_learning as studies, org_lineage, org_store as store
 from tests import test_org_economy as economy, test_org_experiments as agents
-from tests import test_org_guides as guides, test_org_learning as fixtures
+from tests import independent_fixtures as guides, test_org_learning as fixtures
 
 
 class GuideMethods(TestCase):

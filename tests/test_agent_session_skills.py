@@ -10,6 +10,7 @@ from unittest.mock import patch
 from studio import agent_session_skills as skills, agent_tools, agent_wasm, org_store
 from studio.agent import Agent
 from tests.test_agent_tools import NOW, TRAIN, copy_tool, module
+from tests import seeded_roster
 
 
 def echo(kind="string", sample="private demonstration", **updates):
@@ -144,7 +145,7 @@ class Personal(TestCase):
 
     def test_studio_registry_never_enters_the_private_inventory(self):
         path = self.root/"studio"
-        org_store.init(path,NOW)
+        seeded_roster.init(path,NOW)
         with org_store.database(path,write=True) as db:
             receipt = agent_tools.synthesize(db,"coordinator","first field",TRAIN,
                                               objective="example",request_id="learn",now=NOW)

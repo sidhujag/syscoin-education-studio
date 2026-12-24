@@ -1,5 +1,7 @@
 # Engineering profiles and optional GitHub drafts
 
+> Historical prototype diagnostic, not an active Studio executor. Earlier automatic model-driven pathways and centrally paid actions can be reproduced from an isolated checkout of `b949c378b9b1ed57fa40874834427c67d76d21ba`. The current release uses independent signed agents and explicit resource approvals.
+
 Configure approved public repository pins in `CLOUD_REPOSITORIES`. The default runner uses Python's standard library. Changing a pin, test profile, module or snapshot cancels earlier queued work on that target. The old assignment retains its original commit for review. A new assignment requires the new registration. The worker can continue other work after a restart.
 
 ## Native checks

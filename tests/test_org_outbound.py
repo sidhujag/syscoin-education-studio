@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 from studio import org_correspondence
 from studio import org_inboxes as inbox, org_mail as mail, org_outbound as outbound, org_store as store
+from tests import seeded_roster
 
 
 NOW = 1_800_000_000
@@ -36,7 +37,7 @@ class Outbound(TestCase):
         self.enterContext(patch("socket.getaddrinfo", side_effect=AssertionError("Offline only")))
         self.enterContext(patch.object(mail, "HTTPSConnection", side_effect=self.client))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "test.sqlite"
-        store.init(self.path, NOW-10)
+        seeded_roster.init(self.path, NOW-10)
         with store.database(self.path, write=True) as db:
             db.execute("INSERT INTO org_mail_pool VALUES('agentmail', 1, 1, 0)")
             db.execute("""INSERT INTO org_accounts(member_id, channel, provider, account_id, handle, key_ref)

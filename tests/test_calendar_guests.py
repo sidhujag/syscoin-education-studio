@@ -9,7 +9,7 @@ from studio.agent import Agent
 from tests import test_cloud_email_invites as mail, test_independent_founder as founder
 from tests import test_invitation_reader as fixture, test_invite_orientation as letters
 from tests.test_agent_arrival import PROFILE
-from tests.test_org_formation import place
+from tests.independent_fixtures import place
 
 
 OWNER, GUEST = "coordinator", "reviewer@example.invalid"
@@ -199,7 +199,9 @@ class CalendarGuests(TestCase):
 
     def test_mixed_roster_keeps_only_original_mailbox_reply_authority(self):
         t = self.team
-        t.path.write_bytes(t.image("demo"))
+        # The mixed read is for historical deployed mailbox rows only.
+        from tests import seeded_roster
+        t.path.write_bytes(seeded_roster.image())
         with t.db(True) as db:
             mail.active(db, t.now)
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)

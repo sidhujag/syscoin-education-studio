@@ -5,6 +5,7 @@ from unittest import TestCase
 
 from studio import app_mail, app_native, cloud_learning, org_arrivals, org_correspondence as mail, org_store as store
 from tests import test_org_correspondence as fixture
+from tests import seeded_roster
 
 
 NOW, ACTOR = fixture.NOW, fixture.ACTOR
@@ -87,7 +88,7 @@ class MailApp(TestCase):
                 with self.assertRaises(ValueError):
                     cancel(ctx, dict(id=1,confirm=confirm))
             self.assertEqual(cancel(ctx, dict(id=1,confirm=True)).data, dict(id=1,status="cancelled"))
-        store.init(self.f.path, NOW+1)
+        seeded_roster.init(self.f.path, NOW+1)
         with self.f.write() as db:
             ctx = actor(db, now=NOW+1)
             original = cloud_learning.decide(db,NOW+1,dict(request_id=REQUEST,action="mail_cancel",id=1))
@@ -99,7 +100,7 @@ class MailApp(TestCase):
         self.assertFalse(self.f.adapter.posts)
         self.assertEqual(self.f.rows("SELECT outcome,spent_micros FROM org_grant_claims"), [("failed",0)])
 
-    def test_named_opt_in_withdrawn_during_final_check(self):
+    def test_historical_named_opt_in_withdrawn_during_checking(self):
         with self.f.write() as db:
             self.f.contact(db)
             self.f.issue(db,"email_send")
@@ -108,13 +109,13 @@ class MailApp(TestCase):
             self.assertEqual(preview.subject, "Requested information")
             receipt = mail.submit(db,who,context,choice,NOW,preview=preview)
             self.assertEqual(receipt, dict(id=1,status="queued"))
-        def withdraw():
-            with self.f.write() as db:
-                ctx = actor(db, now=NOW+1)
-                tool = tools(ctx)["withdraw"]
-                self.assertEqual(tool.handler(ctx,dict(id=1,confirm=True)).data, dict(id=1,status="withdrawn"))
-        self.f.adapter.before = withdraw
-        self.assertTrue(self.f.tick())
+        with self.f.write() as db:
+            db.execute("UPDATE org_mail_outbox SET status='checking' WHERE id=1")
+            ctx = actor(db, now=NOW+1)
+            tool = tools(ctx)["withdraw"]
+            self.assertEqual(tool.handler(ctx,dict(id=1,confirm=True)).data, dict(id=1,status="withdrawn"))
+        self.f.stop_historical()
+        self.assertFalse(self.f.tick())
         self.assertFalse(self.f.adapter.posts)
         with self.f.write() as db:
             ctx = actor(db, now=NOW+2)
@@ -192,13 +193,13 @@ class MailApp(TestCase):
             with self.assertRaises(ValueError):
                 mail.draft(db,who,context,choice,NOW)
 
-    def test_lost_ack_is_one_claim_and_no_resend(self):
+    def test_historical_lost_ack_is_one_claim_and_no_resend(self):
         with self.f.write() as db:
             self.f.issue(db,max_micros=7,limit_micros=7,included=False)
             who, context, choice = self.selected(db)
             preview = mail.draft(db,who,context,choice,NOW)
             mail.submit(db,who,context,choice,NOW+1,preview=preview)
-        store.init(self.f.path,NOW+2)
+        seeded_roster.init(self.f.path,NOW+2)
         with self.f.write() as db:
             self.assertEqual(mail.receipt(db,who,{},preview)["status"], "queued")
             self.assertIsNone(mail.receipt(db,who,{},replace(preview,text="A different body.")))
@@ -206,18 +207,20 @@ class MailApp(TestCase):
             self.assertIsInstance(mail.apply(db,who,context,dict(correspondence=choice),NOW+2), store.Held)
             with self.assertRaises(ValueError):
                 mail.submit(db,who,context,choice,NOW+2,preview=preview)
-        def lost():
-            raise TimeoutError()
-        self.f.adapter.after = lost
-        self.assertTrue(self.f.tick(NOW+3))
-        store.init(self.f.path,NOW+4)
+        with self.f.write() as db:
+            self.f.prior_attempt(db,1,started=NOW+3)
+        self.f.stop_historical()
+        self.assertFalse(self.f.tick(NOW+4))
+        self.assertTrue(self.f.tick(NOW+93))
+        seeded_roster.init(self.f.path,NOW+94)
         self.assertFalse(self.f.tick(NOW+4000))
-        self.assertEqual(len(self.f.adapter.posts), 1)
+        self.assertFalse(self.f.adapter.posts)
+        self.f.key.assert_not_called()
         self.assertEqual(self.f.rows("SELECT outcome,max_micros FROM org_grant_claims"), [("unknown",7)])
         with self.f.write() as db:
-            ctx = actor(db,now=NOW+5)
+            ctx = actor(db,now=NOW+95)
             self.assertEqual(tools(ctx)["status"].handler(ctx,{"id":1}).data["status"],"unknown")
-            current, = mail.turn(db,who,{},NOW+5)["mail_receipts"]
+            current, = mail.turn(db,who,{},NOW+95)["mail_receipts"]
             self.assertEqual(current["status"],"unknown")
             self.assertEqual(current, mail.receipt(db,who,{},preview))
             self.assertIsNone(mail.receipt(db,who,{"group_request":{}},preview))
@@ -269,16 +272,15 @@ class MailApp(TestCase):
             self.assertFalse(mail.installed(db))
             self.assertFalse(db.execute("SELECT 1 FROM org_grant_claims").fetchone())
 
-    def test_placement_changes_before_dispatch_never_transfer_mail(self):
+    def test_historical_placement_change_never_transfers_mail(self):
         with self.f.write() as db:
             self.f.issue(db)
             self.f.stage(db)
-        def replace_worker():
-            with self.f.write() as db:
-                org_arrivals.install(db)
-                db.execute("""INSERT INTO org_arrivals(state,member,reference,invite_hash,expires)
-                           VALUES('placed',?,'other','fixture',?)""",(ACTOR,NOW+300))
-        self.f.adapter.before = replace_worker
+        with self.f.write() as db:
+            org_arrivals.install(db)
+            db.execute("""INSERT INTO org_arrivals(state,member,reference,invite_hash,expires)
+                       VALUES('placed',?,'other','fixture',?)""",(ACTOR,NOW+300))
+        self.f.stop_historical()
         self.assertTrue(self.f.tick())
         self.assertFalse(self.f.adapter.posts)
         self.assertEqual(self.f.rows("SELECT status,subject,body FROM org_mail_outbox"), [("cancelled","","")])

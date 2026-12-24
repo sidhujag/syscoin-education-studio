@@ -3,7 +3,8 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_apps, agent_arrival, agent_cloud, agent_models, app_native, cloud_provider, org_apps
+from studio import agent_apps, agent_arrival, agent_cloud, agent_models, app_native, org_apps
+from tests import strict_schema
 from tests import test_studio_apps as fixtures
 
 
@@ -44,7 +45,7 @@ class Following(TestCase):
 
     def model(self, route, prompt, **options):
         packet, schema = json.loads(prompt), options["schema"]
-        cloud_provider._strict(schema)
+        strict_schema.check(schema)
         self.prompts.append(packet)
         self.options.append(schema["properties"]["action"]["enum"])
         action, text = self.steps.pop(0)

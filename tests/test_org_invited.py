@@ -7,6 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import cloud_calendar, cloud_meet, org_attendance, org_invited, org_store as store
+from tests import seeded_roster
 
 
 NOW=1800000000
@@ -38,7 +39,7 @@ class Invited(TestCase):
         for call in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
             self.enterContext(patch(call,side_effect=AssertionError("Offline only")))
         self.path=Path(self.enterContext(TemporaryDirectory()))/"workspace"
-        store.init(self.path,self.now)
+        seeded_roster.init(self.path,self.now)
         self.service=SimpleNamespace(swarm=SimpleNamespace(db_path=self.path),config=SimpleNamespace(owner=OWNER))
         self.calendar=object.__new__(cloud_calendar.Calendar)
         self.calendar.owner=OWNER
@@ -98,7 +99,7 @@ class Invited(TestCase):
         self.assertEqual(args["params"]["orderBy"],"startTime")
         self.assertNotIn(guest()["email"],str(args))
         self.now+=20
-        store.init(self.path,self.now)
+        seeded_roster.init(self.path,self.now)
         self.poll(event())
         self.assertEqual(self.offers(),[receipt])
 
@@ -244,7 +245,7 @@ class Invited(TestCase):
         original,=self.offers()
         self.assertEqual(original["title"],"Google Meet")
         self.now+=5
-        store.init(self.path,self.now)
+        seeded_roster.init(self.path,self.now)
         self.assertEqual(self.poll(event(summary=second)),visit)
         current,=self.offers()
         self.assertIsNone(self.check(original))
@@ -262,7 +263,7 @@ class Invited(TestCase):
                 self.poll(event(summary=initial))
                 old,=self.offers()
                 self.now+=5
-                store.init(self.path,self.now)
+                seeded_roster.init(self.path,self.now)
                 self.poll(event(summary=initial))
                 self.assertEqual(self.check(old),old)
                 self.poll(event(summary=changed))
@@ -298,7 +299,7 @@ class Invited(TestCase):
             else:
                 with self.assertRaises(store.Conflict):
                     self.poll(event(),during=lambda:setattr(self,"now",self.now+60))
-            store.init(self.path,self.now)
+            seeded_roster.init(self.path,self.now)
             self.assertFalse(self.offers())
             self.poll(event())
             self.assertIsNone(self.check(item))

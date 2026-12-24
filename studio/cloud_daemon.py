@@ -6,7 +6,7 @@ import signal
 import time
 
 from .cloud import configured_service
-from . import cloud_source, org_capacity, org_runtime, org_store
+from . import org_store
 
 LOG = logging.getLogger(__name__)
 
@@ -92,9 +92,6 @@ def _remote_run(service, interval, heartbeat):
 def run(service, *, interval=5, heartbeat=30):
     remote = _remote()
     swarm = service.swarm
-    if not hasattr(service,"org_pull"):
-        from . import cloud_github
-        service.org_pull = cloud_github.factory()
     if remote:
         return _remote_run(service,interval,heartbeat)
     index = _memory_index()
@@ -127,13 +124,11 @@ def _wait(stop, interval, workspace, revision):
 
 
 def _external(db,swarm,now):
-    """Reuse the scheduler snapshot. Idle installations need no extra connections."""
-    from . import cloud_operations, cloud_requests, cloud_public, org_requests
-    from . import cloud_correspondence, cloud_signup, org_correspondence
-    # Process interrupted reservations even after Stop. The worker rechecks
-    # authorizations under its own write lock and again at dispatch.
-    for ledger,worker in ((None,cloud_operations),(org_requests,cloud_requests),
-                          (org_correspondence,cloud_correspondence),(None,cloud_public),(None,cloud_signup)):
+    """Read queue hints for signed shared services and old receipt settlement."""
+    from . import cloud_operations, cloud_requests, org_requests, cloud_public, cloud_signup
+    from . import cloud_correspondence, org_correspondence
+    for ledger,worker in ((None,cloud_operations),(None,cloud_public),(None,cloud_signup),(org_requests,cloud_requests),
+                          (org_correspondence,cloud_correspondence)):
         try:
             if ledger is None:
                 due=worker.due(db,swarm,now)
@@ -145,136 +140,77 @@ def _external(db,swarm,now):
             LOG.error("%s check unavailable. Rechecking saved state.",worker.__name__)
 
 
-def _pollers(db, until, queues):
-    """Skip empty queues using the scheduler read. Each tick still checks its own lease."""
-    for queue in queues:
-        try:
-            if not queue.pending(db,until):
-                continue
-        except Exception:
-            # A failed hint must not suppress recovery or stall unrelated work.
-            LOG.error("%s queue check unavailable. Using the normal poll.",queue.__name__)
-        yield queue.tick
+def _reap(dispatchers):
+    """Drop terminal service futures even if their lane never becomes due again."""
+    for task, future in tuple(dispatchers.items()):
+        if future.done():
+            del dispatchers[task]
+            if not future.cancelled() and future.exception():
+                LOG.error("Dispatch unavailable. Existing reservations are preserved.")
 
 
 def _schedule(service, interval, heartbeat):
-    swarm = service.swarm
-    first, registered = True, None
-    stop = swarm.org_shutdown
-    active = set()
-    due = 0
-    maintenance = 0
-    from . import cloud_background, cloud_pull, cloud_rental, cloud_sessions, cloud_mail, cloud_servers, cloud_events, cloud_readings
-    queues = (cloud_sessions, cloud_background, cloud_mail)
-    if getattr(service,"org_pull",None) is not None:
-        queues += (cloud_pull,)
-    monitors = (cloud_rental.tick, cloud_servers.tick)
-    reader = getattr(service,"calendar_reader",None)
-    calendar = (reader.tick,) if reader is not None else ()
-    dispatchers = {}
-    # Leave space for public readings and all five external ledgers, even
-    # while regular model turns occupy every authorized organization slot.
-    extra = len(monitors)+len(queues)+len(calendar)+6
+    """Coordinate shared services. Independent agents own every model call."""
+    from . import cloud_mail, cloud_servers, cloud_readings, cloud_email_invites
+    swarm=service.swarm
+    stop=swarm.org_shutdown
+    due=maintenance=0
+    reader=getattr(service,"calendar_reader",None)
+    dispatchers={}
+    # Each service lane has at most one in-flight task. Server batches
+    # use a separate bounded pool so long computations cannot block polling.
     with (ThreadPoolExecutor(max_workers=8,thread_name_prefix="server-batch") as batches,
-          ThreadPoolExecutor(max_workers=service.config.workers+extra,thread_name_prefix="organization") as workers):
+          ThreadPoolExecutor(max_workers=8,thread_name_prefix="studio-services") as workers):
         while not stop.is_set():
             revision=None
             try:
-                for job in tuple(active):
-                    if job.done():
-                        active.remove(job)
-                        try:
-                            job.result()
-                        finally:
-                            # A failed Future retains the turn through its traceback.
-                            # The scheduler can sit idle here for hours.
-                            del job
-                pulse = time.monotonic() >= due
+                pulse=time.monotonic()>=due
                 if pulse:
                     service.heartbeat()
-                    due = time.monotonic()+heartbeat
-                scheduled = ()
-                polling = getattr(swarm,"org_server_capacity",None) and (pulse or time.monotonic()>=maintenance)
+                    due=time.monotonic()+heartbeat
+                polling=pulse or time.monotonic()>=maintenance
                 if polling:
                     maintenance=time.monotonic()+interval
+                    scheduled=[]
                     if pulse:
-                        scheduled = monitors + ((cloud_readings.tick,) if cloud_readings.enabled() else ())
-                free = service.config.workers-len(active)
-                # Don't start a second scheduler in the API. The transaction in
-                # process_one checks the latest plan again at claim and send.
-                if free or polling:
-                    # Read this *before* planning so a concurrent owner post can't fall between
-                    # the scheduling decision and the start of the watch.
-                    if free and interval>1 and hasattr(swarm.db_path,"revision"):
+                        if getattr(swarm,"org_server_capacity",None):
+                            scheduled.append(cloud_servers.tick)
+                        if reader is not None:
+                            scheduled.append(reader.tick)
+                        if cloud_readings.enabled():
+                            scheduled.append(cloud_readings.tick)
+                    if interval>1 and hasattr(swarm.db_path,"revision"):
                         try:
                             revision=swarm.db_path.revision()
                         except Exception:
-                            pass  # A hint failure does not prevent a normal scheduling attempt.
+                            pass
                     with org_store.database(swarm.db_path) as db:
-                        now = int(time.time())
-                        ctl = org_store.settings(db)
-                        enabled = org_runtime.api_authorized(db,swarm)
-                        configure = first or (enabled and registered != ctl["epoch"])
-                        ready = free and enabled and org_runtime._ready(db,ctl,now)
-                        if ready:
-                            free = min(free,org_capacity.available(db,now,service.config.workers))
-                        hints=cloud_events.ready(db,now) if free and enabled and getattr(swarm,"org_server_capacity",None) else {}
-                        # Standby revisions still heartbeat. Only the pinned worker
-                        # maintains a running team. Stop must still drain receipts.
-                        if ctl["enabled"] and not enabled:
-                            scheduled = ()
-                        elif polling:
-                            # Configuration can change the workspace after this read.
-                            # Otherwise include work coming due in the next interval.
-                            scheduled += (tuple(q.tick for q in queues) if configure else
-                                          tuple(_pollers(db,now+interval,queues)))
-                            scheduled += tuple(_external(db,swarm,now))
-                            from . import cloud_assembly, cloud_email_invites
-                            if cloud_assembly.due(db,service,now):
-                                scheduled += (cloud_assembly.tick,)
-                            if cloud_email_invites.due(db,service,now):
-                                scheduled += (cloud_email_invites.tick,)
-                    # Keep heartbeating while another deployment owns the workspace.
-                    # A fresh Start synchronizes before this worker dispatches a turn.
-                    if configure:
-                        first = False
-                        if cloud_source.configure(swarm, epoch=ctl["epoch"]) is None:
-                            ready = False
-                            hints = {}
-                        elif enabled:
-                            registered = ctl["epoch"]
-                    # A stopped team can still monitor Calendar. A running one
-                    # needs the current worker, including after a cold Start.
-                    if calendar and polling and pulse and (not ctl["enabled"] or (enabled and registered==ctl["epoch"])):
-                        scheduled += calendar
+                        now=int(time.time())
+                        scheduled.extend(_external(db,swarm,now))
+                        for task,check in ((cloud_mail.tick,lambda:cloud_mail.pending(db,swarm,now)),
+                                           (cloud_email_invites.tick,lambda:cloud_email_invites.due(db,service,now))):
+                            try:
+                                ready=check()
+                            except Exception:
+                                # The service's own worker rechecks its
+                                # approval. A failed hint cannot block other lanes.
+                                LOG.error("Service queue check unavailable. Using the normal poll.")
+                                ready=True
+                            if ready:
+                                scheduled.append(task)
+                    _reap(dispatchers)
                     for task in scheduled:
-                        prior=dispatchers.get(task)
-                        if stop.is_set() or prior and not prior.done():
+                        if stop.is_set() or task in dispatchers:
                             continue
-                        if prior and prior.exception():
-                            LOG.error("Dispatch unavailable. Existing reservations are preserved.")
-                        dispatchers[task]=workers.submit(task,service,batches) if task is cloud_servers.tick else workers.submit(task,service)
-                    for kind,key in hints.items():
-                        task=cloud_sessions.tick if kind==cloud_events.SESSION else cloud_background.tick
-                        prior=dispatchers.get(task)
-                        if not stop.is_set() and (not prior or prior.done() and not prior.exception()):
-                            dispatchers[task]=workers.submit(task,service,hint=key)
-                    if ready:
-                        for _ in range(free):
-                            if not stop.is_set():
-                                active.add(workers.submit(org_runtime.process_one,swarm))
-                    if not enabled:
-                        registered = None
-                        revision=None
+                        dispatchers[task]=(workers.submit(task,service,batches)
+                            if task is cloud_servers.tick else workers.submit(task,service))
             except Exception:
-                # No provider retries here. Persisted receipts and leases decide
-                # which turns remain eligible, including after a cold restart.
-                LOG.error("Studio could not advance pending work. Rechecking saved state.")
-            delay=min(interval,1 if active else interval)
+                LOG.error("Studio could not advance pending services. Rechecking saved state.")
+            delay=interval
             now=time.monotonic()
-            for scheduled in (maintenance,due):
-                if scheduled>now:
-                    delay=min(delay,scheduled-now)
+            for next_at in (maintenance,due):
+                if next_at>now:
+                    delay=min(delay,next_at-now)
             _wait(stop,delay,swarm.db_path,revision)
 
 
@@ -299,7 +235,7 @@ def main():
             try:
                 return run(service)
             except Exception:
-                raise SystemExit("External Studio worker unavailable. Check the worker, model and database session.") from None
+                raise SystemExit("External Studio worker unavailable. Check the worker, shared index and database session.") from None
         # Calendar and the separately authorized Meet host keep working
         # when the ordinary organization scheduler is stopped.
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="meet") as host:

@@ -6,12 +6,13 @@ from unittest import TestCase
 from studio import agent_tools as tools, org_skills as skills, org_store as store, org_tool_review
 from tests.test_agent_tools import NOW, TRAIN, BLIND
 from tests.test_org_skills import apply, PROPOSE
+from tests import seeded_roster
 
 
 class Signatures(TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "studio.db"
-        store.init(self.path, NOW)
+        seeded_roster.init(self.path, NOW)
         with self.write() as db:
             one = store.hire(db, NOW, store.member(db, "protocol"), "manager")
             two = store.hire(db, NOW, store.member(db, one), "manager")
@@ -236,7 +237,7 @@ class Signatures(TestCase):
                 tools.approve(db, actor, key, 1, now=NOW, reason="Reviewed")
             self.assertTrue(self.shared(db))
             db.execute("DROP TABLE org_tool_reviews")
-        store.init(self.path, NOW+1)
+        seeded_roster.init(self.path, NOW+1)
         with self.write() as db:
             self.assertFalse(self.shared(db))
             before = list(map(tuple,db.execute("SELECT * FROM agent_tool_runs ORDER BY ref")))

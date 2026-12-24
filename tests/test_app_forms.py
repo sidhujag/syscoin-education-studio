@@ -5,6 +5,7 @@ from unittest.mock import patch
 from studio import agent_apps, agent_arrival, agent_models, cloud_people, org_replies
 from studio.agent import Agent
 from tests import test_studio_apps as fixture
+from tests import seeded_roster
 
 
 _NAME = fixture.TOOL["name"]
@@ -344,14 +345,14 @@ class Forms(TestCase):
 
         folder = self.enterContext(TemporaryDirectory())
         path = Path(folder) / "human.db"
-        org_store.init(path, founder_only=True)
+        seeded_roster.init(path, founder_only=True)
         with org_store.database(path) as db:
             self.assertFalse(org_peer_access.installed(db, "org_arrival_signer"))
             entry = self.f.service.apps.read().items[self.app["app"]]
             access = SimpleNamespace(install=entry, authority=("owner", 1), permits=lambda _: True)
             tool = dict(fixture.TOOL, version=_VERSION, title="Book a desk", present=True)
             org_app_forms.offer(access, org_app_forms.signer(db, access), tool)
-        org_store.init(path, founder_only=True)
+        seeded_roster.init(path, founder_only=True)
         with org_store.database(path, write=True) as db:
             org_arrivals.install(db)
             again = dict(tool)

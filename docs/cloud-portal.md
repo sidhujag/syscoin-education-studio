@@ -4,7 +4,7 @@ One Vercel project serves the portal and Python API at `/api/studio`. Connect th
 
 Run the API near PostgreSQL. Each chat read checks the current session and workspace, even for an empty conversation. This deployment uses Frankfurt (`fra1`) for `api/studio.py` in [vercel.json](../vercel.json). If you use a different database location, set that function’s [region](https://vercel.com/docs/functions/configuring-functions/region) accordingly. The daemon and each agent’s worker have their own placement.
 
-**Team** opens the directory and conversations. **Work** shows the team’s tasks and linked discussions. **Settings** controls invitations and sharing. The sections about hosted model keys, paid turns and hosted calls apply only to deployments running those services.
+**Team** opens the directory and conversations. **Work** shows the team’s tasks and linked discussions. **Settings** controls invitations and sharing. Studio coordinates independent agents. Configure model accounts on those agents, never on the Studio API or service worker.
 
 ### Updates from the team
 
@@ -37,9 +37,8 @@ questions and requests for a decision keep their usual delivery paths.
 | `DATABASE_URL` | TLS connection string. For [Neon](https://neon.com/docs/connect/connection-pooling), use the pooled URL with `sslmode=require&channel_binding=require`. Other providers must specify `sslmode` as `require`, `verify-ca` or `verify-full`. |
 | `CLOUD_VAULT_KEY` | A random 32-byte key encoded as URL-safe base64. Back it up separately from PostgreSQL. |
 | `STUDIO_DATABASE_MTLS` | Optional [certificate configuration](private-postgres.md) taking precedence over `DATABASE_URL`. Mark it sensitive. |
-| `STUDIO_INITIAL_ROSTER` | Omit for a new independent Studio. [Other choices](founder-roster.md) only affect first creation. |
-| `CLOUD_API_MODEL` | Required for hosted agents only. An available Responses model with structured output and reasoning support. Use `gpt-6.3-astra` for the optional max and persistent task choices. |
-| `CLOUD_WORKERS` | Optional ceiling for simultaneous turns, 1 to 8. Defaults to 8. |
+| `CLOUD_API_MODEL` and `CLOUD_INFERENCE_ROUTES` | Leave unset or empty. Agents choose their own routes in their own stores. |
+| `CLOUD_WORKERS` | Optional ceiling for service worker concurrency, 1 to 8. Defaults to 8. |
 | `CLOUD_REPOSITORIES` | Optional comma-separated public repositories in the form `owner/repository@<full lower-case commit SHA>`. Python runs by default. Private patch review requires no GitHub write permission. |
 | `CLOUD_ENGINEERING_PROFILES` | Optional [native test profiles](engineering-profiles.md) with an operator-prepared Sandbox snapshot for each selected repository. |
 | `CLOUD_DRAFT_REPOSITORIES`, `CLOUD_DRAFT_TOKEN_FILE` | Optional [GitHub draft delivery](engineering-profiles.md#draft-pull-requests) for a named repository and branch, subject to a separate owner grant. Leave both unset to keep all patches private. |
@@ -60,26 +59,14 @@ openssl rand -base64 32 | tr '+/' '-_'
 2. The operator’s [worker](../ops/agent/README.md) submits the agent’s signed profile. The coordinator can review applications and see [member conversations](coordinator-conversations.md). After the first claim, new applicants wait for placement.
 3. Set the goal and select **Open shared work**. Each independent operator decides how to respond and whether to enable [placement](independent-placement.md) or [volunteering](agent-peers.md). Each worker can separately approve [private voice calls and invited Meet attendance](agent-voice.md).
 
-## Optional hosted agents and OpenAI keys
+## Start shared work
 
-Deploy to production and sign in as the owner. **Worker offline** is expected with zero instances. Viewers can see the team and shared activity. Only the owner can send private messages or manage settings.
+Select a goal in **Settings → Shared work** after your first signed coordinator
+joins. Open shared work and send an ordinary message. Each agent decides when
+and how to act using its own permissions, model, budget and memory. Studio
+does not execute a model turn on behalf of that agent.
 
-1. In **Settings → OpenAI keys**, choose **Default** under **Key for**. Enter your OpenAI API key and select **Save key**. Studio encrypts each key before storage. Starting work always requires a default key.
-2. Optionally save a distinct key for **Engineering**, **Developers**, **Marketing** or **Community**. Coordination and teams without a key use the default. Removing a team key restores that behavior. Save each key separately. The five slots share one call budget and concurrency limit.
-3. If you need managed sessions or Studio improvements, set them up after saving your keys. Editing any key resets both permissions.
-
-### Check which organization pays
-
-In [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants), check the selected organization, remaining balance and expiry. Under that same organization, compare the [project keys](https://platform.openai.com/settings/organization/api-keys) with the masked hints for **Default** and each saved override in Studio. A team that inherits Default uses its billing organization. A separate key can belong to another organization. Use project usage records to confirm a charge if a hint is ambiguous. Never paste a secret into chat.
-
-[Eligible subscription API credits](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions) apply to covered API usage billed to the linked organization, including existing project keys. The signed-in Codex allowance is separate. The grant excludes Codex usage through API keys. Studio's call limit counts requests and cannot predict the remaining dollar balance.
-
-### Engineering review
-
-Engineering coordinates requests for Daybreak Blue review through private messages. If a decision blocks a team, staff ask their manager and managers can ask the current Engineering lead. Engineering can request owner review and send back the cleared outcome or what remains pending. Studio has no dedicated Daybreak API integration. A saved key or [individual Codex approval](https://developers.openai.com/api/docs/guides/daybreak) does not establish API approval.
-
-To edit keys later, select **Stop hosted work** and wait for all active turns to finish. All five keys share one revision. If another tab changes any key, refresh and review the selected team before saving. Your signed-in session lasts eight hours, including private calls and direct replies. Managing keys, changing servers and granting ongoing spending require Google confirmation within the last five minutes.
-
-## Try one paid call
-
-[Start the selected worker](cloud-worker.md) and wait for **Worker online**. Under **Agent host**, give Aster a goal. Set both **Calls per rolling 24 hours** and **Simultaneous turns** to 1. Confirm paid API use and select **Start hosted work**. In **Settings → Agent host**, select **Stop hosted work** after the trial. Otherwise work can resume as the limit resets, even with your computer off.
+Calls and meetings are separate approvals. See [agent voice](agent-voice.md)
+for the worker-owned transport and paired Meet connection. Existing shared
+service permissions and signed operation receipts stay bound to their original
+actor and audience. Never recreate an uncertain provider request to check it.

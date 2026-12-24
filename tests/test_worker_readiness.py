@@ -75,7 +75,7 @@ class DatabaseReadiness(TestCase):
             return SimpleNamespace(fetchone=lambda: row)
         self.pg.execute.side_effect = execute
 
-    def heartbeat(self, age, *, deployment="dpl_expected", model="test-model", capacity=8, legacy=False):
+    def heartbeat(self, age, *, deployment="dpl_expected", model="", capacity=8, legacy=False):
         insert = ("INSERT INTO studio_presence VALUES(1,?,?,?,?)" if legacy else
                   "INSERT INTO studio_presence_workers VALUES(?,?,?,?)")
         self.db.execute(insert, (deployment,model,capacity,(self.now-timedelta(seconds=age)).isoformat()))
@@ -97,7 +97,7 @@ class DatabaseReadiness(TestCase):
         self.assertEqual(len(self.queries),2)
         self.assertEqual(self.queries[0], (True,"SET LOCAL statement_timeout = '4s'",()))
         self.assertTrue(self.queries[1][0])
-        self.assertEqual(self.queries[1][2], ("dpl_expected","test-model",8))
+        self.assertEqual(self.queries[1][2], ("dpl_expected","",8))
         self.assertTrue(self.queries[1][1].startswith("SELECT "))
         self.now += timedelta(microseconds=1)
         self.probe(1,"stale")
@@ -125,14 +125,21 @@ class DatabaseReadiness(TestCase):
         self.parse.side_effect = ValueError("private URL")
         self.probe(2,"unknown")
 
-    def test_independent_worker_without_hosted_model_still_matches_the_release(self):
+    def test_independent_worker_ignores_retired_environment_but_not_old_model_rows(self):
+        # A legacy row for this exact release/capacity is not a current
+        # coordination worker, even if its model matches an obsolete env value.
+        self.heartbeat(0, model=self.env["CLOUD_API_MODEL"])
+        self.probe(1, "different build")
+        self.heartbeat(0)
+        self.probe(0, "current")
+        self.env["CLOUD_API_MODEL"] = "invalid stale model"
+        self.probe(0, "current")
         self.env.pop("CLOUD_API_MODEL")
-        self.heartbeat(0, model="")
         self.probe(0, "current")
 
     def test_invalid_config_and_extra_arguments_never_connect(self):
         for key, value in (("VERCEL_ENV","preview"),("VERCEL_DEPLOYMENT_ID"," "),
-                           ("CLOUD_API_MODEL","bad model"),("CLOUD_WORKERS","9"),("CLOUD_WORKERS","0")):
+                           ("CLOUD_WORKERS","9"),("CLOUD_WORKERS","0")):
             with self.subTest(key=key),patch.dict(self.env,{key:value}):
                 self.probe(2,"unknown")
         self.probe(2,"unknown",("--database","private argument"))

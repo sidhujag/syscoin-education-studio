@@ -27,7 +27,7 @@ An existing monitor outside the worker can check PostgreSQL even when the portal
 python -B -m studio.worker_readiness --database
 ```
 
-Use the expected production values of `VERCEL_ENV`, `VERCEL_DEPLOYMENT_ID`, an empty `CLOUD_API_MODEL` and `CLOUD_WORKERS` (default 8). They identify the compatible presence record; the empty model is not an instruction to configure central inference. Supply `DATABASE_URL` through the monitor's private environment with the [same TLS requirements](cloud-portal.md#set-up-the-project) and a read-only role that can select from `studio_presence_workers` and `studio_presence`. Keep credentials out of arguments and logs. No owner login, vault key or provider key is needed.
+Use the expected production values of `VERCEL_ENV`, `VERCEL_DEPLOYMENT_ID` and `CLOUD_WORKERS` (default 8). They identify the compatible coordination worker’s presence record. Supply `DATABASE_URL` through the monitor's private environment with the [same TLS requirements](cloud-portal.md#set-up-the-project) and a read-only role that can select from `studio_presence_workers` and `studio_presence`. Keep credentials out of arguments and logs. No owner login, vault key or provider key is needed.
 
 | Output | Exit | Operator response |
 | --- | --- | --- |

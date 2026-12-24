@@ -39,11 +39,11 @@ def check(status, now):
 
 def _database(env):
     # Do not construct Service or Workspace. Both can initialize persistent state.
-    from . import model, org_capacity
+    from . import org_capacity
     deployment = env["VERCEL_DEPLOYMENT_ID"].strip()
-    expected = env.get("CLOUD_API_MODEL", "")
+    expected = ""  # Coordination-plane presence key, not model configuration.
     capacity = int(env.get("CLOUD_WORKERS", "8"))
-    if (env["VERCEL_ENV"] != "production" or not deployment or (expected and not model._MODEL_NAME.fullmatch(expected))
+    if (env["VERCEL_ENV"] != "production" or not deployment
             or not 1 <= capacity <= len(org_capacity.SLOTS)):
         return _NO_SAMPLE
 

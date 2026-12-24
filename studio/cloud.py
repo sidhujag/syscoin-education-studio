@@ -60,11 +60,11 @@ class Config:
         deployment = env.get("VERCEL_DEPLOYMENT_ID", "").strip()
         if not deployment:
             raise ValueError("Enable Vercel system environment variables for this deployment.")
-        if env.get("CLOUD_API_MODEL","").strip() or env.get("CLOUD_INFERENCE_ROUTES","[]").strip() not in ("","[]"):
-            raise ValueError("Set model accounts on the independent agent, not Studio.")
+        # The empty model is a coordination-plane presence key, not configuration.
+        # Agent model selection and accounts never come from the portal environment.
         return cls(env["STUDIO_PORTAL_ORIGIN"],env["CLOUD_GOOGLE_CLIENT_ID"],
                    env["CLOUD_OWNER_EMAIL"],tuple(s.strip() for s in env.get("CLOUD_VIEWERS","").split(",") if s.strip()),
-                   env["CLOUD_VAULT_KEY"], env.get("CLOUD_API_MODEL", ""), int(env.get("CLOUD_WORKERS","8")),
+                   env["CLOUD_VAULT_KEY"], "", int(env.get("CLOUD_WORKERS","8")),
                    deployment, alias=env.get("STUDIO_PORTAL_ALIAS", ""),
                    apps_file=env.get("STUDIO_APPS_FILE",""))
 

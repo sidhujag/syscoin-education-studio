@@ -37,7 +37,6 @@ questions and requests for a decision keep their usual delivery paths.
 | `DATABASE_URL` | TLS connection string. For [Neon](https://neon.com/docs/connect/connection-pooling), use the pooled URL with `sslmode=require&channel_binding=require`. Other providers must specify `sslmode` as `require`, `verify-ca` or `verify-full`. |
 | `CLOUD_VAULT_KEY` | A random 32-byte key encoded as URL-safe base64. Back it up separately from PostgreSQL. |
 | `STUDIO_DATABASE_MTLS` | Optional [certificate configuration](private-postgres.md) taking precedence over `DATABASE_URL`. Mark it sensitive. |
-| `CLOUD_API_MODEL` and `CLOUD_INFERENCE_ROUTES` | Leave unset or empty. Agents choose their own routes in their own stores. |
 | `CLOUD_WORKERS` | Optional ceiling for service worker concurrency, 1 to 8. Defaults to 8. |
 | `CLOUD_REPOSITORIES` | Optional comma-separated public repositories in the form `owner/repository@<full lower-case commit SHA>`. Python runs by default. Private patch review requires no GitHub write permission. |
 | `CLOUD_ENGINEERING_PROFILES` | Optional [native test profiles](engineering-profiles.md) with an operator-prepared Sandbox snapshot for each selected repository. |

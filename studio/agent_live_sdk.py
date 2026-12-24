@@ -892,6 +892,32 @@ def _dispatch(grant, config):
                 config["delivery"] = mood["feeling"]
 
 
+async def _claim_dispatch(grant,config,turn=None):
+    """Drain a local claim before any provider start can enter the wire."""
+    def admit():
+        if turn is not None:
+            from . import client_turn
+            client_turn.grant_current(turn)
+        _dispatch(grant,config)
+    pending=asyncio.create_task(asyncio.to_thread(admit))
+    try:
+        await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        from .agent_live_command import _finish
+        async def release():
+            # Only a successful return from this exact local claim proves
+            # ownership. No provider send has started on this canceled path.
+            # A failed/ambiguous claim can belong to a different invocation.
+            try:
+                await pending
+            except Exception:
+                return
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(grant.settle,{"refused":True},final=True)
+        await _finish(release())
+        raise
+
+
 async def run(grant,receive,send):
     """Serve one authenticated operation using decoded JSON. Never retry a paid start."""
     dispatched = rejected = False
@@ -909,11 +935,7 @@ async def run(grant,receive,send):
             transport=client_turn.worker_config(os.environ.get("ANAM_TURN"),grant=turn,ticket=grant.ticket) if turn is not None else None
             async def dispatch():
                 nonlocal dispatched
-                def admit():
-                    if turn is not None:
-                        client_turn.grant_current(turn)
-                    _dispatch(grant,config)
-                await asyncio.to_thread(admit)
+                await _claim_dispatch(grant,config,turn)
                 dispatched = True
             return await _avatar(grant,config,packet,names,receive,send,dispatch,transport=transport)
         if not meet:
@@ -922,16 +944,13 @@ async def run(grant,receive,send):
             transport=client_turn.worker_config(os.environ.get("ANAM_TURN"),grant=turn,ticket=grant.ticket)
             async def dispatch():
                 nonlocal dispatched
-                def admit():
-                    client_turn.grant_current(turn)
-                    _dispatch(grant,config)
-                await asyncio.to_thread(admit)
+                await _claim_dispatch(grant,config,turn)
                 dispatched=True
             return await _worker_audio(grant,config,packet,names,receive,send,dispatch,transport=transport)
         async with client_live.meeting_sdk(grant.api_key) as live:
             async with asyncio.timeout(10):
                 await grant.confirm(receive,send)
-                await asyncio.to_thread(_dispatch,grant,config)
+                await _claim_dispatch(grant,config)
                 dispatched = True
                 await live.send(dict(type="session.start",session=config))
                 first = await live.recv()

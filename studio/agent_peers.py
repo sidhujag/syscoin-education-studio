@@ -46,6 +46,7 @@ class Assignment(TypedDict):
 
 class Plan(TypedDict):
     placements: list[Assignment]
+    partial: NotRequired[Literal[True]]
 
 
 def _placement(view, plan, operation):

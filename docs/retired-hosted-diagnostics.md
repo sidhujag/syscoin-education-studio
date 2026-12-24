@@ -128,3 +128,11 @@ fixture-only reader projection; no hosted model is called. Their old
 creation/coalescing/keyword behavior tests are retired. Current owner history,
 attachment visibility and source withdrawal, signed shared task/brief reads,
 reader provenance and archived decision/brief receipts remain covered.
+
+The hosted placement planning turn (`org_assembly_review.py`) and its only
+remaining caller, the uncalled central invitation proposal generator
+(`cloud_email_invites.offer/propose`), are removed. Signed independent founder
+placement and recruitment continue to use the same current graph, permission
+and receipt validators. Owner-authorized SMTP invitations and existing exact
+invitation proposal inspection/dismissal remain available; no stored records,
+schema or live invitation settings are changed.

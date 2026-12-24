@@ -1,0 +1,122 @@
+"""Only a definitely unused owned local voice claim may be retired."""
+import asyncio
+from contextlib import asynccontextmanager
+from threading import Event
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import AsyncMock, patch
+
+from studio import agent_arrival as wire, agent_live_sdk as sdk, cloud_voice
+from studio import client_live, org_arrivals, org_store
+from studio.agent_store import digest
+from tests import test_agent_live as fixture
+
+
+class LocalDispatch(TestCase):
+    def setUp(self):
+        f=self.f=fixture.Live()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        with f.f.db() as db:
+            config=cloud_voice.setup(db,org_store.member(db,"coordinator"),f.now,
+                                     "synthetic",shared=True,screen=False)
+        self.body=dict(type="session.start",session=config)
+        self.grant=f.reserve("Meet",content=digest(self.body))
+
+    async def run_call(self,provider):
+        inbox=asyncio.Queue()
+        await inbox.put(self.body)
+        async def send(data):
+            if data["type"]=="dispatch":
+                with self.f.f.db() as db:
+                    proof=wire._signed(org_arrivals._signer(db),client_live.DISPATCH,
+                                       dict(binding=digest(self.grant._record),nonce=data["nonce"]))
+                await inbox.put(dict(type="dispatch",authorization=proof))
+        @asynccontextmanager
+        async def connected(*_):
+            yield provider
+        with patch.object(sdk.client_live,"meeting_sdk",connected):
+            await sdk.run(self.grant,inbox.get,send)
+
+    def cancel_claim(self,*,prior=False):
+        entered,release=Event(),Event()
+        dispatch=sdk._dispatch
+        if prior:
+            # Another invocation already owns the durable unknown claim.
+            self.grant.dispatch()
+        def delayed(*args):
+            if not prior:
+                dispatch(*args)
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError()
+            if prior:
+                dispatch(*args)
+        provider=AsyncMock()
+        async def scenario():
+            with patch.object(sdk,"_dispatch",side_effect=delayed):
+                task=asyncio.create_task(self.run_call(provider))
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait,3))
+                    task.cancel()
+                    await asyncio.sleep(0)
+                    task.cancel()
+                    release.set()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                finally:
+                    release.set()
+            provider.send.assert_not_awaited()
+        asyncio.run(scenario())
+
+    def test_double_cancel_of_exact_local_claim_before_any_provider_send(self):
+        self.cancel_claim()
+        self.assertEqual([r["state"] for r in self.f.rows()],["refused"])
+        self.assertEqual([(r["state"],r["cost"],r["dispatches"]) for r in self.f.rows("agent_model_runs")],
+                         [("failed",0,1)])
+        self.grant=self.f.reserve("Meet",content=digest(self.body))
+        commands=[]
+        class Provider:
+            async def send(self,packet):
+                commands.append(packet["type"])
+            async def recv(self):
+                return SimpleNamespace(type="session.started",
+                    session=SimpleNamespace(id="synthetic-next",model=client_live.MODEL))
+            async def __aiter__(self):
+                yield SimpleNamespace(type="session.closed",reason="remote_hangup",
+                    session=SimpleNamespace(id="synthetic-next"),usage=SimpleNamespace(seconds=3))
+        asyncio.run(self.run_call(Provider()))
+        self.assertEqual(commands.count("session.start"),1)
+        self.assertTrue(set(commands)<={"session.start","session.close"})
+        self.assertEqual([(r["state"],r["seconds"],r["final"]) for r in self.f.rows()],
+                         [("refused",None,0),("ended",3,1)])
+
+    def test_cancel_without_owning_the_claim_leaves_original_unknown(self):
+        self.cancel_claim(prior=True)
+        self.assertEqual([r["state"] for r in self.f.rows()],["unknown"])
+        self.assertEqual([(r["state"],r["cost"]) for r in self.f.rows("agent_model_runs")],
+                         [("unknown",None)])
+        with self.assertRaises(ValueError):
+            self.f.reserve("Meet")
+
+    def test_cancel_on_an_attempted_provider_send_never_prices_or_reopens(self):
+        commands=[]
+        async def scenario():
+            entered=asyncio.Event()
+            async def send(packet):
+                commands.append(packet["type"])
+                entered.set()
+                await asyncio.Future()
+            provider=AsyncMock(send=send)
+            task=asyncio.create_task(self.run_call(provider))
+            await asyncio.wait_for(entered.wait(),3)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        asyncio.run(scenario())
+        self.assertEqual(commands,["session.start"])
+        self.assertEqual([r["state"] for r in self.f.rows()],["unknown"])
+        self.assertEqual([(r["state"],r["cost"]) for r in self.f.rows("agent_model_runs")],
+                         [("unknown",None)])
+        with self.assertRaises(ValueError):
+            self.f.reserve("Meet")

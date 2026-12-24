@@ -61,6 +61,60 @@ class Frames(TestCase):
 
         asyncio.run(check())
 
+    def test_paired_meet_cancel_during_admission_releases_only_unstarted_call(self):
+        from threading import Event
+        from studio import org_arrivals
+        from studio.agent_store import digest
+        from tests.test_agent_live import Live
+        f=Live()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        entered,release=Event(),Event()
+        authorize=command._authorize
+        def delayed(*args,**kwargs):
+            grant=authorize(*args,**kwargs)
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError()
+            return grant
+
+        async def scenario():
+            packet={}
+            async def send(data):
+                if data["type"]=="ready":
+                    body={"type":"session.start","session":{"model":client_live.MODEL}}
+                    record=f.record(channel="Meet",nonce=data["nonce"],content=digest(body))
+                    with f.f.db() as db:
+                        proof=wire._signed(org_arrivals._signer(db),command.LABEL,record)
+                    packet.update(type="open",authorization=proof,packet=body)
+            async def receive():
+                return packet
+            with patch.object(command,"_authorize",side_effect=delayed), \
+                    patch.object(agent_live_sdk,"run",new_callable=AsyncMock) as provider:
+                task=asyncio.create_task(command.session(f.f.fleet,f.cfg,receive,send))
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait,3))
+                    task.cancel()
+                    await asyncio.sleep(0)
+                    task.cancel()  # The transport shutdown can cancel again.
+                    release.set()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                finally:
+                    release.set()
+                provider.assert_not_awaited()
+            self.assertEqual([(r["channel"],r["state"]) for r in f.rows()],[("Meet","refused")])
+            self.assertFalse(f.rows("agent_model_runs"))
+            packet.clear()
+            with patch.object(agent_live_sdk,"run",new_callable=AsyncMock) as next_call:
+                await command.session(f.f.fleet,f.cfg,receive,send)
+                next_call.assert_awaited_once()
+                grant=next_call.await_args.args[0]
+                self.assertTrue(grant.current())
+                grant.unstarted()
+            self.assertFalse(f.rows("agent_model_runs"))
+        asyncio.run(scenario())
+
     def test_operator_and_studio_share_the_exact_utf8_byte_limit(self):
         body = dict(type="recall", topic="révision")
         body["topic"] += "x" * (gateway.MAX_FRAME - len(command._encode(body)))

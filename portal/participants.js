@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {mentionDraft} from "./chat.js";
-import {avatarHue,avatarInitials,node,rememberPosition,showProgress} from "./ui.js";
+import {avatarHue,avatarInitials,node,rememberPosition,showProgress,pathIcon,button as baseButton} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -11,15 +11,9 @@ const paths={
   send:"M12 20V4m-7 7 7-7 7 7",reply:"M8 5l-5 5 5 5M3 10h9a8 8 0 0 1 8 8",
   people:"M15 20v-2a6 5 0 0 0-12 0v2M12.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M16 4a3 3 0 0 1 0 6m1 4q4 0 4 6"
 };
-function icon(name){
-  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
-  const line=document.createElementNS(svg.namespaceURI,"path");
-  svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");
-  line.setAttribute("d",paths[name]);svg.append(line);
-  return svg;
-}
+const icon=name=>pathIcon(paths[name]);
 function button(cls,label,click,glyph){
-  const el=node("button",cls,label);el.type="button";el.onclick=click;
+  const el=baseButton(label,click,cls);
   if(glyph)el.prepend(icon(glyph));
   return el;
 }

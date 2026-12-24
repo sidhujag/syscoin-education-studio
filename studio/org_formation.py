@@ -6,7 +6,7 @@ import re
 from uuid import uuid4
 
 from . import model, org_arrivals, org_grants, org_roster as roster, org_store as store, org_team_plan
-from .client_roster import INSTRUCTIONS, placement_schema as _schema
+from .client_roster import placement_schema as _schema
 
 
 _MAX_ACTIVE = 100

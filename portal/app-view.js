@@ -1,4 +1,4 @@
-import {node,showProgress} from "./ui.js";
+import {node,showProgress,button as control} from "./ui.js";
 
 // A deliberately small MCP Apps host. The relay is the only frame Studio
 // talks to. The view never receives a workspace handle or a transport.
@@ -137,11 +137,7 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed}){
   return close;
 }
 
-function button(text,press,style=""){
-  const b=node("button","ap-btn "+style,text);
-  b.type="button";b.onclick=press;
-  return b;
-}
+const button=(text,press,style="")=>control(text,press,"ap-btn "+style);
 const hint=text=>node("p","ap-hint",text);
 const caption=text=>node("strong","ap-title",text);
 function details(args,tool){

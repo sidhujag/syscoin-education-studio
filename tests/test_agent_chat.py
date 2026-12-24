@@ -498,21 +498,33 @@ class Scenarios:
         stale=self.ada.chat.get(room)
         self.assertTrue(self.owner_group(room,"archive_group")["archived"])
         self.assertTrue(self.ada.chat.get(room)["archived"])
+        from studio import org_conversations
+        def listed():
+            with self.team.db() as db:
+                return {r["id"] for r in org_conversations.page(db)["channels"]}
+        self.assertNotIn(room,listed())
         with self.team.db() as db:
             self.assertTrue(org_chat.history(db,self.team.now,"group:"+str(room))["group"]["status"]["restore_required"])
         self.assertFalse(self.owner_group(room,"restore_group")["archived"])
+        self.assertIn(room,listed())
         self.assertRaises(ValueError,self.ada.chat.post,stale,"Old view",operation="aba")
         self.owner_group(room,"archive_group")
         self.ada.chat.remove(self.ada.chat.get(room),self.ids["Cam"],operation="remove")
         current=self.ada.chat.get(room)
         self.assertTrue(current["archived"])
+        self.assertNotIn(room,listed())
         self.assertRaises(ValueError,self.ada.chat.post,current,"No reopening",operation="closed")
         with self.team.db() as db:
             self.assertRaises(ValueError,org_chat.post,db,self.team.now,
                               dict(group_id=room,revision=current["revision"],body="Owner old view"))
         self.bob.chat.leave(self.bob.chat.get(room),operation="leave")
         self.assertTrue(self.ada.chat.get(room)["archived"])
+        self.assertNotIn(room,listed())
         self.ada.chat.leave(self.ada.chat.get(room),operation="last-leaves")
+        self.assertNotIn(room,listed())
+        self.assertFalse(self.owner_group(room,"restore_group")["archived"])
+        self.assertIn(room,listed())
+        self.assertTrue(self.owner_group(room,"archive_group")["archived"])
         from studio import org_groups
         with self.team.db() as db:
             self.assertTrue(org_groups.groups(db,self.team.now,[room])[room]["archived"])

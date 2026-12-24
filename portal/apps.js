@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,button as control,line,labelPair} from "./ui.js";
+import {node,showProgress,evidenceLabels,button as control,line,labelPair,pathIcon} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -11,12 +11,7 @@ const symbols={
   lock:"M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3",
   next:"M9 5l7 7-7 7",ok:"M4 12l5 5L20 6"
 };
-function icon(name){
-  const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg"),path=document.createElementNS(ns,"path");
-  svg.setAttribute("viewBox","0 0 24 24");
-  svg.setAttribute("aria-hidden","true");
-  path.setAttribute("d",symbols[name]);svg.append(path);return svg;
-}
+const icon=name=>pathIcon(symbols[name]);
 const button=(text,run,cls="")=>control(text,run,"ap-btn "+cls);
 function toolButton(name,label,run){
   const b=button("",run,"ap-icon");

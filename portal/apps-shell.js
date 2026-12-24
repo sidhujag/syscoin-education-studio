@@ -1,4 +1,4 @@
-import { $, node, rememberPosition, showProgress } from "./ui.js";
+import { $, node, rememberPosition, showProgress, button, pathIcon } from "./ui.js";
 import { appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
@@ -10,20 +10,12 @@ await Promise.all(["/apps.css","/apps-shell.css"].map(href=>new Promise((resolve
   document.head.append(style);
 })));
 
-function button(label,run,cls){
-  const b=node("button",cls,label);b.type="button";b.onclick=run;
-  return b;
-}
 function glyph(kind){
-  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
-  const path=document.createElementNS(svg.namespaceURI,"path");
-  svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");
-  path.setAttribute("d",{
+  return pathIcon({
     pin:"M15 3l6 6-3 1-4 5-1 5-9-9 5-1 5-4zM8 16l-5 5",
     file:"M20 11l-8.5 8.5a6 6 0 1 1-8.5-8.5l8-8a4 4 0 1 1 5.7 5.7l-8 8a2 2 0 0 1-2.9-2.8L13 7",
     shared:"M3 5h18v12H10l-5 4v-4H3zM7 9h10M7 13h6"
   }[kind]||"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z");
-  svg.append(path);return svg;
 }
 
 export function appShell({owner,allowed,api,target,changed,knowledge,openReference,openPerson}){

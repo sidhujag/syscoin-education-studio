@@ -57,7 +57,7 @@ def _reconcile_receipts(agent, transport=None, *, tables=None):
 
 
 def _between_turns(agent, transport=None, *, mail=False):
-    """One private input catch-up, independent of the number of local lanes."""
+    """One private input catch-up and committed reply, independent of local lanes."""
     from . import agent_mailbox, agent_observation_turn, agent_memory
     try:
         agent_mailbox.Tools(agent).poll()
@@ -66,8 +66,19 @@ def _between_turns(agent, transport=None, *, mail=False):
     # Complete local work first, even if Studio is offline.
     with agent.store() as db:
         observe=agent_observation_turn.enabled(db,shared=True) or bool(agent_memory.settings(db))
+        paused=db.execute("SELECT paused FROM person").fetchone()[0]
+        replies=db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mail_replies'").fetchone()
     if mail or observe:
         _observe_mail(agent,transport)
+    if replies and not paused:
+        # Independent of whether another goal is queued, settle at most one
+        # previously chosen, committed reply. Its original source/approval
+        # and durable dispatch claim still govern the effect; no inference.
+        try:
+            return agent_mailbox.Tools(agent).dispatch_reply()
+        except (OSError,ValueError):
+            pass
+    return "idle"
 
 
 def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation):
@@ -238,19 +249,12 @@ class Fleet:
                         agent.disconnect()
                 transport = (peers or {}).get(name)
                 result[name] = agent.run(steps=steps, decide=decide).get("state", "idle")
-                _between_turns(agent, transport, mail=mail or mail_tools)
+                reply=_between_turns(agent, transport, mail=mail or mail_tools)
                 if result[name] != "idle":
                     continue
-                # Only an explicit, committed, isolated private model choice
-                # can schedule a local email reply. Ordinary polling never sends.
-                from . import agent_mailbox
-                try:
-                    reply=agent_mailbox.Tools(agent).dispatch_reply()
-                    if reply!="idle":
-                        result[name]="waiting" if reply in ("unknown","reserved") else "completed"
-                        continue
-                except (OSError,ValueError):
-                    pass
+                if reply!="idle":
+                    result[name]="waiting" if reply in ("unknown","reserved") else "completed"
+                    continue
                 answer = None
                 if mail or mail_tools:
                     from . import agent_arrival_mail

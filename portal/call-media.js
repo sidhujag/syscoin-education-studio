@@ -1,4 +1,4 @@
-import {$, node} from "./ui.js";
+import {$, node, pathIcon} from "./ui.js";
 import {portraitImage} from "./portraits.js";
 import {createPortrait} from "./presence.js";
 import {createStage} from "./stage.js";
@@ -335,12 +335,7 @@ const symbols={
 };
 export function callButton(el,name,symbol){
   if(el.dataset.symbol===symbol&&el.title===name)return;
-  const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg");
-  const path=document.createElementNS(ns,"path");
-  path.setAttribute("d",symbols[symbol]);
-  svg.setAttribute("viewBox","0 0 24 24");
-  svg.setAttribute("aria-hidden","true");
-  svg.append(path);
+  const svg=pathIcon(symbols[symbol]);
   el.dataset.symbol=symbol;
   el.title=name;
   el.setAttribute("aria-label",name);

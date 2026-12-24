@@ -1,4 +1,4 @@
-import { $, node, avatarInitials } from "./ui.js";
+import { $, node, avatarInitials, button } from "./ui.js";
 import {portraitImage,portraitStyle} from "./portrait-image.js";
 export {portraitImage,portraitStyle};
 
@@ -23,12 +23,6 @@ const descriptions=[
   "Red hair with bangs","Short dark hair, white top","Wavy silver hair and beard","Rose headscarf",
   "Dark curls and goatee","Silver hair, dark glasses","Long braids, gold hoops","Black curls and moustache"
 ];
-
-function button(label,action){
-  const b=node("button","",label);
-  b.type="button";b.onclick=action;
-  return b;
-}
 
 // The caller supplies only people in the current signed-in view. The server
 // makes the same check and compares the prior portrait on each explicit save.

@@ -57,61 +57,6 @@ def _proposals(db,batch):
                            WHERE batch=? AND resolved='' ORDER BY id""",(batch,))]
 
 
-def _eligible(db,who,context):
-    if who["rank"]!="coordinator" or not _sender():
-        return None
-    from . import org_access, org_assembly_review
-    if not org_access.private(context):
-        return None
-    row=org_assembly_review._active(db)
-    if row:
-        return row["batch"]
-
-
-def offer(db,who,now,context,schema):
-    """An ordinary turn can identify a role. Only the owner chooses and contacts an inbox."""
-    batch=_eligible(db,who,context)
-    if not batch:
-        return ""
-    roles=[p["role"] for p in _proposals(db,batch)]
-    if len(roles)>=8:
-        return ""
-    context["email_invitation"]={"batch":batch,"pending_roles":roles}
-    schema["properties"]["propose_invitation"]={"anyOf":[{"type":"null"},{"type":"object",
-        "properties":{"role":{"type":"string"},"reason":{"type":"string"}},
-        "required":["role","reason"],"additionalProperties":False}]}
-    return ("\nOptional propose_invitation for the owner, null to skip. Describe an unfilled role "
-            "(80 characters) and reason (240). No names, addresses, links or private information. "
-            "Only the owner chooses a recipient and sends an invitation.")
-
-
-def propose(db,who,now,context,result):
-    proposal=result.get("propose_invitation")
-    if not proposal:
-        return ""
-    batch=_eligible(db,who,context)
-    blocked=store.Held("No invitation was proposed or sent.")
-    if (not batch or context.get("email_invitation",{}).get("batch")!=batch or
-            not isinstance(proposal,dict) or set(proposal)!={"role","reason"}):
-        return blocked
-    try:
-        role=store.clean(proposal["role"],80)
-        reason=store.clean(proposal["reason"],240)
-    except ValueError:
-        return blocked
-    if re.search(r"[@＠\r\n]|://|www\.|join1_|[a-z0-9_-]{32,}",role+" "+reason,re.I):
-        return blocked
-    pending=_proposals(db,batch)
-    if len(pending)>=8 or any(p["role"].casefold()==role.casefold() for p in pending):
-        return blocked
-    db.execute("""CREATE TABLE IF NOT EXISTS org_invite_proposals(
-        id INTEGER PRIMARY KEY, batch TEXT NOT NULL, role TEXT NOT NULL, reason TEXT NOT NULL,
-        created INTEGER NOT NULL, resolved TEXT NOT NULL DEFAULT '')""")
-    db.execute("INSERT INTO org_invite_proposals(batch,role,reason,created) VALUES(?,?,?,?)",
-               (batch,role,reason,now))
-    return "Proposed the role to the owner. No invitation was sent."
-
-
 def status(service,db,now,batch):
     from . import org_email_invites as invites
     return {"enabled":bool(_sender()),"proposals":_proposals(db,batch),

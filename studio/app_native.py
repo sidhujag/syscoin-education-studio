@@ -185,6 +185,7 @@ class Offered:
             require(ctx.owner)
             if not session.fresh():
                 raise ConfirmAccount()
+            session.requires_fresh = True
         args = data["arguments"]
         app_mcp._validate(description, args)
         if tool.channel:

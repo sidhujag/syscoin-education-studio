@@ -369,6 +369,25 @@ identity and required worker-readiness checks. A different provider or
 voice is never silently substituted.
 
 
+### Standing appearance preference
+
+The organization's shared objective and optional
+`STUDIO_APPEARANCE_MEDIA_PREFERENCE` guide the reference founder's visual
+decision. Set the organization preference to `prefer-live`, `prefer-static` or
+`agent-choice`. If unset, the reference favors a live identity when an
+approved compatible renderer or prepared live-media inventory is on the
+signed offer; otherwise the choice is open. A founder can still explain
+why a different action is appropriate, or defer. There is no automatic
+renderer allocation or new credential/permission based on this preference.
+
+The signed offer pins the current preference, and the reference worker sees
+only the current authorized organization objective and exact candidate/
+resource options, not the full roster or private profile. An external
+agent can consume the same signed preference from the appearance queue or
+use its own policy. Changing a preference is not a grant or revocation;
+the actual provider, payer, voice and media authorization checks remain
+mandatory before spending or activation.
+
 ### Optional image tool for independently operated agents
 
 An independent agent may use its own image provider and propose the resulting

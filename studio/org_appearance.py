@@ -181,6 +181,17 @@ def _target(db, now, caller, data):
     return target
 
 
+def _media_preference(has_live):
+    """The organization's desired outcome is evidence, never a provider grant."""
+    import os
+    value=os.getenv("STUDIO_APPEARANCE_MEDIA_PREFERENCE","")
+    if value in ("prefer-live","prefer-static","agent-choice"):
+        return value
+    if not value and has_live:
+        return "prefer-live"
+    return "agent-choice"
+
+
 def _queue(db, now, caller, after):
     from . import org_arrivals
     _founder(db,now,caller)
@@ -202,11 +213,13 @@ def _queue(db, now, caller, after):
             approved=tuple(opt for opt in approved if not (
                 rendering._duplicate(db,target,{"sha256":opt["appearance_digest"]})
                 or rendering._media_conflict(db,target,opt)))
+        options=rendering.options(db,now,caller,target,latest) if not latest or latest["state"]=="pending" and not json.loads(latest["media"]) else []
         output.append(dict(application=target["id"],member=target["member"],name=target["name"],
                            candidate=_view(db,latest,now),canonical=_view(db,old,now),anchor=_anchor(db,target["id"]),ready=ready,inventory=list(approved),
                            image_conflict=bool(latest and latest["state"]=="pending" and rendering._duplicate(db,target,latest)),
                            media_conflict=bool(latest and latest["state"]=="pending" and rendering._media_conflict(db,target,json.loads(latest["media"]))),
-                           render_options=rendering.options(db,now,caller,target,latest) if not latest or latest["state"]=="pending" and not json.loads(latest["media"]) else []))
+                           render_options=options,media_preference=_media_preference(bool(approved or options or
+                               latest and _media(db,latest,target["member"])))))
     return dict(candidates=output,after=0)
 
 

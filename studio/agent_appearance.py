@@ -151,7 +151,7 @@ def visual(raw,sha):
     raise ValueError("Choose a smaller review preview.")
 
 
-def offer(client, seen, *, expected=None, generation=None):
+def offer(client, seen, *, expected=None, generation=None, objective=""):
     """One ordinary coordinator opportunity, never a generation or provider action."""
     from .agent_store import digest, encode
     # Existing agent proposals take precedence over a founder fallback.
@@ -183,6 +183,14 @@ def offer(client, seen, *, expected=None, generation=None):
                 body["generation"]=generation
         else:
             continue
+        # Signed standing direction guides the decision, but does not
+        # enlarge its actual image, provider or payer options.
+        preference=item.get("media_preference","agent-choice")
+        if preference not in ("prefer-live","prefer-static","agent-choice"):
+            raise ValueError("Check the signed appearance preference.")
+        body["media_preference"]=preference
+        if objective:
+            body["organization_objective"]=objective
         stamp=digest(body)
         if expected and stamp!=expected or not expected and stamp in seen:
             continue

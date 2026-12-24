@@ -65,7 +65,13 @@ class _AppearanceReview(Choices):
                 "expression or natural aging alone are not identity substitutions. The agent chooses its own style. "
                 "Do not approve gradual identity drift just because adjacent images look similar. "
                 "For a new agent with no own proposal, choose an appropriate offered approved identity, generate if offered, or defer. With generate, text must describe a new synthetic square portrait, not a real person or private information. The generated image is a pending proposal and must receive a separate visual review before approval. "
-                "If a provider capability is offered, you may accept the image alone or choose one approved renderer. "
+                "The signed organization_objective and media_preference describe the desired outcome, "
+                "not additional permissions. If media_preference is prefer-live and an approved compatible renderer "
+                "is listed for a suitable candidate, favor the live identity by choosing an exact offered renderer. "
+                "Prefer-static favors the image alone; agent-choice leaves it to your judgment. "
+                "If no appropriate approved renderer exists, the image alone or deferral are available. "
+                "If choosing static when live is preferred and available, or declining the preferred result, give a "
+                "concise concrete reason. Do not spend solely because a resource is offered. "
                 "A provision option authorizes only that reviewed image, model, voice and listed standing resource; "
                 "it cannot grant permissions or create a resource outside that approval. The signed operation handles "
                 "provider readiness and keeps the prior face until ready.",
@@ -311,7 +317,11 @@ def idle(agent, transport=None):
             else:
                 seen=set()
                 generation=json.loads(run["body"]).get("generation")
-            offered=agent_appearance.offer(visual_client,seen,expected=run["stamp"] if run else None,generation=generation)
+            objective=packet["objective"]
+            if client_expenses.objective_id(objective)!=cfg["goal"]:
+                return finish(dict(appearance_superseded=True)) if run else "idle"
+            offered=agent_appearance.offer(visual_client,seen,expected=run["stamp"] if run else None,
+                                           generation=generation,objective=objective)
         except (ImportError,ValueError,OSError):
             # A missing optional image tool/catalog must not stop ordinary
             # placement or authorize a substitute image.

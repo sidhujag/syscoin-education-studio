@@ -56,12 +56,17 @@ def visible(db, now, applicant, key, payload, pin, *, scope=None):
 def items(db, now, applicant, after, limit):
     if not org_peer_access.installed(db,"org_coord_events"):
         return
-    scope = org_peer_access.Scope(db,now,applicant["member"])
+    scope = org_peer_access.Scope(db,now,applicant["member"],read_only=True)
     for row in db.execute("""SELECT e.id,e.created_at,e.member_id,c.payload,a.pin
         FROM org_coord_audience a JOIN org_coord_events c ON c.event=a.event
         JOIN org_events e ON e.id=a.event WHERE a.applicant=? AND a.event>?
         ORDER BY a.event""",(applicant["id"],after)):
         payload = json.loads(row["payload"])
+        # Work leases and interactive result permissions are epoch-bound.
+        # Pause invalidates those grants; do not expose their payloads or
+        # treat their prior audience as an execution authority.
+        if not scope.enabled and not payload["type"].startswith("channel."):
+            continue
         if not visible(db,now,applicant,row["id"],payload,row["pin"],scope=scope):
             continue
         yield dict(id=row["id"],at=row["created_at"],kind="coordination",sender=row["member_id"],

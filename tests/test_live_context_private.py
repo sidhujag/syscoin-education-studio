@@ -1,0 +1,224 @@
+"""Actual signed group events, source-scoped actor-owned call context."""
+import os
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+from studio import agent_call_memory,agent_inference,agent_arrival,agent_messages,agent_live,agent_model_pool
+from tests import test_reference_events as fixture, test_agent_operator_accounts as accounts
+from tests.test_agent_live import TERMS
+
+
+class Context(TestCase):
+    def setUp(self):
+        self.f=fixture.LocalObservations()
+        self.f.setUp()
+        self.addCleanup(self.f.doCleanups)
+        self.agent=self.f.agent
+        self.route=accounts.MODEL
+        self.enterContext(patch.dict(os.environ,dict(zip(accounts.NAMES,accounts.KEYS)),
+                          AGENT_MODEL_POOLS=accounts.config(accounts=accounts.NAMES)))
+        grant=dict(TERMS,private=True)
+        label=grant.pop("pool")
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,key_env=agent_model_pool.reference(label),**grant)
+        self.agent.prefer(self.route)
+        self.agent.memory(enabled=True)
+        self.assertFalse(self.agent.continuation()["enabled"])
+        self.grant=SimpleNamespace(context="private",media=True,_agent=self.agent,
+            _cfg=SimpleNamespace(live_route=self.route,origin="",voice=True),
+            _record=dict(member=self.f.actor),api_key=accounts.KEYS[0],anam_account=None,
+            observer_current=lambda:True,current=lambda:True)
+        self.enterContext(patch.object(agent_arrival,"https",return_value=self.f.team.exchange))
+
+    def test_signed_current_group_context_and_authority(self):
+        room=self.f.room()
+        self.f.post(room,"Group source Atlas readiness.")
+        self.f.dm("Owner source Walnut decision.")
+        context=agent_call_memory.live_context(self.grant,"Atlas")
+        self.assertIn("Group source Atlas readiness.",context)
+        self.assertIn("Owner source Walnut decision.",context) # ordinary signed stream
+        self.assertIn('"audience":"group"',context)
+        seen={}
+        self.assertIn("Owner source Walnut decision.",agent_call_memory.live_context(self.grant,"",seen))
+        self.assertEqual(agent_call_memory.live_context(self.grant,"",seen),"")
+        self.assertNotIn("Group source Atlas readiness.",str(self.f.team.sent)) # signed requests, no content
+        self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+        withdrawn=agent_call_memory.live_context(self.grant,"Atlas",seen)
+        self.assertIn("corrected or withdrawn",withdrawn)
+        self.assertNotIn("Group source Atlas readiness.",withdrawn)
+        self.assertEqual(agent_call_memory.live_context(self.grant,"Atlas",seen),"")
+        self.assertNotIn("Group source Atlas readiness.",agent_call_memory.live_context(self.grant,"Atlas"))
+        self.f.act("add_group",members=[self.f.actor],group_id=room,revision=2)
+        self.assertNotIn("Group source Atlas readiness.",agent_call_memory.live_context(self.grant,"Atlas"))
+        self.f.act("group_message",group_id=room,revision=3,body="Current group source Juniper.")
+        self.assertIn("Current group source Juniper.",agent_call_memory.live_context(self.grant,"Juniper"))
+        self.grant.observer_current=lambda:False
+        self.assertEqual(agent_call_memory.live_context(self.grant,"Juniper"),"")
+
+    def test_revoked_personal_memory_or_route_cannot_read_private_context(self):
+        room=self.f.room()
+        self.f.post(room,"Group source Cedar readiness.")
+        self.assertIn("Group source Cedar readiness.",agent_call_memory.live_context(self.grant,"Cedar"))
+        self.agent.continuation(False)
+        self.assertIn("Group source Cedar readiness.",agent_call_memory.live_context(self.grant,"Cedar"))
+        self.agent.memory(enabled=False)
+        self.assertEqual(agent_call_memory.live_context(self.grant,"Cedar"),"")
+        self.agent.memory(enabled=True)
+        with self.agent.store(write=True) as db:
+            agent_inference.revoke(db,self.agent.actor,self.route)
+        self.assertEqual(agent_call_memory.live_context(self.grant,"Cedar"),"")
+
+    def test_active_received_only_exact_current_seat_and_terminal(self):
+        import time
+        from studio import agent_store,client_live
+        now=int(time.time())
+        self.assertFalse(self.agent.continuation()["enabled"])
+        with self.agent.store(write=True) as db:
+            seat=agent_live._seat(db,self.agent)
+            record=dict(seat,channel="Studio call",ticket="test-ticket")
+            session="provider-session"
+            agent_live._install(db)
+            db.execute("""INSERT INTO agent_live_calls(ticket,request,binding,seat,approval,channel,model,expires,state,session)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",(record["ticket"],"test-request",agent_store.digest(record),
+                  agent_store.digest(seat),"test-approval",record["channel"],client_live.MODEL,now+100,"open",agent_store.digest(session)))
+            agent_call_memory.begin_direct(db,record,session)
+            agent_call_memory.checked(db,record["ticket"],authorized=True,now=now)
+            def caption(kind,key,start,end,body):
+                return dict(type=kind,event_id=key,start_ms=start,end_ms=end,delta=body)
+            agent_call_memory.remember(db,record,session,[
+                caption("session.input_transcript.delta","heard",1,10,"Real received input"),
+                caption(client_live.OUTPUT_DRAFT,"draft",1,10,"Unconfirmed answer"),
+                caption("session.input_transcript.delta","hint",0,0,"Not received speech")],now=now,keys=())
+            view,pin=agent_call_memory.active_context(db,self.agent.actor,self.route,now)
+            self.assertIn("Real received input",view)
+            self.assertNotIn("Unconfirmed answer",view)
+            self.assertNotIn("Not received speech",view)
+            agent_call_memory.remember(db,record,session,[caption("session.input_transcript.delta","next",10,20,"New fragment")],now=now,keys=())
+            self.assertEqual(agent_call_memory.active_context(db,self.agent.actor,self.route,now,pin=pin),(view,pin))
+            self.assertEqual(agent_call_memory.active_context(db,self.agent.actor,self.route,now+7),("",()))
+            agent_call_memory.end_direct(db,record,session,closed=False)
+            self.assertEqual(agent_call_memory.active_context(db,self.agent.actor,self.route,now,pin=pin),("",()))
+
+    def test_worker_uses_same_local_memory_query_and_exact_open(self):
+        import json
+        room=self.f.room()
+        self.f.post(room,"Atlas launch readiness and timeline.")
+        agent_messages.catch_up(self.agent,self.f.team.exchange)
+        grant=agent_live.Grant(accounts.KEYS[0],"model","","private","ticket",self.agent,self.agent,
+                              self.grant._cfg,self.grant._record)
+        with patch.object(agent_live.Grant,"observer_current",return_value=True),patch.object(agent_live.Grant,"current",return_value=True):
+            self.assertTrue(grant.local_recall_allowed())
+            self.assertTrue(grant.context_access({"studio_chat"}))
+            self.assertTrue(grant.context_access({"studio_calls"}))
+            self.assertFalse(grant.context_access({"personal_mail"})) # no local inbox grant
+            page=grant.live_tool("local_recall","call",json.dumps(dict(query="Atlas",cursor="",open=[])))["result"]
+            self.assertTrue(page["items"])
+            key=page["items"][0]["id"]
+            opened=grant.live_tool("local_recall","open",json.dumps(dict(query="",cursor="",open=[key])))["result"]
+            self.assertEqual(opened["items"][0]["id"],key)
+            self.assertIn("Atlas launch readiness",str(opened))
+            self.assertNotIn("Atlas launch readiness",str(self.f.team.sent))
+            self.agent.continuation(False)
+            self.assertTrue(grant.local_recall_allowed())
+            self.agent.memory(enabled=False)
+            self.assertFalse(grant.local_recall_allowed())
+            self.assertFalse(grant.context_access({"studio_chat"}))
+            self.assertIsInstance(grant.live_tool("local_recall","denied",json.dumps(dict(query="Atlas",cursor="",open=[])))["result"],str)
+
+
+from unittest import IsolatedAsyncioTestCase
+
+
+class WorkerLocalTool(IsolatedAsyncioTestCase):
+    async def test_leave_receipt_does_not_respeak_or_forward_tool(self):
+        from studio import agent_live_sdk
+        events=[SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",item=dict(
+                         type="function_call",name="leave_call",call_id="tool-leave",arguments="{}"))),
+                SimpleNamespace(type="session.closed",session=SimpleNamespace(id="s1"),reason="close_requested",
+                                usage=SimpleNamespace(seconds=4))]
+        sent=[]; browser=[]; settled=[]
+        class Socket:
+            async def __aiter__(self):
+                for event in events:
+                    yield event
+            async def send(self,event): sent.append(event)
+        async def control(event): browser.append(event)
+        grant=SimpleNamespace(context="private",api_key="local-test-key",current=lambda:True,
+             live_tool=lambda *args:dict(result=dict(leaving=True)),settle=lambda usage,final:settled.append((usage,final)))
+        relay=agent_live_sdk._Relay(grant,Socket(),control,{"leave_call"},"s1",worker=object())
+        await relay.outgoing()
+        self.assertEqual(sent,[dict(type="session.close")])
+        self.assertEqual([e["type"] for e in browser],["session.closed"])
+        self.assertEqual(settled,[({"seconds":4},True)])
+
+    async def test_append_only_context_stops_only_when_original_scope_is_revoked(self):
+        from studio import agent_live_sdk
+        checked=[]
+        grant=SimpleNamespace(context="private",current=lambda:True,
+                              context_access=lambda sources:(checked.append(sources) or False))
+        relay=agent_live_sdk._Relay(grant,None,None,set(),"s1",worker=object())
+        relay.context_seen={"studio_chat:1:opaque":"original"}
+        await relay.authorized()
+        self.assertEqual(checked,[{"studio_chat"}])
+
+    async def test_display_result_never_confuses_intent_with_ui_acceptance(self):
+        import json
+        from studio import agent_live_sdk
+        for delivery,accepted,expected in ((False,False,"unavailable"),(True,False,"unconfirmed"),(True,True,"ui_accepted")):
+            events=[SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",item=dict(
+                         type="function_call",name="present_steps",call_id="display-one",arguments='{"deck":""}'))),
+                    SimpleNamespace(type="session.closed",session=SimpleNamespace(id="s1"),reason="close_requested",
+                                    usage=SimpleNamespace(seconds=1))]
+            sent=[]
+            class Socket:
+                async def __aiter__(self):
+                    for event in events: yield event
+                async def send(self,event): sent.append(event)
+            async def control(event): return delivery
+            grant=SimpleNamespace(context="private",api_key="local-test-key",current=lambda:True,
+                live_tool=lambda *args:dict(result=dict(status="Requested screen sharing."),
+                    presentation_id="display-one",presentation=None),settle=lambda *args,**kw:None)
+            worker=SimpleNamespace(display_accepted=lambda ident:accepted and ident=="display-one")
+            await agent_live_sdk._Relay(grant,Socket(),control,{"present_steps"},"s1",worker=worker).outgoing()
+            result=json.loads(sent[0]["item"]["output"])
+            self.assertEqual(result["status"],"Requested screen sharing.")
+            self.assertEqual(result["ui_delivery"],expected)
+            self.assertEqual(sent[1],dict(type="response.create"))
+
+    async def test_context_refresh_timeout_cannot_ack_unsent_observations(self):
+        import asyncio
+        import threading
+        from studio import agent_live_sdk
+        source="studio_chat:1:opaque"
+        entered=threading.Event(); release=threading.Event(); completed=threading.Event()
+        calls=[]; sent=[]
+        def context(query,seen):
+            calls.append(1)
+            if source in seen:
+                return ""
+            if len(calls)==1:
+                entered.set()
+                release.wait(2)
+            seen[source]="stamp"
+            if len(calls)==1:
+                completed.set()
+            return "Current source context."
+        class Socket:
+            async def send(self,event): sent.append(event)
+        grant=SimpleNamespace(context="private",current=lambda:True,live_context=context,
+                              context_access=lambda sources:sources=={"studio_chat"})
+        relay=agent_live_sdk._Relay(grant,Socket(),None,set(),"s1",worker=object())
+        refresh=asyncio.create_task(relay.refresh_context())
+        self.assertTrue(await asyncio.to_thread(entered.wait,1))
+        with self.assertRaises(TimeoutError):
+            async with asyncio.timeout(0):
+                await refresh
+        release.set()
+        self.assertTrue(await asyncio.to_thread(completed.wait,1))
+        self.assertEqual(relay.context_seen,{})
+        self.assertEqual(sent,[])
+        await relay.refresh_context()
+        self.assertEqual(relay.context_seen,{source:"stamp"})
+        self.assertEqual([item["type"] for item in sent],["session.thinking.append"])
+        await relay.refresh_context()
+        self.assertEqual(len(sent),1)

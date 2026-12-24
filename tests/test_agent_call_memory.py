@@ -330,15 +330,21 @@ class CallMemory(IsolatedAsyncioTestCase):
                 grant.end_observer(sid,closed=True)
             grants.append((grant,sid,line))
         with self.agent.store(write=True) as db:
-            pages=list(attention._pages(db,self.agent,dict(observation_sources=["studio_calls","meet_calls"])))
-            self.assertEqual([p["source"] for p in pages],["studio_calls","meet_calls"])
-            self.assertEqual([p["items"][0]["body"]["channel"] for p in pages],["Studio call","Meet"])
-            self.assertTrue(all("ticket" not in p["items"][0]["body"] for p in pages))
-            # Discard removes actual text and a subsequent exact receipt
-            # cannot reinsert it. Retention keeps only this local source.
-            a,b=map(attention.pin,pages)
-            attention.apply(db,self.agent,a,[dict(id=a["items"][0]["id"],retain=False)])
-            attention.apply(db,self.agent,b,[dict(id=b["items"][0]["id"],retain=True)])
+            page,=attention._pages(db,self.agent,dict(observation_sources=["studio_calls","meet_calls"]))
+            self.assertEqual(page["source"],"mixed")
+            by_source={i["source"]:i for i in page["items"]}
+            self.assertEqual(set(by_source),{"studio_calls","meet_calls"})
+            self.assertEqual([by_source[k]["body"]["channel"] for k in ("studio_calls","meet_calls")],["Studio call","Meet"])
+            self.assertTrue(all("ticket" not in p["body"] for p in page["items"]))
+            self.assertNotEqual(by_source["studio_calls"]["id"],by_source["meet_calls"]["id"])
+            # Discard removes actual text and exact replay cannot reinsert it.
+            a,b=(attention.pin(dict(page,items=[by_source[k]])) for k in ("studio_calls","meet_calls"))
+            attention.apply(db,self.agent,attention.pin(page),[dict(id=a["items"][0]["id"],retain=False),
+                                                               dict(id=b["items"][0]["id"],retain=True)])
+            retained=attention.retained_observations(db,self.agent,["studio_calls","meet_calls"],query="Atlas")
+            self.assertEqual([i["id"] for i in retained],[b["items"][0]["id"]])
+            self.assertEqual([i["id"] for i in attention.open_ids(db,self.agent,[a["items"][0]["id"],b["items"][0]["id"]])],
+                             [b["items"][0]["id"]])
             self.assertFalse(attention.origins_current(db,{digest(a):a},retained=True))
             self.assertTrue(attention.origins_current(db,{digest(b):b},retained=True))
             self.assertEqual(list(attention._pages(db,self.agent,dict(observation_sources=["studio_calls","meet_calls"]))),[])
@@ -351,7 +357,15 @@ class CallMemory(IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 agent_call_memory.remember(db,grant._record,sid,[dict(line,delta="changed")],now=100,keys=())
             # A different placement cannot reopen the retained private caption.
+            old=db.execute("SELECT reference FROM arrival_link").fetchone()[0]
             db.execute("UPDATE arrival_link SET reference='different-placement'")
+            self.assertFalse(attention.origins_current(db,{digest(b):b},retained=True))
+            db.execute("UPDATE arrival_link SET reference=?",(old,))
+        ident=b["items"][0]["id"]
+        self.assertEqual([i["id"] for i in self.agent.open_observations([ident])["items"]],[ident])
+        self.assertEqual(self.agent.consume_observations([ident],retain=False)["pending"],0)
+        self.assertEqual(self.agent.open_observations([ident])["items"],[])
+        with self.agent.store() as db:
             self.assertFalse(attention.origins_current(db,{digest(b):b},retained=True))
         self.assertNotIn("local caption Atlas",str(self.f.f.sent))
 

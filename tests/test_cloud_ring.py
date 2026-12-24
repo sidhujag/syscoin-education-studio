@@ -173,20 +173,9 @@ class Handoff(IsolatedAsyncioTestCase):
             agent_inference.grant(db,f.agent.actor,private=True,**cfg.grants[0])
         self.enterContext(patch.object(agent_cloud,"deployment",return_value=nullcontext(f.fleet)))
         self.enterContext(patch.object(agent_live_sdk,"_append_context",new_callable=AsyncMock))
-        @asynccontextmanager
-        async def sideband(grant,session):
-            class Socket:
-                async def send(self,packet): pass
-                async def __aiter__(self):
-                    # Provider terminal is not necessary to acknowledge the SDP.
-                    await asyncio.Future()
-                    yield
-            yield Socket()
-        self.enterContext(patch.object(agent_live_sdk,"_sideband",sideband))
-        sdk = Mock()
-        sdk.create.return_value=result()
-        sdk.create.return_value.session.model=client_live.MODEL
-        self.enterContext(patch.object(client_live,"sdk",return_value=nullcontext(sdk)))
+        from tests.test_agent_call import Calls, turn, OFFER as relay_offer, ANSWER as relay_answer
+        Calls.provider(self)
+        self.sdk.create.return_value.session.id="opaque-session"
         receive = agent_call.receiver(None,pool.MODEL)
         snapshot = client_stream.snapshot(f.agent)
         async def respond(read,write):
@@ -197,9 +186,9 @@ class Handoff(IsolatedAsyncioTestCase):
             server.message(codec.decode(codec.encode(frame),limit=client_stream.REQUEST_FRAME))
         async with codec.Router(outbound) as server, codec.Router(inbound, respond) as worker:
             listener = self.launch(cloud_worker_stream._voice(self.host,self.link,server))
-            reply = await self.call()
-            self.assertEqual(reply.transport.sdp,ANSWER)
-            sdk.create.assert_called_once()
+            reply = await self.launch(ring.request(self.identity,self.profile,relay_offer,worker_turn=turn(TICKET)))
+            self.assertEqual(reply.transport.sdp,relay_answer)
+            self.sdk.create.assert_called_once()
             cloud_voice.mark_live(self.caller,TICKET,reply.session.id)
             self.retired()
             listener.cancel()

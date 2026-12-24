@@ -9,14 +9,22 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import agent_arrival as wire, agent_call, agent_cloud, agent_hiring, agent_live_command, agent_live_sdk
-from studio import client_live, client_stream, cloud_voice, org_arrivals, org_store
+from studio import client_live, client_stream, cloud_voice, org_arrivals, org_store, agent_camera
+from tests.test_live_connection import audio_sdp
+from tests.test_client_turn import DATA as TURN_RELAY
+import json, time
+from secrets import token_hex
 from studio.agent_store import digest
 from tests import test_agent_hiring as hire, test_agent_live as live, test_agent_operator_accounts as accounts
 
 
 REFUSED = dict(type="error", status="refused")
-OFFER = "v=0\r\nm=audio 9"
-ANSWER = "v=0\r\nm=audio 8"
+OFFER = audio_sdp()
+ANSWER = audio_sdp(answer=True)
+
+def turn(ticket):
+    expires=int(time.time())+120
+    return dict(ticket=ticket,relay=TURN_RELAY,expires=expires,ice=dict(urls=TURN_RELAY["urls"],username=f"{expires}:studio:"+"a"*32,credential="a"*27+"="))
 
 
 class Calls(TestCase):
@@ -27,27 +35,48 @@ class Calls(TestCase):
         self.f = worker.f
         self.deploy = self.enterContext(patch.object(agent_cloud, "deployment",
             side_effect=lambda:nullcontext(self.f.fleet)))
-        self.sdk = sdk = Mock()
-        sdk.create.return_value = SimpleNamespace(session=SimpleNamespace(id="session_7",model=client_live.MODEL),
-            transport=SimpleNamespace(type="webrtc",sdp=ANSWER))
-        self.api = self.enterContext(patch.object(client_live,"sdk",return_value=nullcontext(sdk)))
-        @asynccontextmanager
-        async def sideband(grant,session):
-            class Socket:
-                async def recv(self):
-                    return SimpleNamespace(type="session.thinking.appended",client_event_id=self.hint)
-                async def send(self,packet):
-                    self.hint=packet.get("event_id")
-                async def __aiter__(self):
-                    yield SimpleNamespace(type="session.closed",session=SimpleNamespace(id=session),
-                                          reason="remote_hangup",usage=SimpleNamespace(seconds=2))
-            yield Socket()
-        self.side = self.enterContext(patch.object(agent_live_sdk, "_sideband",sideband))
+        self.provider()
         self.enterContext(patch.object(wire,"https",return_value=self.f.send))
         self.link = client_stream.snapshot(self.f.agent)
         self.name = hire.PARENT
         self.receiver = agent_call.receiver(None, live.ROUTE)
         self.change = lambda kind: None
+
+    def provider(self):
+        self.enterContext(patch.dict(os.environ, ANAM_TURN=json.dumps(TURN_RELAY)))
+        self.sdk = sdk = Mock()
+        sdk.create.return_value = SimpleNamespace(session=SimpleNamespace(id="session_7",model=client_live.MODEL))
+        @asynccontextmanager
+        async def connection(key):
+            queue=asyncio.Queue()
+            class Socket:
+                async def recv(self):
+                    return await queue.get()
+                async def send(self,packet):
+                    if packet["type"]=="session.start":
+                        result=await asyncio.to_thread(sdk.create,session=packet["session"])
+                        await queue.put(SimpleNamespace(type="session.started",session=result.session))
+                    elif packet["type"]=="session.thinking.append":
+                        await queue.put(SimpleNamespace(type="session.thinking.appended",client_event_id=packet["event_id"]))
+                    elif packet["type"]=="session.close":
+                        await queue.put(SimpleNamespace(type="session.closed",session=sdk.create.return_value.session,
+                                            reason="remote_hangup",usage=SimpleNamespace(seconds=2)))
+                def __aiter__(self): return self
+                async def __anext__(self): return await self.recv()
+            yield Socket()
+        self.api = self.enterContext(patch.object(client_live,"meeting_sdk",side_effect=connection))
+        self.enterContext(patch.object(client_live,"sdk",side_effect=AssertionError("No direct provider")))
+        @asynccontextmanager
+        async def peer(offer,*,transport,camera=False):
+            self.assertFalse(camera)
+            self.assertIsNotNone(transport)
+            class Peer:
+                async def send(self,packet): pass
+                async def run(self,live,relay):
+                    await live.send(dict(type="session.close"))
+                    await relay.pump(lambda:asyncio.sleep(3600))
+            yield Peer(),ANSWER
+        self.enterContext(patch.object(agent_camera,"answer",peer))
 
     def ring(self, *, target=None, channel="Studio call", ticket=None):
         target = target or self.f.agent
@@ -68,8 +97,10 @@ class Calls(TestCase):
             frames.append(frame)
             kind = frame["type"]
             if kind == "ready":
+                ticket_id=ticket or token_hex(18)
+                if channel!="Meet": packet["turn"]=turn(ticket_id)
                 self.record = self.worker.record(target, channel=channel, nonce=frame["nonce"],
-                    content=digest(packet), **({"ticket":ticket} if ticket else {}))
+                    content=digest(packet), ticket=ticket_id)
                 responses.append(dict(type="open",packet=packet,
                     authorization=wire._signed(signer, client_live.LABEL, self.record)))
             elif kind in ("dispatch","background"):
@@ -102,9 +133,9 @@ class Calls(TestCase):
         wire.call(self.f.agent, "status", {}, self.f.send)
         self.assertNotEqual(client_stream.snapshot(self.f.agent).serial, self.link.serial)
         with patch.object(agent_hiring, "config", side_effect=AssertionError("No team file")):
-            self.assertEqual(self.ring(), dict(type="private", id="session_7", sdp=ANSWER))
+            self.assertEqual(self.ring(), dict(type="private", id="session_7", sdp=ANSWER,voice_transport="worker_relay"))
         self.assertEqual(self.api.call_args.args[0], accounts.KEYS[0])
-        self.assertEqual(self.sdk.create.call_args.kwargs["transport"], dict(type="webrtc",sdp=OFFER))
+        self.assertEqual(self.sdk.create.call_args.kwargs["session"]["audio"]["format"],dict(type="audio/pcm",rate=24000))
         self.assertEqual(self.runs(), [("completed",1)])
         self.assertEqual(self.ring(ticket=self.record["ticket"]), REFUSED)
         self.sdk.create.assert_called_once()
@@ -269,7 +300,7 @@ class WorkerSocket(TestCase):
         # use their ordinary frame limits, signatures and challenge exchanges.
         from studio import client_ring as ring, cloud_operator_live as gateway
         self.assertEqual(identity.route, gateway.WORKER)
-        self.assertIsNone(worker_turn)  # Ordinary audio never receives a rendered TURN grant.
+        self.assertIsNotNone(worker_turn)  # Audio is now actor-owned and relay-only.
         p = self.peer
 
         async def forward(frame):
@@ -287,7 +318,7 @@ class WorkerSocket(TestCase):
             await self.receiver(hire.PARENT, self.link, receive, send)
 
         async with ring.Router(forward) as server, ring.Router(back, respond) as worker:
-            return await gateway._private(identity, profile, sdp, channel=server.open())
+            return await gateway._private(identity, profile, sdp, channel=server.open(),worker_turn=worker_turn)
 
     def test_signed_chat_to_worker_call_and_back_without_paired_host(self):
         from tests import test_agent_cross_provider as workers
@@ -302,9 +333,9 @@ class WorkerSocket(TestCase):
         for private in (workers.QUESTION,workers.ANSWER,workers.PROFILE,workers.SPOKEN,workers.SPOKEN_REPLY):
             self.assertNotIn(private,str(profile))
         self.assertFalse(any(f["type"]=="recall" for f in p.call.wire))
-        self.assertEqual(p.live_keys,[p.live_keys[0]]*2)
+        self.assertEqual(p.live_keys,[p.live_keys[0]])
         self.assertIn(p.live_keys[0],["Bearer "+key for key in workers.pool.VALUES])
-        self.assertIn("/session_7/attach",p.urls[0])
+        self.assertEqual(len(p.urls),1)
         # The actor may provide its own selected local instructions directly
         # to its own provider; no raw private context crosses Studio.
         context="".join(c["content"] for c in p.commands if c["type"]=="session.thinking.append")
@@ -323,13 +354,13 @@ class WorkerSocket(TestCase):
         with patch.object(workers.hire,"NOW",p.call.clock):
             workers.agent_live.reconcile(p.f.agent,p.f.send)
         with p.f.agent.store() as db:
-            # This fixture closes the worker socket at SDP handoff without a
-            # trusted provider terminal. The browser's usage is not proof.
-            self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls").fetchone()),(None,0))
+            # Native provider terminal independently settles usage, but this
+            # broker teardown leaves the separate observation unqualified.
+            self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls").fetchone()),(2,1))
             self.assertEqual(db.execute("SELECT state FROM agent_direct_observers").fetchone()[0],"unknown")
         p.ask("What did we agree to for the compiler?")
         packet=p.reply("Check the Juniper build.")
-        # An interrupted unqualified observer cannot expose browser-supplied
+        # A confirmed usage receipt cannot expose unqualified/browser-supplied
         # captions. Explicit shared DM and private local reflections remain.
         for private in (workers.SPOKEN,workers.SPOKEN_REPLY):
             self.assertNotIn(private,str(packet))

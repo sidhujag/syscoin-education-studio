@@ -14,18 +14,18 @@ from studio import (agent_arrival, cloud_assembly, cloud_calendar, cloud_meet, c
                     cloud_voice as voice, org_founder, org_roster, org_shared_work, org_spoken, org_store as store,
                     org_voice_access as access)
 from studio.agent import Agent
+from tests.voice_relay_fixture import RELAY,prepare,audio_sdp
 
 
 ACTOR="coordinator"
 TICKET="signed-operator-only-private"
-OFFER="v=0\r\nm=audio 9"
 
 
 class OperatorOnly(TestCase):
     def setUp(self):
         for name in ("socket.socket.connect","socket.getaddrinfo"):
             self.enterContext(patch(name,side_effect=AssertionError("Offline only")))
-        self.enterContext(patch.dict(os.environ,STUDIO_SHARED_VOICE="1",STUDIO_LIVE_OPERATOR=""))
+        self.enterContext(patch.dict(os.environ,STUDIO_SHARED_VOICE="1",STUDIO_LIVE_OPERATOR="",STUDIO_TURN=json.dumps(RELAY)))
         self.root=Path(self.enterContext(TemporaryDirectory()))
         self.path=self.root/"workspace"
         self.path.write_bytes(org_founder.initial(None))
@@ -63,7 +63,8 @@ class OperatorOnly(TestCase):
         self.enterContext(patch.object(paired,"operator",return_value=agent_arrival.public_key(self.agent)))
 
     def start(self):
-        return voice.start(self.service,dict(action="start",member=ACTOR,ticket=TICKET,sdp=OFFER,confirm=True))
+        data,auth,_=prepare(self.service,TICKET,ACTOR)
+        return voice.start(self.service,data,**auth)
 
     def test_unavailable_or_unplaced_seat_never_uses_old_vault(self):
         # Deliberately simulate an obsolete configured lender/model even
@@ -102,29 +103,34 @@ class OperatorOnly(TestCase):
                     send.assert_not_called()
                 continue
             self.assertTrue(projection["private_transcript"])
+            self.assertEqual(projection["voice_transport"],"worker_relay")
+            with patch.dict(os.environ,STUDIO_TURN=""):
+                unavailable=json.loads(cloud.Service.owner_action(self.service,"messages",{},ACTOR).body)
+                self.assertFalse(unavailable["voice"])
             ticket=TICKET+("worker" if worker else "paired")
-            def start(binding,config,sdp):
+            def start(binding,config,sdp,*,worker_turn):
                 self.assertIsInstance(binding,paired.Binding)
                 self.assertEqual(binding,voice.preflight(self.service,ticket))
                 self.assertEqual(binding.route,paired.WORKER)
                 self.assertEqual(config["delegation"]["responses"]["model"],"")
-                return Box(session=Box(id="session"+str(worker)),transport=Box(type="webrtc",sdp=OFFER))
+                return Box(session=Box(id="session"+str(worker)),transport=Box(type="webrtc",sdp=audio_sdp(answer=True)))
             with patch.object(paired,"private",side_effect=start) as send:
-                result=voice.start(self.service,dict(action="start",member=ACTOR,ticket=ticket,sdp=OFFER,confirm=True))
+                data,auth,_=prepare(self.service,ticket,ACTOR)
+                result=voice.start(self.service,data,**auth)
                 self.assertTrue(result["private_transcript"])
                 send.assert_called_once()
             forged=dict(id="speech",role="user",text="Never persist this private line.",**{"from":0,"to":500})
             with patch.object(org_spoken,"write",side_effect=AssertionError("No transcript")):
-                report=voice.process(self.service,ticket,dict(lines=[forged],seconds=7))
-            self.assertEqual(report["saved"],0)
+                with self.assertRaises(ValueError):
+                    voice.route(self.service,dict(action="update",ticket=ticket,payload=json.dumps(dict(lines=[forged],seconds=7))))
             voice.end(self.service,ticket)
             with self.db() as db:
                 call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone()
                 self.assertTrue(access.operator_call(db,call) and access.private_transcript(db,call))
-                self.assertEqual(call["live_seconds"],7)
+                self.assertIsNone(call["live_seconds"])
                 self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
             self.assertEqual(agent_arrival.call(self.agent,"voice",dict(ticket=ticket),self.exchange)["result"],
-                             dict(state="ended",seconds=7,final=True))
+                             dict(state="ended",seconds=None,final=False))
             self.consent(False)
 
     def test_old_opening_without_operator_marker_never_dispatches(self):

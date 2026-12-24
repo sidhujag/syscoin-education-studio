@@ -1,0 +1,330 @@
+"""Full actor-local experience acceptance; no live keys, provider or external calls."""
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from studio import agent_inference, agent_live, agent_messages, agent_models
+from studio import agent_observation_turn as attention, organization, org_store, client_agentmail
+from studio.agent import Agent
+from tests import test_agent_mailbox as mail
+
+ROUTE="llama:unified-experience"
+DM="Juniper review direction."
+GROUP="Quartz is the old group estimate."
+CORRECTION="Quartz is the revised group estimate."
+CAPTION="Birch observed call detail."
+UNKNOWN="Alder unqualified call detail."
+EMAIL="Spruce screened correspondence."
+EMAIL2="Willow unrelated correspondence."
+NOTE="Maple unrelated private notebook."
+CALLBACK="Cedar callback complete."
+LESSON="Separate provisional sources from confirmed receipts."
+
+
+class UnifiedExperience(TestCase):
+    def setUp(self):
+        self.mail=f=mail.Mailbox()
+        self.addCleanup(f.doCleanups)
+        self.prepare_store()
+        f.setUp()
+        self.live=f.f
+        self.team=self.live.f
+        self.agent=f.agent
+        self.slot=self.agent.path
+        self.transport=lambda packet:self.exchange(packet)
+        self.transport.studio_origin=self.team.send.studio_origin
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=ROUTE,private=True,calls=20,payer="own")
+        self.agent.prefer(ROUTE)
+        self.agent.memory(enabled=True,profile="I keep source-specific private records.")
+        self.agent.remember(NOTE)
+
+    def prepare_store(self):
+        pass
+
+    def owner(self,action,**fields):
+        with self.team.db() as db:
+            version=org_store.settings(db)["version"]
+        self.live.now+=1
+        return organization.act(SimpleNamespace(db_path=self.team.path,model_provider="local"),
+             dict(action=action,version=version,request_id=f"experience-{self.live.now}",**fields),now=self.live.now)
+
+    def exchange(self,packet):
+        from studio import org_arrivals,org_arrival_mail
+        self.team.sent.append(packet)
+        with self.team.db() as db:
+            return org_arrivals.exchange(db,self.live.now,packet,handler=org_arrival_mail.handle,
+                                         deployment="test-build")
+
+    def catch(self):
+        return agent_messages.catch_up(self.agent,self.transport)
+
+    def seed_shared(self):
+        dm=self.owner("message",member_id="coordinator",body=DM)["event_id"]
+        room=self.owner("create_group",title="Unified studio workshop",members=["coordinator"])["group_id"]
+        original=self.owner("group_message",group_id=room,revision=1,body=GROUP)["event_id"]
+        self.catch()
+        amendment=self.owner("group_message",group_id=room,revision=1,body=CORRECTION,supersedes=original)["event_id"]
+        self.catch()
+        return dm,original,amendment
+
+    def seed_callback(self):
+        from studio import agent_arrival, agent_chat
+        child=self.team.invite(self.team.load())
+        self.team.place()
+        member=agent_arrival.call(child,"status",{},self.transport)["member"]
+        receiver=agent_chat.Client(self.agent,self.transport)
+        responder=agent_chat.Client(child,self.transport)
+        room=receiver.create("Build evidence",operation="experience-room")["group_id"]
+        contact=next(c for c in receiver.contacts()["items"] if c["id"]==member)
+        invitation=receiver.invite(receiver.get(room),contact,operation="experience-invite")
+        offer=next(c for c in responder.invitations()["items"] if c["id"]==invitation["invitation"])
+        responder.accept(offer,operation="experience-accept")
+        card=dict(title="Routine check",text="Supply routine test status.",data={},
+                  receiver="coordinator",expires=self.live.now+3600,
+                  actions=[dict(id="status",label="Send status",inputSchema=dict(type="object",
+                      properties={"status":dict(type="string",title="Status",maxLength=80)},
+                      required=["status"],additionalProperties=False))])
+        key=receiver.interactive(receiver.get(room),card,operation="experience-card")["event_id"]
+        responder.respond(responder.card(key),"status",dict(status=CALLBACK),operation="experience-reply")
+        self.catch()
+
+    def seed_call(self):
+        call=self.live.reserve()
+        sid="synthetic-call-session"
+        call.dispatch()
+        call.settle({"session_id":sid},final=False)
+        call.begin_observer(sid)
+        line=dict(type="session.input_transcript.delta",event_id="call-line",start_ms=1,end_ms=20,delta=CAPTION)
+        call.remember_captions(sid,[line])
+        call.remember_captions(sid,[line])
+        self.live.outside(call.ticket,state="ended",seconds=99)
+        agent_live.reconcile(self.agent,self.team.send)
+        return call,sid
+
+    def seed_unknown(self):
+        call=self.live.reserve()
+        sid="synthetic-unknown-call"
+        call.dispatch()
+        call.settle({"session_id":sid},final=False)
+        call.begin_observer(sid)
+        call.remember_captions(sid,[dict(type="session.input_transcript.delta",event_id="unqualified",
+                             start_ms=1,end_ms=10,delta=UNKNOWN)])
+        call.end_observer(sid,closed=False)
+
+    def seed_mail(self,*,reply=False,second_message=True):
+        self.mail.configure(recipients=[],reply_inbound=reply,daily=2 if reply else 0)
+        self.live.now+=1
+        self.mail.native=dict(inbox_id=mail.INBOX,message_id="native",thread_id="thread-1",timestamp=self.live.now,
+                     labels=["received"],to=[mail.INBOX],subject="Review complete",text=EMAIL,
+                     authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":mail.CONTACT})
+        self.assertEqual(self.agent.mailbox.poll(),"observed")
+        if not second_message:
+            return
+        # Two independently sourced native messages, same timestamp; inbox
+        # source ID must remain distinct across provider and Studio counters.
+        second=dict(self.mail.native,message_id="native-two",thread_id="thread-two",text=EMAIL2,
+                    authentication_results={"dmarc":"pass","dmarc_domain":"different.example"},**{"from":"other@different.example"})
+        real=self.mail.provider
+        def provider(host,key,path,**kw):
+            if path.endswith("/messages"):
+                return dict(messages=[self.mail.native,second])
+            if path.endswith("/messages/native-two"):
+                return second
+            if path.endswith("/reply"):
+                kw["before_send"]()
+                self.mail.sent.append(kw["body"])
+                native_two=path.endswith("/native-two/reply")
+                return dict(message_id="sent-two" if native_two else "sent-one",
+                            thread_id="thread-two" if native_two else "thread-1",inbox_id=mail.INBOX)
+            return real(host,key,path,**kw)
+        self.enterContext(patch.object(client_agentmail,"_request",side_effect=provider))
+        self.live.now+=121
+        self.assertEqual(self.agent.mailbox.poll(),"observed")
+
+    def memory_page(self):
+        with self.agent.store() as db:
+            config=dict(observation_sources=list(attention.SOURCES))
+            return list(attention._pages(db,self.agent,config))
+
+    def test_full_actor_sources(self):
+        dm,original,amendment=self.seed_shared()
+        self.seed_callback()
+        call,sid=self.seed_call()
+        self.seed_mail(second_message=False)
+        self.assertNotIn(CAPTION,str(self.memory_page()))
+        # Provider confirmation arrives after the Studio terminal receipt.
+        call.settle({"seconds":3},final=True)
+        call.end_observer(sid,closed=True)
+        self.seed_unknown()
+        self.agent=Agent(self.slot)
+        self.catch()
+        pages=self.memory_page()
+        combined=[p for p in pages if p["source"]=="mixed"]
+        self.assertTrue(combined)
+        seen=[i for p in combined for i in p["items"]]
+        self.assertEqual(len({i["id"] for i in seen}),len(seen))
+        for text in (DM,CORRECTION,CAPTION,EMAIL,CALLBACK):
+            self.assertIn(text,str(seen))
+        self.assertNotIn(UNKNOWN,str(seen))
+        past=next(i["body"] for i in seen if i["source"]=="studio_chat" and i["source_id"]==original)
+        self.assertTrue(past.get("superseded"))
+        self.assertIn(GROUP,str(past)) # Raw record stays historical; correction marks it amended.
+        self.assertIn(NOTE,str(self.agent.recall("Maple")))
+        # A replay cannot re-emit the same source or expand personal data into Studio.
+        before=[(i["id"],i["stamp"]) for i in seen]
+        self.catch()
+        self.assertEqual(before,[(i["id"],i["stamp"]) for p in self.memory_page() if p["source"]=="mixed" for i in p["items"]])
+        self.assertFalse(any(x in str(self.team.sent) for x in (CAPTION,UNKNOWN,EMAIL,EMAIL2,NOTE,LESSON)))
+        self.assertEqual(self.mail.sent,[])
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=3,budget_micros=0,
+                   observation_sources=list(attention.SOURCES),observation_wake=True))
+        prompts=[]
+        def decide(route,prompt,**kw):
+            self.assertEqual(route,ROUTE)
+            packet=json.loads(prompt)
+            rows=packet["local_observations"]
+            self.assertIn("reflection",kw["schema"]["properties"])
+            self.assertNotIn(UNKNOWN,prompt)
+            self.assertTrue(all(row.get("source") for row in rows))
+            for text in (DM,CORRECTION,CAPTION,EMAIL,CALLBACK):
+                self.assertIn(text,prompt)
+            prompts.append(prompt)
+            lesson=dict(topic="Unified experience",insight=LESSON,summary="Keep provenance.",
+                        importance="normal",aspect="lesson",feeling="")
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                   consider=[dict(id=row["id"],retain=True) for row in rows],
+                   reflection=lesson)),(40,12)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            self.assertEqual(attention.wake(self.agent),"ready")
+            model.assert_not_called()
+            self.agent=Agent(self.slot)
+            state=self.agent.run()
+            self.assertEqual(state["state"],"completed")
+            self.assertEqual(model.call_count,1)
+            self.agent=Agent(self.slot)
+            self.assertEqual(attention.wake(self.agent),"idle")
+            self.assertEqual(model.call_count,1)
+        item,=self.agent.reflections("Unified experience")
+        self.assertEqual(item["insight"],LESSON)
+        self.assertTrue(item["tentative"])
+        self.assertEqual(item["source"],"reflection")
+        self.assertGreaterEqual(len(item["provenance"]),3)
+        exact=self.agent.open_observations([i["id"] for i in seen])["items"]
+        self.assertEqual(len(exact),len(seen))
+        self.assertFalse(any(row["pending"] for row in exact))
+        self.assertTrue(any(CAPTION in str(row) for row in exact))
+        self.assertTrue(any(EMAIL in str(row) for row in exact))
+        for query,text in (("Birch",CAPTION),("Spruce",EMAIL),("Cedar",CALLBACK),("Quartz",CORRECTION)):
+            self.assertIn(text,str(self.agent.history(query)))
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs WHERE route=?",(ROUTE,)).fetchone()[0],1)
+            self.assertEqual({r[0] for r in db.execute("SELECT payer FROM agent_model_runs WHERE route=?",(ROUTE,))},{"own"})
+        with TemporaryDirectory() as folder:
+            archive=Path(folder)/"archive"
+            self.agent.export(archive)
+            for text in (CAPTION,UNKNOWN,EMAIL,EMAIL2,LESSON):
+                self.assertNotIn(text,archive.read_text())
+        # Withdraw the source of the internally labelled conclusion; another
+        # unrelated private note and the independently sourced mail survive.
+        self.agent.consume_observations([next(i["id"] for i in seen if i["source_id"]==dm and i["source"]=="studio_chat")],retain=False)
+        self.assertEqual(self.agent.reflections("Unified experience"),[])
+        self.assertIn(NOTE,str(self.agent.recall("Maple")))
+        self.assertIn(EMAIL,str(self.agent.history("Spruce")))
+        self.assertNotIn(DM,str(self.agent.history("Juniper")))
+        self.assertFalse(any(x in str(self.team.sent) for x in (CAPTION,UNKNOWN,EMAIL,EMAIL2,NOTE,LESSON)))
+
+    def test_late_group_correction_withdraws_derived_reflection_without_inference(self):
+        room=self.owner("create_group",title="Build review room",members=["coordinator"])["group_id"]
+        key=self.owner("group_message",group_id=room,revision=1,body=GROUP)["event_id"]
+        self.catch()
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=1,budget_micros=0,
+              observation_sources=["studio_chat"],observation_wake=True))
+        def choose(route,prompt,**kw):
+            row,=json.loads(prompt)["local_observations"]
+            self.assertIn(GROUP,prompt)
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                   consider=[dict(id=row["id"],retain=True)],
+                   reflection=dict(topic="Quartz source",insight="Use the earlier Quartz estimate.",
+                                   summary="Quartz estimate.",importance="normal",aspect="lesson",feeling=""))),(40,12)
+        with patch.object(agent_models,"complete",side_effect=choose) as model:
+            self.assertEqual(attention.wake(self.agent),"ready")
+            self.assertEqual(self.agent.run()["state"],"completed")
+            self.assertEqual(model.call_count,1)
+            self.assertEqual(len(self.agent.reflections("Quartz source")),1)
+            self.agent=Agent(self.slot)
+            self.owner("group_message",group_id=room,revision=1,body=CORRECTION,supersedes=key)
+            self.catch()
+            self.assertEqual(self.agent.reflections("Quartz source"),[])
+            rows=self.agent.history("Quartz")["personal"]["items"]
+            self.assertTrue(any(CORRECTION in str(row) for row in rows))
+            old=next(row for row in rows if GROUP in str(row))
+            self.assertTrue(old.get("superseded"))
+            self.assertIn(NOTE,str(self.agent.recall("Maple")))
+            self.assertEqual(model.call_count,1)
+
+    def test_email_reply_pages_are_distinct_and_no_context_widening(self):
+        self.seed_shared()
+        call,sid=self.seed_call()
+        call.settle({"seconds":3},final=True)
+        call.end_observer(sid,closed=True)
+        self.seed_mail(reply=True)
+        pages=self.memory_page()
+        isolated=[p for p in pages if p["source"]=="personal_mail"]
+        self.assertEqual(len(isolated),2)
+        for p in isolated:
+            self.assertEqual(len(p["items"]),1)
+            body=str(p)
+            self.assertTrue((EMAIL in body) ^ (EMAIL2 in body))
+            for x in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON):
+                self.assertNotIn(x,body)
+        self.assertFalse(self.mail.sent)
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=3,budget_micros=0,
+              observation_sources=["personal_mail"],observation_wake=True))
+        seen=[]
+        def reply(route,prompt,**kw):
+            packet=json.loads(prompt)
+            self.assertEqual(route,ROUTE)
+            row,=packet["local_observations"]
+            self.assertTrue(row["reply_allowed"])
+            one=EMAIL in prompt
+            self.assertNotEqual(one,EMAIL2 in prompt)
+            for private in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON,mail.CONTACT,"other@different.example"):
+                self.assertNotIn(private,prompt)
+            answer="Use the Spruce example." if one else "Use the Willow example."
+            seen.append(answer)
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                   consider=[dict(id=row["id"],retain=True)],mail_reply=dict(id=row["id"],text=answer))),(40,12)
+        with patch.object(agent_models,"complete",side_effect=reply) as model:
+            for _ in range(2):
+                self.assertEqual(attention.wake(self.agent),"ready")
+                self.agent=Agent(self.slot)
+                self.assertEqual(self.agent.run()["state"],"completed")
+            self.assertEqual(model.call_count,2)
+            self.assertEqual(attention.wake(self.agent),"idle")
+        self.assertFalse(self.mail.sent) # A committed decision does not dispatch in generation.
+        self.agent=Agent(self.slot)
+        for _ in range(2):
+            self.assertEqual(self.agent.mailbox.dispatch_reply(),"accepted")
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
+        self.assertEqual(len(self.mail.sent),2)
+        self.assertEqual({(m["to"][0],m["text"]) for m in self.mail.sent},
+             {(mail.CONTACT,"Use the Spruce example."),("other@different.example","Use the Willow example.")})
+        self.assertTrue(all(text not in str(self.team.sent) for text in seen))
+
+
+@skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+class PostgresExperience(UnifiedExperience):
+    def prepare_store(self):
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        # Existing signed fixtures still use their own isolated Studio DB.
+        # Their actor block store is actual PostgreSQL instead of SQL shim.
+        class FixturePool:
+            db=SimpleNamespace(close=lambda:None)
+            connection=pool.connection
+        self.enterContext(patch("tests.test_agent_hiring._Pool",return_value=FixturePool()))

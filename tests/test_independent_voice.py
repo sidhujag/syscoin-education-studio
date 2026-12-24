@@ -12,6 +12,7 @@ from studio import agent_arrival, agent_arrival_mail, cloud, cloud_live_chat, cl
 from studio import cloud_usage, cloud_voice as voice, org_store as store, org_voice_access
 from studio.agent import Agent
 from tests import meet_fixtures as attendance, test_peer_placement as placement
+from tests.voice_relay_fixture import RELAY, audio_sdp, prepare
 
 
 ACTOR = "coordinator"
@@ -36,7 +37,7 @@ class IndependentVoice(TestCase):
         self.addCleanup(t.doCleanups)
         t.setUp()
         self.enterContext(patch("time.time", side_effect=lambda:t.now))
-        self.enterContext(patch.dict(os.environ, STUDIO_SHARED_VOICE="1"))
+        self.enterContext(patch.dict(os.environ, STUDIO_SHARED_VOICE="1",STUDIO_TURN=json.dumps(RELAY)))
         self.service = s = t.service
         s.config.model = "synthetic"
         s.swarm.model_provider = None
@@ -74,10 +75,23 @@ class IndependentVoice(TestCase):
 
     def private(self):
         self.consent(True,worker=True,meet=True)
-        profile,_=voice.reserve(self.service,ACTOR,PRIVATE,screen=True)
-        voice.preflight(self.service,PRIVATE,admitted=True)
-        voice.mark_live(self.service,PRIVATE,"live_private")
-        return profile
+        data,auth,prep=prepare(self.service,PRIVATE,ACTOR,screen=True)
+        profiles=[]
+        def local(binding,config,sdp,*,worker_turn):
+            self.assertEqual(binding.route,cloud_operator_live.WORKER)
+            self.assertEqual(worker_turn["ticket"],PRIVATE)
+            profiles.append(config)
+            return SimpleNamespace(session=SimpleNamespace(id="live_private"),
+                transport=SimpleNamespace(type="webrtc",sdp=audio_sdp(answer=True,screen=True)))
+        with patch.object(cloud_operator_live,"private",side_effect=local):
+            self.assertEqual(voice.start(self.service,data,**auth)["voice_transport"],"worker_relay")
+        return profiles[0]
+
+    def browser(self,ticket=PRIVATE,**payload):
+        return voice.route(self.service,dict(action="update",ticket=ticket,payload=json.dumps(payload)))
+
+    def worker_tool(self,task,ticket=PRIVATE):
+        return agent_arrival.call(self.team.agent,"voice",dict(ticket=ticket,tool=task),self.team.exchange)["result"]["result"]
 
     def admitted(self):
         self.consent(True)
@@ -184,19 +198,20 @@ class IndependentVoice(TestCase):
         self.assertNotIn("studio_work",names(profile))
         self.assertIn("send_studio_message",names(profile))
         self.assertNotIn("test-shared-route",json.dumps(profile))
-        self.send("Please show the short version.")
-        update=voice.process(self.service,PRIVATE,dict(seconds=1))
-        self.assertIn("Please show the short version.",json.dumps(update["events"]))
+        key=self.send("Please show the short version.")
+        self.assertEqual(self.browser()["events"],[])
+        from studio import agent_messages
+        page=agent_messages.events(self.team.agent,self.team.exchange,after=key-1)
+        self.assertEqual([(e["id"],e["text"]) for e in page["events"]],[(key,"Please show the short version.")])
         with patch("studio.cloud_servers.refresh",side_effect=AssertionError("Not authorized")):
             actions=[tool("studio_status",refresh_servers=True),tool("search_studio",query="@accounts"),
                      tool("send_studio_message",body="Here is the short version.")]
-            result=voice.process(self.service,PRIVATE,dict(tools=actions,through=update["through"]))
-        self.assertNotIn("worker_online",json.dumps(result))
-        self.assertNotIn("accounts",json.dumps(result))
-        self.assertEqual(self.messages()["items"][-1]["id"],result["message_id"])
-        denied=voice.process(self.service,PRIVATE,dict(tools=[tool("remember_next",thought="Save it.")]))
-        self.assertIn("own worker",str(denied["events"]))
-        self.assertEqual(denied["saved"],0)
+            results=[self.worker_tool(task) for task in actions]
+        self.assertNotIn("worker_online",json.dumps(results))
+        self.assertNotIn("accounts",json.dumps(results))
+        self.assertEqual(self.messages()["items"][-1]["id"],results[-1]["message_id"])
+        denied=self.worker_tool(tool("remember_next",thought="Save it."))
+        self.assertIn("own worker",str(denied))
         with self.team.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body='Save it.'").fetchone())
             self.assertFalse(store.settings(db)["enabled"])
@@ -217,11 +232,14 @@ class IndependentVoice(TestCase):
         self.consent(False)
         self.consent(True,worker=True,meet=True)
         self.team.now+=2
-        result=voice.process(self.service,second,dict(seconds=2,lines=[line("Late")],tools=[tool("leave_call")]))
-        self.assertEqual(result,dict(saved=0,events=[],leaving=True))
+        with self.assertRaises(ValueError):
+            self.browser(second,seconds=2,lines=[line("Late")],tools=[tool("leave_call")])
+        with self.assertRaises((ValueError,store.Conflict)):
+            self.worker_tool(tool("leave_call"),second)
+        self.assertEqual(self.browser(second),dict(saved=0,events=[],leaving=True))
         with self.team.db() as db:
             final=db.execute("SELECT live_seconds,last_ping FROM org_calls WHERE ticket=?",(second,)).fetchone()
-            self.assertEqual(tuple(final),(2,self.team.now-2))
+            self.assertEqual(tuple(final),(None,self.team.now-2))
             self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools").fetchone())
 
@@ -229,12 +247,9 @@ class IndependentVoice(TestCase):
         self.private()
         t=self.team
         speech="Please check the size of our latest build."
-        request=dict(lines=[line(speech)],tools=[tool("studio_work",request=speech)],seconds=1)
-        receipt=voice.process(self.service,PRIVATE,request)
-        self.assertEqual(receipt["saved"],0)
-        self.assertNotIn("message_id",receipt)
-        self.assertIn("own worker",str(receipt["events"]))
-        self.assertNotIn("message_id",voice.process(self.service,PRIVATE,request))
+        with self.assertRaises(ValueError):
+            self.browser(lines=[line(speech)],tools=[tool("studio_work",request=speech)],seconds=1)
+        self.assertIn("own worker",str(self.worker_tool(tool("studio_work",request=speech))))
         self.assertFalse(self.messages()["items"])
         worker=Agent(t.agent.path)
         self.assertFalse(agent_arrival_mail.poll(worker,t.exchange)["result"]["messages"])
@@ -242,12 +257,11 @@ class IndependentVoice(TestCase):
         message=self.send(text)
         item,=agent_arrival_mail.poll(worker,t.exchange)["result"]["messages"]
         self.assertEqual((item["id"],item["body"]),(message,text))
-        update=voice.process(self.service,PRIVATE,{})
-        self.assertIn(text,str(update["events"]))
+        self.assertEqual(self.browser()["events"],[])
         answer="I saw the request. I need the build artifact."
         agent_arrival_mail.deliver(worker,item["id"],answer,t.exchange)
-        follow=voice.process(self.service,PRIVATE,dict(through=update["through"]))
-        self.assertIn(answer,str(follow["events"]))
+        self.assertEqual(self.browser()["events"],[])
+        self.assertIn(answer,str(self.messages()["items"]))
         with t.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
@@ -255,11 +269,13 @@ class IndependentVoice(TestCase):
     def test_withdrawing_during_a_late_transcript_cancels_the_pending_followup(self):
         self.private()
         text="Please check the latest build."
-        receipt=voice.process(self.service,PRIVATE,dict(tools=[tool("studio_work",request=text)]))
+        receipt=self.worker_tool(tool("studio_work",request=text))
         self.assertNotIn("message_id",receipt)
         self.consent(False)
         self.consent(True,worker=True,meet=True)
-        self.assertTrue(voice.process(self.service,PRIVATE,dict(lines=[line(text)]))["leaving"])
+        with self.assertRaises(ValueError):
+            self.browser(lines=[line(text)])
+        self.assertTrue(self.browser()["leaving"])
         self.assertFalse(self.messages()["items"])
 
     def test_signed_opt_in_review_is_bound_to_one_build_and_one_revision(self):

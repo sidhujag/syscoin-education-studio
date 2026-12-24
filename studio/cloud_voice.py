@@ -389,19 +389,16 @@ def start(service,data,*,session_end=None,session_scope=None):
         fields.add("demos")
     if screen:
         fields.add("screen")
-    if "relay" in data:
-        fields.add("relay")
+    fields.add("relay")
     if set(data)!=fields or data["confirm"] is not True:
         raise ValueError("Confirm call first.")
     sdp,ticket=data["sdp"],data["ticket"]
     media=media_for(service,data["member"])
-    transport=None
-    if media:
-        from . import cloud_ice
-        relay,sdp=cloud_ice.validate(service,data,session_end=session_end,session_scope=session_scope)
-        transport=(data["relay"],session_end,session_scope,relay)
-    elif "relay" in data:
-        raise ValueError("Check the selected voice transport.")
+    # Every private call terminates on the actor's worker. Browser/provider
+    # data channels cannot be trusted with the agent's private context.
+    from . import cloud_ice
+    relay,sdp=cloud_ice.validate(service,data,session_end=session_end,session_scope=session_scope)
+    transport=(data["relay"],session_end,session_scope,relay)
     if not _offer(sdp,screen,camera=bool(media)):
         raise ValueError("Use an audio offer with send-only H.264 for screen sharing." if screen
                          else "An audio offer is required.")
@@ -440,6 +437,7 @@ def start(service,data,*,session_end=None,session_scope=None):
             expires=mark_live(service,ticket,reply.session.id)
             answer=dict(sdp=reply.transport.sdp,expires=expires)
         answer["private_transcript"]=True
+        answer["voice_transport"]="worker_relay"
         if data.get("demos") and motion:
             answer["motion"]=motion
         return answer
@@ -467,8 +465,10 @@ def _shared_search(db,who,query,now,index,*,prepared=None):
     query=store.clean(query,300,"search terms")
     if query.casefold().startswith(("@private","@accounts","@dialogue")):
         return {"matches":[]}
-    if org_episodes.remote(index):
-        vector=prepared[1] if prepared and prepared[0]==query else None
+    if prepared and prepared[0]==query:
+        vector=prepared[1]
+    elif org_episodes.remote(index):
+        vector=None
     else:
         vector=index.query(query) if index else None
     rows=org_knowledge.search(db,query,sector=who["sector"],member_id=who["id"],only_scope="shared",
@@ -499,6 +499,44 @@ def _tool(db,call,who,now,index,task,status=None,*,prepared=None,present=None):
     if not call["room"] and task.get("name")=="search_studio" and "error" not in result:
         result["as_of_utc"]=org_spoken.utc(now)
     return result
+
+
+def worker_call(db,service,applicant,now,ticket):
+    """Recheck the exact signed original actor and current private worker call."""
+    revision=service.vault.metadata()["revision"]
+    call,who=current(db,service,ticket,now,revision=revision)
+    pin=org_voice_access.pinned(db,call)
+    if (not pin or pin[0]!=applicant["id"] or who["id"]!=applicant["member"]
+            or applicant["sponsor"] or call["room"] or departed(db,call)
+            or not org_voice_access.worker(db,who["id"],service.config.deployment)):
+        raise store.Conflict("Check the current signed worker call.")
+    return call,who
+
+
+def worker_tool(db,service,applicant,now,data,*,vector=None):
+    """The actor's own signed call invokes an existing tool, not a browser proxy."""
+    task=data.get("tool")
+    if (set(data)!={"ticket","tool"} or not isinstance(task,dict)
+            or set(task)!={"name","call_id","arguments"}):
+        raise ValueError("Invalid worker voice tool.")
+    call,who=worker_call(db,service,applicant,now,data["ticket"])
+    prepared=None
+    if task["name"]=="search_studio" and vector is not None:
+        try:
+            query=json.loads(task["arguments"])["query"]
+            prepared=(store.clean(query,300,"search terms"),vector)
+        except (KeyError,TypeError,ValueError):
+            pass
+    display={}
+    def status(check):
+        state=_status(db,who,now,swarm=service.swarm,deployment=call["deployment"])
+        if check:
+            state["status"]="Server refresh is unavailable through shared voice."
+        return state
+    def present(deck):
+        return call_media.presentation(db,call,task["call_id"],deck,display,ready=True)
+    result=_tool(db,call,who,now,None,task,status,prepared=prepared,present=present)
+    return dict(result=result,**display)
 
 
 def _attend(db,call,call_id,now,action,reference):
@@ -620,9 +658,12 @@ def _prepare_search(service,ticket,meeting,index,task):
     return _query_vector(index,search.query)
 
 
-def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=False):
+def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=False,status_only=False):
     if not isinstance(payload,dict) or set(payload)-{"lines","tools","seconds","responses","through","speaking"}:
         raise ValueError("Invalid call update.")
+    if status_only and (set(payload)-{"tools","responses","speaking"}
+            or payload.get("tools",[])!=[] or payload.get("responses",[])!=[]):
+        raise ValueError("A browser reports call presence only.")
     tasks=payload.get("tools",[])
     if not isinstance(tasks,list) or len(tasks)>8 or not all(isinstance(t,dict) for t in tasks):
         raise ValueError("Invalid tool count.")
@@ -726,7 +767,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=Fa
                                 call_id=task["call_id"],output=store.compact(result))))
         if outputs and not leaving:
             outputs.append(dict(type="response.create"))
-        updates,through=org_spoken.incoming(db,call,now)
+        updates,through=([],None) if status_only else org_spoken.incoming(db,call,now)
         result=dict(receipt,events=updates+outputs)
         if leaving:
             # The renderer may already have relayed earlier played words.
@@ -773,5 +814,5 @@ def route(service,data,*,session_end=None,session_scope=None,authorize=None):
             and type(data.get("confirmed",True)) is bool):
         return end(service,data["ticket"],failed=not data.get("confirmed",True))
     if data.get("action")=="update" and set(data)=={"action","ticket","payload"}:
-        return process(service,data["ticket"],json.loads(data["payload"]))
+        return process(service,data["ticket"],json.loads(data["payload"]),status_only=True)
     raise ValueError("Unknown voice operation.")

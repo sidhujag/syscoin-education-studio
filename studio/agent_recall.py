@@ -1,4 +1,6 @@
 """Extractive lookup for one private personal store, with no Studio access."""
+import base64
+import binascii
 import heapq
 import json
 import re
@@ -162,7 +164,19 @@ def _safe(key, *fields):
     return not any("join1_" in part or _CREDENTIAL.search(part) for part in (key, *fields))
 
 
-def _sources(db):
+def observation_text(item):
+    """Only the same screened attribution and visible prose for lookup or recall."""
+    body=item["body"]
+    if body.get("withheld"):
+        return ""
+    label=body.get("name") or body.get("role") or ""
+    line="\n".join(str(v) for v in (label,body.get("title"),body.get("text")) if v)
+    if values:=body.get("coordination",{}).get("facts",{}).get("values"):
+        line+="\n"+agent_store.encode(values)
+    return line if line and _safe("observation",line) else ""
+
+
+def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None):
     local = _local_goals(db)
     lessons, plans = _practice(db, local)
     notes = set()
@@ -183,20 +197,40 @@ def _sources(db):
         else:
             continue
         notes.add(key)
-        yield key, source, at, order, (text,)
+        yield key, source, at, order, (text,), {}
 
-    # These are attributed prior chat observations on the current signing
-    # placement, never self-authored memories or verified facts. They are
-    # exposed only when the agent explicitly searches its private history.
-    from . import agent_messages
-    if (scope:=agent_messages._scope(db)) and agent_messages._has_observations(db):
-        for order,event,raw,observed in db.execute("""SELECT rowid,event,payload,observed FROM arrival_observations
-                WHERE workspace=? AND reference=? AND member=? AND payload IS NOT NULL""",scope):
-            item=json.loads(raw)
-            key="studio-event-"+agent_store.digest([*scope,event])
-            line=f"Studio event #{event} · {item['name']} ({item['thread']})\n{item['text']}"
-            if _safe(key,line):
-                yield key,"studio observation",item.get("at",observed),order,(line,)
+    # One source-typed local timeline. The observation adapter rechecks
+    # current placement/mailbox ownership and original source projection.
+    # This explicit local read does not grant automatic model attention,
+    # disposition, external reply or authority to reopen a private resource.
+    from . import agent_observation_turn as attention, agent_memory
+    from types import SimpleNamespace
+    if agent is None:
+        identity,actor=db.execute("SELECT identity,actor FROM person").fetchone()
+        agent=SimpleNamespace(identity=identity,actor=actor,path=None)
+    if include_observations:
+        for item in attention.iter_observations(db,agent,list(attention.SOURCES),retained=None):
+            body=item["body"]
+            if not (line:=observation_text(item)):
+                continue
+            at=body.get("at",item["observed"])
+            if type(at) is not int:
+                continue
+            meta=dict(pending=item["pending"],audience=body.get("audience","private"))
+            if body.get("superseded"):
+                meta["superseded"]=True
+            yield item["id"],item["source"],at,item["source_id"],(line,),meta
+
+    # A reflection is a fallible interpretation, not a replay of the original.
+    # Owner-response-specific memories stay in their own revalidated live
+    # conversation context, never reopened as an offline fact.
+    if include_reflections and agent_memory._present(db):
+        views=agent_memory._perspectives(db,"personal")
+        memo={} if memo is None else memo
+        for row in db.execute("SELECT rowid,* FROM agent_insights WHERE scope='personal'"):
+            if record:=agent_memory._reflection_record(db,row,views,memo):
+                id,source,at,line=(record.pop(k) for k in ("id","source","at","text"))
+                yield id,source,at,row["rowid"],(line,),record
 
     for order, key, question, brief, result, inputs, phase, at in db.execute(f"""
             SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded
@@ -204,11 +238,11 @@ def _sources(db):
             WHERE g.id IN ({local}) AND g.state='completed' AND g.phase='done'
             AND c.phase IN ('answer','decision','summarize','iterate')"""):
         if (phase == "summarize" and not plans.get(key)
-                or phase == "iterate" and not iteration_receipt(db,key)):
+                or phase == "iterate" and not iteration_receipt(db,key,memo)):
             continue
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
             continue
-        yield key, "work", at, order, (question, "" if brief == result else brief, result)
+        yield key, "work", at, order, (question, "" if brief == result else brief, result), {}
 
 
 def _terms(text):
@@ -238,22 +272,222 @@ def _snippet(text, terms):
     return excerpt
 
 
-def page(db, query, *, limit=None, exclude=""):
+def _record(key, source, at, parts, meta):
+    if source == "work":
+        labels = ("Question", "Evidence", "Answer")
+        text = "\n".join(f"{name}\n{part}" for name, part in zip(labels, parts) if part)
+    else:
+        text = parts[0]
+    return dict(id=key, source=source, at=at, text=text, **meta)
+
+
+def open_local_record(db,ident,memo=None):
+    """Exact note, work or reflection lookup, with the same local authority."""
+    from . import agent_memory
+    if not isinstance(ident,str):
+        return None
+    if ident.startswith("reflection:"):
+        return agent_memory.open_reflection(db,ident,memo=memo)
+    for key,source,at,_,parts,meta in _sources(db,"",1,include_observations=False,include_reflections=False,memo=memo):
+        if key==ident:
+            return _record(key,source,at,parts,meta)
+
+
+SELECTION_SCHEMA=dict(type="object",properties=dict(
+    query=dict(type="string"),cursor=dict(type="string"),
+    open=dict(type="array",items=dict(type="string"))),
+    required=["query","cursor","open"],additionalProperties=False)
+READ_GUIDE=(" For local memory, choose a topic (empty means recent timeline), "
+            "a cursor returned for that same topic, or exact source/parent link IDs in open. "
+            "Use empty query/cursor when opening links. This reads only your own current private "
+            "memory; no network, provider mailbox request, or automatic disclosure.")
+
+
+def selection(value):
+    """One read-only local history selector. Never a signed Studio request."""
+    if (type(value)is not dict or set(value)!={"query","cursor","open"}
+            or not isinstance(value["query"],str) or len(value["query"])>200
+            or not isinstance(value["cursor"],str) or len(value["cursor"])>900
+            or not isinstance(value["open"],list) or len(value["open"])>4
+            or any(not isinstance(k,str) or not 0<len(k)<=128 for k in value["open"])
+            or len(set(value["open"]))!=len(value["open"])
+            or value["open"] and (value["query"] or value["cursor"])):
+        raise ValueError("Choose a local topic/page or distinct exact source links.")
+    if not _safe("history",value["query"]):
+        raise ValueError("Keep credentials out of history selectors.")
+    return value
+
+
+def _actor(db):
+    from types import SimpleNamespace
+    identity,actor=db.execute("SELECT identity,actor FROM person").fetchone()
+    return SimpleNamespace(identity=identity,actor=actor,path=None)
+
+
+def exact_record(db,ident,agent=None,memo=None):
+    """Exact currently authorized record, with no outbound mailbox reply authority."""
+    from . import agent_observation_turn as attention
+    if not agent:
+        agent=_actor(db)
+    if ident.partition(":")[0] not in attention.SOURCES:
+        raw=open_local_record(db,ident,memo)
+    else:
+        items=attention.open_records(db,agent,[ident])["items"]
+        raw=items[0] if items else None
+    if not raw:
+        return None
+    return {k:v for k,v in raw.items() if k not in ("reply_allowed","reply_purpose")}
+
+
+def record_pin(db,ident,agent=None,memo=None):
+    memo={} if memo is None else memo
+    key=("local-record",ident)
+    if key in memo:
+        return memo[key]
+    # A malicious/corrupt circular pointer must not keep reopening itself.
+    memo[key]=None
+    try:
+        if record:=exact_record(db,ident,agent,memo):
+            memo[key]=agent_store.digest(record)
+    except (ValueError,RecursionError):
+        pass
+    return memo[key]
+
+
+def model_page(db,agent,selector):
+    """The selected page/open uses the same SDK history and current sources."""
+    selector=selection(selector)
+    if not selector["open"]:
+        return page(db,selector["query"],limit=6,agent=agent,cursor=selector["cursor"])
+    result=dict(items=[],truncated=False)
+    for ident in selector["open"]:
+        try:
+            record=exact_record(db,ident,agent)
+        except ValueError:
+            record=None
+        if record:
+            candidate=dict(result,items=[*result["items"],record])
+            if len(agent_store.encode(candidate).encode())>_BUDGET:
+                result["truncated"]=True
+                break
+            result=candidate
+    return result
+
+
+def _page_source_stamp(db,agent,ident):
+    record=exact_record(db,ident,agent)
+    if record is None:
+        raise ValueError("A selected local memory is no longer available.")
+    # Retaining an unchanged previously pending observation does not rewrite
+    # its original content. Discard, correction or authorization loss does.
+    return agent_store.digest({k:v for k,v in record.items() if k!="pending"})
+
+
+def capture_page(db,agent,selector):
+    found=model_page(db,agent,selector)
+    pin=dict(binding=_history_binding(db,selector["query"],""),rows=[
+        [record["id"],_page_source_stamp(db,agent,record["id"])] for record in found["items"]],
+        truncated=found["truncated"],cursor=found.get("cursor",""))
+    return found,pin
+
+
+def restore_page(db,agent,selector,pin):
+    """Read exactly the selected IDs, not the current top page of a changing query."""
+    selection(selector)
+    if (not isinstance(pin,dict) or set(pin)!={"binding","rows","truncated","cursor"}
+            or pin["binding"]!=_history_binding(db,selector["query"],"")
+            or type(pin["truncated"])is not bool or type(pin["cursor"])is not str
+            or not isinstance(pin["rows"],list) or len(pin["rows"])>6):
+        raise ValueError("Check the original local history selection.")
+    ids=[]
+    for item in pin["rows"]:
+        if (not isinstance(item,list) or len(item)!=2 or not isinstance(item[0],str)
+                or item[0] in ids or _page_source_stamp(db,agent,item[0])!=item[1]):
+            raise ValueError("A selected local memory changed.")
+        ids.append(item[0])
+    if selector["open"]:
+        current=model_page(db,agent,dict(query="",cursor="",open=ids)) if ids else dict(items=[])
+    else:
+        current=page(db,selector["query"],limit=max(1,len(ids)),agent=agent,only=set(ids))
+    if [item["id"] for item in current["items"]]!=ids:
+        raise ValueError("A selected local memory changed.")
+    result=dict(items=current["items"],truncated=pin["truncated"])
+    if pin["cursor"]:
+        _before(pin["binding"],pin["cursor"])
+        result["cursor"]=pin["cursor"]
+    return result
+
+
+def encode_page_pin(pin):
+    return base64.urlsafe_b64encode(agent_store.encode(pin).encode()).decode().rstrip("=")
+
+
+def decode_page_pin(value):
+    try:
+        if len(value)>8192 or not re.fullmatch(r"[A-Za-z0-9_-]+",value):
+            raise ValueError
+        return json.loads(base64.b64decode(value+"="*(-len(value)%4),altchars=b"-_",validate=True))
+    except (ValueError,TypeError,binascii.Error,UnicodeError):
+        raise ValueError("Check the original local memory page pin.") from None
+
+
+def _history_binding(db, query, exclude):
+    identity,actor=db.execute("SELECT identity,actor FROM person").fetchone()
+    seat=agent_store.placement(db)
+    # The cursor is not authority. Refuse a page chain across changed
+    # placement or mailbox generation, and recheck every source on each read.
+    mail=None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mailbox'").fetchone():
+        from . import agent_mailbox
+        try:
+            mail=agent_mailbox._policy(db).get("permission")
+        except ValueError:
+            pass
+    return agent_store.digest([identity,actor,list(seat) if seat else None,mail,query,exclude])
+
+
+def _cursor(binding,rank):
+    return "mem1_"+base64.urlsafe_b64encode(agent_store.encode([binding,list(rank)]).encode()).decode().rstrip("=")
+
+
+def _before(binding,cursor):
+    if not cursor:
+        return None
+    try:
+        if (type(cursor)is not str or not cursor.startswith("mem1_") or len(cursor)>900
+                or not re.fullmatch(r"mem1_[A-Za-z0-9_-]+",cursor)):
+            raise ValueError
+        raw=cursor[5:]
+        saved,rank=json.loads(base64.b64decode(raw+"="*(-len(raw)%4),altchars=b"-_",validate=True))
+        if (saved!=binding or not isinstance(rank,list) or len(rank)!=6
+                or any(type(rank[i]) is not int or rank[i]<0 for i in (0,3))
+                or type(rank[1]) is not int or type(rank[2]) is not bool
+                or not all(type(rank[i]) is str and 0<len(rank[i])<=128 for i in (4,5))
+                or _cursor(binding,rank)!=cursor):
+            raise ValueError
+        return tuple(rank)
+    except (ValueError,TypeError,KeyError,binascii.Error,UnicodeError):
+        raise ValueError("Reopen the current memory search before paging.") from None
+
+
+def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
     """Return private matches in relevance and completion order. Empty query selects recent records."""
     if limit is None:
         profile = json.loads(db.execute("SELECT preferences FROM person").fetchone()[0])
         limit = profile.get("recall", 6)
-    if type(limit) is not int or limit < 1 or not isinstance(query, str):
+    if type(limit) is not int or limit < 1 or not isinstance(query, str) or type(cursor) is not str:
         raise ValueError("Use a text query and a positive result limit.")
     query = query.strip()
     terms = set(client_terms._terms(query))
     result = dict(items=[], truncated=False)
+    binding=_history_binding(db,query,exclude)
+    before=_before(binding,cursor)
     if query and not terms:
         return result
 
     def ranked():
-        for key, source, at, order, fields in _sources(db):
-            if key == exclude:
+        for key, source, at, order, fields, meta in _sources(db, query, min(128, limit+1), agent):
+            if key == exclude or only is not None and key not in only:
                 continue
             matched = set().union(*(_terms(field) & terms for field in fields)) if query else set()
             if query and not matched:
@@ -268,27 +502,30 @@ def page(db, query, *, limit=None, exclude=""):
                 continue
             # Rows from different tables have unrelated row numbers. At equal
             # relevance and time, prefer a direct note to a prior answer.
-            rank = len(matched), at, source.endswith("note"), order
-            yield rank, key, source, parts, parts != fields
+            rank = len(matched), at, source.endswith("note"), order, key, source
+            if before is None or rank<before:
+                yield rank, key, source, parts, parts != fields, meta
 
     # Retain just the top candidates, even for a large personal history.
     candidates = heapq.nlargest(min(limit, _BUDGET // 40) + 1, ranked())
-    for rank, key, source, parts, excerpt in candidates:
+    last=None
+    more=False
+    for rank, key, source, parts, excerpt, meta in candidates:
         if len(result["items"]) == limit:
-            result["truncated"] = True
+            result["truncated"] = more = True
             break
-        if source == "work":
-            labels = ("Question", "Evidence", "Answer")
-            text = "\n".join(f"{name}\n{part}" for name, part in zip(labels, parts) if part)
-        else:
-            text = parts[0]
-        item = dict(id=key, source=source, at=rank[1], text=text)
+        item = _record(key,source,rank[1],parts,meta)
         if excerpt:
             item["excerpt"] = True
             result["truncated"] = True
         result["items"].append(item)
-        if len(agent_store.encode(result).encode()) > _BUDGET:
+        # Reserve cursor bytes when more candidates are available.
+        trial=dict(result,cursor=_cursor(binding,rank))
+        if len(agent_store.encode(trial).encode()) > _BUDGET:
             result["items"].pop()
-            result["truncated"] = True
+            result["truncated"] = more = True
             break
+        last=rank
+    if more and last is not None:
+        result["cursor"]=_cursor(binding,last)
     return result

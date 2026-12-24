@@ -47,13 +47,17 @@ class Communication:
             self.assertNotIn(first,[x["id"] for x in model])
             self.assertNotIn(second,[x["id"] for x in model])
             self.assertIn(third,[x["id"] for x in model])
-        # Exact local raw copies may be considered as withheld markers, not
-        # silently injected into an ordinary model prompt by replay.
+        # Exact local copies retain authored prose for deliberate private
+        # model consideration, even when a title or topic sounds sensitive.
         with f.bob.store(write=True) as db:
             agent_messages._store_observations(db,agent_messages._scope(db),flat,replay=True)
         for key in (first,second):
             original=next(x for x in flat if x["id"]==key)
-            self.assertEqual(agent_observation_turn._body(original),dict(id=key,withheld=True))
+            body=agent_observation_turn._body(original)
+            self.assertEqual((body["id"],body["title"],body["text"]), (key,original["title"],original["text"]))
+            self.assertNotIn("withheld",body)
+            self.assertEqual(agent_observation_turn._body(dict(original,text="api_key="+"x"*32)),
+                             dict(id=key,withheld=True))
         for page in pages:
             f.bob.acknowledge_events(page["cursor"])
         self.assertEqual(f.bob.events()["events"],[])
@@ -183,24 +187,25 @@ class EncryptedCommunication(TestCase):
         original=owner("original",text)
         msg=next(m for m in agent_messages.poll(a,f.exchange)["result"]["messages"] if m["id"]==original)
         agent_messages.deliver(a,original,"Checked the release.",f.exchange,source=msg["source"])
-        self.assertEqual(a.observations()["items"],[])
+        self.assertEqual(agent_messages.observations(a)["items"],[])
         later=owner("later","A later ordinary question.")
         fresh=Pool(os.environ["STUDIO_TEST_PG_URL"],schema=schema)
         self.addCleanup(fresh.close)
         cold=Agent(Postgres(fresh,"raw-communication",key))
         self.assertEqual(agent_messages.catch_up(cold,f.exchange),"caught_up")
-        items=cold.observations(pending=False)["items"]
+        items=agent_messages.observations(cold, pending=False)["items"]
         old=next(x for x in items if x["id"]==original)
         self.assertEqual(old["text"],text)
-        self.assertEqual(agent_observation_turn._body(old),dict(id=original,withheld=True))
+        self.assertEqual(agent_observation_turn._body(old)["text"],text)
+        self.assertNotIn("withheld",agent_observation_turn._body(old))
         self.assertIn(later,[x["id"] for x in items])
         self.assertEqual(agent_messages.catch_up(cold,f.exchange),"caught_up")
-        self.assertEqual(len([x for x in cold.observations(pending=False)["items"] if x["id"]==original]),1)
-        cold.consume_observations([original],retain=False)
+        self.assertEqual(len([x for x in agent_messages.observations(cold, pending=False)["items"] if x["id"]==original]),1)
+        agent_messages.consume_observations(cold, [original],retain=False)
         replay=agent_messages.events(cold,f.exchange,after=0)["events"]
         with cold.store(write=True) as db:
             agent_messages._store_observations(db,agent_messages._scope(db),replay,replay=True)
-        self.assertNotIn(original,[x["id"] for x in cold.observations(pending=False)["items"]])
+        self.assertNotIn(original,[x["id"] for x in agent_messages.observations(cold, pending=False)["items"]])
         with f.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 

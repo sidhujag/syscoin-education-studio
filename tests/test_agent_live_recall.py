@@ -80,8 +80,9 @@ class Recall(TestCase):
         self.f.agent.memory(core=[])
         self.teach()
         self.assertEqual(self.private_start(),"")
-        channel=self.call.sdk.create.call_args.kwargs["session"]["client"]["data_channel"]
-        self.assertNotIn("error",[item["type"] for item in channel.get("allowed_server_events",[])])
+        session=self.call.sdk.create.call_args.kwargs["session"]
+        self.assertNotIn("client",session)
+        self.assertEqual(session["audio"]["format"],dict(type="audio/pcm",rate=24000))
         self.call.ctx.assert_not_awaited()
 
     def test_old_or_corrected_subjects_do_not_create_a_shared_recall_handshake(self):
@@ -129,37 +130,33 @@ class Recall(TestCase):
 class SourceTiming(TestCase):
     """Actual local-only profile fragmentation, while new Studio DMs remain explicit."""
     def setUp(self):
-        actual,sideband=agent_live_sdk._append_context,agent_live_sdk._sideband
+        actual=agent_live_sdk._append_context
         self.r=r=Recall()
         self.addCleanup(r.doCleanups)
         r.setUp()
         self.call=r.call
         self.call.ctx.side_effect=actual
-        self.enterContext(patch.object(agent_live_sdk,"_sideband",sideband))
         r.f.agent.memory(profile="Review each build before commenting on the results. "*10)
         self.original=r.teach()
         self.sent=[]
         self.received=0
         self.after_first=self.after_ack=lambda:None
-        client=SimpleNamespace(live=SimpleNamespace(sideband=SimpleNamespace(connect=lambda **kw:nullcontext(self))))
-        self.enterContext(patch("openai.AsyncOpenAI",return_value=nullcontext(client)))
-        self.enterContext(patch("openai.DefaultAsyncHttpxClient",return_value=None))
+        self.call.on_provider_send=self.send
+        self.call.on_provider_ack=self.recv
 
-    async def send(self,event):
+    def send(self,event):
+        if event["type"]!="session.thinking.append":
+            return
         self.sent.append(event)
         if len(self.sent)==1:
             self.after_first()
 
-    async def recv(self):
-        event=self.sent[self.received]
+    def recv(self,event):
+        if event.type!="session.thinking.appended":
+            return
         self.received+=1
         if self.received==len(self.sent):
             self.after_ack()
-        return SimpleNamespace(type="session.thinking.appended",client_event_id=event["event_id"])
-
-    async def __aiter__(self):
-        yield SimpleNamespace(type="session.closed",session=SimpleNamespace(id="session_7"),
-                              reason="remote_hangup",usage=SimpleNamespace(seconds=2))
 
     def open(self):
         self.r.private_start()
@@ -167,13 +164,22 @@ class SourceTiming(TestCase):
         self.assertEqual(self.received,len(self.sent))
         text="".join(item["content"] for item in self.sent)
         self.assertIn("Review each build",text)
-        self.assertNotIn("Olivine",text)
-        self.assertNotIn("Magnolia",text)
+        self.assertNotIn("Olivine",text)  # No stale derived reflection.
+        profile,marker,observations=text.partition("Your own current private observations")
+        self.assertTrue(marker)
+        self.assertNotIn("Magnolia",profile)  # Original private profile is unchanged.
+        # Ordinary source-labelled historical owner text is the actor's own
+        # knowledge. A normal reply/correction does not erase that history.
+        self.assertIn("The compiler release uses Magnolia.",observations)
+        self.assertIn('"audience":"direct"',observations)
         self.assertNotIn("sources",self.call.wire[-1])
         with self.r.f.db() as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_voice_reminders'").fetchone():
                 self.assertFalse(db.execute("SELECT * FROM org_voice_reminders").fetchone())
-        return cloud_voice.process(self.call.service,voice.TICKET,{})["events"]
+        status=cloud_voice.process(self.call.service,voice.TICKET,{"tools":[],"responses":[]},status_only=True)
+        self.assertEqual(status["events"],[])  # Actual browser path never receives raw DMs.
+        self.assertNotIn("Magnolia",str(status))
+        return observations
 
     def correct(self):
         self.r.ask("Use Cherry for the compiler instead.",reply_to=self.original)
@@ -181,7 +187,8 @@ class SourceTiming(TestCase):
     def test_correction_during_local_profile_handoff_remains_explicit_typed_dm(self):
         self.after_first=self.correct
         events=self.open()
-        self.assertIn("Cherry",str(events))
+        self.assertIn("Cherry",events)
+        self.assertLess(events.index("Magnolia"),events.index("Cherry"))
 
     def test_unrelated_message_during_local_profile_handoff_never_exports_reflection(self):
         self.after_first=lambda:self.r.ask("What time is lunch?")

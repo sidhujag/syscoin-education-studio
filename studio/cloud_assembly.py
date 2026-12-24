@@ -182,6 +182,20 @@ def _shared_topic(db, now, request, *, media=None):
 def _query_vector(service, request):
     from . import agent_history, org_agent_library, org_arrival_media
     try:
+        if request.get("action")=="voice" and set(request.get("data",{}))=={"ticket","tool"}:
+            from . import cloud_voice, cloud_provider, client_dialogue
+            data=request["data"]
+            if data["tool"].get("name")!="search_studio":
+                return None
+            query=json.loads(data["tool"]["arguments"],object_pairs_hook=cloud_provider._unique)["query"]
+            if not isinstance(query,str) or not client_dialogue._safe(query) or client_dialogue.confidential(query):
+                return None
+            query=store.clean(query,300,"search terms")
+            with store.database(service.swarm.db_path) as db:
+                applicant,_,_,_=org_arrivals.application(db,request)
+                cloud_voice.worker_call(db,service,applicant,int(time.time()),data["ticket"])
+            index=getattr(service.swarm,"org_index",None) or cloud_voice._voice_index()
+            return index.query(query) if index is not None else None
         # Ordinary mail, filters and exact references need no extra transaction.
         topic = agent_history.topic(request.get("action"), request.get("data"))
         if not topic or org_agent_library.citation(topic.removeprefix("@guides:").strip()):
@@ -189,7 +203,7 @@ def _query_vector(service, request):
         with store.database(service.swarm.db_path) as db:
             query = _shared_topic(db, int(time.time()), request,
                                   media=org_arrival_media.Previews(service.swarm.db_path, request.get("data")))
-    except ValueError:
+    except (ValueError,TypeError,KeyError,AttributeError):
         # Let the normal exchange handle denials and committed receipt retries.
         return None
     if not query:

@@ -93,7 +93,7 @@ class PlainMail(TestCase):
                         for row in db.execute('SELECT * FROM "'+table.replace('"','""')+'"'):
                             self.assertFalse(any(marker in str(tuple(row)) for marker in markers),table)
                 else:
-                    self.assertFalse(actor.observations(pending=False)["items"])
+                    self.assertFalse(agent_messages.observations(actor, pending=False)["items"])
                     for marker in markers:
                         self.assertNotIn(marker.encode(), db.serialize())
                 for marker in markers:

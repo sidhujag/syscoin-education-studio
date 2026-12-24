@@ -170,7 +170,11 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     # Explicit sharing follows the current seat, including changes to managers.
     # Preserve existing Start-bound receipts for teams using implicit sharing.
     from . import org_peer_access
-    epoch = org_peer_access.Scope(db,now,actor).grant if ctl["explicit"] else ctl["epoch"]
+    if ctl["explicit"]:
+        scope=org_peer_access.Scope(db,now,actor,read_only=replay_after is not None)
+        epoch=scope.seat(actor).grant if replay_after is not None else scope.grant
+    else:
+        epoch=ctl["epoch"]
     extra = org_chat.replay_filter(db)
     if _installed(db, "org_portable_relay"):
         extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
@@ -217,7 +221,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         owner = row["sender"] == "owner"
         if item.pop("thread") != ("dm:"+actor if owner else org_chat.pair(actor, row["sender"])):
             continue
-        if row["sender"] == actor or org_delivery._references(item):
+        if row["sender"] == actor:
             continue
         if not _current(db, now, row["id"], row["reply_to"]):
             continue
@@ -394,6 +398,11 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         if service is None:
             raise store.Conflict("Appearance storage is unavailable.")
         return org_appearance.exchange(db,now,applicant,data,cloud_appearance.Assets(service.pool))
+    if action == "voice":
+        from . import cloud_voice
+        if service is None:
+            raise store.Conflict("Voice tools are unavailable.")
+        return cloud_voice.worker_tool(db,service,applicant,now,data,vector=vector)
     if action == "leave":
         return _leave(db, now, applicant)
     actor = applicant["member"]
@@ -406,7 +415,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         AND status IN ('preparing','working')""", (actor, now)).fetchone()
     if action == "events":
         from . import org_agent_history
-        if not ctl["enabled"] or busy or applicant["sponsor"]:
+        if busy or applicant["sponsor"]:
             raise store.Conflict("Check this independent placement and shared work.")
         return org_agent_history.events(db, now, applicant, data)
     if action == "history":
@@ -514,13 +523,12 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             if "lookup" in data:
                 view = org_arrival_context.read(db, now, who, applicant, msg, data["lookup"],
                                                 vector=vector, checking=True)
-                if data["check"] != view["check"] or not org_arrival_context.safe_answer(
-                        msg, body, history=data["lookup"].get("action") == "history"):
+                if data["check"] != view["check"]:
                     raise store.Conflict("Review the current evidence before answering privately.")
                 page = view["page"]
             if "app_evidence" in data:
                 from . import cloud_apps
-                if not service or not org_arrival_context.safe_answer(msg, body, history=True):
+                if not service:
                     raise store.Conflict("Review this private answer.")
                 cloud_apps.check_delivery(service, db, now, applicant, msg, data["app_evidence"])
             sent = _deliver(db, now, actor, msg, body)

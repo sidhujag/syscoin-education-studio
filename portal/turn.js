@@ -18,7 +18,7 @@ export function preparation(value){
   return {relay,ice,proof,expires};
 }
 function endpoint(ip,port,relay){return ip===relay.ip&&Number.isInteger(port)&&port>=relay.first&&port<=relay.last;}
-export function sanitize(sdp,relay,strip=true){
+export function sanitize(sdp,relay,strip=true,video=true){
   if(typeof sdp!=="string"||new TextEncoder().encode(sdp).length>12288||!sdp.startsWith("v=0")||
       /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(sdp))fail();
   const lines=sdp.split(/\r?\n/);if(lines.at(-1)==="")lines.pop();
@@ -68,12 +68,13 @@ export function sanitize(sdp,relay,strip=true){
   }
   if(!bundled||!mids.length||mids.length>3||mids.length!==section+1||bundled.length!==mids.length||
       new Set(bundled).size!==mids.length||!mids.every(mid=>bundled.includes(mid))||
-      bundled[0]!==mids[0]||kinds.size!==3||!candidates.get(0)?.size)fail();
+      bundled[0]!==mids[0]||!kinds.has("m=audio")||!kinds.has("m=application")||
+      kinds.has("m=video")!==video||!candidates.get(0)?.size)fail();
   const clean=result.join("\r\n")+"\r\n";
   if(!strip&&sdp!==clean)fail();
   return clean;
 }
-export async function gathered(peer,relay){
+export async function gathered(peer,relay,video=true){
   const unavailable=()=>[peer.connectionState,peer.iceConnectionState,peer.signalingState]
     .some(state=>state==="closed"||state==="failed");
   if(unavailable())fail();
@@ -95,7 +96,7 @@ export async function gathered(peer,relay){
   // No valid relay in the first BUNDLE section means sanitize() fails,
   // before any paid dispatch. Close this non-trickle offer; the worker
   // separately pins these exact endpoints and rejects later candidates.
-  const clean=sanitize(peer.localDescription?.sdp,relay);
+  const clean=sanitize(peer.localDescription?.sdp,relay,true,video);
   const result=[];
   let media=false,ended=false;
   for(const line of clean.slice(0,-2).split("\r\n")){

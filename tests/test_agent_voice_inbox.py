@@ -78,7 +78,7 @@ class Inbox(TestCase):
         self.assertEqual([(s["sender"],s["text"]) for s in self.speech()],
                          [("you", SAID), ("participant" if meeting else "owner", HEARD)])
         packet = str(self.w.packet()["your_memory"])
-        for text in (self.w.secret, self.w.profile, LESSON):
+        for text in (self.w.secret, self.w.profile) if meeting else (self.w.secret, self.w.profile, LESSON):
             self.assertIn(text, packet)
             self.assertNotIn(text, str(self.p.sent))
         self.assertNotIn("live_refs", packet)
@@ -92,14 +92,25 @@ class Inbox(TestCase):
         self.assertNotIn(SAID, str(self.p.sent))
         if meeting:
             self.v.pump()
-            self.assertEqual(len(self.v.frames), 1)
+            # A historical central visit is not the worker-local memory source.
+            # Its signed page cannot reopen an unrelated earlier DM; the
+            # deliberately composed current reply can cross without the lesson.
+            self.assertNotIn(LESSON, packet)
+            self.assertEqual(len(self.v.frames), 2)
             self.assertTrue(self.v.frames[0]["content"].endswith(ASK))
+            self.assertTrue(self.v.frames[1]["content"].endswith("I can explain the check."))
             self.assertNotIn(LESSON, str(self.v.frames))
+            voice.end(self.v.service, self.ticket)
+            self.w.ask("What about the compiler?")
+            self.model.return_value = mail.offer("I can check the compiler privately.")
+            self.w.wake()
+            self.assertIn(LESSON, str(self.w.packet()))
+            self.assertNotIn(LESSON, str(self.p.sent))
 
     def test_private_followup_adds_the_spoken_topic_without_another_generation(self):
         self.follow(False)
 
-    def test_meet_followup_keeps_the_personal_lesson_and_reply_in_the_dm(self):
+    def test_archived_meet_visit_is_scoped_and_original_dm_lesson_remains(self):
         self.follow(True)
 
     def test_meet_without_private_sources_still_receives_the_reply(self):
@@ -192,24 +203,33 @@ class Inbox(TestCase):
         self.assertNotIn("speech", other)
         self.assertNotIn("violet ticket", str(other))
 
-    def test_spoken_correction_supersedes_both_sides_of_the_old_exchange(self):
+    def test_spoken_correction_keeps_chronological_evidence(self):
         self.open()
         self.speak("The Cypress budget is 0.250 SYS.", "I will use 0.250 SYS for Cypress.")
         self.speak("The Cypress budget is now 0.075 SYS.", "")
         self.ask()
         self.v.reply("Thanks for the update.")
-        self.assertIn("0.075", str(self.speech()))
-        self.assertNotIn("0.250", str(self.w.packet()))
+        new, old_answer, old = self.speech()
+        self.assertIn("0.075", new["text"])
+        self.assertIn("0.250", old["text"])
+        self.assertIn("0.250", old_answer["text"])
+        self.assertGreater(new["at"], old["at"])
+        self.assertEqual((new["sender"],old_answer["sender"],old["sender"]),("owner","you","owner"))
 
-    def test_typed_correction_supersedes_both_sides_of_the_old_exchange(self):
+    def test_typed_correction_keeps_chronological_evidence(self):
         self.open()
         self.speak("The Cypress budget is 0.250 SYS.", "I will use 0.250 SYS for Cypress.")
         self.ask("The Cypress budget is now 0.075 SYS.")
         self.v.reply("Noted.")
         self.ask()
         self.v.reply("I can check.")
-        self.assertIn("0.075", str(self.w.packet()))
-        self.assertNotIn("0.250", str(self.w.packet()))
+        new, = [line for line in self.w.packet()["your_memory"]["recent_dialogue"]
+                if "0.075" in line["text"]]
+        old_answer, old = self.speech()
+        self.assertIn("0.250", old["text"])
+        self.assertIn("0.250", old_answer["text"])
+        self.assertGreater(new["at"], old["at"])
+        self.assertEqual((new["sender"],old_answer["sender"],old["sender"]),("owner","you","owner"))
 
     def test_topic_already_explicit_does_not_add_a_read(self):
         self.teach()
@@ -245,7 +265,7 @@ class Inbox(TestCase):
         self.assertEqual(self.model.call_count, 1)
         self.assertEqual(len(self.w.c.requests("deliver")), 1)
 
-    def test_corrected_lesson_cannot_return_via_the_active_speech(self):
+    def test_reply_does_not_erase_the_prior_lesson_during_active_speech(self):
         self.teach()
         self.open()
         self.speak()
@@ -254,9 +274,13 @@ class Inbox(TestCase):
             if packet["action"] == "poll" and packet["data"].get("recall") == [event,self.original]:
                 self.w.f.owner(body="Use Cherry for the compiler instead.",reply_to=self.original)
             return self.p.exchange(packet)
-        self.w.wake("held", amend)
-        self.assertEqual(self.model.call_count, 1)
-        self.assertEqual(len(self.w.c.requests("deliver")), 1)
+        # A later typed reply is not a signed withdrawal of the original.
+        # The already-open question retains its exact prior references.
+        self.w.wake("completed", amend)
+        self.assertIn(LESSON, str(self.w.packet()))
+        self.assertEqual(self.w.c.requests("deliver")[-1]["recall"], [event,self.original])
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(len(self.w.c.requests("deliver")), 2)
 
     def test_unrelated_active_call_and_an_older_private_topic_do_not_mix_for_ranking(self):
         self.teach()
@@ -272,17 +296,19 @@ class Inbox(TestCase):
         self.assertEqual(self.recalls(event), [[event],[event]])
         self.assertNotIn(HEARD, str(self.v.frames))
 
-    def test_group_after_private_call_gets_neither_speaker_nor_personal_lesson(self):
+    def test_group_after_private_call_can_use_local_mind_without_live_owner_recall(self):
         self.teach()
         self.open()
         self.speak()
         self.ask()
         self.v.reply("Thanks.")
         self.v.f.group_question()
-        self.model.return_value = "Group only.", (4,2)
+        self.model.return_value = decision("answer","Group only.")
         self.w.wake()
-        for phrase in (HEARD, SAID, LESSON, self.w.secret, "your_memory"):
+        for phrase in (HEARD, SAID, LESSON):
             self.assertNotIn(phrase, str(self.model.call_args))
+        self.assertIn("your_memory",str(self.model.call_args))
+        self.assertNotIn(self.w.secret,str(self.w.c.requests("deliver")))
 
     def test_meet_nonmatching_question_uses_both_recent_speakers(self):
         self.open(True)

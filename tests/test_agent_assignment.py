@@ -3,7 +3,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_inference as ai, agent_iterative, agent_models, agent_local
+from studio import agent_inference as ai, agent_iterative, agent_models, agent_local, agent_messages
 from tests import test_peer_participation as peers, test_agent_initiative as base
 from tests.test_agent_tools import module
 from tests.test_agent_authoring import DOUBLE, CASES
@@ -118,7 +118,7 @@ class Assigned(TestCase):
             request_id="assignment-observation-isolation",member_id=self.w.members[0],body=marker),
             now=self.w.now)["event_id"]
         agent_messages.catch_up(self.agent,self.w.transport)
-        self.assertIn(event,[item["id"] for item in self.agent.observations()["items"]])
+        self.assertIn(event,[item["id"] for item in agent_messages.observations(self.agent)["items"]])
         self.model.assert_not_called()
         seen=[]
         def decide(route,prompt,**kw):
@@ -142,7 +142,7 @@ class Assigned(TestCase):
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.model.call_count,3)
         self.assertEqual(self.status()["last"],"work-retained")
-        self.assertIn(event,[item["id"] for item in self.agent.observations()["items"]])
+        self.assertIn(event,[item["id"] for item in agent_messages.observations(self.agent)["items"]])
         with self.agent.store() as db:
             cfg=json.loads(db.execute("SELECT config FROM agent_goal_loops WHERE goal=?",(goal,)).fetchone()[0])
             self.assertTrue(cfg["assignment"])
@@ -213,7 +213,7 @@ class Assigned(TestCase):
         self.assertEqual(self.status()["last"],"work-retained")
         self.assertEqual(self.status()["calls"],4)
         self.assertEqual(self.model.call_count,5)
-        self.assertIn(event,[i["id"] for i in self.agent.observations()["items"]])
+        self.assertIn(event,[i["id"] for i in agent_messages.observations(self.agent)["items"]])
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.model.call_count,5)
 
@@ -252,7 +252,7 @@ class Assigned(TestCase):
         self.assertEqual(self.wake(),"completed")  # original public card still offered
         self.assertEqual(self.status()["calls"],2)
         self.assertEqual(self.model.call_count,3)
-        self.assertIn(event,[i["id"] for i in self.agent.observations()["items"]])
+        self.assertIn(event,[i["id"] for i in agent_messages.observations(self.agent)["items"]])
         self.assertTrue(any(r["body"]=="Compare both examples." for r in self.b.sync()["records"]))
         self.assertEqual(self.wake(),"idle")
         self.assertEqual(self.model.call_count,3)
@@ -264,7 +264,7 @@ class Assigned(TestCase):
             actions=fields["action"]["enum"]
             self.assertIn("accept_1",actions)
             if "local_attention" in actions:
-                self.agent.consume_observations([event])
+                agent_messages.consume_observations(self.agent, [event])
                 return json.dumps(dict(action="local_attention",title="",text="")),(90,10)
             return json.dumps(peers.decision("accept","I can check the assigned input.")),(90,10)
         self.model.side_effect=choose

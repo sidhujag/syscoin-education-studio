@@ -15,6 +15,7 @@ from studio import agent_arrival as wire, cloud, cloud_meet, cloud_operator_live
 from studio import org_voice_access, org_store as store
 from tests import test_independent_voice as setup
 from tests.test_meet_receipts import Peer
+from tests.voice_relay_fixture import prepare,audio_sdp
 
 
 class OperatorVoice(TestCase):
@@ -31,6 +32,7 @@ class OperatorVoice(TestCase):
         hosted=self.enterContext(patch.object(voice.client_live,"sdk",side_effect=AssertionError("Never call hosted SDK")))
         self.addCleanup(hosted.assert_not_called)
         self.enterContext(patch.dict(os.environ,STUDIO_LIVE_OPERATOR="synthetic"))
+        self.prepared={}
         self.operator=cloud_operator_live
         self.actual_route=self.operator.route
         self.enterContext(patch.object(self.operator,"route",return_value="synthetic-route"))
@@ -43,17 +45,23 @@ class OperatorVoice(TestCase):
     def worker_consent(self,enabled=None,agent=None,**kwargs):
         return self.fixture.consent(enabled,agent,worker=True,meet=True,**kwargs)
 
-    def private(self,identity,profile,sdp):
+    def private(self,identity,profile,sdp,*,worker_turn):
         self.assertEqual(identity,voice.preflight(self.service,identity.ticket))
         self.assertEqual(identity.channel,"Studio call")
         self.assertEqual(identity.route,self.operator.WORKER)
         self.assertEqual(profile["delegation"]["responses"]["model"],"")
-        self.assertEqual(sdp,"v=0\r\nm=audio 9")
-        return Item(session=Item(id="operator_live"),transport=Item(type="webrtc",sdp="v=0\r\nm=audio 8"))
+        self.assertEqual(sdp,audio_sdp())
+        self.assertEqual(worker_turn["ticket"],identity.ticket)
+        return Item(session=Item(id="operator_live"),transport=Item(type="webrtc",sdp=audio_sdp(answer=True)))
 
     def start(self,actor=setup.ACTOR,*,confirm=True):
-        data=dict(action="start",member=actor,ticket=setup.PRIVATE,sdp="v=0\r\nm=audio 9",confirm=confirm)
-        return json.loads(cloud.Service.owner_action(self.service,"voice",data,actor).body)
+        if actor not in self.prepared:
+            self.prepared[actor]=prepare(self.service,setup.PRIVATE,actor)
+        data,auth,_=self.prepared[actor]
+        return json.loads(cloud.Service.owner_action(self.service,"voice",dict(data,confirm=confirm),actor,**auth).body)
+
+    def browser(self,**payload):
+        return voice.route(self.service,dict(action="update",ticket=setup.PRIVATE,payload=json.dumps(payload)))
 
     def test_owner_start_without_hosted_credential_or_hosted_model(self):
         self.assertFalse(self.fixture.messages()["voice"])
@@ -63,13 +71,14 @@ class OperatorVoice(TestCase):
         with self.assertRaises(ValueError):
             self.start(confirm=False)
         result=self.start()
-        self.assertEqual(result,dict(sdp="v=0\r\nm=audio 8",expires=self.team.now+voice.LENGTH,
-                                     private_transcript=True,portrait=""))
+        self.assertEqual(result,dict(sdp=audio_sdp(answer=True),expires=self.team.now+voice.LENGTH,
+                                     private_transcript=True,portrait="",voice_transport="worker_relay"))
         with self.assertRaises(store.Conflict):
             self.start()
         self.operator.private.assert_called_once()
         self.assertNotIn("operator_live",json.dumps(result))
-        voice.process(self.service,setup.PRIVATE,dict(seconds=4,lines=[setup.line("Private paired speech.")]))
+        with self.assertRaises(ValueError):
+            self.browser(seconds=4,lines=[setup.line("Private paired speech.")])
         voice.end(self.service,setup.PRIVATE)
         with self.team.db() as db:
             call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(setup.PRIVATE,)).fetchone()
@@ -77,11 +86,11 @@ class OperatorVoice(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_spoken WHERE call=?",(call["id"],)).fetchone()[0],0)
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body='Private paired speech.'").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body='Private paired speech.'").fetchone())
-            self.assertEqual(cloud_usage.summary(db,self.team.now+4)["voice_seconds"],4)
+            self.assertIsNone(cloud_usage.summary(db,self.team.now+4)["voice_seconds"])
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         self.worker_consent(False)
         status=wire.call(self.team.agent,"voice",{"ticket":setup.PRIVATE},self.team.exchange)
-        self.assertEqual(status["result"],dict(state="ended",seconds=4,final=True))
+        self.assertEqual(status["result"],dict(state="ended",seconds=None,final=False))
 
     def test_no_shared_service_no_operator_spend(self):
         self.worker_consent(True)
@@ -131,13 +140,14 @@ class OperatorVoice(TestCase):
         self.worker_consent(True,other,approver=t.agent)
         self.worker_consent(True)
         self.start()
-        voice.process(self.service,setup.PRIVATE,dict(seconds=5))
+        with self.assertRaises(ValueError):
+            self.browser(seconds=5)
         voice.end(self.service,setup.PRIVATE)
         data={"ticket":setup.PRIVATE}
         with self.assertRaises(ValueError):
             wire.call(other,"voice",data,t.exchange)
         self.assertEqual(wire.call(t.agent,"voice",data,t.exchange)["result"],
-                         dict(state="ended",seconds=5,final=True))
+                         dict(state="ended",seconds=None,final=False))
 
     def test_prior_vault_receipt_is_never_an_operator_receipt(self):
         # Preserve a historical non-operator receipt without opening a new

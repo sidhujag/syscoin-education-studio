@@ -1,6 +1,7 @@
-import { $, text, citation } from "./ui.js";
+import { $, text } from "./ui.js";
 import { callMedia, canShareVideo, callButton } from "./call-media.js";
 import * as turn from "./turn.js";
+import { parsePresentation } from "./stage.js";
 
 // Require H.264 on the actual negotiated video m-line, not just a browser codec list.
 function videoSection(sdp,answer=false,avatar=false,sharing=true){
@@ -17,20 +18,20 @@ function videoSection(sdp,answer=false,avatar=false,sharing=true){
 
 // WebRTC carries the caller’s sound and optional camera/screen. A worker can return a
 // separate view over the authorized call. A device request may outlive this dialog.
-export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSaved=()=>{},portrait=()=>null) {
-  let member, active, inMeet=false,latest=0;
+export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=()=>null) {
+  let member, active, inMeet=false;
   const finishing=new Map();
   const caller=$("call"), status=value=>text("call-status",value);
   // The Live event can precede the negotiated answer. Never offer capture
   // until both belong to this open call.
   function media(c){
-    if(!c?.ready||!c.negotiated||active!==c||c.avatar&&!c.relayQualified)return;
+    if(!c?.ready||!c.negotiated||active!==c||!c.relayQualified)return;
     c.media??=callMedia(c,(request,signal)=>
       api("voice",{action:"screen",ticket:c.ticket,request},"",false,signal));
     c.media.connected(c.peer.connectionState!=="disconnected");
+    for(const e of c.displayPending?.splice(0)||[]) displayControl(c,e);
   }
-  const deliveryWarning="Still connected. A message hasn’t reached this call. It’s saved in chat.";
-  const audible=c=>c&&c===active&&(!c.avatar||c.relayQualified);
+  const audible=c=>c&&c===active&&c.relayQualified;
   function playSound(c,manual=false){
     if(!audible(c))return;
     const attempt=c.soundAttempt={};
@@ -42,26 +43,6 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       $("hear").hidden=false;
       if(manual)status("Enable sound in this browser.");
     }});
-  }
-  function clearSources(){
-    const list=$("call-sources");
-    if(list){list.textContent="";list.hidden=true;}
-  }
-  function sources(c,event){
-    const list=$("call-sources");
-    if(!list||active!==c||member?.id!==c.member.id)return;
-    const items=event.type==="response.output_item.done"?[event.item]:
-        (event.type==="response.completed"?event.response?.output:[]);
-    for(const item of items||[]){
-      if(item?.type!=="message"||item.role!=="assistant")continue;
-      for(const part of item.content||[])for(const ref of part.annotations||[]){
-        if(ref.type!=="url_citation"||c.sources.size>=24)continue;
-        const link=citation(ref.url,ref.title);
-        if(!link||c.sources.has(link.href))continue;
-        c.sources.add(link.href);
-        list.append(link);list.hidden=false;
-      }
-    }
   }
   function view(call) {
     caller.hidden=!!call||!member;
@@ -104,7 +85,6 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     clearTimeout(c.drain);
     c.peer?.close();
     if(c.started){
-      flush(c,[],c.seconds!==c.reported||!!c.receipts.length);
       if(!confirmed&&c.ready)finalStatus(c,"Call ended. Final usage unconfirmed.");
       c.queue.finally(()=>end(c,confirmed&&!c.unsaved)).catch(()=>{
         finalStatus(c,"Call ended. Studio could not confirm the final update.");
@@ -139,90 +119,79 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   async function end(c,confirmed=false){
     await api("voice",{action:"end",ticket:c.ticket,confirmed});
   }
-  // A DM is only a wake-up. Studio decides what this ticket may receive,
-  // including any quotes, held sources and messages from another tab.
-  function observed(id,event){
-    if(member?.id!==id||!Number.isSafeInteger(event)||event<=latest)return;
-    latest=event;
-    const c=active;
-    if(c?.started&&c.member.id===id){
-      c.wanted=event;
-      if(c.ready&&!c.mail?.sending&&event>(c.through||0))flush(c,[],true);
-    }
-  }
-  async function beforeMessage(id){
-    const c=active||finishing.get(id);
-    if(!c?.started||c.member.id!==id||member?.id!==id)return;
-    return event=>{if(c===active)observed(id,event);};
-  }
-  // A successful data-channel send only queues the command. Live acknowledges
-  // context once it reaches the session timeline. Keep the batch in order.
-  function nextMessage(c){
-    const batch=c.mail;
-    if(!batch||batch.sending||c!==active)return;
-    if(!batch.items.length){
-      const prior=c.through||0;
-      c.through=batch.through;
-      c.mail=null;
-      // A newer DM arrived while the prior append was awaiting its receipt.
-      if(c.wanted>c.through&&c.through>prior)flush(c,[],true);
-      return;
-    }
-    batch.sending=crypto.randomUUID();
-    c.events.send(JSON.stringify({...batch.items[0],event_id:batch.sending}));
-  }
-  function flush(c,tools=[],check=false) {
-    if(!tools.length&&!check)return;
-    const batch={tools,seconds:c.seconds,responses:c.receipts,
-      ...(c.meter?{speaking:!!c.talking&&!c.ending}:{})};
-    c.reported=c.seconds;
-    c.receipts=[];
-    const through=c.through;
+  // The actor runs the conversation, tools and final usage settlement. The
+  // browser renews only its current call's presence; no private context or
+  // provider receipt ever travels from browser to the Studio control plane.
+  function refreshCall(c){
+    if(c!==active||c.polling)return;
+    c.polling=true;
     c.queue=c.queue.then(async()=>{
-      const request={action:"update",ticket:c.ticket,payload:JSON.stringify({...batch,through})};
+      const request={action:"update",ticket:c.ticket,payload:JSON.stringify(
+        {tools:[],responses:[],...(c.meter?{speaking:!!c.talking&&!c.ending}:{})})};
       let data;
       try{data=await api("voice",request);}
       catch(error){
-        // Update IDs and tool receipts are stable. Never retry a call opening.
         if(error.status&&![502,503,504].includes(error.status))throw error;
         data=await api("voice",request);
       }
-      if(data.message_id&&member?.id===c.member.id)messageSaved();
       if(c!==active)return;
+      if(data.events?.length||data.through||Object.keys(data.progress||{}).length)throw new Error();
       if(data.leaving){close(c.member.name+" ended the call.");return;}
-      if(data.agent_camera_id)c.media?.camera(data.agent_camera_id,data.agent_camera);
-      if(data.presentation_id)c.media?.offer(data.presentation_id,data.presentation);
-      const inbound=data.events.filter(e=>e.type==="session.thinking.append");
-      if(!c.mail&&through===c.through){
-        if(data.through)c.mail={items:inbound,through:data.through};
-        else {
-          // Optional progress hints must never hold up a new DM. Unlike
-          // mail these are snapshots, with no delivery cursor or replay.
-          for(const [key,content] of Object.entries(data.progress||{})){
-            if(c.progress.get(key)===content)continue;
-            c.progress.set(key,content);
-            c.events.send(JSON.stringify({type:"session.thinking.append",delegation_id:null,
-              event_id:"work-"+crypto.randomUUID(),content}));
-          }
-        }
-      }
-      nextMessage(c);
-      for(const event of data.events)if(event.type!=="session.thinking.append")c.events.send(JSON.stringify(event));
     }).catch(()=>{
       c.unsaved=true;
       if(active===c)close("Call connection lost.");
       else finalStatus(c,"Call ended. Final update unconfirmed.");
-    });
+    }).finally(()=>{c.polling=false;});
+  }
+  function localControl(raw){
+    if(typeof raw!=="string"||raw.length>16384)throw new Error();
+    const e=JSON.parse(raw);
+    if(!e||typeof e!=="object"||Array.isArray(e))throw new Error();
+    if(e.type==="studio.display"){
+      if(Object.keys(e).length!==3)throw new Error();
+      const id=e.presentation_id??e.agent_camera_id;
+      if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,180}$/.test(id))throw new Error();
+      if(Object.hasOwn(e,"agent_camera")&&Object.hasOwn(e,"agent_camera_id")&&typeof e.agent_camera==="boolean")return e;
+      if(!Object.hasOwn(e,"presentation")||!Object.hasOwn(e,"presentation_id"))throw new Error();
+      const d=e.presentation;
+      if(d!==null&&(!parsePresentation(d)||Array.isArray(d)||
+          Object.keys(d).some(k=>!["clip","screen","title","steps"].includes(k))||
+          (d.steps&&(!Array.isArray(d.steps)||Object.keys(d).some(k=>!["title","steps"].includes(k))||
+            d.steps.some(step=>Object.keys(step).some(k=>!["title","text","visual","items"].includes(k)))))))throw new Error();
+      return e;
+    }
+    if(raw.length>512)throw new Error();
+    const fields={"session.started":["session"],"session.resumed":["session"],
+      "session.closed":["usage","reason"],"session.usage.updated":["usage"],error:["status"]};
+    if(!Object.hasOwn(fields,e.type)||Object.keys(e).some(k=>k!=="type"&&!fields[e.type].includes(k)))
+      throw new Error();
+    if(Object.hasOwn(e,"session")&&(!e.session||Object.keys(e.session).length!==1||
+        !/^[A-Za-z0-9_-]{1,180}$/.test(e.session.id||"")))throw new Error();
+    if(Object.hasOwn(e,"reason")&&!["close_requested","remote_hangup","expired","content","connection_lost"].includes(e.reason))
+      throw new Error();
+    if(Object.hasOwn(e,"status")&&e.status!=="interrupted")throw new Error();
+    if(Object.hasOwn(e,"usage")&&(!e.usage||Object.keys(e.usage).length!==1||
+        !Number.isSafeInteger(e.usage.seconds)||e.usage.seconds<0||e.usage.seconds>86400))throw new Error();
+    return e;
+  }
+  function displayControl(c,e){
+    if(!c.media){
+      c.displayPending??=[];
+      if(c.displayPending.length>=16)throw new Error();
+      c.displayPending.push(e);return;
+    }
+    const id=e.presentation_id??e.agent_camera_id;
+    const accepted=Object.hasOwn(e,"presentation")?c.media.offer(id,e.presentation):c.media.camera(id,e.agent_camera);
+    if(!accepted)throw new Error();
+    c.events.send(JSON.stringify({type:"studio.display.ack",id}));
   }
   function message(c, raw){
     if(c.finished||c!==active&&!c.ending)return;
-    const e=JSON.parse(raw);
-    if(c.ending&&!["session.closed","session.usage.updated","session.input_transcript.delta",
-        "session.output_transcript.delta","session.output_draft.delta","response.event"].includes(e.type))return;
+    const e=localControl(raw);
+    if(c.ending&&!["session.closed","session.usage.updated"].includes(e.type))return;
     if(e.type==="session.started"){
       c.ready=true;clearTimeout(c.timeout);view(c);
       status("On the call · "+c.member.name);
-      if(c.wanted)flush(c,[],true);
     }else if(e.type==="session.resumed"){
       c.media?.resume();
     }else if(e.type==="session.usage.updated"||e.type==="session.closed"){
@@ -232,58 +201,15 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       if(e.type==="session.usage.updated")return;
       if(c.ending)finish(c,confirmed);
       else {c.remoteClosed=true;close("Call ended.",confirmed);}
-    }else if(e.type==="session.thinking.appended"){
-      if(e.client_event_id&&c.mail?.sending===e.client_event_id){
-        if(c.mail.retried&&$("call-status").textContent===deliveryWarning)status("On the call · "+c.member.name);
-        c.mail.items.shift();
-        c.mail.sending=null;
-        c.mail.retried=false;
-        nextMessage(c);
-      }
+    }else if(e.type==="studio.display"){
+      displayControl(c,e);
     }else if(e.type==="error"){
-      const rejected=e.error?.client_event_id||e.client_event_id;
-      if(typeof rejected==="string"&&(rejected.startsWith("work-")||rejected.startsWith("screen-")))return;
-      if(rejected&&c.mail?.sending===rejected){
-        // Only an explicit rejection allows one more attempt on the next
-        // update. Never infer acceptance or resend after an ambiguous timeout.
-        if(!c.mail.retried){c.mail.sending=null;c.mail.retried=true;}
-        status(deliveryWarning);
-        return;
-      }
-      if(e.error?.type==="invalid_request_error"||e.error?.code==="responses_validation_failed"){
-        status("Still connected. One update failed.");
-        return;
-      }
-      close("Voice service interrupted. Check the project’s model access and usage.");
-    }else if(["session.input_transcript.delta","session.output_transcript.delta","session.output_draft.delta"].includes(e.type)){
-      // Speech/draft text is private to the live agent/provider. Static portraits
-      // no longer have animation cues; actual video and received audio levels
-      // drive the live display independently. Do not retain the caption IDs.
-      return;
-    }else if(e.type==="response.event"){
-      if(e.event)sources(c,e.event);
-      if(["response.completed","response.incomplete","response.failed"].includes(e.event?.type)){
-        const r=e.event.response,u=r?.usage;
-        if(!c.ending&&e.event.type!=="response.completed")
-          status("Still connected. The last request didn’t finish.");
-        if(r?.id){
-          c.receipts.push({id:r.id,inputs:u?.input_tokens,outputs:u?.output_tokens,
-            cached:u?.input_tokens_details?.cached_tokens});
-          flush(c,[],true);
-        }
-        return;
-      }
-      if(c.ending)return;
-      const item=e.event?.item;
-      if(e.event?.type==="response.output_item.done"&&item?.type==="function_call"&&!c.seen.has(item.call_id)){
-        c.seen.add(item.call_id);
-        flush(c,[{name:item.name,call_id:item.call_id,arguments:item.arguments}]);
-      }
+      close("Voice service interrupted. Check this agent’s call service.");
     }
   }
   async function negotiate(c,track,wantScreen){
-    const peer=c.peer=new RTCPeerConnection(c.avatar?{
-      iceServers:[c.transport.ice],iceTransportPolicy:"relay",bundlePolicy:"max-bundle"}:undefined);
+    const peer=c.peer=new RTCPeerConnection({
+      iceServers:[c.transport.ice],iceTransportPolicy:"relay",bundlePolicy:"max-bundle"});
     peer.addTrack(track,c.mic);
     let display;
     try{
@@ -300,7 +226,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       }
       const events=peer.createDataChannel("oai-events");
       await peer.setLocalDescription(await peer.createOffer());
-      const sdp=c.avatar?await turn.gathered(peer,c.transport.relay):peer.localDescription.sdp;
+      const sdp=await turn.gathered(peer,c.transport.relay,!!display||c.avatar);
       if((display||c.avatar)&&!videoSection(sdp,false,c.avatar,wantScreen))throw new Error();
       return {peer,events,display,sdp};
     }catch(e){
@@ -312,9 +238,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   }
   async function open(remaining){
     if(active||!member)return;
-    clearSources();
-    const c=active={member,avatar:!!member.avatar,ticket:crypto.randomUUID(),audio:new Audio(),receipts:[],sources:new Set(),
-                    seen:new Set(),progress:new Map(),queue:Promise.resolve()};
+    if(member.voiceTransport!=="worker_relay")return;
+    const c=active={member,avatar:!!member.avatar,ticket:crypto.randomUUID(),audio:new Audio(),queue:Promise.resolve()};
     const limit=remaining<3630?" · About "+Math.floor((remaining-30)/60)+" min before sign-in expires":"";
     view(c);status("Waiting for microphone access…"+limit);
     try{
@@ -324,22 +249,23 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       c.timeout=setTimeout(()=>{if(active===c)close("Voice took too long to connect.");},25000);
       status("Connecting to "+c.member.name+"…"+limit);
       const track=mic.getAudioTracks()[0];
-      if(c.avatar)track.enabled=false;
+      track.enabled=false;
       track.onended=()=>{if(c===active)close("Microphone disconnected.");};
-      if(c.avatar){
-        c.transport=turn.preparation(await api("voice",{action:"prepare",ticket:c.ticket,member:c.member.id}));
-        if(c!==active||!$("detail").open)return;
-      }
+      const setup=await api("voice",{action:"prepare",ticket:c.ticket,member:c.member.id});
+      if(setup.voice_transport!=="worker_relay")throw new Error();
+      c.transport=turn.preparation(setup);
+      if(c!==active||!$("detail").open)return;
       const {peer,events,display,sdp}=await negotiate(c,track,canShareVideo());
       if(c!==active||!$("detail").open)return;
       peer.ontrack=e=>{
         if(c!==active)return;
         if(e.track?.kind==="video"){
           if(c.avatar){e.track.enabled=!!c.relayQualified;c.video=new MediaStream([e.track]);}
+          else {e.track.enabled=false;e.track.stop();lost();}
           return;
         }
         c.audio.srcObject=e.streams[0]||new MediaStream([e.track]);
-        if(c.avatar)c.audio.srcObject.getAudioTracks().forEach(t=>{t.enabled=!!c.relayQualified;});
+        c.audio.srcObject.getAudioTracks().forEach(t=>{t.enabled=!!c.relayQualified;});
         watchAudio(c);
         playSound(c);
       };
@@ -352,9 +278,9 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         c.video?.getVideoTracks().forEach(t=>{t.enabled=false;});
         c.media?.connected(false);
       };
-      const invalidateRelay=()=>{if(c.avatar&&c===active){checking=null;pauseRelay();}};
+      const invalidateRelay=()=>{if(c===active){checking=null;pauseRelay();}};
       const qualify=async(edge=false)=>{
-        if(!c.avatar||!connected())return;
+        if(!connected())return;
         // A real ICE/connection change invalidates any earlier qualified
         // snapshot, even if its periodic recheck is still awaiting stats.
         if(edge&&c.relayQualified)invalidateRelay();
@@ -396,7 +322,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       c.events=events;
       events.onmessage=e=>{
         try{
-          if(c.avatar&&!c.relayQualified&&!c.ending){
+          if(!c.relayQualified&&!c.ending){
+            localControl(e.data); // Never queue a private/provider payload.
             c.relayPending??=[];
             if(c.relayPending.length>=32)throw new Error();
             c.relayPending.push(e.data);
@@ -405,13 +332,11 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       };
       events.onclose=events.onerror=lost;
       c.started=true;
-      if(c.avatar&&Date.now()/1000>=c.transport.expires)throw new Error();
-      if(c.avatar){
-        clearTimeout(c.timeout);
-        c.timeout=setTimeout(()=>{if(active===c)close("Voice took too long to connect.");},25000);
-      }
+      if(Date.now()/1000>=c.transport.expires)throw new Error();
+      clearTimeout(c.timeout);
+      c.timeout=setTimeout(()=>{if(active===c)close("Voice took too long to connect.");},25000);
       const opening=api("voice",{action:"start",ticket:c.ticket,member:c.member.id,
-                                 sdp,confirm:true,demos:true,...(c.avatar?{relay:c.transport.proof}:{}),
+                                 sdp,confirm:true,demos:true,relay:c.transport.proof,
                                  ...(display?{screen:true}:{})});
       // A hangup during admission must close this ticket exactly once,
       // after Studio has had a chance to record the opening request.
@@ -419,7 +344,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       const res=await opening;
       if(c!==active)return;
       // Default to private even with a missing/older server field.
-      if(c.avatar)turn.sanitize(res.sdp,c.transport.relay,false);
+      if(res.voice_transport!=="worker_relay")throw new Error();
+      turn.sanitize(res.sdp,c.transport.relay,false,!!display||c.avatar);
       await peer.setRemoteDescription({type:"answer",sdp:res.sdp});
       if(c!==active)return;
       if(display){
@@ -439,7 +365,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       c.deadline=setTimeout(expired,Math.max(0,res.expires*1000-Date.now()));
       c.watch=setInterval(()=>{
         if(Date.now()>=res.expires*1000)expired();
-        else {qualify();flush(c,[],true);}
+        else {qualify();refreshCall(c);}
       },12000);
     }catch(e){
       if(active===c&&e.status===428)$("call-renew").hidden=false;
@@ -447,8 +373,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         e.status===428?"Your Studio session is ending.":
         e.status===401?"Session expired. Sign in to call again.":
         e.status===409?"That member is already on a call or the settings changed.":
-        c.avatar?"Couldn’t connect. Check this agent’s Anam settings and call relay.":
-        "Couldn’t connect. Check this agent’s voice service.");
+        "Couldn’t connect. Check this agent’s call service and relay.");
     }
   }
   caller.onclick=()=>{
@@ -462,7 +387,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   $("mute").onclick=()=>{
     if(!active?.mic)return;
     active.muted=!active.muted;
-    for(const t of active.mic.getAudioTracks())t.enabled=!active.muted&&(!active.avatar||active.relayQualified);
+    for(const t of active.mic.getAudioTracks())t.enabled=!active.muted&&active.relayQualified;
     view(active);
   };
   $("hear").onclick=()=>playSound(active,true);
@@ -484,9 +409,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       inMeet=["loading","connected","connecting","leaving","return"].includes(state);
       view(active);
     },
-    beforeMessage,observed,
     select(person){
-      if(member?.id!==person?.id){latest=0;inMeet=false;close();clearSources();status("");$("call-renew").hidden=true;}
+      if(member?.id!==person?.id){inMeet=false;close();status("");$("call-renew").hidden=true;}
       member=person;
       view(active);
       $("call-bar").hidden=!person;

@@ -104,3 +104,102 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.run_task,4)
         self.assertTrue(self.live.closing)
         self.assertTrue(peer.stopped.is_set())
+
+@unittest.skipUnless(AVAILABLE and os.environ.get("STUDIO_TEST_RTC")=="1",
+                     "Run with the avatar extra and STUDIO_TEST_RTC=1 for local WebRTC")
+class AudioTransport(unittest.IsolatedAsyncioTestCase):
+    async def test_audio_only_carries_pcm_both_directions_and_no_cognition(self):
+        from aiortc import AudioStreamTrack, RTCPeerConnection, RTCConfiguration, RTCSessionDescription
+        from struct import pack
+        self.enterContext(local_camera_peer(patch))
+        self.enterContext(patch("aioice.ice.get_host_addresses",return_value=["127.0.0.1"]))
+        browser=RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        self.addAsyncCleanup(browser.close)
+        class Mic(AudioStreamTrack):
+            async def recv(self):
+                frame=await super().recv()
+                frame.planes[0].update(pack("<h",1400)*frame.samples)
+                return frame
+        browser.addTrack(Mic())
+        channel=browser.createDataChannel("oai-events")
+        incoming=asyncio.Queue()
+        received=asyncio.Queue()
+        mic=asyncio.Queue()
+        channel.on("message",lambda value:incoming.put_nowait(json.loads(value)))
+        browser.on("track",lambda track:received.put_nowait(track))
+        await browser.setLocalDescription(await browser.createOffer())
+        offer=browser.localDescription.sdp
+        peer,sdp=await self.enterAsyncContext(agent_camera.answer(offer,camera=False))
+        self.assertNotIn("m=video",sdp)
+        self.assertIsNone(peer.picture)
+        class Live:
+            async def input(self,data):
+                mic.put_nowait(data)
+            def answer(self):
+                pass
+        class Relay:
+            session="one-local-session"
+            async def pump(self,receive):
+                for event in (dict(type="session.output_transcript.delta",delta="Private transcript"),
+                              dict(type="response.event",event={"tool":"private args"}),
+                              dict(type="session.output_audio.delta",delta="private pcm")):
+                    self_result=await peer.send(event)
+                    assert self_result is False
+                await peer.output_pcm(pack("<h",1200)*4800,start_ms=86400000)
+                assert await receive()==dict(type="session.close")
+                await peer.send(dict(type="session.closed",reason="close_requested",usage=dict(seconds=1),
+                                     secret="private metadata"))
+            async def abort(self):
+                pass
+        run=asyncio.create_task(peer.run(Live(),Relay()))
+        self.addAsyncCleanup(self._cancel,run)
+        await browser.setRemoteDescription(RTCSessionDescription(type="answer",sdp=sdp))
+        async with asyncio.timeout(10):
+            self.assertEqual(await incoming.get(),dict(type="session.started"))
+            chunk=await mic.get()
+            self.assertEqual(len(chunk),960)
+            self.assertTrue(any(chunk))
+            track=await received.get()
+            self.assertEqual(track.kind,"audio")
+            frames=[]
+            for _ in range(5):
+                frames.append(await track.recv())
+            self.assertTrue(any(any(bytes(f.planes[0])) for f in frames))
+            self.assertEqual(len({f.pts for f in frames}),5)
+            channel.send(json.dumps(dict(type="session.close")))
+            self.assertEqual(await incoming.get(),dict(type="session.closed",reason="close_requested",usage=dict(seconds=1)))
+            self.assertTrue(incoming.empty())
+            await browser.close()
+            await run
+
+    async def test_audio_only_screen_is_receive_only_and_browser_cannot_send_tools(self):
+        from aiortc import AudioStreamTrack, RTCPeerConnection, RTCConfiguration, VideoStreamTrack
+        self.enterContext(local_camera_peer(patch))
+        self.enterContext(patch("aioice.ice.get_host_addresses",return_value=["127.0.0.1"]))
+        browser=RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        self.addAsyncCleanup(browser.close)
+        browser.addTrack(AudioStreamTrack())
+        browser.addTransceiver(VideoStreamTrack(),direction="sendonly")
+        browser.createDataChannel("oai-events")
+        await browser.setLocalDescription(await browser.createOffer())
+        offer=browser.localDescription.sdp
+        peer,sdp=await self.enterAsyncContext(agent_camera.answer(offer,camera=False))
+        self.assertTrue(peer.video_expected)
+        self.assertIsNone(peer.picture)
+        video=sdp[sdp.index("m=video"):sdp.index("m=application")]
+        self.assertIn("a=recvonly",video)
+        self.assertNotIn("a=sendrecv",video)
+        await peer.inbox.put(json.dumps(dict(type="session.input_video",active=True)))
+        await peer.inbox.put(json.dumps(dict(type="response.item.create",item={"private":"malicious"})))
+        with self.assertRaises(ValueError):
+            await peer.receive()
+        self.assertTrue(peer.sharing)
+        await peer.inbox.put(json.dumps(dict(type="session.input_video",active=False)))
+        await peer.inbox.put(json.dumps(dict(type="session.close")))
+        self.assertEqual(await peer.receive(),dict(type="session.close"))
+        self.assertFalse(peer.sharing)
+        self.assertIsNone(await peer.view())
+
+    async def _cancel(self,task):
+        task.cancel()
+        await asyncio.gather(task,return_exceptions=True)

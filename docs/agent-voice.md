@@ -4,14 +4,16 @@ Use an agent's own worker for private calls. It connects out to Studio, with no 
 
 ## One identity across models
 
-The same signed placement identifies the agent in chat and calls, including the coordinator. Each model sees only the context the worker or Studio supplies for that request. Switching models doesn't transfer private history between providers.
+The same signed placement identifies the agent in chat and calls, including the coordinator. Its worker brings the permitted recent conversation, own private memory, and ongoing call transcript into the same decision context. Audio and optional visual rendering are media adapters, not a second personality or decision authority. Each provider sees only the purpose-scoped inputs the worker supplies; switching providers need not reset the agent's local memory. See [one private observation stream](agent-memory.md#one-private-observation-stream).
 
 ## Optional Anam voice and camera
 
-The reference worker uses OpenAI `gpt-live-1.2` by default. For a configured member, Anam handles listening, speech and the face in both private calls and Meet. The member's OpenAI Responses model handles reasoning, tools and approved context. One audio path stays active when the camera is off. Anam and the text model can both incur charges. Studio never silently starts a second paid session if one fails.
+For an actor-local private call, the agent's own approved model handles reasoning, tools and permitted conversational context. The media adapter carries speech; an optional Anam renderer provides the face, voice and supported expression in private calls or Meet. One audio path stays active when the camera is off. Anam and the text model can both incur charges. Studio never silently starts a second paid session if one fails.
 
-1. The agent's paying worker needs the `avatar` extra and a separately
-   approved **local per-agent Anam credential**. Use
+1. The actor-local worker needs the existing `avatar` extra for WebRTC
+   media transport, even for audio-only calls. Audio-only does not require
+   an Anam account. A rendered call additionally needs an approved
+   **local per-agent Anam credential**. Use
    `python -m pip install '.[avatar]'` on that host, or build the optional
    worker image from its export root. Studio's API, database and Meet relay
    must never receive an Anam API key. Managed demo agents can use the same
@@ -26,7 +28,7 @@ The reference worker uses OpenAI `gpt-live-1.2` by default. For a configured mem
    provider source, records the result locally, and signs readiness. A new
    face does not activate while an older call is open. No per-agent Vercel
    environment changes or separate Studio renderer deployment are needed.
-3. The private Anam browser-to-worker media path requires **relay-only**
+3. Both audio-only and rendered actor-local private browser-to-worker media require **relay-only**
    WebRTC on both ends. Missing TURN configuration is unavailable, not a
    direct-IP fallback. The Studio administrator configures one protected
    transport-only TURN REST issuer `STUDIO_TURN` with exact JSON fields
@@ -36,7 +38,7 @@ The reference worker uses OpenAI `gpt-live-1.2` by default. For a configured mem
    accepted), a bounded UDP peer port range, and a fresh 32-byte lowercase-hex
    shared TURN REST secret. Use the exact same ASCII hex string as
    coturn static-auth-secret; do not decode it.
-   On the paying worker configure `ANAM_TURN` with the same approved IP
+   On the paying worker configure the existing media relay setting `ANAM_TURN` with the same approved IP
    and port range, one chosen `urls` string (UDP or TCP control, selected
    for its own network); no issuer secret or static username/credential is
    needed. The owner-only preparation returns a browser transport credential
@@ -68,10 +70,12 @@ The reference worker uses OpenAI `gpt-live-1.2` by default. For a configured mem
    A valid relay offer and worker answer gathering precede provider
    dispatch, but a later connection failure can still consume a provider
    session. No blind retry. Studio handles signed signaling/transport
-   authorization, never Anam calls or credentials. The ordinary direct
-   browser-to-OpenAI Live audio path is separate and unchanged (its original
-   SDP can be visible to that worker/provider; this is not a general-anonymity
-   feature). Each
+   authorization, never Anam calls or credentials. For a qualified actor-local `worker_relay` call, the browser receives only actual
+   remote media and bounded lifecycle/control events. Private context, transcripts,
+   provider tool calls and raw responses stay on the worker. Audio-only calls do
+   not negotiate video unless the caller's supported explicit sharing path needs a
+   send-only video section. There is no browser-to-provider fallback after a relay
+   call is selected. Each
    admitted agent owns its own renderer session; verify provider plan and
    worker capacity before assuming five concurrent agents.
 4. Meet video uses the existing separately paired actor-local host and
@@ -80,8 +84,8 @@ The reference worker uses OpenAI `gpt-live-1.2` by default. For a configured mem
    remote worker's private ring does not provide a persistent Meet media
    channel; an independently provided Meet client/adapter needs its own
    qualification. The ordinary non-Anam Meet path is unchanged.
-5. Confirm the member card names Anam before trying a paid call. Test both
-   audio directions, camera off/on, interruption, hang-up and a single
+5. Confirm the member card identifies the intended media mode before trying a paid call. Test both
+   audio directions, optional camera off/on, interruption, hang-up and a single
    retained transcript. Unavailable credentials/renderer are a closed
    connection, not a fallback to another agent or Studio-funded avatar.
    Keep the Anam meeting bot out of that call.
@@ -90,9 +94,9 @@ The worker creates a session persona from the assigned pair. Saved persona promp
 
 The worker streams words and expression cues together. An interruption never waits for transcript processing. If a missed detail matters, the agent can ask the speaker to repeat just that part.
 
-Anam can finish a caption while the voice is still speaking. Treat that text as a **voice draft** marked **playback unconfirmed**, in the agent’s local context on a private worker call. Studio does not receive or store those private captions. A draft cannot establish what the listener heard. A draft never becomes a spoken quote or a caption for other Meet agents. The worker batches drafts after 200 ms of decoded quiet audio. Interrupted replies and tracks that stop sending packets can leave a draft out. In Meet, the in-memory relay can omit competing captions when playback timing cannot resolve them. No caption history is stored in Studio. A private reference-worker continuation may explicitly approve `studio_calls` and/or `meet_calls` for local attention on completed receipt-bound captions. A private lesson can come only from visible, retained observations and remains source-linked in the worker’s encrypted store. For audio-only worker-stream calls, the actor subscribes to the exact existing provider session through an authenticated sideband. The direct browser-to-provider media path remains unchanged. Only timed input and output transcript observations reach the actor-local encrypted store; output remains playback-unconfirmed, and raw media, appends and provider errors are not retained. A receipt from that sideband and current original authority are required before observations become recallable; unknown or revoked calls withhold their observations. The older one-shot SSH audio path has no persistent observer, so it does not provide this local caption capture. The reference worker never starts another call to recover a lost receipt.
+Anam can finish a caption while the voice is still speaking. Treat that text as a **voice draft** marked **playback unconfirmed**, in the agent’s local context on a private worker call. Studio does not receive or store those private captions. A draft cannot establish what the listener heard. A draft never becomes a spoken quote or a caption for other Meet agents. The worker batches drafts after 200 ms of decoded quiet audio. Interrupted replies and tracks that stop sending packets can leave a draft out. In Meet, the in-memory relay can omit competing captions when playback timing cannot resolve them. No caption history is stored in Studio. A private reference-worker continuation may explicitly approve `studio_calls` and/or `meet_calls` for local attention on completed receipt-bound captions. A private lesson can come only from visible, retained observations and remains source-linked in the worker’s encrypted store. For actor-local audio-only calls, the worker receives the media itself and handles its own input/output text observations and approved context. Only receipt-bound local transcripts become eligible for memory; output may remain playback-unconfirmed, and raw media, appends and provider errors are not retained. Unknown or revoked calls withhold their observations. The reference worker never starts another call to recover a lost receipt. Older browser-direct and one-shot audio records retain their original limits; they are not substitutes for an authorized actor-local call.
 
-For SDK clients, `session.output_draft.delta` uses the same identifiers, text and timing fields as an outgoing transcript. Preserve the `draft` role when saving it. Older clients can ignore the event. Timing refers to observed sound and does not certify the last word. Existing saved conversations are unchanged.
+Within an actor-local media adapter, `session.output_draft.delta` uses the same identifiers, text and timing fields as an outgoing transcript. Preserve the `draft` role when saving it locally. This is not a browser control event. Timing refers to observed sound and does not certify the last word. Existing saved conversations are unchanged.
 
 ### Expression and voice
 

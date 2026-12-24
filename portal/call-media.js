@@ -162,7 +162,7 @@ function composite(screen,camera){
   return {track,stop(){clearInterval(timer);track.stop();}};
 }
 
-function sharing({display,member,events,screenNote,avatar},preview){
+function sharing({display,member,events,screenNote},preview){
   const screen=$("share-screen"),camera=button("share-camera","Share camera");
   const group=$("call-screen"),status=$("screen-status");
   group.prepend(camera);
@@ -203,9 +203,7 @@ function sharing({display,member,events,screenNote,avatar},preview){
     if(!force&&content===lastNotice)return;
     lastNotice=content;
     try{
-      if(avatar)events.send(JSON.stringify({type:"session.input_video",active:!!(video||displayed)}));
-      events.send(JSON.stringify({type:"session.thinking.append",delegation_id:null,
-        event_id:"screen-"+crypto.randomUUID(),content:content+" Do not announce this update."}));
+      events.send(JSON.stringify({type:"session.input_video",active:!!(video||displayed)}));
     }catch{} // A context hint must not block media teardown.
   }
 
@@ -373,7 +371,8 @@ export function callMedia(call,readScreen){
   const camera=button("agent-camera",""),image=portraitImage(portrait);
   camera.hidden=true;
   controls.append(camera);
-  const seen=new Set();
+  const seen=new Map();
+  const recorded=(id,kind,value)=>seen.get(id)===JSON.stringify([kind,value]);
   function refresh(restore=false){
     const empty=!controls.querySelector("button:not([hidden])");
     if(empty){
@@ -456,14 +455,20 @@ export function callMedia(call,readScreen){
   };
   return {
     camera(id,value){
-      if(typeof id!=="string"||seen.has(id)||typeof value!=="boolean")return;
-      seen.add(id);
+      if(typeof id!=="string"||typeof value!=="boolean")return false;
+      if(seen.has(id))return recorded(id,"camera",value);
+      seen.set(id,JSON.stringify(["camera",value]));
       if(value!==!!current||!feedback.hidden)video(value);
+      return true;
     },
     connected:capture.connected,
     resume:capture.resume,
     offer(id,deck){
-      if(typeof id==="string"&&!seen.has(id)&&stage.offer(deck,id))seen.add(id);
+      if(typeof id!=="string")return false;
+      if(seen.has(id))return recorded(id,"deck",deck);
+      if(!stage.offer(deck,id))return false;
+      seen.set(id,JSON.stringify(["deck",deck]));
+      return true;
     },
     close(){
       capture.close();

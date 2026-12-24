@@ -101,7 +101,7 @@ def candidate(line,relay):
     return " ".join(fields),(fields[4],port)
 
 
-def sanitize(sdp,relay,*,strip=True):
+def sanitize(sdp,relay,*,strip=True,video=None):
     """One bounded BUNDLE offer or answer. Never disclose direct addresses.
 
     Browsers and the actor's own local SDP can remove host/srflx lines. A
@@ -110,6 +110,7 @@ def sanitize(sdp,relay,*,strip=True):
     _require(isinstance(sdp,str) and 0<len(sdp.encode())<=12288
              and all(ord(c)>=32 or c in "\r\n\t" for c in sdp)
              and sdp.startswith("v=0"))
+    _require(video is None or type(video) is bool)
     result=[]
     endpoints=set()
     mids=[]
@@ -174,7 +175,8 @@ def sanitize(sdp,relay,*,strip=True):
             result.append(line)
     _require(bundled and mids and len(mids)<=3 and set(bundled)==set(mids)
              and len(bundled)==len(mids) and bundled[0]==mids[0]
-             and len(mids)==section+1 and kinds=={"m=audio","m=video","m=application"}
+             and len(mids)==section+1 and {"m=audio","m=application"}<=kinds
+             and (video is None or ("m=video" in kinds)==video)
              and endpoints and candidates.get(0))
     clean="\r\n".join(result)+"\r\n"
     if not strip:

@@ -137,7 +137,7 @@ def _verify(credential, inbox_id, expected, recipient, source, binding):
     if message.get("message_id") != source or not mail._received(message, inbox_id):
         raise Refused("The original message is unavailable.")
     item = mail._item(source, mail._at(message["timestamp"]), message, sender=message.get("from"),
-                      text=message.get("extracted_text") or message.get("text"))
+                      text=message.get("extracted_text") or message.get("text"),private=mail._local_private)
     origin = screen(item, message, owner).get("_origin")
     if not origin or item["sender"].lower() != recipient or binding != origin[2]:
         raise Refused("The original message or recipient changed.")

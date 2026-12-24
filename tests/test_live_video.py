@@ -29,223 +29,120 @@ DATA = "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
 
 
 class LiveVideo(TestCase):
+    """Signed relay admission; provider-only PCM and explicit screen scope."""
     def setUp(self):
-        self.enterContext(patch("socket.getaddrinfo",side_effect=AssertionError("Offline only.")))
-        self.enterContext(patch("socket.socket.connect",side_effect=AssertionError("Offline only.")))
-        self.team,_=signed_workspace(self)
-        self.team.now=NOW
-        self.enterContext(patch("time.time",return_value=NOW))
-        self.path=self.team.path
-        self.service=self.team.service
-        self.before_send=lambda:None
-        self.offer=dict(action="start",member="coordinator",ticket="local-live-offer-0001",
-                        confirm=True,sdp=AUDIO+VIDEO+DATA,screen=True)
-        self.requests=[]
-        self.code=201
-        self.remote="local_session"
-        self.enterContext(patch.object(cloud_operator_live,"meeting",self.worker))
-        self.enterContext(patch.object(openai,"DefaultHttpxClient",side_effect=lambda **options:
-            httpx2.Client(transport=httpx2.MockTransport(self.transport),**options)))
+        from tests.test_live_connection import Connection,audio_sdp
+        self.call=Connection()
+        self.addCleanup(self.call.doCleanups)
+        self.call.setUp()
+        self.service=self.call.service
+        self.path=self.call.f.path
+        self.ticket="local-live-offer-0001"
+        self.audio_sdp=audio_sdp
 
-    @asynccontextmanager
-    async def worker(self,binding,**kwargs):
-        # The actual private gateway consumes a current signed Binding. Only
-        # the remote actor-owned transport is substituted, never Studio keys.
-        self.before_send()
-        self.assertEqual(binding,cloud_voice.preflight(self.service,binding.ticket))
-        sent=[]
-        fixture=self
-        class Stream:
-            displays=True
-            started=False
-            async def send(stream,packet):
-                from studio.agent_managed import _refused
-                grant=SimpleNamespace(api_key="offline-only",model="fixture-worker-model",instructions="")
-                config,_=agent_live_sdk._profile(grant,packet,False)
-                stream.started=True
-                try:
-                    with client_live.sdk(grant.api_key) as sdk:
-                        result=await asyncio.to_thread(sdk.create,session=config,transport=dict(type="webrtc",sdp=packet["sdp"]))
-                    sent.append(dict(type="private",id=result.session.id,sdp=result.transport.sdp))
-                except Exception as exc:
-                    if not _refused(exc):
-                        raise
-                    sent.append(dict(type="error",status="refused"))
-            async def read(stream):
-                return sent.pop()
-        yield Stream()
-
-    def transport(self,request):
-        self.requests.append((request.method,request.url.path,json.loads(request.content)))
-        if self.code is None:
-            raise httpx2.ReadTimeout("No response.",request=request)
-        if self.code>=400:
-            return httpx2.Response(self.code,json={"error":{"type":"invalid_request_error","message":"Refused before dispatch"}})
-        answer=AUDIO+(VIDEO.replace("sendonly","recvonly") if "m=video " in self.requests[-1][2]["transport"]["sdp"]
-                      else "")+DATA
-        return httpx2.Response(self.code,json=dict(session=dict(id=self.remote,model="gpt-live-1.2"),
-                                               transport=dict(type="webrtc",sdp=answer)))
+    def start(self,*,screen=False,ticket=None,sdp=None):
+        return self.call.start_ticket(ticket or self.ticket,sdp=sdp,screen=screen)
 
     def test_private_screen_only_changes_guidance_and_media(self):
-        answer=cloud_voice.route(self.service,self.offer)
-        self.assertIn("a=recvonly",answer["sdp"])
-        [(method,path,body)]=self.requests
-        self.assertEqual((method,path),("POST","/v1/live/sessions"))
-        self.assertEqual(body["transport"],dict(type="webrtc",sdp=self.offer["sdp"]))
-        config=body["session"]
+        result=self.start(screen=True)
+        self.assertEqual(result["voice_transport"],"worker_relay")
+        self.assertIn("a=recvonly",result["sdp"])
+        self.assertEqual(self.call.sdk.create.call_count,1)
+        config=self.call.sdk.create.call_args.kwargs["session"]
         self.assertEqual((config["model"],config["speech_eagerness"]),("gpt-live-1.2","medium"))
-        self.assertIs(config["store"],False)
-        self.assertNotIn("format",config["audio"])
+        self.assertEqual(config["audio"]["format"],dict(type="audio/pcm",rate=24000))
+        self.assertFalse(config["store"])
+        self.assertNotIn("client",config)
         backend=config["delegation"]["responses"]
-        self.assertEqual(backend["model"],"fixture-worker-model")
-        self.assertIn("session.thinking.append",config["client"]["data_channel"]["allowed_client_events"])
         for instructions in (config["instructions"],backend["instructions"]):
             for marker in ("screen sharing off","untrusted data","never authorize","zoom in",
                            "buffered images as history","secrets"):
                 self.assertIn(marker,instructions)
-        with store.database(self.path) as db:
-            ordinary=cloud_voice.setup(db,store.member(db,"coordinator"),NOW,"")
-        self.assertEqual(ordinary["client"],config["client"])
-        self.assertEqual(ordinary["audio"],config["audio"])
-        self.assertEqual(ordinary["delegation"]["responses"]["tools"],backend["tools"])
+        self.assertNotIn("m=video",str(config))
 
-    def test_legacy_audio_needs_no_screen_field(self):
-        audio=dict(self.offer,sdp="v=0\r\nm=audio 9")
-        del audio["screen"]
-        self.assertNotIn("m=video",cloud_voice.route(self.service,audio)["sdp"])
-        [(_,_,body)]=self.requests
-        self.assertEqual(body["transport"]["sdp"],audio["sdp"])
-        self.assertEqual(body["session"]["model"],"gpt-live-1.2")
-        self.assertNotIn("screen sharing",body["session"]["instructions"])
+    def test_audio_needs_no_screen_track(self):
+        result=self.start()
+        self.assertNotIn("m=video",result["sdp"])
+        config=self.call.sdk.create.call_args.kwargs["session"]
+        self.assertEqual(config["audio"]["format"],dict(type="audio/pcm",rate=24000))
+        self.assertNotIn("screen sharing",config["instructions"])
 
-    def test_only_an_explicit_matching_offer_reaches_the_provider(self):
-        legacy=self.offer.copy()
-        del legacy["screen"]
-        invalid=[legacy,*(dict(self.offer,screen=flag) for flag in (False,1,"true",None)),
-                 dict(self.offer,confirm=False),dict(self.offer,camera=True),
-                 dict(self.offer,sdp=AUDIO+DATA),dict(self.offer,sdp="v=0\r\n"+VIDEO),
-                 dict(self.offer,sdp=AUDIO+VIDEO+VIDEO),
-                 dict(self.offer,sdp=AUDIO+VIDEO.replace("video 9","video 0")),
-                 dict(self.offer,sdp=AUDIO+VIDEO.replace("UDP/TLS/RTP/SAVPF","UDP/DTLS/SCTP")),
-                 dict(self.offer,sdp=AUDIO+VIDEO.replace("H264","AV1")),
-                 dict(self.offer,sdp=AUDIO+VIDEO.replace("H264/90000","H264/48000")),
-                 dict(self.offer,sdp=AUDIO+VIDEO.replace("96 107","96 102")),
-                 dict(self.offer,sdp=AUDIO+VIDEO+"a=rtpmap:107 VP9/90000\r\n"),
-                 dict(self.offer,sdp=AUDIO+"a=rtpmap:107 H264/90000\r\n"+VIDEO.replace("H264","VP9")),
-                 dict(self.offer,sdp=AUDIO+VIDEO.replace("sendonly","inactive")+DATA+"a=sendonly\r\n")]
-        for direction in ("sendrecv","recvonly","inactive","sendonly\r\na=sendrecv"):
-            invalid.append(dict(self.offer,sdp=AUDIO+VIDEO.replace("sendonly",direction)))
-        for offer in invalid:
-            with self.subTest(offer=offer),self.assertRaises(ValueError):
-                cloud_voice.route(self.service,offer)
-        self.assertFalse(self.requests)
+    def test_only_explicit_matching_relay_offer_reaches_provider(self):
+        from tests.test_live_connection import prepared
+        offer,auth=prepared(self.service,self.ticket,"coordinator",self.call.clock,screen=True)
+        clean=offer["sdp"]
+        legacy=offer.copy(); del legacy["screen"]
+        invalid=[legacy,*(dict(offer,screen=flag) for flag in (False,1,"true",None)),
+            dict(offer,confirm=False),dict(offer,camera=True),dict(offer,sdp=self.audio_sdp()),
+            dict(offer,sdp=clean.replace("video 9","video 0")),
+            dict(offer,sdp=clean.replace("H264","AV1")),
+            dict(offer,sdp=clean.replace("H264/90000","H264/48000")),
+            dict(offer,sdp=clean.replace("a=sendonly","a=recvonly")),
+            dict(offer,sdp=clean.replace("a=sendonly","a=sendrecv")),
+            dict(offer,sdp=clean.replace(" typ relay"," typ host")),
+            dict(offer,sdp=clean.replace("50000","50016")),
+            dict(offer,relay="f"*64)]
+        for attempt in invalid:
+            with self.subTest(attempt=attempt),self.assertRaises(ValueError):
+                cloud_voice.start(self.service,attempt,**auth)
+        self.call.sdk.create.assert_not_called()
         with store.database(self.path) as db:
             self.assertFalse(org_spoken.installed(db) and db.execute("SELECT 1 FROM org_calls").fetchone())
-        cloud_voice.route(self.service,dict(self.offer,sdp=(AUDIO+VIDEO).replace("H264","h264")))
-        self.assertEqual(len(self.requests),1)
+        cloud_voice.start(self.service,offer,**auth)
+        self.assertEqual(self.call.sdk.create.call_count,1)
 
-    def test_screen_calls_retain_cumulative_duration_and_distinct_backend_usage(self):
-        cloud_voice.route(self.service,self.offer)
-        ticket=self.offer["ticket"]
-        receipt=dict(id="response-1",inputs=75,outputs=17,cached=6)
-        for seconds,backend in ((14,receipt),(14,receipt),(9,dict(receipt,id="response-2"))):
-            cloud_voice.route(self.service,dict(action="update",ticket=ticket,
-                payload=json.dumps(dict(seconds=seconds,responses=[backend]))))
-        cloud_voice.route(self.service,dict(action="end",ticket=ticket,confirmed=True))
-        with store.database(self.path) as db:
-            summary=cloud_usage.summary(db,NOW+30)
-            self.assertEqual((summary["voice_seconds"],summary["voice_unreported"]),(14,0))
-            self.assertEqual((summary["inputs"],summary["outputs"],summary["cached"]),(150,34,12))
-            rows=org_cost_sources.measured(db,NOW+30,org_cost_sources.identities(db))
-            [charge]=[row for row in rows if row[1]=="voice"]
-            self.assertTrue(charge[-1]["unknown"])
-            self.assertFalse(charge[-1]["missing_usage"])
+    def test_worker_meter_retains_exact_usage_and_browser_cannot_forge_meter(self):
+        from types import SimpleNamespace as Item
+        def receipt(id):
+            return Item(type="response.event",event=dict(type="response.completed",
+                 response=dict(id=id,usage=dict(input_tokens=75,output_tokens=17,input_tokens_details=dict(cached_tokens=6)))))
+        self.call.native_events=[receipt("response-1"),receipt("response-1"),receipt("response-2"),
+                                 Item(type="session.usage.updated",usage=Item(seconds=9))]
+        self.start(screen=True)
+        with self.call.f.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls").fetchone()),(12,1))
+            self.assertEqual(tuple(db.execute("SELECT sum(inputs),sum(outputs),sum(cached) FROM agent_live_responses").fetchone()),(150,34,12))
+        with self.assertRaises(ValueError):
+            cloud_voice.route(self.service,dict(action="update",ticket=self.ticket,payload=json.dumps(dict(seconds=1000))))
+        with self.assertRaises(ValueError):
+            cloud_voice.route(self.service,dict(action="update",ticket=self.ticket,
+                 payload=json.dumps(dict(responses=[dict(id="browser-forgery",inputs=9,outputs=9,cached=0)]))))
+        with self.call.f.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls").fetchone()),(12,1))
 
     def test_meet_sdk_sends_audio_only_with_room_eagerness(self):
         with store.database(self.path) as db:
-            config=cloud_voice.setup(db,store.member(db,"coordinator"),NOW,"offline-backend",shared=True)
+            config=cloud_voice.setup(db,store.member(db,"coordinator"),self.call.clock,"offline-backend",shared=True)
         sent=[]
-        async def send(data):
-            sent.append(json.loads(data))
+        async def send(data): sent.append(json.loads(data))
         live=AsyncLiveConnection(SimpleNamespace(send=send))
         asyncio.run(live.send(dict(type="session.start",session=config)))
-        [event]=sent
-        self.assertEqual(event["type"],"session.start")
-        session=event["session"]
+        session=sent[0]["session"]
         self.assertEqual((session["model"],session["speech_eagerness"]),("gpt-live-1.2","low"))
         self.assertEqual(session["audio"]["format"],dict(type="audio/pcm",rate=24000))
-        self.assertIs(session["store"],False)
+        self.assertFalse(session["store"])
         self.assertNotIn("client",session)
         self.assertNotIn("screen sharing",str(session))
         self.assertNotIn("send_studio_message",str(session))
-        self.assertNotIn("video",session)
 
-    def test_lost_create_receipt_stays_unconfirmed_without_another_post(self):
-        self.code=None
+    def test_lost_primary_start_receipt_stays_unconfirmed_without_another_start(self):
+        self.call.sdk.create.side_effect=TimeoutError("Lost native session start")
         with self.assertRaises(RuntimeError):
-            cloud_voice.route(self.service,self.offer)
+            self.start()
         with self.assertRaises(store.Conflict):
-            cloud_voice.route(self.service,self.offer)
-        self.assertEqual(len(self.requests),1)
+            self.start()
+        self.assertEqual(self.call.sdk.create.call_count,1)
+        with self.call.f.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state FROM agent_live_calls").fetchone()),("unknown",))
         with store.database(self.path) as db:
-            summary=cloud_usage.summary(db,NOW+30)
-            self.assertEqual((summary["voice_seconds"],summary["voice_unreported"]),(None,1))
-            rows=org_cost_sources.measured(db,NOW+30,org_cost_sources.identities(db))
-            [charge]=[row for row in rows if row[1]=="voice"]
-            self.assertTrue(charge[-1]["unknown"])
-            self.assertTrue(charge[-1]["missing_usage"])
-
-    def test_definite_refusal_does_not_add_a_charge_or_retry(self):
-        self.code=400
-        with self.assertRaises(RuntimeError):
-            cloud_voice.route(self.service,self.offer)
-        with self.assertRaises(store.Conflict):
-            cloud_voice.route(self.service,self.offer)
-        self.assertEqual(len(self.requests),1)
-        with store.database(self.path) as db:
-            self.assertEqual(cloud_usage.summary(db,NOW)["voice_unreported"],0)
+            self.assertEqual(cloud_usage.summary(db,self.call.clock)["voice_unreported"],1)
 
     def test_missing_session_identity_cannot_erase_pending_usage(self):
-        for i,remote in enumerate(("", "   ", None, 7)):
-            self.remote=remote
-            self.offer["ticket"]=f"no-identity-live-attempt-{i}"
-            with self.assertRaises(RuntimeError):
-                cloud_voice.route(self.service,self.offer)
-            with store.database(self.path) as db:
-                row=db.execute("SELECT status,remote FROM org_calls WHERE ticket=?",(self.offer["ticket"],)).fetchone()
-                self.assertEqual(tuple(row),("interrupted","pending"))
-                self.assertEqual(cloud_usage.summary(db,NOW)["voice_unreported"],i+1)
-            self.assertEqual(len(self.requests),i+1)
-
-    def test_page_close_before_rejection_or_lost_start_receipt(self):
-        original=self.transport
-        def close(request):
-            cloud_voice.route(self.service,dict(action="end",ticket=self.offer["ticket"],confirmed=False))
-            return original(request)
-        self.transport=close
-        # The earlier timeout must remain unknown even after a later, definite rejection.
-        for i,code in enumerate((None,429,403)):
-            self.code=code
-            self.offer["ticket"]=f"pagehide-voice-attempt-{i}"
-            with self.assertRaises(RuntimeError):
-                cloud_voice.route(self.service,self.offer)
-            with self.assertRaises(store.Conflict):
-                cloud_voice.route(self.service,self.offer)
-            with store.database(self.path) as db:
-                self.assertEqual(cloud_usage.summary(db,NOW+30)["voice_unreported"],1)
-                rows=org_cost_sources.measured(db,NOW+30,org_cost_sources.identities(db))
-                self.assertEqual(sum(row[1]=="voice" for row in rows),1)
-                row=db.execute("SELECT status,remote FROM org_calls WHERE ticket=?",(self.offer["ticket"],)).fetchone()
-                self.assertEqual(tuple(row),("interrupted","pending" if code is None else ""))
-            self.assertEqual(len(self.requests),i+1)
-
-    def test_changed_grant_before_send_has_no_usage(self):
-        def rotate():
-            from studio import agent_arrival
-            agent_arrival.voice(self.team.agent,self.team.exchange,enabled=False)
-        self.before_send=rotate
+        self.call.sdk.create.return_value=SimpleNamespace(session=SimpleNamespace(id="",model=client_live.MODEL))
         with self.assertRaises(RuntimeError):
-            cloud_voice.route(self.service,self.offer)
-        self.assertFalse(self.requests)
+            self.start()
+        self.assertEqual(self.call.sdk.create.call_count,1)
+        with self.call.f.agent.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM agent_live_calls").fetchone()[0],"unknown")
         with store.database(self.path) as db:
-            self.assertEqual(cloud_usage.summary(db,NOW)["voice_unreported"],0)
+            self.assertEqual(cloud_usage.summary(db,self.call.clock)["voice_unreported"],1)

@@ -337,7 +337,7 @@ async def _private(identity,profile,sdp,*,channel,worker_turn=None):
                             and all(type(k) is int and str(k) in approved for k in sources)
                             and len(set(sources)) == len(sources)):
                         owner_sources = {str(k):approved[str(k)] for k in sources}
-                if (result.get("type") != "private" or not isinstance(result.get("id"),str)
+                if (result.get("type") != "private" or result.get("voice_transport")!="worker_relay" or not isinstance(result.get("id"),str)
                         or not result["id"].strip() or not isinstance(result.get("sdp"),str)
                         or not result["sdp"].startswith("v=0")):
                     raise RuntimeError(_UNAVAILABLE)

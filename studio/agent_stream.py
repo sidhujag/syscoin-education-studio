@@ -214,6 +214,7 @@ class _Session:
         self.sequence = self.revision = self.busy = 0
         self.mail = self.mail_serial = self.expiry = None
         self.writer = asyncio.Lock()
+        self.context_changed=asyncio.Event()  # Same authenticated actor event stream.
         with _LOCK:
             if self.address in _READY:
                 raise ValueError
@@ -428,6 +429,7 @@ class Connections:
                 or frame["area"] not in ("chat", "work", "all")):
             raise ValueError
         session.changed(frame)
+        session.context_changed.set()
         self.wake(slot, frame["area"])
 
     async def _read(self, slot, session, handler):
@@ -482,3 +484,15 @@ class Connections:
                 delay = _RETRY
             await asyncio.sleep(delay * random.uniform(1, 1.2))
             delay = min(60, delay * 2)
+
+
+def context_changed(snapshot):
+    """Existing authenticated actor stream wake; no content or extra model call."""
+    if snapshot is None:
+        return None
+    with _LOCK:
+        session=_READY.get(_address(snapshot.origin,snapshot.fields()))
+        if (session and session.active and session.epoch==snapshot.epoch and session.fields==snapshot.fields()
+                and session.loop is asyncio.get_running_loop()):
+            return session.context_changed
+    return None

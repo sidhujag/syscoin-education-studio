@@ -119,15 +119,20 @@ class Agent:
         with self.store(write=True) as db:
             return agent_memory.forget(db, key)
 
-    def observations(self, *, after=0, limit=20, pending=True):
-        """Inspect the reference worker's own received Studio chat, offline."""
-        from . import agent_messages
-        return agent_messages.observations(self,after=after,limit=limit,pending=pending)
+    def observations(self, *, limit=20):
+        """One local inbox of pending source-labelled observations, offline."""
+        from . import agent_observation_turn
+        return agent_observation_turn.inbox(self,limit=limit)
+
+    def open_observations(self, ids):
+        """Open exact source-qualified local observations."""
+        from . import agent_observation_turn
+        return agent_observation_turn.open_local(self,ids)
 
     def consume_observations(self, ids, *, retain=True):
-        """Mark local observations considered; retain or explicitly discard them."""
-        from . import agent_messages
-        return agent_messages.consume_observations(self,ids,retain=retain)
+        """Mark exact pending local observations considered or discarded."""
+        from . import agent_observation_turn
+        return agent_observation_turn.consume(self,ids,retain=retain)
 
     def history(self, query="", *, transport=None, **filters):
         """Look up private history here, optionally adding signed Studio results."""

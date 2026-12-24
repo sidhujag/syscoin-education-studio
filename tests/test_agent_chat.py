@@ -678,7 +678,12 @@ class Scenarios:
         self.team.share(False)
         self.assertEqual(self.bob.chat.receipt("publish"),receipt)
         self.assertRaises(ValueError,self.bob.chat.post,good,"New post",operation="blocked")
-        self.assertRaises(ValueError,self.bob.events)
+        replay=self.bob.events()
+        self.assertTrue(any(e["text"]=="A report." for e in replay["events"]))
+        # Current membership communication can be replayed; the obsolete
+        # work grant still cannot authorize a new post or invitation.
+        self.assertFalse(any(e.get("coordination",{}).get("type") in ("channel.invited","channel.mention","work.lease")
+                             for e in replay["events"]))
         self.team.share(True)
         self.assertRaises(ValueError,self.bob.chat.post,good,"Stale scope",operation="old")
         self.assertEqual(self.bob.chat.post(good,"A report.",operation="publish"),receipt)

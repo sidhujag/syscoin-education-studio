@@ -165,6 +165,20 @@ class AgentMailTests(MailFixture):
                 self.assertNotIn("sender@example.org", str(item))
                 self.assertIn("withheld", item["text"])
 
+    def test_actor_local_mail_keeps_numbered_and_sensitive_topic_prose(self):
+        body="Invoice 1234 for the private account. Project #31 uses name@example.test."
+        row=incoming("actor-message",subject="Account update",text=body)
+        self.replies.extend([INBOX,{"messages":[row]},row])
+        item,=mail.read(KEY,"inbox-1",actor_local=True)["items"]
+        self.assertFalse(item["redacted"])
+        self.assertEqual(item["text"],body)
+        for fields in (dict(extracted_code="1234"),dict(text="verification code is 123456"),
+                       dict(text="api_key="+"x"*32),dict(prompt_injection_suspected=True)):
+            row=incoming("held",**fields)
+            self.replies.extend([INBOX,{"messages":[incoming("held")]},row])
+            item,=mail.read(KEY,"inbox-1",actor_local=True)["items"]
+            self.assertTrue(item["redacted"])
+
     def test_excludes_html_and_deceptive_or_conflicting_meeting_urls(self):
         for body in ("", "https://meet.google.com.evil.example/abc-defg-hij",
                      "https://else.example/?next=https://meet.google.com/abc-defg-hij",

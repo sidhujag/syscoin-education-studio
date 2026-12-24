@@ -258,38 +258,6 @@ def reference_confidential(text):
                               r"|\bverification\b[\s:=-]*(?:is\s+)?\d", text, re.I)))
 
 
-def safe_answer(msg, body, *, history=False):
-    """A directly addressed owner can hear their own description of a task."""
-    if msg["sender"] != "owner" or msg["kind"] != "message":
-        return False
-    if not _safe(body) or REFERENCE.search(body):
-        return False
-    sensitive = reference_confidential if history else confidential
-    if not sensitive(body):
-        return True
-    # Screen the complete reply even when the owner used the same words.
-    if "@" in body or _PHONE.search(body):
-        return False
-    try:
-        account_label(" ".join(body.split()), 1200)
-    except ValueError:
-        return False
-    # For each shared-history flag, require the adjacent word from this DM.
-    # Other messages, memory and the looked-up page cannot authorize wording.
-    question = " " + _words(msg["body"]) + " "
-    words = _words(body)
-    for match in _PRIVATE.finditer(words):
-        next_word = words[match.end():].lstrip().partition(" ")[0]
-        if next_word:
-            phrase = f"{match[0]} {next_word}"
-        else:
-            prior_word = words[:match.start()].rstrip().rpartition(" ")[2]
-            phrase = f"{prior_word} {match[0]}"
-        if f" {phrase} " not in question:
-            return False
-    return True
-
-
 MEMBER_ID = re.compile(r"[a-z0-9_-]{1,100}")
 _THREAD = rf"(?:pair:{MEMBER_ID.pattern}:{MEMBER_ID.pattern}|group:[1-9][0-9]{{0,18}})"
 _TASK = r"task:(?:peer|project):[1-9][0-9]{0,18}"

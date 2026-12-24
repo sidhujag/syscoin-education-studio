@@ -5,7 +5,7 @@ import json
 import sqlite3
 from threading import Lock, local
 from unittest import TestCase
-from unittest.mock import Mock, PropertyMock, patch
+from unittest.mock import Mock, PropertyMock, call, patch
 import zlib
 
 from tests import test_cloud_portal_stream as portal
@@ -153,19 +153,26 @@ class PortalReads(TestCase):
             invoke.assert_called_once()
 
     def test_workspace_releases_before_optional_actor_voice_check(self):
-        # Pair consent is evaluated in the workspace; optional current renderer
-        # lookup runs after that projection, with no central credential read.
-        def media(*args):
-            self.assertFalse(vars(self.pool.local))
-            return None
-        with patch("studio.org_voice_access.funding",return_value="operator"), \
-                patch("studio.cloud_voice.media_for",side_effect=media) as lookup:
-            reply = self.get("messages",member="coordinator")
-        self.assertEqual(reply.status_code,200)
-        self.assertTrue(reply.json()["voice"])
-        self.assertTrue(reply.json()["private_transcript"])
-        lookup.assert_called_once_with(self.service,"coordinator")
-        self.service.vault.metadata.assert_not_called()
+        # Both independent grants are evaluated in the workspace. Optional
+        # current private/Meet lookups run after that projection, and failure
+        # of either route cannot close text or authorize the other route.
+        for unavailable in (None, False, True):
+            with self.subTest(unavailable=unavailable):
+                def media(*args, **kwargs):
+                    self.assertFalse(vars(self.pool.local))
+                    if unavailable is kwargs.get("meeting",False):
+                        raise ValueError("Route unavailable.")
+                    return None
+                with patch("studio.org_voice_access.funding",return_value="operator"), \
+                        patch("studio.cloud_voice.media_for",side_effect=media) as lookup:
+                    reply = self.get("messages",member="coordinator")
+                self.assertEqual(reply.status_code,200)
+                self.assertEqual(reply.json()["voice"],unavailable is not False)
+                self.assertEqual(reply.json()["meet_voice"],unavailable is not True)
+                self.assertTrue(reply.json()["private_transcript"])
+                self.assertEqual(lookup.call_args_list, [
+                    call(self.service,"coordinator"),call(self.service,"coordinator",meeting=True)])
+                self.service.vault.metadata.assert_not_called()
 
     def test_settings_reads_fresh_status_after_releasing_the_workspace(self):
         self.service.config.deployment = "fixture"

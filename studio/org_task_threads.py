@@ -27,7 +27,84 @@ def _tables(db):
     return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'org_%'")}
 
 
-def _messages(db, now, actor, ids, *, writing=False, history=None):
+def _communication_sources(db, rows):
+    """Exact authoring receipts, not the meaning of a message's prose."""
+    candidates={r["id"]:(r["member_id"],r["kind"]) for r in rows}
+    if not candidates:
+        return set()
+    tables=_tables(db)
+    found=set()
+    # These are deliberately authored communications in existing transactions.
+    # Do not infer provenance from a report's title, kind or a matching body.
+    owner=[key for key,(actor,kind) in candidates.items()
+           if actor=="owner" and kind in ("message","group")]
+    if owner:
+        for key, in db.execute("""SELECT json_extract(response,'$.event_id') FROM org_receipts
+            WHERE json_type(response,'$.event_id')='integer' AND json_extract(response,'$.event_id')
+            IN (SELECT value FROM json_each(?))""",(store.compact(owner),)):
+            found.add(key)
+    signed=[key for key,(actor,kind) in candidates.items()
+            if actor!="owner" and not actor.startswith("human-") and kind in ("handoff","progress","group")]
+    if signed:
+        args=(store.compact(signed),)
+        if "org_arrival_mail" in tables:
+            for key,actor,operation in db.execute("""SELECT r.event,a.member,r.operation
+                FROM org_arrival_mail r JOIN org_arrivals a ON a.id=r.applicant
+                WHERE a.sponsor='' AND r.event IN (SELECT value FROM json_each(?))
+                  AND (r.operation LIKE 'post:%' OR r.operation LIKE 'reply:%')""",args):
+                author,kind=candidates[key]
+                if actor==author and (operation.startswith("reply:") or kind=="handoff"):
+                    found.add(key)
+        if "org_arrival_receipts" in tables:
+            for key,actor in db.execute("""SELECT json_extract(r.result,'$.event_id'),a.member
+                FROM org_arrival_receipts r JOIN org_arrivals a ON a.id=r.applicant
+                WHERE a.sponsor='' AND r.action='chat' AND json_type(r.result,'$.event_id')='integer'
+                AND json_extract(r.result,'$.event_id') IN (SELECT value FROM json_each(?))""",args):
+                if candidates[key]==(actor,"group"):
+                    found.add(key)
+    people=[key for key,(actor,kind) in candidates.items()
+            if actor.startswith("human-") and kind=="group"]
+    if people and "org_people_posts" in tables:
+        for key,actor in db.execute("""SELECT event,actor FROM org_people_posts
+            WHERE event IN (SELECT value FROM json_each(?))""",(store.compact(people),)):
+            if candidates[key]==(actor,"group"):
+                found.add(key)
+
+    # A signed receipt is provenance, not permission to reopen other source
+    # material. Private call/media and linked evidence keep their existing
+    # filters even if the human or agent also has a typed delivery receipt.
+    from . import org_arrival_media, org_channel_media
+    # A signed answer's source may be private media, a voice/Meet input or
+    # linked evidence even when the answer itself has no marker. Keep the
+    # old semantic path for such answers; authorship never declassifies
+    # their original context.
+    origins = list(db.execute("""SELECT report,message FROM org_chat_answers
+        WHERE report IN (SELECT value FROM json_each(?))""",(store.compact(sorted(found)),))) if found else []
+    scoped = found | {message for _,message in origins}
+    ordinary = set(scoped)
+    ordinary.difference_update(org_arrival_media._marked(db,sorted(ordinary)))
+    ordinary.difference_update(org_channel_media.marked(db,ordinary))
+    org_arrival_media._without_voice(db,ordinary)
+    ordinary.difference_update(key for key,_,_ in org_review_links.links(db,ordinary))
+    if ordinary and "org_arrival_references" in tables:
+        ordinary.difference_update(key for key, in db.execute("""SELECT report FROM org_arrival_references
+            WHERE report IN (SELECT value FROM json_each(?))""",(store.compact(sorted(ordinary)),)))
+    found.intersection_update(ordinary)
+    found.difference_update(report for report,message in origins if message not in ordinary)
+    return found
+
+
+def _communication_text(value):
+    """Use actual chat input validation, not a model-context keyword test."""
+    from .client_dialogue import mail_text
+    try:
+        mail_text(value,1200,optional=True)
+        return True
+    except ValueError:
+        return False
+
+
+def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
     """Resolve exact current messages. Oversight allows reading only, never a new audience."""
     if not ids:
         return {}
@@ -35,6 +112,8 @@ def _messages(db, now, actor, ids, *, writing=False, history=None):
     if not owner and not db.execute("""SELECT 1 FROM org_members m WHERE id=? AND active
             AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,)).fetchone():
         return {}
+    if wire and (owner or writing or history is None):
+        raise ValueError("Use the authenticated read-only communication history.")
     oversight = not (writing or history) and org_peer_dialogue._coordinator(db,actor)
     safe = org_peer_dialogue.reference_safe if history else org_peer_dialogue._safe
     extra = " AND NOT "+org_review_links.unavailable(db)
@@ -44,6 +123,9 @@ def _messages(db, now, actor, ids, *, writing=False, history=None):
             extra += " AND NOT EXISTS (SELECT 1 FROM org_brief_links b WHERE b.family='event' AND b.ref=e.id)"
     if not owner:
         extra += " AND e.work_id IS NULL"+chat.replay_filter(db)
+    if wire:
+        from . import org_agent_history
+        extra += org_agent_history.source_filter(db)
     rows = list(db.execute("""SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
         FROM json_each(?) i CROSS JOIN org_events e ON e.id=i.value
         JOIN org_chat_log l ON l.event_id=e.id
@@ -65,6 +147,14 @@ def _messages(db, now, actor, ids, *, writing=False, history=None):
         org_group_sources.mask(db,rooms)
     visible = {}
     scoped_branches = defaultdict(list)
+    authored = None
+    def explicit(event):
+        nonlocal authored
+        if not wire:
+            return False
+        if authored is None:
+            authored=_communication_sources(db,rows)
+        return event in authored
     for event,sender,peer,kind,subject,body,created,thread in rows:
         if event in held or (sender!="owner" and sender not in names and sender not in people):
             continue
@@ -79,7 +169,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None):
             review = oversight and not native
             if not (owner or review or room["joined_after"] is not None and room["joined_after"]<event):
                 continue
-            if (native or sender in people) and not owner:
+            if (native or sender in people or explicit(event)) and not owner:
                 # The native channel uses the exact whole-branch boundary
                 # for every author, just as the existing human view does.
                 # A recent child cannot reopen a pre-join/held ancestor.
@@ -109,9 +199,13 @@ def _messages(db, now, actor, ids, *, writing=False, history=None):
             title = names[person]
         else:
             continue
-        if not owner and not all(safe(s) for s in
-                (title,body,subject,names.get(sender,people.get(sender,"Owner"))) if s):
-            continue
+        fields=(title,body,subject,names.get(sender,people.get(sender,"Owner")))
+        if not owner and not all(safe(s) for s in fields if s):
+            if not explicit(event) or not all(_communication_text(s) for s in fields if s):
+                continue
+            # Only the receipt-proven explicit communication can use the
+            # raw transport boundary. No inferred, private or attached source
+            # becomes visible merely by including similar words.
         visible[event] = dict(id=event,thread=thread,title=title,member_id=sender,created_at=created,body=body)
     if scoped_branches:
         from . import org_replies

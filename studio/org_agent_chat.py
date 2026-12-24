@@ -12,7 +12,7 @@ from .client_invites import TTL
 
 _MAX = 2**63-1
 _CHANGED = "Check the current channel, invitation and audience."
-_READS = {"list", "get", "contacts", "invitations"}
+_READS = {"list", "get", "contacts", "invitations", "card"}
 
 
 def native(db, room):
@@ -201,6 +201,11 @@ def event_visible(db, now, applicant, key, payload, pin, *, scope=None):
 
 def _read(db, now, applicant, scope, data):
     action, actor = data["action"], applicant["member"]
+    if action=="card" and set(data)=={"action","event"}:
+        from . import org_interactive
+        if not (current:=_placed(db,actor,scope)) or current["id"]!=applicant["id"]:
+            raise store.Conflict(_CHANGED)
+        return org_interactive.current(db,now,actor,data["event"])[1]
     if action=="get" and set(data)=={"action","group_id"}:
         group_id=store.integer(data["group_id"],1,_MAX,"group")
         if not _stay(db,group_id,actor):
@@ -255,6 +260,11 @@ def _mutation(db, now, applicant, scope, data):
     actor, action = applicant["member"], data["action"]
     fields = {"action","operation"}
     room_fields=fields|{"group_id","revision","audience"}
+    if action=="respond" and set(data)==fields|{"event","stamp","button","values"}:
+        from . import org_interactive
+        if not (current:=_placed(db,actor,scope)) or current["id"]!=applicant["id"]:
+            raise store.Conflict(_CHANGED)
+        return org_interactive.respond(db,now,actor,data)
     if action=="create" and set(data)==fields|{"title"}:
         title=store.clean(data["title"],72,"group name")
         if db.execute("SELECT 1 FROM org_chat_groups WHERE creator=? AND title=? COLLATE NOCASE",(actor,title)).fetchone():
@@ -335,7 +345,7 @@ def _mutation(db, now, applicant, scope, data):
         db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=?",(room,))
         org_chat.membership(db,now,room,actor,"removed" if action=="remove" else "left",[member])
         return dict(group_id=room,revision=view["revision"]+1)
-    if action=="post" and set(data) in (room_fields|{"body"},room_fields|{"body","reply_to"}):
+    if action=="post" and room_fields|{"body"}<=data.keys()<=room_fields|{"body","reply_to","attachment"}:
         group,view=_current(db,now,applicant,scope,data)
         _open(view)
         room=group["id"]
@@ -343,6 +353,10 @@ def _mutation(db, now, applicant, scope, data):
             raise store.Conflict("Invite someone before posting to this channel.")
         from .client_dialogue import mail_text
         body=mail_text(data["body"],1200)
+        if "attachment" in data:
+            from . import org_interactive
+            if body!=org_interactive.BODY:
+                raise ValueError("Use the card text for an interactive message.")
         send=dict(group_id=room,revision=view["revision"],body=body)
         if "reply_to" in data:
             target=store.integer(data["reply_to"],1,_MAX,"message")
@@ -351,7 +365,10 @@ def _mutation(db, now, applicant, scope, data):
                 raise store.Conflict("Choose a message visible to the whole current audience.")
             send["reply_to"]=target
         # A post is speech, not an instruction to a centrally hosted model.
-        return org_chat.post(db,now,send,actor=actor,passive=True)
+        result=org_chat.post(db,now,send,actor=actor,passive=True)
+        if "attachment" in data:
+            org_interactive.add(db,now,applicant,scope,room,send,result["event_id"],data["attachment"])
+        return result
     if action=="conclude" and set(data)==room_fields|{"checkpoint"}:
         group,view=_current(db,now,applicant,scope,data)
         _open(view)

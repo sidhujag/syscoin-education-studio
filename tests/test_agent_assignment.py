@@ -169,7 +169,7 @@ class Assigned(TestCase):
             version=org_store.settings(db)["version"]
         event=organization.act(self.w.service.swarm,dict(action="message",version=version,
             request_id="assignment-attention-choice",member_id=self.w.members[0],
-            body="Separate private observation."),now=self.w.now)["event_id"]
+            body="A separate observation."),now=self.w.now)["event_id"]
         agent_messages.catch_up(self.agent,self.w.transport)
         return event
 
@@ -179,12 +179,12 @@ class Assigned(TestCase):
             fields=kw["schema"]["properties"]
             actions=fields["action"]["enum"]
             if "consider" in fields:
-                self.assertEqual(packet["local_observations"][0]["text"],"Separate private observation.")
+                self.assertEqual(packet["local_observations"][0]["text"],"A separate observation.")
                 # Leave the exact offered page deliberately pending. It must
                 # not starve the deferred task with repeated paid attention.
                 return json.dumps(dict(action="answer",text="Local consideration complete.",
                     next="keep",consider=[])),(90,10)
-            self.assertNotIn("Separate private observation.",prompt)
+            self.assertNotIn("A separate observation.",prompt)
             if during_offer in actions and "local_attention" in actions:
                 return json.dumps(dict(action="local_attention",title="",text="")),(90,10)
             if "accept_1" in actions:
@@ -241,7 +241,7 @@ class Assigned(TestCase):
                 return json.dumps(dict(action="answer",text="Local consideration complete.",
                     next="keep",consider=[])),(90,10)
             self.assertFalse(packet.get("team_only"))
-            self.assertNotIn("Separate private observation.",prompt)
+            self.assertNotIn("A separate observation.",prompt)
             self.assertIn("contribute_1",actions)
             if "local_attention" in actions:
                 return json.dumps(dict(action="local_attention",title="",text="")),(90,10)

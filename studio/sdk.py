@@ -113,6 +113,12 @@ class CoordinationEvent(TypedDict):
     expires: int
 
 
+class InteractiveAttachment(TypedDict):
+    type: Literal["interactive"]
+    event: int
+    revision: str
+
+
 class Event(TypedDict):
     id: int
     at: int
@@ -125,6 +131,7 @@ class Event(TypedDict):
     subject: NotRequired[str]
     topic: NotRequired[str]
     coordination: NotRequired[CoordinationEvent]
+    attachment: NotRequired[InteractiveAttachment]
 
 
 class EventPage(TypedDict):

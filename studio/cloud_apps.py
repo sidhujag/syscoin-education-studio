@@ -46,9 +46,11 @@ class _Find:
 
 
 def _action(db, now, hub, actor, data, session=None):
-    if hub.unavailable and not hub.native:
-        raise store.Conflict("Check the Apps connection.")
     action = data.get("action")
+    if action=="respond":
+        return org_app_chat.dispatch(db,now,hub,actor,data)
+    if hub.unavailable and not hub.native and action!="shared":
+        raise store.Conflict("Check the Apps connection.")
     if action in ("view", "view_check"):
         return org_app_views.prepare(db, now, hub, actor, data, session)
     if action in ("managed", "install_preview", "install_change"):
@@ -297,7 +299,7 @@ def portal(service, token, user, data):
     if data.get("action") == "call" and isinstance(data.get("app"), str):
         call = service.apps.native.get(data["app"])
     write = bool(call) or data.get("action") in (
-        "preferences", "share", "vote", "acknowledge", "install_change", "cancel_pending")
+        "preferences", "share", "vote", "respond", "acknowledge", "install_change", "cancel_pending")
     session.controls = bool(call and call.controls and actor == "owner")
     lock = controls(service.pool) if session.controls else nullcontext()
     with lock, store.database(service.swarm.db_path, write=write) as db:

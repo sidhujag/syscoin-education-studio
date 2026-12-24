@@ -124,7 +124,7 @@ def _chat(db, now, key):
     row = db.execute(f"""SELECT l.thread,e.member_id,e.peer_id,e.kind,e.reply_to
         FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
         WHERE l.event_id=? AND NOT l.inferred AND e.work_id IS NULL
-        {org_app_chat.request_filter(db)}
+        {org_app_chat.request_filter(db,include_interactive=True)}
         AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)""", (key,)).fetchone()
     if not row:
         return
@@ -167,6 +167,10 @@ def collect(db, watched):
     owner = ("chat" if changes.keys() <= _CHAT else
              "all" if changes.keys() & _CHAT else "work")
     now = int(time.time())
+    if changes.keys()=={"coord_audience"}:
+        from . import org_coord_events
+        if not any(org_coord_events.owner_visible(db,event) for event in changes["coord_audience"]):
+            owner=""
     # Human listeners get refresh hints exclusively for their own channels.
     # These stay live even while autonomous work is stopped.
     members = {}

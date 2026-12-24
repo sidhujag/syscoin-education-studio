@@ -145,7 +145,7 @@ export function messageSize(value){
   return {over:left<0,hint:left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
     left<100?left+(left===1?" character left":" characters left"):""};
 }
-export function chatPanel({api,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,removed,openDiscussion,openQuote,apps}){
+export function chatPanel({api,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
   // Independent prompts can clear themselves without clearing a delivery
@@ -725,6 +725,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     paintPortrait($("chat-avatar"),p?.portrait);
     repaintFaces();
     if(p?.independent)text("sector",sharedVoice()?"Independent worker · Studio voice":
+      sharedMeet()?"Independent worker · Meet":
       media.available()?"Independent worker · Previews":
       sharedVoice()===false?"Independent worker · Text only":"Independent worker");
     else if(p)text("sector",phase||(!p.live&&p.working?"Working now":memberRole(p)));

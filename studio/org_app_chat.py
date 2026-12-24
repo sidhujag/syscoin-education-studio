@@ -8,6 +8,7 @@ import re
 from . import org_agent_history, org_arrival_mail, org_channel_media, org_chat, org_discussions
 from . import org_founder, org_groups, org_peer_access, org_people, org_people_chat, org_people_view
 from . import org_store as store, org_task_threads
+from .agent_chat import INTERACTIVE_BODY as _INTERACTIVE_BODY
 from .agent_store import digest
 
 
@@ -20,10 +21,10 @@ _MAX = 2**63 - 1
 _PAGE_BYTES = 210_000  # Allow room for the signed envelope, not just JSON characters.
 
 
-def request_filter(db):
+def request_filter(db, *, include_interactive=False):
     """App shares are passive. Never infer intent from its chat caption."""
     if org_peer_access.installed(db, "org_app_cards"):
-        return " AND NOT EXISTS (SELECT 1 FROM org_app_cards c WHERE c.event=e.id)"
+        return " AND NOT EXISTS (SELECT 1 FROM org_app_cards c WHERE c.event=e.id" + (" AND c.mode!='interactive'" if include_interactive else "") + ")"
     return ""
 
 
@@ -143,6 +144,17 @@ class _Audience:
             self.roots.resolve(allowed)
             self.checked.update((k, self.roots.roots.get(k) if k in allowed else None) for k in keys)
         return self.checked[event] == root
+
+
+def signed_visible(db, now, actor, thread, ids, placed=None):
+    """The exact signed history predicate, also for a callback's receiving author."""
+    if placed is None:
+        placed=org_agent_history._placement(db,now,actor)
+    params = dict(placed=placed, now=now, actor=actor, search=False, direct="dm:" + actor,
+                  thread=thread, direction="both", author="", before=_MAX,
+                  exclude=0, ids=store.compact(ids))
+    return set(ids) == {m["id"] for m in org_agent_history._items(
+        db, now, params, org_agent_history._names(db), ())}
 
 
 class _View:
@@ -294,12 +306,7 @@ class _View:
 
     def in_history(self, audience, ids):
         """Signed members need the same visible parent for preview and delivery."""
-        db, now, actor = self.db, self.now, self.actor
-        params = dict(placed=self.placed, now=now, actor=actor, search=False, direct="dm:" + actor,
-                      thread=audience.native, direction="both", author="", before=_MAX,
-                      exclude=0, ids=store.compact(ids))
-        return set(ids) == {m["id"] for m in org_agent_history._items(
-            db, now, params, org_agent_history._names(db), ())}
+        return signed_visible(self.db,self.now,self.actor,audience.native,ids,self.placed)
 
     def visible(self, audience, row):
         db, now, actor = self.db, self.now, self.actor
@@ -326,6 +333,9 @@ class _View:
                 return
         except (ValueError, PermissionError):
             return
+        if row["mode"]=="interactive":
+            from . import org_interactive
+            return org_interactive.project(self,row,audience)
         event, author, app = row["event"], row["actor"], row["app"]
         source = self.hub.card_source(db, now, author, app, row["revision"], row["source"], published=True)
         if not source or digest(source) != row["checksum"]:
@@ -420,12 +430,12 @@ def _rows(db, condition, args, order=""):
         yield from db.execute(f"""SELECT c.* FROM org_app_cards c
             CROSS JOIN org_chat_log l ON l.event_id=c.event AND NOT l.inferred
             CROSS JOIN org_events e ON e.id=c.event AND e.member_id=c.actor AND e.reply_to IS c.parent
-            WHERE ({condition}) AND e.body=CASE WHEN c.mode='form' THEN ? ELSE ? END AND e.work_id IS NULL
+            WHERE ({condition}) AND e.body=CASE c.mode WHEN 'form' THEN ? WHEN 'interactive' THEN ? ELSE ? END AND e.work_id IS NULL
             AND ((c.thread=l.thread AND e.kind='group' AND e.peer_id IS NULL)
                  OR (l.thread='dm:'||substr(c.thread,7) AND c.thread LIKE 'owner:%'
                      AND ((c.actor='owner' AND e.kind='message' AND e.peer_id=substr(c.thread,7))
                           OR (c.actor=substr(c.thread,7) AND e.kind='progress' AND e.peer_id IS NULL))))
-            {order}""", (*args, _FORM_BODY, _BODY))
+            {order}""", (*args, _FORM_BODY, _INTERACTIVE_BODY, _BODY))
 
 
 def _page(view, data):
@@ -462,7 +472,7 @@ def _page(view, data):
         if not card:
             continue
         if terms:
-            text = " ".join(card[k] for k in ("app", "name", "provider", "author", "tool", "summary")).casefold()
+            text = " ".join(card.get(k) or "" for k in ("app", "name", "provider", "author", "tool", "summary")).casefold()
             if not all(term in text for term in terms):
                 continue
         size += len(store.compact(card).encode())
@@ -517,6 +527,9 @@ def check_enable(db, now, hub, actor, data):
 
 
 def dispatch(db, now, hub, actor, data):
+    if data.get("action")=="respond":
+        from . import org_interactive
+        return org_interactive.portal(db,now,actor,data)
     action = data.get("action") if isinstance(data, dict) else None
     view = _View(db, now, hub, actor)
     if action == "preview" and set(data) == _PREVIEW:
@@ -547,7 +560,7 @@ def decorate(db, now, apps, actor, items):
     visible = {}
     for item in items:
         item.pop("app_card", None)
-        if not item.get("held") and not item.get("simulated") and item.get("body") in (_BODY, _FORM_BODY):
+        if not item.get("held") and not item.get("simulated") and item.get("body") in (_BODY, _FORM_BODY, _INTERACTIVE_BODY):
             visible[item["id"]] = item
     if not visible:
         return

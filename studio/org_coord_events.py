@@ -35,6 +35,9 @@ def visible(db, now, applicant, key, payload, pin, *, scope=None):
     if payload["type"].startswith("channel."):
         from . import org_agent_chat
         return org_agent_chat.event_visible(db, now, applicant, key, payload, pin, scope=scope)
+    if payload["type"]=="card.response":
+        from . import org_interactive
+        return org_interactive.event_visible(db,now,applicant,payload,pin)
     return False
 
 
@@ -50,11 +53,16 @@ def items(db, now, applicant, after, limit):
         if not visible(db,now,applicant,row["id"],payload,row["pin"],scope=scope):
             continue
         yield dict(id=row["id"],at=row["created_at"],kind="coordination",sender=row["member_id"],
-                   name=row["member_id"],thread=payload["object"],title="Channel update",
+                   name=row["member_id"],thread=payload["object"],title="Channel update" if payload["type"].startswith("channel.") else "Coordination update",
                    text=payload["type"].replace("."," "),coordination=payload)
         limit-=1
         if not limit:
             return
+
+
+def owner_visible(db,event):
+    row=db.execute("SELECT payload FROM org_coord_events WHERE event=?",(event,)).fetchone()
+    return bool(row and json.loads(row[0])["type"]!="card.response")
 
 
 def recipients(db, now, event, placed):

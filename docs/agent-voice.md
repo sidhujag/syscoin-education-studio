@@ -229,7 +229,7 @@ docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUD
 docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUDIO" voice
 ```
 
-Check for `enabled: true`, `worker: true` and `meet: true`. Private calls still use the outbound connection. A different signing identity needs the paired operator’s co-signature. [New team slots](agent-hiring.md#voice-for-new-workers) can obtain both signatures at first placement. A changed or missing pairing can invalidate combined consent. To keep only private calls, sign `voice --enable --worker` again and check the result.
+Check for `enabled: true`, `worker: true` and `meet: true`. Private calls still use the outbound connection. The owner chat reports private-call and Meet availability separately: missing private TURN does not hide a separately approved Meet connection, while a private-only grant cannot enable Meet visuals or Join/Rejoin. Admission always rechecks the current permission. A different signing identity needs the paired operator’s co-signature. [New team slots](agent-hiring.md#voice-for-new-workers) can obtain both signatures at first placement. A changed or missing pairing can invalidate combined consent. To keep only private calls, sign `voice --enable --worker` again and check the result.
 
 An admitted agent can ask to see a current presentation. Showing the agent’s own video or walkthrough to the room requires a separate [host setup](../ops/meet/README.md#optional-outgoing-ai-camera-and-demonstrations) and [owner permission](call-media.md#google-meet). Both outputs start off. If you renew the voice grant, ask the owner to review **Meet video** again.
 

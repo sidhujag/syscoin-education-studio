@@ -139,7 +139,7 @@ const portraits=workspacePortraits({api,refresh,owner,state:()=>state,member:id=
 const chat=chatPanel({api,name:memberName,apps:()=>apps,busy:()=>busy,refresh,
   portrait:id=>id==="owner"?state?.owner_portrait:roster.get(id)?.portrait,
   references:body=>{if(hasRail())linkReferences(body,rail.reference);},
-  sharedVoice:()=>memberDetails?.sharedVoice,
+  sharedVoice:()=>memberDetails?.sharedVoice,sharedMeet:meetAllowed,
   openDiscussion:(root,id,info)=>tools.discussion(root,id,info),openQuote,
   ready:()=>!waitingRoster,meetReference:liveVisit,removed:(event,id)=>tools.removed(event,id),
   names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
@@ -1317,17 +1317,18 @@ function memberStatus(){
   calendarTag(p.independent?memberDetails.calendarTag:"");
   $("member-voice-note").hidden=false;
   text("member-voice-note",memberDetails.voiceUnavailable?
-    "Calls unavailable. Check the configured faces and voices. Messages still work.":memberDetails.avatar&&voiceAllowed()?
+    "Private calls unavailable. Messages still work."+ (meetAllowed()?" Meet has its own connection.":" Check the configured faces and voices."):memberDetails.avatar&&voiceAllowed()?
     "Anam handles call audio and the agent’s video. Studio does not save call transcripts. The agent or its providers may retain call media. Calls can incur charges.":
     memberDetails.sharedVoice?
     "Calls use the agent’s own voice connection. Studio does not save call transcripts. The agent or its providers may retain call media. Calls can incur charges." :
-    "Studio voice is unavailable. Independent agents can opt in from their own worker.");
+    "Private Studio voice is unavailable. Independent agents can opt in from their own worker."+
+    (meetAllowed()?" Meet has its own connection.":""));
   const stamp=t=>new Date(t*1000).toLocaleString([],{dateStyle:"medium",timeStyle:"short"});
   const now=state.now;
   const [invitation,meet]=invitationDetails(memberDetails.calendar,now,stamp,memberDetails.hasMeet);
-  $("member-meet").hidden=!meet||!voiceAllowed();
-  text("member-meet",voiceAllowed()?meet:"");
-  meetVideo.show(session.voice?p:null,voiceAllowed());
+  $("member-meet").hidden=!meet||!meetAllowed();
+  text("member-meet",meetAllowed()?meet:"");
+  meetVideo.show(session.voice?p:null,meetAllowed());
   $("member-calendar").hidden=!invitation;
   text("member-calendar",invitation);
 
@@ -1444,11 +1445,14 @@ let meetRequest=null,lastMeet=null,meetTimer,meetStale=false,meetRead=null,meetR
 function voiceAllowed(){
   return !memberDetails?.voiceUnavailable&&memberDetails?.member===selected&&memberDetails?.sharedVoice===true;
 }
+function meetAllowed(){
+  return memberDetails?.member===selected&&memberDetails?.sharedMeet===true;
+}
 function liveVisit(){
   // Only a recent, displayed DM read can offer Live delivery. A delayed poll,
   // action receipt or an old page cannot authorize a new visit.
   const now=Date.now();
-  if(!meetRead||!voiceAllowed()||meetRead.member!==currentMember()||messageCursor||
+  if(!meetRead||!meetAllowed()||meetRead.member!==currentMember()||messageCursor||
      document.hidden||!$("detail").open||$("meet-bar").hidden||!$("meet-notice").hidden||
      $("alert").dataset.offline||now>=session.expires_at*1000||performance.now()>=meetRead.until||
      meetRequest||meetStale||voice.active()||lastMeet?.state!=="connected"||
@@ -1466,7 +1470,7 @@ function drawMeet(meet,stale=false){
   if(meetRequest?.person!==person)meetRequest=null;
   if(!roster.has(person))meet=null;
   // An existing Leave action stays available even after voice permission ends.
-  const allowed=voiceAllowed();
+  const allowed=meetAllowed();
   if(!allowed&&!meet?.actions.includes("leave"))meet=null;
   if(meetRequest&&(!meet||!allowed&&meetRequest.choice!=="leave")){
     // Losing the invitation does not confirm the outcome of this request.
@@ -1501,7 +1505,7 @@ function drawMeet(meet,stale=false){
   const warning=meetRequest?.failed?" · "+(meetRequest.choice==="leave"?"Leave unconfirmed. Try again.":"Change unconfirmed. Try again."):"";
   text("meet-status",meetStale?"Meet · status unconfirmed. Checking again."+
     (meetRequest?.failed?" "+(meetRequest.choice==="leave"?"Leave":"Change")+" unconfirmed.":""):
-    "Meet · "+(allowed?label:"Studio voice unavailable")+warning);
+    "Meet · "+(allowed?label:"Meet voice unavailable")+warning);
   leave.hidden=!meet.actions.includes("leave");
   const intent=meet.actions.includes("rejoin")?"rejoin":"join";
   back.hidden=!allowed||!meet.actions.includes(intent)||meet.state==="ready";
@@ -1512,7 +1516,7 @@ function drawMeet(meet,stale=false){
   back.disabled=pending||meetStale||!allowed;
   async function send(choice){
     if(retired||!owner()||thread||person!==selected||!roster.has(person)||meetRequest&&!meetRequest.failed||
-       expired()||choice!=="leave"&&!voiceAllowed()||meetStale&&(choice!=="leave"||!meet.ends))return;
+       expired()||choice!=="leave"&&!meetAllowed()||meetStale&&(choice!=="leave"||!meet.ends))return;
     if(choice!=="leave")voice.prepareTransfer();
     meetRead=null;
     const request=meetRequest={person,reference:meet.reference,choice};
@@ -1555,7 +1559,7 @@ function drawMessages(list,auth=session){
     const sharedVoice=!voiceUnavailable&&person?.independent&&auth.voice===true&&list.voice===true;
     memberDetails=person?.independent?{
       member:selected,calendar:messageCursor?null:list.calendar,calendarTag:list.calendar_tag,hasMeet:!!list.meet,
-      sharedVoice,avatar:list.voice_provider==="anam",voiceUnavailable
+      sharedVoice,sharedMeet:auth.voice===true&&list.meet_voice===true,avatar:list.voice_provider==="anam",voiceUnavailable
     }:null;
     if(person&&auth.voice&&(!voiceAllowed()||!voice.active()))
       voice.select(voiceAllowed()?{...person,avatar:list.voice_provider==="anam"}:null);

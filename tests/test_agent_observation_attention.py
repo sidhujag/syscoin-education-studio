@@ -121,6 +121,29 @@ class Attention(TestCase):
         self.assertEqual(Agent(self.agent.path).run(goal=attention)["state"],"completed")
         self.assertEqual(self.model.call_count,before+1)
 
+    def test_changed_page_before_attention_dispatch_gets_no_paid_replacement(self):
+        original=self.f.dm(SECRET)
+        self.catch()
+        self.model.side_effect=self.model_answer
+        goal=self.agent.goal("Independent private work")
+        self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
+        with self.agent.store() as db:
+            old,=db.execute("SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()
+        self.agent.consume_observations([original],retain=False)
+        replacement=self.f.dm("A different observation.")
+        self.catch()
+        self.assertEqual(self.agent.run(goal=old)["state"],"help")
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.agent.observations()["pending"],1)
+        # The newer page can be chosen by another ordinary authorized
+        # decision, never by reusing the older goal's receipt or authority.
+        self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
+        with self.agent.store() as db:
+            new,=db.execute("SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1 AND goal!=?",(old,)).fetchone()
+        self.assertEqual(self.agent.run(goal=new)["state"],"completed")
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(self.agent.observations()["pending"],0)
+
     def test_current_actionable_does_not_expand_full_replay_backlog(self):
         # Three historical items occupy the normal cap. A new actionable
         # private question can still be captured/answered without an extra

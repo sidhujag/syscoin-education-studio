@@ -150,6 +150,151 @@ class Assigned(TestCase):
             self.assertFalse(cfg.get("observation_sources"))
             self.assertEqual(db.execute("SELECT count(*) FROM goals").fetchone()[0],1)
 
+    def _attention_setup(self,*,calls=7,invite=True):
+        from studio import agent_messages, organization, org_store
+        if invite:
+            self.prepare(calls=calls,model_calls=12)
+        else:
+            self.need(private=False)
+            self.agent=self.w.reopen(0)
+            with self.agent.store(write=True) as db:
+                ai.grant(db,self.agent.actor,route=base.LOCAL,private=True,calls=12)
+            self.agent.prefer(base.LOCAL)
+            self.approve(calls=calls)
+            self.model=self.enterContext(patch.object(agent_models,"complete"))
+        self.agent.continuation(dict(route=base.LOCAL,effort="low",steps=5,budget_micros=0,
+                                     observation_sources=["studio_chat"]))
+        self.w.now+=1
+        with self.w.db() as db:
+            version=org_store.settings(db)["version"]
+        event=organization.act(self.w.service.swarm,dict(action="message",version=version,
+            request_id="assignment-attention-choice",member_id=self.w.members[0],
+            body="Separate private observation."),now=self.w.now)["event_id"]
+        agent_messages.catch_up(self.agent,self.w.transport)
+        return event
+
+    def _attention_model(self,*,during_offer):
+        def decide(route,prompt,**kw):
+            packet=json.loads(prompt)
+            fields=kw["schema"]["properties"]
+            actions=fields["action"]["enum"]
+            if "consider" in fields:
+                self.assertEqual(packet["local_observations"][0]["text"],"Separate private observation.")
+                # Leave the exact offered page deliberately pending. It must
+                # not starve the deferred task with repeated paid attention.
+                return json.dumps(dict(action="answer",text="Local consideration complete.",
+                    next="keep",consider=[])),(90,10)
+            self.assertNotIn("Separate private observation.",prompt)
+            if during_offer in actions and "local_attention" in actions:
+                return json.dumps(dict(action="local_attention",title="",text="")),(90,10)
+            if "accept_1" in actions:
+                return json.dumps(peers.decision("accept","I can check the assigned input.")),(90,10)
+            if "work_1" in actions:
+                self.assertNotIn("local_attention",actions)
+                return json.dumps(dict(action="work_1",title="",text="Consider exact assignment.")),(90,10)
+            if "delivery" in fields:
+                return json.dumps(dict(action="answer",text="The assigned work stays private.",
+                    next="keep",delivery="retain")),(90,10)
+            return json.dumps(base.SKIP),(90,10)
+        self.model.side_effect=decide
+
+    def test_attention_from_accepted_assignment_preserves_exact_work(self):
+        event=self._attention_setup()
+        self._attention_model(during_offer="work_1")
+        self.assertEqual(self.wake(),"ready")  # accept
+        self.assertEqual(self.wake(),"ready")  # choice of separate attention
+        self.assertEqual(self.status()["last"],"local")
+        self.assertEqual(self.status()["calls"],2)
+        self.assertEqual(self.history()["task"]["state"],"working")
+        self.assertEqual(self.wake(),"completed")  # separate private inference
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(self.wake(),"ready")  # original exact assignment offered again
+        self.assertEqual(self.wake(),"ready")  # execute privately, retain
+        self.assertEqual(self.status()["last"],"work-retained")
+        self.assertEqual(self.status()["calls"],4)
+        self.assertEqual(self.model.call_count,5)
+        self.assertIn(event,[i["id"] for i in self.agent.observations()["items"]])
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,5)
+
+    def test_attention_from_invitation_never_acknowledges_invitation(self):
+        self._attention_setup(calls=4)
+        self._attention_model(during_offer="accept_1")
+        self.assertEqual(self.wake(),"ready")  # attention before acceptance
+        self.assertEqual(self.status()["last"],"local")
+        self.assertEqual(self.history()["task"]["state"],"offered")
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.wake(),"ready")  # original invitation still eligible
+        self.assertEqual(self.history()["task"]["state"],"working")
+        self.assertEqual(self.wake(),"ready")  # work
+        self.assertEqual(self.wake(),"completed")  # final private work decision
+        self.assertEqual(self.status()["calls"],4)
+        self.assertEqual(self.model.call_count,5)
+
+    def test_attention_does_not_settle_public_board_novelty(self):
+        event=self._attention_setup(calls=2,invite=False)
+        def decide(route,prompt,**kw):
+            packet=json.loads(prompt);fields=kw["schema"]["properties"]
+            actions=fields["action"]["enum"]
+            if "consider" in fields:
+                # Defer all. The same page is not a new automatic opportunity.
+                return json.dumps(dict(action="answer",text="Local consideration complete.",
+                    next="keep",consider=[])),(90,10)
+            self.assertFalse(packet.get("team_only"))
+            self.assertNotIn("Separate private observation.",prompt)
+            self.assertIn("contribute_1",actions)
+            if "local_attention" in actions:
+                return json.dumps(dict(action="local_attention",title="",text="")),(90,10)
+            return json.dumps(dict(action="contribute_1",title="Useful idea",text="Compare both examples.")),(90,10)
+        self.model.side_effect=decide
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"completed")  # separate local goal
+        self.assertEqual(self.wake(),"completed")  # original public card still offered
+        self.assertEqual(self.status()["calls"],2)
+        self.assertEqual(self.model.call_count,3)
+        self.assertIn(event,[i["id"] for i in self.agent.observations()["items"]])
+        self.assertTrue(any(r["body"]=="Compare both examples." for r in self.b.sync()["records"]))
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.model.call_count,3)
+
+    def test_withdrawn_attention_page_leaves_board_source_unsettled(self):
+        event=self._attention_setup(calls=3)
+        def choose(route,prompt,**kw):
+            fields=kw["schema"]["properties"]
+            actions=fields["action"]["enum"]
+            self.assertIn("accept_1",actions)
+            if "local_attention" in actions:
+                self.agent.consume_observations([event])
+                return json.dumps(dict(action="local_attention",title="",text="")),(90,10)
+            return json.dumps(peers.decision("accept","I can check the assigned input.")),(90,10)
+        self.model.side_effect=choose
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["last"],"stale")
+        self.assertEqual(self.history()["task"]["state"],"offered")
+        self.assertEqual(self.agent.inspect()["goals"],[])
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.history()["task"]["state"],"working")
+        self.assertEqual(self.status()["calls"],2)
+        self.assertEqual(self.model.call_count,2)
+
+    def test_unknown_attention_receipt_does_not_acknowledge_invitation(self):
+        self._attention_setup(calls=4)
+        self._attention_model(during_offer="accept_1")
+        self.assertEqual(self.wake(),"ready")
+        with self.agent.store() as db:
+            goal,=db.execute("SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()
+        saved=self.model.side_effect
+        self.model.side_effect=KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.agent.run(goal=goal)
+        self.assertEqual(self.agent.run(goal=goal)["state"],"unknown")
+        self.assertEqual(self.model.call_count,2)
+        self.model.side_effect=saved
+        self.assertEqual(self.wake(),"ready")  # task proceeds without retrying unknown attention
+        self.assertEqual(self.history()["task"]["state"],"working")
+        self.assertEqual(self.status()["calls"],2)
+        self.assertEqual(self.model.call_count,3)
+
     def test_public_acceptance_isolates_exact_own_work_and_revision(self):
         self.prepare(private=False,calls=12,model_calls=12);self.tools()
         goal=self.start()

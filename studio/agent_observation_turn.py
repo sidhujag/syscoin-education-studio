@@ -157,12 +157,15 @@ def plan(db,agent,route,generation):
         return None
     # A held or uncertain attention goal on this exact current standing
     # placement is not another allocation; old retired seats do not block.
+    # An unchanged offered page that the model deliberately left pending
+    # also must not turn one deferred source into repeated paid attention.
+    fingerprint=agent_store.digest(pin(page))
     if db.execute("""SELECT 1 FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
        WHERE json_extract(l.config,'$.local_attention')=1 AND json_extract(l.config,'$.standing')=?
-       AND json_extract(l.config,'$.attention_scope')=? AND g.state NOT IN
-       ('completed','help','failed')""",(saved["generation"],agent_store.encode(page["scope"]))).fetchone():
+       AND json_extract(l.config,'$.attention_scope')=? AND
+       (g.state NOT IN ('completed','help','failed') OR json_extract(l.config,'$.attention_page')=?)""",(saved["generation"],agent_store.encode(page["scope"]),fingerprint)).fetchone():
         return None
-    return dict(generation=saved["generation"],route=route,scope=page["scope"],
+    return dict(generation=saved["generation"],route=route,scope=page["scope"],page=fingerprint,
                 count=events._pending(db,tuple(page["scope"])))
 
 
@@ -171,7 +174,7 @@ def queue(db,agent,run,key):
     from . import agent_iterative as loop
     old=run.get("attention")
     fresh=plan(db,agent,run["route"],run["generation"]) if old else None
-    if not fresh or any(old[k]!=fresh[k] for k in ("generation","scope","route")):
+    if not fresh or any(old[k]!=fresh[k] for k in ("generation","scope","route","page")):
         return None
     base=json.loads(loop._standing(db)["config"])
     # Reuse the exact current route in the standing payer; attention needs one
@@ -184,5 +187,5 @@ def queue(db,agent,run,key):
         return None
     if not config or config.get("standing")!=old["generation"]:
         return None
-    config.update(local_attention=True,attention_scope=old["scope"])
+    config.update(local_attention=True,attention_scope=old["scope"],attention_page=old["page"])
     return loop.create_local_goal(db,agent,config,OBJECTIVE,"attention:"+agent_store.digest(key))

@@ -595,6 +595,8 @@ class Iterative(agent_local.Personal):
             if config.get("local_attention") and not local_page:
                 raise _Wait("help","No eligible local observations remain to consider.")
             local_pin=attention.pin(local_page) if local_page else None
+            if local_pin and config.get("attention_page")!=digest(local_pin):
+                raise _Wait("help","The offered local observation page changed before consideration.")
         if local_pin:
             material.append(local_pin)
         if not saved["offer"]:

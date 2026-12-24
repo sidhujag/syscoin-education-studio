@@ -909,7 +909,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             else:
                 # Assignment work and local attention are separate choices.
                 # The board sees only an approved observation count, never bodies.
-                if pending:=attention.plan(db,agent,route["route"],route["generation"]):
+                if not (timed or result_turn) and (pending:=attention.plan(db,agent,route["route"],route["generation"])):
                     run["attention"]=pending
                 if stamps:
                     run.update(stamps=stamps)
@@ -998,6 +998,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
     posted = None
     result_check = None
     assignment_calls = 0
+    separate = False
     if (receipt and receipt["state"]=="completed" and run.get("work_offer")
             and receipt["proposal"]["action"]=="work_"+str(run["work_offer"]["target"])):
         from . import agent_assignment
@@ -1036,6 +1037,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                 result_check = dict(service_result=summary)
     elif receipt and receipt["state"]=="completed" and receipt["proposal"]["action"]=="local_attention":
         proposal=receipt["proposal"]
+        separate=True
         decision="attention" if (run.get("attention") and not proposal.get("title") and not proposal.get("text")
                                  and not proposal.get("revisit") and not proposal.get("minutes")) else "invalid"
     elif receipt and receipt["state"]=="completed":
@@ -1093,14 +1095,18 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         if decision=="attention":
             decision="local" if attention.queue(db,agent,run,key) else "stale"
         spent = row["spent"] + int(bool(receipt)) + assignment_calls
+        # A separate local consideration does not decide any offered board
+        # source. Preserve its exact unseen marks and original cursor. An
+        # empty initial board has no source to defer.
+        defer_board = separate and bool(packet["records"])
         exhausted = cfg["calls"] is not None and spent >= cfg["calls"]
         finished = db.execute("""UPDATE peer_initiative SET spent=?,previous=?,run=NULL,state=?,last_result=?
                       WHERE operation=? AND run=?""",
-                   (spent,run["changes"] if receipt and "review" not in run else row["previous"],
+                   (spent,run["changes"] if receipt and "review" not in run and not defer_board else row["previous"],
                     "completed" if exhausted else "active",decision,
                     operation,encode(run))).rowcount
         if finished and receipt:
-            if (public or exhausted) and _has_checks(db):
+            if (public and not separate or exhausted) and _has_checks(db):
                 db.execute("DELETE FROM peer_revisit WHERE operation=?",(operation,))
             if not exhausted:
                 if result_check:
@@ -1111,7 +1117,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                               **result_check)
                 elif revisit and decision in ("posted","skip"):
                     _schedule(db,operation,run,receipt["proposal"],posted,undertaking)
-            stamps = [*run.get("review",{}).values(),*run.get("stamps",{}).get("reviews",())]
+            stamps = [] if separate else [*run.get("review",{}).values(),*run.get("stamps",{}).get("reviews",())]
             # A charged but stale isolated choice did not settle the event.
             # If it becomes actionable again, offer a fresh bounded choice.
             # An unknown receipt never reaches this settlement transaction.

@@ -212,6 +212,42 @@ class Mailbox(TestCase):
             self.assertEqual(subscriptions.await_args.args[0],{})
             model.assert_not_called()
 
+    def test_parallel_local_answers_still_capture_signed_studio_and_personal_mail(self):
+        from contextlib import nullcontext,redirect_stdout
+        from io import StringIO
+        from studio import agent_arrival,agent_worker,agent_models,org_store
+        from tests.test_agent_hiring import PARENT,NOW
+        agent=self.agent
+        self.configure(recipients=[],daily=0)
+        agent.memory(enabled=True)
+        self.f.now+=1
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
+            labels=["received"],to=[INBOX],subject="Build note",text="New personal experience.",
+            authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
+        with self.f.f.db() as db:
+            event=org_store.event(db,NOW,"owner","message","Question","New Studio message.",
+                                  peer="coordinator",notify=True)
+        for i in range(3):
+            agent.goal(f"Check {i}",text="Local evidence.")
+        self.f.f.sent.clear()
+        self.requests.clear()
+        with patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.f.f.fleet)), \
+                patch.object(agent_arrival,"https",return_value=self.f.f.send), \
+                patch.object(agent_models,"complete",wraps=agent_models.complete) as model, \
+                redirect_stdout(StringIO()):
+            self.assertEqual(agent_worker.main([PARENT,"--parallel","2"]),0)
+        self.assertEqual([g["state"] for g in agent.inspect()["goals"]],["completed","completed","ready"])
+        self.assertEqual(model.call_count,2)
+        with agent.store() as db:
+            (_,item),=local.pending(db,agent)
+            self.assertEqual(item["text"],"New personal experience.")
+            self.assertIn(event,[r[0] for r in db.execute(
+                "SELECT event FROM arrival_observations WHERE payload IS NOT NULL")])
+        self.assertEqual([m["action"] for m in self.f.f.sent if m["action"]!="presence"],["events"])
+        # One provider polling pass, not one per spare local answer.
+        self.assertEqual(self.requests.count("/v0/auth/me"),1)
+        self.assertFalse(self.sent)
+
     def test_offline_inbox_larger_than_listing_cap_drains_complete_prefixes(self):
         from datetime import datetime
         self.configure(recipients=[],daily=0)

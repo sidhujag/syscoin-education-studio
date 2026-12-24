@@ -142,6 +142,28 @@ class Sessions(TestCase):
         self.assertEqual(self.window(), (0, 0, 0))
         self.api.assert_not_called()
 
+    def test_parallel_local_answers_reconcile_existing_terminal_receipt_once(self):
+        from contextlib import nullcontext,redirect_stdout
+        from io import StringIO
+        from studio import agent_cloud,agent_worker,agent_models
+        self.grant()
+        self.assertEqual(self.use()["state"],"waiting")
+        self.records[0]["status"]="idle"
+        self.records[0]["spend_control"]["consumed"]=3
+        self.now+=61
+        for i in range(3):
+            self.agent.goal(f"Check {i}",text="Local evidence.")
+        with patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.f.fleet)), \
+                patch.object(agent_models,"complete",wraps=agent_models.complete) as model, \
+                redirect_stdout(StringIO()):
+            self.assertEqual(agent_worker.main(["alpha","--parallel","2"]),0)
+        self.assertEqual([g["state"] for g in self.agent.inspect()["goals"]],["completed","completed","ready"])
+        self.assertEqual(model.call_count,2)
+        self.assertEqual(managed.status(self.agent,"sample")["state"],"completed")
+        self.assertEqual(self.window(),(1,30000,0))
+        self.assertEqual(len([r for r in self.wire if r[0]=="POST"]),1)
+        self.assertEqual(len(self.wire),4)  # Single existing receipt retrieval.
+
     def test_real_sdk_and_personal_ledger(self):
         self.grant(budget_micros=None, provider_managed=True)
         self.agent.remember("Private testing insight.")

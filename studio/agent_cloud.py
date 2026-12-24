@@ -37,6 +37,39 @@ def _observe_mail(agent, transport):
         return "waiting"
 
 
+def _reconcile_receipts(agent, transport=None, *, tables=None):
+    """Recover one due terminal receipt per adapter, never open new work."""
+    if tables is None:
+        with agent.store() as db:
+            tables = {r[0] for r in db.execute(
+                "SELECT name FROM sqlite_master WHERE name IN ('agent_sandboxes','agent_live_calls')")}
+    if "agent_sandboxes" in tables:
+        # Terminal receipts remain due even after a pause or disconnection.
+        from . import agent_managed
+        agent_managed.reconcile(agent)
+    if "agent_live_calls" in tables:
+        from . import agent_live
+        try:
+            agent_live.reconcile(agent, transport)
+        except (OSError, ValueError):
+            # A delayed signed receipt must not starve personal work.
+            pass
+
+
+def _between_turns(agent, transport=None, *, mail=False):
+    """One private input catch-up, independent of the number of local lanes."""
+    from . import agent_mailbox, agent_observation_turn, agent_memory
+    try:
+        agent_mailbox.Tools(agent).poll()
+    except Exception:
+        pass  # Delayed private mail never starves unrelated work.
+    # Complete local work first, even if Studio is offline.
+    with agent.store() as db:
+        observe=agent_observation_turn.enabled(db,shared=True) or bool(agent_memory.settings(db))
+    if mail or observe:
+        _observe_mail(agent,transport)
+
+
 def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation):
     """Choose the order of existing checks. Only an unused turn can pass to another lane."""
     from . import agent_peer_work, agent_placement, agent_initiative, agent_observation_turn
@@ -195,17 +228,7 @@ class Fleet:
                     tables = {r[0] for r in db.execute(
                         "SELECT name FROM sqlite_master WHERE name IN ('agent_sandboxes','agent_live_calls')")}
                 activity = agent_activity.begin(agent, (peers or {}).get(name))
-                if "agent_sandboxes" in tables:
-                    # Terminal receipts remain due even after a pause or disconnection.
-                    from . import agent_managed
-                    agent_managed.reconcile(agent)
-                if "agent_live_calls" in tables:
-                    from . import agent_live
-                    try:
-                        agent_live.reconcile(agent, (peers or {}).get(name))
-                    except (OSError, ValueError):
-                        # A delayed signed receipt must not starve personal work.
-                        pass
+                _reconcile_receipts(agent, (peers or {}).get(name), tables=tables)
                 if studios and name in studios:
                     try:
                         agent.connect(studios[name], reconcile=False)
@@ -215,24 +238,12 @@ class Fleet:
                         agent.disconnect()
                 transport = (peers or {}).get(name)
                 result[name] = agent.run(steps=steps, decide=decide).get("state", "idle")
-                # A configured personal mailbox polls its own provider between
-                # work turns, independently from Studio or model attention.
-                from . import agent_mailbox
-                try:
-                    agent_mailbox.Tools(agent).poll()
-                except Exception:
-                    pass  # Delayed private mail never starves unrelated work.
-                # The shared feed is optional. Complete local work first,
-                # even if Studio is offline, then catch up between turns.
-                from . import agent_observation_turn, agent_memory
-                with agent.store() as db:
-                    observe=agent_observation_turn.enabled(db,shared=True) or bool(agent_memory.settings(db))
-                if mail or mail_tools or observe:
-                    _observe_mail(agent,transport)
+                _between_turns(agent, transport, mail=mail or mail_tools)
                 if result[name] != "idle":
                     continue
                 # Only an explicit, committed, isolated private model choice
                 # can schedule a local email reply. Ordinary polling never sends.
+                from . import agent_mailbox
                 try:
                     reply=agent_mailbox.Tools(agent).dispatch_reply()
                     if reply!="idle":

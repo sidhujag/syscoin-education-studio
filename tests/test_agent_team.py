@@ -48,6 +48,32 @@ class Team(TestCase):
         mail.post(self.f.agent, member, "Please check specimen-%02d." % index, self.send,
                   operation="probe-" + str(index), needs_reply=True)
 
+    def test_parallel_extra_lanes_preserve_one_signed_input_catchup_per_actor(self):
+        from contextlib import nullcontext,redirect_stdout
+        from io import StringIO
+        from studio import agent_worker,agent_messages
+        self.cohort(2,memory=True)
+        for n,actor in enumerate(self.workers):
+            actor.prefer(agent_models.LOCAL[0])
+            for i in range(2):
+                actor.goal(f"Actor {n} check {i}",text="Local evidence.")
+            self.ask(n)
+        self.f.sent.clear()
+        with patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.f.fleet)), \
+                patch.object(wire,"https",return_value=self.send), \
+                patch.object(agent_models,"complete",wraps=agent_models.complete) as model, \
+                redirect_stdout(StringIO()) as out:
+            self.assertEqual(agent_worker.main([*self.slots,"--parallel","4"]),0,out.getvalue())
+        self.assertEqual(model.call_count,4)
+        for n,actor in enumerate(self.workers):
+            self.assertEqual([g["state"] for g in actor.inspect()["goals"]],["completed","completed"])
+            items=agent_messages.observations(actor)["items"]
+            self.assertIn("specimen-%02d"%n,str(items))
+            self.assertNotIn("specimen-%02d"%(1-n),str(items))
+        self.assertCountEqual([m["identity"] for m in self.f.sent if m["action"]=="events"],
+                              [a.identity for a in self.workers])
+        self.assertFalse([m for m in self.f.sent if m["action"]=="deliver"])
+
     def test_sixteen_workers_use_distinct_slots_without_studio_or_extra_turns(self):
         self.cohort(16, memory=True)
         self.assertEqual(len({wire.public_key(a) for a in self.workers}), 16)

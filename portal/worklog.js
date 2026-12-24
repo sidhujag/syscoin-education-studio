@@ -36,17 +36,27 @@ function browser({root,api,name,openChat,current,changed}){
   // Remember a position and an identifier, not the old list or its contents.
   // Only a fresh authorized page can supply the card or source on return.
   function anchor(el){
-    return {key:el.dataset.key,source:el.dataset.source,y:offset(el)};
+    return {key:el.dataset.key,source:el.dataset.source,action:el.dataset.workControl,y:offset(el)};
+  }
+  function action(caption,run,key,cls){
+    const b=button(caption,run,cls);b.dataset.workControl=key;return b;
   }
   function position(box,at,focusPage){
     if(!root.getClientRects().length)return;
-    const row=at&&Array.from(box.querySelectorAll(".task-card,.task-conversation")).find(el=>
-      at.key?el.dataset.key===at.key:at.source&&el.dataset.source===at.source);
+    const row=at&&Array.from(box.querySelectorAll(".task-card,.task-conversation,[data-work-control]")).find(el=>
+      at.key?el.dataset.key===at.key:at.source?el.dataset.source===at.source:at.action&&el.dataset.workControl===at.action);
     if(row){
       scroller.scrollTop+=offset(row)-at.y;
       row.focus({preventScroll:true});
       const y=offset(row),height=embedded?innerHeight:root.clientHeight;
       if(y>=height||y+row.offsetHeight<=0)row.scrollIntoView({block:"nearest",behavior:"instant"});
+      return;
+    }
+    if(at?.action){
+      // Removed or changed controls are not interchangeable. Keep one safe
+      // way to continue reading rather than selecting another action.
+      const safe=box.querySelector(".task-refresh");
+      if(safe){safe.focus({preventScroll:true});safe.scrollIntoView({block:"nearest",behavior:"instant"});}
       return;
     }
     if(embedded){
@@ -66,11 +76,12 @@ function browser({root,api,name,openChat,current,changed}){
     root.replaceChildren();root.removeAttribute("aria-busy");
   }
   const home=(who=member)=>({filter:who,path:[]});
-  function controls(parent,previous,next,caption="Older"){
+  function controls(parent,previous,next,caption="Older",scope="path"){
     if(!previous&&!next)return;
     const bar=node("div","task-nav");
-    if(previous)bar.append(button("Newer",()=>load(previous)));
-    if(next)bar.append(button(caption,()=>load(next)));
+    const key=(dir,target)=>scope+":"+dir+":"+JSON.stringify(target[scope]||[]);
+    if(previous)bar.append(action("Newer",()=>load(previous),key("newer",previous)));
+    if(next)bar.append(action(caption,()=>load(next),key("older",next)));
     parent.append(bar);
   }
   function title(card,now){
@@ -84,17 +95,17 @@ function browser({root,api,name,openChat,current,changed}){
     return badge;
   }
   function backButton(here){
-    return button("‹ "+(here.back?"Knowledge":here.message?"Task":"Tasks"),()=>{
+    return action("‹ "+(here.back?"Knowledge":here.message?"Task":"Tasks"),()=>{
       if(page!==here||!current())return;
       if(here.back)here.back();
       else load(here.parent,false,here.anchor);
-    },"task-back");
+    },"back","task-back");
   }
   function heading(box,caption){
     const row=node("div","task-nav");
     if(page.parent)row.append(backButton(page));
     if(caption)row.append(node("strong","",caption));
-    row.append(button("Refresh",()=>load(page,true),"task-refresh"));
+    row.append(action("Refresh",()=>load(page,true),"refresh","task-refresh"));
     box.append(row);
   }
   function list(box,data){
@@ -105,11 +116,11 @@ function browser({root,api,name,openChat,current,changed}){
       const bar=node("div","task-filter");
       if(member){
         for(const who of [member,""]){
-          const b=button(who?"This member":"Everyone",()=>load(home(who)));
+          const b=action(who?"This member":"Everyone",()=>load(home(who)),"filter:"+who);
           b.setAttribute("aria-pressed",String(who===filter));bar.append(b);
         }
       }
-      if(selection)bar.append(button("Cancel",()=>{selection=null;load(home());}));
+      if(selection)bar.append(action("Cancel",()=>{selection=null;load(home());},"cancel:"+selection.thread+":"+selection.id));
       box.append(bar);
     }
     if(selection)box.append(node("p","task-caption","Link message #"+selection.id+". Links keep existing chat access."));
@@ -136,7 +147,7 @@ function browser({root,api,name,openChat,current,changed}){
   function paginator(box,field,cursor){
     const path=page[field]||[];
     controls(box,path.length?{...page,[field]:path.slice(0,-1)}:null,
-      cursor?{...page,[field]:[...path,cursor]}:null);
+      cursor?{...page,[field]:[...path,cursor]}:null,"Older",field);
   }
   function detail(box,data){
     const {card,names,now,links}=data;
@@ -163,7 +174,7 @@ function browser({root,api,name,openChat,current,changed}){
       go.append(by,node("span","task-sample",display(names,m.member_id)+" · "+m.body));
       row.append(go);
       if(m.explicit){
-        const remove=button("Unlink",()=>link(card,m,false),"task-unlink");
+        const remove=action("Unlink",()=>link(card,m,false),"unlink:"+m.thread+":"+m.id,"task-unlink");
         remove.setAttribute("aria-label","Unlink message "+m.id);
         row.append(remove);
       }
@@ -213,11 +224,11 @@ function browser({root,api,name,openChat,current,changed}){
     const row=node("div","task-nav");
     const warning=node("p","task-warning");
     warning.hidden=true;warning.setAttribute("role","status");
-    row.append(button("Open conversation",()=>{
+    row.append(action("Open conversation",()=>{
       const message=openChat(m);
       warning.textContent=message||"";
       warning.hidden=!message;
-    },"task-open"));
+    },"open:"+m.thread+":"+m.id,"task-open"));
     box.append(row);
     box.append(warning);
     const log=node("div","task-context");
@@ -272,11 +283,10 @@ function browser({root,api,name,openChat,current,changed}){
       else if(page.item)detail(box,data);
       else list(box,data);
       const top=root.scrollTop,focus=document.activeElement;
-      const active=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-conversation")?anchor(focus):null;
+      const active=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focus):null;
       root.replaceChildren(box);
       if(quiet&&!active){
         root.scrollTop=top;
-        if(focus?.matches(".task-refresh")&&!focus.isConnected)box.querySelector(".task-refresh").focus({preventScroll:true});
       }else if(!firstIndex&&(quiet||focus===origin||focus===document.body))position(box,active||at,focusPage);
       signature=mark;
     }catch(e){

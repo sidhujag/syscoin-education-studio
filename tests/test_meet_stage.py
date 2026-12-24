@@ -34,6 +34,7 @@ class Feed:
 class Visit(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         f = self.f = receipts.ReturnWatch()
+        f.addCleanup = self.addCleanup
         f.enterContext = self.enterContext
         await f.asyncSetUp()
         self.enterContext(patch.object(cloud_operator_live,"meeting",side_effect=self.connect))

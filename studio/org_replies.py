@@ -129,37 +129,6 @@ def _bare_tag(body, name):
     return org_roster._name_key(body.strip(" ,.!?？")) in ("@"+name,"@"+name.split()[0])
 
 
-def recover_tags(db, now):
-    """Once, adopt only recent, still-unanswered owner tags from before routing.
-
-    Old read cursors meant inclusion in a packet, not an answer. A later post,
-    even an unquoted one, makes the request ambiguous. Never infer a private
-    origin or expose old requests to someone who joined afterwards.
-    """
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_chat_recovery'").fetchone():
-        return
-    db.execute("CREATE TABLE org_chat_recovery(at INTEGER PRIMARY KEY)")
-    db.execute("INSERT INTO org_chat_recovery VALUES(?)",(now,))
-    rows=db.execute("""SELECT g.id,g.creator,e.id AS event,e.body,e.reply_to
-        FROM org_chat_groups g CROSS JOIN org_events e ON e.id=(
-            SELECT max(event_id) FROM org_chat_log WHERE thread='group:'||g.id)
-        WHERE e.member_id='owner' AND e.kind='group' AND e.body LIKE '@%'
-          AND e.created_at>? AND e.created_at<=?
-          AND e.id NOT IN (SELECT message FROM org_chat_answers)
-          AND NOT EXISTS(SELECT 1 FROM org_chat_members WHERE group_id=g.id AND joined_after>=e.id)
-        ORDER BY e.id DESC LIMIT 8""",(now-store.DAY,now)).fetchall()
-    for row in rows:
-        event=row["event"]
-        if _installed(db) and db.execute("SELECT 1 FROM org_chat_routes WHERE event=?",(event,)).fetchone():
-            continue
-        if org_chat._held(db,now,[event,row["reply_to"]]):
-            continue
-        try:
-            group_post(db,now,row,"owner",event,row["body"],row["reply_to"],recover=True)
-        except ValueError:
-            continue  # An unknown, ambiguous or ineligible old tag is not a new request.
-
-
 def informational(body):
     return bool(re.search(
         r"\b(?:no (?:response|reply|action) (?:is )?(?:needed|required)|for (?:reference|information) only|"
@@ -185,7 +154,7 @@ def visible_parent(db, now, room, parent, joined_after):
     return parent in visible_branches(db, now, {scope:[parent]})[scope]
 
 
-def group_post(db, now, group, sender, event, body, reply, *, question=None, opening=False, recover=False,
+def group_post(db, now, group, sender, event, body, reply, *, question=None, opening=False,
                explicit_only=False, directory_text=None, mentions=None):
     """Only tag current members. An open question has one designated responder."""
     people=list(db.execute("""SELECT m.id,m.name,m.rank,c.joined_after,r.member_id IS NOT NULL AS reader
@@ -208,7 +177,7 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
         targets=set(mentions)-{p["id"] for p in participants}
         if not targets:
             return []
-    elif human or ("@" in body and not recover):
+    elif human or "@" in body:
         from . import org_people
         participants=org_people.people(db,group["id"])
         tags=_mentions(db,body,people+participants,room=group["id"])
@@ -219,16 +188,6 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
             return []
     else:
         targets=_mentions(db,body,people)
-    if recover and (len(targets)!=1 or not (body.endswith(("?","？")) or
-            any(_bare_tag(body,p["name"]) for p in people if p["id"] in targets))):
-        return []
-    if recover:
-        # Legacy rooms have no reliable membership timeline. A previously
-        # ambiguous name must not become actionable after a removal or exit.
-        # Require the same unique addressee across retained identities as well.
-        directory=list(db.execute("SELECT id,name FROM org_members"))
-        if _mentions(db,body,directory)!=targets:
-            return []
     eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
     if mentions is None and sender!="owner" and informational(body):
         return []
@@ -392,7 +351,7 @@ def _linked_answer(db,now,event,member,answer):
     db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,origin["member_id"]))
 
 
-def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False):
+def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None):
     """Use the same visible receipts for scheduling, pagination and delivery."""
     if not _installed(db):
         return []
@@ -418,12 +377,15 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
           AND (r.voice IS NULL OR (n.member_id=e.member_id AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL))
           AND (parent.room IS NULL OR p.joined_after<parent.event)
           AND m.active AND (:actor IS NULL OR m.id=:actor) AND (:all OR priority)
+          AND (:rooms IS NULL OR r.room IN (SELECT value FROM json_each(:rooms))
+               OR parent.room IN (SELECT value FROM json_each(:rooms)))
           AND (r.room IS NULL OR c.joined_after<r.event)
           AND ((r.answer IS NULL AND (r.room IS NOT NULL OR
                (:visibility AND parent.room IS NOT NULL AND e.created_at>:since)))
                OR (r.answer IS NOT NULL AND NOT reader))
         ORDER BY priority DESC,r.event""",{"actor":actor,"all":not owner_only,
-                "since":now-1800,"visibility":group_status}).fetchall()
+                "since":now-1800,"visibility":group_status,
+                "rooms":store.compact(list(rooms)) if rooms is not None else None}).fetchall()
     if not include_waiting:
         rows=[r for r in rows if r["waiting_until"] is None]
     if not rows:

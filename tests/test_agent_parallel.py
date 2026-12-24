@@ -78,6 +78,51 @@ class PersonalParallel(TestCase):
         self.assertEqual(self.send.call_count, 2)
         self.assertEqual(len({c.args[1] for c in self.send.call_args_list}), 2)
 
+    def test_slow_actor_receipt_does_not_block_other_actor_or_duplicate_maintenance(self):
+        other=Agent.create(self.fleet.slot("two"),"Reviewer")
+        for i in range(2):
+            self.a.goal(f"Maker {i}",text=PRIVATE)
+            other.goal(f"Sibling {i}",text=PRIVATE)
+        sibling=Event()
+        sibling_done=Event()
+        main_done=Event()
+        def reconcile(agent, *args, **kw):
+            if agent.identity==self.a.identity:
+                self.assertTrue(sibling.wait(5))
+                self.assertTrue(sibling_done.wait(5))
+        def complete(route,prompt,**kw):
+            if prompt.startswith("Sibling"):
+                sibling.set()
+            else:
+                self.assertTrue(sibling_done.is_set())
+                main_done.set()
+            return "Checked.",(3,1)
+        def capture(agent,*args,**kw):
+            if agent.identity==other.identity:
+                self.assertFalse(main_done.is_set())
+                sibling_done.set()
+        self.send.side_effect=complete
+        with patch.object(agent_cloud,"_reconcile_receipts",side_effect=reconcile) as before, \
+                patch.object(agent_cloud,"_between_turns",side_effect=capture) as after:
+            self.assertEqual(self.invoke("one","two","--parallel","4"),
+                             {"states":["completed","completed"]})
+        self.assertEqual(self.send.call_count,4)
+        for hook in (before,after):
+            self.assertCountEqual([c.args[0].identity for c in hook.call_args_list],
+                                  [self.a.identity,other.identity])
+
+    def test_receipt_recheck_can_retire_preselected_route_without_dispatch(self):
+        self.grant(A,"other")
+        for i in range(2):
+            self.a.goal(f"Check {i}",text=PRIVATE)
+        def changed(agent,*args,**kw):
+            agent.prefer(A)
+        with patch.object(agent_cloud,"_reconcile_receipts",side_effect=changed) as before:
+            self.assertEqual(self.invoke("one","--parallel","2"),{"states":["ready"]})
+        before.assert_called_once()
+        self.assertEqual(self.states(),["ready","ready"])
+        self.send.assert_not_called()
+
     def test_slots_overlap_in_input_order_and_pause_only_fences_one(self):
         other = Agent.create(self.fleet.slot("two"), "Reviewer")
         paused = Agent.create(self.fleet.slot("three"), "Paused")

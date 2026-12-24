@@ -11,6 +11,7 @@ from . import agent_decisions, agent_discovery, agent_inference as ai, agent_loc
 from .agent_store import database, digest, encode, text
 
 PHASES = ("iterate", "iterate_tool")
+READY = "loop_ready"
 _MAX_STEPS = 16
 _MAX_MONEY = 2**31 - 1
 _Wait = agent_local._Wait
@@ -31,6 +32,39 @@ def iterative_goal(db, row):
     return (active(row) or policy(db, row["id"]) is not None or bool(db.execute(
         "SELECT 1 FROM checkpoints WHERE goal=? AND phase IN (?,?) LIMIT 1",
         (row["id"], *PHASES)).fetchone()))
+
+
+def has_history(db):
+    return bool(db.execute("""SELECT 1 FROM goals WHERE phase IN (?,?)
+        UNION ALL SELECT 1 FROM checkpoints WHERE phase IN (?,?) LIMIT 1""", (*PHASES, *PHASES)).fetchone())
+
+
+def install(db):
+    # A new loop's private authority is not understood by older workers. The
+    # stored ready state keeps them from scheduling it; the database also
+    # refuses a named lease claim which did not arm this exact, one-use token.
+    # Consume the token in the same SQL statement, not in a later transaction.
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_goal_loops(
+        goal TEXT PRIMARY KEY REFERENCES goals(id), config TEXT NOT NULL,
+        route TEXT NOT NULL, effort TEXT NOT NULL, offer TEXT NOT NULL DEFAULT '',
+        claim TEXT NOT NULL DEFAULT '')""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS agent_loop_lease_fence
+        BEFORE UPDATE OF lease ON goals
+        WHEN NEW.lease != '' AND (OLD.phase IN ('iterate','iterate_tool') OR
+             EXISTS (SELECT 1 FROM agent_goal_loops WHERE goal=OLD.id))
+        BEGIN
+            SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM agent_goal_loops
+                WHERE goal=OLD.id AND claim=NEW.lease)
+                THEN RAISE(ABORT,'The iterative goal requires a compatible worker.') END;
+            UPDATE agent_goal_loops SET claim='' WHERE goal=OLD.id;
+        END""")
+
+
+def arm_claim(db, goal, lease):
+    # The caller claims the goal in this same write transaction. A restored
+    # archive deliberately has no policy and therefore cannot arm a claim.
+    return bool(policy(db, goal) and db.execute(
+        "UPDATE agent_goal_loops SET claim=? WHERE goal=?", (lease, goal)).rowcount)
 
 
 def configure(db, actor, goal, spec):
@@ -58,11 +92,10 @@ def configure(db, actor, goal, spec):
     }
     config = dict(spec, effort=effort, payer=anchor["payer"], routes=allowed,
                   identity=db.execute("SELECT identity FROM person").fetchone()[0])
-    db.execute("""CREATE TABLE IF NOT EXISTS agent_goal_loops(
-        goal TEXT PRIMARY KEY REFERENCES goals(id), config TEXT NOT NULL,
-        route TEXT NOT NULL, effort TEXT NOT NULL, offer TEXT NOT NULL DEFAULT '')""")
+    install(db)
     db.execute("INSERT INTO agent_goal_loops(goal,config,route,effort) VALUES(?,?,?,?)",
                (goal, encode(config), spec["route"], effort))
+    db.execute("UPDATE goals SET state=? WHERE id=?", (READY, goal))
 
 
 def _routes(db, actor, config):
@@ -172,13 +205,17 @@ def _menu(row, cards, values):
     # the model, not keyword rules, chooses whether any method is useful.
     for label, value in values.items():
         ranked = agent_discovery.rank(list(cards.values()), row, value, choosing=True)
-        for _, card in ranked[:6]:
+        eligible = 0
+        for _, card in ranked:
             try:
                 binding = _bind(row, card, value)
             except ValueError:
                 continue
             methods[f"use:{len(methods)+1}"] = dict(source=label, digest=digest(value),
                 tool=agent_discovery.pin(card), contract=card["contract"], purpose=card["purpose"], **binding)
+            eligible += 1
+            if eligible == 6:
+                break
     return methods
 
 
@@ -326,7 +363,7 @@ class Iterative(agent_local.Personal):
             db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
                        (self.goal, row["step"], row["phase"], encode(value), encode(usage), agent_local.now()))
             db.execute("UPDATE goals SET phase=?,step=step+1,state=?,reason=?,result=? WHERE id=?",
-                       (phase, state, reason, final, self.goal))
+                       (phase, READY if state == "ready" else state, reason, final, self.goal))
             if step.kind == "model":
                 from . import agent_memory
                 agent_memory.commit(db, step.key, agent_local.now(), accepted=state=="completed")

@@ -1,6 +1,7 @@
 """Bounded result-driven decisions, real isolated tools, offline receipts."""
 import json
 import os
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
@@ -86,6 +87,8 @@ class Loops(TestCase):
             self.assertEqual([tuple(r) for r in runs],[(A,"own","private"),(B,"own","private"),(B,"own","private")])
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],2)
             self.assertEqual(db.execute("SELECT count(DISTINCT root) FROM agent_model_steps WHERE goal=?", (goal,)).fetchone()[0],1)
+            self.assertEqual({r[0] for r in db.execute("SELECT task FROM agent_model_steps WHERE goal=?", (goal,))},
+                             {"iteration", "tool"})
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_preferences WHERE objective!=''").fetchone()[0],0)
             from studio import agent_outcomes, client_expenses
             objective = client_expenses.objective_id("Compute the length and then double it.")
@@ -267,6 +270,74 @@ class Loops(TestCase):
                 self.goal(**options)
         self.provider.assert_not_called()
 
+    def test_legacy_lease_cannot_run_loop_or_block_ordinary_goals(self):
+        goal = self.goal(steps=2)
+        ordinary = self.a.goal("Which package?", text="stdio")
+        # Previous workers poll the old ready states. A named invocation
+        # tries to acquire the old generic lease before reserving inference.
+        with self.a.store(write=True) as db:
+            self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?", (goal,)).fetchone()[0],
+                             agent_iterative.READY)
+            self.assertEqual(db.execute("""SELECT id FROM goals WHERE state IN ('ready','routing')
+                ORDER BY rowid LIMIT 1""").fetchone()[0], ordinary)
+            with self.assertRaisesRegex(sqlite3.IntegrityError,"compatible worker"):
+                db.execute("UPDATE goals SET lease='old-worker',deadline=123 WHERE id=?", (goal,))
+            db.execute("UPDATE goals SET lease='old-worker',deadline=123 WHERE id=?", (ordinary,))
+            db.execute("UPDATE goals SET lease='',deadline=0 WHERE id=?", (ordinary,))
+        self.assertEqual(self.a.inspect()["goals"][0]["state"], "ready")
+        self.provider.return_value = self.response("reconsider")
+        self.assertEqual(self.a.run(decide=True)["state"],"ready")
+        with self.a.store(write=True) as db:
+            self.assertEqual(db.execute("SELECT claim FROM agent_goal_loops WHERE goal=?", (goal,)).fetchone()[0], "")
+            with self.assertRaisesRegex(sqlite3.IntegrityError,"compatible worker"):
+                db.execute("UPDATE goals SET lease='another-old-worker',deadline=123 WHERE id=?", (goal,))
+        self.a.pause()
+        self.a.resume(recover=True)
+        self.provider.return_value = self.response("answer","Done.")
+        self.assertEqual(Agent(self.path).run(goal=goal)["text"],"Done.")
+        self.provider.return_value = ("stdio",(1,1))
+        self.assertEqual(self.a.run(goal=ordinary)["text"],"stdio")
+        self.assertEqual(self.provider.call_count,3)
+        self.assertEqual(self.provider.call_args.args[0],"local:extractive")
+
+    def test_archive_requires_compatible_reader_but_carries_no_loop_authority(self):
+        ordinary = self.a.goal("Regular task",text="stdio")
+        normal_archive = self.path.parent / "normal.json"
+        self.a.export(normal_archive)
+        self.assertEqual(json.loads(normal_archive.read_text())["data"]["format"],"studio.agent/1")
+        goal = self.goal(steps=2)
+        archive = self.path.parent / "loop.json"
+        self.a.export(archive)
+        self.assertEqual(json.loads(archive.read_text())["data"]["format"],"studio.agent/2")
+        restored = Agent.restore(self.path.parent / "new-device", archive)
+        with restored.store(write=True) as db:
+            self.assertIsNone(agent_iterative.policy(db, goal))
+            with self.assertRaisesRegex(sqlite3.IntegrityError,"compatible worker"):
+                db.execute("UPDATE goals SET lease='old-worker',deadline=123 WHERE id=?", (goal,))
+        self.assertEqual(restored.run(goal=goal)["state"],"held")
+        self.provider.return_value = ("stdio",(1,1))
+        self.assertEqual(restored.run(goal=ordinary)["state"],"completed")
+        self.provider.assert_called_once()
+        self.assertEqual(self.provider.call_args.args[0],"local:extractive")
+
+    def test_menu_limits_valid_methods_not_invalid_ranked_readers(self):
+        from tests.test_agent_tools import copy_tool
+        echo = self.a.author(dict(copy_tool(),tests=[dict(input="one",output="one"),
+            dict(input="two",output="two")]),objective="Return value")
+        self.assertTrue(echo["ok"],echo)
+        for i in range(6):
+            label = f"field{i}"
+            examples = [dict(input=f"a {label}[north]!",output="north"),
+                        dict(input=f"b:{label}[west]?",output="west")]
+            reader = self.a.synthesize(f"Reader {i}",examples,purpose="Read field direction.",objective=f"Reader {i}")
+            self.assertTrue(reader["ok"],reader)
+        row = dict(objective="Read field direction.",brief="",tool="",phase="iterate")
+        value = "Plain text without any qualified field."
+        with self.a.store() as db:
+            cards = agent_iterative._current_tools(db,self.a.actor)
+            offered = agent_iterative._menu(row,cards,{"input":value})
+            self.assertEqual([item["tool"]["name"] for item in offered.values()],["echo"])
+
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use an isolated loopback PostgreSQL server")
 class EncryptedLoop(TestCase):
@@ -317,6 +388,13 @@ class EncryptedLoop(TestCase):
                     a.run(goal=goal)
             self.assertEqual(reopen().run(goal=goal)["state"],"ready")
             self.assertEqual(provider.call_count,1)
+            # The compatibility fence lives in the encrypted image, not in
+            # the process that created the policy. An unarmed lease from a
+            # new pool must fail even after the original claim was consumed.
+            with reopen().store(write=True) as db:
+                self.assertEqual(db.execute("SELECT claim FROM agent_goal_loops WHERE goal=?", (goal,)).fetchone()[0], "")
+                with self.assertRaisesRegex(sqlite3.IntegrityError,"compatible worker"):
+                    db.execute("UPDATE goals SET lease='old-worker',deadline=123 WHERE id=?", (goal,))
             # Pure tool receipt also survives worker loss without rerunning.
             with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Worker lost.")):
                 with self.assertRaises(RuntimeError):

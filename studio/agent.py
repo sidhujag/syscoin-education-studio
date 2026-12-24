@@ -440,6 +440,8 @@ class Agent:
                     goal["loop"] = dict(step_limit=config["steps"], remaining_steps=max(0,config["steps"]-goal["step"]),
                         budget_micros=config["budget_micros"], reserved_micros=agent_iterative._spent(db,self.actor,goal["id"]),
                         next_route=spec["route"], next_effort=spec["effort"])
+                    if goal["state"] == agent_iterative.READY:
+                        goal["state"] = "ready"
                 elif agent_iterative.active(goal):
                     goal.update(state="held", reason="The original device's loop authorization is unavailable.")
                 elif goal["id"] in local:

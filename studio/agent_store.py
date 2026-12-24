@@ -13,6 +13,7 @@ from . import text_rules
 # No raw database backups or SQL dumps. Keep the transfer list independent of
 # the tables installed by deployments and optional adapters.
 _FORMAT = "studio.agent/1"
+_LOOP_FORMAT = "studio.agent/2"
 _LOCAL_MODELS = ("local:extractive", "bm25:passages")
 _SCHEMA = (
     """CREATE TABLE person (
@@ -129,7 +130,8 @@ def fresh(db, row):
 
 def next_goal(db, now, *, decide=False):
     """Choose unrelated runnable work even if a reserved goal was queued earlier."""
-    states = ["ready", "routing"]
+    from . import agent_iterative
+    states = ["ready", "routing", agent_iterative.READY]
     if decide:
         states.extend(("decision_retry", "deciding"))
     free = "AND NOT EXISTS (SELECT 1 FROM reserved_goals WHERE goal=goals.id)" if _reservations(db) else ""
@@ -235,12 +237,13 @@ def _expenses(db, actor):
 
 
 def export(db, path, *, include_outgoing=False):
-    from . import agent_inference, agent_tools
+    from . import agent_inference, agent_tools, agent_iterative
     """Read all modules under one snapshot. Never overwrite an older checkpoint."""
     data = {table: [list(r) for r in db.execute(f"SELECT {fields} FROM {table} ORDER BY rowid")]
             for table, fields in _COLUMNS.items()}
     actor = data["person"][0][1]
-    data.update(format=_FORMAT, inference=agent_inference.export_state(db, actor),
+    data.update(format=_LOOP_FORMAT if agent_iterative.has_history(db) else _FORMAT,
+                inference=agent_inference.export_state(db, actor),
                 tools=agent_tools.export_state(db, actor), expenses=_expenses(db, actor))
     from . import agent_discovery, agent_relay
     if exact := agent_discovery.snapshot(db):
@@ -270,14 +273,14 @@ def export(db, path, *, include_outgoing=False):
 
 
 def restore(path, archive):
-    from . import agent_inference, agent_tools, client_expenses
+    from . import agent_inference, agent_tools, client_expenses, agent_iterative
     with open(archive, "rb") as handle:
         raw = handle.read(_MAX_TRANSFER + 1)
     if len(raw) > _MAX_TRANSFER:
         raise ValueError("Agent archive exceeds 64 MiB.")
     record = json.loads(raw)
     data = record["data"]
-    if (record["sha256"] != digest(data) or data["format"] != _FORMAT
+    if (record["sha256"] != digest(data) or data["format"] not in (_FORMAT, _LOOP_FORMAT)
             or set(data) - {"relay", "exact_goals", "reserved_goals", "local_goals"}
                 != set(_COLUMNS) | {"format", "tools", "inference", "expenses"}
             or len(data["person"]) != 1):
@@ -287,6 +290,19 @@ def restore(path, archive):
         for table, fields in _COLUMNS.items():
             marks = ",".join("?" for _ in fields.split(","))
             db.executemany(f"INSERT INTO {table}({fields}) VALUES({marks})", data[table])
+        if agent_iterative.has_history(db):
+            if data["format"] != _LOOP_FORMAT:
+                raise ValueError("An iterative archive requires the compatible transfer format.")
+            # A new runtime can read the history, but cannot resume it with
+            # the old device's allowance. Even an old reader of this restored
+            # database cannot claim the unfinished goal.
+            agent_iterative.install(db)
+            db.execute("""UPDATE goals SET state='held',reason=?
+                WHERE phase IN (?,?) AND state=?""",
+                ("The original device's loop authorization is unavailable.",
+                 *agent_iterative.PHASES, agent_iterative.READY))
+        elif data["format"] != _FORMAT:
+            raise ValueError("The iterative transfer format requires loop history.")
         from . import agent_discovery, agent_relay
         agent_discovery.restore(db, data.get("exact_goals", []))
         for name, apply in (("reserved_goals", reserve_goal), ("local_goals", restrict_inference)):

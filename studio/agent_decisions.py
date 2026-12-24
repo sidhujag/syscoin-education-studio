@@ -302,7 +302,9 @@ def _still_ready(db, row):
     # The ordinary driver checks the same selector at claim and dispatch.
     # Do not turn a queued automatic choice into an explicit resume of a
     # hold installed by another worker in the gap between those transactions.
-    return row["state"] == "ready" or (row["state"] == "routing" and row["deadline"] > agent_local.now())
+    from . import agent_iterative
+    return (row["state"] == "ready" or (agent_iterative.active(row) and row["state"] == agent_iterative.READY)
+            or (row["state"] == "routing" and row["deadline"] > agent_local.now()))
 
 
 def run(agent, *, goal, route, effort, steps):

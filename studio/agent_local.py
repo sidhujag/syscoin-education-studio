@@ -574,6 +574,8 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
         if (route or effort) and row["state"] != "routing":
             routing(db, row["id"])
         resume_tool = row["phase"] == "tool" and agent_relay.recovering(db, row["id"])
+        if iterative and not agent_iterative.arm_claim(db, row["id"], lease):
+            return dict(state="held", goal=row["id"], reason="The original device's loop authorization is unavailable.")
         db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?", (lease, now() + 300, row["id"]))
     driver = (agent_iterative.Iterative if iterative else Personal)(agent, row, lease, route, effort, selection, answer_note, assigned)
     turn = Turn(_step(agent.identity, row))
@@ -617,7 +619,8 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                 elif (driver.route or driver.effort) and (
                         not driver.candidate or not agent_discovery.exact(db, driver.goal)):
                     state = "route_check"
-            db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?", (state, wait.reason, lease))
+            db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?",
+                       (agent_iterative.READY if iterative and state == "ready" else state, wait.reason, lease))
             if wait.state == "failed" and "tool_receipt" not in wait.details:
                 wait.details.update(route_notice(db, agent.actor, row["id"]))
             if wait.state in ("help", "failed") and (options := agent_discovery.questions(db, agent, row["id"])):

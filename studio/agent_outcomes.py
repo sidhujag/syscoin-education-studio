@@ -35,7 +35,7 @@ def install(db):
 def _root(db, actor, goal):
     row = db.execute("""SELECT root,task FROM agent_model_steps WHERE actor=? AND goal=?
         AND task!='tool' ORDER BY rowid DESC LIMIT 1""", (actor, goal)).fetchone()
-    return row[0] if row and row[1] in ("plan", "decision") else ""
+    return row[0] if row and row[1] in ("plan", "decision", "iteration") else ""
 
 
 @contextmanager
@@ -55,7 +55,10 @@ def bind(db, actor, goal, task, ref):
     from . import agent_iterative
     continuation = task == "decision" and agent_iterative.policy(db, goal) is not None
     root = ((task == "summarize" or continuation) and _root(db, actor, goal)) or ref
-    db.execute("INSERT INTO agent_model_steps VALUES(?,?,?,?,?)", (actor, ref, goal, task, root))
+    # Keep the composite ledger in its own task class. Even a previous
+    # runtime reading this store cannot rank an ordinary decision using it.
+    db.execute("INSERT INTO agent_model_steps VALUES(?,?,?,?,?)",
+               (actor, ref, goal, "iteration" if continuation else task, root))
     db.execute("""UPDATE agent_model_steps SET root=? WHERE actor=? AND goal=? AND root=''""",
                (root, actor, goal))
 

@@ -135,7 +135,8 @@ return it as an observation. It can
 choose a pure method, reconsider with another permitted model, answer, decline
 or ask for clarification. No action mutates global model preferences or grants.
 The model cannot supply a different tool input: the chosen source and method
-version are pinned and rechecked. A failed pure execution is evidence rather
+version are pinned and rechecked. Only bindable methods count toward the menu
+limit of six per source. A failed pure execution is evidence rather
 than permission to repeat the operation.
 
 A next model must be inside the same original payer, grant generations and
@@ -146,6 +147,19 @@ must be reconciled first. A changed tool or authorization holds the goal. A
 goal that asks for clarification or declines is held for the operator; create
 a new approved goal when the required input is known. Device-only authorization
 does not travel with an exported goal.
+
+An ordinary worker from before this feature skips an iterative goal in its
+automatic queue, and cannot acquire its lease even when explicitly named.
+The database checks a one-use lease claim from the compatible runtime.
+Archives containing iterative history use a distinct transfer format so an
+older reader cannot mistake them for ordinary runnable goals. The compatible
+reader preserves recorded results but cannot restore the original allowance.
+Use a compatible worker when exporting as well: previous exporters do not
+know about this history, and the current reader rejects an old-format archive
+containing it. Portable copies never carry external inference authority.
+Archives containing only ordinary goals keep their existing format. Composite
+attempts are recorded under an iteration task, separate from single-model
+decisions, including when a previous worker reads the accounting records.
 
 This opt-in is independent of `--decide`, which still selects only the first
 step of an ordinary goal. It currently supports locally owned, tested,

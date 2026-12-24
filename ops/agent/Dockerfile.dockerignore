@@ -27,6 +27,7 @@
 !studio/agent_hiring.py
 !studio/agent_history.py
 !studio/agent_host.py
+!studio/agent_image.py
 !studio/agent_inference.py
 !studio/agent_initiative.py
 !studio/agent_introduction.py

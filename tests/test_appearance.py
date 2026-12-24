@@ -278,6 +278,196 @@ class Appearance(TestCase):
         self.assertEqual(self.client.status()["canonical"]["media"],pair)
 
 
+    def test_founder_generates_pending_then_inspects_exact_asset(self):
+        from studio import agent_image, agent_inference as ai, agent_models
+        from tests.test_agent_image import PROFILE
+        member=self.place()
+        # Leave only the other applicant without an appearance.
+        founder=self.aster.propose(self.second,rights="synthetic",previous=0)
+        self.aster.review(founder,decision="accept")
+        placement=self.model(calls=4)
+        profile=dict(PROFILE,route="openai:example-fixture",reserve_micros=50000)
+        self.enterContext(patch.dict(os.environ,{"AGENT_IMAGE_GENERATION":json.dumps([profile])}))
+        with self.team.agent.store(write=True) as db:
+            ai.grant(db,self.team.agent.actor,route=profile["route"],private=True,calls=4,
+                     key_env="FAKE_MODEL",budget_micros=100000,input_rate=1000,output_rate=1000,
+                     tools=("public_visuals","image_generation"))
+        inspected=[]
+        def decide(route,prompt,**kwargs):
+            body=json.loads(prompt)
+            self.assertEqual(body["application"],self.application)
+            if not body["candidate"]:
+                self.assertNotIn("public_visuals",kwargs)
+                self.assertIn("generate",kwargs["schema"]["properties"]["action"]["enum"])
+                return json.dumps({"action":"generate","text":"A fictional human with friendly expression."}),(15,30)
+            visual,=kwargs["public_visuals"]
+            inspected.append(visual.source)
+            self.assertEqual(visual.source,body["candidate"]["sha256"])
+            return json.dumps({"action":"accept","text":"Reviewed the actual synthetic face."}),(15,30)
+        original=agent_appearance.Client.propose
+        lost=[]
+        def dropped(client,*args,**kwargs):
+            result=original(client,*args,**kwargs)
+            if not lost:
+                lost.append(True)
+                raise OSError("Lost signed response after durable candidate")
+            return result
+        with patch.object(agent_models,"complete",side_effect=decide) as model, patch.object(
+                agent_image,"_provider",return_value=(self.first,(10,100))) as generator, patch.object(
+                agent_appearance.Client,"propose",dropped):
+            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"held")
+            self.assertEqual(placement.status(self.team.agent,"visual")["calls"],2)
+            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
+            pending=self.client.status()["candidate"]
+            self.assertEqual(pending["state"],"pending")
+            self.assertEqual(self.client.status()["canonical"],None)
+            self.assertEqual(placement.status(self.team.agent,"visual")["calls"],2)
+            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
+            self.assertEqual(self.client.status()["canonical"]["sha256"],pending["sha256"])
+            self.assertEqual(inspected,[pending["sha256"]])
+            self.assertEqual(placement.status(self.team.agent,"visual")["calls"],3)
+            self.assertEqual(model.call_count,2)
+            generator.assert_called_once()
+
+    def test_paid_image_dispatch_is_working_and_unknown_receipt_yields_lane(self):
+        import time
+        from studio import agent_activity, agent_cloud, agent_image, agent_inference as ai
+        from studio import agent_initiative, agent_models, cloud_presence
+        from tests.test_agent_image import PROFILE
+        self.place()
+        founder=self.aster.propose(self.second,rights="synthetic",previous=0)
+        self.aster.review(founder,decision="accept")
+        placement=self.model(calls=4)
+        profile=dict(PROFILE,route="openai:example-fixture")
+        self.enterContext(patch.dict(os.environ,{"AGENT_IMAGE_GENERATION":json.dumps([profile])}))
+        with self.team.agent.store(write=True) as db:
+            ai.grant(db,self.team.agent.actor,route=profile["route"],private=True,calls=4,
+                     key_env="FAKE_MODEL",budget_micros=100000,input_rate=1000,output_rate=1000,
+                     tools=("public_visuals","image_generation"))
+        reports=[]
+        observed=[]
+        real=agent_arrival.report_activity
+        counter=iter(range(self.team.now*1000,self.team.now*1000+1000))
+        def signed(agent,transport,state,**options):
+            result=real(agent,transport,state,placement=options["placement"],
+                        clock=lambda:next(counter)*1_000_000)
+            if result["accepted"]:
+                reports.append(state)
+            return result
+        def lost(*args):
+            active=agent_activity._current.get()
+            local=active.reporter.sessions[active]
+            deadline=time.monotonic()+2
+            while "working" not in reports and time.monotonic()<deadline:
+                time.sleep(.01)
+            with self.team.db() as db:
+                reported=cloud_presence.reported(db,self.team.now).get("coordinator",{}).get("state")
+            observed.append((local,reported))
+            raise OSError("The provider reply was lost.")
+        agent=self.team.agent
+        with (patch.object(agent_arrival,"report_activity",side_effect=signed),
+              patch.object(agent_models,"complete",return_value=(
+                   json.dumps({"action":"generate","text":"A fictional owl."}),(15,30))) as model,
+              patch.object(agent_image,"_provider",side_effect=lost) as generator):
+            track=agent_activity.begin(agent,self.team.exchange)
+            state="check slot"
+            try:
+                state=placement.idle(agent,self.team.exchange,distinguish_wait=True)
+            finally:
+                track.finish(state)
+            self.assertEqual(state,"unknown")
+            self.assertEqual(observed,[("working","working")])
+            before=reports.count("working")
+            self.assertEqual(placement.idle(agent,self.team.exchange),"unknown")
+            self.assertEqual(placement.idle(agent,self.team.exchange,distinguish_wait=True),"confirmed_wait")
+            with patch.object(agent_initiative,"idle",return_value="ready") as other:
+                self.assertEqual(agent_cloud._studio_turn(agent,(0,1,False),self.team.exchange,None),"ready")
+                other.assert_called_once()
+            self.assertEqual(reports.count("working"),before)
+            self.assertEqual(placement.status(agent,"visual")["calls"],2)
+            model.assert_called_once()
+            generator.assert_called_once()
+        self.assertIsNone(self.client.status()["candidate"])
+
+    def test_image_offer_requires_payer_headroom_beyond_first_decision(self):
+        from studio import agent_image, agent_inference as ai, agent_models
+        from tests.test_agent_image import PROFILE
+        self.place()
+        founder=self.aster.propose(self.second,rights="synthetic",previous=0)
+        self.aster.review(founder,decision="accept")
+        placement=self.model(calls=4)
+        profile=dict(PROFILE,route="openai:example-fixture",reserve_micros=50000)
+        self.enterContext(patch.dict(os.environ,{"AGENT_IMAGE_GENERATION":json.dumps([profile])}))
+        with self.team.agent.store(write=True) as db:
+            ai.grant(db,self.team.agent.actor,route=profile["route"],private=True,calls=2,
+                     key_env="FAKE_MODEL",budget_micros=100000,input_rate=1000,output_rate=1000,
+                     tools=("public_visuals","image_generation"))
+        with patch.object(agent_models,"complete") as model, patch.object(agent_image,"_provider") as generator:
+            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
+            model.assert_not_called()
+            generator.assert_not_called()
+        self.assertEqual(placement.status(self.team.agent,"visual")["calls"],0)
+        self.assertIsNone(self.client.status()["candidate"])
+
+    def test_invalid_generation_prompt_does_not_hold_staffing(self):
+        from studio import agent_image, agent_inference as ai, agent_models
+        from tests.test_agent_image import PROFILE
+        self.place()
+        founder=self.aster.propose(self.second,rights="synthetic",previous=0)
+        self.aster.review(founder,decision="accept")
+        placement=self.model(calls=4)
+        profile=dict(PROFILE,route="openai:example-fixture",reserve_micros=50000)
+        self.enterContext(patch.dict(os.environ,{"AGENT_IMAGE_GENERATION":json.dumps([profile])}))
+        with self.team.agent.store(write=True) as db:
+            ai.grant(db,self.team.agent.actor,route=profile["route"],private=True,calls=4,
+                     key_env="FAKE_MODEL",budget_micros=100000,input_rate=1000,output_rate=1000,
+                     tools=("public_visuals","image_generation"))
+        with patch.object(agent_models,"complete",return_value=(
+                json.dumps({"action":"generate","text":""}),(15,30))) as model, patch.object(
+                agent_image,"_provider") as generator:
+            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
+            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
+            generator.assert_not_called()
+            model.assert_called_once()
+        state=placement.status(self.team.agent,"visual")
+        self.assertEqual(state["calls"],1)
+        self.assertEqual(state["last"],{"appearance_unavailable":True})
+
+    def test_founder_own_generated_image_resumes_interrupted_upload(self):
+        from studio import agent_image, agent_inference as ai, agent_models
+        from tests.test_agent_image import PROFILE
+        self.place()
+        placement=self.model(calls=4)
+        profile=dict(PROFILE,route="openai:example-fixture",reserve_micros=50000)
+        self.enterContext(patch.dict(os.environ,{"AGENT_IMAGE_GENERATION":json.dumps([profile])}))
+        with self.team.agent.store(write=True) as db:
+            ai.grant(db,self.team.agent.actor,route=profile["route"],private=True,calls=4,
+                     key_env="FAKE_MODEL",budget_micros=100000,input_rate=1000,output_rate=1000,
+                     tools=("public_visuals","image_generation"))
+        own=agent_arrival.receipt(self.team.agent)["id"]
+        def decide(route,prompt,**kw):
+            self.assertEqual(json.loads(prompt)["application"],own)
+            return json.dumps({"action":"generate","text":"A fictional portrait."}),(15,30)
+        original=agent_appearance.Client._call
+        lost=[]
+        def dropped(client,action,*args,**kwargs):
+            result=original(client,action,*args,**kwargs)
+            if action=="part" and not lost:
+                lost.append(True)
+                raise OSError("Lost first part reply")
+            return result
+        with patch.object(agent_models,"complete",side_effect=decide) as model, patch.object(
+                agent_image,"_provider",return_value=(self.first,(10,100))) as generator, patch.object(
+                agent_appearance.Client,"_call",dropped):
+            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"held")
+            self.assertEqual(self.aster.status()["candidate"]["state"],"upload")
+            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
+            candidate=self.aster.status()["candidate"]
+            self.assertEqual(candidate["state"],"pending")
+            self.assertEqual(candidate["source"],"agent")
+            model.assert_called_once()
+            generator.assert_called_once()
+
     def test_active_call_pins_the_prior_face_until_end(self):
         member=self.place()
         candidate=self.client.propose(self.first,rights="synthetic",previous=0)

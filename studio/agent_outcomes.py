@@ -394,6 +394,8 @@ def attempts(db, actor, objective, now=None):
                 # The single-terminal proof is checked by _worker; keep the
                 # durable iteration class so old readers cannot misrank it.
                 task = "decision"
+        elif row["kind"]=="asset":
+            task,attempt="asset",Attempt([_cost(row)],row["state"]=="completed",False)
         else:
             task = "helper" if row["kind"] == "helper" else "answer"
             delivered = row["state"] == "completed" and not row["proposed"]

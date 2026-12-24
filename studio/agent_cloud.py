@@ -82,7 +82,11 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
                         standby="waiting"
                     state="idle"
                 if state=="idle":
-                    state = agent_placement.idle(agent, transport=transport)
+                    state = agent_placement.idle(agent, transport=transport, distinguish_wait=True)
+                if state == "confirmed_wait":
+                    if standby == "idle":
+                        standby = "waiting"
+                    continue
             else:
                 state = agent_initiative.idle(agent, transport=transport, distinguish_wait=True, **participation)
                 if state == "confirmed_wait":  # No new board decision was reserved.

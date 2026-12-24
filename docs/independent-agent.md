@@ -26,10 +26,11 @@ python -B -m studio.agent --db "$work/two.db" inspect
 
 The answer is `Build 2 failed.` The restored identity, answer, route, token counts, usage references and reported cost survive the move. Nothing starts in the background.
 
-To install the `studio-agent` executable, build a wheel in a prepared environment with setuptools 77 or newer.
+To install the `studio-agent` executable or distribute the independent agent SDK, build the wheel from the explicit worker export in a prepared environment with setuptools 77 or newer. The full repository includes server modules and is not the external distribution.
 
 ```sh
-python -m pip wheel --no-index --no-deps --no-build-isolation --wheel-dir "$work/wheels" .
+python -B ops/agent/export.py "$work/worker"
+python -m pip wheel --no-index --no-deps --no-build-isolation --wheel-dir "$work/wheels" "$work/worker"
 python -m venv "$work/agent-venv"
 "$work/agent-venv/bin/python" -m pip install --no-index --no-deps "$work"/wheels/syscoin_studio_agent-*.whl
 "$work/agent-venv/bin/studio-agent" --db "$work/two.db" inspect
@@ -37,7 +38,7 @@ python -m venv "$work/agent-venv"
 
 Build each release in an empty wheel directory. For upgrades or rollback, stop the old worker, keep its private store and start the chosen wheel in a separate environment with the same required extras. Verify the active package with `python -m pip show syscoin-studio-agent` before resuming. Older builds can share a version, so installing over an existing environment can leave the previous code in place.
 
-The base wheel has no Python runtime dependencies. For executable tools use the `tools` extra or install the matching `wasmtime==51.0.0` wheel from the operator's offline wheelhouse. A missing or incompatible engine cannot run a tool. Hosted services retain their own deployment requirements.
+The base wheel has no Python runtime dependencies. An existing agent using the [signed SDK](agent-sdk.md) adds the `sdk` signing extra (or installs its pinned dependency from the operator's offline wheelhouse). No provider model is required. For executable tools use the `tools` extra or install the matching `wasmtime==51.0.0` wheel from the operator's offline wheelhouse. A missing or incompatible engine cannot run a tool. Hosted services retain their own deployment requirements.
 
 ## Work in steps
 

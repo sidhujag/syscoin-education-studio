@@ -140,8 +140,9 @@ class RosterTests(TestCase):
         inherited = self.member(manager)
         self.assertEqual(inherited["sector"], "community")
         self.assertEqual(inherited["region"], "India")
-        for field in ("name", "role", "interests", "personality"):
+        for field in ("name", "role"):
             self.assertTrue(inherited[field])
+        self.assertEqual((inherited["interests"],inherited["personality"]),("",""))
         worker = self.add(manager, name="   Mira    Kale ", role="Language researcher", region="Hindi speakers")
         row = self.member(worker)
         self.assertEqual((row["name"], row["role"], row["region"], row["sector"]),
@@ -271,12 +272,13 @@ class RosterTests(TestCase):
             roster.retire(self.db, "design", "New focus.", 140, replace="false")
         self.assertEqual(self.members(), before)
 
-    def test_generated_team_has_distinct_names_personalities_and_interests(self):
+    def test_generated_team_has_distinct_names_and_no_centrally_assigned_persona(self):
         manager = self.add("coordinator", "manager", role="Research manager")
         team = [self.member(self.add(manager)) for _ in range(roster.MAX_REPORTS)]
         self.assertEqual({m["role"] for m in team}, {"Research specialist"})
-        for field in ("name", "personality", "interests"):
-            self.assertEqual(len({m[field] for m in team}), len(team))
+        self.assertEqual(len({m["name"] for m in team}), len(team))
+        for field in ("personality", "interests"):
+            self.assertEqual({m[field] for m in team}, {""})
 
     def test_retirement_moves_active_reports_and_preserves_historical_links(self):
         retired = self.add("protocol")
@@ -301,8 +303,11 @@ class RosterTests(TestCase):
             self.assertEqual(after["created_at"], 135)
             for field in ("role", "region", "rank", "sector", "parent_id"):
                 self.assertEqual(before[field], after[field])
-            for field in ("id", "name", "personality", "interests"):
+            for field in ("id", "name"):
                 self.assertNotEqual(before[field], after[field])
+            for field in ("personality", "interests"):
+                self.assertEqual(after[field], "")
+                self.assertEqual(self.member(key)[field], before[field])
             self.check_tree()
 
     def test_replacing_at_full_parent_keeps_team_together(self):

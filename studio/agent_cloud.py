@@ -39,9 +39,13 @@ def _observe_mail(agent, transport):
 
 def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation):
     """Choose the order of existing checks. Only an unused turn can pass to another lane."""
-    from . import agent_peer_work, agent_placement, agent_initiative
+    from . import agent_peer_work, agent_placement, agent_initiative, agent_observation_turn
     replies, first, peer_due = cursor
-    work = _WORK[first:] + _WORK[:first] if area != "chat" else ()
+    with agent.store() as db:
+        observe=agent_observation_turn.enabled(db)
+    lanes=(*_WORK,"attention") if observe else _WORK
+    first%=len(lanes)
+    work = lanes[first:] + lanes[:first] if area != "chat" else ()
     due = bool(work and replies >= _MAIL_BURST)
     inbox = ("mail",) if mail else ()
     order = work + inbox if due else inbox + work
@@ -54,6 +58,7 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
     if repay_peer:
         order = ("peer",) + tuple(lane for lane in order if lane != "peer")
     standby = "idle"
+    lane=None
     try:
         for lane in order:
             if lane == "mail":
@@ -97,6 +102,8 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
                     if standby == "idle":
                         standby = "waiting"
                     continue
+            elif lane == "attention":
+                state=agent_observation_turn.wake(agent)
             else:
                 state = agent_initiative.idle(agent, transport=transport, distinguish_wait=True, **participation)
                 if state == "confirmed_wait":  # No new board decision was reserved.
@@ -108,8 +115,15 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
                     replies = 0
                     # An owed check is not a new round-robin selection.
                     if not (lane == "peer" and repay_peer and first != 0):
-                        first = (_WORK.index(lane) + 1) % len(_WORK)
+                        first = (lanes.index(lane) + 1) % len(lanes)
                 return "waiting" if state == "waited" else state
+        # A separately approved new-event wake can allocate private local
+        # attention even when the shared board and ordinary inbox are quiet.
+        # It does not send, infer or count as a board decision on this turn.
+        if observe and area=="chat" and standby!="held":
+            state=agent_observation_turn.wake(agent)
+            if state!="idle":
+                return state
         return standby
     except Exception:
         # A failed work check may have sent a request. Never pass that turn
@@ -118,7 +132,7 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
         if lane in work:
             replies = 0
             if not (lane == "peer" and repay_peer and first != 0):
-                first = (_WORK.index(lane) + 1) % len(_WORK)
+                first = (lanes.index(lane) + 1) % len(lanes)
         raise
     finally:
         if (replies, first, peer_due) != cursor:
@@ -203,7 +217,10 @@ class Fleet:
                 result[name] = agent.run(steps=steps, decide=decide).get("state", "idle")
                 # The shared feed is optional. Complete local work first,
                 # even if Studio is offline, then catch up between turns.
-                if mail or mail_tools:
+                from . import agent_observation_turn
+                with agent.store() as db:
+                    observe=agent_observation_turn.enabled(db,shared=True)
+                if mail or mail_tools or observe:
                     _observe_mail(agent,transport)
                 if result[name] != "idle":
                     continue

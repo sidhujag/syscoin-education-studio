@@ -60,7 +60,7 @@ def _calendar_link(summary, message, text):
     return url
 
 
-def read(credential, inbox_id, *, since=None, check=None, expected=None):
+def read(credential, inbox_id, *, since=None, check=None, expected=None, notification_only=False):
     """Read an inclusive, oldest-first batch. Never advance past an unknown gap."""
     since = mail._since(since)
     owner = identity(credential, inbox_id)
@@ -87,6 +87,10 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None):
             mail._candidate(candidates, row.get("id"), at, row)
     items = []
     for ident, (at, summary) in mail._oldest(candidates, since):
+        if notification_only:
+            # The independent shared-resource path needs delivery metadata only.
+            items.append(mail._hidden(ident, at))
+            continue
         withheld = summary is None or mail._private(summary)
         if withheld and (summary is None or not _possible_invitation(summary)):
             items.append(mail._hidden(ident, at))

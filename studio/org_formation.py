@@ -276,11 +276,11 @@ def _join(db, now, profile, row, parent):
     if key in ("", "owner", "studio") or db.execute(
             "SELECT 1 FROM org_reserved_names WHERE name_key=?", (key,)).fetchone():
         name = ""
-    alias, style, interests = roster._identity(db, row["sector"], name)
+    alias = roster._identity(db, name)
     ident = "member-" + uuid4().hex
     region = roster._label(profile["region"], "audience focus", 80)
     db.execute(roster._INSERT, (ident, parent, row["sector"], row["rank"], alias, row["role"], region,
-                                style, interests, now))
+                                "", "", now))
     db.execute("INSERT INTO org_minds(id) VALUES(?)", (ident,))
     return ident
 

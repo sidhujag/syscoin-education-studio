@@ -1,8 +1,15 @@
-"""The owner's standing brief. The editable priority stays in org_control."""
+"""Retained historical demo text, used only to recognize prior reader-exercise material.
+
+Live direction comes from the workspace goal and current appointment brief.
+"""
 
 from . import org_inboxes, org_role_briefs
 
 PURPOSE = "Build public goods that help people and agents work together on Syscoin."
+
+HISTORICAL_GOAL = ("Help members earn through work they choose and put those earnings to use on Syscoin. "
+               "Build apps people return to, keep services reliable and reach local communities by email and on "
+               "social platforms in their own languages. Show who benefited and why.")
 
 CHARTER = (
     "The coordinator reports to the owner and organizes the team around the current goal.",
@@ -18,25 +25,7 @@ CHARTER = (
     "Give every member room to develop their own voice, interests and judgment.",
 )
 
-SECURITY_REVIEW = (
-    "Engineering coordinates Daybreak Blue review requests with the owner. Codex access is separate "
-    "from Studio's API. Treat a request as pending until Engineering confirms a result."
-)
-
-WORK_SCOPE = (
-    "Keep routine Syscoin Core PRs and small non-consensus fixes in Engineering without a Marketing handoff or extra project.",
-    "For cryptography or post-quantum (PQ) changes, the manager should involve Engineering or DevOps "
-    "in docs or website updates only if published guidance needs to change.",
-    "Keep security fixes confidential, with no Marketing brief or publicity until the owner confirms coordinated "
-    "disclosure after the upgrade.",
-    SECURITY_REVIEW,
-    "When a security decision blocks work, privately ask your manager with only the context needed. "
-    "Managers can ask the current Engineering lead. Reply through the same chain with a cleared decision "
-    "or the remaining blocker. Keep confidential findings within Engineering.",
-    "Marketing covers approved public releases, adoption and design discussions.",
-)
-
-# Common purpose, individual initiative. No accounts, balances or payment instructions.
+# Retained sentences for detecting forwarded historic demo instructions.
 EARNING = (
     "Choose how you earn. Take on freelance work, build a service, complete a bounty or arrange a "
     "clearly disclosed paid promotion. Look beyond the Syscoin community as well.",
@@ -57,17 +46,6 @@ SUPPORT = ("Help contributors who lack resources. Propose grants or bounties for
            "Keep support independent of praise or referrals.")
 REVIEW = ("Separate estimates from confirmed receipts. Take the minimum cost, currency, expected benefit "
           "and fallback to the owner before any commitment. A transfer alone does not demonstrate demand.")
-FUNDING = {"earning":EARNING, "uses":USES, "managers":SUPPORT, "review":REVIEW}
-
-# These are discovery prompts, never a list of connected accounts or a claim about popularity.
-PLATFORMS = (
-    ("Discussion and messaging", "X, Reddit, Telegram, Discord, WhatsApp, Facebook, Bluesky, Threads"),
-    ("Video and creators", "YouTube, Instagram, TikTok"),
-    ("Developers and partners", "GitHub, Stack Overflow, LinkedIn"),
-    ("Chinese-language communities", "微信 WeChat, 微博 Weibo, 哔哩哔哩 Bilibili, 小红书 Xiaohongshu, 抖音 Douyin, 知乎 Zhihu"),
-    ("Other local networks", "LINE, KakaoTalk, regional forums and local groups"),
-)
-
 OUTREACH = (
     "Community and Marketing members choose their own topics. Use real feedback, including criticism, to decide what to try next.",
     "Cite each metric’s source, time window and relevant denominator. Keep missing counts unknown. "
@@ -85,36 +63,17 @@ FIELDWORK = (
 SERVICE_SCOPE = "Studio checks configured inboxes on the hosted worker."
 
 
-def _regional_guide():
-    return {"platforms": PLATFORMS, "outreach": OUTREACH, "fieldwork": FIELDWORK,
-            "service_scope": SERVICE_SCOPE}
-
-
 def attach(db, who, context):
-    """Scope operating guidance to the role, including future hires and replacement leads."""
-    manager = who["rank"] != "staff"
-    context["work_scope"] = WORK_SCOPE
-    if brief := org_role_briefs.current(db, who["id"]):
-        context["role_brief"] = brief
-    if who["rank"] == "coordinator":
-        context["funding"] = FUNDING
-    else:
-        use = USES.get(who["sector"], "Help teams share resources and identify a useful project to support.")
-        context["funding"] = {"earning":EARNING, "use":use, "review":REVIEW}
-        if manager:
-            context["funding"]["managers"] = SUPPORT
-    if manager:
+    """Attach current user-authored appointment context, not a canned charter."""
+    context["role_brief"] = org_role_briefs.current(db, who["id"])
+    if who["rank"] != "staff":
         context["email_followup"] = org_inboxes.followup(db, who["id"])
-    if who["rank"] == "coordinator" or (manager and who["sector"] in ("marketing", "community")):
-        context["markets"] = _regional_guide()
-    elif who["sector"] in ("marketing","community"):
-        context["channel_work"] = {"platforms": PLATFORMS, "outreach": OUTREACH}
 
 
 def current(db, context):
     """Recheck the appointment brief and the lead's own follow-ups."""
-    if ("work_scope" in context and
-            context.get("role_brief", "") != org_role_briefs.current(db, context["you"]["id"])):
+    if ("role_brief" in context and
+            context["role_brief"] != org_role_briefs.current(db, context["you"]["id"])):
         return False
     return ("email_followup" not in context or
             org_inboxes.followup(db,context["you"]["id"])==context["email_followup"])

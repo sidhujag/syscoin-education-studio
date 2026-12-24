@@ -223,3 +223,83 @@ class CallMemory(IsolatedAsyncioTestCase):
         with self.agent.store() as db:
             self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_private_captions'").fetchone())
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
+
+    async def test_local_attention_sources_separate_exact_call_and_meet_receipts(self):
+        from studio import agent_observation_turn as attention,agent_messages
+        grants=[]
+        for i,channel in enumerate(("Studio call","Meet")):
+            grant=self.open(channel=channel)
+            grant.dispatch()
+            sid=f"caption-session-{i}"
+            grant.settle({"session_id":sid},final=False)
+            line=dict(type="session.input_transcript.delta",event_id="same",
+                      start_ms=0,end_ms=100,delta=channel+" local caption Atlas")
+            grant.remember_captions(sid,[line])
+            with self.agent.store() as db:
+                self.assertEqual(list(agent_call_memory.pending(db,self.agent,channel)),[])
+            grant.settle({"seconds":1},final=True)
+            grants.append((grant,sid,line))
+        with self.agent.store(write=True) as db:
+            pages=list(attention._pages(db,self.agent,dict(observation_sources=["studio_calls","meet_calls"])))
+            self.assertEqual([p["source"] for p in pages],["studio_calls","meet_calls"])
+            self.assertEqual([p["items"][0]["body"]["channel"] for p in pages],["Studio call","Meet"])
+            self.assertTrue(all("ticket" not in p["items"][0]["body"] for p in pages))
+            # Discard removes actual text and a subsequent exact receipt
+            # cannot reinsert it. Retention keeps only this local source.
+            a,b=map(attention.pin,pages)
+            attention.apply(db,self.agent,a,[dict(id=a["items"][0]["id"],retain=False)])
+            attention.apply(db,self.agent,b,[dict(id=b["items"][0]["id"],retain=True)])
+            self.assertFalse(attention.origins_current(db,{digest(a):a},retained=True))
+            self.assertTrue(attention.origins_current(db,{digest(b):b},retained=True))
+            self.assertEqual(list(attention._pages(db,self.agent,dict(observation_sources=["studio_calls","meet_calls"]))),[])
+        with self.agent.store(write=True) as db:
+            # Verify the exact lower-level duplicate path; ticket settlement
+            # may separately deny later provider callbacks at the outer layer.
+            grant,sid,line=grants[0]
+            agent_call_memory.remember(db,grant._record,sid,[line],now=100,keys=())
+            self.assertEqual(db.execute("SELECT body FROM agent_private_captions WHERE ticket=?",(grant.ticket,)).fetchone()[0],"")
+            with self.assertRaises(ValueError):
+                agent_call_memory.remember(db,grant._record,sid,[dict(line,delta="changed")],now=100,keys=())
+            # A different placement cannot reopen the retained private caption.
+            db.execute("UPDATE arrival_link SET reference='different-placement'")
+            self.assertFalse(attention.origins_current(db,{digest(b):b},retained=True))
+        self.assertNotIn("local caption Atlas",str(self.f.f.sent))
+
+    async def test_live_caption_on_quiet_board_can_generate_private_scoped_lesson(self):
+        import json
+        from unittest.mock import patch
+        from studio import agent_inference,agent_models,agent_cloud
+        local="llama:observations"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=local,private=True,calls=5)
+        self.agent.prefer(local)
+        self.agent.memory(enabled=True,profile="I learn from my own calls.")
+        self.agent.continuation(dict(route=local,effort="low",steps=3,budget_micros=0,
+                                    observation_sources=["studio_calls"],observation_wake=True))
+        grant=self.open()
+        grant.dispatch()
+        grant.settle({"session_id":"quiet-call"},final=False)
+        caption=dict(type="session.input_transcript.delta",event_id="one",start_ms=0,end_ms=10,
+                     delta="For Orion releases compare the manifest.")
+        grant.remember_captions("quiet-call",[caption])
+        grant.settle({"seconds":1},final=True)
+        def decide(route,prompt,**kw):
+            body=json.loads(prompt)
+            row,=body["local_observations"]
+            self.assertEqual(row["channel"],"Studio call")
+            self.assertEqual(row["text"],caption["delta"])
+            self.assertNotIn("quiet-call",prompt)
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=row["id"],retain=True)],reflection=dict(topic="Orion releases",
+                insight="A manifest comparison helps test Orion releases.",summary="Compare manifests.",
+                importance="normal",aspect="lesson",feeling=""))),(100,20)
+        fleet=agent_cloud.Fleet(self.f.f.personal,self.f.f.key)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            self.assertEqual(fleet.tick([fixture.PARENT],peers={fixture.PARENT:self.f.f.send})[fixture.PARENT],"ready")
+            model.assert_not_called()
+            self.assertEqual(fleet.tick([fixture.PARENT],peers={fixture.PARENT:self.f.f.send})[fixture.PARENT],"completed")
+            self.assertEqual(fleet.tick([fixture.PARENT],peers={fixture.PARENT:self.f.f.send})[fixture.PARENT],"idle")
+            model.assert_called_once()
+        self.assertEqual(self.agent.reflections("Orion releases")[0]["insight"],
+                         "A manifest comparison helps test Orion releases.")
+        self.assertNotIn(caption["delta"],str(self.f.f.sent))

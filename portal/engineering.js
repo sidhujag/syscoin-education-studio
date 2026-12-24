@@ -55,8 +55,7 @@ export function engineeringPanel({api,access,notice}){
       function button(id,label,handler){
         const b=node("button","",label);b.id=id;b.onclick=handler;buttons.append(b);
       }
-      box.append(node("strong","",job.reviewable?"Ready for review":jobStatus(job)));
-      if(job.reviewable)box.append(node("small",""," · 5 checks passed"));
+      box.append(node("strong","",jobStatus(job)));
       for(const value of [job.summary||job.detail,job.review_note])if(value)box.append(node("p","",value));
       const details=node("details");
       details.append(node("summary","",job.patch?"See the patch and checks":"See run details"));

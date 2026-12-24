@@ -1300,6 +1300,26 @@ test("Viewer cannot open the engineering tab or trigger any engineering request"
   assert.deepEqual([...requests,...posts],[]);
 });
 
+for(const width of [320,1180])test("Unified work · ordinary navigation and review archive at "+width,async t=>{
+  const {p,open,user,handlers,requests,posts}=await engineering(t,{width});
+  user.briefing=true; user.conversations=true;
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  await open();
+  assert.equal(await p.locator('#nav [data-view="activity"],#nav [data-view="engineering"]').count(),0);
+  await p.click("#workspace-work");await p.waitForSelector("#work-tools");
+  for(const id of ["#task-directory","#experiments","#peers","#engineering-tab"])
+    assert.ok(await p.isVisible(id),id);
+  assert.deepEqual(requests,[]);
+  await p.click("#engineering-tab");await p.waitForSelector("#job-list button");
+  assert.match(new URL(p.url()).hash,/^#engineering$/);
+  assert.match(await p.textContent("#job-list button"),/Format the amount/);
+  await p.click("#workspace-work");await p.waitForSelector("#work-tools");
+  assert.equal(await p.locator("#activity:visible").count(),1);
+  await p.goto(new URL("/#engineering",p.url()).href);await p.waitForSelector("#job-list button");
+  assert.match(await p.textContent("#job-list button"),/Format the amount/);
+  assert.deepEqual(posts,[]);
+});
+
 test("Review opens with existing work first and never offers hosted assignment on mobile",async t=>{
   const {p,open,user,data,posts}=await engineering(t,{width:390});
   await open("/#engineering");
@@ -1377,6 +1397,9 @@ test("Patch and checks load only when opened; historical download matches exact 
   await p.click("#job-list button");
   await p.waitForSelector("#download:enabled");
   assert.deepEqual(requests.at(-1),{before:null,id:"12"});
+  // A retired hosted flag cannot present an archive as actionable work.
+  assert.equal(await p.textContent("#job-content > strong"),"demo/docs · ready");
+  assert.doesNotMatch(await p.textContent("#job-content"),/5 checks passed/);
   assert.equal(await p.textContent("#job pre"),extra.patch);
   assert.equal(await p.locator("#job pre b").count(),0);
   assert.match(await p.textContent("#job-content"),/Engineering drafts · private/);
@@ -3369,14 +3392,14 @@ test("Reconnect uses only selected BotsInbox metadata and never uploads an unrel
   assert.equal(await p.inputValue("#compute-key"),"");
   assert.equal(posts.length,1);
 });
-test("A local token file can only reconnect a selected set of existing inboxes",async t=>{
+test("A token file with a reconnect selection only reconnects the selected existing inboxes",async t=>{
   const {p,posts,handlers,code:key}=await resourcesPage(t,{width:320});
   const original=handlers.resource;
   handlers.resource=data=>({...original(data),reconnected:JSON.parse(data.reconnect).length});
   const rows=[{member_id:"eng",name:"Sam",account_id:"one",address:"sam@botsinbox.com"}];
   const choose=(selector,name,text)=>p.setInputFiles(selector,{name,mimeType:"text/plain",buffer:Buffer.from(text)});
   await p.selectOption("#provider","botsinbox");
-  assert.equal(await p.isVisible("#inbox-token"),false);
+  assert.equal(await p.isVisible("#inbox-token"),true);
   await choose("#inbox-file","links.json",JSON.stringify(rows));
   await choose("#inbox-token","notes.txt",key);
   await p.click("#compute-save");
@@ -3389,6 +3412,78 @@ test("A local token file can only reconnect a selected set of existing inboxes",
   assert.equal(posts.length,1);
   for(const id of ["inbox-token","inbox-file","compute-key"])assert.equal(await p.inputValue("#"+id),"");
   assert.equal((await p.textContent("body")).includes(key),false);
+});
+test("Provider token files use the selected key-save scope without reconnect or reveal",async t=>{
+  const {p,posts,handlers,inventory,code}=await resourcesPage(t,{width:320});
+  const original=handlers.resource;
+  handlers.resource=data=>{
+    inventory.providers[data.slot]??={revision:0,configured:false};
+    return original(data);
+  };
+  for(const provider of ["agentmail","botsinbox","runpod","clore"]){
+    const mail=["agentmail","botsinbox"].includes(provider);
+    const count=posts.length;
+    await p.selectOption("#provider",provider);
+    if(mail)await p.selectOption("#mail-member","coordinator");
+    assert.ok(await p.isVisible("#inbox-token"));
+    assert.equal(await p.inputValue("#inbox-file"),"");
+    await p.setInputFiles("#inbox-token",{name:"synthetic.token",mimeType:"text/plain",buffer:Buffer.from(code+"\n")});
+    assert.equal(posts.length,count);
+    for(const id of ["provider","mail-member","compute-key","compute-show","compute-check","resource-refresh"])
+      assert.ok(await p.isDisabled("#"+id),id);
+    assert.equal(await p.inputValue("#compute-key"),"");
+    assert.equal((await p.textContent("body")).includes(code),false);
+    await p.click("#compute-save");
+    await p.waitForSelector("#resource-status:has-text('Key saved.')");
+    assert.equal(posts.length,count+1);
+    assert.deepEqual(posts[count],{op:"resource",body:{action:"save",slot:provider+(mail?":coordinator":""),revision:0,value:code}});
+    for(const id of ["inbox-token","inbox-file","compute-key"])assert.equal(await p.inputValue("#"+id),"");
+    assert.equal(await p.textContent("#compute-secret"),"");
+    assert.equal((await p.textContent("body")).includes(code),false);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  }
+});
+test("A token-only key save is canceled if the selected member retires during the file read",async t=>{
+  const {p,posts,handlers,code}=await resourcesPage(t,{width:320});
+  await p.selectOption("#provider","agentmail");
+  await p.selectOption("#mail-member","dev-1");
+  await p.setInputFiles("#inbox-token",{name:"demo.token",mimeType:"text/plain",buffer:Buffer.from(code)});
+  await p.evaluate(()=>{
+    const read=File.prototype.text;
+    File.prototype.text=async function(){
+      if(this.name==="demo.token")await new Promise(resolve=>window.completeRead=resolve);
+      return read.call(this);
+    };
+  });
+  await p.click("#compute-save");
+  await p.waitForFunction(()=>!!window.completeRead);
+  const before=handlers.snapshot();
+  handlers.snapshot=()=>({...before,version:8,members:before.members.filter(m=>m.id!=="dev-1")});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#provider-help:has-text('left')");
+  await p.evaluate(()=>window.completeRead());
+  await p.waitForSelector("#resource-status:has-text('Nothing was sent')");
+  assert.equal(posts.length,0);
+  assert.equal(await p.inputValue("#inbox-token"),"");
+});
+test("An unreadable provider token or lost key receipt cannot be retried implicitly",async t=>{
+  const {p,posts,handlers,code}=await resourcesPage(t,{width:320});
+  const original=handlers.resource;
+  handlers.resource=data=>{original(data);return "drop";};
+  await p.selectOption("#provider","agentmail");
+  await p.setInputFiles("#inbox-token",{name:"unsafe.token",mimeType:"text/plain",buffer:Buffer.from("a private note")});
+  await p.click("#compute-save");
+  await p.waitForSelector("#resource-status:has-text('.token file')");
+  assert.equal(posts.length,0);
+  await p.setInputFiles("#inbox-token",{name:"demo.token",mimeType:"text/plain",buffer:Buffer.from(code)});
+  await p.click("#compute-save");
+  await p.waitForSelector("#resource-status:has-text('No confirmation')");
+  assert.equal(posts.length,1);
+  await p.click("#resource-refresh");
+  await p.waitForSelector("#provider-state:has-text('Saved')");
+  assert.equal(posts.length,1);
+  assert.equal(await p.inputValue("#inbox-token"),"");
+  assert.ok(await p.isDisabled("#compute-save"));
 });
 test("Lost reconnect receipt checks the saved scope without resending or granting provisioning",async t=>{
   const {p,posts,handlers,code}=await resourcesPage(t,{width:320});
@@ -11252,6 +11347,21 @@ for(const width of [320,1180]){
   });
 }
 
+for(const width of [320,1180])test("Unified work · Chats reaches the same Work route and guards drafts at "+width,async t=>{
+  const {p,start,channel,rail,posts}=await chatDesk(t,width);
+  await start();await p.click(channel);await p.waitForSelector("#messages article");
+  await p.fill("#draft","Keep this draft");await rail();
+  p.once("dialog",d=>d.dismiss());await p.click("#rail-history");
+  assert.equal(await p.inputValue("#draft"),"Keep this draft");
+  await rail();p.once("dialog",d=>d.accept());await p.click("#rail-history");
+  await p.waitForSelector("#activity:visible");
+  assert.equal(new URL(p.url()).hash,"#activity");
+  assert.ok(await p.isVisible("#workspace-work[aria-current=page]"));
+  await p.waitForSelector("#conversations button");
+  assert.match(await p.textContent("#conversations"),/Archived planning/);
+  assert.deepEqual(posts,[]);
+});
+
 test("Owner chats · no owner desk is exposed without the session flag",async t=>{
   const {p,open,reads,user}=await portal(t);
   user.briefing=true;
@@ -12641,8 +12751,8 @@ for(const width of [320,390,860,1320]){
     const {p,open,channel,aster,posts}=await chatDesk(t,width);
     await open();
     for(const [view,label] of [["team","Team"],["activity","Work"],["settings","Settings"]]){
-      if(view!=="team")await p.click('#nav [data-view="'+view+'"]');
-      const tab='#nav [data-view="'+view+'"][aria-current=page]';
+      if(view!=="team")await p.click('[data-view="'+view+'"]');
+      const tab='[data-view="'+view+'"][aria-current=page]';
       await p.waitForSelector(tab);
       const hash=new URL(p.url()).hash,back="Back to "+label;
       await p.click("#show-chats");await p.waitForSelector(channel);
@@ -12937,7 +13047,11 @@ test("Work shell · polling preserves the focused conversation when the list cha
   threads=[next,first];
   await p.clock.fastForward(5200);
   await p.waitForSelector("#conversations button:nth-child(2)");
-  assert.deepEqual(await pos(),before);
+  const after=await pos();
+  assert.equal(after[0],true);
+  // Scroll offsets are quantized to device pixels; preserve the reading
+  // position to within one rounded CSS pixel after the row moves.
+  assert.ok(Math.abs(after[1]-before[1])<=1,JSON.stringify({before,after}));
   assert.ok(!await p.isVisible('#activity[aria-busy=true]'));
 });
 
@@ -13787,15 +13901,22 @@ test("Delivery notices · keyboard dismissal reveals the next warning on a short
   await p.waitForSelector("#alert:not([data-offline]) .dismiss-notice");
   await nextLayout();
   assert.match(await visible(),/Alexandria Konstantinopoulos/);
+  const checkTarget=id=>p.waitForFunction(id=>{
+    const b=document.activeElement,rect=b.getBoundingClientRect();
+    const panel=document.querySelector("#alert").getBoundingClientRect();
+    return b.id===id&&rect.top>=panel.bottom+5&&rect.bottom<=innerHeight-5
+      &&document.elementFromPoint(rect.left+rect.width/2,rect.top+2)===b;
+  },id,{timeout:1500});
+  // The secondary Work action precedes Message coordinator in the
+  // workspace. Both must remain visible and reachable in keyboard order.
   await p.keyboard.press("Tab");
   for(const [width,height] of [[320,432],[390,560],[390,740],[740,390]]){
     await p.setViewportSize({width,height});
-    await p.waitForFunction(()=>{
-      const b=document.activeElement,rect=b.getBoundingClientRect();
-      const panel=document.querySelector("#alert").getBoundingClientRect();
-      return b.id==="ask-aster"&&rect.top>=panel.bottom+5&&rect.bottom<=innerHeight-5
-        &&document.elementFromPoint(rect.left+rect.width/2,rect.top+2)===b;
-    },null,{timeout:1500});
+    await checkTarget("workspace-work");
+    await p.keyboard.press("Tab");
+    await checkTarget("ask-aster");
+    await p.keyboard.press("Shift+Tab");
+    await checkTarget("workspace-work");
   }
   await p.keyboard.press("Shift+Tab");
   assert.match(await visible(),/Alexandria Konstantinopoulos/);

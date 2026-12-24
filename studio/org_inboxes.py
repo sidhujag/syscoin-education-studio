@@ -86,7 +86,7 @@ def request(db, ident, slot, now):
                (ident,now,slot,now))
 
 
-def _read(credentials, row, *, check=None):
+def _read(credentials, row, *, check=None, notification_only=False):
     provider = row["provider"]
     if row["channel"]=="email" and ":" in provider and provider.partition(":")[2]!=row["member_id"]:
         raise Conflict("This inbox belongs to a different member.")
@@ -94,8 +94,10 @@ def _read(credentials, row, *, check=None):
     if row["channel"] == "email":
         if check:
             check()
-        data = _PROVIDERS[provider_name(provider)].read(token,row["account_id"],since=row["cursor"],
-                                         check=check,expected=row["handle"])
+        adapter = provider_name(provider)
+        options = {"notification_only": True} if notification_only else {}
+        data = _PROVIDERS[adapter].read(token,row["account_id"],since=row["cursor"],
+                                         check=check,expected=row["handle"],**options)
     else:
         data = org_social.read(provider,token,since=max(0,row["cursor"]-1))
     if data["account_id"] != row["account_id"] or data["handle"].casefold()!=row["handle"].casefold():
@@ -309,7 +311,7 @@ def _automatic_read(db, now, providers, only=None):
         {idle} ORDER BY a.next_at,a.rowid LIMIT 1""",dict(now=now,providers=providers,only=only)).fetchone()
 
 
-def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=None, stopping=None, authorized=None, only=None):
+def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=None, stopping=None, authorized=None, only=None, notification_only=False):
     """One provider read, outside the transaction. A stale receipt cannot change the member."""
     now = int(clock())
     from .org_store import compact
@@ -364,7 +366,12 @@ def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=No
                 raise ValueError("Inbox check expired.")
     wait = 600
     try:
-        items = _read(credentials,row,check=check)
+        options = {"notification_only": True} if notification_only else {}
+        items = _read(credentials,row,check=check,**options)
+        if notification_only:
+            # Independent receive-only providers expose metadata, not private
+            # bodies, sender identities, excerpts or invitation URLs.
+            items = [dict(id=it["id"],at=it["at"],source=it.get("source"),redacted=True) for it in items]
     except (ValueError, OSError, org_social.SocialError, KeyError, TypeError) as exc:
         items = None
         wait = max(wait, min(86400, getattr(exc,"retry_after",0) or 0))

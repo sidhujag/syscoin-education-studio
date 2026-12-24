@@ -47,7 +47,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     if(warning)blocked(warning);
   }
   function labelExit(button,resume=false){
-    const tab=document.querySelector("#nav [aria-current=page]");
+    const tab=document.querySelector("[data-view][aria-current=page]");
     const label=resume?"Resume chat":tab?"Back to "+tab.firstChild.textContent.trim():"Close chats";
     if(button.title===label)return;
     button.title=button.ariaLabel=label;

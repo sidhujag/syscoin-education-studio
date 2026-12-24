@@ -358,3 +358,143 @@ class Attention(TestCase):
                 self.assertIn("api key: b",db.execute("SELECT payload FROM arrival_observations WHERE event=?",(ids[1],)).fetchone()[0])
         oversized=dict(id=100,kind="message",thread="dm",sender="owner",name="Owner",title="Large",text="A"*9000)
         self.assertEqual(attention._body(oversized),dict(id=100,withheld=True))
+
+    def test_new_event_independent_idle_wake_and_private_lesson(self):
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
+            observation_sources=["studio_chat"],observation_wake=True))
+        self.agent.memory(enabled=True,profile="I learn from attributable observations.")
+        key=self.f.dm("When testing the Atlas artifact use its checksum, not the version.")
+        # Catch-up and local wake do not require automatic replies or a board decision.
+        self.assertEqual(self.wake(),"ready")  # No board approval or model dispatch.
+        self.model.assert_not_called()
+        def reflect(route,prompt,**kw):
+            packet=json.loads(prompt)
+            self.assertEqual([item["id"] for item in packet["local_observations"]],[key])
+            self.assertIn("reflection",kw["schema"]["properties"])
+            reflection=dict(topic="Atlas artifact",insight="Compare the checksum when verifying Atlas artifacts.",
+                            summary="Verify Atlas checksum.",importance="normal",aspect="lesson",feeling="")
+            return self.choice("answer","Local consideration complete.",consider=[dict(id=key,retain=True)],
+                                reflection=reflection)
+        self.model.side_effect=reflect
+        self.agent=Agent(self.agent.path)
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.agent.observations()["pending"],0)
+        reflections=self.agent.reflections("Atlas artifact")
+        self.assertEqual(len(reflections),1)
+        self.assertEqual(reflections[0]["insight"],"Compare the checksum when verifying Atlas artifacts.")
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.model.call_count,1)
+        # Portable exports omit the private lesson and actual observation.
+        with TemporaryDirectory() as folder:
+            archive=Path(folder)/"export"
+            self.agent.export(archive)
+            self.assertNotIn("Atlas artifact",archive.read_text())
+            self.assertNotIn("checksum",archive.read_text())
+        # Local deletion removes the source and excludes the derived lesson.
+        self.agent.consume_observations([key],retain=False)
+        self.assertEqual(self.agent.reflections("Atlas artifact"),[])
+        self.assertEqual(self.wake(),"idle")
+
+    def test_typed_callback_private_awareness_and_unauthorized_other_placement(self):
+        from studio import agent_chat as chat,agent_arrival,agent_observation_turn as attention
+        receiver=chat.Client(self.agent,self.f.team.exchange)
+        responder=chat.Client(self.f.team.agent,self.f.team.exchange)
+        room=receiver.create("Build evidence",operation="room")["group_id"]
+        contact=next(c for c in receiver.contacts()["items"] if c["id"]=="coordinator")
+        invite=receiver.invite(receiver.get(room),contact,operation="join")
+        offer=next(c for c in responder.invitations()["items"] if c["id"]==invite["invitation"])
+        responder.accept(offer,operation="join-accept")
+        card=dict(title="Build readiness",text="Supply routine test status.",data={},
+                  receiver=self.f.actor,expires=self.f.team.now+3600,
+                  actions=[dict(id="status",label="Send status",inputSchema=dict(type="object",
+                      properties={"status":dict(type="string",title="Status",maxLength=80)},
+                      required=["status"],additionalProperties=False))])
+        key=receiver.interactive(receiver.get(room),card,operation="status-card")["event_id"]
+        result=responder.respond(responder.card(key),"status",dict(status="Artifact Atlas checked"),operation="result")
+        self.catch()
+        signed=[o for o in self.agent.observations()["items"] if o.get("coordination",{}).get("type")=="card.response"]
+        self.assertEqual(len(signed),1)
+        event=signed[0]
+        self.assertEqual(attention._body(event),dict(id=event["id"],withheld=True))
+        self.assertEqual(attention._body(event,"studio_callbacks")["coordination"]["facts"]["values"],
+                         {"status":"Artifact Atlas checked"})
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
+            observation_sources=["studio_callbacks"],observation_wake=True))
+        self.assertEqual(self.wake(),"ready")
+        def decide(route,prompt,**kw):
+            packet=json.loads(prompt)
+            row,=packet["local_observations"]
+            self.assertEqual(row["coordination"]["facts"],dict(button="status",values={"status":"Artifact Atlas checked"}))
+            return self.choice("answer","Local consideration complete.",consider=[dict(id=row["id"],retain=True)])
+        self.model.side_effect=decide
+        self.agent=Agent(self.agent.path)
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.model.call_count,1)
+        # The sender never receives its own private callback in its feed,
+        # and another placement cannot acquire the author-bound event.
+        self.assertFalse(any(o.get("coordination",{}).get("type")=="card.response" for page in
+            [agent_messages.events(self.f.team.agent,self.f.team.exchange,after=0)] for o in page["events"]))
+        self.assertFalse(any(packet["action"] in ("deliver","post") and "Artifact Atlas checked" in str(packet)
+                             for packet in self.f.team.sent))
+        # A callback containing unsafe free text is a marker, not a model input.
+        unsafe=dict(event,coordination=dict(event["coordination"],facts=dict(button="status",values={"status":"password: S3cret"})))
+        self.assertEqual(attention._body(unsafe,"studio_callbacks"),dict(id=event["id"],withheld=True))
+
+    def test_wake_approval_does_not_widen_on_legacy_or_revoked_grant(self):
+        key=self.f.dm("One event exists.")
+        self.catch()
+        self.assertEqual(self.wake(),"idle")
+        self.model.assert_not_called()
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
+            observation_sources=["studio_chat"],observation_wake=True))
+        self.assertEqual(self.wake(),"ready")
+        self.agent.continuation(False)
+        self.assertEqual(self.wake(),"idle")
+        self.model.assert_not_called()
+
+
+    def test_attention_lane_not_starved_by_busy_shared_board(self):
+        from studio import agent_anam_provision,agent_peer_work,agent_placement
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
+            observation_sources=["studio_chat"],observation_wake=True))
+        self.f.dm("A new local observation.")
+        self.catch()
+        names=[]
+        def lane(name):
+            def run(*args,**kwargs):
+                names.append(name)
+                return "ready"
+            return run
+        with patch.object(agent_anam_provision,"coordinator",return_value="idle"), \
+             patch.object(agent_peer_work,"advance",side_effect=lane("peer")), \
+             patch.object(agent_placement,"idle",side_effect=lane("placement")), \
+             patch.object(agent_initiative,"idle",side_effect=lane("initiative")):
+            for _ in range(4):
+                with self.agent.store() as db:
+                    cursor=agent_cloud._cursor(db)
+                self.assertEqual(agent_cloud._studio_turn(self.agent,cursor,self.f.team.exchange,None),"ready")
+        self.assertEqual(names,["peer","placement","initiative"])
+        self.model.assert_not_called()
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()[0],1)
+
+    def test_wake_stays_idle_after_exhausted_daily_calls(self):
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=ROUTE,private=True,calls=1,payer="own")
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=2,budget_micros=0,
+            observation_sources=["studio_chat"],observation_wake=True))
+        self.f.dm("First event.")
+        self.catch()
+        self.model.side_effect=self.model_answer
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.model.call_count,1)
+        self.f.dm("Second event.")
+        self.catch()
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.model.call_count,1)
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_goal_loops").fetchone()[0],1)

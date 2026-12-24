@@ -5,8 +5,8 @@ INTERACTIVE_BODY = "Shared an interactive message."
 
 
 class Client(agent_arrival.Connection):
-    def __init__(self,agent,transport):
-        super().__init__(agent,transport,require_placement=True)
+    def __init__(self,agent,transport,*,before_dispatch=None):
+        super().__init__(agent,transport,require_placement=True,before_dispatch=before_dispatch)
 
     def _call(self,action,**fields):
         return self._exchange("chat",dict(action=action,**fields))

@@ -38,6 +38,27 @@ class HistoricalEngineering(PriorEngineering):
         self.assertEqual(restored["patch"],PATCH)
         self.assertFalse(restored["reviewable"])
 
+    def test_automatic_archive_has_no_dismiss_action_and_keeps_recorded_closure(self):
+        self.job(state="failed")
+        with store.database(self.path,write=True) as db:
+            db.execute("""INSERT INTO org_improve_jobs(job_id, case_id, grant_revision, issue, created_at)
+                          VALUES(1,1,1,'prior improvement',?)""", (self.now,))
+            db.execute("UPDATE org_coding SET head='' WHERE id=1")
+        with patch("studio.cloud_snapshot.REPO", REPO):
+            active,=cloud_engineering.read(self.service)["jobs"]
+            self.assertFalse(active["dismissible"])
+            self.assertFalse(active["closed"])
+            with store.database(self.path,write=True) as db:
+                db.execute("""INSERT INTO org_case_history(case_id,revision,operation,note,evidence,at,
+                              lead_id,status,request_id,details)
+                              VALUES(1,1,'close_improvement','','{}',?,'engineering','unanswered','closed','{}')""",
+                           (self.now,))
+            archive,=cloud_engineering.read(self.service)["jobs"]
+            self.assertTrue(archive["closed"])
+            self.assertFalse(archive["dismissible"])
+            self.assertFalse(archive["current"])
+            self.assertEqual(archive["detail"],"Closed without approving a change.")
+
     def test_cursor_remains_stable_after_new_jobs(self):
         for key in range(1,14): self.job(key)
         page=cloud_engineering.read(self.service)

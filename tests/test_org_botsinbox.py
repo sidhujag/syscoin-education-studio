@@ -230,3 +230,16 @@ class BotsInboxTests(MailFixture):
             with self.assertRaisesRegex(bots.MailError, "incomplete"):
                 bots.read(KEY, "box-1", since=AT)
         self.assertEqual(len(self.calls), 4)
+
+    def test_receive_metadata_only_does_not_fetch_message_details(self):
+        first = incoming("only-metadata", subject="private subject", body_text="private body")
+        self.replies.extend([LIST, {"messages": [first]}])
+        result = bots.read(KEY, "box-1", notification_only=True)
+        self.assertEqual(len(result["items"]), 1)
+        item = result["items"][0]
+        self.assertTrue(item["redacted"])
+        self.assertNotIn("private subject", str(item))
+        self.assertNotIn("private body", str(item))
+        self.assertNotIn(first["from_addr"], str(item))
+        self.assertEqual(len(self.calls), 2)
+        self.assertTrue(self.calls[1][1].split("?")[0].endswith("/messages"))

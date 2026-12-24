@@ -102,11 +102,11 @@ class VoiceLanguage(TestCase):
                     guide=profile["instructions"]
                     self.assertIn("ask the speaker to repeat just that part", " ".join(guide.split()))
                     self.assertNotIn("Spanish by default",guide)
-                    self.assertIn("open in English",guide)
-                    self.assertIn("Switch immediately",guide)
-                    self.assertIn("When speaking Spanish",guide)
-                    self.assertIn("Latin American",guide)
-                    self.assertIn("Spain",guide)
+                    self.assertIn("own available language preference",guide)
+                    self.assertIn("Adapt to the language",guide)
+                    for forced in ("open in English", "Latin American", "Spain"):
+                        self.assertNotIn(forced,guide)
+                    self.assertNotIn("immediately in English",str(profile["input"]))
                     self.assertIn("interpret",guide)
                     self.assertIn("current speaker",profile["delegation"]["responses"]["instructions"])
                     self.assertNotIn("última conversación",str(profile))

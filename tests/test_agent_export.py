@@ -1,5 +1,6 @@
 """Exercise the worker template outside the checkout. No Docker daemon or model."""
 import ast
+from importlib.metadata import PackageNotFoundError, version
 import json
 from pathlib import Path
 import re
@@ -8,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 from textwrap import dedent
 from unittest import TestCase
+from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,15 +105,21 @@ class Export(TestCase):
         self.command(*agent, "memory", "--disable")
         self.command(*agent, "reflections")
 
-    def test_appearance_sdk_does_not_load_reference_worker(self):
+    def sdk_only(self, artifact):
         deps = [p for p in sys.path if p and not (Path(p) / "studio").exists()]
         self.command(sys.executable, "-IB", "-c", dedent("""
             import sys
             from pathlib import Path
-            sys.path.insert(0, str(Path.cwd()))
-            sys.path.extend(sys.argv[1:])
+            artifact = Path(sys.argv[1])
+            sys.path.insert(0, str(artifact))
+            sys.path.extend(sys.argv[2:])
             from studio import sdk
-            client = sdk.Client.create(Path('independent.db'), None)
+            assert Path(sdk.__file__).parent.samefile(artifact / "studio")
+            path = Path('independent.db')
+            client = sdk.Client.create(path, None)
+            assert client.identity == sdk.Client(path, None).identity
+            with client.store() as db:
+                assert {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")} == {'person', 'arrival_link'}
             api = client.appearances
             assert api.agent is client
             forbidden = {'studio.' + name for name in (
@@ -119,7 +127,32 @@ class Export(TestCase):
                 'agent_models', 'agent_wasm', 'agent_placement', 'agent_memory')}
             assert not forbidden.intersection(sys.modules)
             assert not any(name.startswith(('studio.org_', 'studio.cloud')) for name in sys.modules)
-        """), *deps)
+        """), artifact, *deps)
+
+    def test_appearance_sdk_does_not_load_reference_worker(self):
+        self.sdk_only(self.worker)
+
+    def test_exported_wheel_is_the_independent_distribution(self):
+        # Run this release-artifact check in a prepared package-build environment.
+        # Runtime-only production images deliberately do not contain setuptools.
+        try:
+            if int(version("setuptools").split(".")[0]) < 77:
+                self.skipTest("Build the distribution with setuptools 77 or newer.")
+            version("pip")
+        except PackageNotFoundError:
+            self.skipTest("Use a prepared package-build environment.")
+        wheels, install = self.home / "wheels", self.home / "install"
+        self.command(sys.executable, "-IB", "-m", "pip", "wheel", "--no-index", "--no-deps",
+                     "--no-build-isolation", "--wheel-dir", wheels, self.worker)
+        wheel, = wheels.glob("syscoin_studio_agent-*.whl")
+        expected = {str(p.relative_to(self.worker)): p.read_bytes()
+                    for p in (self.worker / "studio").iterdir() if p.is_file()}
+        with ZipFile(wheel) as archive:
+            packaged = {name: archive.read(name) for name in archive.namelist() if name.startswith("studio/")}
+            self.assertEqual(packaged, expected)
+        self.command(sys.executable, "-IB", "-m", "pip", "install", "--no-index", "--no-deps",
+                     "--target", install, wheel)
+        self.sdk_only(install)
 
     def test_import_all_and_poll_in_isolation(self):
         # Preserve installed extras such as cryptography while keeping this checkout off sys.path.

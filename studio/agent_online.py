@@ -17,6 +17,18 @@ def _members(fleet, args, slots, host):
     eligible = {name: None for name in slots if name not in args.pending and
                 (args.mail or args.mail_tools or args.participate != 0 or getattr(args, "live_route", None) or
                  host and name == host.parent)}
+    from . import agent_observation_turn
+    # An explicit shared observation-wake grant makes a text-only listener
+    # useful even if automatic semantic replies or voluntary work stay off.
+    for name in slots:
+        if name not in eligible and name not in args.pending:
+            try:
+                agent=Agent(fleet.slot(name))
+                with agent.store() as db:
+                    if agent_observation_turn.enabled(db,shared=True):
+                        eligible[name]=None
+            except (OSError,ValueError,agent_cloud.StoreError):
+                continue
     if host:
         from . import agent_hiring as team
         parent = Agent(fleet.slot(host.parent))
@@ -59,13 +71,16 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
         from . import agent_host
         agent_host.serve(fleet, host, wake=area == "work")
     answer = None
+    from . import agent_observation_turn
+    with agent.store() as db:
+        observation_wake=agent_observation_turn.enabled(db,shared=True)
+    if (mail and area=="all") or (observation_wake and area in ("all","chat")):
+        agent_cloud._observe_mail(agent,transport)
     if mail:
         # Startup and reconnect issue an "all" hint. Periodic worker sweeps
         # also catch up while ordinary actionable messages are processed.
         # Chat wakes retain their existing fast signed inbox; its current
         # deliveries are copied before reply, independent of event replay.
-        if area == "all":
-            agent_cloud._observe_mail(agent,transport)
         pushed = None
         if links and area in ("chat", "all"):
             pushed = links.take_mail(name, agent)

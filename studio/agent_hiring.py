@@ -42,6 +42,7 @@ class Settings:
     oversee_participation: bool = False
     self_start: bool = False
     voice_socket: bool = False
+    continuation: dict | None = None
 
 
 def _grant(item):
@@ -94,7 +95,7 @@ def config(path):
         raise ValueError(_HELD)
     required = {"parent", "studio", "max_agents"}
     optional = {"mode", "grants", "memory", "participate", "allow_paid_participation", "live_route", "self_start",
-                "oversee_participation", "label", "audience", "resources", "owner_resources", "voice", "voice_socket"}
+                "oversee_participation", "label", "audience", "resources", "owner_resources", "voice", "voice_socket", "continuation"}
     mode = data.get("mode", "email")
     if mode == "email":
         required.update(("sender", "key_env"))
@@ -127,6 +128,34 @@ def config(path):
     elif type(participation) is not int or not 0 <= participation <= 5000:
         raise ValueError(_HELD)
     cfg = Settings(**data)
+    # The same local standing allowance used by ordinary workers can be
+    # supplied with the host's one reviewed onboarding profile. It grants no
+    # model, payer or action outside the already approved routes.
+    if "continuation" in data:
+        from . import agent_iterative as loop, agent_observation_turn as attention
+        from .agent_models import capabilities
+        spec=cfg.continuation
+        required={"route","effort","steps","budget_micros"}
+        if (not isinstance(spec,dict) or not required<=set(spec)<=required|{"owned_actions","public_actions","studio_actions","observation_sources","observation_wake"}
+                or not isinstance(spec["route"],str) or not isinstance(spec["effort"],str)
+                or type(spec["steps"]) is not int or not 1<=spec["steps"]<=loop._MAX_STEPS
+                or type(spec["budget_micros"]) is not int or not 0<=spec["budget_micros"]<=loop._MAX_MONEY):
+            raise ValueError(_HELD)
+        route=next((g for g in cfg.grants if g["route"]==spec["route"]),None)
+        if (not route or spec["effort"] and spec["effort"] not in route.get("efforts",capabilities(spec["route"])["efforts"])
+                or "key_env" in route and not spec["budget_micros"]):
+            raise ValueError(_HELD)
+        from . import agent_owned_actions, agent_public_scope, agent_studio_turn
+        for key,allowed in (("owned_actions",agent_owned_actions.ACTIONS),("public_actions",agent_public_scope.ACTIONS)):
+            values=spec.get(key,[])
+            if (type(values) is not list or any(type(v) is not str or v not in allowed for v in values)
+                    or len(set(values))!=len(values)):
+                raise ValueError(_HELD)
+        if not agent_public_scope.compatible(spec.get("public_actions",[]),spec.get("owned_actions",[])):
+            raise ValueError(_HELD)
+        attention.sources(spec)
+        attention.wake_enabled(spec)
+        agent_studio_turn.capabilities(spec)
     if cfg.live_route != "":
         from .agent_models import capabilities
         if not cfg.voice or capabilities(cfg.live_route)["provider"] != "openai":
@@ -148,6 +177,8 @@ def config(path):
 def _terms(cfg):
     # Changing capacity never rearms a child or releases an older reservation.
     approval = asdict(cfg)
+    if cfg.continuation is None:
+        approval.pop("continuation")  # Existing reservations retain their exact approval.
     # Voice and self-introduction are separate approvals pinned at reservation.
     for key in ("max_agents", "label", "audience", "voice", "live_route", "self_start", "voice_socket"):
         del approval[key]
@@ -594,6 +625,9 @@ def _start(child, cfg, row):
             if cfg.memory:
                 agent_memory.configure(db, enabled=True, profile=_profile(db, row))
             _install(db,child,cfg,row)
+        if cfg.continuation is not None:
+            from . import agent_iterative
+            agent_iterative.standing_settings(db,child.actor,cfg.continuation)
         if (row["voice"] and dict(row).get("live_route", "") == cfg.live_route
                 and bool(dict(row).get("voice_socket")) == cfg.voice_socket
                 and (stamp := _voice_stamp(db, child, cfg))):

@@ -10,9 +10,9 @@ from .client_dialogue import TextLengthError, clean, integer
 from .text_rules import CONTROLS, INLINE_SECRET
 
 
-DEFAULT_GOAL = ("Help members earn through work they choose and put those earnings to use on Syscoin. "
-            "Build apps people return to, keep services reliable and reach local communities by email and on "
-            "social platforms in their own languages. Show who benefited and why.")
+# The owner can replace this neutral starting point through shared work.
+# Existing workspace goals are durable owner direction, never rewritten here.
+DEFAULT_GOAL = "Choose a shared objective and work together to achieve it."
 DAY = 86400
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_control(

@@ -131,6 +131,20 @@ For paid inference, use an [operator pool](agent-postgres.md) already defined on
 * Multiple distinct `openai:`, `anthropic:` and `llama:` routes are supported. The first is the starting preference. Subsequent decisions can use measured results. The agent's grants share that agent's payer history. A common pool does not impose a combined limit across agents.
 * Paid mail replies can use an approved private grant. Paid volunteering also requires `allow_paid_participation` and finite or ongoing participation. Neither paid volunteering nor oversight is on by default.
 
+For a reference worker, the same reviewed onboarding profile can also include its standing private continuation allowance. Install it once after placement, not every poll. For the local grant in the first example:
+
+```json
+{
+  "continuation": {
+    "route": "llama:local", "effort": "low", "steps": 6, "budget_micros": 0,
+    "observation_sources": ["studio_chat", "studio_callbacks", "studio_calls", "meet_calls"],
+    "observation_wake": true
+  }
+}
+```
+
+Its route must be one of the profile's approved structured model grants. A paid route needs a finite positive per-goal ceiling as well as its existing operator-approved billing grant. Source names may be omitted or narrowed. The agent decides what to retain and can defer all observations. The explicit wake has no authority to publish, run a tool, start a provider session or spend beyond its existing grants. An operator's later disable or edit survives restarts; adding this profile does not rearm earlier reservations. Independent non-template agents remain entirely free to use their own model/scheduler.
+
 ## Optional capabilities for new workers
 
 Each of these options defaults to false.

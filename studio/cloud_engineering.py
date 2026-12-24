@@ -1,4 +1,4 @@
-"""Owner-only hosted assignments. No browser-supplied checkout or runner."""
+"""Read-only owner archive of previously hosted assignments."""
 
 from hashlib import sha256
 import json
@@ -9,8 +9,6 @@ from .org_store import Conflict
 
 
 _PAGE = 12
-_CANCEL = ("queued", "working", "testing")
-_REASSIGN = ("failed", "cancelled", "revision_requested", "stale")
 
 
 def _repositories(db):
@@ -19,7 +17,7 @@ def _repositories(db):
             if cloud_source.allowed(r)]
 
 
-def _state(service, db):
+def _state(db):
     return dict(ready=False,reason="Historical hosted assignments. New work belongs to independent agents.",
                 repositories=_repositories(db))
 
@@ -68,14 +66,12 @@ def _job(db, row, repositories, *, detail=False):
     from . import cloud_snapshot,org_improve
     latest = bool(row["latest"])
     status = row["status"]
-    cancellable = False
     historical=_pin(row) not in repositories
     automatic=bool(row["improvement"] and row["repo"]==cloud_snapshot.REPO)
     if historical and not automatic:
-        # An outstanding assignment must remain cancellable during a pin
-        # change. Only the status and opaque IDs survive in the response.
+        # Only status and opaque IDs survive an ordinary archived pin change.
         return dict(id=row["id"], case_id=row["case_id"], revision=row["revision"], status=status,
-                    updated_at=row["updated_at"], historical=True, current=False, cancellable=cancellable,
+                    updated_at=row["updated_at"], historical=True, current=False, cancellable=False,
                     reviewable=False, reassignable=False, title="Repository registration changed",
                     detail="Restore the original approved commit in CLOUD_REPOSITORIES and restart the worker to see this job.",
                     repo="", base="", registration="", head="", engineer="", calls=row["calls"],
@@ -83,13 +79,10 @@ def _job(db, row, repositories, *, detail=False):
     valid = latest and not historical and org_coding.applicable(db, row)
     item = {k: row[k] for k in ("id", "case_id", "revision", "repo", "base", "registration", "sandbox_starts",
                                 "head", "status", "detail", "title", "calls", "updated_at", "engineer")}
-    item.update(current=valid and status != "stale", cancellable=cancellable,
+    item.update(current=valid and status != "stale", cancellable=False,
                 reviewable=False, reassignable=False)
     if automatic:
-        last=org_improve._latest(db,row["case_id"])
-        item.update(historical=historical,closed=bool(last["closed"]),
-            dismissible=bool(latest and not last["closed"] and (last["closeable"] or
-                org_improve._dismissible(db,row,max(int(time.time()),row["updated_at"])))))
+        item.update(historical=historical, closed=org_improve.closed(db,row["case_id"]), dismissible=False)
     # Recheck the bytes shown to the owner against the receipt for this exact
     # repository and commit. A failed run may have test evidence but no patch.
     tested = bool(row["patch"]) and sha256(row["patch"].encode()).hexdigest() == row["patch_sha256"]
@@ -114,7 +107,7 @@ def _job(db, row, repositories, *, detail=False):
                                                "current", "patch_review", *org_engineering._LOCAL)}
 
     if item.get("closed"):
-        item.update(current=False,detail="Closed without approving a change.",reassignable=False)
+        item.update(current=False,detail="Closed without approving a change.")
     elif historical:
         item.update(detail="Previous Studio deployment. This work is for reference only.")
     elif status == "ready":
@@ -148,7 +141,7 @@ def read(service, data=None):
     job = organization._cursor(query, "job")
     before = organization._cursor(query, "before")
     with org_store.database(service.swarm.db_path) as db:
-        state = _state(service, db)
+        state = _state(db)
         rows = _rows(db, job, before)
         if job is not None and not rows:
             raise Conflict("This assignment is no longer available.")

@@ -196,7 +196,7 @@ def _received(row, inbox_id):
     return isinstance(armor, dict) and armor.get("status") == "complete" and armor.get("verdict") == "clear"
 
 
-def read(credential, inbox_id, *, since=None, check=None, expected=None):
+def read(credential, inbox_id, *, since=None, check=None, expected=None, notification_only=False):
     """Fetch only explicitly received plain text from a verified AgentMail inbox."""
     from . import org_outbound
     since = _since(since)
@@ -227,6 +227,9 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None):
         raise MailError("AgentMail has more mail than can be safely checked at once.")
     items = []
     for ident, (at, summary) in _oldest(candidates, since):
+        if notification_only:
+            items.append(_hidden(ident, at))
+            continue
         if summary is None or _private(summary):
             items.append(org_outbound.screen(_hidden(ident, at), summary, owner))
             continue

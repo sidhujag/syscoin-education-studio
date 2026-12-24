@@ -1,4 +1,4 @@
-"""Internal digital contributors to Syscoin. Regions describe audiences, never residences.
+"""Internal digital contributors to a workspace. Regions describe audiences, never residences.
 
 The caller installs SCHEMA and owns the SQLite transaction for every change.
 """
@@ -136,8 +136,8 @@ def known_department(db, value):
         and db.execute("SELECT 1 FROM org_members WHERE sector=? LIMIT 1", (value,)).fetchone())
 
 
-# Generated members get their own alias and independent preferences. A role can
-# survive turnover without copying the previous member's identity or history.
+# Reserve distinct aliases. An independent agent owns its own personality and
+# interests; new seats do not invent or inherit either.
 _GIVEN = """
 Zeli Timo Ovi Petra Juno Lio Zora Elin
 Nico Anik Inez Rami Kira Zed Noor Lin
@@ -166,34 +166,6 @@ Quill Rana Reed Reyes Rhee Rohan Roth Roy
 Sato Sen Shah Singh Song Soto Stern Sun
 Tan Toma Tran Vale Vidal Wade Wu Yeo
 """.split()
-_STYLES = (
-    "Curious and hands-on. Starts with a small experiment and records the result.",
-    "Methodical. Lists the assumptions and looks for a counterexample.",
-    "A quiet listener who finds the common thread between different accounts.",
-    "Decisive about priorities. Keeps one clear objective in view.",
-    "Playful with sketches. Uses a visual comparison to open a discussion.",
-    "Patient and precise. Checks what would happen to a first-time user.",
-    "Skeptical of averages. Compares individual cases before choosing a direction.",
-    "Collaborative. Pairs a working proposal with the strongest objection to it.",
-    "Inventive and frugal. Looks for a simpler way to test the idea with existing resources.",
-    "Attentive to context. Makes a timeline before weighing competing accounts.",
-    "Reflective. Revisits a prior decision when the available evidence changes.",
-    "Optimistic about unconventional ideas. Wants a clear way to measure progress.",
-    "Careful with words. Checks whether the team means the same thing by an important term.",
-    "Pragmatic and direct. Chooses a concrete next step when a discussion stalls.",
-    "Enjoys finding links between unrelated fields and testing where an analogy breaks down.",
-    "Organized and generous with context. Records the steps a teammate would need to follow.",
-)
-_SUBJECTS = {
-    "studio": ("Project priorities", "Team collaboration", "Research planning", "Resource allocation"),
-    "engineering": ("Consensus behavior", "Release reliability", "Node performance", "Cross-client compatibility"),
-    "marketing": ("Product storytelling", "Audience research", "Visual design", "Campaign measurement"),
-    "community": ("Regional feedback", "Accessibility", "Community events", "Multilingual collaboration"),
-    "developers": ("Wallet usability", "Application prototypes", "Developer tooling", "zkSYS experiments"),
-}
-_HOBBIES = ("chess puzzles", "jazz piano", "street photography", "bread recipes", "board games", "short stories",
-            "ceramics", "football tactics", "animation", "film scores", "printmaking", "urban design",
-            "puzzle games", "nature documentaries", "modern dance", "aviation history", "rock climbing")
 
 
 def _alias(number):
@@ -227,18 +199,9 @@ def _reserve_name(db, name, number):
         number += 1
 
 
-def _identity(db, sector, name, previous=None):
+def _identity(db, name):
     number = db.execute("SELECT coalesce(max(rowid),0)+1 FROM org_members").fetchone()[0]
-    alias = _reserve_name(db, name, number)
-    style = _STYLES[number % len(_STYLES)]
-    if previous and previous["personality"] == style:
-        style = _STYLES[(number + 1) % len(_STYLES)]
-    topics = _SUBJECTS.get(sector, (sector,))
-    topic = topics[number % len(topics)]
-    interests = f"{topic} and {_HOBBIES[number % len(_HOBBIES)]}."
-    if previous and previous["interests"] == interests:
-        interests = f"{topic} and {_HOBBIES[(number + 1) % len(_HOBBIES)]}."
-    return alias, style, interests
+    return _reserve_name(db, name, number)
 
 
 def add(db, parent_id, rank, name, role, region, now):
@@ -250,9 +213,9 @@ def add(db, parent_id, rank, name, role, region, now):
     suffix = " manager" if rank == "manager" else " specialist"
     role = _label(role, "role", 100) or team[:100 - len(suffix)].rstrip() + suffix
     region = _label(region, "audience focus", 80) or parent["region"]
-    alias, personality, interests = _identity(db, parent["sector"], name)
+    alias = _identity(db, name)
     key = "member-" + uuid4().hex
-    db.execute(_INSERT, (key, parent_id, parent["sector"], rank, alias, role, region, personality, interests, now))
+    db.execute(_INSERT, (key, parent_id, parent["sector"], rank, alias, role, region, "", "", now))
     return key
 
 
@@ -279,7 +242,7 @@ def retire(db, member_id, reason, now, *, replace=False):
     sector_lead = destination == "coordinator" and member["sector"] != "studio"
     if replace or sector_lead or (reports and _reports(db, destination) - 1 + reports > MAX_REPORTS):
         replacement = "member-" + uuid4().hex
-        alias, personality, interests = _identity(db, member["sector"], "", member)
+        alias = _identity(db, "")
         destination = replacement
 
     from . import org_portraits
@@ -287,7 +250,7 @@ def retire(db, member_id, reason, now, *, replace=False):
     db.execute("UPDATE org_members SET active=0,retired_at=?,reason=? WHERE id=?", (now, reason, member_id))
     if replacement:
         db.execute(_INSERT, (replacement, parent["id"], member["sector"], member["rank"], alias,
-                             member["role"], member["region"], personality, interests, now))
+                             member["role"], member["region"], "", "", now))
     if reports:
         db.execute("UPDATE org_members SET parent_id=? WHERE parent_id=? AND active=1", (destination, member_id))
     return replacement

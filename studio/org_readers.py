@@ -100,7 +100,7 @@ def _claimed_experience(value):
 
 
 def _neutral(value):
-    from .org_direction import CHARTER, PURPOSE, FIELDWORK, OUTREACH, SERVICE_SCOPE, EARNING, USES, SUPPORT, REVIEW
+    from .org_direction import CHARTER, PURPOSE, FIELDWORK, OUTREACH, SERVICE_SCOPE, EARNING, USES, SUPPORT, REVIEW, HISTORICAL_GOAL
     from .org_store import DEFAULT_GOAL
 
     text = " ".join(value.split()).casefold() if isinstance(value, str) else ""
@@ -108,7 +108,7 @@ def _neutral(value):
         return False
     # Also suppress charter passages forwarded verbatim without a role label.
     restricted = (*CHARTER, *FIELDWORK, *OUTREACH, SERVICE_SCOPE, *EARNING, *USES.values(),
-                  SUPPORT, REVIEW, PURPOSE, DEFAULT_GOAL)
+                  SUPPORT, REVIEW, PURPOSE, HISTORICAL_GOAL, DEFAULT_GOAL)
     return not any(sentence.casefold() in text for part in restricted
                    for sentence in part.split(". ") if len(sentence) >= 25)
 

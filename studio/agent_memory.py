@@ -333,6 +333,10 @@ def _related(requested, saved, frequency):
 
 
 def _valid(db, origins, memo=None):
+    if pages:=origins.get("observations"):
+        from . import agent_observation_turn as attention
+        if not attention.origins_current(db,pages,retained=True):
+            return False
     for key, expected in origins.get("notes", {}).items():
         if digest(_seed(db, key)) != expected:
             return False
@@ -439,6 +443,9 @@ def review(db, query="", *, limit=10):
                            created=row["created"], last_used=row["last_used"], stage=row["stage"],
                            parents=json.loads(row["parents"]), work=origins.get("work", []),
                            events=[int(k) for k in origins.get("events", {})]))
+        if observed:=origins.get("observations"):
+            result[-1].update(tentative=True,observations=[dict(source=p["source"],count=len(p["items"]))
+                                                           for p in observed.values()])
         if entry := views.get(row["id"]):
             result[-1].update(aspect=entry["aspect"], revised=bool(entry["revised"]), replaces=entry["prior"])
     return result
@@ -454,6 +461,8 @@ def _origin(card):
         return "events", max(events, key=int)
     if notes := sources.get("notes"):
         return "notes", next(iter(notes))
+    if observations:=sources.get("observations"):
+        return "observations",next(iter(observations))
 
 
 def _experience(*items):
@@ -726,9 +735,10 @@ def _card(db, row):
     view = dict(kind=kind, topic=row["topic"], thought=row["insight"], at=row["created"])
     if entry := _perspectives(db, row["scope"], [row["id"]]).get(row["id"]):
         view["aspect"] = entry["aspect"]
-    if json.loads(row["parents"]):
+    origins=json.loads(row["origins"])
+    if json.loads(row["parents"]) or origins.get("observations"):
         view["tentative"] = True
-    return dict(view=view, key=row["id"], origins=json.loads(row["origins"]))
+    return dict(view=view, key=row["id"], origins=origins)
 
 
 def _subject(objective):
@@ -1023,6 +1033,18 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration=""):
         return
     pin=_iteration_context_stage(db,iteration,request,frame)
     candidate = frame.candidate(draft)
+    observation_source=json.loads(frame.source).get("observations")
+    if observation_source:
+        # Observation lessons stay in the encrypted local mind. They are
+        # tentative and do not alter public appearance/mood or core identity.
+        from . import agent_observation_turn as attention
+        if not attention.origins_current(db,observation_source) or candidate.get("aspect"):
+            return
+        context=dict(scope="personal",revision=frame.revision,draft=candidate,recall=(),check="",
+                     observation_source=observation_source)
+        db.execute("INSERT OR IGNORE INTO agent_pending_insights(request,data,event) VALUES(?,?,0)",
+                   (request,encode(context)))
+        return
     context = dict(scope=frame.scope, revision=frame.revision, draft=candidate,
                    recall=frame.recall, check=frame.check)
     if pin:
@@ -1115,7 +1137,25 @@ def commit(db, request, now, *, accepted=True, iteration=None):
     if data is None:
         return
     db.execute("DELETE FROM agent_pending_insights WHERE request=?", (request,))
-    if accepted and iteration:
+    if accepted and iteration and data.get("observation_source"):
+        # A local attention proposal is valid only in the exact completed
+        # consideration. A disposition skipped or discarded by that result
+        # cannot become an implicit remembered lesson.
+        from . import agent_iterative as loop, agent_local, agent_observation_turn as attention
+        saved=loop.policy(db,iteration)
+        row=db.execute("SELECT state,step FROM goals WHERE id=?",(iteration,)).fetchone()
+        item=db.execute("SELECT value FROM checkpoints WHERE goal=? AND phase='iterate' AND step=0",
+                        (iteration,)).fetchone()
+        if not (saved and row and row["state"]=="completed" and row["step"]==1 and item
+                and json.loads(saved["config"]).get("local_attention")
+                and request==agent_local.decision_key(db.execute("SELECT identity FROM person").fetchone()[0],iteration,0)):
+            accepted=False
+        else:
+            considered={v["id"] for v in json.loads(item[0]).get("consider",[]) if v["retain"]}
+            pages=data["observation_source"]
+            accepted=(all(i["id"] in considered for page in pages.values() for i in page["items"])
+                      and attention.origins_current(db,pages,retained=True))
+    elif accepted and iteration:
         # The model suggested a private lesson before the terminal checkpoint.
         # Bind that exact committed result here, in the same writer, not before.
         pin = agent_recall.iteration_receipt(db,iteration)

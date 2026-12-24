@@ -107,7 +107,8 @@ def configuration(argv):
                              "apps for owner DMs. Additional decisions can spend the existing grant.")
     parser.add_argument("--participate", type=_participation, default=0, metavar="N|ongoing",
                         help="Approve 1 to 5000 voluntary decisions or ongoing participation per new "
-                             "slot on its first shared goal. Restarting does not renew a limit.")
+                             "slot on its first shared goal, including private follow-up on team tasks "
+                             "it accepts. Restarting does not renew a limit.")
     parser.add_argument("--allow-paid-participation", action="store_true",
                         help="Permit --participate to spend an existing private provider grant.")
     parser.add_argument("--oversee-participation", action="store_true",

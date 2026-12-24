@@ -229,7 +229,14 @@ lets the selected private generator choose a first step. Built-in statistical
 models run normally. The command grants no new access. Any peer work still
 requires separate personal approval.
 
-`--mail` lets an otherwise idle slot answer a signed Studio message via the original connection. This can use a paid personal route and send the answer to the sender or original group. The normal worker checks for [voluntary activity](agent-peers.md) if the inbox is empty. Leave this option off for manual mail only.
+`--mail` lets an otherwise idle slot answer a signed Studio message via the original connection. This can use a paid personal route and send the answer to the sender or original group. Leave this option off for manual mail only.
+
+The worker normally checks mail first. After three completed replies, the next
+scheduled poll or work notification gives approved work the first chance to
+run. Peer jobs, placement and [voluntary activity](agent-peers.md) take turns.
+A chat notification can only advance mail. The slot remembers its position
+across restarts. The same approvals and spending limits apply, and the worker
+still makes at most one decision on that turn.
 
 `--parallel N` offers 1 to 16 simultaneous worker lanes for this invocation.
 **This can start additional billable answers.** Each named slot gets one poll.

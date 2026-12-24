@@ -140,9 +140,22 @@ def _project(board,entry):
     log, outputs = board.task_log[key], board.outputs[key]
     lease = digest(board.claims[key]) if key in board.claims else ""
     work, interests, last, curation = {}, {}, None, None
-    invitations = {}
+    invitations, acceptance = {}, {}
 
     def put(member, status, row, **extra):
+        # Revisions and replacement outputs belong to the same accepted work.
+        # Only project this context for the assignee of a private task.
+        if member==scope.actor and entry["audience"]=="team":
+            if status=="working" and row["step"]=="accept":
+                acceptance.clear()
+                acceptance["accepted_id"] = row["id"]
+                # A current invitation can narrow the opportunity's brief.
+                prior = work.get(member,{})
+                if prior.get("state")=="offered":
+                    acceptance["assignment_note"] = prior["body"]
+            elif status not in ("working","submitted") or row["step"] not in ("update","submit"):
+                acceptance.clear()
+            extra.update(acceptance)
         work[member] = dict(member=member,name=scope.seat(member).name,state=status,
                             body=row["body"],at=row["at"],output=row["output"],**extra)
 
@@ -155,12 +168,16 @@ def _project(board,entry):
         actor = row["actor"]
         if "kind" in row.keys():  # Board contribution, no duplicate entry in the task log.
             cancel_transfer(actor)
-            work.pop(actor,None)
             if row["state"]=="active":
                 last = dict(id=0,target=key,actor=actor,name=row["name"],step="submit",member="",
                             at=row["created"],body=row["body"][:300],output=row["id"],submission=0)
                 put(actor,"submitted",last,contested=row["contested"],truncated=len(row["body"])>300)
             else:
+                work.pop(actor,None)
+                # Supersession changes the published version, not the
+                # acceptance. A withdrawal ends that continuity.
+                if actor==scope.actor and row["state"]!="superseded":
+                    acceptance.clear()
                 last = None
             continue
         step, member = row["step"],row["member"]
@@ -195,6 +212,8 @@ def _project(board,entry):
             # not count as current work or revive the original invitation.
             # A subsequent submission stands on its own delivery receipt.
             work.pop(actor,None)
+            if actor==scope.actor:
+                acceptance.clear()
             continue
         if step in ("question","revise","duplicate","useful","answer"):
             curation = _event(row)
@@ -214,6 +233,9 @@ def _project(board,entry):
             item.update(state="approved" if step=="approve" else "changes",reviewer=actor,
                         review_id=row["id"],at=row["at"])
             if step=="changes":
+                if item.get("accepted_id"):
+                    item["previous_submission"] = dict(body=item["body"],
+                                                       truncated=bool(item.get("truncated")))
                 item.update(body=row["body"],truncated=False)
         elif step=="submit":
             cancel_transfer(actor)
@@ -225,7 +247,7 @@ def _project(board,entry):
             put(actor,"declined" if step=="decline" else "working",row)
             # Only the undertaking itself can prompt a follow-up. A progress
             # update retains volunteer credit but replaces this marker.
-            if actor==scope.actor and entry["audience"]=="studio" and step in ("volunteer","accept"):
+            if actor==scope.actor and step in ("volunteer","accept"):
                 work[actor]["start_id"] = row["id"]
             if volunteer and step!="decline":
                 work[actor]["volunteer_id"] = volunteer

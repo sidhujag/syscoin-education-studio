@@ -72,7 +72,11 @@ async def session(fleet,cfg,receive,send,*,binding=None):
     sent = False
     try:
         nonce = secrets.token_hex(32)
-        await send(dict(type="ready",nonce=nonce,displays=True))
+        # The outbound private ring has a narrower, fixed handshake.
+        ready = dict(type="ready", nonce=nonce, displays=True)
+        if binding is None:
+            ready["handoffs"] = True
+        await send(ready)
         async with asyncio.timeout(12):
             packet = await receive()
         grant = await _admit(fleet,cfg,packet,nonce,binding)

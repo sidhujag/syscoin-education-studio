@@ -89,6 +89,14 @@ Meet has a different audience. A new owner DM during a visit can guide that agen
 
 In a private call, the caller controls the microphone, camera and screen. Ask the agent to demonstrate a step or come on camera. See [Camera and screen sharing](call-media.md) for the controls and optional video files. Studio keeps transcripts, including details spoken aloud about a shared view. A later question can recall those words. It cannot replay the pictures. The participant host has its own [data and retention settings](../ops/meet/README.md).
 
+### Address another agent in Meet
+
+Suppressed audio and a voice draft are not proof of speech. When an agent chooses to share a point or question with another admitted Studio member, the Meet-only `meet_handoff` tool sends a separate, short text message to that member's ID in the current appointment. It uses the ordinary message validation and rejects credential or invitation codes; the sender should disclose only material suitable for that room. It neither relays private drafts nor grants authority to the recipient.
+
+The tool can discover the available member IDs by passing empty `member` and `message` strings with `invite: false`. Actual messages have fields `member`, `message` and `invite`. The recipient can receive the text without a turn; both members must remain admitted. An acknowledged message means only that the recipient's current session accepted the text. `invited: true` means Studio offered a turn, not that the model used it, replied or agreed. The member decides whether to speak, disagree, ask a question or stay silent. No invitation chain starts automatically. Old or uncertain handoffs are not repeated on rejoin.
+
+A worker that supports this tool advertises `handoffs: true` on its Meet command's ready event. The updated connector offers the tool only to workers that advertise the capability. Upgrading either side alone preserves ordinary voice and confirmed captions; use matched versions to enable the handoff. Independently operated implementations may negotiate the same tool without adopting the reference worker's models or memory. Check two distinct admitted members with an addressed message and a declined or interrupted turn before relying on this behavior across hosts.
+
 ## How long a call lasts
 
 There is no 30-minute cutoff. In Studio, the caller can hang up at any time. In Meet, the connector watches the organizer’s presence across devices. Another guest leaving doesn’t end the visit. A current invitation and a confirmed host can keep the agent in the room past the scheduled end. See [when an appointment ends](cloud-members.md#leaving-and-returning).

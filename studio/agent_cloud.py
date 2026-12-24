@@ -4,6 +4,7 @@ Models and their tools have no access to the store, keys or secret reader.
 """
 import base64
 from contextlib import contextmanager
+from functools import partial
 from hmac import compare_digest
 import os
 import re
@@ -11,6 +12,86 @@ import sqlite3
 
 from .agent_postgres import Postgres, StoreError
 from .agent_store import identifier
+
+
+# Bound completed mail turns, not elapsed time or attempts at an unfinished reply.
+_MAIL_BURST = 3
+_WORK = ("peer", "placement", "initiative")
+
+
+def _cursor(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_poll'").fetchone():
+        row = db.execute("SELECT replies,first FROM agent_poll").fetchone()
+        if row:
+            return tuple(row)
+    return 0, 0
+
+
+def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation):
+    """Choose the order of existing checks. Only an unused turn can pass to another lane."""
+    from . import agent_peer_work, agent_placement, agent_initiative
+    replies, first = cursor
+    work = _WORK[first:] + _WORK[:first] if area != "chat" else ()
+    due = bool(work and replies >= _MAIL_BURST)
+    inbox = ("mail",) if mail else ()
+    order = work + inbox if due else inbox + work
+    if due:
+        replies = 0
+    standby = "idle"
+    try:
+        for lane in order:
+            if lane == "mail":
+                # Count finished answers, including multi-step ones. A chat-only
+                # hint cannot spend the next work-capable turn. Preserve the
+                # due turn across a definite next step, but keep uncertain
+                # replies in front until their receipt is reconciled.
+                prior, replies = replies, min(replies, _MAIL_BURST - 1)
+                state = mail()
+                if state in ("answered", "completed"):
+                    replies = min(_MAIL_BURST, prior + 1)
+                elif state == "ready":
+                    replies = prior
+                elif state in ("idle", "inactive", "confirmed_wait"):
+                    replies = 0 if work else prior
+                    if state != "idle":
+                        standby = "held" if state == "inactive" else "waiting"
+                    continue
+            elif lane == "peer":
+                if area != "poll":
+                    continue
+                state = agent_peer_work.advance(agent, transport=transport, distinguish_wait=True)
+                if state == "waiting":  # Receipt check. A fresh wait decision returns "waited".
+                    if standby == "idle":
+                        standby = state
+                    continue
+            elif lane == "placement":
+                state = agent_placement.idle(agent, transport=transport)
+            else:
+                state = agent_initiative.idle(agent, transport=transport, distinguish_wait=True, **participation)
+                if state == "confirmed_wait":  # No new board decision was reserved.
+                    if standby == "idle":
+                        standby = "waiting"
+                    continue
+            if state != "idle":
+                if lane != "mail":
+                    replies = 0
+                    first = (_WORK.index(lane) + 1) % len(_WORK)
+                return "waiting" if state == "waited" else state
+        return standby
+    except Exception:
+        # A failed work check may have sent a request. Never pass that turn
+        # elsewhere, but rotate the next work turn so a persistent error in
+        # one lane cannot prevent the other lanes from being checked.
+        if lane in work:
+            replies = 0
+            first = (_WORK.index(lane) + 1) % len(_WORK)
+        raise
+    finally:
+        if (replies, first) != cursor:
+            with agent.store(write=True) as db:
+                db.execute("""CREATE TABLE IF NOT EXISTS agent_poll(
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), replies INTEGER, first INTEGER)""")
+                db.execute("INSERT OR REPLACE INTO agent_poll VALUES(1,?,?)", (replies, first))
 
 
 class Fleet:
@@ -25,7 +106,7 @@ class Fleet:
     def tick(self, slots, *, steps=1, decide=False, studios=None, peers=None, mail=False, mail_tools=False,
              participate=0, allow_paid_participation=False, oversee_participation=False,
              resources=False, owner_resources=False, apps=False, mail_policy=None, _sponsored=None):
-        """Advance personal work, optional Studio mail, then approved idle work."""
+        """Advance personal work, then take one eligible Studio turn when idle."""
         from .agent import Agent
         from .client_connector import Unavailable
         names = list(dict.fromkeys(slots))
@@ -59,6 +140,7 @@ class Fleet:
                         if not _sponsored(db):
                             raise ValueError("Check the original worker placement.")
                         agent.path._sponsored = _sponsored
+                    cursor = _cursor(db)
                     tables = {r[0] for r in db.execute(
                         "SELECT name FROM sqlite_master WHERE name IN ('agent_sandboxes','agent_live_calls')")}
                 if "agent_sandboxes" in tables:
@@ -80,8 +162,11 @@ class Fleet:
                         # permission checks. Unrelated local work can continue.
                         agent.disconnect()
                 result[name] = agent.run(steps=steps, decide=decide).get("state", "idle")
-                standby = None
-                if (mail or mail_tools) and result[name]=="idle":
+                if result[name] != "idle":
+                    continue
+                transport = (peers or {}).get(name)
+                answer = None
+                if mail or mail_tools:
                     from . import agent_arrival_mail
                     options = {"mail_policy": mail_policy} if mail_policy is not None else {}
                     if decide:
@@ -90,27 +175,11 @@ class Fleet:
                         options["apps"] = True
                     if resources or owner_resources:
                         options["resources"] = True
-                    result[name] = agent_arrival_mail.idle(agent,transport=(peers or {}).get(name),
-                                                           mail_tools=mail_tools, distinguish_wait=True, **options)
-                    standby = {"inactive":"held", "confirmed_wait":"waiting"}.get(result[name])
-                if result[name]=="idle" or standby:
-                    from . import agent_peer_work, agent_initiative, agent_placement
-                    result[name] = agent_peer_work.advance(agent,transport=(peers or {}).get(name),
-                                                           distinguish_wait=True)
-                    if result[name]=="waited":
-                        # A fresh decision to wait was already this poll's initiative.
-                        result[name] = "waiting"
-                    elif result[name] in ("idle","waiting"):
-                        peer = agent_placement.idle(agent,transport=(peers or {}).get(name))
-                        if peer=="idle":
-                            peer = agent_initiative.idle(agent,transport=(peers or {}).get(name),
-                                participate=participate,allow_paid_participation=allow_paid_participation,
-                                oversee_participation=oversee_participation,
-                                **({"resources":True} if resources else {}))
-                        if peer!="idle":
-                            result[name] = peer
-                        elif standby:
-                            result[name] = standby
+                    answer = partial(agent_arrival_mail.idle, agent, transport=transport,
+                                     mail_tools=mail_tools, distinguish_wait=True, **options)
+                result[name] = _studio_turn(agent, cursor, transport, answer, participate=participate,
+                    allow_paid_participation=allow_paid_participation, oversee_participation=oversee_participation,
+                    **({"resources": True} if resources else {}))
             except (OSError, ValueError, StoreError):
                 result[name] = "check slot"
             except Exception as error:

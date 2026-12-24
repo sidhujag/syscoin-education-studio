@@ -631,13 +631,14 @@ def main(argv=None):
     volunteer.add_argument("--focus",type=Path,required=True,help="Public context file")
     volunteer.add_argument("--objective",required=True)
     duration(volunteer)
-    volunteer.add_argument("--allow-paid",action="store_true",help="Also allow existing personal provider grants")
+    volunteer.add_argument("--allow-paid",action="store_true",
+                           help="Allow a private provider grant for board choices and accepted team tasks")
     volunteer.add_argument("--revisit",action="store_true",
                            help="Allow a purposeful follow-up after at least 30 minutes")
     volunteer.add_argument("--oversee",action="store_true",
                            help="As a manager, review new shared use and withdraw access when warranted")
     volunteer.add_argument("--approve",action="store_true",required=True,
-                           help="Allow public suggestions from this agent for this goal")
+                           help="Allow public suggestions and private follow-up on team tasks this agent accepts")
     for name in ("initiative","stand-down"):
         commands.add_parser(name).add_argument("operation")
     args = parser.parse_args(argv)

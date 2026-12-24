@@ -123,7 +123,132 @@ class Personal(TestCase):
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(set(self.wire()[1]),{"accept_1","decline_1","skip"})
         self.assertNotIn("indigo",str(self.wire()).lower())
-        self.verify_pair(2,public=False)
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn("submit_1",self.wire()[1])
+        self.verify_pair(3,public=False)
+
+    def test_team_acceptance_and_revision_each_get_one_isolated_turn(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve(calls=5)
+        self.answer(decision("accept","I can check the print run."))
+        def lost(packet):
+            reply = self.w.transport(packet)
+            if packet["data"]["action"]=="task":
+                raise TimeoutError
+            return reply
+        self.assertEqual(self.wake(transport=lost),"check slot")
+        self.assertEqual(self.wake(),"ready")
+        self.assertNotIn("indigo",str(self.wire()))
+        self.note()
+        page = self.b.sync()
+        team = next(r for r in page["records"] if r["id"]==1)
+        for field in ("accepted_id","assignment_note","previous_submission"):
+            self.assertNotIn(field,team["task"]["commitments"][0])
+        self.b.task(1,"volunteer",operation="peer",grant=page["grant"],
+                    stamp=team["task"]["stamp"],body="An unrelated commitment.")
+        self.answer(decision("submit","Both sample profiles passed."))
+        self.assertEqual(self.wake(),"ready")
+        card, actions = self.wire()
+        self.assertEqual(set(actions),{"submit_1","update_1","decline_1","skip"})
+        self.assertTrue(card["team_only"])
+        self.assertIn("indigo",str(card))
+        self.assertEqual(card["records"][0]["task"]["assignment_note"],"Can you try an ochre example?")
+        for text in ("unrelated",personal.FOCUS,"stamp","services","onboarding_context"):
+            self.assertNotIn(text,str(card))
+        self.manage(1,"changes",self.w.members[0])
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        revision, choices = self.wire()
+        self.assertIn("Compare both build profiles.",str(revision))
+        self.assertIn("submit_1",choices)
+        self.assertEqual(revision["records"][0]["task"]["previous_submission"],
+                         dict(body="Both sample profiles passed.",truncated=False))
+        self.assertEqual(revision["records"][0]["task"]["assignment_note"],
+                         "Can you try an ochre example?")
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn("An unrelated change.",str(self.wire()[0]))
+        self.assertNotIn("indigo",str(self.wire()))
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.status()["calls"],4)
+        self.assertEqual(self.local.request.call_count,4)
+
+    def test_team_revision_after_replaced_contribution_keeps_the_latest_result(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve(calls=4)
+        self.answer(decision("accept","I can read the logs."))
+        self.assertEqual(self.wake(),"ready")
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        grant = self.a.sync()["grant"]
+        first = self.a.publish(dict(records.recipe(1),body="Obsolete result."),
+                               grant=grant,operation="first-result")["id"]
+        latest = "New evidence: " + "corroborated detail. "*24
+        self.a.publish(dict(records.recipe(1,replaces=first),body=latest),
+                       grant=grant,operation="replacement-result")
+        self.manage(1,"changes",self.w.members[0])
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        packet, choices = self.wire()
+        self.assertTrue(packet["team_only"])
+        self.assertIn("submit_1",choices)
+        self.assertEqual(packet["records"][0]["task"]["previous_submission"],
+                         dict(body=latest[:300],truncated=True))
+        self.assertEqual(packet["records"][0]["task"]["assignment_note"],
+                         "Can you try an ochre example?")
+        self.assertNotIn("Obsolete result",str(packet))
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,3)
+
+    def test_team_transfer_cancels_the_original_followup(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve()
+        self.answer(decision("accept","I can check it."))
+        self.assertEqual(self.wake(),"ready")
+        for client,step,member in ((self.a,"transfer",self.w.members[1]),(self.b,"accept","")):
+            page = client.sync()
+            client.task(1,step,member=member,operation=step,grant=page["grant"],
+                        stamp=page["records"][0]["task"]["stamp"],body="Change of plans.")
+            self.assertEqual(self.wake(),"waiting")
+        self.local.request.assert_called_once()
+
+    def test_automatic_team_work_requires_the_original_participation_approval(self):
+        self.grant()
+        with self.w.db(write=True) as db:
+            org_shared_work.change(db,self.w.now,self.w.goal,True)
+        self.invite(private=True)
+        def wake(limit):
+            return self.w.fleet(0).tick(["worker"],peers={"worker":self.w.transport},
+                                       participate=limit)["worker"]
+        self.answer(decision("accept","I can compare the profiles."))
+        self.assertEqual(wake(2),"ready")
+        self.assertNotIn("indigo",str(self.wire()))
+        self.assertEqual(wake(0),"idle")
+        self.assertEqual(wake(3),"held")
+        self.local.request.assert_called_once()
+        self.answer(decision("submit","Both profiles passed."))
+        self.assertEqual(wake(2),"completed")
+        self.assertIn("indigo",str(self.wire()))
+        self.assertEqual(self.history()["task"]["state"],"submitted")
+        self.manage(1,"changes",self.w.members[0])
+        self.assertEqual(wake(2),"idle")
+        self.assertEqual(self.local.request.call_count,2)
+
+    def test_renewing_an_older_approval_keeps_team_text_out(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve()
+        with self.w.reopen(0).store(write=True) as db:
+            db.execute("UPDATE peer_initiative SET approval=json_remove(approval,'$.team_tasks')")
+        self.approve(calls=None)
+        self.answer(decision("accept","I can check this."))
+        self.assertEqual(self.wake(),"ready")
+        self.assertNotIn("indigo",str(self.wire()))
+        self.assertEqual(self.wake(),"waiting")
+        self.local.request.assert_called_once()
 
     def test_suspended_revision_is_offered_once_when_actionable(self):
         self.need()

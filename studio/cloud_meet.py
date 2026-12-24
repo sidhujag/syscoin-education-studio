@@ -22,7 +22,7 @@ import time
 from . import (cloud_calendar, cloud_live_chat, cloud_live_screen, cloud_meet_stage, cloud_presentation, cloud_voice,
                org_attendance, org_invited, org_meet_chat, org_store as store, org_voice_access)
 from .attendee import Attendee, participants
-from . import client_live
+from . import client_live, cloud_meet_handoff
 from .client_live import meeting_sdk as sdk
 
 LOG=logging.getLogger(__name__)
@@ -140,6 +140,7 @@ class Floor:
     def __init__(self, recheck=None):
         self.recheck=recheck
         self.speaker=None
+        self.speech_epoch=0
         self.until=0
         self.limits={}
         # Only the speech clock spans separate appointments on the same link.
@@ -148,6 +149,7 @@ class Floor:
         self.check_owner={}
         self.reserved=set()
         self.listeners={}
+        self.seats={}
         self.admitted={}
         self.opened=False
 
@@ -183,6 +185,8 @@ class Floor:
         if not any(frame):
             return False
         now=time.monotonic()
+        if self.speaker!=actor or now>=self.until:
+            self.speech_epoch+=1
         self.speaker=actor
         self.until=max(now,self.until-.18)+len(frame)/48000+.18
         return True
@@ -677,7 +681,7 @@ async def _first(*actions):
 
 
 async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,captions=None,boundary=None,
-                on_exit=None,screens=None,guidance=None,stage=None,permitted=None):
+                on_exit=None,screens=None,guidance=None,stage=None,permitted=None,handoff=None):
     """Check each direction at the forwarding boundary. Receipt writes run separately."""
     queue=asyncio.Queue(maxsize=32)
     forwarded=_ForwardedAudio()
@@ -696,6 +700,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     announced=False
     inbox=floor.listeners[actor]=_RoomUpdates()
     floor.admitted[actor]=forwarded.started
+    seat=cloud_meet_handoff.Seat(floor,actor,name,live,handoff,
+                active=lambda:not draining and not leaving.is_set()) if handoff else None
     quiet_ms=0
 
     async def may_send():
@@ -852,6 +858,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     async def output_audio():
         nonlocal clean_close,last_output,announced,last_input,played_end
         async for event,pcm,anchor in forwarded.events(live):
+            if seat:
+                seat.observe(event)
             if guidance:
                 guidance.observe(event)
             if event.type=="session.output_video.delta":
@@ -922,6 +930,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     seen.add(item["call_id"])
                     if item.get("name")==cloud_live_screen.NAME and screens:
                         submit(view=screens.request(item),force=True)
+                    elif item.get("name")==cloud_meet_handoff.NAME and seat:
+                        submit(handoff=seat.request(item),force=True)
                     else:
                         submit([item])
             elif event.type=="response.event" and event.event.get("type") in (
@@ -973,6 +983,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             batch,played=await queue.get()
             try:
                 view=batch.pop("view",None)
+                request=batch.pop("handoff",None)
                 if draining:
                     batch["tools"]=[]
                 result=await asyncio.to_thread(record,batch)
@@ -989,6 +1000,9 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     if draining:
                         break
                     await forward(event)
+                if request and await may_send():
+                    if await forward(await seat.answer(request)):
+                        await forward(dict(type="response.create"))
                 if view and not draining:
                     # The picture goes straight to the already-open Responses delegation.
                     # Neither pixels nor their data URLs enter the workspace or retries.
@@ -1078,6 +1092,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         # Stop transmitting audio immediately, even on cancellation by the
         # invitation watcher. Keep the reader alive for the last receipt.
         draining=True
+        if seat:
+            seat.close()
         floor.listeners.pop(actor,None)
         floor.admitted.pop(actor,None)
         for task in sources:
@@ -1283,6 +1299,10 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                                                     **({"expected":key} if operator else {}))
                     if incoming:
                         cloud_live_screen.offer(profile)
+                    handoff=None
+                    if floor.appointments.get(invite.actor) and (not operator or live.handoffs):
+                        cloud_meet_handoff.offer(profile)
+                        handoff=guidance.authorized
                     if stage and (not operator or live.displays):
                         stage.offer(profile)
                     remote=None
@@ -1393,7 +1413,8 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                         await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed,
                                     name=name,captions=identify if track else None,
                                     boundary=speakers.boundary if track else None,on_exit=leave,screens=screens,
-                                    guidance=guidance,stage=stage,permitted=lambda:_access(service,invite.ticket)[0])
+                                    guidance=guidance,stage=stage,handoff=handoff,
+                                    permitted=lambda:_access(service,invite.ticket)[0])
                     finally:
                         floor.check_owner.pop(invite.ticket,None)
                         if stream:

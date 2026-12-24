@@ -213,8 +213,9 @@ def _event(data):
 
 
 class _Stream:
-    def __init__(self, identity, receive, send, nonce, authorize, *, displays=False):
+    def __init__(self, identity, receive, send, nonce, authorize, *, displays=False, handoffs=False):
         self.displays = displays
+        self.handoffs = handoffs
         self.identity,self.read,self.write,self.nonce = identity,receive,send,nonce
         self.authorize = authorize
         self.started = False
@@ -274,7 +275,8 @@ async def meeting(identity, *, authorize=None, channel=None):
         if (hello.get("type") != "ready" or not isinstance(nonce,str)
                 or not re.fullmatch("[0-9a-f]{64}",nonce)):
             raise Refused(_UNAVAILABLE)
-        yield _Stream(identity,receive,send,nonce,authorize,displays=hello.get("displays") is True)
+        yield _Stream(identity,receive,send,nonce,authorize,displays=hello.get("displays") is True,
+                      handoffs=hello.get("handoffs") is True)
 
 
 async def _private(identity,profile,sdp,*,channel=None,connected=None):

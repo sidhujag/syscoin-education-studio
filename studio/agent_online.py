@@ -1,6 +1,7 @@
 """Wake a signed agent on a committed change. The mailbox remains the source of truth."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -43,6 +44,7 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
         resources = bool(args.resources)
         transport = None
     with agent.store() as db:
+        cursor = agent_cloud._cursor(db)
         link = wire._link(db)
         if (not link or link["state"] != "placed"
                 or db.execute("SELECT paused FROM person").fetchone()[0]):
@@ -56,6 +58,7 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
     if area != "chat" and host and name == host.parent:
         from . import agent_host
         agent_host.serve(fleet, host, wake=area == "work")
+    answer = None
     if mail:
         pushed = None
         if links and area in ("chat", "all"):
@@ -65,30 +68,18 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
                 with agent.store() as db:
                     if not agent.path._sponsored(db):
                         return "check slot"
-        result = agent_arrival_mail.idle(agent, transport, mail_tools=tools, resources=resources,
-                                         distinguish_wait=True, pushed=pushed,
-                                         decide=row is None and getattr(args, "decide", False),
-                                         **({"apps": True} if row is None and getattr(args, "apps", False) else {}),
-                                         mail_policy=None if row is not None else getattr(args, "mail_policy", None))
-        # Only a receipt-only wait has left this wake's decision available.
-        if result not in ("idle", "inactive", "confirmed_wait"):
-            return result
-        if area == "chat":
-            return {"inactive": "held", "confirmed_wait": "waiting"}.get(result, result)
-    if area != "chat":
-        # Honor the same opt-ins as the scheduled sweep. A socket signal
-        # carries neither work instructions nor activation permissions.
-        from . import agent_placement, agent_initiative
-        outcome = agent_placement.idle(agent, transport=transport)
-        if outcome != "idle":
-            return outcome
-        cfg = host if row is not None else args
-        return agent_initiative.idle(agent, transport=transport,
-                                     participate=cfg.participate,
-                                     allow_paid_participation=cfg.allow_paid_participation,
-                                     oversee_participation=cfg.oversee_participation,
-                                     resources=host.resources if row is not None else args.resources == "all")
-    return "idle"
+        answer = partial(agent_arrival_mail.idle, agent, transport, mail_tools=tools, resources=resources,
+                         distinguish_wait=True, pushed=pushed,
+                         decide=row is None and getattr(args, "decide", False),
+                         **({"apps": True} if row is None and getattr(args, "apps", False) else {}),
+                         mail_policy=None if row is not None else getattr(args, "mail_policy", None))
+    # The hint supplies no authority. Use the same limits and cursor as timed polls.
+    cfg = host if row is not None else args
+    return agent_cloud._studio_turn(agent, cursor, transport, answer, area=area,
+                                    participate=cfg.participate,
+                                    allow_paid_participation=cfg.allow_paid_participation,
+                                    oversee_participation=cfg.oversee_participation,
+                                    resources=host.resources if row is not None else args.resources == "all")
 
 
 class Inbox:

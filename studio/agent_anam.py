@@ -334,11 +334,17 @@ class Conversation:
         elif kind in ("session.thinking.append", "session.instructions.append"):
             # The call host supplies speaker evidence, notices and signed mail. None is a new
             # spoken turn. Only an invitation to take the floor starts a model request here.
-            self.history.append([dict(role="user", content="[Call context] " + event["content"])])
+            invite = kind == "session.instructions.append"
+            idle = (not self.stream and self.heard is None
+                    and not self.calls and (not self.reply or self.reply.done()))
+            # Do not remember an expired invitation as a new turn. Its
+            # preceding context remains available for a later natural reply.
+            if not invite or idle:
+                self.history.append([dict(role="user", content="[Call context] " + event["content"])])
+                if invite:
+                    self.answer()
             if key := event.get("event_id"):
                 await self.queue.put(SimpleNamespace(type="session.thinking.appended", client_event_id=key))
-            if kind == "session.instructions.append" and not self.stream and self.heard is None:
-                self.answer()
         elif kind == "response.item.create":
             result = event["item"]
             turn, item = self.calls.pop(result["call_id"])

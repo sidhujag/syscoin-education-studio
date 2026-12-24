@@ -192,7 +192,7 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False)
             skipped = hold(msg["id"], (goal and goal["state"] == "completed")
                            or (prior and _settled(db, prior["stamp"])))
             continue
-        return msg, None, mode, goal
+        return msg, skipped, mode, goal
     return None, skipped, None, None
 
 
@@ -315,6 +315,21 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 transport = agent_arrival._bound(transport, link)
                 continue
             event = msg["id"]
+
+            def unavailable(db):
+                # No model or tool was dispatched for a fresh request. Keep
+                # its status and preferences unchanged but free this automatic
+                # turn if no earlier selected request has an uncertain receipt.
+                result = {"state": "held", "event": event}
+                if (automatic and pending is None and mode != "resume" and not lost
+                        and (skipped["state"] == "idle" or skipped.get("inactive")
+                             or skipped.get("confirmed_wait"))
+                        and not (agent_mail_outbox._has(db, "arrival_outgoing") and db.execute(
+                            "SELECT 1 FROM arrival_outgoing WHERE reference=? AND reply IS NULL",
+                            (reference,)).fetchone())):
+                    result["inactive"] = True
+                return result
+
             if msg["kind"] == "handoff":
                 objective, material = _peer_prompt(msg, inbox.get("contacts", ()), pending)
             else:
@@ -374,7 +389,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     # may still select a private structured route.
                     db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
                                (reference,event))
-                return {"state": "held", "event": event}
+                return unavailable(db)
             generation = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
                                     (agent.actor, choice["route"])).fetchone()[0]
             if override:
@@ -418,8 +433,10 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 previous = choice
                 choice = agent_mail_context.price(db, agent.actor, msg, link["member"], options, frame,
                                                   resources=resources, private_text=private_text, apps=apps)
-                if (not choice["available"] or not choice["structured"]
-                        or choice["payer"] != previous["payer"] or choice["effort"] != previous["effort"]):
+                if not choice["available"]:
+                    return unavailable(db)
+                if (not choice["structured"] or choice["payer"] != previous["payer"]
+                        or choice["effort"] != previous["effort"]):
                     return dict(state="held", event=event)
                 if not db.execute("""UPDATE arrival_incoming SET started=source
                         WHERE reference=? AND event=? AND source=? AND started IS NULL AND reply_style IS ?""",

@@ -335,8 +335,11 @@ class Conversation:
             # The call host supplies speaker evidence, notices and signed mail. None is a new
             # spoken turn. Only an invitation to take the floor starts a model request here.
             invite = kind == "session.instructions.append"
+            # Returning a function output and requesting its continuation
+            # are separate events. That gap still belongs to the original turn.
             idle = (not self.stream and self.heard is None
-                    and not self.calls and (not self.reply or self.reply.done()))
+                    and not self.calls and self.continue_turn != self.turn
+                    and (not self.reply or self.reply.done()))
             # Do not remember an expired invitation as a new turn. Its
             # preceding context remains available for a later natural reply.
             if not invite or idle:

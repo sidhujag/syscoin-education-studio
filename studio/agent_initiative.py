@@ -357,6 +357,11 @@ def _assignment(row, spec, invited, seen):
         return
     if not spec.get("team_tasks") or "submit" not in task["offers"]:
         return
+    # A pending handoff still belongs to the sender, but avoid duplicating
+    # work before the recipient answers. A declined handoff can resume it.
+    if any(item.get("from_member")==spec["member"] and item["state"]=="offered"
+           for item in task["commitments"]):
+        return
     accepted = mine.get("accepted_id")
     if not accepted or digest(["undertook",row["id"],accepted]) not in seen:
         return
@@ -525,7 +530,14 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None)
         _,row,signal,card = min(addressed,key=lambda i:i[0])
         stamps["reviews"] = [signal]
         visible.append(card)
-        stamps[str(row["id"])] = row["task"]["stamp"]
+        # The server's assignee-only stamp fences exactly this view and its
+        # offered self actions. Preserve older invitation-only approvals'
+        # original signed payload and marker on retry across the upgrade.
+        stamp = row["task"]["stamp"]
+        if spec.get("team_tasks"):
+            stamps["assignment"] = signal
+            stamp = row["task"].get("assignment_stamp",stamp)
+        stamps[str(row["id"])] = stamp
         prompt["team_only"] = True
     elif reviews:
         row,task,signals = max(reviews,key=lambda i:tasks.priority(i[0],actor))
@@ -1031,6 +1043,11 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                 elif revisit and decision in ("posted","skip"):
                     _schedule(db,operation,run,receipt["proposal"],posted,undertaking)
             stamps = [*run.get("review",{}).values(),*run.get("stamps",{}).get("reviews",())]
+            # A charged but stale isolated choice did not settle the event.
+            # If it becomes actionable again, offer a fresh bounded choice.
+            # An unknown receipt never reaches this settlement transaction.
+            if decision=="stale" and (assignment:=run.get("stamps",{}).get("assignment")):
+                stamps = [s for s in stamps if s!=assignment]
             # Only a newly acknowledged commitment under this approval
             # can prompt a follow-up. Leave prior and manual work alone.
             if undertaking:

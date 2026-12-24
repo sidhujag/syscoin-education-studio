@@ -251,8 +251,9 @@ class _Relay:
                 agent_store.text(event["content"],2000)
                 if "event_id" in event:
                     _id(event["event_id"])
-                if kind=="session.instructions.append":
-                    _require(await asyncio.to_thread(self.grant.current))
+                # Silent context also crosses the local operator's authority
+                # boundary. The room's admission can outlive a worker grant.
+                _require(await asyncio.to_thread(self.grant.current))
             elif kind=="response.item.create":
                 _require(set(event)=={"type","item"})
                 item = event["item"]
@@ -301,6 +302,15 @@ class _Relay:
                     args = None
                 if args is None:
                     args = '{"deck":""}'
+            elif name == "meet_handoff":
+                # Optional handoff validation must not interrupt the call.
+                # Preserve its receipt ID, not oversized or sensitive input.
+                try:
+                    args = agent_store.text(item.get("arguments"),8192)
+                    if self.grant.api_key in args:
+                        raise ValueError
+                except ValueError:
+                    args = "{}"
             else:
                 args = agent_store.text(item["arguments"],8192)
             _require(await asyncio.to_thread(self.grant.current))

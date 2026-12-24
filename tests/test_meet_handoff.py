@@ -162,15 +162,37 @@ class Handoff(IsolatedAsyncioTestCase):
         self.assertEqual(await self.result(question()), dict(status="acknowledged", invited=False))
         self.assertEqual(self.right.live.send.await_count, 1)
 
-    async def test_operator_rechecks_grant_before_turn_notices(self):
-        grant = Event(api_key="sentinel-not-in-content", current=lambda: False)
-        live = AsyncMock()
-        relay = agent_live_sdk._Relay(grant, live, None, [], "test")
-        incoming = AsyncMock(return_value=dict(type="session.instructions.append",
-                              delegation_id=None, content="An optional turn", event_id="a"))
-        with self.assertRaises(ValueError):
-            await relay.incoming(incoming)
-        live.send.assert_not_awaited()
+    async def test_operator_rechecks_grant_before_context_and_turn_notices(self):
+        for kind in ("session.thinking.append", "session.instructions.append"):
+            with self.subTest(kind=kind):
+                grant = Event(api_key="sentinel-not-in-content", current=lambda: False)
+                live = AsyncMock()
+                relay = agent_live_sdk._Relay(grant, live, None, [], "test")
+                incoming = AsyncMock(return_value=dict(type=kind, delegation_id=None,
+                                      content="A colleague's handoff", event_id="a"))
+                with self.assertRaises(ValueError):
+                    await relay.incoming(incoming)
+                live.send.assert_not_awaited()
+
+    async def test_worker_refuses_optional_invalid_handoff_without_ending_call(self):
+        for bad in ("x" * 9000, "password=0123456789abcdefghij", "sentinel-not-in-content"):
+            with self.subTest(bad=bad[:16]):
+                grant = Event(api_key="sentinel-not-in-content", current=lambda: True)
+                live = AsyncMock()
+                relay = agent_live_sdk._Relay(grant, live, None, [handoff.NAME], "test")
+                routed = await relay.delegation(dict(type="response.output_item.done",
+                                                     item=question(message=bad)))
+                self.assertEqual(routed["item"]["call_id"], "ask_1")
+                self.assertEqual(routed["item"]["arguments"], "{}")
+                result = await self.left.answer(self.left.request(routed["item"]))
+                self.assertEqual(json.loads(result["item"]["output"]), dict(status="unavailable"))
+                incoming = AsyncMock(side_effect=[result, dict(type="response.create"),
+                                                    dict(type="session.close")])
+                await relay.incoming(incoming)
+                self.assertEqual([call.args[0] for call in live.send.await_args_list],
+                                 [result, dict(type="response.create")])
+                self.assertFalse(relay.pending)
+        self.right.live.send.assert_not_awaited()
 
     async def test_capability_is_optional_and_private_ring_handshake_unchanged(self):
         from studio import agent_live_command, cloud_operator_live
@@ -237,6 +259,37 @@ class MeetPair(IsolatedAsyncioTestCase):
         await until(lambda: observed)
         self.assertIn("A colleague's question", str(observed[0]["input"]))
         self.assertNotIn(handoff._TURN, str(observed[0]["input"]))
+
+    async def test_anam_invitation_cannot_interrupt_pending_tool_continuation(self):
+        from studio.agent_anam import Conversation
+        observed = []
+        model = await self.enterAsyncContext(text_client([[question()], [], []], observed))
+        media = Session()
+        agent = Conversation(model, media.client, MEDIA)
+        self.addAsyncCleanup(agent.close)
+        config = profile()
+        handoff.offer(config)
+        await agent.send(dict(type="session.start", session=config))
+        self.assertEqual((await agent.recv()).type, "session.started")
+        await media.words("human", "Ask the other reviewer to weigh in.")
+        await until(lambda: agent.calls and agent.reply.done())
+        await agent.send(dict(type="response.item.create", item=dict(type="function_call_output",
+                              call_id="ask_1", output="A completed tool result.")))
+        self.assertEqual(agent.continue_turn, agent.turn)
+        self.assertFalse(agent.calls)
+        # Another visit can append between these two separate Studio events.
+        await agent.send(dict(type="session.thinking.append", delegation_id=None,
+                              event_id="text", content="A colleague's question"))
+        await agent.send(dict(type="session.instructions.append", delegation_id=None,
+                              event_id="turn", content=handoff._TURN))
+        self.assertTrue(agent.reply.done())
+        self.assertEqual(len(observed), 1)
+        await agent.send(dict(type="response.create"))
+        await until(lambda: agent.reply.done() and len(observed) >= 2)
+        self.assertEqual(len(observed), 2)
+        self.assertIn("A completed tool result.", str(observed[1]["input"]))
+        self.assertIn("A colleague's question", str(observed[1]["input"]))
+        self.assertNotIn(handoff._TURN, str(observed[1]["input"]))
 
     async def test_two_anam_workers_exchange_once_and_can_decline(self):
         from studio.agent_anam import Conversation

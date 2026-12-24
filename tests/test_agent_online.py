@@ -60,6 +60,51 @@ class Wake(TestCase):
             self.assertEqual(outcomes, (replies[:9] + ["completed"]) * 2)
             self.assertEqual((mail.call_count, staffing.call_count, volunteer.call_count), (18, 1, 1))
 
+    def test_mixed_hints_leave_a_timed_peer_turn(self):
+        from studio import agent_initiative, agent_peer_work, agent_placement
+        slot = self.t.slots[0]
+        argv = [slot, "--mail", "--participate", "2"]
+        with (patch.object(online.agent_arrival_mail, "idle", return_value="answered") as mail,
+              patch.object(agent_peer_work, "advance", return_value="ready") as peer,
+              patch.object(agent_placement, "idle", return_value="completed") as staffing,
+              patch.object(agent_initiative, "idle", return_value="completed") as volunteer):
+            for _ in range(12):
+                fleet = agent_cloud.Fleet(self.t.f.personal, self.t.f.key)
+                before = mail.call_count + peer.call_count + staffing.call_count + volunteer.call_count
+                fleet.tick([slot], mail=True, participate=2)
+                self.assertEqual(mail.call_count + peer.call_count + staffing.call_count + volunteer.call_count,
+                                 before + 1)
+                peers = peer.call_count
+                for area in ("chat", "chat", "work"):
+                    before = mail.call_count + staffing.call_count + volunteer.call_count
+                    online.Inbox().respond(argv, {slot: area})
+                    self.assertEqual(mail.call_count + staffing.call_count + volunteer.call_count, before + 1)
+                    self.assertEqual(peer.call_count, peers)  # A hint can't run personal studies.
+            self.assertEqual((mail.call_count, peer.call_count, staffing.call_count, volunteer.call_count),
+                             (36, 4, 4, 4))
+
+    def test_owed_quiet_peer_check_leaves_this_poll_available(self):
+        from studio import agent_initiative, agent_peer_work, agent_placement
+        slot = self.t.slots[0]
+        argv = [slot, "--mail", "--participate", "2"]
+        with (patch.object(online.agent_arrival_mail, "idle", return_value="answered") as mail,
+              patch.object(agent_peer_work, "advance", return_value="waiting") as peer,
+              patch.object(agent_placement, "idle", return_value="completed") as staffing,
+              patch.object(agent_initiative, "idle", return_value="completed") as volunteer):
+            for area in ("chat", "chat", "chat", "work"):
+                self.assertEqual(online.Inbox().respond(argv, {slot: area}), ["completed"])
+            peer.assert_not_called()
+            staffing.assert_called_once()
+            fleet = agent_cloud.Fleet(self.t.f.personal, self.t.f.key)
+            self.assertEqual(fleet.tick([slot], mail=True, participate=2)[slot], "answered")
+            peer.assert_called_once()
+            self.assertEqual(mail.call_count, 4)
+            volunteer.assert_not_called()
+            # The receipt-only check repaid the skipped turn exactly once.
+            self.assertEqual(fleet.tick([slot], mail=True, participate=2)[slot], "answered")
+            peer.assert_called_once()
+            self.assertEqual(mail.call_count, 5)
+
     def test_quiet_board_does_not_consume_the_due_turn(self):
         from studio import agent_initiative, agent_peer_work, agent_placement
         slot = self.t.slots[0]

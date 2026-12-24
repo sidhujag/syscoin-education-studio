@@ -9,6 +9,9 @@ from . import org_peer_access as access, org_store as store
 from .agent_store import digest
 
 
+_ASSIGNMENT_STEPS = ("accept", "decline", "submit", "update")
+
+
 def _install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_peer_task_events(
         id INTEGER PRIMARY KEY, target INTEGER NOT NULL REFERENCES org_peer_entries(id),
@@ -220,7 +223,7 @@ def _project(board,entry):
         elif step=="interest":
             interests[actor] = row
         elif step in ("offer","transfer"):
-            if step=="transfer":
+            if step=="transfer" and entry["audience"]!="team":
                 work.get(actor,{}).pop("start_id",None)
             put(member,"offered",row,offer_id=row["id"],
                 **({"from_member":actor} if step=="transfer" else {}))
@@ -271,8 +274,20 @@ def _project(board,entry):
     version = [entry["id"],entry["state"],lease,log[-1]["id"] if log else 0,
                [(r["id"],r["state"],r["contested"],r["checks"],r["uses"]) for r in outputs]]
     stamp = digest([scope.grant,version,work,offers,recipients,curation]) if offers else ""
-    return dict(state=state,stamp=stamp,offers=offers,commitments=list(work.values()),last=last,
-                curation=curation)
+    projection = dict(state=state,stamp=stamp,offers=offers,commitments=list(work.values()),last=last,
+                      curation=curation)
+    # A private assignee sees only their own assignment, not other people's
+    # commitments. Bind that narrower action to the same current authority.
+    # Otherwise an unrelated peer update can invalidate the only follow-up.
+    own = {k:v for k,v in offers.items() if k in _ASSIGNMENT_STEPS and v==[""]}
+    transferring = any(item.get("from_member")==scope.actor and item["state"]=="offered"
+                       for item in work.values())
+    if entry["audience"]=="team" and own and not transferring and (mine:=work.get(scope.actor)):
+        source = {k:entry[k] for k in ("id","actor","audience","state","title","body","expected",
+                                      "exclusive","claimant")}
+        projection["assignment_stamp"] = digest(["team-assignment",scope.grant,scope.actor,
+                                                 scope.seat(scope.actor).key,source,lease,mine,own])
+    return projection
 
 
 def summary(board,key):
@@ -293,7 +308,9 @@ def apply(board,data):
     scope, key = board.scope, data["target"]
     task = summary(board,key)
     step, member = data["step"],data.get("member","")
-    if (not isinstance(step,str) or not isinstance(member,str) or data["stamp"]!=task["stamp"]
+    if (not isinstance(step,str) or not isinstance(member,str)
+            or not (data["stamp"]==task["stamp"] or member=="" and step in _ASSIGNMENT_STEPS
+                    and task.get("assignment_stamp") and data["stamp"]==task["assignment_stamp"])
             or member not in task["offers"].get(step,())):
         raise store.Conflict("Refresh this opportunity, assignment and current output.")
     body = store.clean(data["body"],300,"task update")

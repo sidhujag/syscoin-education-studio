@@ -21,22 +21,28 @@ _WORK = ("peer", "placement", "initiative")
 
 def _cursor(db):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_poll'").fetchone():
-        row = db.execute("SELECT replies,first FROM agent_poll").fetchone()
+        row = db.execute("SELECT replies,first,peer_due FROM agent_poll").fetchone()
         if row:
             return tuple(row)
-    return 0, 0
+    return 0, 0, False
 
 
 def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation):
     """Choose the order of existing checks. Only an unused turn can pass to another lane."""
     from . import agent_peer_work, agent_placement, agent_initiative
-    replies, first = cursor
+    replies, first, peer_due = cursor
     work = _WORK[first:] + _WORK[:first] if area != "chat" else ()
     due = bool(work and replies >= _MAIL_BURST)
     inbox = ("mail",) if mail else ()
     order = work + inbox if due else inbox + work
     if due:
         replies = 0
+    # A work hint can give away a work-capable turn before the private peer
+    # study gets a chance. Repay that missed check on the next scheduled
+    # poll available for Studio work. Hints never run personal studies.
+    repay_peer = area == "poll" and peer_due
+    if repay_peer:
+        order = ("peer",) + tuple(lane for lane in order if lane != "peer")
     standby = "idle"
     try:
         for lane in order:
@@ -58,7 +64,9 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
                     continue
             elif lane == "peer":
                 if area != "poll":
+                    peer_due = True
                     continue
+                peer_due = False
                 state = agent_peer_work.advance(agent, transport=transport, distinguish_wait=True)
                 if state == "waiting":  # Receipt check. A fresh wait decision returns "waited".
                     if standby == "idle":
@@ -75,7 +83,9 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
             if state != "idle":
                 if lane != "mail":
                     replies = 0
-                    first = (_WORK.index(lane) + 1) % len(_WORK)
+                    # An owed check is not a new round-robin selection.
+                    if not (lane == "peer" and repay_peer and first != 0):
+                        first = (_WORK.index(lane) + 1) % len(_WORK)
                 return "waiting" if state == "waited" else state
         return standby
     except Exception:
@@ -84,14 +94,16 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
         # one lane cannot prevent the other lanes from being checked.
         if lane in work:
             replies = 0
-            first = (_WORK.index(lane) + 1) % len(_WORK)
+            if not (lane == "peer" and repay_peer and first != 0):
+                first = (_WORK.index(lane) + 1) % len(_WORK)
         raise
     finally:
-        if (replies, first) != cursor:
+        if (replies, first, peer_due) != cursor:
             with agent.store(write=True) as db:
                 db.execute("""CREATE TABLE IF NOT EXISTS agent_poll(
-                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), replies INTEGER, first INTEGER)""")
-                db.execute("INSERT OR REPLACE INTO agent_poll VALUES(1,?,?)", (replies, first))
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), replies INTEGER, first INTEGER,
+                    peer_due INTEGER NOT NULL CHECK(peer_due IN (0,1)))""")
+                db.execute("INSERT OR REPLACE INTO agent_poll VALUES(1,?,?,?)", (replies, first, peer_due))
 
 
 class Fleet:

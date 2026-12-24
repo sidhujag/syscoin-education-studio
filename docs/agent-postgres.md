@@ -234,9 +234,13 @@ requires separate personal approval.
 The worker normally checks mail first. After three completed replies, the next
 scheduled poll or work notification gives approved work the first chance to
 run. Peer jobs, placement and [voluntary activity](agent-peers.md) take turns.
-A chat notification can only advance mail. The slot remembers its position
-across restarts. The same approvals and spending limits apply, and the worker
-still makes at most one decision on that turn.
+A chat notification can only advance mail. A work notification cannot run a
+personal peer study; a skipped peer check gets its chance on the next timed
+poll available for Studio work. An uncertain mail receipt remains tied to its original operation and
+payer; completed independent replies can still satisfy the burst quota.
+The slot remembers its position across restarts. The same approvals and
+spending limits apply, and the worker still makes at most one decision on that
+turn.
 
 `--parallel N` offers 1 to 16 simultaneous worker lanes for this invocation.
 **This can start additional billable answers.** Each named slot gets one poll.

@@ -36,11 +36,20 @@ def priority(row, actor):
     return 0
 
 
+def summary_commitment(item):
+    # Accepted-work continuity belongs to the assignee's isolated signed decision.
+    # Do not reintroduce historical team text into mixed public/private prompts
+    # or the compact worklog. The original timeline retains its own audience.
+    return {k:v for k,v in item.items() if k not in
+            ("accepted_id", "assignment_note", "previous_submission")}
+
+
 def card(row, actor, *, decide):
     """No grant, version pin, private authority, or executable material on a card."""
     task = row["task"]
     items = sorted(task["commitments"],key=lambda i:(
         i["member"]==actor, i["state"]=="submitted", bool(i.get("interest")), i["at"]),reverse=True)[:4]
+    items = [summary_commitment(item) for item in items]
     result = dict(state=task["state"],commitments=items)
     for field in ("last","curation"):
         if task.get(field):

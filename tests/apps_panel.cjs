@@ -1104,3 +1104,135 @@ test("A late unconfirmed receipt does not move focus out of chat",async t=>{
   await p.evaluate(()=>fx.fail());await byName(p,"Check receipt").waitFor();
   await p.keyboard.type(" this");assert.equal(await p.locator("#draft").inputValue(),"Keep this");
 });
+
+for(const width of [320,1180])test("Interactive message privately submits exact form and recovers the lost receipt at "+width,async t=>{
+  const p=await mount(t,width,760);
+  await p.evaluate(()=>{
+    const schema={type:"object",additionalProperties:false,required:["note","count"],
+      properties:{note:{type:"string",title:"Your note",maxLength:80},
+        count:{type:"integer",title:"Count",enum:[0,1]}}};
+    const card={event:7,app:"",mode:"interactive",revision:"fixed-card",name:"Release discussion",
+      summary:"Choose the next item.",data:{status:"ready",items:["Alpha","Beta"]},
+      author:"Alma",receiver:"alma",actions:[{id:"choose",label:"Choose next",inputSchema:schema}],
+      can_respond:true,audience:"Release · 3 members",stamp:"current-card",destination:fx.ctx.destination};
+    fx.shared.push(card);
+    const slot=document.createElement("div");document.querySelector("#chat").append(slot);
+    fx.panel.card(slot,card);
+    fx.hook=data=>{
+      if(data.action!=="respond")return;
+      if(!fx.writes.has(data.request_id))fx.writes.set(data.request_id,{event:card.event,submitted:true});
+      return fx.writes.get(data.request_id);
+    };
+  });
+  await p.getByText("Choose the next item.").waitFor();
+  assert.deepEqual(await p.evaluate(()=>fx.calls),[]);
+  await click(p,"Choose next");
+  await p.getByText("Your answers go privately to Alma. Do not enter passwords or secrets.").waitFor();
+  await p.getByLabel("Your note",{exact:true}).fill("A private response");
+  await p.getByLabel("Count",{exact:true}).selectOption({label:"0"});
+  assert.equal((await calls(p,"respond")).length,0);
+  await p.evaluate(()=>fx.lost="respond");
+  await click(p,"Send privately");
+  await byName(p,"Retry same response").waitFor();
+  await click(p,"Retry same response");
+  await p.getByText("Sent privately.").waitFor();
+  const sent=await calls(p,"respond");
+  assert.equal(sent.length,2);
+  assert.deepEqual(sent[0],sent[1]);
+  assert.deepEqual(sent[0].values,{note:"A private response",count:0});
+  assert.equal(await p.evaluate(()=>fx.writes.size),1);
+  assert.equal((await calls(p,"call")).length,0);
+  assert.equal((await calls(p,"describe")).length,0);
+  assert.equal(await p.getByLabel("Your note",{exact:true}).count(),0);
+  assert.equal(await p.getByText("A private response",{exact:true}).count(),0);
+});
+
+test("Interactive full card preserves identical draft and drops changed or revoked form",async t=>{
+  const p=await mount(t,390,844);
+  await p.evaluate(()=>{
+    const card={event:31,app:"",mode:"interactive",revision:"fixed",name:"Review card",
+      summary:"Current request.",author:"Ada",data:{status:"ready"},receiver:"ada",sent:false,
+      actions:[{id:"choose",label:"Choose next",inputSchema:{type:"object",additionalProperties:false,
+        properties:{note:{type:"string",title:"Your note"}},required:["note"]}}],
+      can_respond:true,audience:"Release · 2 members",stamp:"s1",destination:fx.ctx.destination};
+    fx.shared=[card];
+    const slot=document.createElement("div");document.querySelector("#chat").append(slot);
+    fx.panel.card(slot,card);
+  });
+  await click(p,"Open");
+  const panel=p.locator(".apps-host");
+  await panel.getByRole("button",{name:"Choose next",exact:true}).click();
+  const note=panel.getByLabel("Your note",{exact:true});
+  await note.fill("Keep this draft");
+  await p.evaluate(()=>fx.panel.refresh("unrelated-workspace-hint"));
+  assert.equal(await note.inputValue(),"Keep this draft");
+  assert.equal((await calls(p,"respond")).length,0);
+  await p.evaluate(()=>{fx.shared[0].stamp="s2";fx.shared[0].can_respond=false;fx.shared[0].actions=[];return fx.panel.refresh("changed");});
+  assert.equal(await note.count(),0);
+  assert.equal(await panel.getByRole("button",{name:"Send privately",exact:true}).count(),0);
+  await p.evaluate(()=>{fx.shared=[];return fx.panel.refresh("revoked");});
+  await panel.getByText("This shared item is no longer available.").waitFor();
+  assert.equal((await calls(p,"respond")).length,0);
+});
+
+test("Interactive shared search and private sent status after actual reload",async t=>{
+  const p=await mount(t,390,844);
+  const source={event:42,app:"",mode:"interactive",revision:"fixed",name:"Release card",
+    summary:"Choose next step.",author:"Ada",receiver:"ada",data:{status:"ready"},sent:false,
+    actions:[{id:"choose",label:"Choose next",inputSchema:{type:"object",additionalProperties:false,
+      properties:{note:{type:"string",title:"Your note"}},required:["note"]}}],
+    can_respond:true,audience:"Release · 2 members",stamp:"current",destination:{thread:"group:12",root:93}};
+  await p.evaluate(card=>{
+    fx.shared=[card];
+    fx.hook=data=>{
+      if(data.action!=="respond")return;
+      fx.writes.set(data.request_id,{event:card.event,submitted:true});
+      return fx.writes.get(data.request_id);
+    };
+    fx.panel.shared();
+  },source);
+  const row=p.locator(".apps-host .ap-row");
+  await row.waitFor();
+  assert.match(await row.textContent(),/Interactive/);
+  assert.doesNotMatch(await row.textContent(),/Snapshot/);
+  assert.equal(await row.locator(".ap-kind").count(),0);
+  await row.click();
+  await click(p,"Choose next");
+  await p.getByLabel("Your note",{exact:true}).fill("Lost private note");
+  await p.evaluate(()=>fx.lost="respond");
+  await click(p,"Send privately");
+  await byName(p,"Retry same response").waitFor();
+  const original=await calls(p,"respond");
+  assert.equal(original.length,1);
+  assert.equal(await p.evaluate(()=>fx.writes.size),1);
+  // The server's private receipt says sent; the reloaded page receives only
+  // that boolean and the public descriptor. No old private input is restored.
+  await p.reload();
+  await p.evaluate(async card=>{
+    const {createApps}=await import("/apps.js"),root=document.querySelector(".apps-host");
+    const ctx={epoch:1,destination:card.destination,label:"Release"};
+    const f=window.fx={calls:[],writes:new Map()};
+    const panel=createApps({root,origin:()=>ctx,current:o=>o.epoch===ctx.epoch,
+      show:()=>root.hidden=false,hide:()=>root.hidden=true,
+      api:async data=>{
+        f.calls.push(structuredClone(data));
+        if(data.action==="shared")return {items:[card]};
+        if(data.action==="respond"){f.writes.set(data.request_id,{event:card.event,submitted:true});return f.writes.get(data.request_id);}
+        throw Error("Unexpected action "+data.action);
+      }});
+    panel.shared();
+  },{...source,sent:true});
+  await p.locator(".apps-host .ap-row").click();
+  await p.getByText("You already sent a response.").waitFor();
+  assert.equal((await calls(p,"respond")).length,0);
+  assert.equal(await p.getByText("Lost private note",{exact:true}).count(),0);
+  await click(p,"Choose next");
+  assert.equal(await p.getByLabel("Your note",{exact:true}).inputValue(),"");
+  await p.getByLabel("Your note",{exact:true}).fill("A deliberate second answer");
+  await click(p,"Send another privately");
+  await p.getByText("Sent privately.").waitFor();
+  const next=await calls(p,"respond");
+  assert.equal(next.length,1);
+  assert.notEqual(next[0].request_id,original[0].request_id);
+  assert.deepEqual(next[0].values,{note:"A deliberate second answer"});
+});

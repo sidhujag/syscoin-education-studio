@@ -303,6 +303,7 @@ class Service:
                 # The owner can edit the profile from any page. A fresh read
                 # recovers a lost save receipt or a conflict in another tab.
                 shared_voice=org_voice_access.funding(db,member,self)
+                meet_voice=org_voice_access.funding(db,member,self,meeting=True)=="operator"
                 private_transcript=shared_voice=="operator"
                 previews=org_arrival_media.available(db,member)
             # Optional call setup must not gate the text conversation.
@@ -316,12 +317,19 @@ class Service:
             except ValueError:
                 provider = "unavailable"
             available=provider!="unavailable" and shared_voice=="operator"
+            # The paired Meet connection is independently approved. A private
+            # browser relay outage must not close or authorize that route.
+            if meet_voice:
+                try:
+                    cloud_voice.media_for(self,member,meeting=True)
+                except ValueError:
+                    meet_voice=False
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
                     "work","work_unavailable","meet_delivery","tasks","subject","app_card")
             return response({"member":member, **attendance, "items":[{k:item[k] for k in keys if k in item}
                                                        for item in items],
                              "before":history["before"], "reports":reports,**history["owner"],
-                             "voice":available,
+                             "voice":available, "meet_voice":meet_voice,
                              **({"voice_provider":provider} if provider else {}),
                              **({"private_transcript":True} if private_transcript else {}),
                              **({"media_previews":True} if previews else {}),

@@ -67,10 +67,12 @@ class MeetPermissions(TestCase):
 
     def test_owner_reads_and_writes_agree_after_downgrade(self):
         f = self.app
+        self.assertTrue(f.voice.messages()["meet_voice"])
         self.assertIn("join", f.voice.messages()["meet"]["actions"])
         f.voice.consent(True, worker=True)
         dm = f.voice.messages()
         self.assertTrue(dm["voice"])
+        self.assertFalse(dm["meet_voice"])
         visit, = f.page()["items"]
         self.assertEqual(visit["reference"], dm["meet"]["reference"])
         self.assertEqual(visit["actions"], [])

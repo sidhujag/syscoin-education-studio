@@ -36,6 +36,15 @@ def _body(original):
             body["coordination"]=event
         else:
             return dict(id=original["id"],withheld=True)
+    else:
+        # Raw authenticated communication replay is not a model-context grant.
+        # Keep the existing reference-safe prose policy when a worker chooses
+        # to see a local page. A withheld marker still supports disposition.
+        from . import client_dialogue as context
+        prose=(body[k] for k in ("name","title","text"))
+        if any(not isinstance(v,str) or not context._safe(v)
+                or context.REFERENCE.search(v) or context.reference_confidential(v) for v in prose if v):
+            return dict(id=original["id"],withheld=True)
     if (type(body["id"]) is not int or any(type(v) is not str for k,v in body.items() if k not in ("id","coordination"))
             or not _safe("observation",*(v for v in body.values() if isinstance(v,str)))
             or len(agent_store.encode(body).encode())>_MAX_BYTES-512):

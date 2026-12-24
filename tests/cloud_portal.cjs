@@ -1756,7 +1756,7 @@ for(const width of [320,1180])test("Meet controls keep Leave apart from Join aft
   const {p,user,handlers,posts,open}=await portal(t,{width});
   user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
   let meet={reference:"initial",state:"ready",actions:["leave","join"]};
-  handlers.messages=member=>({member,voice:true,items:[],meet});
+  handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet});
   handlers.voice=()=>({meet:meet={reference:"held",state:"staying out",actions:["join"]}});
   await open();
   await p.click('[data-member="coordinator"]');
@@ -1772,7 +1772,7 @@ for(const width of [320,1180])test("Meet controls are scoped to the member, pres
   const {p,user,handlers,posts,open}=await portal(t,{width});
   user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
   let meet={reference:"original",state:"connected",actions:["leave","rejoin"]};
-  handlers.messages=member=>({member,voice:true,items:[],meet:member==="coordinator"?meet:null});
+  handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet:member==="coordinator"?meet:null});
   handlers.voice=body=>{
     assert.equal(body.action,"meet");assert.equal(body.member,"coordinator");
     assert.equal(body.reference,meet.reference);
@@ -1820,9 +1820,9 @@ async function meetChat(t,{width=390,direct=false,enabled=false,meet={}}={}){
   if(direct)user.direct_model="test-model";
   const current={reference:"a".repeat(20),state:"connected",ends:now+1800,actions:["leave","rejoin"],...meet};
   const rows=[{id:7,member_id:"coordinator",body:"Original words",created_at:now-3}];
-  const page={voice:true,meet:current,items:rows,before:7};
+  const page={voice:true,meet_voice:true,meet:current,items:rows,before:7};
   handlers.messages=(member,before)=>member!=="coordinator"?{member,items:[]}:
-    before?{member,voice:true,meet:current,items:[{id:4,member_id:member,body:"Earlier page",created_at:now-80}]}:{member,...page};
+    before?{member,voice:true,meet_voice:true,meet:current,items:[{id:4,member_id:member,body:"Earlier page",created_at:now-80}]}:{member,...page};
   handlers.message=()=>({event_id:8});
   await open();await p.click("#ask-aster");
   await p.waitForSelector('#messages [data-message="7"]');
@@ -2021,7 +2021,7 @@ test("Meet DM · a lost save stays unbound after an unrelated member joins",asyn
   handlers.message=()=>receipt.promise;
   await p.fill("#draft","Have a look at the graph.");await p.click("#post");
   p.once("dialog",d=>d.accept());await p.click("#close");
-  handlers.messages=member=>({member,voice:true,items:[],meet:{reference:"b".repeat(20),state:"connected",ends:now+60,actions:["leave"]}});
+  handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet:{reference:"b".repeat(20),state:"connected",ends:now+60,actions:["leave"]}});
   await p.click("#branches button");await p.waitForSelector('#meet-status:has-text("connected")');
   await p.fill("#draft","New draft");
   receipt.resolve("drop");
@@ -2062,7 +2062,7 @@ test("Meet DM · paging, another member and group stay separate",async t=>{
 
 test("Meet DM · a caption on an actor-approved photo stays in chat",async t=>{
   const {p,page,user,handlers,posts}=await previewDM(t);
-  user.voice=page.voice=true;
+  user.voice=page.voice=page.meet_voice=true;
   page.meet={state:"connected",reference:"e".repeat(20),ends:now+300,actions:["leave","rejoin"]};
   await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
   handlers.upload=()=>({ok:true});handlers.message=()=>({event_id:17});
@@ -2608,7 +2608,7 @@ test("Private call status · an invalid media setup leaves text available",async
   assert.ok(await p.isHidden("#call"));assert.deepEqual(posts,[]);
   assert.equal(await p.inputValue("#draft"),"Keep the text");
   await p.click("#profile-toggle");
-  assert.match(await p.innerText("#member-voice-note"),/Calls unavailable/);
+  assert.match(await p.innerText("#member-voice-note"),/Private calls unavailable/);
 });
 
 test("Independent voice · late microphone permission cannot outlive a grant",async t=>{
@@ -2844,7 +2844,7 @@ test("Private call · a short authorized expiry still ends a longer conversation
 test("Private screen · absent in Meet and in a group conversation",async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width:320});
   user.voice=user.briefing=true;handlers.snapshot().members[0].independent=true;
-  handlers.messages=member=>({member,voice:true,items:[],meet:{reference:"existing",state:"connected",actions:["leave","rejoin"]}});
+  handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet:{reference:"existing",state:"connected",actions:["leave","rejoin"]}});
   handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:4",title:"Launch",created_at:now}]});
   handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},items:[]});
   await open();
@@ -3795,7 +3795,7 @@ for(const [width,video] of [[320,false],[1180,true]])test("Independent previews 
   assert.match(await p.innerText("#sector"),/Previews/);
   assert.doesNotMatch(await p.getAttribute("#files","accept"),/audio/);
   assert.match(await p.getAttribute("#attach","aria-label"),/preview/);
-  user.voice=page.voice=true;
+  user.voice=page.voice=page.meet_voice=true;
   page.meet={state:"connected",reference:"e".repeat(20),ends:now+300,actions:["leave","rejoin"]};
   await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
   let file;
@@ -4480,7 +4480,7 @@ for(const width of [320,1180]){
     user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
     await p.clock.pauseAt(new Date((now+1)*1000));
     let meet={reference:"old",state:"connected",actions:["leave","rejoin"],ends:now+18};
-    const read=handlers.messages=member=>({member,voice:true,items:[],meet});
+    const read=handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet});
     await open();await p.click('[data-member="coordinator"]');
     await p.waitForSelector('#meet-status:has-text("connected")');
     await p.fill("#draft","Keep this private.");
@@ -4509,7 +4509,7 @@ for(const width of [320,1180]){
     const {p,user,handlers,posts,open}=await portal(t,{width});
     user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
     let meet={reference:"first",state:"connected",actions:["leave","rejoin"],ends:now+300};
-    handlers.messages=member=>({member,voice:true,items:[],meet});
+    handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet});
     handlers.voice=()=>{meet=null;return "drop";};
     await open();await p.click('[data-member="coordinator"]');await p.click("#meet-leave");
     await p.waitForSelector('#detail #meet-warning:has-text("Leave unconfirmed")');
@@ -4530,7 +4530,7 @@ for(const width of [320,1180]){
   test("A retired member loses Meet and composer actions without losing a private draft "+width,async t=>{
     const {p,user,handlers,config,posts,open}=await portal(t,{width});
     user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);user.direct_model=config.model;
-    handlers.messages=member=>({member,voice:true,items:[],meet:{reference:"current",state:"staying out",actions:["join"],ends:now+120}});
+    handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet:{reference:"current",state:"staying out",actions:["join"],ends:now+120}});
     await open();await p.click('[data-member="dev-1"]');await p.waitForSelector("#meet-return:enabled");
     await p.fill("#draft","For Alex alone.");
     const snapshot=handlers.snapshot();
@@ -7007,7 +7007,7 @@ for(const width of [320,1180])test("Independent voice · a Calendar match alone 
   handlers.snapshot().members[1].independent=true;
   const calendar={state:"checked",meet_connector:"unknown",invitations:[calendarItem("Parks review",-60)]};
   let voice=false,meet;
-  handlers.messages=member=>({member,items:[],calendar,voice,meet});
+  handlers.messages=member=>({member,items:[],calendar,voice,meet_voice:voice,meet});
   handlers.voice=body=>{
     assert.equal(body.intent,"leave");
     meet=null;return {meet};
@@ -7045,7 +7045,7 @@ test("Independent voice · only a fresh admitted visit receives DM text and a la
   user.voice=true;handlers.snapshot().members[0].independent=true;
   const active={state:"connected",reference:"a".repeat(20),ends:now+300,actions:["leave","rejoin"]};
   let voice=true,meet={state:"staying out",reference:"b".repeat(20),ends:now+300,actions:["join"]},release;
-  handlers.messages=member=>({member,items:[],voice,meet});
+  handlers.messages=member=>({member,items:[],voice,meet_voice:voice,meet});
   handlers.voice=body=>{
     if(body.intent==="rejoin")return new Promise(resolve=>{release=()=>resolve({meet:active});});
     meet=body.intent==="join"?active:null;
@@ -7066,10 +7066,44 @@ test("Independent voice · only a fresh admitted visit receives DM text and a la
   assert.deepEqual(posts.map(r=>r.body.intent||r.op),["join","message","rejoin","leave"]);
 });
 
+for(const width of [320,1180])test("Independent Meet · private relay loss cannot hide a paired visit at "+width,async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width});
+  user.voice=true;handlers.snapshot().members[0].independent=true;
+  const active={reference:"c".repeat(20),state:"connected",ends:now+600,actions:["leave","rejoin"]};
+  let permitted=true,meet={reference:"a".repeat(20),state:"staying out",ends:now+600,actions:["join"]};
+  handlers.messages=member=>({member,items:[],voice:false,voice_provider:"unavailable",meet_voice:permitted,meet});
+  handlers.voice=body=>{
+    assert.equal(body.action,"meet");assert.equal(body.member,"coordinator");
+    assert.equal(body.reference,meet.reference);
+    if(body.intent==="leave")meet={reference:"d".repeat(20),state:"staying out",ends:now+600,actions:[]};
+    else meet={reference:"b".repeat(20),state:"return",ends:now+600,actions:["leave"]};
+    return {meet};
+  };
+  handlers.message=()=>({event_id:21});
+  await open();await p.click("#ask-aster");await p.waitForSelector("#meet-return:enabled");
+  assert.ok(await p.isHidden("#call"));
+  assert.match(await p.innerText("#sector"),/Meet/);
+  await p.click("#meet-return");await p.waitForSelector('#meet-status:has-text("rejoining")');
+  meet=active;await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
+  await p.fill("#draft","For this admitted visit");
+  await p.click("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.equal(posts[1].body.meet_reference,active.reference);
+  await p.click("#meet-return");await p.waitForSelector('#meet-status:has-text("rejoining")');
+  // An unavailable private relay has not granted a stale or withdrawn Meet.
+  meet={...active,reference:"e".repeat(20),actions:["leave"]};permitted=false;
+  await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
+  assert.ok(await p.isEnabled("#meet-leave")&&await p.isHidden("#meet-return"));
+  await p.fill("#draft","Keep in Studio");await p.click("#post");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.equal("meet_reference" in posts[3].body,false);
+  await p.click("#meet-leave");await p.waitForSelector("#meet-bar",{state:"hidden"});
+  assert.deepEqual(posts.map(x=>x.body.intent||x.op),["join","message","rejoin","message","leave"]);
+});
+
 test("Independent voice · returning from a hidden tab rechecks access and retirement removes call controls",async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width:320});
   user.voice=true;handlers.snapshot().members[0].independent=true;
-  const read=handlers.messages=member=>({member,voice:true,items:[],
+  const read=handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],
     meet:{reference:"e".repeat(20),state:"staying out",actions:["join"],ends:now+300}});
   await open();await p.click("#ask-aster");await p.waitForSelector("#call:enabled");
   assert.ok(await p.isEnabled("#meet-return"));
@@ -7107,7 +7141,7 @@ test("Voice admission never falls back to an unplaced roster member or a missing
   const {p,user,handlers,open,posts}=await portal(t,{width:390});
   user.voice=true;
   const candidate=handlers.snapshot().members[0];
-  handlers.messages=member=>({member,voice:true,items:[{id:1,member_id:member,body:"Text works",created_at:now}],
+  handlers.messages=member=>({member,voice:true,meet_voice:true,items:[{id:1,member_id:member,body:"Text works",created_at:now}],
     meet:{reference:"a".repeat(20),state:"ready",actions:["join"],ends:now+300}});
   await open();await p.click("#ask-aster");await p.waitForSelector("#messages:has-text('Text works')");
   assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
@@ -7180,7 +7214,7 @@ for(const width of [320,1180])test("Calendar invitations · private connector he
   user.voice=true;handlers.snapshot().members[1].independent=true;
   const calendar={state:"checked",meet_connector:"unknown",invitations:[calendarItem("Release",1800)]};
   let meet;
-  handlers.messages=member=>({member,items:[],voice:true,calendar,meet});
+  handlers.messages=member=>({member,items:[],voice:true,meet_voice:true,calendar,meet});
   await open();await p.click("#branches button");await p.click("#profile-toggle");
   const line=p.locator("#member-meet");
   await line.filter({hasText:/Meet unavailable.*never checked in/}).waitFor();
@@ -10604,7 +10638,7 @@ test("Live chat · mixed hints coalesce without postponing session and Meet rene
   const {p,user,handlers,open,ready,requests,frames,until}=await streamPortal(t);
   user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
   const meet={reference:"a".repeat(20),state:"connected",ends:now+1800,actions:["leave","rejoin"]};
-  handlers.messages=member=>({member,voice:true,meet,items:[]});
+  handlers.messages=member=>({member,voice:true,meet_voice:true,meet,items:[]});
   handlers.message=()=>({event_id:9});
   await open();const link=await ready();await p.click("#ask-aster");await p.waitForSelector("#meet-guidance");
   const count=frames.length;
@@ -11468,7 +11502,7 @@ test("Owner chats · a paused mailbox does not replace private call or Meet deli
   await p.click("#hangup");await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:4}}));
   await p.waitForSelector("#call:enabled");
   const reference="b".repeat(20);
-  handlers.messages=member=>({member,voice:true,items:[],meet:{reference,state:"connected",ends:now+600,actions:["leave"]}});
+  handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet:{reference,state:"connected",ends:now+600,actions:["leave"]}});
   await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
   await p.fill("#draft","Please address this in the meeting");await p.click("#post");
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
@@ -14302,13 +14336,13 @@ test("Private video · presentation receipts do not replay a stopped demonstrati
   assert.ok(posts.slice(1).every(({op,body})=>op==="voice"&&body.action==="update"&&!JSON.parse(body.payload).tools.length));
 });
 
-async function meetProfile(t,{width=390,independent=true}={}){
+async function meetProfile(t,{width=390,independent=true,meetVoice=true}={}){
   const page=await portal(t,{width}),{p,user,handlers,open}=page;
   user.voice=true;
   const lead=handlers.snapshot().members.find(m=>m.id==="eng");
   Object.assign(lead,{portrait:"p02",independent});
   handlers.snapshot().members.find(m=>m.id==="dev-1").independent=independent;
-  handlers.messages=member=>({member,items:[],...(independent?{voice:true}:{preferences:memberChoices(member)})});
+  handlers.messages=member=>({member,items:[],...(independent?{voice:true,meet_voice:meetVoice}:{preferences:memberChoices(member)})});
   const settings={revision:0,binding:"a".repeat(64),portrait:"p02",camera:false,present:false};
   handlers.voice=data=>{
     assert.equal(data.action,"visuals");
@@ -14460,6 +14494,15 @@ test("Meet video · changed portrait or voice permission closes edits, both can 
   await p.waitForSelector("#meet-video-status:text-is('Saved.')");
   assert.ok(await p.isDisabled("#meet-camera")&&await p.isDisabled("#meet-present"));
   assert.deepEqual(posts.map(x=>x.body.revision),[undefined,undefined,undefined,0]);
+});
+
+test("Meet video · private call approval alone cannot enable either Meet output",async t=>{
+  const {p,posts}=await meetProfile(t,{meetVoice:false});
+  assert.ok(await p.isEnabled("#call"));
+  await p.click("#meet-video summary");await p.waitForSelector("#meet-video-options");
+  assert.ok(await p.isDisabled("#meet-camera")&&await p.isDisabled("#meet-present")&&await p.isDisabled("#meet-video-save"));
+  assert.match(await p.innerText("#meet-video-status"),/Meet voice is unavailable/);
+  assert.deepEqual(posts.map(x=>x.body),[{action:"visuals",member:"eng"}]);
 });
 
 test("Meet video · viewers cannot open or load an agent’s settings",async t=>{

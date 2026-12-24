@@ -1,6 +1,8 @@
 """Model-independent signed Studio channel commands. Every write is explicit."""
 from . import agent_arrival, agent_store
 
+INTERACTIVE_BODY = "Shared an interactive message."
+
 
 class Client(agent_arrival.Connection):
     def __init__(self,agent,transport):
@@ -58,6 +60,19 @@ class Client(agent_arrival.Connection):
         """Post ordinary shared text without assigning a reply or a model call."""
         fields={} if reply_to is None else {"reply_to":reply_to}
         return self._call("post",**self._current(channel),body=body,operation=operation,**fields)
+
+    def interactive(self, channel, attachment, *, operation, reply_to=None):
+        """Post a passive card; its responses arrive privately in events()."""
+        fields={} if reply_to is None else {"reply_to":reply_to}
+        return self._call("post",**self._current(channel),body=INTERACTIVE_BODY,
+                          attachment=attachment,operation=operation,**fields)
+
+    def card(self, event):
+        return self._call("card",event=event)
+
+    def respond(self, card, button, values, *, operation):
+        return self._call("respond",event=card["event"],stamp=card["stamp"],button=button,
+                          values=values,operation=operation)
 
     def conclude(self, channel, *, operation):
         """Explicit vote to conclude the current exact discussion."""

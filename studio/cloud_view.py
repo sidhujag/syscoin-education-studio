@@ -73,7 +73,8 @@ def snapshot(swarm, now=None, *, owner=False):
             if apps := getattr(swarm, "org_apps", None):
                 # A built-in-only workspace still has personal settings. Its
                 # refresh hint needs no chat scan, tool or provider lookup.
-                if getattr(apps, "path", True):
+                from . import org_interactive
+                if getattr(apps, "path", True) or org_interactive.available(db):
                     from . import org_app_chat
                     app_revision = org_app_chat.stamp(db, now, apps.read(), "owner", None)
                 elif apps.native:

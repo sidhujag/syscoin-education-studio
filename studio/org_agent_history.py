@@ -179,7 +179,7 @@ def _items(db, now, params, names, terms, *, owner_dm=None):
         # This is the read-only resolver used before linking a message.
         # A history lookup requires participation even for Aster. It checks
         # current group stay, isolation, inference, evidence and corrections.
-        visible = org_task_threads._messages(db, now, actor, ids, history=owner_dm)
+        visible = org_task_threads._messages(db, now, actor, ids, history=owner_dm, wire=params.get("wire",False))
         names.update(org_people.names(db, {m["member_id"] for m in visible.values()} - names.keys()))
         for question in _corrected_exchanges(db, now, params, visible):
             del visible[question]
@@ -529,7 +529,7 @@ def events(db, now, applicant, data):
         after = store.integer(data["after"], 0, 2**63-1, "event position")
     params = dict(placed=_placement(db, now, actor), now=now, search=False,
                   actor=actor, direct="dm:"+actor, thread="", direction="both",
-                  author="", before=2**63-1, exclude=0, after=after)
+                  author="", before=2**63-1, exclude=0, after=after, wire=True)
     # Current inbox delivery can include an addressed private message whose
     # text must not be reopened as historical context. Include precisely the
     # existing eligible delivery, not arbitrary private historical text.
@@ -548,6 +548,8 @@ def events(db, now, applicant, data):
                             name=names.get(sender,sender),title=mail["subject"],text=mail["body"])
     from . import org_coord_events
     visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit+1))
+    from . import org_interactive
+    org_interactive.pointers(db,now,actor,visible.values())
     items, more = [], False
     for _,item in sorted(visible.items()):
         if len(items) == limit or len(encode([*items, item]).encode()) > 54000:

@@ -203,7 +203,7 @@ class VercelHTTP(TestCase):
             ids = [org_store.event(db,now,"owner","message","Owner direction",f"Private {i}",peer="coordinator")
                    for i in range(81)]
         first = self.client.get(path).json()
-        self.assertEqual(set(first), {"member","items","before","reports","role_brief","voice"})
+        self.assertEqual(set(first), {"member","items","before","reports","role_brief","voice","meet_voice"})
         self.assertEqual(first["role_brief"]["member"], "coordinator")
         self.assertEqual(first["before"], ids[-40])
         self.assertEqual([r["id"] for r in first["reports"]], reports[::-1][:5])
@@ -269,7 +269,7 @@ class VercelHTTP(TestCase):
         clock.time.return_value = read_at + 1
         now = came_back.get(DM).json()
         self.assertEqual(now["role_brief"], expected)
-        for key in ("items", "voice"):
+        for key in ("items", "voice", "meet_voice"):
             self.assertEqual(now[key], first[key])
         self.assertEqual(came_back.get(lead).json()["role_brief"], other)
         self.assertEqual(came_back.post(url, json=expected).json(), {"role_brief":expected})
@@ -287,7 +287,7 @@ class VercelHTTP(TestCase):
         self.assertEqual(page.pop("role_brief"),latest["role_brief"])
         self.assertEqual(page,
                          {"member":"coordinator","items":[],"before":None,"reports":latest["reports"],
-                          "voice":False})
+                          "voice":False,"meet_voice":False})
 
     def test_held_report_stays_hidden_even_when_reply_is_on_an_older_page(self):
         self.login()

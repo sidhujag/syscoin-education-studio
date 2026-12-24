@@ -60,7 +60,7 @@ export function meetVideoSettings(api,member){
     camera.disabled=!voice&&!saved.camera;
     present.disabled=!voice&&!saved.present;
     save.disabled=unchanged||!voice&&(camera.checked||present.checked);
-    status.textContent=note||(!voice?"Voice is unavailable. You can still turn both off.":
+    status.textContent=note||(!voice?"Meet voice is unavailable. You can still turn both off.":
       unchanged?"":"Unsaved");
   }
   function display(data,note){

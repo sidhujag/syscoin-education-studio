@@ -341,7 +341,7 @@ function selectedTarget(choice,app=null,tool=null){
   }
   return target;
 }
-function operationForm(app,tool,draft,submit,choice){
+function operationForm(app,tool,draft,submit,choice,interaction){
   const schema=tool.inputSchema||{},required=new Set(schema.required||[]);
   const form=node("form","ap-form"),controls=[];
   form.autocomplete="off";form.onsubmit=e=>e.preventDefault();
@@ -355,7 +355,7 @@ function operationForm(app,tool,draft,submit,choice){
   let supported=schema.type==="object"&&[...required].every(k=>Object.hasOwn(schema.properties||{},k));
   for(const [key,s] of Object.entries(schema.properties||{})){
     if(choice&&Object.hasOwn(choice.arguments,key))continue;
-    const needed=required.has(key),entry=field(s,needed,app.native);
+    const needed=required.has(key),entry=field(s,needed,app?.native);
     const title=s?.title||label(key);
     if(!entry){
       if(needed)supported=false;
@@ -365,7 +365,7 @@ function operationForm(app,tool,draft,submit,choice){
     const wrap=node("label","ap-field",title),input=entry.input;
     if(!needed)wrap.append(node("small","","Optional"));
     input.required=needed;input.ariaLabel=title;input.dataset.returnKey="field:"+key;
-    if(app.native&&needed&&key==="confirm"&&s.type==="boolean"){
+    if(app?.native&&needed&&key==="confirm"&&s.type==="boolean"){
       input.addEventListener("input",()=>input.setCustomValidity(
         entry.value()===false?"Choose Yes to continue, or go back to leave this unchanged.":""));
     }
@@ -382,11 +382,13 @@ function operationForm(app,tool,draft,submit,choice){
     form.append(hint("This operation needs an input that Studio can’t display yet."));
     return {form};
   }
-  const change=app.native&&tool.effect==="change";
-  const run=button(change?"Review change":app.native?"View privately":"Run privately",null,"ap-primary");
+  const change=app?.native&&tool.effect==="change";
+  const run=button(interaction?(interaction.again?"Send another privately":"Send privately"):change?"Review change":app.native?"View privately":"Run privately",null,"ap-primary");
   form.id="app-inputs-"+id();
   run.type="submit";run.setAttribute("form",form.id);
-  if(app.native){
+  if(interaction){
+    form.append(div("consent",icon("lock"),hint((interaction.again?"This sends a separate response privately to ":"Your answers go privately to ")+interaction.author+". Do not enter passwords or secrets.")));
+  }else if(app.native){
     run.dataset.returnKey="native-operation";
     if(!change)form.append(div("consent",icon("lock"),hint("Only you see the details. Studio saves a receipt.")));
     if(tool.fresh&&!change)form.append(hint("Requires a recent sign-in."));
@@ -590,6 +592,24 @@ export function createApps(host){
           providerStopped(v,"Couldn’t check access. Your request won’t be sent again.");
           bar.append(button("Try again",()=>refresh()));
         }else providerStopped(v,"Couldn’t check access. The view was closed.",true);
+      }
+      return;
+    }
+    if(v.kind==="card"&&v.card.mode==="interactive"){
+      const token=serial;
+      const relevant=()=>change===accessRead&&current()===v&&live(token);
+      try{
+        const c=await currentCard(v.card);
+        if(!relevant())return;
+        // The current card, not a cached draft, authorizes retaining inputs.
+        if(c&&v.projection===JSON.stringify(c)&&main.querySelector(".ap-slot"))return;
+        serial++;main.replaceChildren();bar.replaceChildren();
+        if(c)presentCard(v,c);
+        else {delete v.projection;main.append(hint("This shared item is no longer available."));}
+      }catch(e){
+        if(!relevant())return;
+        serial++;delete v.projection;bar.replaceChildren();
+        main.replaceChildren(hint(message(e)),button("Try again",()=>refresh(),"ap-retry"));
       }
       return;
     }
@@ -1088,8 +1108,9 @@ export function createApps(host){
     return list(v,token,{name:updates?"Filter shared updates":"Search shared items",local:updates,
       read:updates?readUpdates.read:cursor=>host.api({action:"shared",destination:origin.destination,query:v.query||"",cursor}),
       item:c=>{
-        const entry=row(c.summary,line(c.name,c.mode==="form"?"Form":c.mode==="live"?"Live":"Snapshot",c.author,c.audience),()=>openCard(c),c.name);
-        entry.querySelector(".ap-copy").prepend(node("span","ap-kind",appSource(c)));
+        const kind=c.mode==="interactive"?"Interactive":c.mode==="form"?"Form":c.mode==="live"?"Live":"Snapshot";
+        const entry=row(c.summary||c.name,line(c.name,kind,c.author,c.audience),()=>openCard(c),c.name);
+        if(appSource(c))entry.querySelector(".ap-copy").prepend(node("span","ap-kind",appSource(c)));
         return entry;
       },
       empty:updates?"No shared updates yet.":"No app results have been shared here."}).then(()=>readUpdates?.ready);
@@ -2015,7 +2036,8 @@ export function createApps(host){
   async function currentCard({event,destination,app,revision,mode,tool,version}){
     const {items}=await host.api({action:"shared",destination,events:[event]});
     return items.find(row=>row.event===event&&row.app===app&&row.revision===revision&&
-      (mode!=="form"||row.mode==="form"&&row.tool===tool&&row.version===version&&
+      (mode!=="form"&&mode!=="interactive"||row.mode===mode&&
+       (mode!=="form"||row.tool===tool&&row.version===version)&&
        row.destination.thread===destination.thread&&row.destination.root===destination.root));
   }
   // Keep invitations distinct from personal directory calls. Studio checks
@@ -2028,16 +2050,23 @@ export function createApps(host){
     if(!c?.can_fill||!c.stamp||c.stamp!==card.stamp)
       throw Object.assign(Error("This form changed. Reopen it from the chat."),{status:410});
   }
+  function presentCard(v,c){
+    if(c.mode==="interactive"){
+      v.card=c;v.projection=JSON.stringify(c);
+    }
+    if(v.justShared)main.append(div("private",icon("ok"),"Shared in chat"));
+    main.append(hint(line("Shared by "+c.author,c.audience)));
+    const slot=div("slot");main.append(slot);
+    card(slot,c,true);
+  }
   async function detail(v,token){
     const c=await currentCard(v.card);
     if(!live(token))return;
     if(!c){
       main.append(hint("This shared item is no longer available."));return;
     }
-    if(v.justShared)main.append(div("private",icon("ok"),"Shared in chat"));
-    main.append(hint(line("Shared by "+c.author,c.audience)));
-    const slot=div("slot");main.append(slot);
-    card(slot,c,true);
+    presentCard(v,c);
+    if(c.mode==="interactive")return;
     if(c.can_enable){
       // Only a deliberate visit opens the catalog. A second action is
       // required to enable the app and Back reads the current card again.
@@ -2151,6 +2180,7 @@ export function createApps(host){
     slot.dataset.appEvent=String(c.event);
     slot.dataset.appStamp=c.stamp;
     slot.dataset.appFull=String(full);
+    if(c.mode==="interactive")return interactiveCard(slot,c,full,entry);
     const livePoll=c.mode==="live",blank=c.mode==="form";
     const source=appSource(c);
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),node("small","",source)),
@@ -2255,6 +2285,70 @@ export function createApps(host){
         updateVotes(job,null,definite(e)&&mounted()?message(e):"");
         if(slot.dataset.appEvent===String(c.event)&&slot.dataset.appStamp===stamp)
           recoverFocus(slot.querySelector("[role=status] button")||slot.querySelector(".ap-choice"));
+      }
+    }
+  }
+  // A generic attachment submits one answer to its signed author. No app
+  // lookup, tool execution, provider view, or room-visible form result.
+  function interactiveCard(slot,c,full,entry){
+    const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),
+      node("small","",c.author)),node("span","ap-snapshot","Interactive"));
+    const box=div("card",header,resultBody(c),hint(c.audience));
+    box.setAttribute("role","group");box.ariaLabel=line(c.name,"Shared by "+c.author);
+    const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
+    let sent=c.sent===true;
+    box.append(actions,editor,notice);
+    if(!full)box.append(button("Open",e=>openCard(c,false,e.currentTarget),"ap-open"));
+    slot.replaceChildren(box);
+    const bound=host.origin(slot);
+    const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&valid(bound);
+    for(const action of c.actions||[]){
+      const b=button(action.label,()=>choose(action),"ap-choice");buttons.push(b);actions.append(b);
+    }
+    cards.set(slot,render);
+    render();
+    function choose(action){
+      const job=votes.get(c.event),context=host.origin(slot);
+      if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done)return;
+      if(job?.done)votes.delete(c.event);
+      notice.textContent="";
+      const fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
+        new Map(),values=>{
+          if(!fields.form.isConnected||!mounted())return;
+          send({action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
+        },null,{author:c.author,again:sent});
+      editor.replaceChildren(fields.form);
+      if(fields.run)editor.append(fields.run,button("Cancel",()=>{editor.replaceChildren();render();},"ap-link"));
+    }
+    function render(){
+      const job=votes.get(c.event);
+      buttons.forEach(b=>b.disabled=!c.can_respond||!!job&&!job.done);
+      if(!job){notice.textContent=sent?"You already sent a response.":"";return;}
+      if(job.done)sent=true;
+      editor.replaceChildren();
+      notice.textContent=job.done?"Sent privately.":job.pending?"Sending privately…":"Delivery unconfirmed.";
+      if(!job.done&&!job.pending)
+        notice.append(" ",button("Retry same response",()=>send(job.body,job),"ap-link"));
+    }
+    async function send(body,retry){
+      const prior=votes.get(c.event),context=host.origin(slot);
+      if(!mounted()||context.readOnly||(retry?prior!==retry||retry.pending:!!prior))return;
+      if(!retry&&(!c.can_respond||body.stamp!==c.stamp))return;
+      const job={pending:true,body};
+      votes.set(c.event,job);updateVotes(job);
+      try{
+        const result=await host.api(body);
+        if(votes.get(c.event)!==job||entry!==session)return;
+        if(result.event!==c.event||result.submitted!==true)throw Error("Check the original receipt.");
+        // Receipt contains no answer. Do not leave submitted values in DOM.
+        votes.set(c.event,{body:{event:c.event},done:true});
+        updateVotes(job);
+      }catch(e){
+        if(votes.get(c.event)!==job||entry!==session)return;
+        job.pending=false;
+        if(definite(e))votes.delete(c.event);
+        updateVotes(job);
+        if(definite(e)&&mounted())notice.textContent=message(e);
       }
     }
   }

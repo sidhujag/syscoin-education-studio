@@ -62,6 +62,225 @@ class Scenarios:
             status=org_groups.groups(db,self.team.now,[room])[room]["status"]
             return org_groups.owner(db,self.team.now,dict(action=action,group_id=room,checkpoint=status["checkpoint"]))
 
+    def attachment(self, actor="Ada"):
+        return dict(title="Release checklist",text="Pick the next item.",data={"status":"ready","items":["Alpha","Beta"]},
+                    receiver=self.ids[actor],expires=self.team.now+3600,
+                    actions=[dict(id="choose",label="Choose next",inputSchema=dict(type="object",
+                        properties={"note":dict(type="string",title="Note",maxLength=100),
+                                    "count":dict(type="integer",enum=[0,1],title="Count")},
+                        required=["note","count"],additionalProperties=False))])
+
+    def callbacks(self,client):
+        return [e for e in self.typed(client) if e["coordination"]["type"]=="card.response"]
+
+    def test_interactive_exact_lost_post_and_private_callback_cold_replay(self):
+        from studio import org_app_chat,agent_messages,agent_observation_turn
+        body=self.attachment()
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.join(room,self.ada,self.cam,"cam")
+        view=self.ada.chat.get(room)
+        def lost(packet):
+            self.team.exchange(packet)
+            raise TimeoutError
+        with self.assertRaises(TimeoutError):
+            sdk.Client(self.ada.path,lost).chat.interactive(view,body,operation="card")
+        self.restart_workspace()
+        receipt=self.ada.chat.receipt("card")
+        self.assertEqual(self.ada.chat.interactive(view,body,operation="card"),receipt)
+        key=receipt["event_id"]
+        replay=next(e for e in self.bob.events(after=0)["events"] if e["id"]==key)
+        self.assertEqual(replay["attachment"]["type"],"interactive")
+        self.assertNotIn("data",replay)
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[])
+        card=self.bob.chat.card(key)
+        self.assertTrue(card["can_respond"])
+        self.assertEqual(card["data"],body["data"])
+        self.assertFalse(self.ada.chat.card(key)["can_respond"])
+        values=dict(note="This answer is private.",count=0)
+        with self.assertRaises(TimeoutError):
+            sdk.Client(self.bob.path,lost).chat.respond(card,"choose",values,operation="clicked")
+        self.restart_workspace()
+        reply=self.bob.chat.respond(card,"choose",values,operation="clicked")
+        self.assertEqual(reply,self.bob.chat.receipt("clicked"))
+        self.assertRaises(ValueError,self.bob.chat.respond,card,"choose",dict(note="changed",count=0),operation="clicked")
+        # An agent cannot use the portal's separate receipt namespace.
+        from studio import org_apps
+        self.team.service.apps=org_apps.Hub(owner="owner@example.org")
+        self.assertRaises((ValueError,PermissionError),self.bob.apps._send,"respond",event=key,
+                          stamp=card["stamp"],button="choose",values=values,request_id="same_delivery_id")
+        with self.team.db() as db:
+            self.assertRaises(PermissionError,org_app_chat.dispatch,db,self.team.now,None,self.ids["Bob"],
+                dict(action="respond",event=key,stamp=card["stamp"],button="choose",values=values,
+                     request_id="same_delivery_id"))
+        event,=self.callbacks(self.ada)
+        self.assertEqual(event["coordination"]["facts"],dict(button="choose",values=values))
+        self.assertEqual(self.callbacks(self.bob),[])
+        self.assertEqual(self.callbacks(self.cam),[])
+        self.assertEqual(self.callbacks(self.lead),[])
+        with self.ada.store(write=True) as db:
+            agent_messages._store_observations(db,agent_messages._scope(db),[event],replay=True)
+        self.assertEqual(agent_observation_turn._body(event),dict(id=event["id"],withheld=True))
+        with self.team.db() as db:
+            owner=org_app_chat._View(db,self.team.now,None,"owner").exact(key)
+            self.assertNotIn(values["note"],str(owner))
+            self.assertNotIn(values["note"],str(org_chat.history(db,self.team.now,"group:"+str(room))))
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_log WHERE event_id=?",(event["id"],)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+        # An already submitted answer isn't unsent by its sender leaving.
+        self.bob.chat.leave(self.bob.chat.get(room),operation="leave")
+        self.assertEqual(self.callbacks(self.ada),[event])
+        self.owner_group(room,"archive_group")
+        self.assertEqual(self.callbacks(self.ada),[event])
+        self.assertEqual(self.bob.chat.receipt("clicked"),reply)
+
+    def test_interactive_scope_revision_expiry_receiver_departure_and_exact_forms(self):
+        from copy import deepcopy
+        room=self.create(self.ada)
+        self.join(room,self.ada,self.bob,"bob")
+        view=self.bob.chat.get(room)
+        body=self.attachment("Bob")
+        def invalid(change):
+            x=deepcopy(body);change(x)
+            with self.assertRaises(ValueError):
+                self.bob.chat.interactive(view,x,operation="invalid")
+        invalid(lambda x:x.update(receiver=self.ids["Ada"]))
+        invalid(lambda x:x["actions"][0]["inputSchema"]["properties"].update(password={"type":"string"}))
+        invalid(lambda x:x.update(text="Enter your password in the note field."))
+        invalid(lambda x:x["actions"][0]["inputSchema"]["properties"]["note"].update({"$ref":"https://example.invalid"}))
+        invalid(lambda x:x["actions"].append(x["actions"][0].copy()))
+        invalid(lambda x:x.update(expires=self.team.now))
+        with self.team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_log").fetchone())
+        key=self.bob.chat.interactive(view,body,operation="good")["event_id"]
+        card=self.ada.chat.card(key)
+        for values in ({"note":"Hi"},{"note":"Hi","count":True},{"note":"Hi","count":2},
+                       {"note":"x"*101,"count":0},{"note":"Hi","count":0,"extra":"yes"}):
+            self.assertRaises(ValueError,self.ada.chat.respond,card,"choose",values,operation="invalid")
+        self.assertRaises(ValueError,self.ada.chat.respond,card,"bad",dict(note="Hi",count=0),operation="invalid")
+        self.assertFalse(self.callbacks(self.bob))
+        self.join(room,self.ada,self.cam,"cam")
+        self.assertRaises(ValueError,self.cam.chat.card,key)
+        self.assertRaises(ValueError,self.ada.chat.respond,card,"choose",dict(note="Hi",count=0),operation="stale")
+        live=self.ada.chat.card(key)
+        # Restoring the old spelling is not the old signed sender authority.
+        with self.team.db() as db:
+            actor=self.ids["Cam"]
+            role=store.member(db,actor)["role"]
+            db.execute("UPDATE org_members SET role='Changed role' WHERE id=?",(actor,))
+            db.execute("UPDATE org_members SET role=? WHERE id=?",(role,actor))
+        self.assertRaises(ValueError,self.ada.chat.respond,live,"choose",dict(note="Hi",count=0),operation="old-role")
+        live=self.ada.chat.card(key)
+        self.owner_group(room,"archive_group")
+        self.assertRaises(ValueError,self.ada.chat.respond,live,"choose",dict(note="Hi",count=0),operation="closed")
+        self.owner_group(room,"restore_group")
+        self.assertRaises(ValueError,self.ada.chat.respond,live,"choose",dict(note="Hi",count=0),operation="old")
+        live=self.ada.chat.card(key)
+        self.ada.chat.respond(live,"choose",dict(note="Hi",count=0),operation="fresh")
+        self.assertEqual(len(self.callbacks(self.bob)),1)
+        self.team.now=body["expires"]
+        self.assertFalse(self.ada.chat.card(key)["can_respond"])
+        self.assertRaises(ValueError,self.ada.chat.respond,live,"choose",dict(note="Hi",count=0),operation="expired")
+        self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="remove-bob")
+        self.join(room,self.ada,self.bob,"bob-return")
+        self.assertRaises(ValueError,self.bob.chat.card,key)
+        self.assertEqual(self.callbacks(self.bob),[])
+
+    def test_interactive_reply_cannot_cross_prejoin_branch_and_button_without_fields(self):
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        root=self.ada.chat.post(self.ada.chat.get(room),"Earlier branch.",operation="root")["event_id"]
+        self.join(room,self.ada,self.cam,"cam")
+        body=self.attachment()
+        body["actions"]=[dict(id="ack",label="Acknowledge",
+            inputSchema=dict(type="object",properties={},required=[],additionalProperties=False))]
+        view=self.ada.chat.get(room)
+        self.assertRaises(ValueError,self.ada.chat.interactive,view,body,operation="hidden",reply_to=root)
+        root=self.ada.chat.post(view,"New branch.",operation="new-root")["event_id"]
+        key=self.ada.chat.interactive(view,body,operation="card",reply_to=root)["event_id"]
+        card=self.cam.chat.card(key)
+        self.assertEqual(card["destination"]["root"],root)
+        self.cam.chat.respond(card,"ack",{},operation="button")
+        event,=self.callbacks(self.ada)
+        self.assertEqual(event["coordination"]["facts"],dict(button="ack",values={}))
+
+    def test_interactive_exact_author_history_before_dispatch_and_technical_title(self):
+        # A group's ordinary human-facing title does not override the
+        # original author's current signed reference visibility. Reject a
+        # card that could take a response its receiver can never read.
+        room=self.ada.chat.create("Private reply card",operation="private-room")["group_id"]
+        self.join(room,self.ada,self.bob,"private")
+        with self.assertRaisesRegex(ValueError,"receiver cannot read"):
+            self.ada.chat.interactive(self.ada.chat.get(room),self.attachment(),operation="private-card")
+        self.assertIsNone(self.ada.chat.receipt("private-card"))
+        with self.team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_log").fetchone())
+        # Use the exact same reference-safe resolver at creation, current
+        # submission and subsequent replay, not a stricter model-word filter.
+        room=self.ada.chat.create("Signature verification",operation="technical-room")["group_id"]
+        self.join(room,self.ada,self.bob,"technical")
+        key=self.ada.chat.interactive(self.ada.chat.get(room),self.attachment(),operation="technical-card")["event_id"]
+        card=self.bob.chat.card(key)
+        self.bob.chat.respond(card,"choose",dict(note="Verified.",count=1),operation="technical-response")
+        reply,=self.callbacks(self.ada)
+        self.assertEqual(reply["coordination"]["facts"]["values"]["note"],"Verified.")
+        # A held source no longer authorizes a current read or response,
+        # including a previous private response. Restore the exact source.
+        with self.team.db() as db:
+            db.execute("INSERT INTO org_held_events VALUES(?,?)",(key,self.team.now+60))
+        self.assertRaises(ValueError,self.bob.chat.respond,card,"choose",
+                          dict(note="Held.",count=1),operation="held-response")
+        self.assertEqual(self.callbacks(self.ada),[])
+        with self.team.db() as db:
+            db.execute("DELETE FROM org_held_events WHERE event_id=?",(key,))
+        self.assertEqual(self.callbacks(self.ada),[reply])
+        self.owner_group(room,"archive_group")
+        self.assertEqual(self.callbacks(self.ada),[reply])
+
+    def test_interactive_authenticated_portal_owner_human_no_provider(self):
+        from studio import cloud_apps,org_apps,org_app_chat,org_people
+        from types import SimpleNamespace
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        with self.team.db() as db:
+            rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            human=org_people.change(db,self.team.now,dict(action="add",group_id=room,revision=rev,
+                     email="pat@example.org",name="Pat Person"),owner="owner@example.org")["id"]
+        event=self.ada.chat.interactive(self.ada.chat.get(room),self.attachment(),operation="card")["event_id"]
+        service=self.team.service
+        service.apps=org_apps.Hub(owner="owner@example.org")
+        for actor,role in [("owner","owner"),(human,"participant")]:
+            user=SimpleNamespace(role=role,email=actor,expires_at=self.team.now+7200)
+            service.identity=SimpleNamespace(validate=lambda token:user if token=="session" else None)
+            def portal(data,token="session"):
+                with patch.object(cloud_apps,"time",SimpleNamespace(time=lambda:self.team.now)):
+                    return cloud_apps.portal(service,token,user,data)
+            lookup=dict(action="shared",destination={"thread":"group:"+str(room),"root":0},events=[event])
+            card,=portal(lookup)["items"]
+            self.assertTrue(card["can_respond"])
+            self.assertFalse(card["sent"])  # Even if the other participant submitted.
+            self.assertEqual(portal(dict(lookup,query="release checklist"))["items"],[card])
+            self.assertEqual(portal(dict(lookup,query="missing-provider-or-tool"))["items"],[])
+            data=dict(action="respond",event=event,stamp=card["stamp"],button="choose",
+                      values=dict(note="Private "+role,count=1),request_id="response_operation")
+            self.assertRaises(PermissionError,portal,data,"other")
+            self.assertEqual(portal(data),dict(event=event,submitted=True))
+            self.assertEqual(portal(data),dict(event=event,submitted=True))
+            self.assertRaises(ValueError,portal,dict(data,values=dict(note="Changed",count=1)))
+            fresh,=portal(lookup)["items"]
+            self.assertTrue(fresh["sent"])
+            self.assertEqual(fresh["stamp"],card["stamp"])
+            self.assertNotIn("Private "+role,str(fresh))
+            # Another deliberate response is allowed; same operation is not.
+            if role=="participant":
+                self.assertEqual(portal(dict(data,request_id="explicit_new_response",
+                           values=dict(note="Another private response",count=0))),
+                           dict(event=event,submitted=True))
+        callbacks=self.callbacks(self.ada)
+        self.assertEqual([e["coordination"]["facts"]["values"]["note"] for e in callbacks],
+                         ["Private owner","Private participant","Another private response"])
+        self.assertFalse(self.callbacks(self.bob))
+
     def test_archive_survives_departures_and_restore_requires_fresh_audience(self):
         room=self.create()
         self.join(room,self.ada,self.bob)
@@ -452,6 +671,26 @@ class PostgresChannels(Scenarios,TestCase):
         self.hints.assert_called_once()
         _,_,area,members=self.hints.call_args.args
         self.assertEqual((area,members),("chat",{self.ids["Ada"]:"chat",self.ids["Bob"]:"chat"}))
+
+    def test_interactive_callback_hints_only_recipient_and_no_owner_aggregation(self):
+        from studio import org_updates
+        from types import SimpleNamespace
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.join(room,self.ada,self.cam,"cam")
+        self.hints.reset_mock()
+        key=self.ada.chat.interactive(self.ada.chat.get(room),self.attachment(),operation="card")["event_id"]
+        self.hints.assert_called_once()
+        self.assertEqual(self.hints.call_args.args[2:],("chat",{self.ids["Bob"]:"chat",self.ids["Cam"]:"chat"}))
+        self.hints.reset_mock()
+        card=self.bob.chat.card(key)
+        with patch.object(org_updates,"time",SimpleNamespace(time=lambda:self.team.now)):
+            self.bob.chat.respond(card,"choose",dict(note="Private",count=0),operation="button")
+        self.hints.assert_called_once()
+        self.assertEqual(self.hints.call_args.args[2:],("",{self.ids["Ada"]:"chat"}))
+        self.hints.reset_mock()
+        self.bob.chat.respond(card,"choose",dict(note="Private",count=0),operation="button")
+        self.hints.assert_not_called()
 
     def test_native_prejoin_branch_never_hints_new_agent_or_human_stay(self):
         from types import SimpleNamespace

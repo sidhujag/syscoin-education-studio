@@ -88,14 +88,17 @@ class LocalObservations(TestCase):
             agent_messages.poll(self.agent,self.team.exchange,observe=True)
             self.assertNotIn(ids[1],[i["id"] for i in self.agent.observations(pending=False)["items"]])
 
-    def test_current_private_message_saved_before_reply_even_if_history_hides_it(self):
+    def test_current_private_message_keeps_exact_raw_replay_after_reply(self):
         key=self.dm("Private owner question?")
         receipt=agent_messages.poll(self.agent,self.team.exchange,observe=True)
         msg,=receipt["result"]["messages"]
         self.assertEqual(msg["id"],key)
         self.assertEqual([e["text"] for e in self.agent.observations()["items"]],["Private owner question?"])
         agent_messages.deliver(self.agent,key,"Checked.",self.team.exchange,source=msg["source"])
-        self.assertNotIn(key,[e["id"] for e in agent_messages.events(self.agent,self.team.exchange)["events"]])
+        self.assertIn(key,[e["id"] for e in agent_messages.events(self.agent,self.team.exchange)["events"]])
+        from studio import org_agent_history
+        with self.team.db() as db:
+            self.assertNotIn(key,[e["id"] for e in org_agent_history.page(db,self.team.now,self.actor,"")["items"]])
         agent_messages.catch_up(self.agent,self.team.exchange)
         copies=[e for e in self.agent.observations(pending=False)["items"] if e["id"]==key]
         self.assertEqual(len(copies),1)

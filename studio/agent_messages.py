@@ -147,6 +147,20 @@ def coordination(item):
             ok=False
         if not ok:
             raise ValueError("Check the signed channel facts.")
+    if value["type"]=="card.response":
+        facts=value["facts"]
+        if (not re.fullmatch(r"card:[1-9][0-9]{0,18}",value["object"])
+                or value["expires"] or set(facts)!={"button","values"} or not isinstance(facts["values"],dict)
+                or len(facts["values"])>4 or len(agent_store.encode(facts["values"]).encode())>2000):
+            raise ValueError("Check the signed card response.")
+        agent_store.identifier(facts["button"])
+        for key,v in facts["values"].items():
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}",key):
+                raise ValueError("Check the card field.")
+            if type(v) is str:
+                agent_store.text(v,800,empty=True)
+            elif type(v) is not bool and not (type(v) is int and abs(v)<=2**53-1):
+                raise ValueError("Check the card value.")
     return value
 
 
@@ -176,6 +190,12 @@ def events(agent, transport, *, after=None, cursor=None, limit=20, before_dispat
         raise ValueError("Check the signed event order.")
     for item in items:
         coordination(item)
+        if "attachment" in item:
+            ref=item["attachment"]
+            if (item.get("kind")!="group" or not isinstance(ref,dict)
+                    or set(ref)!={"type","event","revision"} or ref["type"]!="interactive"
+                    or type(ref["event"]) is not int or ref["event"]!=item["id"] or not agent_arrival._hex(ref["revision"],64)):
+                raise ValueError("Check the signed attachment reference.")
     pin = event_cursor(page["cursor"],*scope)
     if (pin["after"]!=start or pin["through"]!=(ids[-1] if ids else start)
             or pin["count"]!=len(items) or pin["stamp"]!=agent_store.digest(items)):

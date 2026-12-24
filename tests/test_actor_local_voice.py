@@ -79,6 +79,78 @@ class ActorLocalCalls(TestCase):
     def consent(self,i,**options):
         return agent_arrival.voice(self.agents[i],self.team.exchange,enabled=True,**options)
 
+    def test_private_relay_and_paired_meet_have_independent_availability(self):
+        from contextlib import nullcontext
+        from studio import call_media, cloud, org_attendance
+        from tests import meet_fixtures
+
+        actor=self.members[0]
+        self.service.pool=SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *a:[])))
+        def page():
+            return json.loads(cloud.Service.owner_action(self.service,"messages",{},actor).body)
+        def change(visit,intent):
+            return cloud_voice.route(self.service,dict(action="meet",member=actor,
+                        reference=visit["reference"],intent=intent))["meet"]
+
+        # The existing signed worker-only route may call through TURN, but
+        # neither Calendar nor private readiness authorizes Meet outputs.
+        with patch.dict(os.environ,STUDIO_TURN=json.dumps(self.relay_config())):
+            self.assertTrue(page()["voice"])
+            self.assertFalse(page()["meet_voice"])
+            settings=call_media.settings(self.service,dict(action="visuals",member=actor),authorize=lambda:True)
+            with self.assertRaises(ValueError):
+                call_media.settings(self.service,dict(action="visuals",member=actor,
+                    revision=settings["revision"],binding=settings["binding"],camera=True,present=False),
+                    authorize=lambda:True)
+        self.enterContext(patch.dict(os.environ,STUDIO_LIVE_OPERATOR="fixture",STUDIO_TURN=""))
+        self.enterContext(patch.object(paired,"route",return_value="fixture-route"))
+        self.enterContext(patch.object(paired,"operator",return_value=agent_arrival.public_key(self.agents[0])))
+        self.assertFalse(agent_arrival.voice(self.agents[0],self.team.exchange,enabled=False)["enabled"])
+        self.assertTrue(self.consent(0,worker=True,meet=True)["enabled"])
+        self.assertFalse(page()["meet_voice"]) # Old renderer readiness belonged to the old seat grant.
+        client=agent_appearance.Client(self.agents[0],self.team.exchange)
+        client.ready(client.status()["canonical"],media_id=cloud_voice.client_live.media_id(self.media[actor]))
+        visit=meet_fixtures.event(actor,self.team.now)
+        with self.team.db() as db:
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                 VALUES(?,'email','agentmail',?,?,'fixture',?)""",(actor,actor,visit.address,self.team.now))
+            self.assertIn(actor,org_attendance.sync(db,{actor:visit},self.team.now))
+        self.assertFalse(cloud_ice.available())
+        observed=page()
+        self.assertFalse(observed["voice"])
+        self.assertEqual(observed["voice_provider"],"unavailable")
+        self.assertTrue(observed["meet_voice"])
+        self.assertEqual(cloud_voice.media_for(self.service,actor,meeting=True),self.media[actor])
+        self.assertNotIn("meet_voice",agent_arrival.call(self.agents[0],"status",{},self.team.exchange))
+
+        # The real signed attendance endpoint accepts Join without a private
+        # browser relay. Admit the exact paired binding with synthetic receipt.
+        left=change(observed["meet"],"leave")
+        self.assertEqual(left["state"],"staying out")
+        self.assertEqual(change(left,"join")["state"],"return")
+        with self.team.db() as db:
+            invite=org_attendance.sync(db,{actor:visit},self.team.now)[actor]
+        cloud_voice.reserve(self.service,actor,invite.ticket,room=invite.room,invitation=invite)
+        key=cloud_voice.credential(self.service,invite.ticket,address=invite.address)
+        self.assertTrue(cloud_voice.operator_binding(key))
+        profile=cloud_voice.preflight(self.service,invite.ticket,address=invite.address,admitted=True,expected=key)
+        self.assertEqual(profile["model"],"anam")
+        cloud_voice.mark_live(self.service,invite.ticket,"synthetic-paired-receipt")
+        active=page()
+        self.assertFalse(active["voice"])
+        self.assertTrue(active["meet_voice"])
+        self.assertEqual(active["meet"]["state"],"connected")
+        self.assertIn("rejoin",active["meet"]["actions"])
+        returned=change(active["meet"],"rejoin")
+        self.assertEqual(returned["state"],"return")
+        with patch.object(paired,"route",return_value="unavailable"):
+            self.assertFalse(page()["meet_voice"])
+        agent_arrival.voice(self.agents[0],self.team.exchange,enabled=False)
+        self.assertFalse(page()["meet_voice"])
+        with self.assertRaises(ValueError):
+            change(returned,"join")
+        self.service.vault.for_sector.assert_not_called()
+
     def test_old_vault_route_unavailable_and_paired_voice_never_admits_an_avatar(self):
         agent_arrival.voice(self.agents[0],self.team.exchange,enabled=False)
         self.assertEqual(self.consent(0)["state"],"unavailable")

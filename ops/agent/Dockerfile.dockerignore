@@ -8,6 +8,7 @@
 !studio/agent_actions.py
 !studio/agent_activity.py
 !studio/agent_anam.py
+!studio/agent_anam_provision.py
 !studio/agent_app_tools.py
 !studio/agent_app_turn.py
 !studio/agent_appearance.py

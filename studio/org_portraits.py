@@ -64,6 +64,8 @@ def members(db, rows):
         if code is not None:
             person["portrait"] = code
             person["appearance_managed"] = True
+            if status:=org_appearance.progress(db,person["id"]):
+                person["appearance_status"]=status
         elif code := portraits.get(person["id"]):
             person["portrait"] = code
 

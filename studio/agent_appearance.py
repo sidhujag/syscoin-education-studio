@@ -61,13 +61,31 @@ class Client:
             raise ValueError("The reviewed image changed.")
         return raw
 
-    def review(self, candidate, *, application=None, decision, note=""):
+    def read_anchor(self,anchor,*,application=None):
+        raw=bytearray()
+        for part in range((anchor["size"]+image.CHUNK-1)//image.CHUNK):
+            reply=self._call("read-anchor",application,sha256=anchor["sha256"],part=part)
+            if reply["part"]!=part:
+                raise ValueError("Check the original identity anchor.")
+            raw.extend(b64decode(reply["bytes"],validate=True))
+        raw=bytes(raw)
+        if len(raw)!=anchor["size"] or image.check(raw)!=anchor["sha256"]:
+            raise ValueError("The original identity anchor changed.")
+        return raw
+
+    def review(self, candidate, *, application=None, decision, note="", renderer=None):
         """Only the current founder can submit this explicit reviewed decision."""
+        extra={"renderer":renderer} if renderer is not None else {}
         return self._call("review",application,revision=candidate["revision"],sha256=candidate["sha256"],
-                          decision=decision,note=note)
+                          decision=decision,note=note,**extra)
 
     def activate(self,candidate, *, application=None):
         return self._call("activate",application,revision=candidate["revision"])
+
+    def provision(self,candidate,*,application=None,inspect_only=False):
+        """Advance one accepted paid provider action using the operator's approved local resource."""
+        from . import agent_anam_provision
+        return agent_anam_provision.advance(self,candidate,application=application,inspect_only=inspect_only)
 
     def ready(self,candidate):
         """The actual placed worker confirms its locally configured exact renderer, not a voice grant."""
@@ -107,7 +125,8 @@ def catalog():
             raw=f.read(image.LIMIT+1)
         sha=image.check(raw)
         if (sha!=entry["sha256"] or entry["rights"] not in ("synthetic","self","licensed")
-                or not entry["media"] or client_live.profiles(json.dumps({"approved":entry["media"]}))!={"approved":entry["media"]}
+                or not isinstance(entry["media"],dict)
+                or entry["media"] and client_live.profiles(json.dumps({"approved":entry["media"]}))!={"approved":entry["media"]}
                 or set(entry["media"])&{"appearance_digest","appearance_revision"}):
             raise ValueError("Review the approved image and rendering identity.")
         items.append((dict(sha256=sha,rights=entry["rights"],media=entry["media"]),raw))
@@ -142,18 +161,24 @@ def offer(client, seen, *, expected=None):
         target=item["application"]
         candidate=item["candidate"]
         old=item["canonical"]
+        anchor=item.get("anchor")
+        from . import agent_anam_provision
+        own=agent_arrival.public_key(client.agent,create=False)
+        render_options=[r for r in item.get("render_options",[]) if r["operator"]!=own or agent_anam_provision.settings(r)]
         if candidate and candidate["state"]=="pending":
             body=dict(application=target,name=item["name"],candidate=candidate,
-                      prior=old, choices=[])
+                      prior=old, anchor=anchor, choices=[],render_options=render_options,image_conflict=item.get("image_conflict",False),
+                      media_conflict=item.get("media_conflict",False))
             entries=None
         elif not candidate:
             approved=item["inventory"]
-            entries=[(entry,raw) for entry,raw in catalog() if dict(entry["media"],
-                appearance_digest=entry["sha256"],appearance_revision="1") in approved][:4]
+            entries=[(entry,raw) for entry,raw in catalog() if (entry["media"] and dict(entry["media"],
+                appearance_digest=entry["sha256"],appearance_revision="1") in approved)
+                or not entry["media"]][:4]
             if not entries:
                 continue
-            body=dict(application=target,name=item["name"],candidate=None,prior=None,
-                      choices=[entry for entry,_ in entries])
+            body=dict(application=target,name=item["name"],candidate=None,prior=None,anchor=None,
+                      choices=[entry for entry,_ in entries],render_options=render_options)
         else:
             continue
         stamp=digest(body)
@@ -163,8 +188,32 @@ def offer(client, seen, *, expected=None):
             entries=[(candidate,client.read(candidate,application=target))]
             if old and old["sha256"]!=candidate["sha256"]:
                 entries.append((old,client.read(old,application=target)))
+            if anchor and anchor["sha256"] not in {entry["sha256"] for entry,_ in entries}:
+                entries.append((anchor,client.read_anchor(anchor,application=target)))
         return stamp,encode(body),tuple(visual(raw,entry["sha256"]) for entry,raw in entries)
     return None
+
+
+def actions(body):
+    choices=body["choices"]
+    renderers=body.get("render_options",[])
+    if not choices:
+        if body.get("image_conflict") or body.get("media_conflict"):
+            return ["revise"]
+        return ["accept","revise",*["render-"+str(i) for i,_ in enumerate(renderers)]]
+    return ["choose-"+str(i) for i,entry in enumerate(choices)] + [
+        "choose-"+str(i)+"-render-"+str(j) for i,e in enumerate(choices) if not e["media"] for j,_ in enumerate(renderers)]
+
+
+def _selected(body,action):
+    if action not in actions(body):
+        raise ValueError("Choose an offered appearance action.")
+    if action in ("accept","revise"):
+        return None,None
+    if action.startswith("render-"):
+        return None,body["render_options"][int(action[7:])]
+    entry,marker,render=action[7:].partition("-render-")
+    return body["choices"][int(entry)],body["render_options"][int(render)] if marker else None
 
 
 def apply(client,body,proposal):
@@ -175,21 +224,20 @@ def apply(client,body,proposal):
     if action=="defer":
         return dict(deferred=True)
     target=body["application"]
+    entry,renderer=_selected(body,action)
+    if renderer and renderer["operator"]==agent_arrival.public_key(client.agent,create=False):
+        from . import agent_anam_provision
+        if not agent_anam_provision.settings(renderer):
+            raise ValueError("The paying host's exact approval changed.")
     if candidate:=body["candidate"]:
-        if action not in ("accept","revise"):
-            raise ValueError("Choose a reviewed decision.")
-        return client.review(candidate,application=target,decision=action,note=note)
-    if not action.startswith("choose-") or not action[7:].isdigit():
-        raise ValueError("Choose an approved identity.")
-    n=int(action[7:])
-    entry=body["choices"][n]
-    # Re-read, check, never send a different local file for the accepted choice.
+        return client.review(candidate,application=target,decision="revise" if action=="revise" else "accept",
+                             note=note,renderer=renderer)
     current=[(e,raw) for e,raw in catalog() if e==entry]
     if len(current)!=1:
         raise ValueError("The approved appearance catalog changed.")
     candidate=client.propose(current[0][1],rights=entry["rights"],media=entry["media"],
                              previous=0,application=target)
-    return client.review(candidate,application=target,decision="accept",note=note)
+    return client.review(candidate,application=target,decision="accept",note=note,renderer=renderer)
 
 
 def reconcile(client, body, proposal):
@@ -197,22 +245,44 @@ def reconcile(client, body, proposal):
     chosen=client.status(body["application"])["candidate"]
     action=proposal["action"]
     prior=body["candidate"]
+    entry,renderer=_selected(body,action)
+    local_withdrawn=False
+    if renderer and renderer["operator"]==agent_arrival.public_key(client.agent,create=False):
+        from . import agent_anam_provision
+        local_withdrawn=not agent_anam_provision.settings(renderer)
     if prior:
-        if not chosen or any(chosen[key]!=prior[key] for key in ("revision","sha256","source","media")):
+        if not chosen or any(chosen[key]!=prior[key] for key in ("revision","sha256","source")):
+            return dict(appearance_superseded=True)
+        if not renderer and chosen["media"]!=prior["media"]:
             return dict(appearance_superseded=True)
     else:
-        entry=body["choices"][int(action[7:])]
         if chosen is None:
+            current=next((item for item in client.opportunities() if item["application"]==body["application"]),None)
+            if (not current or renderer and (local_withdrawn or renderer not in current.get("render_options",[]))
+                    or entry not in [value for value,_ in catalog()]
+                    or entry["media"] and dict(entry["media"],appearance_digest=entry["sha256"],appearance_revision="1")
+                         not in current["inventory"]):
+                return dict(appearance_superseded=True)
             return None
         if (chosen["revision"]!=1 or chosen["source"]!="founder"
-                or any(chosen[k]!=entry[k] for k in ("sha256","rights","media"))):
+                or any(chosen[k]!=entry[k] for k in ("sha256","rights"))
+                or not renderer and chosen["media"]!=entry["media"]):
             return dict(appearance_superseded=True)
     if action=="revise":
         if chosen["state"]=="revision" and chosen["note"]==proposal["text"]:
             return chosen
         return None if chosen["state"]=="pending" else dict(appearance_superseded=True)
     if chosen["state"] in ("accepted","active"):
+        if renderer!=(chosen["render"]["request"] if "render" in chosen else None):
+            return dict(appearance_superseded=True)
         return chosen
     if chosen["state"] in ("pending","upload"):
+        if not prior and entry not in [value for value,_ in catalog()]:
+            return dict(appearance_superseded=True)
+        if chosen["state"]=="pending" and action!="revise":
+            current=next((item for item in client.opportunities() if item["application"]==body["application"]),None)
+            if (not current or current.get("image_conflict") or current.get("media_conflict") or renderer and
+                    (local_withdrawn or renderer not in current.get("render_options",[]))):
+                return dict(appearance_superseded=True)
         return None
     return dict(appearance_superseded=True)

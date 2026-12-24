@@ -120,6 +120,7 @@ class Fleet:
              resources=False, owner_resources=False, apps=False, mail_policy=None, _sponsored=None):
         """Advance personal work, then take one eligible Studio turn when idle."""
         from .agent import Agent
+        from . import agent_activity
         from .client_connector import Unavailable
         names = list(dict.fromkeys(slots))
         if not names or len(names) > 100 or not all(identifier(name) for name in names):
@@ -143,6 +144,7 @@ class Fleet:
             raise ValueError("Supply personal peer transports only for the requested slots.")
         result = {}
         for name in names:
+            activity = None
             try:
                 agent = Agent(self.slot(name))
                 with agent.store() as db:
@@ -155,6 +157,7 @@ class Fleet:
                     cursor = _cursor(db)
                     tables = {r[0] for r in db.execute(
                         "SELECT name FROM sqlite_master WHERE name IN ('agent_sandboxes','agent_live_calls')")}
+                activity = agent_activity.begin(agent, (peers or {}).get(name))
                 if "agent_sandboxes" in tables:
                     # Terminal receipts remain due even after a pause or disconnection.
                     from . import agent_managed
@@ -202,6 +205,9 @@ class Fleet:
                 if not (peers or {}).get(name) or type(status) is not int or not 400 <= status <= 599:
                     raise
                 result[name] = "check slot"
+            finally:
+                if activity:
+                    activity.finish(result.get(name, "check slot"))
         return result
 
 

@@ -144,10 +144,12 @@ def run(source, contract, inputs):
     try:
         if path := engine_path():
             cmd = [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), path]
-            proc = subprocess.run(cmd, cwd="/", env={}, close_fds=True, check=True,
-                                  input=canonical(dict(source=source, inputs=wire)).encode("ascii"),
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                  timeout=LIMITS["wall_ms"] / 1000)
+            from . import agent_activity
+            with agent_activity.working():
+                proc = subprocess.run(cmd, cwd="/", env={}, close_fds=True, check=True,
+                                      input=canonical(dict(source=source, inputs=wire)).encode("ascii"),
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      timeout=LIMITS["wall_ms"] / 1000)
             if len(proc.stdout) <= 200000:
                 result = json.loads(proc.stdout)
     except subprocess.TimeoutExpired:

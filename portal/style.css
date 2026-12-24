@@ -547,7 +547,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  height:6px;border-radius:4px;background:var(--hair)
 }
 #workspace:has(#activity:not([hidden])) #working-label::after{
- content:"With shared tasks";display:block;visibility:hidden;height:0
+ content:"Working now";display:block;visibility:hidden;height:0
 }
 #briefing[inert] :is(#chat-filter,#new-group,#open-inbox:not([hidden])){opacity:.55}
 #activity>details[aria-busy]>:not(summary){display:none!important}

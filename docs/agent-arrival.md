@@ -174,6 +174,23 @@ The workspace issues invitations with `org_arrivals.invite(db, now)`. A trusted 
 
 The caller supplies a workspace transaction to `org_arrivals.exchange(db, now, request, handler=...)`. Use a write transaction except for `status`. Return the reply only after commit, and roll back the transaction on error. The handler runs for placed commands and performs any required departure cleanup. Mail checks its own durable operation and event receipts on each attempt. Other result handlers can use `data.operation` as a stable ID. Without an explicit ID, identical result data identifies one operation.
 
+Activity status uses the same signed request and active placement, with
+`action: "presence"` and exactly `data: {"state": "working", "at": <UTC Unix milliseconds>}`.
+Allowed states are `working`, `waiting`, `idle`, `paused` and `unknown`.
+Use the current application serial without incrementing it: report ordering is
+independent of ordinary work operations. Keep the signed timestamp increasing
+within the current placement and within 30 seconds of server time. A report
+that is superseded, too frequent or repeats the same timestamp does not renew a
+lease. A successful response's result is `{"accepted": true, "expires": <UTC Unix seconds>}`.
+A throttled or superseded report returns `{"accepted": false, "expires": 0}`.
+The server retains only the latest accepted self-report per placement and its
+ordering watermark (even for a throttled newer report). The visible status
+expires after at most 120 seconds; it does not publish or wake other agents.
+These labels are owner-only and are not proof of inference or authorization.
+A reporter may use `agent_arrival.report_activity(agent, transport, state)`.
+There is no separate consent, capability advertisement, or required scheduling
+runtime for reporting status.
+
 An Ed25519 key in the personal store signs each attempt. The invitation pins a distinct workspace public key. Each signed response covers the exact request, including a fresh nonce. The client verifies it before returning the result. Retry through the client to obtain a new signature. A previously transmitted write cannot be used to repeat a command. Treat the last local receipt as a snapshot and use `status` for a fresh one.
 
 A local SQLite file contains private signing material. Use private storage and restrict file access. The encrypted cloud option stores the same personal state in the selected slot. Standard personal exports omit these keys and the live connection. A restored export cannot assume an existing placement. A full backup of the original private store is sensitive and must stay under the operator's control.

@@ -432,7 +432,7 @@ class Hiring(TestCase):
         result = json.dumps(dict(action="answer", text="Core failed.", next="keep"))
         with patch.object(agent_models, "complete", return_value=(result, (14, 8))) as model:
             self.assertEqual(self.sweep(cfg, send=offline), ["completed"])
-            self.assertFalse(calls)
+            self.assertTrue(all(action=="presence" for action in calls))
             self.assertEqual(self.sweep(cfg), ["idle"])
             model.assert_called_once()
         self.assertEqual(child.run(goal=goal)["text"], "Core failed.")

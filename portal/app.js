@@ -624,15 +624,34 @@ function lastActivity(p){
   if(!p.independent&&p.last_turn)return "Last turn · "+elapsed(p.last_turn);
   return p.last_at?"Shared "+elapsed(p.last_at):"No shared updates";
 }
+function reportedActivity(p){
+  // A placement or an old report is not evidence of present activity.
+  if(!owner()||!p.independent&&!p.activity_status)return null;
+  const report=p.activity_status;
+  if(!report||report.source!=="reported"||report.expires<=state.now||$("alert").dataset.offline)
+    return "unknown";
+  return ["working","waiting","idle","paused"].includes(report.state)?report.state:"unknown";
+}
+function activityLabel(p){
+  const reported=reportedActivity(p);
+  if(p.live?.length)return p.live.map(a=>a.label).join(" · ");
+  if(p.working)return "Working now";
+  if(reported)return ({working:"Working (reported)",waiting:"Waiting (reported)",
+    idle:"Idle (reported)",paused:"Paused (reported)",unknown:"Activity unknown"})[reported];
+  return "";
+}
+function workingNow(p){
+  return p.working||reportedActivity(p)==="working";
+}
 function personCard(p,cls=""){
   const b=node("button","person "+cls);
   b.dataset.member=p.id; b.dataset.sector=p.sector;
   const body=node("span","copy");
   body.append(node("strong","",p.name),node("small","",memberRole(p)));
   const reports=cls?state.members.filter(m=>m.manager_id===p.id).length:0;
-  const detail=p.live?.map(a=>a.label).join(" · ")||(p.working&&!p.independent?"Working now":(reports?reports+" direct report"+(reports===1?"":"s"):lastActivity(p)));
+  const detail=activityLabel(p)||(reports?reports+" direct report"+(reports===1?"":"s"):lastActivity(p));
   if(p.assignment)b.title=p.assignment.title+" · "+elapsed(p.assignment.at);
-  body.append(node("span","time"+(p.working?" active":""),detail));
+  body.append(node("span","time"+(workingNow(p)?" active":""),detail));
   if(p.live?.length)b.dataset.phase=p.live[0].label;
   b.append(avatar(p),body);
   b.onclick=e=>{inspect(p.id);if(!e.detail&&owner())chat.focusComposer();};
@@ -708,8 +727,16 @@ function render(){
     if(compact)$("sync").after(pause);else $("team").before(pause);
     pause.querySelector("a").textContent=compact?"Shared work paused · Settings":"Open shared work in Settings";
   }
-  text("working-label",outside?"With shared tasks":"Working now");
-  text("working",state.members.filter(p=>outside?p.assignment?.active:p.working).length);
+  text("working-label","Working now");
+  const activeMembers=state.members.filter(workingNow);
+  text("working",activeMembers.length);
+  // The roster distinguishes Studio-observed activity from self-reports.
+  const reported=activeMembers.filter(p=>!p.working).length;
+  const counts=["idle","waiting","paused","unknown"].map(kind=>
+    state.members.filter(p=>!p.working&&reportedActivity(p)===kind).length+" "+kind);
+  const summary=state.members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+
+    " reported working · "+counts.join(" · "):"Studio-observed activity";
+  $("working").title=$("working").ariaLabel=summary;
   $("team-threads").hidden=!session.briefing;
   portraits.update();
   $("welcome").hidden=!onboarding;
@@ -1561,7 +1588,7 @@ function memberStatus(){
   if(thread||!p)return clearSchedule();
   const manager=roster.get(p.manager_id);
   text("description",memberRole(p)+(manager?" · Reports to "+manager.name:"")+
-    (p.independent?"":" · "+(p.working?"Working now":lastActivity(p))));
+    " · "+(activityLabel(p)||lastActivity(p)));
   text("profile-work",p.assignment?(p.assignment.active?"Assigned":"Last task")+" · "+elapsed(p.assignment.at)+
     "\n"+p.assignment.title:"View tasks and discussions");
   if(!owner()||retired||memberDetails?.member!==p.id)return clearSchedule();
@@ -2144,6 +2171,10 @@ async function refresh(verified,overview=false,signal){
     if(view==="engineering"){issues.offline();}
     if($("sync").firstElementChild)text("sync","Reconnecting…");
     $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
+    if(state?.members.some(p=>p.activity_status?.source==="reported")){
+      render();
+      if(selected&&!thread)memberStatus();
+    }
     if(view==="activity"&&$("activity").hasAttribute("aria-busy")){
       const retry=node("button","quiet","Retry now");
       retry.onclick=()=>{retry.disabled=true;refresh();};

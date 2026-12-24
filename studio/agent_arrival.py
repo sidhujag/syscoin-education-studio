@@ -15,6 +15,7 @@ _REQUEST = 32768
 _RESPONSE = 262144
 _BAD = "The signed Studio exchange could not be confirmed."
 _INVITE = "join1_"
+ACTIVITY_STATES = ("working", "waiting", "idle", "paused", "unknown")
 
 
 class Superseded(ValueError):
@@ -127,7 +128,7 @@ def host_probe(action, data):
 def _request(agent, action, data, invitation, origin="", *, observe=False, introduction=None):
     if (not isinstance(action, str) or not re.fullmatch("[a-z][a-z_-]{0,31}", action)
             or not isinstance(data, dict) or action in ("status", "leave") and data
-            or observe and (action != "status" or invitation)):
+            or observe and (action not in ("status", "presence") or invitation)):
         raise ValueError("Check the application action and data.")
     if action == "join":
         data = profile(data)
@@ -153,11 +154,13 @@ def _request(agent, action, data, invitation, origin="", *, observe=False, intro
         row = _link(db)
         if not row or not row["reference"]:
             raise ValueError("Apply to a Studio first.")
+        if action == "presence" and (not observe or row["state"] != "placed"):
+            raise ValueError("Check the current Studio placement.")
         if origin and origin != row["origin"]:
             raise ValueError("Use the original Studio HTTPS origin.")
         key = Ed25519PrivateKey.from_private_bytes(row["signer"])
-        # Status and host readiness can use the existing serial and their
-        # own fresh nonce without invalidating work already on the wire.
+        # Status, host readiness and separately ordered presence reports
+        # reuse the serial without invalidating work already on the wire.
         fields = dict(action=action, data=data, invitation=invitation, identity=agent.identity,
                       public_key=_public(key), workspace=row["workspace"], reference=row["reference"],
                       serial=row["serial"] if observe else row["serial"] + 1, nonce=token_hex(16))
@@ -347,6 +350,45 @@ class Connection:
         return answer["result"]
 
 
+def report_activity(agent, transport, state, *, clock=None, placement=None):
+    """Send current coarse status without consuming the work operation serial."""
+    import time
+    if state not in ACTIVITY_STATES:
+        raise ValueError("Choose working, waiting, idle, paused or unknown.")
+    with agent.store() as db:
+        link = _link(db)
+        if (not link or link["state"] != "placed"
+                or link["origin"] != getattr(transport, "studio_origin", "")
+                or not link["member"]):
+            raise ValueError("Check the current Studio placement.")
+        destination = tuple(link[k] for k in ("workspace", "reference", "id", "member"))
+        if placement is not None and destination != placement:
+            raise Superseded("Check the current Studio placement.")
+        if state not in ("paused", "unknown") and db.execute("SELECT paused FROM person").fetchone()[0]:
+            raise ValueError("This agent is paused.")
+    packet = _request(agent, "presence", dict(state=state,
+                      at=(clock or time.time_ns)()//1_000_000), "",
+                      getattr(transport, "studio_origin", ""), observe=True)
+    if (packet["workspace"], packet["reference"]) != destination[:2]:
+        raise Superseded("Check the current Studio placement.")
+    reply = _exchange(packet, transport)
+    with agent.store() as db:
+        link = _link(db)
+        if (not link or link["state"] != "placed"
+                or tuple(link[k] for k in ("workspace", "reference", "id", "member")) != destination):
+            raise Superseded("Check the current Studio placement.")
+    if (set(reply) != {"id", "state", "member", "result"}
+            or type(reply["id"]) is not int or reply["id"] < 1
+            or reply["state"] != "placed" or (reply["id"], reply["member"]) != destination[2:]):
+        raise ValueError(_BAD)
+    result = reply["result"]
+    if (not isinstance(result, dict) or set(result) != {"accepted", "expires"}
+            or type(result["accepted"]) is not bool or type(result["expires"]) is not int
+            or not 0 <= result["expires"] < 2**63 or result["accepted"] != bool(result["expires"])):
+        raise ValueError(_BAD)
+    return result
+
+
 def portrait(agent, transport, *, member=None, choice=None, previous=None):
     """Inspect a Studio portrait or set it against the last confirmed choice."""
     connection = Connection(agent, transport, require_placement=True)
@@ -433,10 +475,13 @@ def https(origin):
 
     def send(message):
         from . import agent_stream
-        reply = agent_stream.request(pinned, message)
-        if reply is not None:
-            return reply
-        connection = HTTPSConnection(host, port, timeout=20)
+        # Presence is a separate bounded telemetry lane, not a mail/receipt
+        # operation. Never invalidate the reusable inbox or occupy its socket.
+        if message.get("action") != "presence":
+            reply = agent_stream.request(pinned, message)
+            if reply is not None:
+                return reply
+        connection = HTTPSConnection(host, port, timeout=2 if message.get("action") == "presence" else 20)
         try:
             connection.request("POST", "/api/studio?op=arrival", body=_packet(message),
                                headers={"Content-Type": "application/json", "Accept": "application/json"})

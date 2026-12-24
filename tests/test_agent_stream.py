@@ -301,7 +301,9 @@ class Connections(TestCase):
             self.assertEqual(question["body"], "Which build passed?")
             self.assertEqual((answer["reply_to"], answer["body"]), (result["event_id"], "Build seven passed."))
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
-        self.http.assert_not_called()
+        # Presence deliberately uses a short independent HTTPS lane. All
+        # mail still used the stream; no fallback or duplicate delivery.
+        self.assertTrue(all(c.kwargs=={"timeout":2} for c in self.http.call_args_list))
 
     def test_owner_dm_wakes_an_idle_worker_and_delivers_one_reply(self):
         self._owner_dm("normal")

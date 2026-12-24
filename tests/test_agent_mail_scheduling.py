@@ -358,7 +358,11 @@ class LiveRecovery(TestCase):
             self.assertEqual(ticket.rows()[0]["state"],"open")
             fleet.tick([hierarchy.PARENT])
             fleet.tick([hierarchy.PARENT])
-            pinned.assert_called_once_with(f.send.studio_origin)
+            # Activity telemetry can use the same pinned origin without
+            # resubmitting or superseding the paid ticket.
+            self.assertTrue(pinned.call_args_list)
+            self.assertTrue(all(c.args==(f.send.studio_origin,) and not c.kwargs
+                                for c in pinned.call_args_list))
         self.assertEqual([r["data"] for r in f.sent if "ticket" in r["data"]],[{"ticket":call.ticket}])
         self.assertEqual(ticket.rows()[0]["state"],"ended")
         self.assertEqual(ticket.rows("agent_model_runs")[0]["dispatches"],1)

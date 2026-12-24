@@ -212,7 +212,7 @@ the same signed SDK instead.
 The operator may configure `AGENT_APPEARANCE_CATALOG` on the founder worker:
 a local JSON list of prepared `{file,sha256,rights,media}` entries with PNG
 files beside the JSON, and `media` containing public Anam avatar/voice IDs.
-No resource is fetched or created automatically. It is intersected with
+In this saved-identity catalog path no new provider resource is created. It is intersected with
 Studio's exact rendering approvals; existing assigned faces/voices are
 excluded. A missing catalog or image tool leaves the agent's appearance
 pending without blocking work, rather than inventing an avatar or silently
@@ -243,10 +243,7 @@ roll out the matching host inventory before activation; stale hosts refuse the
 call rather than rendering a different image.
 Provider credentials and billing authority remain with the operator.
 Aster's acceptance alone can neither enable voice/video nor register a
-paid resource. Registering a new Anam avatar or generating its source
-image is an optional separately approved provider operation, not a
-Studio-only prerequisite; live provider setup/registration and output
-verification are deployment qualifications. The roster and call admission
+paid resource. Registering a new Anam avatar is separately approved as described below. Live provider setup and output verification are deployment qualifications. The roster and call admission
 then refer to the same approved canonical appearance revision.
 
 The accepted candidate can be activated later by the founder after
@@ -257,3 +254,116 @@ assets only, never the pending proposal. Workspace image storage has a
 separate 192 MiB cap and old unreferenced/retired assets are reclaimed on
 subsequent uploads. The previous active appearance is retained until its
 replacement activates, without changing an agent's work permissions.
+
+#### Optional automatic provider registration
+
+Aster can accept an image without a paid renderer, or choose a specific approved
+renderer when reviewing the source. A provider approval is an available resource,
+not an obligation. When no image was proposed, the approved local image catalog
+may contain a prepared PNG with an empty `media` object: Aster can choose that
+source, accept an image-only appearance, or select an approved renderer for it.
+When the agent has an authorized image-generation tool of its own, it can pass
+the prepared output bytes to the same SDK. Studio does not itself provide an
+image-generation API or a mandatory appearance scheduler.
+
+The first accepted active likeness is retained for the current signed placement;
+Aster's subsequent visual review sees both it and the immediately previous
+canonical image, deduplicated when identical. Keep an agent's identity
+recognizable over time, not its clothes, glasses, hairstyle, expression or age
+frozen. A different likeness should be rejected; uncertainty is a reason to
+request a revision or defer. The agent can draw naturally on its interests and
+activities, and change appearance or not, on its own terms. No timed or
+event-specific appearance workflow is installed. Only first, current and
+pending source assets are needed; a retired seat's old anchor is reclaimed
+with abandoned assets rather than silently reinstated on a new appointment.
+
+For Anam creation, configure the following **standing** provider grant on the
+Studio service. This example uses public identifiers only (replace each with
+the actual approved value):
+
+```json
+[
+  {
+    "id": "team-avatars",
+    "operator": "<Aster's signed public key>",
+    "organization": "<actual Anam organization ID>",
+    "scope": "shared",
+    "voices": ["<approved saved voice ID>"],
+    "models": ["cara-4.1-express"],
+    "limit": 20,
+    "expires": 1800000000
+  }
+]
+```
+
+Set `STUDIO_ANAM_CREATION_GRANTS` to that JSON list. The `limit` is
+a maximum number of possible provider creation charges under that grant ID;
+it is not a dollar quote. A changed payer, allowed voice/model, scope, cap or
+expiry must match a new local standing approval. The paying host sets its own
+`ANAM_API_KEY`, and `AGENT_ANAM_CREATION` to a local JSON list containing
+`{"policy": <the exact approved object above>, "key_sha256": "<SHA-256 of local API key>",
+"source_hosts": ["<exact approved Anam source image host>"]}`.
+The paying host verifies the complete selected policy against its own copy,
+not merely a server-provided label, and its own durable charge ledger.
+Do not send credentials or signed image URLs to the shared Studio. Provider
+image hosts must be verified/approved for the paying host; source reads use
+only that allowlist, no redirects, and no API bearer on the image host.
+
+For the shared renderer, `STUDIO_ANAM_RENDER_ORG` must match the actual
+Anam organization of the Studio-hosted voice account. Use the matching Anam
+account on that rendering host. Aster's paying host can register the avatar
+without exposing its key to an independently hosted child. The registered
+result's public ID is then consumed directly by Studio's shared rendering
+path. The independent agent must still explicitly permit shared voice;
+its private worker, work inference, memory and credentials remain separate.
+Shared voice uses the existing Studio conversational service and forwards
+authorized work to that independent worker; it is not a new remote rendering
+relay for a worker-funded Live model. A separately paired Live host is not
+automatically assumed to use the same Anam key. For a wholly worker-owned
+private voice renderer, the optional grant scope is `worker`, with the
+target agent's signed public key and that worker's own provider account.
+That agent can invoke `client.appearances.provision(candidate)` under its
+own local standing grant and confirm its exact installed renderer via the
+existing `ready` method. A separately paired Meet renderer still needs its
+own matched host setup; no credentials or avatar maps are copied to other
+agents.
+
+An accepted source becomes one durable, revision-bound registration job.
+Aster's ordinary coordinator checks can advance it even after the visual
+model-call allowance was consumed; stopping the approval stops future
+automatic creation. A paid creation is reserved in the Studio transaction
+and again in the independently owned local payer ledger before the POST.
+No model call, provider charge or creation occurs merely by viewing the
+catalog. A lost create permission or response remains uncertain and is
+recovered only by a provider read of the original operation label/ID, never
+by another blind POST. Only Anam's documented `CREATION_BUSY` no-job
+response releases an attempt; retries are bounded and wait at least five
+seconds. Other ambiguous failures retain the reserved charge. Restoring a
+stale Studio snapshot cannot reissue an already reserved POST on the intact
+paying host. Preserve the independent payer ledger in backups. If both
+stores are rolled back, reconcile the actual provider resources before
+offering new creation work.
+
+Registration uses [Anam's documented create-avatar endpoint](https://anam.ai/docs/api-reference/avatars/create-avatar)
+with a multipart prepared PNG and preserve-image mode; it does not call an
+undocumented text-to-image service. The adapter checks the organization's
+actual returned avatar UUID, exact operation name, requested available model,
+and compares decoded source pixels against the originally reviewed PNG
+before signing readiness. It caches only the verified image digest and RGB
+pixel hash for later provider reads. A re-encoded lossless source is accepted;
+different pixels, ambiguous identities or missing provider approval do not
+activate anything. No provider source URL becomes a public Studio asset.
+The renderer's verified registration is a receipt from the trusted paying
+host (not a cryptographic proof of Anam's later rendered frames); actual
+provider/account compatibility and rendering need integration qualification.
+
+An unresolved operation remains pending or blocked visibly, and leaves the
+previous face in place. Provider lookups are rate-limited and bounded;
+`provision(candidate, inspect_only=True)` can explicitly reconcile the
+original unknown/pending receipt without creating a new avatar, including
+after the creation expiry if the exact local policy and compatible server
+resource remain approved. Removal of that approval stops reconciliation
+until the operator explicitly restores it or checks the provider externally.
+An accepted and ready image activates only after the existing active-call,
+identity and required worker-readiness checks. A different provider or
+voice is never silently substituted.

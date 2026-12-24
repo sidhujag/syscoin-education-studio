@@ -73,7 +73,10 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
                         standby = state
                     continue
             elif lane == "placement":
-                state = agent_placement.idle(agent, transport=transport)
+                from . import agent_anam_provision
+                state=agent_anam_provision.coordinator(agent,transport)
+                if state=="idle":
+                    state = agent_placement.idle(agent, transport=transport)
             else:
                 state = agent_initiative.idle(agent, transport=transport, distinguish_wait=True, **participation)
                 if state == "confirmed_wait":  # No new board decision was reserved.

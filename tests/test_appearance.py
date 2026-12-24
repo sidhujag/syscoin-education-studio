@@ -122,7 +122,7 @@ class Appearance(TestCase):
         fresh=self.client.propose(self.first,rights="synthetic",previous=3)
         self.assertEqual(fresh["revision"],4)
         self.assertEqual(self.approve(fresh)["state"],"active")
-        self.assertNotIn(candidate["asset"],self.assets.meta)
+        self.assertIn(candidate["asset"],self.assets.meta) # first accepted identity anchor
 
     def test_media_ready_and_video_identity_pin(self):
         member=self.place()
@@ -304,10 +304,9 @@ class Appearance(TestCase):
                 raise TimeoutError("Lost reply after commit")
             return result
         with patch.object(agent_models,"complete",return_value=(json.dumps({"action":"accept","text":"Okay"}),(15,30))) as model:
-            with self.assertRaises(TimeoutError):
-                placement.idle(self.team.agent,transport)
+            self.assertEqual(placement.idle(self.team.agent,transport),"ready")
             self.assertEqual(self.client.status()["canonical"]["sha256"],latest["sha256"])
-            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
+            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
             model.assert_called_once()
         self.assertEqual(placement.status(self.team.agent,"visual")["calls"],2)
 

@@ -163,7 +163,7 @@ export function workspacePortraits({api,refresh,owner,state,member}){
     edit.textContent=p.portrait?"Change portrait":"Choose portrait";
     edit.hidden=!!p.appearance_managed;
     appearanceStatus.hidden=!p.appearance_managed;
-    appearanceStatus.textContent=p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance";
+    appearanceStatus.textContent=p.appearance_status||(p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance");
   }
   select.onchange=showChoice;
   let signature;
@@ -192,7 +192,7 @@ export function workspacePortraits({api,refresh,owner,state,member}){
       paintPortrait(avatar,null);return;
     }
     profile.dataset.id=p.id;
-    name.textContent=p.name;agent.textContent=p.appearance_managed?(p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance"):"AI agent · "+p.id;
+    name.textContent=p.name;agent.textContent=p.appearance_managed?(p.appearance_status||(p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance")):"AI agent · "+p.id;
     avatar.textContent=avatarInitials(p.name);
     paintPortrait(avatar,p.portrait);
     change.hidden=!owner()||!!p.appearance_managed;

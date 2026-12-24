@@ -4,7 +4,7 @@ import json
 import os
 import re
 
-from . import appearance_bytes as image, client_live, org_store as store
+from . import appearance_bytes as image, client_live, org_store as store, org_appearance_render as rendering
 from .agent_store import digest, encode, text
 
 
@@ -28,6 +28,23 @@ def install(db):
         ON org_arrival_appearance(applicant) WHERE state='active'""")
 
 
+def _anchor(db,applicant):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_appearance_anchor'").fetchone():
+        found=db.execute("SELECT asset,sha256,size FROM org_arrival_appearance_anchor WHERE applicant=?",
+                         (applicant,)).fetchone()
+        return dict(found) if found else None
+
+
+def _pin_anchor(db,applicant,row):
+    if not row:
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_appearance_anchor(
+       applicant INTEGER PRIMARY KEY REFERENCES org_arrivals(id) ON DELETE CASCADE,
+       asset TEXT NOT NULL,sha256 TEXT NOT NULL,size INTEGER NOT NULL)""")
+    db.execute("INSERT OR IGNORE INTO org_arrival_appearance_anchor VALUES(?,?,?,?)",
+               (applicant,row["asset"],row["sha256"],row["size"]))
+
+
 def _current(db, application, *, active=False):
     if _installed(db):
         return db.execute("""SELECT * FROM org_arrival_appearance WHERE applicant=?
@@ -47,12 +64,19 @@ def _seat(db, actor):
     return rows[0] if len(rows)==1 else None
 
 
-def _view(row):
+def _view(db,row,now=None):
     if row:
-        return dict(revision=row["revision"], state=row["state"], asset=row["asset"],
+        result = dict(revision=row["revision"], state=row["state"], asset=row["asset"],
                     source="agent" if row["applicant"]==row["proposer"] else "founder",
                     sha256=row["sha256"], size=row["size"], rights=row["rights"],
-                    media=json.loads(row["media"]), note=row["note"])
+                    media=_pair(db,row), note=row["note"])
+        if render:=rendering.view(db,row,now):
+            result["render"]=render
+        return result
+
+def _pair(db,row):
+    return rendering.media(db,row) or json.loads(row["media"])
+
 
 
 def portrait(db, actor):
@@ -62,14 +86,27 @@ def portrait(db, actor):
     return ("a"+row["asset"]) if (row:=_current(db,seat["id"],active=True)) else ""
 
 
+def progress(db,actor):
+    if enabled() and (seat:=_seat(db,actor)):
+        row=_current(db,seat["id"])
+        if render:=rendering.view(db,row,int(__import__("time").time())):
+            if row["state"]=="active":
+                return "Agent-managed appearance" if render["state"]=="ready" else "Appearance renderer unavailable"
+            return {"requested":"Awaiting approved avatar","busy":"Waiting for avatar capacity",
+                    "unknown":"Awaiting provider confirmation","pending":"Registering avatar",
+                    "ready":"Awaiting activation","blocked":"Avatar setup blocked"}[render["state"]]
+
+
 def binding(db, actor):
     if enabled() and (seat:=_seat(db,actor)):
         row = _current(db,seat["id"],active=True)
-        return digest([seat["id"],row["revision"],row["sha256"],row["media"],_media(row,actor)]) if row else digest([seat["id"],0])
+        return digest([seat["id"],row["revision"],row["sha256"],row["media"],_media(db,row,actor)]) if row else digest([seat["id"],0])
     return ""
 
 
-def _media(row, actor):
+def _media(db,row,actor):
+    if rendering.job(db,row):
+        return rendering.approved_media(db,row)
     if not row or not (media:=json.loads(row["media"])):
         return
     # The paying hosts explicitly approve exact media identities. Allow an
@@ -81,14 +118,14 @@ def _media(row, actor):
 def persona(db, actor):
     if not enabled() or not (seat:=_seat(db,actor)):
         return client_live.persona(actor)
-    return _media(_current(db,seat["id"],active=True),actor)
+    return _media(db,_current(db,seat["id"],active=True),actor)
 
 
 def require_renderer(db,actor):
     """An approved video identity must never silently become a different voice/provider."""
     if enabled() and (seat:=_seat(db,actor)):
         row=_current(db,seat["id"],active=True)
-        if row and json.loads(row["media"]) and not _media(row,actor):
+        if row and (_pair(db,row) or rendering.job(db,row)) and not _media(db,row,actor):
             raise store.Conflict("The approved appearance renderer is unavailable.")
 
 
@@ -162,20 +199,21 @@ def _queue(db, now, caller, after):
             return dict(candidates=output,after=output[-1]["application"])
         approved=client_live.appearance_inventory(target["member"],1) if not latest and target["member"] else ()
         if approved and _installed(db):
-            used=list(db.execute("""SELECT p.sha256,p.media FROM org_arrival_appearance p
-                JOIN org_arrivals a ON a.id=p.applicant JOIN org_members m ON m.id=a.member
-                WHERE a.batch=? AND a.state='placed' AND m.active AND p.state IN ('active','accepted')""",
-                (caller["batch"],)))
-            approved=tuple(opt for opt in approved if not any(
-                row[0]==opt["appearance_digest"] or (pair:=json.loads(row[1])) and any(
-                    pair[k]==opt[k] for k in ("avatar_id","voice_id")) for row in used))
+            approved=tuple(opt for opt in approved if not (
+                rendering._duplicate(db,target,{"sha256":opt["appearance_digest"]})
+                or rendering._media_conflict(db,target,opt)))
         output.append(dict(application=target["id"],member=target["member"],name=target["name"],
-                           candidate=_view(latest),canonical=_view(old),ready=ready,inventory=list(approved)))
+                           candidate=_view(db,latest,now),canonical=_view(db,old,now),anchor=_anchor(db,target["id"]),ready=ready,inventory=list(approved),
+                           image_conflict=bool(latest and latest["state"]=="pending" and rendering._duplicate(db,target,latest)),
+                           media_conflict=bool(latest and latest["state"]=="pending" and rendering._media_conflict(db,target,json.loads(latest["media"]))),
+                           render_options=rendering.options(db,now,caller,target,latest) if not latest or latest["state"]=="pending" and not json.loads(latest["media"]) else []))
     return dict(candidates=output,after=0)
 
 
 def _discard(db, assets, key):
-    if not db.execute("SELECT 1 FROM org_arrival_appearance WHERE asset=?",(key,)).fetchone():
+    if (not db.execute("SELECT 1 FROM org_arrival_appearance WHERE asset=?",(key,)).fetchone()
+            and not (db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_appearance_anchor'").fetchone()
+                     and db.execute("SELECT 1 FROM org_arrival_appearance_anchor WHERE asset=?",(key,)).fetchone())):
         assets.discard(key)
 
 
@@ -200,19 +238,22 @@ def _has_call(db,now,target):
 def _can_activate(db, now, target, candidate, previous):
     if _has_call(db,now,target):
         return False
-    media=json.loads(candidate["media"])
+    job=rendering.job(db,candidate)
+    media=_pair(db,candidate)
+    if job and (not media or not rendering.approved_media(db,candidate)):
+        return False
     if media:
-        approved=_media(candidate,target["member"])
+        approved=_media(db,candidate,target["member"])
         if not approved or (pin:=_worker_pin(db,target,candidate,approved)) and pin!=candidate["worker_ready"]:
             return False
-    if previous and (old_media:=json.loads(previous["media"])):
+    if previous and (old_media:=_pair(db,previous)):
         if not media or (old_media["avatar_id"]==media["avatar_id"] and previous["sha256"]!=candidate["sha256"]):
             return False  # Retain the existing face until an independently registered new image is ready.
-    for other in db.execute("""SELECT p.sha256,p.media FROM org_arrival_appearance p
+    for other in db.execute("""SELECT p.* FROM org_arrival_appearance p
             JOIN org_arrivals a ON a.id=p.applicant JOIN org_members m ON m.id=a.member
             WHERE p.state='active' AND a.state='placed' AND m.active AND a.batch=? AND p.applicant!=?""",
             (target["batch"],target["id"])):
-        pair=json.loads(other["media"])
+        pair=_pair(db,other)
         if candidate["sha256"]==other["sha256"] or media and pair and any(
                 pair[k]==media[k] for k in ("avatar_id","voice_id")):
             return False
@@ -225,6 +266,7 @@ def _active(db,now,target,candidate,assets):
         return False
     if image.check(assets.read(candidate["asset"]))!=candidate["sha256"]:
         raise store.Conflict("The approved asset is unavailable.")
+    _pin_anchor(db,target["id"],previous or candidate)
     if previous and previous["revision"]!=candidate["revision"]:
         db.execute("DELETE FROM org_arrival_appearance WHERE applicant=? AND revision=?",
                    (target["id"],previous["revision"]))
@@ -249,7 +291,7 @@ def exchange(db, now, caller, data, assets):
     old=latest["revision"] if latest else 0
     fields={"action","application"} if "application" in data else {"action"}
     if action=="status" and set(data)==fields:
-        return dict(candidate=_view(latest),canonical=_view(_current(db,target["id"],active=True)))
+        return dict(candidate=_view(db,latest,now),canonical=_view(db,_current(db,target["id"],active=True),now),anchor=_anchor(db,target["id"]))
     if action=="begin":
         if (set(data)!=fields|{"previous","sha256","size","rights","media"}
                 or data["rights"] not in ("synthetic","self","licensed")
@@ -266,12 +308,13 @@ def exchange(db, now, caller, data, assets):
         key=digest([target["identity"],target["reference"],data["sha256"]])
         if latest and (latest["proposer"],latest["asset"],latest["size"],latest["rights"],latest["media"])==(
                 caller["id"],key,size,data["rights"],encode(media)) and data["previous"]==old-1:
-            return _view(latest)
+            return _view(db,latest)
         if data["previous"]!=old:
             raise store.Conflict("Refresh the current appearance.")
         if caller["id"]!=target["id"] and latest and (latest["proposer"]==target["id"] or latest["state"]=="active"):
             raise PermissionError()  # The agent's own proposal takes precedence.
         install(db)
+        _pin_anchor(db,target["id"],_current(db,target["id"],active=True))
         # A retired or replaced identity no longer owns shared image storage.
         # Keep current pending/active revisions only, not abandoned uploads.
         db.execute("""DELETE FROM org_arrival_appearance WHERE applicant IN (
@@ -281,10 +324,22 @@ def exchange(db, now, caller, data, assets):
         if latest and latest["state"]!="active":
             db.execute("DELETE FROM org_arrival_appearance WHERE applicant=? AND revision=?",(target["id"],old))
         keep={r[0] for r in db.execute("SELECT asset FROM org_arrival_appearance")} | {key}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_appearance_anchor'").fetchone():
+            db.execute("""DELETE FROM org_arrival_appearance_anchor WHERE applicant IN (
+                SELECT a.id FROM org_arrivals a LEFT JOIN org_members m ON m.id=a.member
+                WHERE a.batch!=? OR a.state NOT IN ('submitted','placed')
+                   OR (a.state='placed' AND NOT coalesce(m.active,0)))""",(target["batch"],))
+            keep.update(r[0] for r in db.execute("SELECT asset FROM org_arrival_appearance_anchor"))
         assets.reserve(key,size,data["sha256"],retain=keep)
         db.execute("""INSERT INTO org_arrival_appearance(applicant,revision,proposer,asset,sha256,size,rights,media,state)
                     VALUES(?,?,?,?,?,?,?,?,'upload')""",(target["id"],old+1,caller["id"],key,data["sha256"],size,data["rights"],encode(media)))
-        return _view(_current(db,target["id"]))
+        return _view(db,_current(db,target["id"]))
+    if action=="read-anchor" and set(data)==fields|{"sha256","part"}:
+        anchor=_anchor(db,target["id"])
+        if not anchor or data["sha256"]!=anchor["sha256"]:
+            raise store.Conflict("Review the original identity anchor.")
+        part=store.integer(data["part"],0,(anchor["size"]-1)//image.CHUNK,"image part")
+        return dict(part=part,bytes=b64encode(assets.part(anchor["asset"],part)).decode("ascii"))
     if action=="read" and set(data)==fields|{"revision","part"} and type(data["revision"]) is int:
         chosen=db.execute("SELECT * FROM org_arrival_appearance WHERE applicant=? AND revision=?",
                           (target["id"],data["revision"])).fetchone() if latest else None
@@ -313,13 +368,16 @@ def exchange(db, now, caller, data, assets):
                 raise ValueError("The original image changed.")
             db.execute("UPDATE org_arrival_appearance SET state='pending' WHERE applicant=? AND revision=?",
                        (target["id"],old))
-        return _view(_current(db,target["id"]))
+        return _view(db,_current(db,target["id"]))
+    if (action in ("render-next","render-inspect") and set(data)==fields or
+            action=="render-result" and set(data)==fields|{"attempt","name","sha256","result","avatar","pixels"}):
+        return rendering.exchange(db,now,caller,target,latest,action,data)
     if action=="ready" and set(data)==fields|{"media_id"}:
         if caller["id"]!=target["id"] or target["state"]!="placed" or latest["state"] not in ("pending","accepted","active"):
             raise PermissionError()
         if _has_call(db,now,target):
             raise store.Conflict("Finish the current call before changing worker rendering settings.")
-        if (not (media:=_media(latest,target["member"]))
+        if (not (media:=_media(db,latest,target["member"]))
                 or data["media_id"]!=client_live.media_id(media)):
             raise store.Conflict("Use the exact approved rendering identity.")
         pin=_worker_pin(db,target,latest,media)
@@ -330,17 +388,30 @@ def exchange(db, now, caller, data, assets):
         return dict(revision=old,ready=True)
     if action in ("review","activate"):
         _founder(db,now,caller)
-        if action=="review" and set(data)==fields|{"sha256","decision","note"}:
+        if action=="review" and set(data) in (fields|{"sha256","decision","note"},fields|{"sha256","decision","note","renderer"}):
             if data["sha256"]!=latest["sha256"] or data["decision"] not in ("accept","revise"):
                 raise store.Conflict("Review the exact image and provider identity.")
+            choice=data.get("renderer")
+            prior_render=rendering.job(db,latest)
             if latest["state"] in ("accepted","active") and data["decision"]=="accept":
-                return _view(latest)
+                if choice!=(json.loads(prior_render["request"]) if prior_render else None):
+                    raise store.Conflict("Review the original renderer request.")
+                return _view(db,latest)
             note=text(data["note"],800,empty=True)
             if latest["state"]=="revision" and data["decision"]=="revise" and note==latest["note"]:
-                return _view(latest)
+                return _view(db,latest)
             if latest["state"]!="pending":
                 raise store.Conflict("Choose the pending image.")
             state="accepted" if data["decision"]=="accept" else "revision"
+            if state=="accepted":
+                if rendering._duplicate(db,target,latest):
+                    raise store.Conflict("Another reviewed agent already owns this exact image.")
+                if rendering._media_conflict(db,target,json.loads(latest["media"])):
+                    raise store.Conflict("Another reviewed agent already reserved this rendering identity.")
+            if choice is not None:
+                if state!="accepted":
+                    raise ValueError("A renderer requires acceptance of the source image.")
+                rendering.request(db,now,caller,target,latest,choice)
             db.execute("UPDATE org_arrival_appearance SET state=?,note=? WHERE applicant=? AND revision=?",
                        (state,note,target["id"],old))
         elif action=="activate" and set(data)==fields:
@@ -351,5 +422,5 @@ def exchange(db, now, caller, data, assets):
         latest=_current(db,target["id"])
         if latest["state"]=="accepted" and target["state"]=="placed":
             _active(db,now,target,latest,assets)
-        return _view(_current(db,target["id"]))
+        return _view(db,_current(db,target["id"]))
     raise ValueError("Choose an appearance action.")

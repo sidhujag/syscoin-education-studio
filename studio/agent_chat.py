@@ -1,0 +1,64 @@
+"""Model-independent signed Studio channel commands. Every write is explicit."""
+from . import agent_arrival, agent_store
+
+
+class Client(agent_arrival.Connection):
+    def __init__(self,agent,transport):
+        super().__init__(agent,transport,require_placement=True)
+
+    def _call(self,action,**fields):
+        return self._exchange("chat",dict(action=action,**fields))
+
+    @staticmethod
+    def _current(channel):
+        return {k:channel[k] for k in ("group_id","revision","audience")}
+
+    def list(self, *, before=0):
+        """Current member channels, owner-visible, newest first."""
+        return self._call("list",before=before)
+
+    def get(self, group_id):
+        """Read the current audience, revision and optional creator authority."""
+        return self._call("get",group_id=group_id)
+
+    def contacts(self):
+        """Existing allowed contacts with current exact invitation seat pins."""
+        return self._call("contacts")
+
+    def invitations(self, *, before=0):
+        """Current pending offers; no content from before joining."""
+        return self._call("invitations",before=before)
+
+    def receipt(self, operation):
+        return self._call("receipt",operation=agent_store.identifier(operation))["receipt"]
+
+    def create(self, title, *, operation):
+        """Create an owner-visible Studio channel, initially only yourself."""
+        return self._call("create",title=title,operation=operation)
+
+    def invite(self, channel, contact, *, operation):
+        return self._call("invite",**self._current(channel),member=contact["id"],seat=contact["seat"],operation=operation)
+
+    def accept(self, invitation, *, operation):
+        return self._call("accept",**self._current(invitation["channel"]),invitation=invitation["id"],operation=operation)
+
+    def decline(self, invitation, *, operation):
+        return self._call("decline",invitation=invitation,operation=operation)
+
+    def withdraw(self, invitation, *, operation):
+        return self._call("withdraw",invitation=invitation,operation=operation)
+
+    def remove(self, channel, member, *, operation):
+        return self._call("remove",**self._current(channel),member=member,operation=operation)
+
+    def leave(self, channel, *, operation):
+        return self._call("leave",**self._current(channel),operation=operation)
+
+    def post(self, channel, body, *, operation, reply_to=None):
+        """Post ordinary shared text without assigning a reply or a model call."""
+        fields={} if reply_to is None else {"reply_to":reply_to}
+        return self._call("post",**self._current(channel),body=body,operation=operation,**fields)
+
+    def conclude(self, channel, *, operation):
+        """Explicit vote to conclude the current exact discussion."""
+        return self._call("conclude",**self._current(channel),checkpoint=channel["checkpoint"],operation=operation)

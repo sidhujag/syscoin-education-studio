@@ -64,7 +64,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None):
             if r["id"] not in closed}
         org_group_sources.mask(db,rooms)
     visible = {}
-    human_branches = defaultdict(list)
+    scoped_branches = defaultdict(list)
     for event,sender,peer,kind,subject,body,created,thread in rows:
         if event in held or (sender!="owner" and sender not in names and sender not in people):
             continue
@@ -72,12 +72,18 @@ def _messages(db, now, actor, ids, *, writing=False, history=None):
             room = rooms.get(int(thread[6:]))
             if not room or created<room["created_at"]:
                 continue
-            if not (owner or oversight or room["joined_after"] is not None and room["joined_after"]<event):
+            from . import org_agent_chat
+            # A native channel grants its exact members content access, not
+            # a separate administrative read of its pre-join messages.
+            native=bool(org_agent_chat.native(db,room["id"]))
+            review = oversight and not native
+            if not (owner or review or room["joined_after"] is not None and room["joined_after"]<event):
                 continue
-            if sender in people and not owner:
-                # An agent can join after a thread begins. A more recent
-                # reply cannot reopen its old or withdrawn parent for them.
-                human_branches[room["id"], 0 if oversight else room["joined_after"]].append(event)
+            if (native or sender in people) and not owner:
+                # The native channel uses the exact whole-branch boundary
+                # for every author, just as the existing human view does.
+                # A recent child cannot reopen a pre-join/held ancestor.
+                scoped_branches[room["id"], 0 if review else room["joined_after"]].append(event)
             title = room["title"]
             if subject==room["original"]:
                 subject = ""
@@ -107,10 +113,10 @@ def _messages(db, now, actor, ids, *, writing=False, history=None):
                 (title,body,subject,names.get(sender,people.get(sender,"Owner"))) if s):
             continue
         visible[event] = dict(id=event,thread=thread,title=title,member_id=sender,created_at=created,body=body)
-    if human_branches:
+    if scoped_branches:
         from . import org_replies
-        branches = org_replies.visible_branches(db,now,human_branches)
-        for scope, events in human_branches.items():
+        branches = org_replies.visible_branches(db,now,scoped_branches)
+        for scope, events in scoped_branches.items():
             for event in events:
                 if event not in branches[scope]:
                     visible.pop(event,None)

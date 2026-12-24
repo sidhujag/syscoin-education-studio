@@ -200,6 +200,9 @@ def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment=""
         return
     if state != "placed" or not handler:
         raise ValueError(_DENIED)
+    if action == "chat":
+        from . import org_agent_chat
+        return org_agent_chat.exchange(db,now,row,data)
     if action == "portrait":
         from . import org_portraits
         return org_portraits.signed(db, now, row, data)

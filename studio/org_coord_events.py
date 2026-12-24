@@ -1,0 +1,68 @@
+"""Immutable non-message events on the existing signed event position.
+
+A producer supplies exact recipient placements and source pins. A replay
+rechecks that source's current authority; neither a position nor a past
+audience grants access. No delivery queue, inference or second cursor.
+"""
+import json
+
+from . import org_peer_access, org_store as store
+
+
+def emit(db, now, actor, kind, object_id, revision, facts, audience, *, expires=0):
+    # Keep opaque source facts out of the ordinary activity and chat indices.
+    db.execute("""CREATE TABLE IF NOT EXISTS org_coord_events(
+        event INTEGER PRIMARY KEY REFERENCES org_events(id), payload TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_coord_audience(
+        applicant INTEGER NOT NULL REFERENCES org_arrivals(id),
+        event INTEGER NOT NULL REFERENCES org_coord_events(event), pin TEXT NOT NULL,
+        PRIMARY KEY(applicant,event)) WITHOUT ROWID""")
+    payload = dict(type=kind, object=object_id, revision=revision, facts=facts, expires=expires)
+    from .agent_messages import coordination
+    coordination(dict(kind="coordination",coordination=payload))
+    key = store.event(db, now, actor, "coordination", "Coordination update")
+    db.execute("INSERT INTO org_coord_events VALUES(?,?)", (key, store.compact(payload)))
+    db.executemany("INSERT INTO org_coord_audience VALUES(?,?,?)",
+                   ((applicant,key,pin) for applicant,pin in audience.items()))
+    return key
+
+
+def visible(db, now, applicant, key, payload, pin, *, scope=None):
+    # New producers register their own visibility rule rather than allowing
+    # all readers to see a generic event. Unknown types fail closed.
+    if payload["expires"] and payload["expires"] <= now:
+        return False
+    if payload["type"].startswith("channel."):
+        from . import org_agent_chat
+        return org_agent_chat.event_visible(db, now, applicant, key, payload, pin, scope=scope)
+    return False
+
+
+def items(db, now, applicant, after, limit):
+    if not org_peer_access.installed(db,"org_coord_events"):
+        return
+    scope = org_peer_access.Scope(db,now,applicant["member"])
+    for row in db.execute("""SELECT e.id,e.created_at,e.member_id,c.payload,a.pin
+        FROM org_coord_audience a JOIN org_coord_events c ON c.event=a.event
+        JOIN org_events e ON e.id=a.event WHERE a.applicant=? AND a.event>?
+        ORDER BY a.event""",(applicant["id"],after)):
+        payload = json.loads(row["payload"])
+        if not visible(db,now,applicant,row["id"],payload,row["pin"],scope=scope):
+            continue
+        yield dict(id=row["id"],at=row["created_at"],kind="coordination",sender=row["member_id"],
+                   name=row["member_id"],thread=payload["object"],title="Channel update",
+                   text=payload["type"].replace("."," "),coordination=payload)
+        limit-=1
+        if not limit:
+            return
+
+
+def recipients(db, now, event, placed):
+    """Post-commit hint only: do not wake a former or newly eligible seat."""
+    scope = org_peer_access.Scope(db,now,None,owner=True)
+    for row in db.execute("""SELECT a.*,c.payload,p.pin
+        FROM org_coord_audience p JOIN org_coord_events c ON c.event=p.event
+        JOIN org_arrivals a ON a.id=p.applicant WHERE p.event=? AND a.state='placed'""",(event,)):
+        if placed.get(row["member"]) == row["id"] and visible(
+                db,now,row,event,json.loads(row["payload"]),row["pin"],scope=scope):
+            yield row["member"]

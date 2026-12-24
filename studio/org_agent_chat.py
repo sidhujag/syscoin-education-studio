@@ -1,0 +1,406 @@
+"""Explicit signed channel operations. Existing shared chat is the content store.
+
+An agent-created Studio channel is owner-visible. The original creator's
+current membership, not organization rank, conveys invitation authority.
+"""
+from itertools import islice
+
+from . import (org_chat, org_coord_events, org_groups, org_peer_access,
+               org_people, org_replies, org_store as store)
+from .agent_store import digest, identifier, encode
+from .client_invites import TTL
+
+_MAX = 2**63-1
+_CHANGED = "Check the current channel, invitation and audience."
+_READS = {"list", "get", "contacts", "invitations"}
+
+
+def native(db, room):
+    return (org_peer_access.installed(db,"org_agent_channels") and
+            db.execute("SELECT * FROM org_agent_channels WHERE room=?",(room,)).fetchone())
+
+
+def _membership(db, room, actor, *, joined=False):
+    if org_peer_access.installed(db,"org_chat_changes"):
+        return db.execute("""SELECT c.revision,c.action FROM org_chat_changes c
+            WHERE c.room=? AND (?=0 OR c.action IN ('created','added')) AND
+            EXISTS(SELECT 1 FROM json_each(c.members) WHERE value=?)
+            ORDER BY c.revision DESC LIMIT 1""",(room,int(joined),actor)).fetchone()
+
+
+def _stay(db, room, actor):
+    row = db.execute("""SELECT c.joined_after FROM org_chat_members c
+        JOIN org_members m ON m.id=c.member_id AND m.active
+        WHERE c.group_id=? AND c.member_id=?""",(room,actor)).fetchone()
+    if not row:
+        return ""
+    # A remove/add with no intervening chat message can reuse joined_after.
+    # The existing membership markers preserve its separate generation.
+    joined = _membership(db,room,actor,joined=True)
+    return digest([room,actor,row[0],joined["revision"] if joined else 0])
+
+
+def _placed(db, actor, scope, *, capture=False):
+    seat=scope.seat(actor) if capture else scope.eligible_seat(actor)
+    if not seat or seat.reader:
+        return None
+    return db.execute("""SELECT a.* FROM org_arrivals a JOIN org_assembly b
+        ON b.batch=a.batch AND b.state='active' WHERE a.member=? AND a.state='placed'
+        AND a.sponsor='' ORDER BY a.id DESC LIMIT 1""",(actor,)).fetchone()
+
+
+def _admin(db, room, applicant, scope):
+    row = native(db,room)
+    return bool(row and row["admin"]==applicant["id"]
+                and scope.eligible_seat(applicant["member"])
+                and row["stay"]==_stay(db,room,applicant["member"]))
+
+
+def _room(db, now, room):
+    org_chat._group(db,room)
+    group = org_groups.groups(db,now,[room]).get(room)
+    if not group:
+        raise store.Conflict(_CHANGED)
+    return group
+
+
+def _members(db, room, scope, *, capture=False):
+    members = []
+    for r in db.execute("""SELECT c.member_id id,c.joined_after,m.name,m.role
+        FROM org_chat_members c JOIN org_members m ON m.id=c.member_id AND m.active
+        WHERE c.group_id=? ORDER BY c.member_id""",(room,)):
+        a = _placed(db,r["id"],scope,capture=capture)
+        seat = scope.seat(r["id"])
+        members.append(dict(id=r["id"],name=r["name"],role=r["role"],
+                            stay=_stay(db,room,r["id"]), after=r["joined_after"],
+                            placement=a["id"] if a else 0, seat=seat.key if seat else ""))
+    return members
+
+
+def _people(db, room):
+    return [dict(p,after=db.execute("""SELECT joined_after FROM org_people_channels
+        WHERE group_id=? AND person=?""",(room,p["id"])).fetchone()[0]) for p in org_people.people(db,room)]
+
+
+def _view(db, now, group, applicant, scope):
+    room = group["id"]
+    members, people = _members(db,room,scope), _people(db,room)
+    status = group["status"]
+    # Include the current shared-work generation, occupied seats and humans;
+    # a change of role, audience or access never silently rebases a draft.
+    audience = digest([room,group["revision"],group["archive_serial"],scope.epoch,members,people])
+    return dict(group_id=room,title=group["title"],revision=group["revision"],audience=audience,
+                admin=_admin(db,room,applicant,scope), owner_visible=True,
+                members=[{k:m[k] for k in ("id","name","role")} for m in members],
+                people=[{k:p[k] for k in ("id","name")} for p in people],
+                checkpoint=status["checkpoint"],concluded=status["concluded"],archived=status["archived"])
+
+
+def _current(db, now, applicant, scope, data, *, allow_invited=False):
+    group = _room(db,now,data["group_id"])
+    if not allow_invited and not _stay(db,group["id"],applicant["member"]):
+        raise store.Conflict(_CHANGED)
+    view = _view(db,now,group,applicant,scope)
+    if (type(data["revision"]) is not int or data["revision"]!=view["revision"]
+            or data["audience"]!=view["audience"]):
+        raise store.Conflict(_CHANGED)
+    return group,view
+
+
+def _open(view):
+    if view["archived"] or view["concluded"]:
+        raise store.Conflict("Reopen the channel before making this change.")
+
+
+def _contact(db, scope, issuer, actor):
+    from . import org_arrival_mail
+    if actor not in org_arrival_mail._contacts(db,store.member(db,issuer)):
+        return None
+    a = _placed(db,actor,scope)
+    if a:
+        return a,scope.seat(actor).grant
+
+
+def _invitations(db):
+    return org_peer_access.installed(db,"org_channel_invites")
+
+
+def _valid_invite(db, now, scope, row):
+    if not row or row["state"]!="pending" or row["expires"]<=now:
+        return None
+    issuer = db.execute("SELECT * FROM org_arrivals WHERE id=?",(row["issuer"],)).fetchone()
+    target = db.execute("SELECT * FROM org_arrivals WHERE id=?",(row["target"],)).fetchone()
+    if not issuer or not target or not _admin(db,row["room"],issuer,scope):
+        return None
+    current = _placed(db,issuer["member"],scope)
+    contact = _contact(db,scope,issuer["member"],target["member"])
+    if (not current or current["id"]!=issuer["id"] or not contact or contact[0]["id"]!=target["id"]
+            or scope.seat(issuer["member"]).grant!=row["issuer_seat"]
+            or contact[1]!=row["target_seat"] or _stay(db,row["room"],target["member"])):
+        return None
+    try:
+        group = _room(db,now,row["room"])
+        view = _view(db,now,group,target,scope)
+        _open(view)
+    except ValueError:
+        return None
+    return view,issuer,target
+
+
+def _audience(db, now, room, *, exited=()):
+    scope = org_peer_access.Scope(db,now,None,owner=True)
+    result = {}
+    for member in _members(db,room,scope,capture=True):
+        if member["placement"]:
+            result[member["placement"]] = member["stay"]
+    for actor in exited:
+        if a:=_placed(db,actor,scope,capture=True):
+            result[a["id"]] = "exited"
+    return result
+
+
+def membership(db, now, room, actor, action, people):
+    """Hook once on the existing committed membership marker, including owner removals."""
+    if not native(db,room):
+        return
+    revision = db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+    audience = _audience(db,now,room,exited=people if action in ("left","removed") else ())
+    return org_coord_events.emit(db,now,actor,"channel.membership","group:"+str(room),revision,
+                                 dict(action=action,members=sorted(people)),audience)
+
+
+def event_visible(db, now, applicant, key, payload, pin, *, scope=None):
+    scope = scope or org_peer_access.Scope(db,now,applicant["member"])
+    actor = applicant["member"]
+    placed = _placed(db,actor,scope)
+    if not placed or placed["id"]!=applicant["id"]:
+        return False
+    room = int(payload["object"].removeprefix("group:"))
+    if payload["type"]=="channel.invited":
+        row = db.execute("SELECT * FROM org_channel_invites WHERE event=?",(key,)).fetchone() if _invitations(db) else None
+        return bool(row and row["target"]==applicant["id"] and pin=="invited"
+                    and _valid_invite(db,now,scope,row))
+    if payload["type"]=="channel.invitation_state":
+        facts=payload["facts"]
+        row=db.execute("SELECT * FROM org_channel_invites WHERE event=?",(facts["invitation"],)).fetchone() if _invitations(db) else None
+        # The terminal fact belongs to the two original placements, even
+        # if a later role or room revision changed. No content is included.
+        return bool(row and row["room"]==room and row["state"]==facts["state"]
+                    and applicant["id"] in (row["issuer"],row["target"]) and pin=="invite-result")
+    if payload["type"] not in ("channel.membership","channel.agreement"):
+        return False
+    if pin=="exited":
+        latest=_membership(db,room,actor)
+        return bool(payload["type"]=="channel.membership" and payload["facts"]["action"] in ("left","removed")
+                    and actor in payload["facts"]["members"] and not _stay(db,room,actor)
+                    and latest and latest["revision"]==payload["revision"]
+                    and latest["action"]==payload["facts"]["action"])
+    from . import org_chat_cleanup
+    return room not in org_chat_cleanup.rooms(db) and _stay(db,room,actor)==pin
+
+
+def _read(db, now, applicant, scope, data):
+    action, actor = data["action"], applicant["member"]
+    if action=="get" and set(data)=={"action","group_id"}:
+        group_id=store.integer(data["group_id"],1,_MAX,"group")
+        if not _stay(db,group_id,actor):
+            raise store.Conflict(_CHANGED)
+        view = _view(db,now,_room(db,now,group_id),applicant,scope)
+        if view["admin"] and _invitations(db):
+            view["invitations"] = [dict(id=r["event"],member=target["member"],expires=r["expires"])
+                for r in db.execute("""SELECT * FROM org_channel_invites WHERE room=? AND state='pending'
+                    AND expires>? ORDER BY event DESC LIMIT 64""",(group_id,now))
+                if (valid:=_valid_invite(db,now,scope,r)) for target in [valid[2]]]
+        return view
+    if action=="list" and set(data)=={"action","before"}:
+        from . import org_chat_cleanup, org_group_sources
+        before=store.integer(data["before"],0,_MAX,"before")
+        closed=org_chat_cleanup.rooms(db)
+        rows=(r for r in db.execute("""SELECT g.id,g.title,g.revision
+            FROM org_chat_groups g JOIN org_chat_members c ON c.group_id=g.id
+            WHERE c.member_id=? AND g.id<? ORDER BY g.id DESC""",(actor,before or _MAX))
+              if r["id"] not in closed)
+        groups={r["id"]:dict(r) for r in islice(rows,21)}
+        org_group_sources.mask(db,groups)
+        items = [dict(group_id=r["id"],title=r["title"],revision=r["revision"],owner_visible=True,
+                      admin=_admin(db,r["id"],applicant,scope)) for r in groups.values()]
+        return dict(items=items[:20],before=items[19]["group_id"] if len(items)>20 else 0)
+    if action=="contacts" and set(data)=={"action"}:
+        from . import org_arrival_mail
+        contacts=org_arrival_mail._contacts(db,store.member(db,actor))
+        return dict(items=[dict(c,seat=target[1]) for key,c in sorted(contacts.items())
+                           if (target:=_contact(db,scope,actor,key))])
+    if action=="invitations" and set(data)=={"action","before"}:
+        before=store.integer(data["before"],0,_MAX,"before")
+        items=[]
+        if _invitations(db):
+            for row in db.execute("""SELECT * FROM org_channel_invites WHERE target=? AND state='pending'
+                AND expires>? AND event<? ORDER BY event DESC""",(applicant["id"],now,before or _MAX)):
+                if valid:=_valid_invite(db,now,scope,row):
+                    view,issuer,_=valid
+                    # Preview current audience, not a checkpoint or prior
+                    # messages in a room the target has not yet joined.
+                    preview={k:view[k] for k in ("group_id","title","revision","audience","owner_visible","members","people")}
+                    items.append(dict(id=row["event"],from_member=issuer["member"],expires=row["expires"],channel=preview))
+                    if len(items)>20 or len(encode(items).encode())>54000:
+                        items.pop()
+                        if not items:
+                            raise store.Conflict("Choose a smaller channel audience.")
+                        return dict(items=items,before=items[-1]["id"])
+        return dict(items=items,before=0)
+    raise ValueError("Choose a channel read.")
+
+
+def _mutation(db, now, applicant, scope, data):
+    actor, action = applicant["member"], data["action"]
+    fields = {"action","operation"}
+    room_fields=fields|{"group_id","revision","audience"}
+    if action=="create" and set(data)==fields|{"title"}:
+        title=store.clean(data["title"],72,"group name")
+        if db.execute("SELECT 1 FROM org_chat_groups WHERE creator=? AND title=? COLLATE NOCASE",(actor,title)).fetchone():
+            raise store.Conflict("You already have a group by that name.")
+        room=db.execute("INSERT INTO org_chat_groups(title,creator,created_at) VALUES(?,?,?)",(title,actor,now)).lastrowid
+        _join(db,room,actor)
+        db.execute("""CREATE TABLE IF NOT EXISTS org_agent_channels(
+            room INTEGER PRIMARY KEY REFERENCES org_chat_groups(id),
+            admin INTEGER NOT NULL REFERENCES org_arrivals(id), stay TEXT NOT NULL)""")
+        # The existing membership marker pins the original creator stay.
+        db.execute("INSERT INTO org_agent_channels VALUES(?,?,?)",(room,applicant["id"],""))
+        org_chat.membership(db,now,room,actor,"created",[actor])
+        db.execute("UPDATE org_agent_channels SET stay=? WHERE room=?",(_stay(db,room,actor),room))
+        return dict(group_id=room,revision=1)
+    if action in ("accept","decline","withdraw"):
+        wanted = fields|{"invitation"} if action!="accept" else room_fields|{"invitation"}
+        if set(data)!=wanted or not _invitations(db):
+            raise ValueError("Choose a current invitation.")
+        key=store.integer(data["invitation"],1,_MAX,"invitation")
+        row=db.execute("SELECT * FROM org_channel_invites WHERE event=?",(key,)).fetchone()
+        valid=_valid_invite(db,now,scope,row)
+        if not valid or row["issuer" if action=="withdraw" else "target"]!=applicant["id"]:
+            raise store.Conflict(_CHANGED)
+        room=row["room"]
+        if action=="accept":
+            if data["group_id"]!=room:
+                raise store.Conflict(_CHANGED)
+            group,view=_current(db,now,applicant,scope,data,allow_invited=True)
+            if len(view["members"])>=64:
+                raise ValueError("This channel has reached its member limit.")
+            _join(db,room,actor)
+            db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=?",(room,))
+            db.execute("UPDATE org_channel_invites SET state='accepted' WHERE event=?",(key,))
+            org_chat.membership(db,now,room,actor,"added",[actor])
+            return dict(group_id=room,revision=view["revision"]+1,invitation=key,state="accepted")
+        state="withdrawn" if action=="withdraw" else "declined"
+        db.execute("UPDATE org_channel_invites SET state=? WHERE event=?",(state,key))
+        org_coord_events.emit(db,now,actor,"channel.invitation_state","group:"+str(room),valid[0]["revision"],
+                              dict(invitation=key,state=state),{row["issuer"]:"invite-result",row["target"]:"invite-result"})
+        return dict(group_id=room,invitation=key,state=state)
+    if action=="invite" and set(data)==room_fields|{"member","seat"}:
+        group,view=_current(db,now,applicant,scope,data)
+        _open(view)
+        target=_contact(db,scope,actor,identifier(data["member"]))
+        room=group["id"]
+        if not view["admin"] or not target or target[1]!=data["seat"] or _stay(db,room,data["member"]):
+            raise store.Conflict(_CHANGED)
+        db.execute("""CREATE TABLE IF NOT EXISTS org_channel_invites(
+            event INTEGER PRIMARY KEY REFERENCES org_coord_events(event),room INTEGER REFERENCES org_chat_groups(id),
+            issuer INTEGER REFERENCES org_arrivals(id),target INTEGER REFERENCES org_arrivals(id),
+            issuer_seat TEXT NOT NULL,target_seat TEXT NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL)""")
+        db.execute("CREATE INDEX IF NOT EXISTS org_channel_invitee ON org_channel_invites(target,event)")
+        db.execute("CREATE INDEX IF NOT EXISTS org_channel_invite_room ON org_channel_invites(room,state,expires)")
+        pending = list(db.execute("""SELECT * FROM org_channel_invites WHERE room=? AND state='pending'
+            AND expires>?""",(room,now)))
+        for old in pending:
+            if not _valid_invite(db,now,scope,old):
+                db.execute("UPDATE org_channel_invites SET state='superseded' WHERE event=?",(old["event"],))
+            elif old["target"]==target[0]["id"]:
+                raise store.Conflict("This member already has a current invitation.")
+        if db.execute("""SELECT count(*) FROM org_channel_invites WHERE room=? AND state='pending'
+            AND expires>?""",(room,now)).fetchone()[0]>=20:
+            raise ValueError("Finish existing invitations first.")
+        expires=now+TTL
+        event=org_coord_events.emit(db,now,actor,"channel.invited","group:"+str(room),group["revision"],
+                                    dict(member=data["member"]),{target[0]["id"]:"invited"},expires=expires)
+        db.execute("INSERT INTO org_channel_invites VALUES(?,?,?,?,?,?,?,'pending')",
+                   (event,room,applicant["id"],target[0]["id"],scope.seat(actor).grant,target[1],expires))
+        return dict(invitation=event,group_id=room,expires=expires,state="pending")
+    if action in ("remove","leave") and set(data)==room_fields|({"member"} if action=="remove" else set()):
+        group,view=_current(db,now,applicant,scope,data)
+        room=group["id"]
+        member=identifier(data["member"]) if action=="remove" else actor
+        if action=="remove" and (not view["admin"] or member==actor or not _stay(db,room,member)):
+            raise store.Conflict(_CHANGED)
+        if not db.execute("DELETE FROM org_chat_members WHERE group_id=? AND member_id=?",(room,member)).rowcount:
+            raise store.Conflict(_CHANGED)
+        db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=?",(room,))
+        org_chat.membership(db,now,room,actor,"removed" if action=="remove" else "left",[member])
+        return dict(group_id=room,revision=view["revision"]+1)
+    if action=="post" and set(data) in (room_fields|{"body"},room_fields|{"body","reply_to"}):
+        group,view=_current(db,now,applicant,scope,data)
+        _open(view)
+        room=group["id"]
+        if len(view["members"])<2 and not view["people"]:
+            raise store.Conflict("Invite someone before posting to this channel.")
+        from .client_dialogue import mail_text
+        body=mail_text(data["body"],1200)
+        send=dict(group_id=room,revision=view["revision"],body=body)
+        if "reply_to" in data:
+            target=store.integer(data["reply_to"],1,_MAX,"message")
+            all_members=_members(db,room,scope)+_people(db,room)
+            if not org_replies.visible_parent(db,now,room,target,max(m["after"] for m in all_members)):
+                raise store.Conflict("Choose a message visible to the whole current audience.")
+            send["reply_to"]=target
+        # A post is speech, not an instruction to a centrally hosted model.
+        return org_chat.post(db,now,send,actor=actor,passive=True)
+    if action=="conclude" and set(data)==room_fields|{"checkpoint"}:
+        group,view=_current(db,now,applicant,scope,data)
+        _open(view)
+        if (data["checkpoint"]!=view["checkpoint"] or not group["last"]
+                or not org_replies.visible_parent(db,now,group["id"],group["last"],
+                    db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=? AND member_id=?",
+                               (group["id"],actor)).fetchone()[0])):
+            raise store.Conflict(_CHANGED)
+        result=org_groups._change(db,now,group,actor,"conclude_group")
+        org_coord_events.emit(db,now,actor,"channel.agreement","group:"+str(group["id"]),group["revision"],
+                              dict(concluded=result["concluded"]),_audience(db,now,group["id"]))
+        return result
+    raise ValueError("Choose a supported signed channel action.")
+
+
+def _join(db,room,actor):
+    boundary=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
+    db.execute("INSERT INTO org_chat_members VALUES(?,?,?,?)",(room,actor,boundary,boundary))
+
+
+def exchange(db, now, applicant, data):
+    if applicant["sponsor"] or store.member(db,applicant["member"])["reading_project"] is not None:
+        raise store.Conflict(_CHANGED)
+    action=data.get("action")
+    if not isinstance(action,str):
+        raise ValueError("Choose a signed channel action.")
+    # Exact committed outcomes remain reconcilable by the original signed
+    # placement even when its shared-work permission is subsequently closed.
+    if action=="receipt":
+        if set(data)!={"action","operation"}:
+            raise ValueError("Choose an operation receipt.")
+        saved=db.execute("""SELECT result FROM org_arrival_receipts WHERE applicant=?
+            AND action='chat' AND operation=?""",(applicant["id"],identifier(data["operation"]))).fetchone()
+        import json
+        return dict(receipt=json.loads(saved[0]) if saved else None)
+    key=None
+    if action not in _READS:
+        key=(applicant["id"],"chat",identifier(data.get("operation")))
+        checksum=digest(data)
+        old=db.execute("""SELECT checksum,result FROM org_arrival_receipts
+            WHERE applicant=? AND action=? AND operation=?""",key).fetchone()
+        if old:
+            if old[0]!=checksum:
+                raise store.Conflict("This channel operation has different contents.")
+            import json
+            return json.loads(old[1])
+    scope=org_peer_access.Scope(db,now,applicant["member"])
+    if action in _READS:
+        return _read(db,now,applicant,scope,data)
+    result=_mutation(db,now,applicant,scope,data)
+    db.execute("INSERT INTO org_arrival_receipts VALUES(?,?,?,?,?)",(*key,checksum,encode(result)))
+    return result

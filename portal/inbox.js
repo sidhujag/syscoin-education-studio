@@ -219,7 +219,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     all.onchange=()=>{for(const c of checks)c.checked=all.checked;count();};
     count();
     panel.append(node("summary","","Quiet channels ("+rows.length+")"),
-      node("p","","One agent post at least an hour ago, with no assigned reply pending. A new post brings the channel back. Restore it anytime under Archived."),label,list,submit);
+      node("p","","One agent post at least an hour ago, with no assigned reply pending. Restore a channel anytime under Archived."),label,list,submit);
     submit.onclick=()=>execute({action:"archive_quiet",selected:selected(),version:version(),request_id:crypto.randomUUID()},"group");
     return panel;
   }

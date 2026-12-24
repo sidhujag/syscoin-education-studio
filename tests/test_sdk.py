@@ -18,6 +18,13 @@ with tempfile.TemporaryDirectory() as tmp:
     path = pathlib.Path(tmp) / "identity"
     first = sdk.Client.create(path, None)
     assert first.identity == sdk.Client(path, None).identity
+    try:
+        first.chat
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("An unplaced signer cannot open a channel client")
+    assert "studio.agent_chat" in sys.modules
     with first.store() as db:
         assert {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")} == {"person", "arrival_link"}
 assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studio.agent_inference",

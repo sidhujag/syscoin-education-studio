@@ -546,6 +546,8 @@ def events(db, now, applicant, data):
                   if sender=="owner" else org_chat.pair(actor,sender))
         visible[key] = dict(id=key,at=at,kind=kind,thread=thread,sender=sender,
                             name=names.get(sender,sender),title=mail["subject"],text=mail["body"])
+    from . import org_coord_events
+    visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit+1))
     items, more = [], False
     for _,item in sorted(visible.items()):
         if len(items) == limit or len(encode([*items, item]).encode()) > 54000:

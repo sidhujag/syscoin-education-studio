@@ -6,6 +6,7 @@ workspace. A hint only asks an existing client to check its normal signed reads.
 from collections import defaultdict
 import json
 import sqlite3
+import time
 
 from . import org_expenses, org_peer_access, org_shared_work
 
@@ -17,6 +18,7 @@ from . import org_expenses, org_peer_access, org_shared_work
 _WATCH = {
     "chat_log": ("event_id", ""),
     "chat_groups": ("id", "revision"),
+    "coord_audience": ("event", ""),
     "people_channels": ("person", ""),
     "turns": ("member_id", "status"),
     "work": ("id", ""),
@@ -40,7 +42,7 @@ _WATCH = {
     "peer_cpu_jobs": ("id", "state"),
     "service_requests": ("id", "state"),
 }
-_CHAT = {"chat_log", "chat_groups", "people_channels"}
+_CHAT = {"chat_log", "chat_groups", "people_channels", "coord_audience"}
 
 
 def _tables(db):
@@ -107,24 +109,35 @@ def _placed(db):
         AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=a.member)""", (team["batch"],)))
 
 
-def _chat(db, key):
-    from . import org_app_chat, org_chat
-    row = db.execute(f"""SELECT l.thread,e.member_id,e.peer_id,e.kind
+def _visible_stays(db, now, room, parent, recipients):
+    """Use the same whole-branch check as signed and participant history."""
+    if not parent:
+        return (actor for actor,_ in recipients)
+    from . import org_replies
+    recipients = list(recipients)
+    visible = org_replies.visible_branches(db,now,{(room,after):[parent] for _,after in recipients})
+    return (actor for actor,after in recipients if parent in visible[room,after])
+
+
+def _chat(db, now, key):
+    from . import org_agent_chat, org_app_chat, org_chat
+    row = db.execute(f"""SELECT l.thread,e.member_id,e.peer_id,e.kind,e.reply_to
         FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
         WHERE l.event_id=? AND NOT l.inferred AND e.work_id IS NULL
         {org_app_chat.request_filter(db)}
         AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)""", (key,)).fetchone()
     if not row:
         return
-    thread, sender, peer, kind = row
+    thread, sender, peer, kind, parent = row
     if sender=="owner" and peer and kind=="message" and thread=="dm:"+peer:
         yield peer
     elif peer and kind=="handoff" and thread==org_chat.pair(sender,peer):
         yield peer
     elif kind=="group" and thread.startswith("group:"):
-        for member, in db.execute("""SELECT member_id FROM org_chat_members
-            WHERE group_id=? AND joined_after<? AND member_id!=?""", (thread[6:],key,sender)):
-            yield member
+        room = int(thread[6:])
+        recipients = db.execute("""SELECT member_id,joined_after FROM org_chat_members
+            WHERE group_id=? AND joined_after<? AND member_id!=?""", (room,key,sender))
+        yield from _visible_stays(db,now,room,parent if org_agent_chat.native(db,room) else None,recipients)
 
 
 def _board(db, keys, placed):
@@ -153,6 +166,7 @@ def collect(db, watched):
         return "", {}
     owner = ("chat" if changes.keys() <= _CHAT else
              "all" if changes.keys() & _CHAT else "work")
+    now = int(time.time())
     # Human listeners get refresh hints exclusively for their own channels.
     # These stay live even while autonomous work is stopped.
     members = {}
@@ -162,7 +176,8 @@ def collect(db, watched):
         rooms = set(changes["chat_groups"])
         cards = changes["chat_log"] and org_peer_access.installed(db, "org_app_cards")
         for key in changes["chat_log"]:
-            row = db.execute("SELECT thread FROM org_chat_log WHERE event_id=?", (key,)).fetchone()
+            row = db.execute("""SELECT l.thread,e.reply_to FROM org_chat_log l
+                JOIN org_events e ON e.id=l.event_id WHERE l.event_id=?""", (key,)).fetchone()
             if row and row[0].startswith("group:"):
                 group = int(row[0][6:])
                 if cards and (card := db.execute("SELECT root FROM org_app_cards WHERE event=?", (key,)).fetchone()):
@@ -171,7 +186,14 @@ def collect(db, watched):
                             WHERE group_id=? AND joined_after<?""", (group, card[0] or key)):
                         members[person] = "chat"
                 else:
-                    rooms.add(group)
+                    from . import org_agent_chat
+                    if org_agent_chat.native(db,group):
+                        recipients = db.execute("""SELECT person,joined_after FROM org_people_channels
+                            WHERE group_id=? AND joined_after<?""", (group,key))
+                        for person in _visible_stays(db,now,group,row[1],recipients):
+                            members[person] = "chat"
+                    else:
+                        rooms.add(group)
         for group in rooms:
             for person, in db.execute("SELECT person FROM org_people_channels WHERE group_id=?", (group,)):
                 members[person] = "chat"
@@ -189,8 +211,13 @@ def collect(db, watched):
     if "staffing" in changes["control"]:
         add("coordinator")
     for key in changes["chat_log"]:
-        for actor in _chat(db, key):
+        for actor in _chat(db, now, key):
             add(actor, "chat")
+    if changes["coord_audience"]:
+        from . import org_coord_events
+        for event in changes["coord_audience"]:
+            for actor in org_coord_events.recipients(db,now,event,placed):
+                add(actor,"chat")
     for key in changes["arrivals"]:
         row = db.execute("SELECT state,member FROM org_arrivals WHERE id=?", (key,)).fetchone()
         if row and row["state"] in ("submitted", "placed", "left", "declined"):

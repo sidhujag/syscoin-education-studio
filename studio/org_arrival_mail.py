@@ -273,6 +273,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         yield from direct
         return
     groups = []
+    archive_pins, native_rooms = {}, {}
     participants = _installed(db, "org_people_channels")
     routes = org_replies.pending(db, now, actor=actor)
     if replay_after is not None:
@@ -288,6 +289,16 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         group = _group(db, now, actor, key)
         if not group or not _current(db, now, key):
             continue
+        room=group["id"]
+        if room not in native_rooms:
+            from . import org_agent_chat, org_groups
+            native_rooms[room]=(org_groups.groups(db,now,[room]).get(room) or {"archived":True}
+                                if org_agent_chat.native(db,room) else None)
+        native=native_rooms[room]
+        if native is not None:
+            if native["archived"]:
+                continue
+            archive_pins[key]=native["archive_serial"]
         try:
             body = _text(route["body"], 1200)
         except ValueError:
@@ -314,7 +325,12 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     if media and groups:
         media.bind_channel(db, now, applicant, groups)
     for item in groups:
-        item["source"] = digest([applicant["reference"], actor, epoch, item])
+        pin=[applicant["reference"], actor, epoch, item]
+        # Archive/restore of a native channel must not resurrect a prior
+        # actionable draft, even if the membership and message are unchanged.
+        if item["id"] in archive_pins:
+            pin.append(["channel-archive",archive_pins[item["id"]]])
+        item["source"] = digest(pin)
 
     if replay_after is not None:
         yield from sorted(direct+groups,key=lambda item:item["id"])[:limit]

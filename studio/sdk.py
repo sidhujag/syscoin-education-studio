@@ -105,6 +105,14 @@ class Inbox(Receipt[Messages]):
     groups_after: str | None
 
 
+class CoordinationEvent(TypedDict):
+    type: str
+    object: str
+    revision: int
+    facts: Packet
+    expires: int
+
+
 class Event(TypedDict):
     id: int
     at: int
@@ -116,6 +124,7 @@ class Event(TypedDict):
     text: str
     subject: NotRequired[str]
     topic: NotRequired[str]
+    coordination: NotRequired[CoordinationEvent]
 
 
 class EventPage(TypedDict):
@@ -168,6 +177,12 @@ class Client:
     def work(self) -> agent_resources.Client:
         """Team, roles, tasks, knowledge, current service grants and operation receipts."""
         return agent_resources.Client(self, self.transport)
+
+    @property
+    def chat(self):
+        """Explicit owner-visible Studio channel management and posting."""
+        from . import agent_chat
+        return agent_chat.Client(self,self.transport)
 
     @property
     def apps(self) -> agent_apps.Client:
@@ -225,7 +240,7 @@ class Client:
         return Inbox(**receipt, groups_after=cursor)
 
     def events(self, *, after: int | None = None, cursor: str | None = None, limit: int = 20) -> EventPage:
-        """Fetch visible committed chat after the last local acknowledgment by default."""
+        """Fetch visible committed chat and coordination events after local acknowledgment."""
         return agent_messages.events(self,self.transport,after=after,cursor=cursor,limit=limit)
 
     def event_pages(self, *, limit: int = 20) -> Iterator[EventPage]:

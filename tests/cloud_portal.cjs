@@ -58,7 +58,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser}={}){
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|worklog\.js|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|worklog\.js|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
@@ -806,6 +806,34 @@ test("Sign-in waits for the account choice, sends the nonce to GIS, handles deni
   await p.click("#logout");
   await p.waitForSelector("#google button");
   assert.deepEqual(posts.slice(4),[{op:"logout",body:{}},{op:"nonce",body:{}}]);
+});
+
+test("Independent activity counts actual reports and observed work, not assignments",async t=>{
+  const {p,open,handlers}=await portal(t,{width:390}),original=handlers.snapshot;
+  let stamp=now;
+  let independent=[
+    {id:"coordinator",independent:true,working:false,assignment:{active:true,title:"Pending work",at:now}},
+    {id:"eng",independent:true,working:false,activity_status:{source:"reported",state:"working",at:now,expires:now+30}},
+    {id:"dev-1",independent:true,working:true,live:[{label:"Running a job"}]}
+  ];
+  handlers.snapshot=()=>{
+    const saved=original();
+    return {...saved,now:stamp,members:saved.members.map((person,i)=>({...person,...independent[i]}))};
+  };
+  await open();
+  const card=id=>p.locator('#people [data-member="'+id+'"] .time');
+  assert.equal(await p.textContent("#working-label"),"Working now");
+  assert.equal(await p.textContent("#working"),"2");
+  assert.match(await p.getAttribute("#working","title"),/1 observed · 1 reported working/);
+  assert.equal(await card("coordinator").textContent(),"Activity unknown");
+  assert.equal(await card("eng").textContent(),"Working (reported)");
+  assert.equal(await card("dev-1").textContent(),"Running a job");
+  stamp=now+31;
+  independent[2]={...independent[2],working:false,live:[],activity_status:{source:"reported",state:"idle",at:stamp,expires:stamp+120}};
+  await p.clock.fastForward(12500);
+  await p.waitForFunction(()=>document.querySelector("#working").textContent==="0");
+  assert.equal(await card("eng").textContent(),"Activity unknown");
+  assert.equal(await card("dev-1").textContent(),"Idle (reported)");
 });
 
 test("Viewer can browse and search at phone width, with no private fetch, Google script or write",async t=>{
@@ -2602,7 +2630,7 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
     Object.assign(fixture.config,configuration);
     handlers.snapshot().members[0].independent=true;
     user.direct_model=fixture.config.model;
-    handlers.messages=member=>({member,voice:true,items:[{id:7,member_id:"owner",created_at:now,
+    handlers.messages=member=>({member,voice:true,private_transcript:configuration.privateTranscript===true,items:[{id:7,member_id:"owner",created_at:now,
       subject:"Voice follow-up",body:"Send me a summary of the last test."}]});
   }
   const dialogs=[];
@@ -2628,14 +2656,15 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
     };
   },pending);
   handlers.voice=body=>{
-    if(body.action==="start")return {sdp:"v=0\r\nm=audio 88",expires:now+1800};
+    if(body.action==="start")return {sdp:"v=0\r\nm=audio 88",expires:now+1800,private_transcript:configuration.responsePrivateTranscript??(configuration.privateTranscript===true)};
     if(body.action==="end")return {ended:true};
-    const {lines,tools}=JSON.parse(body.payload);
+    const {lines=[],tools}=JSON.parse(body.payload);
     return {saved:lines.length,events:tools.length?[{type:"response.item.create",item:{call_id:tools[0].call_id}},
       {type:"response.create"}]:[]};
   };
   await open();
   await p.click('[data-member="coordinator"]');
+  await p.waitForFunction(()=>/OpenAI Live.*transcript/.test(document.getElementById("call").title));
   const tooltip=await p.getAttribute("#call","title");
   assert.match(tooltip,/OpenAI Live.*transcript/);
   assert.doesNotMatch(tooltip,/paid|price|cost|[$¢]/i);
@@ -2643,6 +2672,159 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
   await p.click("#call");
   return fixture;
 }
+
+// A rendered call is admitted exactly once. Selected stats can settle after
+// the datachannel opens; no mic, video or buffered session events until proof.
+for(const mode of ["settle","bad pair","stale generation","hangup"])test("Rendered call · relay qualification "+mode,async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width:390});
+  user.voice=true;
+  handlers.snapshot().members[0].independent=true;
+  handlers.messages=member=>({member,voice:true,voice_provider:"anam",private_transcript:true,items:[]});
+  const relay={ip:"8.8.8.8",first:50000,last:50015,urls:["turn:8.8.8.8:3478?transport=udp","turn:8.8.8.8:3478?transport=tcp"]};
+  const sdp=["v=0","o=- 123 1 IN IP4 0.0.0.0","s=-","t=0 0","a=group:BUNDLE 0 1 2",
+    "m=audio 9 UDP/TLS/RTP/SAVPF 111","c=IN IP4 0.0.0.0","a=candidate:1 1 udp 100 8.8.8.8 50000 typ relay",
+    "a=mid:0","a=end-of-candidates","m=video 9 UDP/TLS/RTP/SAVPF 96","c=IN IP4 0.0.0.0","a=mid:1",
+    mode==="settle"?"a=sendrecv":"a=recvonly","a=rtpmap:96 H264/90000","a=end-of-candidates","m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+    "c=IN IP4 0.0.0.0","a=mid:2","a=end-of-candidates", ""].join("\r\n");
+  await p.addInitScript(({mode,sdp,relay})=>{
+    const probe=window.relayProbe={reads:0,state:"in-progress",stops:0,peers:0,sent:[],plays:0,playMode:mode==="settle"?"reject":"ok"};
+    const play=HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play=function(){
+      if(this.tagName!=="AUDIO")return play.call(this);
+      probe.plays++;
+      if(probe.playMode==="hold")return new Promise((resolve,reject)=>probe.rejectPlay=()=>reject(new Error("Stale autoplay")));
+      if(probe.playMode==="reject")return Promise.reject(new Error("Autoplay blocked"));
+      return Promise.resolve();
+    };
+    const track=probe.track={enabled:true,stop(){probe.stops++;}};
+    const mic={getTracks:()=>[track],getAudioTracks:()=>[track]};
+    const devices={getUserMedia:async()=>mic};
+    if(mode==="settle")devices.getDisplayMedia=async()=>{
+      const canvas=document.createElement("canvas");const stream=canvas.captureStream(1);
+      probe.share=stream.getVideoTracks()[0];return stream;
+    };
+    Object.defineProperty(navigator,"mediaDevices",{value:devices});
+    if(mode==="settle")Object.defineProperty(window,"RTCRtpSender",{value:{getCapabilities:()=>({codecs:[{mimeType:"video/H264"}]})}});
+    const stats=(state)=>new Map([
+      ["t",{type:"transport",selectedCandidatePairId:"p"}],
+      ["p",{state,localCandidateId:"l",remoteCandidateId:"r"}],
+      ["l",{candidateType:"relay",address:relay.ip,port:50000}],
+      ["r",{candidateType:"relay",address:mode==="bad pair"?"1.1.1.1":relay.ip,port:50001}]
+    ]);
+    const channel={readyState:"open",send(raw){probe.sent.push(JSON.parse(raw));}};
+    window.RTCPeerConnection=class {
+      constructor(config){probe.peer=this;probe.peers++;probe.config=config;
+        this.connectionState="new";this.iceConnectionState="new";this.iceGatheringState="complete";}
+      addTrack(){}
+      addTransceiver(){
+        const sender=probe.sender={track:null,async replaceTrack(track){this.track=track;}};
+        return {sender,setCodecPreferences(){}};
+      }
+      createDataChannel(){return channel;}
+      async createOffer(){return {type:"offer",sdp};}
+      async setLocalDescription(value){this.localDescription=value;}
+      async setRemoteDescription(){
+        const canvas=document.createElement("canvas");probe.frame=canvas.captureStream(1).getVideoTracks()[0];
+        this.ontrack({track:probe.frame});
+        const audioContext=new AudioContext(),incoming=audioContext.createMediaStreamDestination();
+        probe.incoming=incoming.stream.getAudioTracks()[0];
+        this.ontrack({track:probe.incoming,streams:[incoming.stream]});
+        channel.onmessage({data:JSON.stringify({type:"session.started"})});
+        this.connectionState=this.iceConnectionState="connected";
+        this.oniceconnectionstatechange();this.onconnectionstatechange();
+        probe.ready=true;
+      }
+      getStats(){
+        const n=++probe.reads;
+        if(n===1&&["stale generation","hangup"].includes(mode))return new Promise(resolve=>probe.resolveOld=()=>resolve(stats("succeeded")));
+        return Promise.resolve(stats(probe.state));
+      }
+      close(){this.connectionState=this.iceConnectionState="closed";probe.closed=true;probe.frame?.stop();probe.incoming?.stop();}
+    };
+  },{mode,sdp,relay});
+  handlers.voice=body=>{
+    if(body.action==="prepare")return {relay,ice:{urls:relay.urls,username:"synthetic",credential:"synthetic"},proof:"a".repeat(64),expires:now+60};
+    if(body.action==="start")return {sdp:sdp.replaceAll("50000","50001").replace("a=recvonly","a=sendonly"),expires:now+1800,private_transcript:true};
+    if(body.action==="end")return {ended:true};
+    return {events:[]};
+  };
+  await open();await p.click('[data-member="coordinator"]');
+  await p.waitForFunction(()=>/Anam.*transcript/.test(document.getElementById("call").title));
+  await p.click("#call");
+  await p.waitForFunction(()=>relayProbe.ready&&relayProbe.reads>0);
+  assert.equal(await p.evaluate(()=>relayProbe.config.iceTransportPolicy),"relay");
+  if(mode==="bad pair"){
+    await p.waitForFunction(()=>relayProbe.stops===1);
+    assert.equal(await p.evaluate(()=>relayProbe.reads),1);
+    assert.ok(await p.isHidden("#hangup"));
+  }else{
+    assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled,relayProbe.plays]),[false,false,false,0]);
+    assert.ok(await p.isHidden("#mute"));
+    // Stats also power the separate audio meter. Measure duplicate event
+    // coalescing synchronously, not a global read count over wall-clock time.
+    assert.ok(await p.evaluate(()=>{
+      const {peer,reads}=relayProbe;
+      peer.onconnectionstatechange();peer.oniceconnectionstatechange();
+      return relayProbe.reads===reads;
+    }));
+    if(mode==="hangup"){
+      await p.click("#hangup");
+      await p.evaluate(async()=>{relayProbe.resolveOld();await Promise.resolve();});
+      await p.clock.runFor(110);
+      assert.ok(await p.isHidden("#hangup"));
+      assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.stops,relayProbe.peers]),[false,1,1]);
+    }else{
+      if(mode==="stale generation"){
+        await p.evaluate(async()=>{
+          const {peer,reads}=relayProbe;
+          peer.iceConnectionState="checking";peer.oniceconnectionstatechange();
+          peer.iceConnectionState="connected";peer.oniceconnectionstatechange();peer.onconnectionstatechange();
+          relayProbe.newGenerationCoalesced=relayProbe.reads===reads+1;
+          relayProbe.resolveOld();await Promise.resolve();await Promise.resolve();
+        });
+        assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled,relayProbe.newGenerationCoalesced]),[false,false,false,true]);
+        assert.ok(await p.isHidden("#mute"));
+      }
+      await p.evaluate(()=>{relayProbe.state="succeeded";});
+      await p.clock.runFor(110);
+      await p.waitForSelector("#mute");
+      assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled]),[true,true,true]);
+      if(mode==="settle"){
+        // The first qualified audio attempt may be blocked by the browser.
+        await p.waitForSelector("#hear");
+        await p.click("#share-screen");
+        await p.waitForFunction(()=>relayProbe.sender.track===relayProbe.share);
+        await p.clock.runFor(12000);
+        assert.ok(await p.evaluate(()=>relayProbe.sender.track===relayProbe.share&&relayProbe.share.readyState==="live"));
+        // A healthy periodic check must not disconnect the active share.
+        await p.waitForSelector("#hear");
+        await p.evaluate(()=>{relayProbe.playMode="hold";});
+        await p.click("#hear");
+        await p.waitForFunction(()=>!!relayProbe.rejectPlay);
+        await p.evaluate(()=>{
+          const {peer}=relayProbe;
+          peer.iceConnectionState="checking";peer.oniceconnectionstatechange();
+          relayProbe.state="in-progress";
+          peer.iceConnectionState="connected";peer.oniceconnectionstatechange();peer.onconnectionstatechange();
+          relayProbe.playsAtPause=relayProbe.plays;
+          relayProbe.rejectPlay();document.getElementById("hear").click();
+        });
+        await p.waitForFunction(()=>relayProbe.sender.track===null&&relayProbe.share.readyState==="ended");
+        assert.ok(await p.isHidden("#hear"));
+        assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled,relayProbe.plays===relayProbe.playsAtPause]),[false,false,false,true]);
+        await p.evaluate(()=>{relayProbe.playMode="ok";relayProbe.state="succeeded";});
+        await p.clock.runFor(110);
+        await p.waitForFunction(()=>relayProbe.track.enabled&&relayProbe.frame.enabled&&relayProbe.incoming.enabled);
+        assert.ok(await p.isHidden("#hear"));
+      }
+      await p.click("#hangup");
+    }
+  }
+  await p.clock.runFor(1600);
+  await p.waitForFunction(()=>relayProbe.closed);
+  assert.equal(posts.filter(x=>x.op==="voice"&&x.body.action==="start").length,1);
+  assert.equal(posts.filter(x=>x.op==="voice"&&x.body.action==="prepare").length,1);
+});
 
 for(const width of [320,1180])test("One click starts a call and a chat receipt refreshes the thread without losing a draft at "+width,async t=>{
   const {p,handlers,posts}=await liveCall(t,width);
@@ -2835,6 +3017,28 @@ test("Live confirms ordered private context before the cursor advances, even acr
     for(let i=0;i<100&&!ready();i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(ready());
   }
+});
+
+for(const responsePrivateTranscript of [true,false])test("Actor-local private captions never enter Studio update payloads ("+responsePrivateTranscript+")",async t=>{
+  const {p,posts}=await liveCall(t,390,false,true,{privateTranscript:true,responsePrivateTranscript});
+  await p.waitForSelector("#mute");
+  assert.match(await p.getAttribute("#call","title"),/transcript stays on the agent/i);
+  await p.evaluate(()=>{
+    const kinds=["session.input_transcript.delta","session.output_transcript.delta","session.output_draft.delta"];
+    kinds.forEach((type,i)=>emitLive({type,event_id:"private-"+i,delta:"private-captions-"+i,start_ms:100*i,end_ms:100*i+80}));
+    emitLive({type:"response.event",event:{type:"response.completed",response:{id:"usage-private",usage:{input_tokens:8,output_tokens:2}}}});
+  });
+  await p.waitForFunction(()=>audioTrace.peers===1);
+  await p.click("#hangup");
+  await p.evaluate(()=>emitLive({type:"session.closed",reason:"close_requested",usage:{seconds:4}}));
+  await p.waitForFunction(()=>audioTrace.closed);
+  for(let i=0;i<100&&!posts.some(row=>row.body.action==="end");i++)await new Promise(r=>setTimeout(r,10));
+  assert.ok(posts.some(row=>row.body.action==="end"));
+  const updates=posts.filter(row=>row.body.action==="update").map(row=>JSON.parse(row.body.payload));
+  assert.ok(updates.length);
+  assert.ok(updates.every(row=>!("lines" in row)&&!JSON.stringify(row).includes("private-captions-")));
+  assert.ok(updates.some(row=>row.responses.some(response=>response.id==="usage-private")));
+  assert.ok(updates.some(row=>row.seconds===4));
 });
 
 test("The transcript is split at a DM acknowledgement even when speech alone would batch",async t=>{
@@ -3084,7 +3288,7 @@ async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
     probe.audio=()=>probe.mic.getAudioTracks()[0];
   },mode);
   handlers.voice=async body=>body.action==="start"?
-    mode==="lost answer"?"drop":{sdp:await p.evaluate(sdp=>probe.answer(sdp),body.sdp),expires:now+duration,motion}:
+    mode==="lost answer"?"drop":{sdp:await p.evaluate(sdp=>probe.answer(sdp),body.sdp),expires:now+duration,motion,private_transcript:false}:
     body.action==="end"?{ended:true}:{events:[]};
   await open();
   await p.click('[data-member="coordinator"]');
@@ -3400,7 +3604,7 @@ test("Native WebRTC exchanges audio and Live data events with an offline peer",a
     if(body.action==="start"){
       assert.match(body.sdp,/m=audio /);
       assert.doesNotMatch(body.sdp,/m=video /);
-      return {sdp:await p.evaluate(sdp=>window.answer(sdp),body.sdp),expires:now+1800};
+      return {sdp:await p.evaluate(sdp=>window.answer(sdp),body.sdp),expires:now+1800,private_transcript:false};
     }
     if(body.action==="end")return {ended:true};
     return {events:[]};
@@ -14007,7 +14211,7 @@ for(const width of [320,390,1180])test("Work intent · active counts and first d
   gate.team();gate.finish([{category:"Decision",id:11,revision:12,title:"Check the release build",
     question:"Can we release the build?",recommendation:"Wait for review.",lead_id:"eng",updated_at:now,status:"needs_decision"}]);
   await p.waitForSelector("#initiatives .initiative");
-  assert.equal(await p.textContent("#working-label"),"With shared tasks");
+  assert.equal(await p.textContent("#working-label"),"Working now");
   assert.deepEqual(await measure(),before);
 });
 

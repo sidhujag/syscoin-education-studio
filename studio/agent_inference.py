@@ -91,7 +91,7 @@ def _tools(names):
 # A worker may host different accounts for each model. Capabilities travel
 # with the exact grant, never with a model name, a Studio role or an API key.
 OPTIONAL_TOOLS = ("managed_sandbox", "managed_research", "managed_helpers", "managed_skills",
-                  "managed_programmatic", "managed_continuity", "media_previews")
+                  "managed_programmatic", "managed_continuity", "media_previews", "public_visuals", "image_generation", "image_edit")
 
 
 def operator_tools(route, values):
@@ -147,7 +147,7 @@ def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
         raise ValueError("Choose explicitly whether private content and delegation are permitted.")
     tools = _tools(tools)
     operator_tools(route, {name:True for name in tools})
-    if "media_previews" in tools and not private:
+    if set(tools)&{"media_previews","public_visuals","image_generation","image_edit"} and not private:
         raise ValueError("Media previews require a private model grant.")
     efforts = cap["efforts"] if efforts is None else efforts
     if (not isinstance(efforts, (list, tuple)) or not efforts or
@@ -610,7 +610,8 @@ def message_bound(db, actor, now, prompt, offer, frame):
     return _bound(prompt, instructions, schema)
 
 
-def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, output_limit):
+def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, output_limit, *,
+              goal_allowance=None):
     """Expose an affordability bit, never a payer label, grant, ceiling or account balance."""
     offered = {r for r, _ in choices.preferences.values()}
     offered_routes = {r["route"]: r for r in discover(db, actor) if r["route"] in offered}
@@ -622,6 +623,14 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
         return prompt, instructions
     body = json.loads(prompt)
     body["affordable_now"] = flags = {r: 0 for r in offered_routes}
+    after = None
+    if goal_allowance is not None:
+        current, remaining = goal_allowance
+        if current in offered_routes:
+            after = body["goal_affordable_next"] = dict(flags)
+            instructions += (" For an iterative goal, prefer a next route with goal_affordable_next=1 "
+                             "(a same-sized request fits its total remaining allowance after this reservation; "
+                             "the actual next request is checked separately).")
     # Compare the prices of available methods without disclosing an account,
     # the owner's budget or their negotiated rates to the model.
     if any(pools.separate(pin) and r in offered_routes for r, pin in db.execute(
@@ -650,13 +659,16 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
     for name, option in offered_routes.items():
         allowance = _allowance(option, windows[option["payer"]], bound, output_limit)
         flags[name] = int(allowance["affordable"])
+        if after is not None:
+            after[name] = int(remaining >= _price(offered_routes[current],bound,output_limit)
+                              + allowance["reserve_micros"])
     return _json(body), instructions
 
 
 def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="", context="minimal",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
-          goal="", replan=False, memory=None, previews=(), owner_control=False, dialogue=False):
+          goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False):
     """Reserve once. Repeating a request, including after a crash, only returns the existing receipt."""
     if (not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 64000 or _unsafe(prompt)
             or kind not in ("ordinary", "helper") or type(now) is not int or now < 0
@@ -683,6 +695,14 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 or not before_send or replan or goal):
             raise ValueError("Choose a confirmed private owner message for previews.")
         request.append(models.preview_signature(previews))
+    release=bool(getattr(personal,"public_release",False))
+    if release and (not goal or not before_send or previews or memory is not None or replan or dialogue):
+        raise ValueError("Use the original releasable personal scope.")
+    if public_visuals:
+        if (previews or not route.startswith("openai:") or context!="private" or personal is None
+                or not before_send or replan or goal and not release or dialogue):
+            raise ValueError("Choose an explicitly approved shared visual decision.")
+        request.append(["public-visuals",models.visual_signature(public_visuals)])
     if plan_digest:
         request.extend([plan_digest, select_line])
     instructions, schema = _contract(tools, delegate)
@@ -708,6 +728,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             return _receipt(previous)
         task = "helper" if kind == "helper" else "answer"
         if goal:
+            from . import agent_public_scope, agent_iterative
+            if (bool(agent_public_scope.scope(db,goal))!=release
+                    or release and not isinstance(personal,agent_iterative.Choice)):
+                raise ValueError("Use only the original releasable scope and its authorized decision.")
             task = agent_outcomes.worker_task(db, actor, goal, objective, request_id, personal is not None)
             from . import agent_store
             if agent_store.local_only(db, goal):
@@ -743,7 +767,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         frame = None
         if (context == "private" and (personal is not None or goal)
                 and not (check_id or tools or delegate or plan_digest) and kind == "ordinary"
-                and task not in ("summarize", "plan") and allow_external):
+                and task not in ("summarize", "plan") and allow_external and not release):
             # An extractive engine can echo any input line as its entire answer.
             # Keep that exact source boundary and the original local ranker.
             preview = choose(db, actor, **options, now=now, task=task)
@@ -755,13 +779,20 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         # Dynamic statistics are attached only to a new send, after matching
         # the stable request identity. A replay never needs yesterday's balance.
         private_totals = ()
-        if personal is not None and not getattr(personal, "channel", False):
+        if personal is not None and not getattr(personal, "channel", False) and not release:
             # A private decision can weigh another step. Keep usage out of
             # shared channel answers, tool inputs and the saved user prompt.
             instructions, private_totals = _guidance(db, actor, now, instructions)
-        if personal is not None and personal.preferences:
+        if personal is not None and personal.preferences and not release:
+            goal_allowance = None
+            if goal:
+                from . import agent_iterative
+                if isinstance(personal, agent_iterative.Choice):
+                    remaining = agent_iterative.remaining(db, actor, goal)
+                    if remaining is not None:
+                        goal_allowance = route, remaining
             prompt, instructions = _forecast(db, actor, prompt, instructions, schema, personal,
-                                               objective, now, output_limit)
+                                               objective, now, output_limit, goal_allowance=goal_allowance)
             if len(prompt.encode()) > 64000:
                 return _hold(route, "Shorten the decision brief or run this goal directly.")
             if replan:
@@ -775,6 +806,11 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             # Bound the text and each low-detail preview separately. Only the
             # digest is persisted and actual usage replaces the reservation.
             size += 4096 * len(previews)
+        if public_visuals:
+            current_grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=? AND private=1",(actor,route)).fetchone()
+            if not current_grant or "public_visuals" not in json.loads(current_grant["tools"]) or not _ready(db,current_grant):
+                return _hold(route,"Check the current public visual grant.")
+            size+=4096*len(public_visuals)
         decision = choose(db, actor, **selection, allow_external=allow_external, now=now, task=task,
                           input_bound=size, output_limit=output_limit, steering=owner_control)
         target = decision["route"]
@@ -809,6 +845,13 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             return _hold(target, "Check the approved provider settings.")
         grammar = personal.grammar(prompt, schema) if personal and target.startswith("llama:") else None
         reserve = decision["reserve_micros"]
+        if goal:
+            from . import agent_iterative
+            if (agent_iterative.policy(db, goal) is not None or agent_iterative.active(
+                    db.execute("SELECT phase FROM goals WHERE id=?", (goal,)).fetchone())) and (
+                    not isinstance(personal, agent_iterative.Choice)
+                    or not agent_iterative.admissible(db, actor, goal, decision, reserve)):
+                return _hold(target, "The iterative goal's original route or total spend allowance is exhausted.")
         sponsored = getattr(store, "_sponsored", None)
         def authorized(tx):
             if sponsored is not None and not sponsored(tx, row):
@@ -864,12 +907,15 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 ticket.cooldown(tx, at + seconds)
 
         def complete(credential):
-            return models.complete(target, prompt, effort=decision["effort"], key=credential, port=row["port"],
-                                   limit=output_limit, instructions=instructions, schema=schema,
-                                   **({"defer_next": True} if optional_next else {}),
-                                   **({"grammar": grammar} if grammar else {}),
-                                   **({"previews": previews} if previews else {}),
-                                   **({"accounts": True, "on_throttle": throttle} if accounts else {}))
+            from . import agent_activity
+            with agent_activity.working(actor):
+                return models.complete(target, prompt, effort=decision["effort"], key=credential, port=row["port"],
+                                       limit=output_limit, instructions=instructions, schema=schema,
+                                       **({"defer_next": True} if optional_next else {}),
+                                       **({"grammar": grammar} if grammar else {}),
+                                       **({"previews": previews} if previews else {}),
+                                       **({"public_visuals": public_visuals} if public_visuals else {}),
+                                       **({"accounts": True, "on_throttle": throttle} if accounts else {}))
 
         try:
             answer, counts = complete(key)
@@ -977,6 +1023,7 @@ def reconcile(db, actor, request_id, *, now, evidence, spent_micros, text="", in
             or type(spent_micros) is not int or not 0 <= spent_micros <= client_expenses.MAX
             or not isinstance(text, str) or len(text.encode()) > 64000 or _unsafe(text) or text and not text.strip()
             or row["state"] != "unknown" and text and text != row["text"]
+            or row["kind"]=="asset" and text and text!=row["text"]
             or any(n is not None and (type(n) is not int or not 0 <= n <= client_expenses.MAX)
                    for n in (inputs, outputs))
             or row["inputs"] is not None and inputs not in (None, row["inputs"])

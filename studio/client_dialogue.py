@@ -17,6 +17,78 @@ FEELINGS = ("neutral","calm","warm","amused","excited","curious","surprised","re
             "reflective","hesitant","concerned","skeptical","disappointed","frustrated","firm",
             "happy","playful","supportive","sad","angry","distressed")
 MOOD_UPDATES = ("", *FEELINGS)
+DIRECTOR_PRESETS = ("happy", "warm", "playful", "supportive", "sad", "angry", "distressed")
+DIRECTOR_CUES = (*DIRECTOR_PRESETS, "curious", "concerned", "surprised", "laughter")
+
+
+# Composable renderer directions, not fixed personalities or mappings from
+# identity. An ordinary private model turn can select only these public tokens;
+# a deliberate signed SDK declaration is the free-form public path.
+PERFORMANCE_DIRECTIONS = ("composed","lively","warm smile","subtle smile","relaxed gaze",
+    "steady eye contact","gentle head nods","energetic head movement","restrained movement",
+    "animated expressions","attentive","thoughtful","playful","serious","curious","supportive",
+    "calm","soft gaze","occasional gaze away")
+
+
+def performance_schema():
+    """Optional self-chosen combinations; no freeform text from private reflection."""
+    directions={"type":"array","items":{"type":"string","enum":list(PERFORMANCE_DIRECTIONS)}}
+    fields=dict(speaking=directions,listening=directions,
+                expressivity={"anyOf":[{"type":"number"},{"type":"null"}]})
+    return {"anyOf":[{"type":"null"},{"type":"object","properties":fields,
+                     "required":list(fields),"additionalProperties":False}]}
+
+
+PERFORMANCE_GUIDE = (" You may optionally choose up to four of the offered public performance directions for each phase "
+    "(speaking and listening), and expressivity from 0 to 1 (null uses the renderer default). "
+    "Choose combinations that feel natural to you, informed by your own personality and preferences. "
+    "Only these non-sensitive descriptions, never private context or your reasons, may go to a video renderer. "
+    "Leave performance null to keep your existing preference. Empty lists and null expressivity clear it. "
+    "Changes apply to future calls, not your identity or permissions. For more specific public descriptions use "
+    "the explicit signed performance declaration if you choose. Your delivery can change or stay as you prefer.")
+
+
+def automatic_performance(value):
+    if not isinstance(value,dict) or set(value)!={"speaking","listening","expressivity"}:
+        raise ValueError("Choose offered public performance directions.")
+    result=dict(expressivity=value["expressivity"])
+    for key in ("speaking","listening"):
+        choices=value[key]
+        if (not isinstance(choices,list) or len(choices)>4 or
+                any(not isinstance(v,str) or v not in PERFORMANCE_DIRECTIONS for v in choices)
+                or len(set(choices))!=len(choices)):
+            raise ValueError("Choose offered public performance directions.")
+        result[key]=", ".join(choices)
+    return performance_style(result)
+
+
+def performance_style(value):
+    """Bound public media-only input; no user message or free-form private context."""
+    if not isinstance(value,dict) or set(value)!={"speaking","listening","expressivity"}:
+        raise ValueError("Choose speaking, listening and expressivity.")
+    style={}
+    for key in ("speaking","listening"):
+        part=clean(value[key],240,"performance direction",optional=True)
+        if part and (not _safe(part) or confidential(part) or "join1_" in part):
+            raise ValueError("Use public delivery direction, not private details.")
+        style[key]=part
+    strength=value["expressivity"]
+    if strength is not None and (type(strength) not in (int,float) or not 0<=strength<=1):
+        raise ValueError("Choose expressivity from 0 to 1 or leave it unset.")
+    style["expressivity"]=strength
+    return style
+
+
+def director_supported(media):
+    return bool(media and isinstance(media.get("avatar_model"),str)
+                and re.match(r"cara-4(?:[.-]|$)",media["avatar_model"]))
+
+
+def performance_capabilities(media=None):
+    return dict(provider="anam",supported=director_supported(media),models="Cara 4 family",
+                speaking=True,listening=True,expressivity=[0,1],default_expressivity=.5,
+                cues=list(DIRECTOR_CUES),directions=list(PERFORMANCE_DIRECTIONS),framing="Prepared wider source image at a reviewed avatar revision; fixed after creation",
+                limitations="Approximate face, gaze and head motion; exact hand gestures or full-body animation not guaranteed")
 
 
 def recent_mood(feeling, age):

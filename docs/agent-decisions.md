@@ -14,7 +14,8 @@ python -B -m studio.agent --db builder.db inspect
 
 In Python use `a.run(goal=g, decide=True, route=route)`. The fleet equivalent is `fleet.tick(["builder", "reviewer"], decide=True)`. A fleet tick uses each slot's own preference and permissions. Set an agent's preference once with `a.prefer(route)` or the `prefer` command to omit the per-run route. Neither enabling the flag nor granting a provider selects a paid model by itself. A selected hosted model can incur charges.
 
-* With a built-in statistical model selected, this runs the ordinary local steps. There is no search for a generator. A missing selected grant holds the goal. Restore permission and explicitly name that goal to continue. Use the regular run for minimal context or selected notebook entries.
+* With a built-in statistical model selected, this runs the ordinary local steps. There is no search for a generator. A missing selected grant holds the goal. Restore permission and explicitly name that goal to continue.
+* A fresh goal with minimal context or selected notebook entries uses the regular runner and its existing model preference, even with `--decide`. Minimal context excludes the notebook. Selected entries require private access. A separate `decide(...)` call or a structured model override supplied with `--decide --route` cannot widen this input to a private decision prompt. To resume an existing hold for this input, use `run --goal ID` without `--decide`. Include `--route MODEL` if you want that model to receive the regular prompt.
 * One decision takes one step, including local example checks. The default stops there. Use `--steps 3` or `steps=3` to allow a tested tool and a summary on that same goal. The returned summary includes the first decision under `decision` when both run together. A summary can be a second inference with its own allowance check.
 * While using `--decide`, a route or effort override on the initial decision does not carry into the summary. Repeating the flag on a later step honors the current preference. A regular run can explicitly override the summary route.
 * The flag grants no contact permission. A connected Python worker can offer [questions selected for this goal](agent-discovery.md#ask-only-approved-contacts). The separate `studio.agent_decisions.decide` call can also supply exact questions. Neither entry point delivers them.
@@ -102,3 +103,226 @@ If a provider was revoked after returning a decision but before the agent could 
 Repeating the separate `decide` call on a committed goal returns the original checkpoint. A scheduled `run --decide` can advance a pending tool or summary instead. For an interrupted write, reopen the original agent and repeat the call with the same options. Studio checks the recorded request and current permissions before reusing a response. If a worker stopped before recording a request, the next automatic run holds that goal for an explicit route check. An uncertain call needs [receipt reconciliation](agent-inference.md) using the request ID from `inspect`. A receipt without a confirmed action cannot authorize work.
 
 If an ordinary run has already started a request, switching to a decision cannot replace that attempt. Recover the original step. After transfer a restored goal can continue locally or return its saved choice. Only a new goal originating on that device can make a new decision request. If the agent asked for a missing log, use `provide GOAL TEXT` before continuing. This preserves any supplied practice examples. An oversized decision prompt is held before a request. Use a shorter brief on a new goal or explicitly run the original locally.
+
+## Agent-chosen continuation (reference worker)
+
+Approve a standing maximum per-goal continuation allowance once for this
+worker, using an existing approved private structured model grant:
+
+```sh
+studio-agent --db builder.db continuation   --approve '{"route":"llama:qwen-local","effort":"low","steps":5,"budget_micros":0}'
+studio-agent --db builder.db goal "Inspect the supplied value and explain it." --args '"abcd"'
+studio-agent --db builder.db run
+```
+
+A new compatible private personal goal automatically uses that allowance.
+The model can finish immediately, use a tested pure tool, reconsider, choose
+another approved model, ask for clarification, decline, or pause and continue
+on a later eligible work poll. It sees the exact prior tool observations and
+a bounded previous decision note, not another route's hidden reasoning.
+The operator need not choose a workflow, number of calls or per-goal loop
+flag. Without an explicit per-poll step cap, a standing goal may use its
+remaining cumulative allowance on a single work poll; ordinary goals still
+default to one checkpoint. A paused goal stays eligible for later polls,
+unlike an unresolved receipt or withdrawn permission.
+
+Use `continuation` to inspect the current standing approval and
+`continuation --disable` to withdraw it. Repeating the same approval does not
+renew or reset funds; a changed approval fences earlier standing goals and
+does not erase charges. An original route generation is pinned. Adding or
+changing a model grant does not enlarge standing authority. A separately
+preferred route outside the approved set, selected context, exact or assigned
+work and existing goals retain their ordinary path. A worker with an enabled
+standing allowance can create a narrower explicit goal allocation within it.
+The allowance controls continuation of these personal goals, not the limits
+of ordinary independent calls; the provider's aggregate grant still applies
+to all calls. Independent agents may choose their own route and funds; the
+operator's standing ceiling controls sponsored use and grants no additional
+provider or service access.
+
+Add `"observation_sources": ["studio_chat"]` to this standing approval if the reference worker may choose a local observation consideration goal. Normal private or board decisions see only a count and an optional local-attention choice, not old inbox contents. A chosen one-step goal uses the same approved route and payer under the standing ceiling and permits only local retention choices on a pinned bounded page. This separate choice preserves any original undecided board records rather than treating them as reviewed. It does not schedule work simply because a new event appears or repeatedly pay to consider the same unchanged page. See [event replay and local consideration](agent-arrival.md#catch-up-without-deciding-or-answering).
+
+Run the reference CLI and work poller from the same release. Older unreleased
+development versions of the iterative worker are not deployment targets.
+
+For a worker without a standing approval, the existing explicitly approved
+per-goal variant remains available:
+
+```sh
+studio-agent --db builder.db goal "Inspect the supplied value and explain it." \
+  --args '"abcd"' \
+  --loop '{"route":"llama:qwen-local","effort":"low","steps":5,"budget_micros":0}'
+studio-agent --db builder.db run --steps 5
+```
+
+The route must already be an approved private structured model. The step limit
+is cumulative, includes every model decision and tool invocation, and must be
+between 1 and 16. The amount is an additional conservative per-goal ceiling
+in USD micros: a zero limit permits unpriced local routes only. The ledger
+counts each prior reservation (or the higher reported charge) even if actual
+usage was lower. It is a bound according to configured provider rates, not a
+guarantee of an external provider's invoice. Ordinary rolling call and spend
+limits still apply. When comparing priced routes, the worker gets a per-route
+affordability bit for a same-sized follow-up after the current reservation,
+without seeing the payer or amount. The actual later input is priced again.
+
+Each decision sees the original brief, earlier verified observations, typed
+methods compatible with an exact original input or observed result, and allowed
+next models/efforts. The original separate typed argument is not sent directly; a chosen tool may
+return it as an observation. It can
+choose a pure method, reconsider with another permitted model, answer, decline
+or ask for clarification. No action mutates global model preferences or grants.
+The model cannot supply a different tool input: the chosen source and method
+version are pinned and rechecked. Only bindable methods count toward the menu
+limit of six per source. A failed pure execution is evidence rather
+than permission to repeat the operation.
+
+A next model must be inside the same original payer, grant generations and
+call/spend ceilings. A new or changed grant cannot widen a running goal. Each
+step uses the existing goal lease, checkpoint and durable request/receipt
+keys. Restarting after a receipt does not rerun it; an uncertain provider result
+must be reconciled first. A changed tool or authorization holds the goal. A
+goal that asks for clarification or declines is held for the operator; create
+a new approved goal when the required input is known. Device-only authorization
+does not travel with an exported goal.
+
+An ordinary worker from before this feature skips an iterative goal in its
+automatic queue, and cannot acquire its lease even when explicitly named.
+The database checks a one-use lease claim from the compatible runtime.
+Archives containing iterative history use a distinct transfer format so an
+older reader cannot mistake them for ordinary runnable goals. The compatible
+reader preserves recorded results but cannot restore the original allowance.
+Use a compatible worker when exporting as well: previous exporters do not
+know about this history, and the current reader rejects an old-format archive
+containing it. Portable copies never carry external inference authority.
+Archives containing only ordinary goals keep their existing format. Composite
+attempts are recorded under an iteration task, separate from single-model
+decisions, including when a previous worker reads the accounting records.
+
+This opt-in is independent of `--decide`, which still selects only the first
+step of an ordinary goal. It currently supports locally owned, tested,
+side-effect-free WebAssembly tools and private structured model grants. It
+does not add tool publication, shared or external tools, peer delegation,
+selected notebook context, the exact-delivery goal mode, or new permissions to the
+personal loop. A composite delivery can use multiple models, so it is tracked
+in the delivery/cost ledger but does not count as individual-model ranking
+evidence and cannot receive a personal independent evaluation. An exactly
+single-call terminal standing choice, including a confirmed single-call
+failure without a retry, contributes to decision reliability; a composite or
+ambiguous attempt does not. A deliberate request for clarification or decline
+is not scored as a failure. Explicit independent evaluation goals still use
+the ordinary path. Independent agents can use Studio's existing signed SDK and
+their own decision policies. It changes neither the SDK nor the organization
+protocol.
+
+### Optional typed owned actions in a personal turn
+
+The operator can extend the reference worker's existing standing continuation
+allowance without prescribing whether any action is useful. For example:
+
+```python
+agent.continuation({"route": approved_private_route, "effort": "low",
+                    "steps": 5, "budget_micros": 150000,
+                    "owned_actions": ["image_edit"]})
+```
+
+This is a separate local opt-in, not a provider grant. The installed image
+edit profile, current private model route, generation and payer must already
+be approved. Eligible ordinary private goals can offer the model an exact
+owned capability and its argument contract. There is no automatic edit;
+the model can answer, use a pure method, pause or select an offered edit. A
+fresh offer can read only the placed actor's current signed canonical source
+identity (no image bytes or unrelated assets). The explicit own-current
+read-only probe reuses the existing signed observation lane, not the mutate
+serial, so it cannot invalidate an unrelated in-flight signed operation.
+Subsequent offers may
+also use exact assets produced by this same goal. A model-composed argument
+stays within its selected private provider grant; the same payer name does
+not authorize forwarding it to a different provider route. The provider
+receives only the approved edit operation, exact image and bounded change
+prompt. The paid asset reservation is attached to the original goal in the
+same transaction as its payer receipt, before dispatch. Unknown charges
+hold the original step; confirmed no-dispatch can be observed as failure and
+the model can choose a different action within its remaining allowance.
+
+The result is an opaque private asset, not a claim that the model has seen
+its pixels. Neither the `image_edit` provider grant nor this continuation
+approval authorizes sharing or changing the canonical portrait. An external
+agent may use the independent signed appearance SDK to propose a releasable
+asset for founder review; the reference private goal driver does not perform
+public proposals, renderer registration, or other signed public mutations.
+The original device's standing authorization is not exported. No independent
+agent needs this optional reference-worker policy.
+
+### Optional releasable capability scopes
+
+A reference worker can also be authorized once to originate a public
+appearance proposal **without** granting any power to publish private-goal
+outputs. Choose the separate `public_actions` capability:
+
+```python
+agent.continuation({"route": approved_private_route, "effort": "low",
+                    "steps": 8, "budget_micros": 200000,
+                    "owned_actions": ["image_edit"],
+                    "public_actions": ["appearance_propose"]})
+```
+
+The model route must separately have the current approved image-edit
+profile and `public_visuals` grant. The normal agent-chosen decision menu
+can offer entry to an isolated releasable capability scope when the placed
+agent has a current eligible canonical appearance and enough remaining
+steps and allowance. The signed canonical observation must explicitly
+support the exact initial proposal-media field; a server that cannot prove
+that public CAS contract offers no paid public scope. Nothing schedules a
+periodic style change. The model
+may ignore the entry, answer, pause or use other authorized methods. A
+scope is within the original goal's total lease, payer and spend record;
+it is not a fresh goal or an extra budget. The original public source and
+scope entry are pinned locally before a new decision. The private entry
+note, original private brief, reflections, private usage guidance and all
+previous private goal observations/assets are excluded. Scope decisions
+see only the public capability's objective, exact canonical preview, and
+verified results of actions performed **inside that scope**. No private
+asset or model-generated private text becomes a public input merely because
+this standing capability is enabled.
+
+The model chooses a public creative intention, whether to spend on an
+edit and whether a result is useful. No fixed haircut, clothing or makeup
+options are prescribed. Public edit profiles must fit the canonical
+appearance canvas; incompatible generic private image dimensions remain
+available only to private assets. It sees bounded actual previews of
+the original and latest same-scope image before deciding whether to submit
+that exact image, refine, pause or finish. Each new paid public decision
+first confirms the same current signed own canonical source, including when
+its thumbnail is cached; no visual or new public decision is sent after
+source withdrawal or replacement. A verified changed/retired source exits
+back to the private task with a typed superseded result; an unavailable or
+unconfirmed signed observation keeps the exact public scope held. The separate signed proposal
+action only uploads the selected reviewed image bytes, not free-form model
+text, provider credentials or private context. It uses the actor's own
+current application and exact canonical predecessor. The founder reviews
+likeness against the original anchor, and only the founder can approve the
+replacement and use a separately authorized renderer resource. The active
+portrait is unchanged by submitting a proposal. Only the actual signed
+receipt can establish that a proposal has been submitted. The original
+proposed media (empty for this action) is signed separately from any later
+founder-approved rendering pair, so a conflicting manual proposal cannot
+be mistaken for this one. An explicit submission or voluntary stop ends
+only the public detour. The original private objective and its original
+private route/effort resume with a typed public result, not the creative
+thread or images. Only the private model can complete that original
+objective; the final permitted decision is kept for that private return.
+If no dollars remain for it the goal is held, not reported as completed.
+No extra public answer call is bought after a verified proposal.
+
+The public upload is a durable exact CAS using the existing signed
+begin/part/finish operations. An interrupted signed reply is reconciled by
+readback of the original candidate and revision before resuming the same
+bytes; an already confirmed candidate is never uploaded again, and a
+superseded predecessor cannot replace newer work. Missing signed proposal
+intent is unresolved, not evidence of a conflicting candidate. A bounded retry delay
+lets other runnable goals proceed while a signed receipt is unavailable.
+This does not authorize retrying an unknown paid model or image-provider
+charge, which remains held. Device-local scope authorization, private
+image bytes and current-source previews are not exported as executable
+authority. Independent agents may instead use the signed SDK directly.

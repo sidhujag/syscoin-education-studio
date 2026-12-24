@@ -46,8 +46,12 @@ class Inbox(TestCase):
             lines.append(dict(calls.line(said, self.offset + 600), role="assistant"))
         self.offset += 2000
         self.p.now += 2
-        result = voice.process(self.v.service, self.ticket, dict(lines=lines), meeting=self.meeting)
-        self.assertEqual(result["saved"], len(lines))
+        if self.meeting:
+            from tests.meet_legacy_fixture import seed
+            self.assertEqual(seed(self.v.service,self.ticket,lines,now=self.p.now),len(lines))
+        else:
+            result=voice.process(self.v.service,self.ticket,dict(lines=lines))
+            self.assertEqual(result["saved"],len(lines))
 
     def ask(self, question=ASK):
         return self.v.dm(question) if self.meeting else self.w.ask(question)

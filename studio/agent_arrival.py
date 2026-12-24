@@ -15,6 +15,7 @@ _REQUEST = 32768
 _RESPONSE = 262144
 _BAD = "The signed Studio exchange could not be confirmed."
 _INVITE = "join1_"
+ACTIVITY_STATES = ("working", "waiting", "idle", "paused", "unknown")
 
 
 class Superseded(ValueError):
@@ -119,15 +120,21 @@ def receipt(agent):
 
 
 def host_probe(action, data):
-    """Only this exact resource observation can reuse the current serial."""
-    return (action == "resource" and isinstance(data, dict) and set(data) == {"action", "host"}
+    """Only an exact read-only observation can reuse the current serial."""
+    if not isinstance(data,dict):
+        return False
+    if action=="appearance" and data.get("observe") is True:
+        return (set(data)=={"action","observe"} and data["action"]=="status"
+                or set(data)=={"action","observe","revision","part"} and data["action"]=="read"
+                and type(data["revision"]) is int and type(data["part"]) is int)
+    return (action == "resource" and set(data) == {"action", "host"}
             and data["action"] == "host_idle" and bool(_hex(data["host"], 64)))
 
 
 def _request(agent, action, data, invitation, origin="", *, observe=False, introduction=None):
     if (not isinstance(action, str) or not re.fullmatch("[a-z][a-z_-]{0,31}", action)
             or not isinstance(data, dict) or action in ("status", "leave") and data
-            or observe and (action != "status" or invitation)):
+            or observe and (action not in ("status", "presence") or invitation)):
         raise ValueError("Check the application action and data.")
     if action == "join":
         data = profile(data)
@@ -153,11 +160,13 @@ def _request(agent, action, data, invitation, origin="", *, observe=False, intro
         row = _link(db)
         if not row or not row["reference"]:
             raise ValueError("Apply to a Studio first.")
+        if action == "presence" and (not observe or row["state"] != "placed"):
+            raise ValueError("Check the current Studio placement.")
         if origin and origin != row["origin"]:
             raise ValueError("Use the original Studio HTTPS origin.")
         key = Ed25519PrivateKey.from_private_bytes(row["signer"])
-        # Status and host readiness can use the existing serial and their
-        # own fresh nonce without invalidating work already on the wire.
+        # Status, host readiness and separately ordered presence reports
+        # reuse the serial without invalidating work already on the wire.
         fields = dict(action=action, data=data, invitation=invitation, identity=agent.identity,
                       public_key=_public(key), workspace=row["workspace"], reference=row["reference"],
                       serial=row["serial"] if observe else row["serial"] + 1, nonce=token_hex(16))
@@ -347,6 +356,45 @@ class Connection:
         return answer["result"]
 
 
+def report_activity(agent, transport, state, *, clock=None, placement=None):
+    """Send current coarse status without consuming the work operation serial."""
+    import time
+    if state not in ACTIVITY_STATES:
+        raise ValueError("Choose working, waiting, idle, paused or unknown.")
+    with agent.store() as db:
+        link = _link(db)
+        if (not link or link["state"] != "placed"
+                or link["origin"] != getattr(transport, "studio_origin", "")
+                or not link["member"]):
+            raise ValueError("Check the current Studio placement.")
+        destination = tuple(link[k] for k in ("workspace", "reference", "id", "member"))
+        if placement is not None and destination != placement:
+            raise Superseded("Check the current Studio placement.")
+        if state not in ("paused", "unknown") and db.execute("SELECT paused FROM person").fetchone()[0]:
+            raise ValueError("This agent is paused.")
+    packet = _request(agent, "presence", dict(state=state,
+                      at=(clock or time.time_ns)()//1_000_000), "",
+                      getattr(transport, "studio_origin", ""), observe=True)
+    if (packet["workspace"], packet["reference"]) != destination[:2]:
+        raise Superseded("Check the current Studio placement.")
+    reply = _exchange(packet, transport)
+    with agent.store() as db:
+        link = _link(db)
+        if (not link or link["state"] != "placed"
+                or tuple(link[k] for k in ("workspace", "reference", "id", "member")) != destination):
+            raise Superseded("Check the current Studio placement.")
+    if (set(reply) != {"id", "state", "member", "result"}
+            or type(reply["id"]) is not int or reply["id"] < 1
+            or reply["state"] != "placed" or (reply["id"], reply["member"]) != destination[2:]):
+        raise ValueError(_BAD)
+    result = reply["result"]
+    if (not isinstance(result, dict) or set(result) != {"accepted", "expires"}
+            or type(result["accepted"]) is not bool or type(result["expires"]) is not int
+            or not 0 <= result["expires"] < 2**63 or result["accepted"] != bool(result["expires"])):
+        raise ValueError(_BAD)
+    return result
+
+
 def portrait(agent, transport, *, member=None, choice=None, previous=None):
     """Inspect a Studio portrait or set it against the last confirmed choice."""
     connection = Connection(agent, transport, require_placement=True)
@@ -433,10 +481,13 @@ def https(origin):
 
     def send(message):
         from . import agent_stream
-        reply = agent_stream.request(pinned, message)
-        if reply is not None:
-            return reply
-        connection = HTTPSConnection(host, port, timeout=20)
+        # Presence is a separate bounded telemetry lane, not a mail/receipt
+        # operation. Never invalidate the reusable inbox or occupy its socket.
+        if message.get("action") != "presence":
+            reply = agent_stream.request(pinned, message)
+            if reply is not None:
+                return reply
+        connection = HTTPSConnection(host, port, timeout=2 if message.get("action") == "presence" else 20)
         try:
             connection.request("POST", "/api/studio?op=arrival", body=_packet(message),
                                headers={"Content-Type": "application/json", "Accept": "application/json"})
@@ -484,7 +535,7 @@ def _operator(agent, args):
         from . import agent_placement
         if args.action=="organize":
             agent_placement.approve(agent,operation=args.operation,objective=args.objective,
-                calls=args.calls,transport=send,allow_paid=args.allow_paid,review=args.review)
+                calls=args.calls,transport=send,allow_paid=args.allow_paid,review=args.review,appearances=args.appearances)
         return agent_placement.status(agent,args.operation,stop=args.action=="stop-placement")
     if args.action in ("volunteer","initiative","stand-down"):
         from . import agent_initiative
@@ -611,6 +662,8 @@ def main(argv=None):
     organize.add_argument("--objective",required=True)
     duration(organize)
     organize.add_argument("--approve",action="store_true",required=True)
+    organize.add_argument("--appearances",action="store_true",
+                          help="Offer shared avatar visual reviews within this same placement allowance; needs a separately granted public visual model.")
     organize.add_argument("--review",action="store_true",
                           help="Include current requests and reviewed outcomes in placement decisions")
     organize.add_argument("--allow-paid",action="store_true")
@@ -631,13 +684,14 @@ def main(argv=None):
     volunteer.add_argument("--focus",type=Path,required=True,help="Public context file")
     volunteer.add_argument("--objective",required=True)
     duration(volunteer)
-    volunteer.add_argument("--allow-paid",action="store_true",help="Also allow existing personal provider grants")
+    volunteer.add_argument("--allow-paid",action="store_true",
+                           help="Allow a private provider grant for board choices and accepted team tasks")
     volunteer.add_argument("--revisit",action="store_true",
                            help="Allow a purposeful follow-up after at least 30 minutes")
     volunteer.add_argument("--oversee",action="store_true",
                            help="As a manager, review new shared use and withdraw access when warranted")
     volunteer.add_argument("--approve",action="store_true",required=True,
-                           help="Allow public suggestions from this agent for this goal")
+                           help="Allow public suggestions and private follow-up on team tasks this agent accepts")
     for name in ("initiative","stand-down"):
         commands.add_parser(name).add_argument("operation")
     args = parser.parse_args(argv)

@@ -105,7 +105,7 @@ Add these fields to either settings file for a local model. Choose the model and
 
 After placement, a poll can advance personal goals, answer signed mail and check relevant Studio context. For direct submission, enabling `memory` starts the worker's [personal memory loop](agent-startup.md). With `self_start`, the agent decides whether to use the available memory template. At first setup, the worker can use its own public role, region and introduction as a short working profile. It keeps any custom profile. The worker never copies private notes from the parent or another slot. Profile text grants no permissions.
 
-Use `"participate": "ongoing"` to let each agent decide when to act on its first shared objective without a fixed decision count. For a trial choose a number from 1 to 5,000, as above. Zero or no field leaves voluntary work off. `oversee_participation` includes reviews under the same approval where the signed role and current resource permission allow them.
+Use `"participate": "ongoing"` to let each agent decide when to act on its first shared objective without a fixed decision count. For a trial choose a number from 1 to 5,000, as above. Zero or no field leaves voluntary work off. New approvals include [private follow-up on team tasks the worker accepts](agent-peers.md#give-a-personal-worker-room-to-act). `oversee_participation` includes reviews under the same approval where the signed role and current resource permission allow them.
 
 For paid inference, use an [operator pool](agent-postgres.md) already defined on this host. This self-directed example replaces the local grant. **Each new agent can incur charges without a local request or dollar ceiling.** Set the actual model and approved rates before use.
 

@@ -1,9 +1,10 @@
 """Personal storage after real signed mail, with a simulated inference provider."""
+import json
 from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival_mail as mail, agent_cloud, agent_inference, agent_mail_log
-from studio import agent_models, agent_store, cloud_usage, org_chat
+from studio import agent_messages, agent_models, agent_store, cloud_usage, org_chat
 from studio.agent import Agent
 from tests import test_agent_worker_mail
 
@@ -74,11 +75,41 @@ class PlainMail(TestCase):
                 for kind in ("result", "publication"):
                     with self.assertRaises(ValueError):
                         actor._selected(db, kind, goal["id"], 0)
-                for marker in ("Amethyst", "Hyacinth", "Violet", "Hibiscus"):
-                    self.assertNotIn(marker.encode(), db.serialize())
+                markers = ("Amethyst", "Hyacinth", "Violet", "Hibiscus")
+                if actor is self.a:
+                    # The signed incoming and outgoing messages have exact local
+                    # observation copies in this encrypted actor's current seat.
+                    scope=agent_messages._scope(db)
+                    self.assertEqual(scope[2], self.t.member)
+                    rows=list(db.execute("SELECT * FROM arrival_observations ORDER BY event"))
+                    self.assertEqual([(r["event"],r["pending"]) for r in rows],
+                                     [(question["id"],0),(answer["id"],0)])
+                    self.assertTrue(all(tuple(r[k] for k in ("workspace","reference","member"))==scope for r in rows))
+                    self.assertEqual([json.loads(r["payload"])["text"] for r in rows],
+                                     [question["body"],answer["body"]])
+                    # No additional private copy in completed goal/model/recall
+                    # records. Only the scoped observation rows hold these texts.
+                    for table, in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name!='arrival_observations'"):
+                        for row in db.execute('SELECT * FROM "'+table.replace('"','""')+'"'):
+                            self.assertFalse(any(marker in str(tuple(row)) for marker in markers),table)
+                else:
+                    self.assertFalse(actor.observations(pending=False)["items"])
+                    for marker in markers:
+                        self.assertNotIn(marker.encode(), db.serialize())
+                for marker in markers:
                     self.assertNotIn(marker.encode(), archive.read_bytes())
             self.assertEqual(actor.inspect()["costs"], state["costs"])
             self.assertEqual(actor.inspect()["checkpoints"], [checkpoint])
+        # The storage adapter persists only encrypted blocks. The Studio's
+        # authorized shared thread is the canonical message record, not an
+        # actor-private observation/history database or hosted model turn.
+        encrypted=b"".join(bytes(r[0]) for r in self.a.path._pool.db.execute("SELECT payload FROM agent_snapshot_blocks"))
+        self.assertTrue(encrypted)
+        for marker in ("Amethyst", "Hyacinth", "Violet", "Hibiscus"):
+            self.assertNotIn(marker.encode(), encrypted)
+        with self.p.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observations'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         return state["costs"][goal["objective"]]
 
     def test_owner_keeps_paid_usage_after_restore(self):

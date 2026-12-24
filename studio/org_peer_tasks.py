@@ -9,6 +9,9 @@ from . import org_peer_access as access, org_store as store
 from .agent_store import digest
 
 
+_ASSIGNMENT_STEPS = ("accept", "decline", "submit", "update")
+
+
 def _install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_peer_task_events(
         id INTEGER PRIMARY KEY, target INTEGER NOT NULL REFERENCES org_peer_entries(id),
@@ -140,9 +143,24 @@ def _project(board,entry):
     log, outputs = board.task_log[key], board.outputs[key]
     lease = digest(board.claims[key]) if key in board.claims else ""
     work, interests, last, curation = {}, {}, None, None
-    invitations = {}
+    invitations, acceptance = {}, {}
 
     def put(member, status, row, **extra):
+        # Revisions and replacement outputs belong to the same accepted work.
+        # Only project this continuity to the current assignee, regardless
+        # of the task's audience. A public commitment has the same self-work
+        # scope as a team commitment, not a new permission.
+        if member==scope.actor:
+            if status=="working" and row["step"] in ("accept","volunteer"):
+                acceptance.clear()
+                acceptance["accepted_id"] = row["id"]
+                # A current invitation can narrow the opportunity's brief.
+                prior = work.get(member,{})
+                if prior.get("state")=="offered":
+                    acceptance["assignment_note"] = prior["body"]
+            elif status not in ("working","submitted") or row["step"] not in ("update","submit"):
+                acceptance.clear()
+            extra.update(acceptance)
         work[member] = dict(member=member,name=scope.seat(member).name,state=status,
                             body=row["body"],at=row["at"],output=row["output"],**extra)
 
@@ -155,12 +173,16 @@ def _project(board,entry):
         actor = row["actor"]
         if "kind" in row.keys():  # Board contribution, no duplicate entry in the task log.
             cancel_transfer(actor)
-            work.pop(actor,None)
             if row["state"]=="active":
                 last = dict(id=0,target=key,actor=actor,name=row["name"],step="submit",member="",
                             at=row["created"],body=row["body"][:300],output=row["id"],submission=0)
                 put(actor,"submitted",last,contested=row["contested"],truncated=len(row["body"])>300)
             else:
+                work.pop(actor,None)
+                # Supersession changes the published version, not the
+                # acceptance. A withdrawal ends that continuity.
+                if actor==scope.actor and row["state"]!="superseded":
+                    acceptance.clear()
                 last = None
             continue
         step, member = row["step"],row["member"]
@@ -195,13 +217,15 @@ def _project(board,entry):
             # not count as current work or revive the original invitation.
             # A subsequent submission stands on its own delivery receipt.
             work.pop(actor,None)
+            if actor==scope.actor:
+                acceptance.clear()
             continue
         if step in ("question","revise","duplicate","useful","answer"):
             curation = _event(row)
         elif step=="interest":
             interests[actor] = row
         elif step in ("offer","transfer"):
-            if step=="transfer":
+            if step=="transfer" and entry["audience"]!="team":
                 work.get(actor,{}).pop("start_id",None)
             put(member,"offered",row,offer_id=row["id"],
                 **({"from_member":actor} if step=="transfer" else {}))
@@ -214,6 +238,9 @@ def _project(board,entry):
             item.update(state="approved" if step=="approve" else "changes",reviewer=actor,
                         review_id=row["id"],at=row["at"])
             if step=="changes":
+                if item.get("accepted_id"):
+                    item["previous_submission"] = dict(body=item["body"],
+                                                       truncated=bool(item.get("truncated")))
                 item.update(body=row["body"],truncated=False)
         elif step=="submit":
             cancel_transfer(actor)
@@ -225,7 +252,7 @@ def _project(board,entry):
             put(actor,"declined" if step=="decline" else "working",row)
             # Only the undertaking itself can prompt a follow-up. A progress
             # update retains volunteer credit but replaces this marker.
-            if actor==scope.actor and entry["audience"]=="studio" and step in ("volunteer","accept"):
+            if actor==scope.actor and step in ("volunteer","accept"):
                 work[actor]["start_id"] = row["id"]
             if volunteer and step!="decline":
                 work[actor]["volunteer_id"] = volunteer
@@ -249,8 +276,20 @@ def _project(board,entry):
     version = [entry["id"],entry["state"],lease,log[-1]["id"] if log else 0,
                [(r["id"],r["state"],r["contested"],r["checks"],r["uses"]) for r in outputs]]
     stamp = digest([scope.grant,version,work,offers,recipients,curation]) if offers else ""
-    return dict(state=state,stamp=stamp,offers=offers,commitments=list(work.values()),last=last,
-                curation=curation)
+    projection = dict(state=state,stamp=stamp,offers=offers,commitments=list(work.values()),last=last,
+                      curation=curation)
+    # An isolated assignee sees only their own assignment, not other people's
+    # commitments. Bind that narrower action to the same current authority
+    # for either audience. An unrelated peer update need not invalidate it.
+    own = {k:v for k,v in offers.items() if k in _ASSIGNMENT_STEPS and v==[""]}
+    transferring = any(item.get("from_member")==scope.actor and item["state"]=="offered"
+                       for item in work.values())
+    if own and not transferring and (mine:=work.get(scope.actor)):
+        source = {k:entry[k] for k in ("id","actor","audience","state","title","body","expected",
+                                      "exclusive","claimant")}
+        projection["assignment_stamp"] = digest(["team-assignment",scope.grant,scope.actor,
+                                                 scope.seat(scope.actor).key,source,lease,mine,own])
+    return projection
 
 
 def summary(board,key):
@@ -271,7 +310,9 @@ def apply(board,data):
     scope, key = board.scope, data["target"]
     task = summary(board,key)
     step, member = data["step"],data.get("member","")
-    if (not isinstance(step,str) or not isinstance(member,str) or data["stamp"]!=task["stamp"]
+    if (not isinstance(step,str) or not isinstance(member,str)
+            or not (data["stamp"]==task["stamp"] or member=="" and step in _ASSIGNMENT_STEPS
+                    and task.get("assignment_stamp") and data["stamp"]==task["assignment_stamp"])
             or member not in task["offers"].get(step,())):
         raise store.Conflict("Refresh this opportunity, assignment and current output.")
     body = store.clean(data["body"],300,"task update")

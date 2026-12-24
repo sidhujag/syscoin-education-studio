@@ -295,16 +295,27 @@ class _Ordinary:
     goal: str
     route: str = ""
     effort: str = ""
+    ready_only: bool = False
+
+
+def _still_ready(db, row):
+    # The ordinary driver checks the same selector at claim and dispatch.
+    # Do not turn a queued automatic choice into an explicit resume of a
+    # hold installed by another worker in the gap between those transactions.
+    from . import agent_iterative
+    return (row["state"] == "ready" or (agent_iterative.active(row) and row["state"] == agent_iterative.READY)
+            or (row["state"] == "routing" and row["deadline"] > agent_local.now()))
 
 
 def run(agent, *, goal, route, effort, steps):
     """Schedule one optional decision, then use the normal checkpoint driver."""
-    if type(steps) is not int or steps < 1:
+    if steps is not None and (type(steps) is not int or steps < 1):
         raise ValueError("Choose a positive number of steps.")
     first = _decide(agent, goal, route, effort, None, True, scheduled=True)
     if isinstance(first, _Ordinary):
-        return agent_local.run(agent, goal=first.goal, route=first.route, effort=first.effort, steps=steps)
-    if first["state"] != "ready" or steps == 1:
+        return agent_local.run(agent, goal=first.goal, route=first.route, effort=first.effort, steps=steps,
+                               selection=_still_ready if first.ready_only else None)
+    if first["state"] != "ready" or steps in (None, 1):
         return first
     # The first-step override is spent. Check the current objective preference
     # afresh for any summary, including a switch proposed by this decision.
@@ -339,6 +350,11 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
         if not row:
             raise ValueError("No such personal objective.")
+        from . import agent_iterative
+        if agent_iterative.active(row):
+            if not scheduled:
+                raise ValueError("Use run to continue the iterative goal's approved allowance.")
+            return _Ordinary(goal, route, effort, ready_only=automatic)
         retry = agent_local.decision_retry(db, row)
         first = agent_local.initial_plan(db, row) or bool(retry)
         saved = agent_local.latest_decision(db, goal)
@@ -390,6 +406,12 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
             route, effort = prior["route"], effort or prior["effort"]
         elif retry and not route:
             route, effort = retry["route"], effort or retry["effort"]
+        # A decision needs private context but can't carry a notebook selection.
+        # A fresh goal can use its ordinary preference. A one-turn override
+        # for a decision never implies permission to send a different prompt.
+        restricted = row["context"] != "private" or row["memories"] != "[]"
+        if scheduled and restricted and row["state"] == "ready" and route == "" and not (prior or retry):
+            return _Ordinary(goal, effort=effort, ready_only=automatic)
         replan = not route and not prior
         choice = ai.choose(db, agent.actor, objective=objective, route=route, effort=effort,
                            context="private", task="answer" if row["phase"] == "answer" else "plan",
@@ -411,8 +433,8 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
             return _Ordinary(goal, route, effort)
         if not db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone():
             return unavailable("A restored goal can continue locally. Use a new goal for a new decision.")
-        if scheduled and (row["context"] != "private" or row["memories"] != "[]"):
-            return unavailable("Use the regular run for minimal context or selected memories.")
+        if restricted:
+            return unavailable(f"For minimal context or selected memories use run --goal {goal} without --decide.")
         try:
             choices = _offer(db, agent, row, route, contacts, allow_preference)
         except WorkspaceOffline as exc:

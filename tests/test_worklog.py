@@ -205,6 +205,26 @@ class Worklog(TestCase):
                                                     if k!="op"})
             self.assertFalse(inputs.conversation_view.current(db,self.p.now))
 
+    def test_accepted_work_continuity_is_not_in_compact_worklog(self):
+        t = self.t
+        t.key = t.post(t.ada, need(audience="team"))
+        key = f"peer:{t.key}"
+        note = "Review the new amber fixture."
+        submission = "The sapphire sample passed."
+        t.act(t.ada, "offer", t.bob, body=note)
+        t.act(t.bob, "accept")
+        t.act(t.bob, "submit", body=submission)
+        t.act(t.ada, "changes", t.bob, body="Include the second version.")
+        self.assertEqual(t.worker(t.bob)["assignment_note"], note)
+        self.assertEqual(t.worker(t.bob)["previous_submission"]["body"], submission)
+        for detail in (self.bob.worklog(item=key), self.owner(item=key)):
+            self.assertTrue(detail["commitments"])
+            for c in detail["commitments"]:
+                self.assertFalse(set(c) & {"accepted_id", "assignment_note", "previous_submission"})
+            self.assertIn(note, str(detail["events"]))  # Original authorized timeline remains.
+            self.assertIn(submission, str(detail["events"]))
+        self.assertRaises(ValueError, self.dan.worklog, item=key)
+
     def test_output_and_status_stay_current_after_withdrawal(self):
         output = self.t.post(self.t.dan,recipe(self.t.key))
         self.t.act(self.t.ada,"approve",self.t.dan)

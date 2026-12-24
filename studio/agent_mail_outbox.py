@@ -31,13 +31,20 @@ def confirm(db, reference, action, data, result):
     """Called only after verifying the signature, request, placement and serial."""
     if not isinstance(result, dict) or type(result.get("event")) is not int:
         return
-    if action == "deliver" and result.get("state") == "delivered":
+    from . import agent_messages
+    reply = result["event"]
+    if action == "deliver" and result.get("state") in ("delivered","read"):
         event, checksum = data.get("event"), agent_store.digest(data)
+        if (type(event) is int and 0<event<=reply<2**63
+                and ((reply==event and result["state"]=="read" and data.get("body")=="")
+                     or (reply>event and result["state"]=="delivered" and data.get("body")))):
+            agent_messages.settle_observation(db,reference,event,data.get("source"),reply)
+        if result["state"]=="read":
+            return
     elif action == "poll" and set(result) == {"event"} and "checksum" in data:
         event, checksum = data.get("receipt", data.get("delivered")), data["checksum"]
     else:
         return
-    reply = result["event"]
     if type(event) is not int or not 0 < event < reply < 2**63 or not _has(db, "arrival_outgoing"):
         return
     row = db.execute("""UPDATE arrival_outgoing SET reply=?
@@ -45,6 +52,7 @@ def confirm(db, reference, action, data, result):
         (reply,reference,event,checksum)).fetchone()
     if not row:
         return
+    agent_messages.settle_observation(db,reference,event,row[0],reply)
     from . import agent_mail_log, agent_mail_archive
     args = db, reference, event, reply, row[0], checksum
     if not agent_mail_archive.compact(*args):

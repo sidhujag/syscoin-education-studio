@@ -1,9 +1,10 @@
-"""Private text replies while delayed Meet captions identify participants."""
+"""Historical pre-cutover Meet captions keep their source checks; new speech remains local."""
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import cloud_captions, cloud_provider, cloud_tools, cloud_voice, org_dispatch, org_knowledge
 from tests import test_org_attendance as calls
+from tests.meet_legacy_fixture import seed
 
 
 QUESTION="What is 17 times 4?"
@@ -23,8 +24,9 @@ class MeetText(TestCase):
     def speak(self,key,start,text):
         line={"id":key,"role":"user","from":start,"to":start+900,"text":text}
         self.track.spacing([line])
-        reply=cloud_voice.process(self.meet.service,self.ticket,dict(lines=[line]),meeting=True)
-        self.assertEqual(reply["saved"],1)
+        # These tests exercise correction/withdrawal of already retained historical
+        # notes. New Meet ingress is intentionally unable to create such records.
+        self.assertEqual(seed(self.meet.service,self.ticket,[line],now=self.f.now),1)
 
     def caption(self,name,text,start,duration):
         return dict(speaker_uuid="b" if start else "a",speaker_name=name,timestamp_ms=start,
@@ -133,3 +135,15 @@ class MeetText(TestCase):
                 note=db.execute("SELECT note FROM org_spoken WHERE event='one'").fetchone()[0]
                 org_knowledge.withdraw(db,note,now=self.f.now)
         self.answer(during=withdraw,expect=False)
+
+    def test_new_meet_transcript_does_not_enter_existing_history(self):
+        fresh="New private meeting subject never exported."
+        line={"id":"fresh","role":"user","from":1200,"to":1800,"text":fresh}
+        result=cloud_voice.process(self.meet.service,self.ticket,dict(lines=[line],seconds=3),meeting=True)
+        self.assertEqual(result["saved"],0)
+        self.answer()
+        self.assertNotIn(fresh,str(self.f.sent[-1]))
+        self.assertEqual(self.f.sent[-1]["recent_dialogue"][0]["text"],HEARD)
+        with self.meet.db() as db:
+            rows=db.execute("SELECT event FROM org_spoken").fetchall()
+            self.assertEqual([r[0] for r in rows],["one"])

@@ -49,7 +49,9 @@ def checkpoint(db, goal, number):
 
 def _step(identity, row):
     key = digest([identity, row["id"], row["step"]])
-    if row["phase"] == "tool":
+    if row["phase"] == "iterate":
+        return Step(decision_key(identity, row["id"], row["step"]))
+    if row["phase"] in ("tool", "iterate_tool"):
         return Step(key, "tool", row["tool"])
     return Step(key)
 
@@ -495,7 +497,7 @@ class Personal:
 
 
 def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, assigned=None):
-    if type(steps) is not int or steps < 1:
+    if steps is not None and (type(steps) is not int or steps < 1):
         raise ValueError("Choose a positive number of steps.")
     lease = uuid4().hex
     with agent.store(write=True) as db:
@@ -513,7 +515,24 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                 return {"state": "idle", "reason": "Add a goal or inspect held work."}
         if row["state"] == "completed":
             return _completed(db, row)
+        from . import agent_iterative
+        iterative = agent_iterative.active(row)
+        if steps is None:
+            # Ordinary callers still default to one checkpoint. A standing
+            # agent chooses whether to finish, advance or yield within its
+            # already pinned cumulative allowance on this work poll.
+            steps = 1
+            if iterative and (saved:=agent_iterative.policy(db,row["id"])):
+                config = json.loads(saved["config"])
+                if "standing" in config:
+                    steps = max(1,config["steps"]-row["step"])
+        if iterative and (route or effort or answer_note or assigned):
+            return dict(state="held", goal=row["id"], reason="Use the iterative goal's originally approved route and allowance.")
+        if iterative and row["state"] in ("help", "failed"):
+            return dict(state=row["state"], goal=row["id"], reason=row["reason"])
         if row["deadline"] > now():
+            if not row["lease"]:
+                return dict(state="ready",goal=row["id"],reason=row["reason"],retry_at=row["deadline"])
             return {"state": "busy", "goal": row["id"], "reason": "This step is already claimed."}
         from . import agent_relay
         if agent_relay.waiting(db, row):
@@ -524,7 +543,7 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
         if selection is not None and not selection(db, row):
             return {"state": row["state"], "goal": row["id"]}
         retry = decision_retry(db, row)
-        if initial_plan(db, row) or retry:
+        if not iterative and (initial_plan(db, row) or retry):
             # A named regular run must not make a second request under the
             # ordinary step ID while a decision awaits recovery. Older
             # workers could mark the goal as needing help after a switch.
@@ -566,8 +585,17 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
         if (route or effort) and row["state"] != "routing":
             routing(db, row["id"])
         resume_tool = row["phase"] == "tool" and agent_relay.recovering(db, row["id"])
+        if iterative and not agent_iterative.arm_claim(db, row["id"], lease):
+            key = _step(agent.identity,row).key
+            receipt = agent_inference.receipt(db,agent.actor,key)
+            if receipt and receipt["state"]=="unknown":
+                return dict(state="unknown", goal=row["id"], request_id=key,
+                            reason="Reconcile the original model receipt before continuing.")
+            db.execute("UPDATE goals SET state='held',reason=? WHERE id=?",
+                       ("The original loop approval is unavailable.",row["id"]))
+            return dict(state="held", goal=row["id"], reason="The original loop approval is unavailable.")
         db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?", (lease, now() + 300, row["id"]))
-    driver = Personal(agent, row, lease, route, effort, selection, answer_note, assigned)
+    driver = (agent_iterative.Iterative if iterative else Personal)(agent, row, lease, route, effort, selection, answer_note, assigned)
     turn = Turn(_step(agent.identity, row))
     try:
         if resume_tool:
@@ -609,7 +637,17 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                 elif (driver.route or driver.effort) and (
                         not driver.candidate or not agent_discovery.exact(db, driver.goal)):
                     state = "route_check"
-            db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?", (state, wait.reason, lease))
+            retry_at=wait.details.pop("retry_at",0)
+            if iterative and state=="ready" and type(retry_at) is int and retry_at>now():
+                # A bounded delayed observation of an exact idempotent operation.
+                # Release its lease while the existing ready selector respects
+                # the not-before time; unrelated work can continue.
+                db.execute("UPDATE goals SET state=?,reason=?,lease='',deadline=? WHERE lease=?",
+                           (agent_iterative.READY,wait.reason,retry_at,lease))
+                wait.details["retry_at"]=retry_at
+            else:
+                db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?",
+                           (agent_iterative.READY if iterative and state == "ready" else state, wait.reason, lease))
             if wait.state == "failed" and "tool_receipt" not in wait.details:
                 wait.details.update(route_notice(db, agent.actor, row["id"]))
             if wait.state in ("help", "failed") and (options := agent_discovery.questions(db, agent, row["id"])):

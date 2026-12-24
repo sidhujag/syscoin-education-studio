@@ -58,15 +58,24 @@ def preserve(db, *, original=None):
 
 def members(db, rows):
     portraits = _agents(db)
+    from . import org_appearance
     for person in rows:
-        if code := portraits.get(person["id"]):
+        code = org_appearance.portrait(db,person["id"])
+        if code is not None:
+            person["portrait"] = code
+            person["appearance_managed"] = True
+            if status:=org_appearance.progress(db,person["id"]):
+                person["appearance_status"]=status
+        elif code := portraits.get(person["id"]):
             person["portrait"] = code
 
 
 def current(db, member):
     """Call only for an identity already visible to this viewer."""
     if member != "owner" and not member.startswith("human-"):
-        return _agents(db).get(member, "")
+        from . import org_appearance
+        canonical = org_appearance.portrait(db,member)
+        return _agents(db).get(member,"") if canonical is None else canonical
     if _installed(db):
         row = db.execute("SELECT portrait FROM org_portraits WHERE actor=?", (member,)).fetchone()
         if row and row[0] in CHOICES:
@@ -135,6 +144,9 @@ def portal(db, actor, data):
             raise PermissionError()
     elif actor != target or not org_people.channels(db, actor):
         raise PermissionError()
+    from . import org_appearance
+    if org_appearance.portrait(db,target) is not None:
+        raise store.Conflict("Use the reviewed appearance proposal.")
     old = current(db, target)
     if target != actor and not old:
         raise PermissionError()
@@ -157,6 +169,11 @@ def signed(db, now, row, data):
         if (not store.settings(db)["staffing"] or not org_peer_access.sharing(db)
                 or not org_peer_access.Scope(db, now, actor).oversees(target)):
             raise PermissionError()
+    from . import org_appearance
+    if org_appearance.portrait(db,target) is not None:
+        if set(data)=={"member_id"}:
+            return dict(member_id=target,portrait=current(db,target))
+        raise store.Conflict("Use the reviewed appearance proposal.")
     code = current(db, target)
     if not code:
         raise store.Conflict("Choose a current member.")

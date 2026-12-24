@@ -12,7 +12,7 @@ import os
 import re
 import secrets
 
-from . import agent_model_pool, agent_store, client_live, client_media
+from . import agent_model_pool, agent_store, client_dialogue, client_live, client_media
 
 MAX_PACKET = 2**20
 _CLIENT = ["response.item.create","response.create","session.close","session.input_audio.mute",
@@ -25,7 +25,8 @@ _RESULTS = ("response.completed","response.incomplete","response.failed")
 _FUNCTIONS = {"present_steps":{"deck":"string"}, "search_studio":{"query":"string"}, "studio_status":{"refresh_servers":"boolean"},
               "leave_call":{}, "meet_attendance":{"action":"string","reference":"string"}}
 _OWNER = {"studio_work":{"request":"string"}, "send_studio_message":{"body":"string"}}
-_MEET = {"view_screen":{"screen":"integer"}}
+_MEET = {"view_screen":{"screen":"integer"},
+         "meet_handoff":{"member":"string","message":"string","invite":"boolean"}}
 
 
 def _require(ok):
@@ -38,9 +39,15 @@ def _id(value):
     return value
 
 
+def _keys(grant):
+    account = getattr(grant,"anam_account",None)
+    return (grant.api_key,account.key) if account else (grant.api_key,)
+
+
 def _bounded(packet,key,limit=MAX_PACKET):
     raw = agent_store.encode(packet)
-    _require(isinstance(packet,dict) and len(raw.encode())<=limit and key not in raw)
+    keys=(key,) if isinstance(key,str) else key
+    _require(isinstance(packet,dict) and len(raw.encode())<=limit and not any(k in raw for k in keys))
 
 
 def _tools(tools,meet):
@@ -74,14 +81,21 @@ def _tools(tools,meet):
 
 def _profile(grant,packet,meet):
     """Validate Studio's display and task envelope. The worker chooses both actual models."""
-    _bounded(packet,grant.api_key,256*1024)
-    _require(set(packet)==({"type","session"} if meet else {"type","session","sdp"}))
+    _bounded(packet,_keys(grant),256*1024)
+    fields={"type","session"} if meet else {"type","session","sdp"}
+    if not meet and getattr(grant,"media",None):
+        fields.add("turn")
+        _require(isinstance(packet.get("turn"),dict) and agent_store.digest(packet)==grant._record["content"])
+    _require(set(packet)==fields)
     _require(packet["type"]==("session.start" if meet else "private"))
     config = packet["session"]
     expected = {"model","store","speech_eagerness","instructions","input","audio","delegation"}
     if not meet:
         expected.add("client")
     media = getattr(grant, "media", None)
+    if media and "performance" in config:
+        _require(config["performance"]==client_dialogue.performance_style(config["performance"]))
+        expected.add("performance")
     _require(set(config)==expected and config["model"]==("anam" if media else client_live.MODEL)
              and config["store"] is False)
     _require(config["speech_eagerness"]==("low" if meet else "medium"))
@@ -111,6 +125,10 @@ def _profile(grant,packet,meet):
     names = _tools(backend["tools"],meet)
     _require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}",grant.model))
     config = dict(config,delegation=dict(delegate,responses=dict(backend,model=grant.model)))
+    # The independent media host owns its own public style declaration. A
+    # remote workspace hint (even well-formed) is not permission to export
+    # this direction to the worker's provider. Dispatch takes a local snapshot.
+    config.pop("performance",None)
     if not meet:
         sdp = packet["sdp"]
         _require(any(client_live._offer(sdp,screen,camera=bool(media)) for screen in (False,True)))
@@ -129,7 +147,7 @@ async def _personalize(grant,session,receive,send):
     """A brief optional hint. Never put it into a config returned in a session snapshot."""
     from openai import AsyncOpenAI, DefaultAsyncHttpxClient
     text = agent_store.text(grant.instructions,client_live.MAX_BACKGROUND)
-    _require(grant.api_key not in text)
+    _require(not any(key in text for key in _keys(grant)))
     async with AsyncOpenAI(api_key=grant.api_key,base_url="https://api.openai.com/v1",max_retries=0,
              http_client=DefaultAsyncHttpxClient(follow_redirects=False,trust_env=False)) as client:
         async with client.live.sideband.connect(session_id=session,max_retries=0,
@@ -232,11 +250,45 @@ class _Relay:
         self.ready = set()
         self.seen = set()
         self.draining = False
+        self.captions=(asyncio.Queue(maxsize=64) if hasattr(grant,"remember_captions") and (
+                       grant.context=="meet" or grant.context=="private"
+                       and getattr(grant,"anam_account",None)) else None)
+
+    def _caption(self,data):
+        if self.captions is None:
+            return
+        if self.captions.full():
+            # A slow local database must not block direct live media. Keep
+            # bounded recent context even during a temporary store outage.
+            self.captions.get_nowait()
+        self.captions.put_nowait(data.copy())
+
+    async def _remember(self):
+        while True:
+            first=await self.captions.get()
+            if first is None:
+                return
+            batch=[first]
+            end=False
+            while len(batch)<16 and not self.captions.empty():
+                item=self.captions.get_nowait()
+                if item is None:
+                    end=True
+                    break
+                batch.append(item)
+            try:
+                await asyncio.to_thread(self.grant.remember_captions,self.session,batch)
+            except Exception:
+                # Local retention is best effort if the encrypted store is
+                # unavailable. Never forward to Studio or retry the provider.
+                pass
+            if end:
+                return
 
     async def incoming(self,receive):
         while not self.draining:
             event = await receive()
-            _bounded(event,self.grant.api_key)
+            _bounded(event,_keys(self.grant))
             kind = event["type"]
             if kind=="session.close":
                 _require(set(event)=={"type"})
@@ -250,6 +302,9 @@ class _Relay:
                 agent_store.text(event["content"],2000)
                 if "event_id" in event:
                     _id(event["event_id"])
+                # Silent context also crosses the local operator's authority
+                # boundary. The room's admission can outlive a worker grant.
+                _require(await asyncio.to_thread(self.grant.current))
             elif kind=="response.item.create":
                 _require(set(event)=={"type","item"})
                 item = event["item"]
@@ -264,7 +319,16 @@ class _Relay:
             else:
                 raise ValueError("Unsupported Live command.")
             if not self.draining:
-                await self.live.send(event)
+                sent=await self.live.send(event)
+                if (sent is not False and self.captions is not None and self.grant.context=="meet"
+                        and kind=="session.thinking.append"):
+                    # Keep only context actually sent on this authenticated
+                    # local relay. Unkeyed room updates are separate observed
+                    # sends; do not content-dedupe legitimate repeated text.
+                    # This is not a spoken turn or a provider acknowledgment.
+                    from .agent_call_memory import MEET_TEXT
+                    self._caption(dict(type=MEET_TEXT,event_id=event.get("event_id") or secrets.token_hex(16),
+                        start_ms=0,end_ms=0,delta=event["content"]))
 
     async def delegation(self,event):
         kind = event.get("type")
@@ -298,6 +362,15 @@ class _Relay:
                     args = None
                 if args is None:
                     args = '{"deck":""}'
+            elif name == "meet_handoff":
+                # Optional handoff validation must not interrupt the call.
+                # Preserve its receipt ID, not oversized or sensitive input.
+                try:
+                    args = agent_store.text(item.get("arguments"),8192)
+                    if any(key in args for key in _keys(self.grant)):
+                        raise ValueError
+                except ValueError:
+                    args = "{}"
             else:
                 args = agent_store.text(item["arguments"],8192)
             _require(await asyncio.to_thread(self.grant.current))
@@ -341,6 +414,8 @@ class _Relay:
                          and 0<=event.start_ms<=event.end_ms<=86400000)
                 data.update(event_id=_id(event.event_id),start_ms=event.start_ms,end_ms=event.end_ms,
                             delta=agent_store.text(event.delta,8192,empty=True))
+                _bounded(data,_keys(self.grant))
+                self._caption(data)
             elif kind=="session.thinking.appended" and getattr(event,"client_event_id",None):
                 data["client_event_id"] = _id(event.client_event_id)
             elif kind=="error":
@@ -354,7 +429,7 @@ class _Relay:
             else:
                 continue
             if notify and (not self.draining or final or "usage" in data):
-                _bounded(data,self.grant.api_key)
+                _bounded(data,_keys(self.grant))
                 await self.send(data)
             if final:
                 return
@@ -382,6 +457,7 @@ class _Relay:
         writer = asyncio.create_task(self.incoming(receive))
         authority = asyncio.create_task(self.authorized())
         tasks = (reader,writer,authority)
+        notes=asyncio.create_task(self._remember()) if self.captions is not None else None
         try:
             done,_ = await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
             if reader in done:
@@ -395,15 +471,31 @@ class _Relay:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)
+            if notes:
+                # Final bounded batch can finish after provider receipt or
+                # browser disconnect. It never opens a provider session.
+                try:
+                    async with asyncio.timeout(3):
+                        await self.captions.put(None)
+                        await notes
+                except TimeoutError:
+                    notes.cancel()
+                    await asyncio.gather(notes,return_exceptions=True)
 
 
-async def _avatar(grant, config, packet, names, receive, send, dispatch):
+async def _avatar(grant, config, packet, names, receive, send, dispatch, *, transport=None):
     """Keep the authorized worker alive for the media session on either transport."""
     from . import agent_anam, agent_camera
     private = grant.context=="private"
-    peer = agent_camera.answer(packet["sdp"]) if private else contextlib.nullcontext((None,None))
-    async with peer as (speaker, answer), agent_anam.connect(
-            grant.api_key, grant.media, speaker=speaker) as live:
+    options={"transport":transport} if transport is not None else {}
+    peer = agent_camera.answer(packet["sdp"],**options) if private else contextlib.nullcontext((None,None))
+    async with contextlib.AsyncExitStack() as stack:
+        speaker,answer=await stack.enter_async_context(peer)
+        if transport is not None:
+            from . import client_turn
+            client_turn.grant_current(packet["turn"])
+        live=await stack.enter_async_context(agent_anam.connect(
+            grant.api_key,grant.media,account=grant.anam_account,speaker=speaker))
         async with asyncio.timeout(10):
             await grant.confirm(receive,send)
             await dispatch()
@@ -424,7 +516,7 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch):
                         result["sources"] = list(sources)
             else:
                 result = dict(type="session.started",session=dict(id=sid))
-            _bounded(result,grant.api_key,256*1024)
+            _bounded(result,_keys(grant),256*1024)
             _require(await asyncio.to_thread(grant.current))
             await send(result)
             if private:
@@ -439,9 +531,14 @@ def _dispatch(grant, config):
     # Voice consent and the worker's memory settings can change while
     # waiting for confirmation. Take one snapshot for this session.
     if mood := grant.dispatch():
-        config["instructions"] += "\nYour recent mood (context only) " + agent_store.encode(mood)
-        if getattr(grant, "media", None):
-            config["delivery"] = mood["feeling"]
+        style=mood.get("performance")
+        if style is not None and getattr(grant,"media",None):
+            config["performance"]=client_dialogue.performance_style(style)
+        mood={k:v for k,v in mood.items() if k!="performance"}
+        if mood:
+            config["instructions"] += "\nYour recent mood (context only) " + agent_store.encode(mood)
+            if getattr(grant, "media", None):
+                config["delivery"] = mood["feeling"]
 
 
 async def run(grant,receive,send):
@@ -461,11 +558,18 @@ async def run(grant,receive,send):
         config,names = _profile(grant,packet,meet)
         _require(await asyncio.to_thread(grant.current))
         if getattr(grant, "media", None):
+            from . import client_turn
+            turn=packet.get("turn")
+            transport=client_turn.worker_config(os.environ.get("ANAM_TURN"),grant=turn,ticket=grant.ticket) if turn is not None else None
             async def dispatch():
                 nonlocal dispatched
-                await asyncio.to_thread(_dispatch,grant,config)
+                def admit():
+                    if turn is not None:
+                        client_turn.grant_current(turn)
+                    _dispatch(grant,config)
+                await asyncio.to_thread(admit)
                 dispatched = True
-            return await _avatar(grant,config,packet,names,receive,send,dispatch)
+            return await _avatar(grant,config,packet,names,receive,send,dispatch,transport=transport)
         if not meet:
             with client_live.sdk(grant.api_key,observe_headers=headers) as client:
                 await grant.confirm(receive,send)
@@ -485,7 +589,7 @@ async def run(grant,receive,send):
             _require(reply.session.model==client_live.MODEL and reply.transport.type=="webrtc"
                      and reply.transport.sdp.startswith("v=0"))
             answer = dict(type="private",id=sid,sdp=reply.transport.sdp)
-            _bounded(answer,grant.api_key,256*1024)
+            _bounded(answer,_keys(grant),256*1024)
             await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
             with contextlib.suppress(Exception):
                 async with asyncio.timeout(2):

@@ -68,6 +68,9 @@ def _candidates(db, params):
         scope += " AND e.id NOT IN (SELECT event FROM org_private_media)"
     if "ids" in params:
         scope += " AND e.id IN (SELECT value FROM json_each(:ids))"
+    forward = "after" in params
+    if forward:
+        scope += " AND e.id>:after"
     if params.get("recent"):
         scope += """ AND ((e.member_id='owner' AND e.kind='message') OR
             (e.member_id=:actor AND EXISTS (SELECT 1 FROM org_chat_answers WHERE report=e.id)))"""
@@ -82,7 +85,7 @@ def _candidates(db, params):
           AND NOT l.inferred AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)
           AND (:direction='both' OR (:direction='sent')=(e.member_id=:actor))
           AND (:author='' OR e.member_id=:author)
-        ORDER BY l.event_id DESC""", params)
+        ORDER BY l.event_id {"ASC" if forward else "DESC"}""", params)
 
 
 def _resolver(db, now, actor, placed):
@@ -207,6 +210,8 @@ def _items(db, now, params, names, terms, *, owner_dm=None):
                 continue
             item = dict(id=key, at=msg["created_at"], thread=thread, sender=sender,
                         name=names[sender], title=msg["title"], text=msg["body"])
+            if "after" in params:
+                item["kind"] = row["kind"]
             if row["subject"]:
                 item["subject"] = row["subject"]
             if thread == params["direct"] and sender == "owner" and row["reply_to"]:
@@ -513,3 +518,49 @@ def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit
             return dict(items=items, before=items[-1]["id"])
         items.append(item)
     return dict(items=items, before=0)
+
+
+def events(db, now, applicant, data):
+    """Read current visible chat in event order; never mark a message answered."""
+    from . import agent_arrival as wire, agent_messages, org_arrivals
+    actor = applicant["member"]
+    if set(data) not in ({"after", "limit"}, {"cursor", "limit"}):
+        raise ValueError("Choose an event position and page size.")
+    limit = store.integer(data["limit"], 1, 20, "event count")
+    signer = org_arrivals._signer(db)
+    workspace = wire._public(signer)
+    if "cursor" in data:
+        after = agent_messages.event_cursor(data["cursor"], workspace, applicant["reference"], actor)["through"]
+    else:
+        after = store.integer(data["after"], 0, 2**63-1, "event position")
+    params = dict(placed=_placement(db, now, actor), now=now, search=False,
+                  actor=actor, direct="dm:"+actor, thread="", direction="both",
+                  author="", before=2**63-1, exclude=0, after=after)
+    # Current inbox delivery can include an addressed private message whose
+    # text must not be reopened as historical context. Include precisely the
+    # existing eligible delivery, not arbitrary private historical text.
+    from . import org_arrival_mail, org_shared_work
+    who, names = store.member(db,actor), _names(db)
+    visible = {item["id"]:item for item in islice(_items(db,now,params,names,()),limit+1)}
+    for mail in org_arrival_mail._incoming(db,now,who,applicant,org_shared_work.access(db),
+                                         replay_after=after,replay_limit=limit+1):
+        if mail["id"] in visible:
+            continue
+        key,sender,kind = mail["id"],mail["sender"],mail["kind"]
+        at, = db.execute("SELECT created_at FROM org_events WHERE id=?",(key,)).fetchone()
+        thread = ("group:"+str(mail["group_id"]) if kind=="group" else params["direct"]
+                  if sender=="owner" else org_chat.pair(actor,sender))
+        visible[key] = dict(id=key,at=at,kind=kind,thread=thread,sender=sender,
+                            name=names.get(sender,sender),title=mail["subject"],text=mail["body"])
+    items, more = [], False
+    for _,item in sorted(visible.items()):
+        if len(items) == limit or len(encode([*items, item]).encode()) > 54000:
+            if not items:
+                raise store.Conflict("A complete message does not fit this event page.")
+            more = True
+            break
+        items.append(item)
+    through = items[-1]["id"] if items else after
+    cursor = agent_messages.issue_event_cursor(signer, applicant["reference"], actor,
+                                               after, through, items)
+    return dict(events=items, cursor=cursor, more=more)

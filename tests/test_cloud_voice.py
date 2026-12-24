@@ -75,7 +75,11 @@ class Live(TestCase):
 
     def start(self):
         response=self.f.action("voice",**self.data())
-        self.assertEqual(set(response),{"expires","sdp"})
+        self.assertEqual(set(response),{"expires","sdp","private_transcript","portrait"})
+        self.assertIs(response["private_transcript"],False)
+        from studio import org_portraits
+        with store.database(self.path) as db:
+            self.assertEqual(response["portrait"],org_portraits.current(db,self.actor))
         self.assertEqual(response["sdp"],"v=0\r\nm=audio 9")
         return self.sent[-1]["session"]
 
@@ -170,7 +174,7 @@ class Live(TestCase):
             self.assertNotIn("lead@example.invalid",str(shared))
             self.assertNotIn("send_studio_message",str(shared))
             with self.assertRaises(ValueError):
-                cloud_voice._tool(db,{"room":"group"},who,self.now,None,call("send_studio_message",body="Hi"))
+                cloud_voice._tool(db,{"room":"group","channel":"Meet","id":0},who,self.now,None,call("send_studio_message",body="Hi"))
         self.assertIn("lead@example.invalid",self.start()["instructions"])
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_accounts SET issue='Needs verification'")
@@ -412,10 +416,11 @@ class Live(TestCase):
 
     def test_anam_takes_only_the_current_style_for_private_and_shared_calls(self):
         from tests.anam_local import MEDIA
+        from studio import org_appearance
         self.start()
         self.commands(tools=[call("remember_next",thought="Private trip detail.",feeling="warm")])
         self.end()
-        with store.database(self.path) as db, patch.object(cloud_voice.client_live,"persona",return_value=MEDIA):
+        with store.database(self.path) as db, patch.object(org_appearance,"persona",return_value=MEDIA):
             who = store.member(db,self.actor)
             for shared in (False, True):
                 config = cloud_voice.setup(db,who,self.now+5,"local",shared=shared)
@@ -755,7 +760,7 @@ class Live(TestCase):
         self.assertTrue(all(c.kwargs==dict(monitor_only=True) for c in check.call_args_list))
         self.assertEqual(self.f.rows(self.f.owner,"SELECT max(seen) FROM org_servers"),[(0,)])
 
-    def test_meet_action_runs_once_as_admitted_member_without_private_history(self):
+    def test_meet_cannot_implicitly_turn_speech_into_studio_work(self):
         self.start()
         private=self.tool_output(call("studio_work",request="Private supply plans."))
         self.end()
@@ -771,23 +776,19 @@ class Live(TestCase):
         self.assertEqual(ask(read)["requests"],[])
         first=ask(work)
         self.assertEqual(first,ask(work))
-        self.assertIn("stopped",first["status"])
-        self.assertNotEqual(first["note"],private["note"])
+        self.assertIn("error",first)
+        self.assertNotIn("note",first)
         self.assertFalse(self.f.tick(self.f.worker))
         self.f.start(36)
         self.assertTrue(self.f.tick(self.f.cold(),after=5))
         self.assertEqual(self.packet["voice_request"]["source"],"Studio call")
-        self.assertNotIn("progress",meet())
-        self.assertTrue(self.f.tick(self.f.cold(),after=5))
-        self.assertEqual(self.packet["voice_request"]["source"],"Meet")
-        self.assertEqual(self.packet["voice_request"]["note"],first["note"])
+        self.assertEqual(self.packet["voice_request"]["note"],private["note"])
         self.assertEqual(self.packet["you"]["id"],self.actor)
+        self.assertNotIn("progress",meet())
         status=ask(read)
         self.assertNotIn("Private supply",str(status))
         self.assertNotIn("servers",status)
-        report,=status["requests"]
-        self.assertEqual(report["state"],"reviewed")
-        self.assertEqual(list(meet()["progress"]),[f"work-{first['note']}"])
+        self.assertEqual(status["requests"],[])
         self.assertEqual(first,ask(work))
 
     def test_meet_has_no_private_work_or_server_refresh_and_no_model_selected_member(self):
@@ -795,7 +796,8 @@ class Live(TestCase):
         with store.database(self.path) as db:
             config=cloud_voice.setup(db,store.member(db,self.actor),self.now,self.f.config.model,shared=True)
         names={t.get("name") for t in config["delegation"]["responses"]["tools"]}
-        self.assertTrue({"studio_work","studio_status"}<=names)
+        self.assertIn("studio_status",names)
+        self.assertNotIn("studio_work",names)
         self.assertNotIn("send_studio_message",names)
         self.start()
         with patch.object(cloud_servers,"refresh") as refresh:

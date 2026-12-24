@@ -48,10 +48,10 @@ class Peer:
 
 class Output(IsolatedAsyncioTestCase):
     async def transcript(self,events):
-        batches=[]
+        heard=[]
         def save(batch):
-            batches.append(batch)
-            return {"events":[]}
+            self.assertNotIn("lines",batch)
+            return {"events":[],"relay_until":86400000}
         floor=meet.Floor()
         peer=Peer()
         self.feedback=[]
@@ -62,9 +62,9 @@ class Output(IsolatedAsyncioTestCase):
 
             async def send(self,event):
                 feedback.append(event)
-        await meet.relay(peer,Live(),"bot_one","a",floor,save)
+        await meet.relay(peer,Live(),"bot_one","a",floor,save,observe=heard.extend)
         self.chunks=peer.frames
-        return len(peer.frames),[line["text"] for batch in batches for line in batch["lines"]]
+        return len(peer.frames),[line["text"] for line in heard]
 
     async def test_short_replies_cannot_change_a_previous_number(self):
         for gap,one,two in ((50,"Pali shows 0.5 SYS"," No."),(80,"My test was 2.","3, en realidad.")):
@@ -82,38 +82,31 @@ class Output(IsolatedAsyncioTestCase):
         ticket="meet_boundary_test_0001"
         cloud_voice.reserve(service,"coordinator",ticket,room="offline")
         cloud_voice.mark_live(service,ticket,"fixture")
-        track=cloud_captions.Captions(None,"test",0)
+        track=cloud_captions.Captions(None,"test",0,transient=True)
         first,last="Does the preview show the fee","sí, antes de confirmar"
         async def events():
             yield words(first,100,900,"input")
             yield words(last,900,2100,"input")
         def save(batch):
+            self.assertNotIn("lines",batch)
             return cloud_voice.process(service,ticket,batch,meeting=True)
-        await meet.relay(Peer(),events(),"bot_test","a",meet.Floor(),save,boundary=track.boundary)
-        def read():
-            with org_store.database(path) as db:
-                return [(r.get("display_name"),r["text"]) for r in
-                        org_spoken.history(db,"coordinator",int(time.time())+10)]
+        await meet.relay(Peer(),events(),"bot_test","a",meet.Floor(),save,boundary=track.boundary,observe=track.observe)
         def caption(uid,name,at,length,text):
             track.ingest([dict(speaker_uuid=uid,speaker_name=name,timestamp_ms=at,
                               duration_ms=length,transcription=dict(transcript=text))],[],2200)
-            return track.reconcile(path,ticket)
-        original=[(None,first+last)]
-        self.assertEqual(read(),original)
+            return track.reconcile_live()
+        self.assertEqual([line["text"] for line in track.live_lines],[first+last])
         self.assertFalse(caption("a","Ana",100,800,first))
         self.assertFalse(caption("b","Luz",900,1200,"unrelated"))
-        self.assertEqual(read(),original)
         self.assertEqual(caption("b","Luz",900,1200,last),
                          [dict(display="Ana",heard=first),dict(display="Luz",heard=last)])
-        self.assertEqual(read(),[("Ana",first),("Luz",last)])
+        self.assertEqual(caption("a","Ana",100,801,first),
+                         [dict(display="unknown",heard=first),dict(display="unknown",heard=last)])
+        # Matching labels never produces a Studio note, history or shared event.
         with org_store.database(path) as db:
-            before=org_voice_recall.rows(db,"coordinator",int(time.time())+10)
-            self.assertEqual(len(before),2)
-            self.assertEqual(len({r["note"] for r in before}),1)
-        caption("a","Ana",100,801,first)
-        self.assertEqual(read(),original)
-        with org_store.database(path) as db:
-            self.assertFalse(org_voice_recall.current(db,"coordinator",before,int(time.time())+10))
+            self.assertFalse(org_spoken.history(db,"coordinator",int(time.time())+10))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(org_voice_recall.rows(db,"coordinator",int(time.time())+10))
 
     async def test_muted_transcript_immediate_and_after_release(self):
         for late in (False,True):
@@ -268,8 +261,8 @@ class Output(IsolatedAsyncioTestCase):
         floor.listeners["peer"]=heard
         floor.admitted["peer"]=0
         def record(batch):
-            saved.extend((line["role"],line["text"]) for line in batch["lines"])
-            return dict(events=[],saved=len(batch["lines"]))
+            self.assertNotIn("lines",batch)
+            return dict(events=[],relay_until=86400000)
         async def events():
             yield Item(type="session.output_audio.delta",delta=FRAME,start_ms=0,end_ms=20)
             draft=Item(type="session.output_draft.delta",event_id="draft",delta="Proposed.",start_ms=0,end_ms=20)
@@ -278,8 +271,9 @@ class Output(IsolatedAsyncioTestCase):
             yield Item(type=draft.type,event_id="absent",delta="Unplayed.",start_ms=20,end_ms=60)
             yield Item(type="session.output_audio.delta",delta=FRAME,start_ms=20,end_ms=40)
             yield words("Confirmed.",20,40)
-        await meet.relay(Peer(),events(),"bot_one","a",floor,record,name="Member")
-        self.assertEqual(saved,[("draft","Proposed."),("assistant","Confirmed.")])
+        await meet.relay(Peer(),events(),"bot_one","a",floor,record,name="Member",
+                         observe=lambda lines:saved.extend((line["role"],line["text"]) for line in lines))
+        self.assertEqual(saved,[("assistant","Confirmed.")])
         self.assertEqual([msg["said"] for msg in heard],["Confirmed."])
 
     async def test_delayed_offsets_cannot_move_a_frame_across_admission(self):
@@ -302,7 +296,7 @@ class Output(IsolatedAsyncioTestCase):
                 yield words("Current.",1800,1820)
             with self.subTest(timed=timed),patch.object(meet,"time",Item(monotonic=lambda:clock)):
                 await meet.relay(Peer(),events(),"bot_one","a",floor,
-                                 lambda batch:dict(events=[],saved=len(batch["lines"])),name="Member")
+                                 lambda batch:dict(events=[],relay_until=86400000),name="Member")
                 self.assertEqual([line["said"] for line in heard],["Current."])
 
     async def test_equal_pcm_duration_with_different_packet_boundaries(self):
@@ -1153,11 +1147,9 @@ class Departures(IsolatedAsyncioTestCase):
         self.assertTrue(closed.is_set())
         self.assertEqual(peer.frames,[])
         with org_store.database(path) as db:
-            if exit_kind=="retire":
-                self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
-            else:
-                self.assertEqual([w["text"] for w in org_spoken.history(db,actor,int(time.time()),
-                                  include_text=False)],["Last words"])
+            # Final receipts survive any exit; private last words never
+            # cross into the shared Studio transcript.
+            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
             status,finished=db.execute("SELECT status,finished FROM org_calls").fetchone()
             # The simulated withdrawal advances nine seconds and can cross
             # a UTC hour boundary. Report the bucket containing the outcome.
@@ -1488,8 +1480,10 @@ class CaptionParts(TestCase):
         lines=[{"id":"one","role":"user","from":200,"to":710,"text":self.first},
                {"id":"two","role":"user","from":955,"to":1550,"text":self.last}]
         self.track.spacing(lines)
-        for part in lines:
-            cloud_voice.process(service,self.ticket,{"lines":[part]},meeting=True)
+        with org_store.database(self.path,write=True) as db:
+            call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(self.ticket,)).fetchone()
+            org_spoken.write(db,call,org_store.member(db,"coordinator"),lines,self.now)
+            # Seed historical notes only: new Meet receipts never write speech.
 
     def evidence(self,text,*,end=1550):
         self.track.ingest([dict(speaker_uuid="a",timestamp_ms=200,duration_ms=end-200,
@@ -1507,7 +1501,9 @@ class CaptionParts(TestCase):
         second="Revisemos el importe. "*8+"−0,0025 SYS"
         line=dict(id="three",role="user",text=first+" "+second)
         line.update({"from":2200,"to":5200})
-        cloud_voice.process(self.service,self.ticket,dict(lines=[line]),meeting=True)
+        with org_store.database(self.path,write=True) as db:
+            call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(self.ticket,)).fetchone()
+            org_spoken.write(db,call,org_store.member(db,"coordinator"),[line],self.now)
         def caption(uid,name,start,end,text):
             return dict(speaker_uuid=uid,timestamp_ms=start,duration_ms=end-start,
                         speaker_name=name,transcription=dict(transcript=text))

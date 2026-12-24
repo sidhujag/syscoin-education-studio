@@ -45,8 +45,12 @@ class Speech(TestCase):
         lines = [{"id": str(i), "role": speaker, "from": i*1000, "to": i*1000+900, "text": text}
                  for i, (speaker, text) in enumerate(words)]
         self.p.now += len(lines)
-        receipt = cloud_voice.process(self.service, ticket, dict(lines=lines), meeting=meeting)
-        self.assertEqual(receipt["saved"], len(lines))
+        if meeting:
+            from tests.meet_legacy_fixture import seed
+            self.assertEqual(seed(self.service,ticket,lines,now=self.p.now),len(lines))
+        else:
+            receipt=cloud_voice.process(self.service,ticket,dict(lines=lines))
+            self.assertEqual(receipt["saved"],len(lines))
         if label:
             captions = cloud_captions.Captions(None, "test", 0)
             captions.ingest([dict(speaker_uuid="a", speaker_name=label, timestamp_ms=0, duration_ms=900,

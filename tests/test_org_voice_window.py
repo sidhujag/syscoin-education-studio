@@ -23,6 +23,26 @@ class VoiceWindow(TestCase):
                         to=t+50,**{"from":t}) for t in times[i:i+20]]
             self.assertEqual(org_spoken.write(self.db,call,who,lines,self.now),len(lines))
 
+    def test_hosted_performance_is_optional_ordered_and_member_scoped(self):
+        from studio import org_affect
+        db,now=self.db,self.now
+        actor="coordinator"
+        def turn():
+            return db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
+                    VALUES(?,0,?,?,'local','completed',?)""",(actor,now-5,now+5,now)).lastrowid
+        first,second=turn(),turn()
+        style=dict(speaking=["animated expressions"],listening=["calm","gentle head nods"],expressivity=.9)
+        saved=dict(speaking="animated expressions",listening="calm, gentle head nods",expressivity=.9)
+        org_affect.save_performance(db,actor,second,style)
+        org_affect.save_performance(db,actor,first,dict(style,expressivity=.1))
+        org_affect.save_performance(db,"protocol",second,style)
+        org_affect.save_performance(db,actor,turn(),dict(style,listening=["like when Chloe’s cancer returned"]))
+        self.assertEqual(org_affect.performance(db,actor),saved)
+        self.assertIsNone(org_affect.performance(db,"protocol"))
+        ctx={}
+        org_affect.attach(db,actor,now,ctx)
+        self.assertEqual(ctx["performance"],saved)
+
     def test_same_second_mood_changes_follow_note_and_turn_order_across_retries(self):
         from studio import cloud_voice, org_affect
         db,now=self.db,self.now

@@ -205,7 +205,7 @@ class Service:
                     **({"unspent_wait":wait} if wait else {}),
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
-    def owner_action(self, op, data, member, *, session_end=None):
+    def owner_action(self, op, data, member, *, session_end=None, session_scope=None):
         if op=="calculation-check":
             if "action" in data:
                 raise ValueError("Choose the calculation to check.")
@@ -285,7 +285,7 @@ class Service:
             return response(org_storyboard.action(self.swarm,data))
         if op=="voice":
             from . import cloud_voice
-            return response(cloud_voice.route(self,data,session_end=session_end))
+            return response(cloud_voice.route(self,data,session_end=session_end,**({"session_scope":session_scope} if session_scope else {})))
         if op == "conversations":
             from . import org_conversations
             with org_store.database(self.swarm.db_path) as db:
@@ -360,16 +360,23 @@ class Service:
                 prefs=None if member in org_arrival_mail.external(db) else org_pods.preferences(db,member)
                 schedule=org_checkins.schedule(db,member,now) if prefs else None
                 shared_voice=org_voice_access.funding(db,member,self) if not prefs else ""
+                private_transcript=bool(shared_voice=="operator" and
+                    org_voice_access.worker(db,member,self.config.deployment))
                 previews=not prefs and org_arrival_media.available(db,member)
             # Vault metadata uses a separate connection. Do not hold the
             # workspace lock while checking actual funding availability.
             from . import client_live
             # Optional call setup must not gate the text conversation.
             try:
-                provider = "anam" if client_live.persona(member) else None
+                from . import cloud_voice
+                provider = "anam" if cloud_voice.media_for(self,member) else None
+                if provider=="anam":
+                    from . import cloud_ice
+                    if not cloud_ice.available():
+                        provider="unavailable"
             except ValueError:
                 provider = "unavailable"
-            available=shared_voice=="operator" or shared_voice=="studio" and self.vault.metadata()["configured"]
+            available=provider!="unavailable" and (shared_voice=="operator" or shared_voice=="studio" and self.vault.metadata()["configured"])
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
                     "work","work_unavailable","meet_delivery","tasks","subject","app_card")
             return response({"member":member, **attendance, "items":[{k:item[k] for k in keys if k in item}
@@ -377,6 +384,7 @@ class Service:
                              "before":history["before"], "reports":reports,**history["owner"],
                              **({"preferences":prefs.view(),"schedule":schedule} if prefs else {"voice":available}),
                              **({"voice_provider":provider} if provider else {}),
+                             **({"private_transcript":True} if private_transcript else {}),
                              **({"media_previews":True} if previews else {}),
                              **({"role_brief":brief} if brief else {}),
                              **({"direct":direct} if direct else {}),
@@ -689,11 +697,14 @@ class Service:
                 return response(cloud_voice.route(self,data,authorize=authorize))
             except PermissionError:
                 return error(428, "Confirm with Google and review the current selection.")
-        if op=="voice" and data.get("action")=="start":
+        if op=="voice" and data.get("action") in ("start","prepare"):
             # Leave time for the final WebRTC transcript, usage and end receipts.
             if user.expires_at-int(time.time())<90:
                 return error(428, "Your Studio session is ending. Sign in to call again.")
-            return self.owner_action(op,data,member,session_end=user.expires_at)
+            from hashlib import sha256
+            scope=sha256(session.encode()).hexdigest() if data.get("action")=="prepare" or "relay" in data else None
+            return self.owner_action(op,data,member,session_end=user.expires_at,
+                **({"session_scope":scope} if scope else {}))
         # A private reply or call is confirmed individually in the owner session.
         # Keep the shorter confirmation window for administration and standing grants.
         if (op in ("save-key","reveal-key","resource","browser","public") or (op=="compute" and data.get("action")!="disable")
@@ -817,6 +828,9 @@ def routes(service=None):
 
     @app.api_route("/api/studio", methods=["GET","POST"])
     async def handle(request: Request):
+        if request.query_params.get("op")=="appearance-image":
+            from . import cloud_appearance
+            return await cloud_appearance.endpoint(request,get_service)
         if request.query_params.get("op")=="worker":
             from . import cloud_worker
             return await cloud_worker.endpoint(request, get_service)
@@ -848,7 +862,7 @@ def routes(service=None):
                    {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})
         if any(k not in allowed or len(query.getlist(k))!=1 for k in query):
             return error(400, "Invalid query.")
-        if any(sum(part.strip().split("=",1)[0] == name for line in header.getlist("cookie")
+        if any(sum(part.split("=",1)[0].strip() == name for line in header.getlist("cookie")
                    for part in line.split(";")) > 1 for name in (NONCE,SESSION)):
             return error(400, "Ambiguous browser session.")
         try:

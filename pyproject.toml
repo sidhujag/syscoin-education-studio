@@ -14,7 +14,7 @@ sdk = ["cryptography==51.0.1"]
 stream = ["websockets==17.4"]
 tools = ["wasmtime==51.0.0"]
 managed = ["openai[realtime]==3.72.0"]
-avatar = ["openai[realtime]==3.72.0", "anam==0.17.0", "aiortc==1.18.0", "av==18.1.1",
+avatar = ["openai[realtime]==3.72.0", "anam==0.17.0", "aiortc==1.18.0", "aioice==0.15.1", "av==18.1.1",
           "pillow==13.0.0", "webrtcvad-wheels==2.0.14.post1"]
 bridge = ["asyncssh==2.24.2"]
 cloud = ["websockets==17.4", "cryptography==51.0.1", "psycopg[binary]==3.3.10", "psycopg-pool==3.3.4"]

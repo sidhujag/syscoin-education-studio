@@ -58,16 +58,26 @@ class Team(TestCase):
 
         def answer(route, prompt, **options):
             [item] = re.findall("Specimen-[0-9]+", prompt)
+            # Every local model enters before any worker asks Studio for its
+            # optional feed. The barrier holds all local completions here.
+            self.assertFalse(any(m["action"] == "events" for m in self.f.sent))
             barrier.wait()
             return json.dumps(dict(action="answer", text=item, next="keep")), (12, 4)
 
         self.f.agent.pause()
         with patch.object(agent_models, "complete", side_effect=answer) as requests:
             self.assertEqual(self.sweep(parallel=16), ["completed"] * 16)
-            self.assertFalse(self.f.sent)
+            self.assertTrue(all(m["action"] in ("presence", "events") for m in self.f.sent))
+            self.assertTrue(all(set(m["data"]) == {"state", "at"} for m in self.f.sent
+                                if m["action"] == "presence"))
+            self.assertCountEqual([m["identity"] for m in self.f.sent if m["action"] == "events"],
+                                  [a.identity for a in self.workers])
             self.assertEqual(self.sweep(parallel=4), ["idle"] * 16)
             self.assertEqual(requests.call_count, 16)
-        self.assertEqual([m["action"] for m in self.f.sent], ["poll"] * 16)
+        for agent in self.workers:
+            self.assertEqual([m["action"] for m in self.f.sent
+                              if m["identity"] == agent.identity and m["action"] != "presence"],
+                             ["events", "events", "poll"])
         for n, agent in enumerate(self.workers):
             self.assertEqual(agent.run(goal=goals[n])["text"], "Specimen-%02d" % n)
             with agent.store() as db:
@@ -111,7 +121,8 @@ class Team(TestCase):
         self.f.sent.clear()
         self.assertEqual(self.sweep(parallel=4, exclude=[self.slots[1], self.slots[1]]),
                          ["paused", "check slot", "left", "idle"])
-        self.assertEqual([m["identity"] for m in self.f.sent], [self.workers[4].identity])
+        self.assertEqual([(m["identity"], m["action"]) for m in self.f.sent if m["action"] != "presence"],
+                         [(self.workers[4].identity, "events"), (self.workers[4].identity, "poll")])
         self.assertEqual(self.sweep(parallel=1), ["paused", "idle", "check slot", "idle"])
 
     def test_admin_retirement_rejected_at_poll_then_removed(self):
@@ -125,8 +136,9 @@ class Team(TestCase):
             self.assertEqual(self.sweep(), ["left", "idle"])
             self.assertEqual(self.sweep(), ["idle"])
             model.assert_not_called()
-        self.assertEqual([m["action"] for m in self.f.sent if m["identity"] == self.workers[0].identity],
-                         ["poll", "status"])
+        self.assertEqual([m["action"] for m in self.f.sent
+                          if m["identity"] == self.workers[0].identity and m["action"]!="presence"],
+                         ["events", "poll", "status"])
         self.assertEqual(wire.receipt(self.workers[0])["state"], "left")
 
     def test_unavailable_slot_is_held_without_disclosing_or_resending(self):

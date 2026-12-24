@@ -27,6 +27,8 @@ _WATCH = {
     "email_invites": ("ref", "state"),
     "assembly": ("batch", "state"),
     "arrivals": ("id", "state member"),
+    # Owner refresh only, with no member wake or renewal feedback loop.
+    "presence_reports": ("applicant", "state"),
     "members": ("id", "active parent_id sector role rank"),
     "control": ("id", "enabled goal staffing"),
     "shared_work": ("id", "enabled"),

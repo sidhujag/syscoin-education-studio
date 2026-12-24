@@ -36,7 +36,10 @@ def _parser():
                         managed_skills="Expose reviewed local calculations to managed sessions",
                         managed_programmatic="Discover and compose these calculations programmatically",
                         managed_continuity="Retain managed work in this agent's provider project",
-                        media_previews="Send owner image and video previews to this private OpenAI model")
+                        media_previews="Send owner image and video previews to this private OpenAI model",
+                        public_visuals="Inspect shared avatar candidates or explicitly releasable own-scope image previews",
+                        image_generation="Permit explicitly configured paid image generation on this payer",
+                        image_edit="Permit explicitly configured paid editing of owned image assets on this payer")
     for name in agent_inference.OPTIONAL_TOOLS:
         grant.add_argument("--" + name.replace("_", "-"), action="store_true", help=descriptions[name])
     billing = grant.add_mutually_exclusive_group(required=True)
@@ -48,6 +51,13 @@ def _parser():
                             "--provider-managed to allow ongoing calls.")
     for limit in ("input-rate", "output-rate"):
         grant.add_argument("--" + limit, type=int, required=True)
+    anam = commands.add_parser("grant-anam", help="Approve this slot's sealed renderer account and existing media")
+    anam.add_argument("--label", required=True)
+    anam.add_argument("--organization", required=True)
+    anam.add_argument("--stdin", action="store_true", help="Read one renderer credential from a pipe")
+    anam.add_argument("--replace", action="store_true", help="Explicitly replace this account binding")
+    anam.add_argument("--media", type=json.loads, help="Exact operator-approved existing public rendering profile")
+    anam.add_argument("--creation", type=json.loads, help="Exact local creation policy and allowed image hosts")
     revoke = commands.add_parser("forget-connection", help="Remove a sealed connection and its model grants")
     revoke.add_argument("provider")
     revoke.add_argument("label")
@@ -72,9 +82,16 @@ def _parser():
     reflections.add_argument("query", nargs="?", default="")
     reflections.add_argument("--limit", type=int, default=10)
     commands.add_parser("forget-reflection", help="Retire this reflection and its descendants").add_argument("id")
-    history = commands.add_parser("history", help="Search your private notes, reflections and finished work offline")
+    history = commands.add_parser("history", help="Search your private notes, received chat and finished work offline")
     history.add_argument("query", nargs="?", default="")
     history.add_argument("--limit", type=int, default=10)
+    observations = commands.add_parser("observations", help="Read this agent's local received Studio chat")
+    observations.add_argument("--limit",type=int,default=20)
+    observations.add_argument("--after",type=int,default=0)
+    observations.add_argument("--all",action="store_true",help="Include considered observations")
+    consume = commands.add_parser("consume-observations",help="Mark local event observations considered")
+    consume.add_argument("ids",type=int,nargs="+")
+    consume.add_argument("--discard",action="store_true",help="Discard these local copies instead of retaining them")
     goal = commands.add_parser("goal", help="Add an objective with optional local tool")
     goal.add_argument("objective")
     goal.add_argument("--local-only", action="store_true", help="Use only built-in models for this entire goal")
@@ -87,6 +104,8 @@ def _parser():
     goal.add_argument("--examples", type=Path, help="Learn or reuse a private text tool from 2–5 JSON pairs")
     goal.add_argument("--args", type=json.loads, help="Typed JSON input, defaults to model-selected text")
     goal.add_argument("--selection", type=json.loads, help="A JSON source reference from studio.source_ref.locate")
+    goal.add_argument("--loop", type=json.loads,
+                      help='Opt-in result-driven local goal: {"route": "...", "effort": "", "steps": 5, "budget_micros": 0}')
     run = commands.add_parser("run", help="Continue a goal through the next checkpoint")
     run.add_argument("--goal", default="", help="Goal ID, by default the oldest ready goal")
     run.add_argument("--decide", action="store_true",
@@ -94,7 +113,12 @@ def _parser():
                           "Local rankers run normally.")
     run.add_argument("--route", default="", help="Override the next model step only")
     run.add_argument("--effort", default="", help="Override effort for the next model step only")
-    run.add_argument("--steps", type=int, default=1)
+    run.add_argument("--steps", type=int, help="Optional per-run cap; standing goals choose within their allowance.")
+    continuation = commands.add_parser("continuation", help="Review or approve bounded agent-chosen continuation once")
+    terms = continuation.add_mutually_exclusive_group()
+    terms.add_argument("--approve", type=json.loads, metavar="JSON",
+                       help='{"route":"...","effort":"","steps":5,"budget_micros":0}')
+    terms.add_argument("--disable", action="store_true")
     prefer = commands.add_parser("prefer", help="Change the preferred route")
     prefer.add_argument("route")
     prefer.add_argument("--effort", default="")
@@ -192,6 +216,13 @@ def _dispatch(factory, a):
             raise ValueError("Pipe a credential for --stdin. Replacement requires --stdin.")
         return grant_model(agent, a.label, a.route, value=sys.stdin.read(1028).rstrip("\r\n") if a.stdin else None,
                            replace=a.replace, **limits)
+    if command == "grant-anam":
+        from . import agent_anam_account
+        if a.stdin and sys.stdin.isatty():
+            raise ValueError("Pipe this slot's renderer credential for --stdin.")
+        return agent_anam_account.configure(agent,a.label,a.organization,
+            value=sys.stdin.read(1028).rstrip("\r\n") if a.stdin else None,
+            replace=a.replace,media=a.media,creation=a.creation)
     if command == "forget-pool":
         from .agent_cloud import forget_pool
         return {"removed": forget_pool(agent, a.label)}
@@ -215,15 +246,21 @@ def _dispatch(factory, a):
         return {"retired": agent.forget_reflection(a.id)}
     if command == "history":
         return agent.history(a.query, limit=a.limit)
+    if command == "observations":
+        return agent.observations(after=a.after,limit=a.limit,pending=not a.all)
+    if command == "consume-observations":
+        return agent.consume_observations(a.ids,retain=not a.discard)
     if command == "goal":
         return {"goal": agent.goal(a.objective, text=_read(a.input) if a.input else a.text,
                                    tool=a.tool, args=a.args, memories=a.memory, context=a.context, selection=a.selection,
                                    examples=json.loads(_read(a.examples)) if a.examples else None,
-                                   local_only=a.local_only)}
+                                   local_only=a.local_only, loop=a.loop)}
     if command == "reply-policy":
         return agent.reply_policy(a.goal, recover=a.policy == "once")
     if command == "run":
         return agent.run(goal=a.goal, route=a.route, effort=a.effort, steps=a.steps, decide=a.decide)
+    if command == "continuation":
+        return agent.continuation(False if a.disable else a.approve)
     if command == "prefer":
         return {"preference": agent.prefer(a.route, effort=a.effort, policy=a.policy)}
     if command == "undo":

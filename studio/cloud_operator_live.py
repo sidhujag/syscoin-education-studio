@@ -166,7 +166,7 @@ def _signed(identity, nonce, packet, *, challenge=None, recall=None, approved=No
                 fields["events"] = org_voice_followup.current_sources(db,call,now,approved)
             return wire._signed(signer, purpose, fields)
         if recall is not None:
-            if identity.channel!="Studio call" or set(recall)!={"type","ids"} or recall["type"]!="recall":
+            if org_voice_access.private_transcript(db,call) or identity.channel!="Studio call" or set(recall)!={"type","ids"} or recall["type"]!="recall":
                 raise ValueError(_UNAVAILABLE)
             check = _witness(db,now,identity.actor,recall["ids"])
             return wire._signed(signer, RECALL, dict(binding=digest(record),**check))
@@ -213,8 +213,9 @@ def _event(data):
 
 
 class _Stream:
-    def __init__(self, identity, receive, send, nonce, authorize, *, displays=False):
+    def __init__(self, identity, receive, send, nonce, authorize, *, displays=False, handoffs=False):
         self.displays = displays
+        self.handoffs = handoffs
         self.identity,self.read,self.write,self.nonce = identity,receive,send,nonce
         self.authorize = authorize
         self.started = False
@@ -274,10 +275,11 @@ async def meeting(identity, *, authorize=None, channel=None):
         if (hello.get("type") != "ready" or not isinstance(nonce,str)
                 or not re.fullmatch("[0-9a-f]{64}",nonce)):
             raise Refused(_UNAVAILABLE)
-        yield _Stream(identity,receive,send,nonce,authorize,displays=hello.get("displays") is True)
+        yield _Stream(identity,receive,send,nonce,authorize,displays=hello.get("displays") is True,
+                      handoffs=hello.get("handoffs") is True)
 
 
-async def _private(identity,profile,sdp,*,channel=None,connected=None):
+async def _private(identity,profile,sdp,*,channel=None,connected=None,worker_turn=None):
     stream = None
     try:
         async with asyncio.timeout(18) as opening:
@@ -292,6 +294,10 @@ async def _private(identity,profile,sdp,*,channel=None,connected=None):
                     if stream.displays:
                         call_media.offer(profile, camera=display["camera"], worker=True)
                 packet = dict(type="private",session=profile,sdp=sdp)
+                if worker_turn is not None:
+                    if identity.route!=WORKER:
+                        raise Refused(_UNAVAILABLE)
+                    packet["turn"]=worker_turn
                 await stream.send(packet)
                 result = await stream.read()
                 owner_sources = None
@@ -347,8 +353,10 @@ async def _private(identity,profile,sdp,*,channel=None,connected=None):
         raise RuntimeError(_UNAVAILABLE) from None
 
 
-def private(identity,profile,sdp):
+def private(identity,profile,sdp,*,worker_turn=None):
     if identity.route == WORKER:
         from . import cloud_ring
-        return asyncio.run(cloud_ring.request(identity,profile,sdp))
+        return asyncio.run(cloud_ring.request(identity,profile,sdp,worker_turn=worker_turn))
+    if worker_turn is not None:
+        raise Refused(_UNAVAILABLE)
     return asyncio.run(_private(identity,profile,sdp))

@@ -24,6 +24,160 @@ class Wake(TestCase):
         self.enterContext(patch.object(wire, "https", return_value=t.send))
         self.model = self.enterContext(patch.object(agent_models, "complete", return_value=("Checking.", (4, 2))))
 
+    def test_chat_burst_yields_one_work_turn_without_a_second_decision(self):
+        from studio import agent_initiative, agent_placement
+        slot, other, _ = self.t.slots
+        argv = [slot, other, "--mail", "--participate", "2", "--oversee-participation"]
+        with (patch.object(online.agent_arrival_mail, "idle", return_value="answered") as mail,
+              patch.object(agent_placement, "idle", return_value="completed") as staffing,
+              patch.object(agent_initiative, "idle", return_value="completed") as volunteer):
+            for _ in range(5):
+                self.assertEqual(self.inbox.respond(argv, {slot: "chat"}), ["completed"])
+            staffing.assert_not_called()
+            volunteer.assert_not_called()
+            self.assertEqual(self.inbox.respond(argv, {other: "work"}), ["completed"])
+            self.assertEqual(mail.call_count, 6)  # Another seat still starts with mail.
+            for i in range(8):
+                before = mail.call_count + staffing.call_count + volunteer.call_count
+                self.assertEqual(online.Inbox().respond(argv, {slot: "all"}), ["completed"])
+                self.assertEqual(mail.call_count + staffing.call_count + volunteer.call_count, before + 1)
+            self.assertEqual((staffing.call_count, volunteer.call_count), (1, 1))
+            self.assertEqual(volunteer.call_args.kwargs, dict(transport=None, distinguish_wait=True, participate=2,
+                             allow_paid_participation=False, oversee_participation=True, resources=False))
+
+    def test_scheduled_fairness_survives_restart_and_continued_mail(self):
+        from studio import agent_initiative, agent_peer_work, agent_placement
+        slot = self.t.slots[0]
+        replies = ["ready", "waiting", "completed"] * 6
+        with (patch.object(online.agent_arrival_mail, "idle", side_effect=replies) as mail,
+              patch.object(agent_peer_work, "advance", return_value="idle"),
+              patch.object(agent_placement, "idle", return_value="completed") as staffing,
+              patch.object(agent_initiative, "idle", return_value="completed") as volunteer):
+            outcomes = []
+            for _ in range(len(replies) + 2):
+                fleet = agent_cloud.Fleet(self.t.f.personal, self.t.f.key)
+                outcomes.append(fleet.tick([slot], mail_tools=True, participate=1)[slot])
+            self.assertEqual(outcomes, (replies[:9] + ["completed"]) * 2)
+            self.assertEqual((mail.call_count, staffing.call_count, volunteer.call_count), (18, 1, 1))
+
+    def test_mixed_hints_leave_a_timed_peer_turn(self):
+        from studio import agent_initiative, agent_peer_work, agent_placement
+        slot = self.t.slots[0]
+        argv = [slot, "--mail", "--participate", "2"]
+        with (patch.object(online.agent_arrival_mail, "idle", return_value="answered") as mail,
+              patch.object(agent_peer_work, "advance", return_value="ready") as peer,
+              patch.object(agent_placement, "idle", return_value="completed") as staffing,
+              patch.object(agent_initiative, "idle", return_value="completed") as volunteer):
+            for _ in range(12):
+                fleet = agent_cloud.Fleet(self.t.f.personal, self.t.f.key)
+                before = mail.call_count + peer.call_count + staffing.call_count + volunteer.call_count
+                fleet.tick([slot], mail=True, participate=2)
+                self.assertEqual(mail.call_count + peer.call_count + staffing.call_count + volunteer.call_count,
+                                 before + 1)
+                peers = peer.call_count
+                for area in ("chat", "chat", "work"):
+                    before = mail.call_count + staffing.call_count + volunteer.call_count
+                    online.Inbox().respond(argv, {slot: area})
+                    self.assertEqual(mail.call_count + staffing.call_count + volunteer.call_count, before + 1)
+                    self.assertEqual(peer.call_count, peers)  # A hint can't run personal studies.
+            self.assertEqual((mail.call_count, peer.call_count, staffing.call_count, volunteer.call_count),
+                             (36, 4, 4, 4))
+
+    def test_owed_quiet_peer_check_leaves_this_poll_available(self):
+        from studio import agent_initiative, agent_peer_work, agent_placement
+        slot = self.t.slots[0]
+        argv = [slot, "--mail", "--participate", "2"]
+        with (patch.object(online.agent_arrival_mail, "idle", return_value="answered") as mail,
+              patch.object(agent_peer_work, "advance", return_value="waiting") as peer,
+              patch.object(agent_placement, "idle", return_value="completed") as staffing,
+              patch.object(agent_initiative, "idle", return_value="completed") as volunteer):
+            for area in ("chat", "chat", "chat", "work"):
+                self.assertEqual(online.Inbox().respond(argv, {slot: area}), ["completed"])
+            peer.assert_not_called()
+            staffing.assert_called_once()
+            fleet = agent_cloud.Fleet(self.t.f.personal, self.t.f.key)
+            self.assertEqual(fleet.tick([slot], mail=True, participate=2)[slot], "answered")
+            peer.assert_called_once()
+            self.assertEqual(mail.call_count, 4)
+            volunteer.assert_not_called()
+            # The receipt-only check repaid the skipped turn exactly once.
+            self.assertEqual(fleet.tick([slot], mail=True, participate=2)[slot], "answered")
+            peer.assert_called_once()
+            self.assertEqual(mail.call_count, 5)
+
+    def test_quiet_board_does_not_consume_the_due_turn(self):
+        from studio import agent_initiative, agent_peer_work, agent_placement
+        slot = self.t.slots[0]
+        fleet = agent_cloud.Fleet(self.t.f.personal, self.t.f.key)
+        with (patch.object(online.agent_arrival_mail, "idle", return_value="answered") as mail,
+              patch.object(agent_peer_work, "advance", return_value="waiting"),
+              patch.object(agent_placement, "idle", return_value="idle") as staffing,
+              patch.object(agent_initiative, "idle", return_value="confirmed_wait") as volunteer):
+            for _ in range(4):
+                self.assertEqual(fleet.tick([slot], mail=True, participate=1)[slot], "answered")
+            self.assertEqual(mail.call_count, 4)
+            staffing.assert_called_once()
+            volunteer.assert_called_once()
+            self.assertTrue(volunteer.call_args.kwargs["distinguish_wait"])
+            # A wait which might have dispatched an operation is not a free poll.
+            volunteer.return_value = "waiting"
+            for _ in range(2):
+                self.assertEqual(fleet.tick([slot], mail=True, participate=1)[slot], "answered")
+            self.assertEqual(fleet.tick([slot], mail=True, participate=1)[slot], "waiting")
+            self.assertEqual(mail.call_count, 6)
+
+    def test_work_error_rotates_next_opportunity_without_a_second_attempt(self):
+        from studio import agent_initiative, agent_peer_work, agent_placement
+        slot = self.t.slots[0]
+        def tick():
+            fleet = agent_cloud.Fleet(self.t.f.personal, self.t.f.key)
+            return fleet.tick([slot], mail=True, participate=1)[slot]
+        with (patch.object(online.agent_arrival_mail, "idle", return_value="answered") as mail,
+              patch.object(agent_peer_work, "advance", side_effect=OSError("Offline")) as peer,
+              patch.object(agent_placement, "idle", return_value="completed") as staffing,
+              patch.object(agent_initiative, "idle", return_value="completed") as volunteer):
+            self.assertEqual([tick() for _ in range(4)], ["answered"] * 3 + ["check slot"])
+            self.assertEqual(mail.call_count, 3)
+            peer.assert_called_once()
+            staffing.assert_not_called()
+            volunteer.assert_not_called()
+            self.assertEqual([tick() for _ in range(4)], ["answered"] * 3 + ["completed"])
+            staffing.assert_called_once()
+            volunteer.assert_not_called()
+            self.assertEqual([tick() for _ in range(4)], ["answered"] * 3 + ["completed"])
+            volunteer.assert_called_once()
+            self.assertEqual(mail.call_count, 9)
+
+    def test_chat_continuation_does_not_erase_a_due_work_turn(self):
+        from studio import agent_initiative, agent_placement
+        slot = self.t.slots[0]
+        argv = [slot, "--mail-tools", "--participate", "2"]
+        with (patch.object(online.agent_arrival_mail, "idle", side_effect=["answered"] * 3 + ["ready"]) as mail,
+              patch.object(agent_placement, "idle", return_value="completed") as staffing,
+              patch.object(agent_initiative, "idle", return_value="completed") as volunteer):
+            for _ in range(3):
+                self.assertEqual(self.inbox.respond(argv, {slot: "chat"}), ["completed"])
+            self.assertEqual(self.inbox.respond(argv, {slot: "chat"}), ["ready"])
+            self.assertEqual(online.Inbox().respond(argv, {slot: "work"}), ["completed"])
+            self.assertEqual(mail.call_count, 4)
+            staffing.assert_called_once()
+            volunteer.assert_not_called()
+
+    def test_uncertain_mail_keeps_priority_even_when_work_was_due(self):
+        from studio import agent_initiative, agent_placement
+        slot = self.t.slots[0]
+        argv = [slot, "--mail-tools", "--participate", "2"]
+        with (patch.object(online.agent_arrival_mail, "idle", side_effect=["answered"] * 3 + ["unknown", "held"]) as mail,
+              patch.object(agent_placement, "idle", return_value="completed") as staffing,
+              patch.object(agent_initiative, "idle", return_value="completed") as volunteer):
+            for _ in range(3):
+                self.assertEqual(self.inbox.respond(argv, {slot: "chat"}), ["completed"])
+            self.assertEqual(self.inbox.respond(argv, {slot: "chat"}), ["unknown"])
+            self.assertEqual(online.Inbox().respond(argv, {slot: "all"}), ["held"])
+            self.assertEqual(mail.call_count, 5)
+            staffing.assert_not_called()
+            volunteer.assert_not_called()
+
     def test_target_only_and_coalesced_during_response(self):
         first, second, _ = self.t.slots
         self.t.ask(0)

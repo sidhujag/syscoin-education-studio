@@ -272,7 +272,10 @@ class Connection(TestCase):
             self.assertTrue(inbox.event.wait(3))
             self.assertEqual(inbox.respond(argv,inbox.take()), ["idle"])
             peer, = p.run_links.peers
+            self.assertEqual(peer.requests.get_nowait()["message"]["action"], "events")
             self.assertEqual(peer.requests.get_nowait()["message"]["action"], "poll")
+            self.assertTrue(peer.requests.empty())
+            model.assert_not_called()
             p.ask("Please verify the release.")
             peer.push(p.frame(peer,1))
             self.assertTrue(inbox.event.wait(3))

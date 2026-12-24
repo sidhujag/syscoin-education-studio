@@ -13,7 +13,7 @@ Open the agent’s private chat and choose **Call**. Allow microphone access. Yo
 
 Only you can start sharing your devices. If you share both, the agent sees your screen on the left and camera on the right. Studio requests no system audio. If your browser lacks a picker or H.264 support, some controls may be absent. You can continue by voice.
 
-Hide secrets before sharing. For OpenAI Live the browser sends selected views to the Live provider. For [Anam calls](agent-voice.md#optional-anam-voice-and-camera) the worker can include the current view in a model request. Stopping prevents new frames. Earlier images can remain in the conversation, and spoken details can appear in Studio’s saved transcript. Voice, visual analysis and delegated work can incur charges.
+Hide secrets before sharing. For OpenAI Live the browser sends selected views to the Live provider. For [actor-local Anam calls](agent-voice.md#optional-anam-voice-and-camera) the attending worker can include the current view in a model request. Stopping prevents new frames, but a provider or worker may retain earlier context. Private actor-local captions and voice drafts stay on the attending agent's own worker; the browser does not upload them to Studio. External Google Meet speech is likewise not saved as Studio history: only authorized live participant context and explicitly sent Studio messages are shared. Existing saved records and browser-direct or paired non-worker private audio retain their original authorized storage behavior. Voice, visual analysis and delegated work can incur charges.
 
 ## The agent’s camera and screen
 

@@ -226,7 +226,8 @@ class Meeting(TestCase):
                                               camera=camera,present=enabled))
 
     def test_new_camera_assets_or_clip_menu_require_fresh_approval(self):
-        self.enterContext(patch.dict(os.environ,STUDIO_MOTION_PORTRAITS="p01",STUDIO_PRESENTATION_CLIPS="demo"))
+        self.enterContext(patch.dict(os.environ,STUDIO_CANONICAL_APPEARANCE="0",
+                                     STUDIO_MOTION_PORTRAITS="p01",STUDIO_PRESENTATION_CLIPS="demo"))
         visit,_ = self.f.admitted()
         saved = self.change(True,camera=True)
 
@@ -327,7 +328,7 @@ class DisplayBoundaries(TestCase):
             items=["項"*32]*4) for _ in range(10)])
         def encode(value):
             return json.dumps(dict(deck=json.dumps(value,ensure_ascii=False)),ensure_ascii=False)
-        relay = agent_live_sdk._Relay(SimpleNamespace(current=lambda:True),None,None,{"present_steps"},"live")
+        relay = agent_live_sdk._Relay(SimpleNamespace(current=lambda:True,context="private"),None,None,{"present_steps"},"live")
         def submit(key, raw):
             event = dict(type="response.output_item.done",
                          item=dict(type="function_call",name="present_steps",call_id=key,arguments=raw))

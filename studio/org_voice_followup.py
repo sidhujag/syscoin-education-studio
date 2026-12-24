@@ -16,6 +16,7 @@ def _grant(db, call, who, now):
     """None for an invalid call. An authorized call with sharing paused has no work grant."""
     if (not who or who["id"] != call["actor"] or call["room"] or call["channel"] != "Studio call"
             or not org_voice_access.pinned(db, call)
+            or org_voice_access.private_transcript(db,call)
             or not org_voice_access.current(db, call, call["deployment"])
             or not db.execute("""SELECT 1 FROM org_calls WHERE id=? AND ticket=? AND actor=?
                AND status='live' AND channel='Studio call' AND room='' AND start<=? AND expires>?""",

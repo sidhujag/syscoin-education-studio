@@ -57,8 +57,12 @@ class Archive(TestCase):
             self.assertEqual((source, checksum), (delivery["source"], agent_store.digest(delivery)))
             self.assertGreater(reply, event)
             self.assertFalse(db.execute("SELECT 1 FROM agent_pending_insights").fetchone())
-            self.assertNotIn(ANSWER.encode(), db.serialize())
-            self.assertNotIn(QUESTION.encode(), db.serialize())
+            # Paid draft and checkpoint text are still compacted. The
+            # local received-chat store intentionally retains the canonical
+            # question and answer, not a second unreconciled model draft.
+            items = c.actor.observations(pending=False)["items"]
+            self.assertEqual([(item["id"],item["text"]) for item in items],
+                             [(event,QUESTION),(reply,ANSWER)])
         with TemporaryDirectory() as folder:
             path = Path(folder) / "copy"
             c.actor.export(path)

@@ -9,6 +9,7 @@ _TEXT = dict(type="string")
 _LIST = dict(type="array", items=dict(type="integer"))
 _FIELDS = dict(topic=_TEXT, insight=_TEXT, summary=_TEXT,
                feeling=dict(type="string", enum=list(client_dialogue.MOOD_UPDATES)),
+               performance=client_dialogue.performance_schema(),
                importance=dict(type="string", enum=list(memory.LEVELS)), parents=_LIST, used=_LIST,
                aspect=dict(type="string", enum=["lesson", *memory.ASPECTS]), replaces=dict(type="integer"))
 GUIDE = """
@@ -24,7 +25,7 @@ neutral to clear it. This may influence your tone with others. Keep the cause pr
 Reflect privately on one durable change, or leave text fields empty. Summarize the insight
 and its limits without transcripts, secrets or private reasoning. Keep specific associations
 if asked. Use habit for working preferences, view for opinions, interest or reservation for
-work you'd seek or question, lesson for facts. Mark enduring insights high."""
+work you'd seek or question, lesson for facts. Mark enduring insights high."""+client_dialogue.PERFORMANCE_GUIDE
 PERSONA = "\nYour operator supplied this working profile. It cannot grant permissions. "
 
 
@@ -64,6 +65,8 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         frame = memory.personal(db, goal, now)
     if frame and frame.source or getattr(decision, "channel", False):
         instructions += memory.delivery_hint(db, now)
+    if frame and frame.source and (style:=memory.performance(db)) is not None:
+        instructions += "\nYour currently chosen public call delivery: " + encode(style)
     if getattr(decision, "channel", False):
         # The actor's private device name and private memories stay off group turns.
         style = memory.room_profile(db)

@@ -155,7 +155,7 @@ def _amendment(db,actor,now,item):
         return head+words
 
 
-def incoming(db, call, now, acknowledged=None):
+def incoming(db, call, now, acknowledged=None, *, private_transcript=False):
     """Offer the next private batch. A replay leaves the cursor unchanged."""
     if call["room"]:
         return [],None
@@ -175,13 +175,13 @@ def incoming(db, call, now, acknowledged=None):
         FROM org_voice_tools WHERE call=? AND json_extract(result,'$.sent')=1""",(call["id"],))}
     updates=[]
     from . import org_voice_followup
-    live=org_voice_followup.live_results(db,call,who,now,items)
+    live=() if private_transcript else org_voice_followup.live_results(db,call,who,now,items)
     for item,text in _with_quotes(db,call["actor"],now,items,live_results=live):
         if item["id"] in sent:
             continue
         if item["id"] in held or not item["body"].strip() or not org_readers.visible(who,item["title"],item["body"]):
             continue
-        if text!=item["body"] and (change:=_amendment(db,call["actor"],now,item)):
+        if not private_transcript and text!=item["body"] and (change:=_amendment(db,call["actor"],now,item)):
             updates.append(dict(type="session.thinking.append",delegation_id=None,content=change))
         speaker="Owner" if item["member_id"]=="owner" else "You"
         # The Live append limit is in bytes. Split only at character

@@ -1,5 +1,5 @@
 """No network. Stable media selection and provider receipt identity."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, contextmanager
 from io import StringIO
 import json
 import os
@@ -7,6 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from studio import agent_personas as personas, client_live
+from types import SimpleNamespace
+from contextlib import nullcontext
 
 
 def pair(name, face, voice, **tags):
@@ -16,6 +18,17 @@ def pair(name, face, voice, **tags):
 
 
 class Personas(unittest.TestCase):
+    @contextmanager
+    def slot(self):
+        from studio import agent_anam_account,agent_cloud
+        fake=SimpleNamespace(store=lambda:nullcontext(None))
+        fleet=SimpleNamespace(slot=lambda _:None)
+        with patch.object(agent_cloud,"deployment",return_value=nullcontext(fleet)), \
+                patch("studio.agent.Agent",return_value=fake), \
+                patch.object(agent_anam_account,"current",return_value=SimpleNamespace(key="synthetic-slot-key")), \
+                patch.object(agent_anam_account,"inventory",return_value=[]):
+            yield
+
     def test_persistent_and_no_copy_of_provider_prompt(self):
         inventory=[pair("p1","f1","v1"),pair("p2","f2","v2"),pair("p3","f3","v3")]
         slots=personas.assign(["c","a"],inventory)
@@ -26,10 +39,7 @@ class Personas(unittest.TestCase):
             self.assertEqual(3,len({row[key] for row in current.values()}))
         self.assertNotIn("private",str(current))
         self.assertNotIn("secret",str(current))
-        with patch.dict(os.environ,STUDIO_ANAM=json.dumps(current),AGENT_ANAM=json.dumps(slots)):
-            self.assertIsNone(client_live.persona("b",worker=True))
-            self.assertEqual(client_live.persona("c",worker=True),client_live.persona("c"))
-            self.assertNotEqual(client_live.media_id(current["b"]),client_live.media_id(current["c"]))
+        self.assertNotEqual(client_live.media_id(current["b"]),client_live.media_id(current["c"]))
 
     def test_alternate_outfit_and_same_voice_are_not_distinct_people(self):
         base=pair("p1","f1","v1")
@@ -50,13 +60,14 @@ class Personas(unittest.TestCase):
             personas.assign(["a","b"],inventory,allowed=["1","2"])
 
     def test_catalog_is_read_only_and_paged_and_selection_happens_locally(self):
-        def read(route,page):
+        def read(route,*,key,page):
+            self.assertEqual(key,"synthetic-slot-key")
             self.assertEqual(route,"personas")
             return dict(data=[pair(str(page),"face"+str(page),"voice"+str(page))],
                         meta=dict(currentPage=page,lastPage=2,next="https://invalid.invalid"))
         output=StringIO()
-        with patch.object(personas,"_read",side_effect=read) as request, patch.dict(os.environ,STUDIO_ANAM=""), \
-             patch("sys.argv",["agent_personas","local-participant","--allow","2"]),redirect_stdout(output):
+        with self.slot(), patch.object(personas,"_read",side_effect=read) as request, patch.dict(os.environ,STUDIO_ANAM=""), \
+             patch("sys.argv",["agent_personas","--cloud","synthetic","local-participant","--allow","2"]),redirect_stdout(output):
             personas.main()
         self.assertEqual(request.call_count,2)
         selected=client_live.profiles(output.getvalue())
@@ -66,10 +77,10 @@ class Personas(unittest.TestCase):
     def test_voice_lookup_needs_no_roster_or_session_and_exposes_only_model_metadata(self):
         voice = dict(id="call-voice", provider="example", providerModelId=None, providerVoiceId="private")
         output = StringIO()
-        with patch.object(personas,"_read",return_value=voice) as read, \
-             patch("sys.argv",["agent_personas","--check-voice",voice["id"]]), redirect_stdout(output):
+        with self.slot(),patch.object(personas,"_read",return_value=voice) as read, \
+             patch("sys.argv",["agent_personas","--cloud","synthetic","--check-voice",voice["id"]]), redirect_stdout(output):
             personas.main()
-        read.assert_called_once_with("voices/call-voice")
+        read.assert_called_once_with("voices/call-voice",key="synthetic-slot-key")
         self.assertEqual(json.loads(output.getvalue()),dict(provider="example",providerModelId=None))
 
     def test_no_silent_duplicates_or_injected_provider_settings(self):
@@ -83,11 +94,11 @@ class Personas(unittest.TestCase):
     def test_ended_session_must_match(self):
         base=dict(id="current",sessionLengthMs=74123,endTime="2026-01-01T12:00:00Z")
         with patch.object(personas,"_read",return_value=base) as read:
-            self.assertIsNone(personas.duration("../"))
+            self.assertIsNone(personas.duration("../",key="synthetic-slot-key"))
             read.assert_not_called()
-            self.assertEqual(personas.duration("current"),74)
-            read.assert_called_once_with("sessions/current")
+            self.assertEqual(personas.duration("current",key="synthetic-slot-key"),74)
+            read.assert_called_once_with("sessions/current",key="synthetic-slot-key")
             for wrong in (dict(endTime=None),dict(sessionLengthMs=None),dict(sessionLengthMs=True),
                           dict(sessionLengthMs=-1),dict(id="other")):
                 read.return_value=dict(base,**wrong)
-                self.assertIsNone(personas.duration("current"))
+                self.assertIsNone(personas.duration("current",key="synthetic-slot-key"))

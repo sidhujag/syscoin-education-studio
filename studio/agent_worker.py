@@ -43,7 +43,16 @@ def _advance(fleet, slot, args, answer=None):
                            oversee_participation=args.oversee_participation)
         if slot not in args.pending and args.resources:
             options["owner_resources" if args.resources=="owner" else "resources"] = True
-        state = answer.run() if answer else fleet.tick([slot], **options)[slot]
+        if answer:
+            from . import agent_activity
+            status = agent_activity.begin(answer.agent)
+            state = "check slot"
+            try:
+                state = answer.run()
+            finally:
+                status.finish(state)
+        else:
+            state = fleet.tick([slot], **options)[slot]
         if state in _OK or state in _ATTENTION:
             return state
     except Exception:
@@ -92,8 +101,8 @@ def configuration(argv):
                         help="One to 100 distinct slots under one operator")
     parser.add_argument("--onboard", type=Path, metavar="PATH", action="append",
                         help="Create missing named slots and join by email only as approved in this local JSON file")
-    parser.add_argument("--steps", type=int, default=1, choices=range(1, 17), metavar="N",
-                        help="Maximum steps on the first goal, from 1 to 16 (default 1)")
+    parser.add_argument("--steps", type=int, choices=range(1, 17), metavar="N",
+                        help="Optional per-poll step cap. Ordinary work defaults to one; standing goals choose within their allowance.")
     parser.add_argument("--decide", action="store_true",
                         help="Use the selected private model for initial decisions and optional group replies")
     parser.add_argument("--mail", action="store_true",
@@ -107,7 +116,8 @@ def configuration(argv):
                              "apps for owner DMs. Additional decisions can spend the existing grant.")
     parser.add_argument("--participate", type=_participation, default=0, metavar="N|ongoing",
                         help="Approve 1 to 5000 voluntary decisions or ongoing participation per new "
-                             "slot on its first shared goal. Restarting does not renew a limit.")
+                             "slot on its first shared goal, including private follow-up on team tasks "
+                             "it accepts. Restarting does not renew a limit.")
     parser.add_argument("--allow-paid-participation", action="store_true",
                         help="Permit --participate to spend an existing private provider grant.")
     parser.add_argument("--oversee-participation", action="store_true",

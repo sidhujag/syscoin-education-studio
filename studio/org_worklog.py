@@ -8,6 +8,7 @@ from itertools import islice
 
 from . import org_activity, org_peer_access as access, org_peer_tasks, org_peers
 from . import org_people, org_projects, org_store as store, org_task_threads as threads
+from .peer_participation import summary_commitment
 from .agent_store import digest, encode, identifier
 from .client_dialogue import _KEY, _LIMIT, task_key as _parse
 
@@ -281,7 +282,8 @@ class View:
         artifacts = [{k:r[k] for k in ("id", "actor", "name", "created", "title", "body", "source",
                                        "checks", "uses", "contested", "recommended", "version")}
                      for r in outputs[:8]]
-        return dict(summary=entry["body"], expected=entry["expected"], commitments=task["task"]["commitments"],
+        return dict(summary=entry["body"], expected=entry["expected"],
+                    commitments=[summary_commitment(c) for c in task["task"]["commitments"]],
                     events=[dict(e, kind=e["step"]) for e in task["events"]], before=task["before"],
                     outputs=artifacts, outputs_before=artifacts[-1]["id"] if len(outputs) > 8 else 0)
 

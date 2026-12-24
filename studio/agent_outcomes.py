@@ -35,7 +35,7 @@ def install(db):
 def _root(db, actor, goal):
     row = db.execute("""SELECT root,task FROM agent_model_steps WHERE actor=? AND goal=?
         AND task!='tool' ORDER BY rowid DESC LIMIT 1""", (actor, goal)).fetchone()
-    return row[0] if row and row[1] in ("plan", "decision") else ""
+    return row[0] if row and row[1] in ("plan", "decision", "iteration") else ""
 
 
 @contextmanager
@@ -52,8 +52,13 @@ def tool_costs(db, actor, goal):
 def bind(db, actor, goal, task, ref):
     """A summary belongs to its planner. An explicit retry starts a fresh attempt."""
     install(db)
-    root = (task == "summarize" and _root(db, actor, goal)) or ref
-    db.execute("INSERT INTO agent_model_steps VALUES(?,?,?,?,?)", (actor, ref, goal, task, root))
+    from . import agent_iterative
+    continuation = task == "decision" and agent_iterative.policy(db, goal) is not None
+    root = ((task == "summarize" or continuation) and _root(db, actor, goal)) or ref
+    # Keep the composite ledger in its own task class. Even a previous
+    # runtime reading this store cannot rank an ordinary decision using it.
+    db.execute("INSERT INTO agent_model_steps VALUES(?,?,?,?,?)",
+               (actor, ref, goal, "iteration" if continuation else task, root))
     db.execute("""UPDATE agent_model_steps SET root=? WHERE actor=? AND goal=? AND root=''""",
                (root, actor, goal))
 
@@ -74,12 +79,15 @@ def evaluate(db, actor, *, goal, reviewer, check_id, expected):
     """Trusted application only. Pin the independent answer before a fresh worker run."""
     from .agent_local import decision_key, _step
     from .agent_store import digest, identifier
+    from . import agent_iterative
     install(db)
     person = db.execute("SELECT identity,actor FROM person").fetchone()
     row = db.execute("SELECT * FROM goals WHERE id=?", (identifier(goal),)).fetchone()
     if (not person or person["actor"] != actor or identifier(reviewer) in (actor, person["identity"])
             or not isinstance(expected, str) or not expected.strip() or not row):
         raise ValueError("Use a fresh personal goal and an independent reviewer.")
+    if agent_iterative.iterative_goal(db, row):
+        raise ValueError("A composite iterative goal does not support individual-model evaluation.")
     trial = db.execute("""SELECT c.check_id,c.reviewer,c.expected,c.withdrawn FROM agent_model_trials t
         JOIN agent_model_checks c USING(actor,check_id) WHERE t.actor=? AND t.goal=?""", (actor, goal)).fetchone()
     claim = (identifier(check_id), reviewer, digest(expected.strip()), 0)
@@ -229,6 +237,11 @@ def _worker(db, actor, row, now):
         AND s.usage_ref=json_extract(c.receipt,'$.usage_ref')
         WHERE c.goal=? AND c.step=? AND s.actor=? AND s.root=?""",
         (goal, result["step"] - 1, actor, root)).fetchone())
+    from . import agent_iterative
+    if agent_iterative.iterative_goal(db, result) and not agent_iterative.single_terminal(db,actor,result,root):
+        # Composite deliveries remain unranked; an exact single terminal
+        # standing decision is comparable to other individual decisions.
+        return attempt
     discarded = any(_discarded(db, actor, result, c["usage_ref"], c["reason"]) for c in charges)
     # A queued question leaves the goal waiting for another participant.
     # Match its exact decision so any earlier failed step still counts.
@@ -377,6 +390,12 @@ def attempts(db, actor, objective, now=None):
             task, attempt = "answer", mail
         elif row["goal"]:
             attempt = _worker(db, actor, row, now)
+            if task=="iteration" and attempt.eligible:
+                # The single-terminal proof is checked by _worker; keep the
+                # durable iteration class so old readers cannot misrank it.
+                task = "decision"
+        elif row["kind"]=="asset":
+            task,attempt="asset",Attempt([_cost(row)],row["state"]=="completed",False)
         else:
             task = "helper" if row["kind"] == "helper" else "answer"
             delivered = row["state"] == "completed" and not row["proposed"]

@@ -24,6 +24,39 @@ class Scheduling(TestCase):
     def decisions(self):
         return initiative.status(self.f.a,"release")["calls"]
 
+    def test_fresh_unavailable_mail_route_leaves_independent_work_available(self):
+        self.c.actor.prefer("llama:test", objective=setup.GOAL)
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:no-private", private=False)
+        self.c.actor.prefer("llama:no-private")
+        event = self.f.owner(body="Please check the cobalt invoice.")["event_id"]
+        self.model.return_value = json.dumps(board.SKIP), (8, 4)
+        self.assertEqual(self.c.wake(cold=True), "completed")
+        self.assertEqual(self.model.call_count, 1)
+        self.assertEqual(self.decisions(), 1)
+        self.assertNotIn("cobalt", self.model.call_args.args[1])
+        self.assertFalse(self.c.requests("deliver"))
+        self.assertEqual(self.c.wake(cold=True), "held")
+        self.assertEqual(self.model.call_count, 1)
+        # No reservation or route substitution was made for the held message.
+        self.c.actor.undo_preference()
+        self.model.return_value = context.decision("answer", "The invoice was checked.")
+        self.assertEqual(self.c.wake(cold=True), "completed")
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual([r["event"] for r in self.c.requests("deliver")], [event])
+
+    def test_resumed_unavailable_mail_route_keeps_original_receipt(self):
+        self.c.start()
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:board-only", private=True)
+            agent_inference.revoke(db, self.c.actor.actor, "llama:test")
+        self.c.actor.prefer("llama:board-only", objective=setup.GOAL)
+        self.assertEqual(self.c.wake(cold=True), "held")
+        self.assertEqual(self.c.wake(cold=True), "held")
+        self.assertEqual(self.model.call_count, 1)
+        self.assertEqual(self.decisions(), 0)
+        self.assertFalse(self.c.requests("deliver"))
+
     def test_held_answer_yields_on_later_poll_and_is_still_recoverable(self):
         event = self.f.owner(body="What about our private build?")["event_id"]
         self.model.return_value = context.decision("worklog")
@@ -219,6 +252,21 @@ class Scheduling(TestCase):
         self.assertEqual(self.model.call_count,2)
         self.assertEqual(self.decisions(),0)
 
+    def test_fresh_unavailable_request_does_not_hide_earlier_unknown_operation(self):
+        self.enqueue()
+        with patch.object(agent_shared, "use", return_value=dict(state="unknown")):
+            self.assertEqual(self.poll(), "unknown")
+        self.c.actor.prefer("llama:test", objective=setup.GOAL)
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:no-private", private=False)
+        self.c.actor.prefer("llama:no-private")
+        self.f.owner(body="A different request.")
+        self.assertEqual(self.poll(), "held")
+        self.assertEqual(self.poll(), "held")
+        self.assertEqual(self.model.call_count, 2)
+        self.assertFalse(self.c.requests("deliver"))
+        self.assertEqual(self.decisions(), 0)
+
     def test_confirmed_queue_allows_separate_group_only_message(self):
         self.enqueue()
         thread,event = self.f.group_question()
@@ -310,7 +358,11 @@ class LiveRecovery(TestCase):
             self.assertEqual(ticket.rows()[0]["state"],"open")
             fleet.tick([hierarchy.PARENT])
             fleet.tick([hierarchy.PARENT])
-            pinned.assert_called_once_with(f.send.studio_origin)
+            # Activity telemetry can use the same pinned origin without
+            # resubmitting or superseding the paid ticket.
+            self.assertTrue(pinned.call_args_list)
+            self.assertTrue(all(c.args==(f.send.studio_origin,) and not c.kwargs
+                                for c in pinned.call_args_list))
         self.assertEqual([r["data"] for r in f.sent if "ticket" in r["data"]],[{"ticket":call.ticket}])
         self.assertEqual(ticket.rows()[0]["state"],"ended")
         self.assertEqual(ticket.rows("agent_model_runs")[0]["dispatches"],1)

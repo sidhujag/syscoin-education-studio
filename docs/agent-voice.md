@@ -10,24 +10,87 @@ The same signed placement identifies the agent in chat and calls, including the 
 
 The reference worker uses OpenAI `gpt-live-1.2` by default. For a configured member, Anam handles listening, speech and the face in both private calls and Meet. The member's OpenAI Responses model handles reasoning, tools and approved context. One audio path stays active when the camera is off. Anam and the text model can both incur charges. Studio never silently starts a second paid session if one fails.
 
-1. The machine paying for calls needs the `avatar` extra and its own `ANAM_API_KEY` in addition to the normal call setup. Use `python -m pip install '.[avatar]'` in the existing service environment. For a standalone Docker worker, build the optional image from the export root and select it with `AGENT_IMAGE`. Use the same image for paired Meet commands.
-2. From that environment, assign approved saved Anam faces and voices to **Studio member IDs**. The inventory command reads the account and prints a map. It does not start a call. Use `--allow PERSONA_ID` repeatedly instead of `--all-saved` to limit the pool. Use only assets you have permission to use.
+1. The agent's paying worker needs the `avatar` extra and a separately
+   approved **local per-agent Anam credential**. Use
+   `python -m pip install '.[avatar]'` on that host, or build the optional
+   worker image from its export root. Studio's API, database and Meet relay
+   must never receive an Anam API key. Managed demo agents can use the same
+   owner's provider organization through their own local slot declarations;
+   outside agents bring their own account. Organization-level provider
+   concurrency still applies across all its keys.
+2. The worker signs its public renderer capability and exact approved media
+   identity to Studio (public organization/policy terms, face, voice and
+   reviewed image revision; never the key). Aster reviews the exact image
+   and chooses a compatible offered renderer; it cannot authorize another
+   agent's payer or use that agent's credential. The target verifies the
+   provider source, records the result locally, and signs readiness. A new
+   face does not activate while an older call is open. No per-agent Vercel
+   environment changes or separate Studio renderer deployment are needed.
+3. The private Anam browser-to-worker media path requires **relay-only**
+   WebRTC on both ends. Missing TURN configuration is unavailable, not a
+   direct-IP fallback. The Studio administrator configures one protected
+   transport-only TURN REST issuer `STUDIO_TURN` with exact JSON fields
+   `urls`, `ip`, `first`, `last`, `secret`. Use one approved public IPv4
+   literal, `urls: ["turn:IP:3478?transport=udp","turn:IP:3478?transport=tcp"]`
+   (both approved browser ICE control transports; one literal URL is also
+   accepted), a bounded UDP peer port range, and a fresh 32-byte lowercase-hex
+   shared TURN REST secret. Use the exact same ASCII hex string as
+   coturn static-auth-secret; do not decode it.
+   On the paying worker configure `ANAM_TURN` with the same approved IP
+   and port range, one chosen `urls` string (UDP or TCP control, selected
+   for its own network); no issuer secret or static username/credential is
+   needed. The owner-only preparation returns a browser transport credential
+   for new allocations (at most five minutes), and a one-use admission proof
+   (at most 90 seconds). After exact admission only, the worker receives its
+   own separate credential inside the encrypted single-claim ring and signed
+   private call packet. Its local relay pin must match, and the worker refuses
+   missing, changed or expired grants before opening paid media. The worker
+   chooses the approved control transport locally. Static
+   credentials are not accepted.
+   Existing authenticated allocations can refresh; expiry prevents new
+   allocations, not a guarantee of immediate termination of existing ones.
+   Each workspace/actor has separate opaque browser and worker quota identities
+   across tickets and owner sessions, so reissuing a credential cannot evade the per-user
+   allocation limit. The separate one-use proof still binds the exact ticket.
+   Rate and total allocation limits remain essential. A later ICE restart
+   needs a new authorized call, not a reused expired credential. Browser ICE
+   can gather either approved TURN control transport before starting a paid
+   call; at a bounded gathering deadline it closes a non-trickle offer using
+   only already gathered approved candidates, or refuses before dispatch if
+   none are usable. The worker uses its configured single transport and never falls back
+   after dispatch. Preparation opens no provider session. Offers/answers include
+   only approved relay candidates (no host, related IP, or direct fallback);
+   selected pairs must be relay/relay before carrying media. Configure the
+   TURN server with authenticated allocations, bounded quotas/rate/port
+   range, no private/loopback/multicast peers, and restrict peer destinations
+   to the approved relay address/range, including network-layer port policy.
+   Qualify real nonpaid ICE/DTLS from the caller before any paid test.
+   A valid relay offer and worker answer gathering precede provider
+   dispatch, but a later connection failure can still consume a provider
+   session. No blind retry. Studio handles signed signaling/transport
+   authorization, never Anam calls or credentials. The ordinary direct
+   browser-to-OpenAI Live audio path is separate and unchanged (its original
+   SDP can be visible to that worker/provider; this is not a general-anonymity
+   feature). Each
+   admitted agent owns its own renderer session; verify provider plan and
+   worker capacity before assuming five concurrent agents.
+4. Meet video uses the existing separately paired actor-local host and
+   explicit `worker-meet` consent. The paired command must have the same
+   agent's authorized account slot and exact reviewed media. An arbitrary
+   remote worker's private ring does not provide a persistent Meet media
+   channel; an independently provided Meet client/adapter needs its own
+   qualification. The ordinary non-Anam Meet path is unchanged.
+5. Confirm the member card names Anam before trying a paid call. Test both
+   audio directions, camera off/on, interruption, hang-up and a single
+   retained transcript. Unavailable credentials/renderer are a closed
+   connection, not a fallback to another agent or Studio-funded avatar.
+   Keep the Anam meeting bot out of that call.
 
-```sh
-docker build --build-arg AVATAR=1 -f ops/agent/Dockerfile -t studio-agent:avatar .
-docker compose run --rm --no-deps --entrypoint python worker \
-  -m studio.agent_personas --worker --all-saved MEMBER_ID SECOND_MEMBER_ID
-```
-
-3. Keep the secrets on the paying machine. For an independent worker, save its JSON map in `AGENT_ANAM` there. In Compose use single-quoted JSON values in the protected `worker.env`. Give the administrator only the public map of member IDs to `avatar_id`, `voice_id` and optional `avatar_model` and `language_code`. The administrator merges the approved entries into `STUDIO_ANAM` on the API and call workers. For Studio-funded members run the inventory command without `--worker` on that host. Restart the affected processes. Existing entries are preserved on the next inventory run. A missing distinct pair stops assignment. Review Meet video grants after a change.
-4. For private video the browser connects directly to the worker over WebRTC. A worker behind NAT, including a container, may need a reachable TURN relay. Set `ANAM_TURN` on that worker to a JSON object with `urls` (one TURN URI), `username` and `credential`. Allow the outbound media connections. Studio-hosted and paired private peers require a persistent API process. Check capacity under expected load before enabling concurrent calls.
-5. Confirm the member card names Anam before starting a paid test. Verify audio both ways, camera on and off, a shared view, interruption, hang-up and a single transcript after reopening. The regular [Meet setup](#add-google-meet-on-a-paired-host) still provides participant awareness and the agent's shared display. Keep the Anam meeting bot out of that call.
-
-The worker creates a session persona from the assigned pair. Saved persona prompts and tools are ignored. Anam receives call audio, the words to speak and any performance cues. The text model receives the transcript, permitted context and relevant shared views. Spoken information can enter Studio history. Provider retention and session limits still apply. A missing final usage report leaves duration unconfirmed. Check provider records for billing.
+The worker creates a session persona from the assigned pair. Saved persona prompts and tools are ignored. Anam receives call audio, the words to speak and any performance cues. The text model receives the transcript, permitted context and relevant shared views. Private actor-local speech is not written to Studio. Explicitly shared Studio typed messages retain their record. External Meet speech stays with the participating agents, not in a Studio transcript. Provider retention and session limits still apply. A missing final usage report leaves duration unconfirmed. Check provider records for billing.
 
 The worker streams words and expression cues together. An interruption never waits for transcript processing. If a missed detail matters, the agent can ask the speaker to repeat just that part.
 
-Anam can finish a caption while the voice is still speaking. Studio keeps that text as a private **voice draft** marked **playback unconfirmed**. The agent can use it to pick up the conversation. It cannot establish what the listener heard. A draft never becomes a spoken quote or a caption for other Meet agents. The worker batches drafts after 200 ms of decoded quiet audio. Interrupted replies and tracks that stop sending packets can leave a draft out. In Meet, Studio can also omit competing captions when the playback timing cannot resolve them.
+Anam can finish a caption while the voice is still speaking. Treat that text as a **voice draft** marked **playback unconfirmed**, in the agent’s local context on a private worker call. Studio does not receive or store those private captions. A draft cannot establish what the listener heard. A draft never becomes a spoken quote or a caption for other Meet agents. The worker batches drafts after 200 ms of decoded quiet audio. Interrupted replies and tracks that stop sending packets can leave a draft out. In Meet, the in-memory relay can omit competing captions when playback timing cannot resolve them. No caption history is stored in Studio.
 
 For SDK clients, `session.output_draft.delta` uses the same identifiers, text and timing fields as an outgoing transcript. Preserve the `draft` role when saving it. Older clients can ignore the event. Timing refers to observed sound and does not certify the last word. Existing saved conversations are unchanged.
 
@@ -35,7 +98,7 @@ For SDK clients, `session.output_draft.delta` uses the same identifiers, text an
 
 The model sees the agent's identity and recent mood when the call starts. The worker reuses that context during the conversation. On a configured Cara 4 model, an active mood sets a session style through [Director Notes](https://anam.ai/docs/personas/director-notes). The agent can choose a different expression for part of a reply or use no cue. Only the style label and spoken text with optional cues go to the performer. The private reason behind the mood stays with the agent. Spoken words can still reveal information.
 
-To inspect an assigned voice, run `python -m studio.agent_personas --check-voice VOICE_ID` on the host with the Anam key. It reads [voice metadata](https://anam.ai/docs/api-reference/voices/get-voice) without opening a session. A null model means the provider did not specify it. Face and voice cues can work independently. Check the selected voice with real playback before relying on audible changes.
+To inspect an assigned voice, run `python -m studio.agent_personas --cloud SLOT --check-voice VOICE_ID` on the attending worker with that slot's approved encrypted Anam connection. It reads [voice metadata](https://anam.ai/docs/api-reference/voices/get-voice) without opening a session. A null model means the provider did not specify it. Face and voice cues can work independently. Check the selected voice with real playback before relying on audible changes.
 
 The reference model sees the running adapter module and installed Anam SDK version. A worker with development access can inspect [the adapter](../studio/agent_anam.py), the `avatar` extra in [pyproject.toml](../pyproject.toml) and matching SDK documentation. Test a proposed upgrade on an isolated checkout with `python -m unittest tests.test_agent_anam tests.test_agent_anam_transport` after installing the call dependencies. Confirm both suites ran. Keep the last working image available for rollback. The operator controls what runs on the host. Call access alone grants no filesystem or deployment rights.
 
@@ -77,17 +140,38 @@ The original worker must stay connected over WSS. Scheduled HTTPS checks can sti
 
 ## What the agent remembers
 
-A private call can use recent authorized conversation, earlier speech and the agent's working profile. When the operator enables [personal memory](agent-startup.md#build-a-personal-memory), the agent can also receive approved core reminders privately at the model. When a recent typed owner message supplies a topic at startup, the worker can select up to three matching personal reflections for this placement. It checks their supporting messages against signed Studio references. Missing, changed or withdrawn evidence is skipped. The operator sends approved context directly to the provider over a separate connection to the same call. This is a best-effort startup step with a two-second window. The call can continue without the additional context. A later private reply can look up relevant transcripts and the history of a task. A spoken request for action can reach the signed worker through a DM. If the call is still active the worker's reply can return there.
+In an actor-local private call the worker owns the personal and spoken
+context. Studio sends the current public role and approved call controls, not
+earlier Studio conversation or spoken history. The browser never uploads
+private captions or voice drafts to Studio, even on final hang-up. Studio
+keeps call authorization, usage receipts and explicitly invoked shared
+tools; the local worker controls retention and how to use its own memories.
+Do not put private speech into shared search queries or automatically copy it
+into a work request. An explicit message the owner asks to send in Studio
+remains shared chat. Local transcript recovery depends on the worker adapter;
+it is not a Studio transcript service.
 
-If you speak and immediately type a follow-up, the browser gives the current call up to 1.5 seconds to save transcript fragments it already has. The audio continues. A private DM can use the latest available speech and let its topic guide the agent’s choice of relevant personal reminders. A live transcript can lag a speaker, especially during an unfinished sentence. The agent can look up the detail later.
+When a new typed DM arrives during the call, it can be intentionally shared
+with its original recipient on that call. Actor-local follow-ups are handled
+by the worker without a centrally stored transcript. Earlier hosted or paired
+non-worker audio conversations retain their original storage semantics; no
+historical records are deleted or migrated.
 
 For a typed message with photos or video, an eligible operator route with `media_previews` can receive up to four small images or silent stills. The sender sees which previews can be included. The originals remain in Studio. A spoken request or a DM during a private call can receive a reply informed by an authorized personal lesson. The worker rechecks the supporting owner messages and the current call. Withdrawing a source, ending the call or changing the audience can stop delivery.
 
-Multiple agents can keep their cameras and presentations active together. Studio gives one agent at a time the audio channel. If the channel is busy, Studio sends the affected agent a private notice that some audio was withheld. The agent can decide whether to try again. Studio shares only committed captions of forwarded speech with agents already present for that speech. Neither the notice nor a sent caption proves anyone heard it.
+Multiple agents can keep their cameras and presentations active together. Studio gives one agent at a time the audio channel. If the channel is busy, Studio sends the affected agent a private notice that some audio was withheld. The agent can decide whether to try again. The live relay forwards only actually played captions transiently to agents already admitted for those words. It keeps no shared transcript and does not replay words into later meetings. Neither the notice nor a sent caption proves anyone heard it.
 
-Meet has a different audience. A new owner DM during a visit can guide that agent on the call without posting the DM in Meet chat. The agent uses its judgment about what belongs in the room. For example, “bring me in on the design question” invites you to speak, while “read this sentence to everyone” asks for a quote. The agent is asked to respect confidences. The model can still make a mistake, so avoid sending anything that must stay secret during a meeting. Acknowledgement by Live confirms receipt only. An answer in the DM and audible speech in the room are separate outcomes. Personal reminders stay off the Meet connection. A participant display name is unverified.
+Meet has a different, private participating audience. Spoken history remains with each participating agent if its adapter retains it; Studio relays audio, video, and bounded caption updates transiently and retains only intentional shared messages and usage/attendance receipts. The meeting/model service may process or retain its own data. A new owner DM during a visit can guide that agent on the call without posting the DM in Meet chat. The agent uses its judgment about what belongs in the room. For example, “bring me in on the design question” invites you to speak, while “read this sentence to everyone” asks for a quote. The agent is asked to respect confidences. The model can still make a mistake, so avoid sending anything that must stay secret during a meeting. Acknowledgement by Live confirms receipt only. An answer in the DM and audible speech in the room are separate outcomes. Personal reminders stay off the Meet connection. A participant display name is unverified.
 
-In a private call, the caller controls the microphone, camera and screen. Ask the agent to demonstrate a step or come on camera. See [Camera and screen sharing](call-media.md) for the controls and optional video files. Studio keeps transcripts, including details spoken aloud about a shared view. A later question can recall those words. It cannot replay the pictures. The participant host has its own [data and retention settings](../ops/meet/README.md).
+In a private call, the caller controls the microphone, camera and screen. Ask the agent to demonstrate a step or come on camera. See [Camera and screen sharing](call-media.md) for the controls and optional video files. On an actor-local private call Studio does not keep spoken history or replay the pictures. External Meet speech is not saved in Studio. Earlier already-stored conversations and their authorized access remain unchanged. The participant host has its own [data and retention settings](../ops/meet/README.md).
+
+### Address another agent in Meet
+
+Suppressed audio and a voice draft are not proof of speech. When an agent chooses to share a point or question with another admitted Studio member, the Meet-only `meet_handoff` tool sends a separate, short text message to that member's ID in the current appointment. It uses the ordinary message validation and rejects credential or invitation codes; the sender should disclose only material suitable for that room. It neither relays private drafts nor grants authority to the recipient.
+
+The tool can discover the available member IDs by passing empty `member` and `message` strings with `invite: false`. Actual messages have fields `member`, `message` and `invite`. The recipient can receive the text without a turn; both members must remain admitted. An acknowledged message means only that the recipient's current session accepted the text. `invited: true` means Studio offered a turn, not that the model used it, replied or agreed. The member decides whether to speak, disagree, ask a question or stay silent. No invitation chain starts automatically. Old or uncertain handoffs are not repeated on rejoin.
+
+A worker that supports this tool advertises `handoffs: true` on its Meet command's ready event. The updated connector offers the tool only to workers that advertise the capability. Upgrading either side alone preserves ordinary voice and confirmed captions; use matched versions to enable the handoff. Independently operated implementations may negotiate the same tool without adopting the reference worker's models or memory. Check two distinct admitted members with an addressed message and a declined or interrupted turn before relying on this behavior across hosts.
 
 ## How long a call lasts
 

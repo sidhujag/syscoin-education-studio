@@ -14,7 +14,7 @@ REQUEST_FRAME = wire._REQUEST + 1024
 CHALLENGE = b"stream-challenge"
 PROOF = b"stream-proof"
 INBOX = b"stream-inbox"
-_LINKED = {"status", "leave", "poll", "post", "deliver", "history", "board", "resource",
+_LINKED = {"status", "leave", "poll", "post", "deliver", "history", "events", "board", "resource",
            "compute", "voice", "placement", "recruit"}
 _INVALID = "Check the current Studio connection."
 

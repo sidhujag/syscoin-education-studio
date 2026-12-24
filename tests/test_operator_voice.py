@@ -59,7 +59,8 @@ class OperatorVoice(TestCase):
         with self.assertRaises(ValueError):
             self.start(confirm=False)
         result=self.start()
-        self.assertEqual(result,dict(sdp="v=0\r\nm=audio 8",expires=self.team.now+voice.LENGTH))
+        self.assertEqual(result,dict(sdp="v=0\r\nm=audio 8",expires=self.team.now+voice.LENGTH,
+                                     private_transcript=False,portrait=""))
         with self.assertRaises(store.Conflict):
             self.start()
         self.operator.private.assert_called_once()

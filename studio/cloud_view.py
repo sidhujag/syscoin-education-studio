@@ -80,6 +80,7 @@ def snapshot(swarm, now=None, *, owner=False):
                     from . import org_apps
                     app_revision = org_apps.owner_preferences_stamp(db)
             signals = cloud_presence.read(db,now)
+            reports = cloud_presence.reported(db,now)
             recent = dict(db.execute("""SELECT member_id,max(finished_at) FROM org_turns
                     WHERE status IN ('completed','answered') GROUP BY member_id"""))
             for person in members:
@@ -87,6 +88,9 @@ def snapshot(swarm, now=None, *, owner=False):
                     person["assignment"]=tasks[person["id"]]
                 if person["id"] in outside:
                     person["independent"]=True
+                    person["activity_status"] = {"state":"unknown"}
+                if report := reports.get(person["id"]):
+                    person["activity_status"] = report
                 if last := recent.get(person["id"]):
                     person["last_turn"] = last
                 if entries := signals.get(person["id"]):

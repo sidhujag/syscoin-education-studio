@@ -22,7 +22,7 @@ import time
 from . import (cloud_calendar, cloud_live_chat, cloud_live_screen, cloud_meet_stage, cloud_presentation, cloud_voice,
                org_attendance, org_invited, org_meet_chat, org_store as store, org_voice_access)
 from .attendee import Attendee, participants
-from . import client_live
+from . import client_live, cloud_meet_handoff
 from .client_live import meeting_sdk as sdk
 
 LOG=logging.getLogger(__name__)
@@ -140,6 +140,7 @@ class Floor:
     def __init__(self, recheck=None):
         self.recheck=recheck
         self.speaker=None
+        self.speech_epoch=0
         self.until=0
         self.limits={}
         # Only the speech clock spans separate appointments on the same link.
@@ -148,6 +149,7 @@ class Floor:
         self.check_owner={}
         self.reserved=set()
         self.listeners={}
+        self.seats={}
         self.admitted={}
         self.opened=False
 
@@ -183,6 +185,8 @@ class Floor:
         if not any(frame):
             return False
         now=time.monotonic()
+        if self.speaker!=actor or now>=self.until:
+            self.speech_epoch+=1
         self.speaker=actor
         self.until=max(now,self.until-.18)+len(frame)/48000+.18
         return True
@@ -677,8 +681,8 @@ async def _first(*actions):
 
 
 async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,captions=None,boundary=None,
-                on_exit=None,screens=None,guidance=None,stage=None,permitted=None):
-    """Check each direction at the forwarding boundary. Receipt writes run separately."""
+                on_exit=None,screens=None,guidance=None,stage=None,permitted=None,handoff=None,observe=None):
+    """Check each direction at forwarding. Only non-speech receipts are persisted."""
     queue=asyncio.Queue(maxsize=32)
     forwarded=_ForwardedAudio()
     # A caption can arrive after its audio, even after departure. Bind each
@@ -696,6 +700,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     announced=False
     inbox=floor.listeners[actor]=_RoomUpdates()
     floor.admitted[actor]=forwarded.started
+    seat=cloud_meet_handoff.Seat(floor,actor,name,live,handoff,
+                active=lambda:not draining and not leaving.is_set()) if handoff else None
     quiet_ms=0
 
     async def may_send():
@@ -732,7 +738,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 return
 
     def playback(batch):
-        # Freeze eligibility before storage can yield to a room change. An
+        # Freeze eligibility before a receipt can yield to a room change. An
         # open untimed audio window alone cannot prove an unplayed tail.
         if name:
             for index,line in enumerate(batch):
@@ -777,9 +783,9 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             await send_caption(await inbox.receive())
 
     async def checkpoint():
-        # Let a concurrent DM see finished speech before the next heartbeat.
-        # Coalesce nearby endings. Leave partial words, unplayed audio and
-        # backlogged writes to the usual heartbeat and final receipt drain.
+        # Share finished, actually heard speech promptly in this room only.
+        # Coalesce nearby endings. Leave partial words and unplayed audio to
+        # the usual heartbeat and final receipt drain.
         while True:
             await sentence.wait()
             await asyncio.sleep(.2)
@@ -852,6 +858,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     async def output_audio():
         nonlocal clean_close,last_output,announced,last_input,played_end
         async for event,pcm,anchor in forwarded.events(live):
+            if seat:
+                seat.observe(event)
             if guidance:
                 guidance.observe(event)
             if event.type=="session.output_video.delta":
@@ -922,6 +930,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     seen.add(item["call_id"])
                     if item.get("name")==cloud_live_screen.NAME and screens:
                         submit(view=screens.request(item),force=True)
+                    elif item.get("name")==cloud_meet_handoff.NAME and seat:
+                        submit(handoff=seat.request(item),force=True)
                     else:
                         submit([item])
             elif event.type=="response.event" and event.event.get("type") in (
@@ -952,19 +962,32 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         if not draining:
             settle(final=True)
 
-    def share_saved(lines,played,result):
-        if not played:
+    def heard_lines(lines,played,result):
+        cutoff=result.get("relay_until")
+        # A self-directed leave can share words already played during the
+        # same authorized batch. Revoked/ended admissions return no cutoff.
+        if type(cutoff) is not int or cutoff<0:
             return
-        # A count cannot identify which lines survived a cutoff or a filter.
-        if "accepted" in result:
-            accepted={i for i in result["accepted"] if type(i) is int}
-        elif result.get("saved")==len(lines):
-            accepted=range(len(lines))
-        else:
-            return
+        # The recorder authorized only the current time window. Validate
+        # transient spoken segments locally, not by saving them to a notebook.
+        heard={}
+        for index,line in enumerate(lines):
+            if (line["role"] not in ("user","assistant") or
+                    type(line["from"]) is not int or type(line["to"]) is not int or
+                    not 0<=line["from"]<=line["to"]<=cutoff):
+                continue
+            try:
+                text=store.clean(line["text"],2400,"caption")
+            except ValueError:
+                continue
+            heard[index]=dict(line,text=text)
+        if observe:
+            # Preserve spacing for speaker matching; the cleaned value above
+            # is only the text safe to forward to another admitted listener.
+            observe([dict(lines[i]) for i in sorted(heard)])
         for index,stamp in played:
-            if index in accepted:
-                floor.heard(actor,name,lines[index]["text"],stamp)
+            if index in heard:
+                floor.heard(actor,name,heard[index]["text"],stamp)
 
     async def persist():
         nonlocal draining
@@ -973,10 +996,14 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             batch,played=await queue.get()
             try:
                 view=batch.pop("view",None)
+                request=batch.pop("handoff",None)
                 if draining:
                     batch["tools"]=[]
+                # This queue is visit-local memory. No transcript or draft
+                # enters the Studio receipt writer or a shared event store.
+                speech=batch.pop("lines",[])
                 result=await asyncio.to_thread(record,batch)
-                share_saved(batch["lines"],played,result)
+                heard_lines(speech,played,result)
                 if result.get("leaving"):
                     draining=True
                     leaving.set()
@@ -989,6 +1016,9 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     if draining:
                         break
                     await forward(event)
+                if request and await may_send():
+                    if await forward(await seat.answer(request)):
+                        await forward(dict(type="response.create"))
                 if view and not draining:
                     # The picture goes straight to the already-open Responses delegation.
                     # Neither pixels nor their data URLs enter the workspace or retries.
@@ -1078,6 +1108,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         # Stop transmitting audio immediately, even on cancellation by the
         # invitation watcher. Keep the reader alive for the last receipt.
         draining=True
+        if seat:
+            seat.close()
         floor.listeners.pop(actor,None)
         floor.admitted.pop(actor,None)
         for task in sources:
@@ -1270,10 +1302,11 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                     if key!=identity:
                         raise store.Conflict("The operator binding changed.")
                     session=cloud_operator_live.meeting(key,authorize=authorize)
-                elif connect is sdk and (profile_media:=client_live.persona(invite.actor)):
-                    from . import agent_anam
-                    session=agent_anam.connect(key,profile_media)
                 else:
+                    # Do not instantiate an avatar provider in the Studio
+                    # process. A paired actor-local renderer owns its session.
+                    if await asyncio.to_thread(cloud_voice.media_for,service,invite.actor,meeting=True):
+                        raise store.Conflict("The agent's own renderer connection changed.")
                     session=connect(key)
                 async with session as live:
                     if authorize:
@@ -1283,6 +1316,10 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                                                     **({"expected":key} if operator else {}))
                     if incoming:
                         cloud_live_screen.offer(profile)
+                    handoff=None
+                    if floor.appointments.get(invite.actor) and (not operator or live.handoffs):
+                        cloud_meet_handoff.offer(profile)
+                        handoff=guidance.authorized
                     if stage and (not operator or live.displays):
                         stage.offer(profile)
                     remote=None
@@ -1309,22 +1346,21 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                         stage.start(service,bot,name,authorize)
                     revisions=0
                     def record(batch):
-                        nonlocal revisions
-                        if track:
-                            speakers.spacing(batch["lines"])
                         terminal=batch.pop("terminal",False)
-                        result=cloud_voice.process(service,invite.ticket,batch,meeting=True,terminal=terminal,
+                        return cloud_voice.process(service,invite.ticket,batch,meeting=True,terminal=terminal,
                                                    **({"stage_ready":stage.permitted} if stage else {}))
-                        if result.get("saved") and any(line["role"]=="user" for line in batch["lines"]):
+                    def observe(lines):
+                        nonlocal revisions
+                        if track and any(line["role"]=="user" for line in lines):
+                            speakers.observe(lines)
                             revisions+=1
-                        return result
                     if invite.attempt or time.time()-invite.start>45:
                         floor.opened=True
                     if track:
                         from .cloud_captions import Captions
                         from .cloud_meet_presence import Attendance
                         owner=Attendance()
-                        speakers=Captions(api,bot,int(time.time()*1000))
+                        speakers=Captions(api,bot,int(time.time()*1000),transient=True)
                         guidance.organizer=lambda:(speakers.present(floor.organizer(invite))
                             if speakers.watermark and 0<=time.time()*1000-speakers.watermark<5000 else "")
                     reconciled=0
@@ -1373,7 +1409,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                                 floor.opened=True
                             version=revisions
                             if speakers.captions and (speakers.changed or version!=reconciled):
-                                updates=await asyncio.to_thread(speakers.reconcile,service.swarm.db_path,invite.ticket)
+                                updates=speakers.reconcile_live()
                                 speakers.changed=False
                                 reconciled=version
                                 return updates
@@ -1393,7 +1429,8 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                         await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed,
                                     name=name,captions=identify if track else None,
                                     boundary=speakers.boundary if track else None,on_exit=leave,screens=screens,
-                                    guidance=guidance,stage=stage,permitted=lambda:_access(service,invite.ticket)[0])
+                                    guidance=guidance,stage=stage,handoff=handoff,observe=observe,
+                                    permitted=lambda:_access(service,invite.ticket)[0])
                     finally:
                         floor.check_owner.pop(invite.ticket,None)
                         if stream:

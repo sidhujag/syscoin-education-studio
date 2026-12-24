@@ -123,9 +123,7 @@ class LiveScreen(IsolatedAsyncioTestCase):
             call=db.execute("SELECT status,usage_final,live_seconds FROM org_calls").fetchone()
             self.assertEqual(tuple(call),("ended",1,4))
             history=org_spoken.history(db,invite.actor,NOW+5)
-            self.assertEqual([(r["role"],r["text"]) for r in history if r["source"]=="Meet"],
-                             [("user","Can you see the slide?")] +
-                             ([("assistant","I see a grey slide.")] if audio_ms >= 550 else []))
+            self.assertFalse([r for r in history if r["source"]=="Meet"])
             self.assertEqual([(r["source"],r["text"]) for r in history if r["source"]!="Meet"],
                              [("Studio",MESSAGE)] if owner else [])
             self.assertFalse(org_spoken.history(db,"engineering",NOW+5))
@@ -133,6 +131,8 @@ class LiveScreen(IsolatedAsyncioTestCase):
             dump="\n".join(db.iterdump())
             self.assertNotIn(URL,dump)
             self.assertNotIn(PHOTO,dump)
+            self.assertNotIn("Can you see the slide?",dump)
+            self.assertNotIn("I see a grey slide.",dump)
             self.assertNotIn(grey().hex(),dump.lower())
 
     async def owner_request(self,swarm,live,speak):

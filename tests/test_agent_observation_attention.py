@@ -1,0 +1,360 @@
+"""Agent-chosen, exact local consideration through the ordinary reference worker."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_cloud, agent_inference, agent_initiative, agent_iterative, agent_messages, agent_models
+from studio.agent import Agent
+from tests import test_reference_events as fixture, test_peer_placement
+
+ROUTE="llama:attention"
+SECRET="Jasper observation 832 quartz was counted."
+
+
+class Attention(TestCase):
+    def setUp(self):
+        self.f=fixture.LocalObservations()
+        self.f.setUp()
+        self.addCleanup(self.f.doCleanups)
+        self.agent=self.f.agent
+        self.model=self.enterContext(patch.object(agent_models,"complete"))
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=ROUTE,private=True,calls=30,payer="own")
+        self.agent.prefer(ROUTE)
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
+                                    observation_sources=["studio_chat"]))
+
+    def wake(self,*,mail=False):
+        path=self.agent.path
+        class Fleet(agent_cloud.Fleet):
+            def slot(_,name): return path
+        return Fleet(None,None).tick(["worker"],peers={"worker":self.f.team.exchange},mail=mail)["worker"]
+
+    def catch(self):
+        return agent_messages.catch_up(self.agent,self.f.team.exchange)
+
+    def choice(self,action,text="Look at my local context later.",**fields):
+        return json.dumps(dict(action=action,text=text,next="keep",**fields)),(40,12)
+
+    def model_answer(self,route,prompt,**kw):
+        body=json.loads(prompt)
+        fields=kw["schema"]["properties"]
+        self.assertEqual(route,ROUTE)
+        if "local_observations" not in body:
+            self.assertNotIn(SECRET,prompt)
+            self.assertIn("local_attention",fields["action"]["enum"])
+            # Public initiative's schema and local ordinary Choice differ.
+            if "title" in fields:
+                return json.dumps(dict(action="local_attention",title="",text="")),(30,8)
+            return self.choice("local_attention")
+        self.assertNotIn("local_attention",fields["action"]["enum"])
+        self.assertEqual(fields["next"]["enum"],["keep"])
+        self.assertEqual(body["methods"],{})
+        return self.choice("answer","Local consideration complete.",consider=[
+            dict(id=i["id"],retain=i["id"]%2==0) for i in body["local_observations"]])
+
+    def test_active_team_worker_drains_full_replay_and_respects_privacy(self):
+        # The real default cap, not a monkeypatched toy limit. The server
+        # still owns the canonical feed, including items beyond local capacity.
+        room=self.f.room()
+        ids=[self.f.post(room,f"{SECRET} {i}") for i in range(260)]
+        while self.catch()=="more":
+            pass
+        self.assertTrue(self.agent.observations()["full"])
+        self.assertEqual(self.agent.observations()["pending"],256)
+        self.assertEqual(self.agent.observations()["acknowledged"],ids[255])
+        self.model.assert_not_called()
+        agent_initiative.volunteer(self.agent,operation="local-choice",objective=test_peer_placement.GOAL,
+            focus="Review active work.",calls=2,transport=self.f.team.exchange)
+        self.model.side_effect=self.model_answer
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.agent.observations()["pending"],256)
+        # A normal cold worker poll advances the same generated local goal;
+        # no separate consideration scheduler or public message was introduced.
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(self.agent.observations()["pending"],236)
+        self.assertEqual(self.catch(),"caught_up")
+        self.assertEqual(self.agent.observations()["pending"],240)
+        self.assertEqual(self.agent.observations()["acknowledged"],ids[-1])
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT count(*) FROM arrival_observations").fetchone()[0],260)
+            for item in ids[:20]:
+                payload,pending=db.execute("SELECT payload,pending FROM arrival_observations WHERE event=?",(item,)).fetchone()
+                self.assertEqual(pending,0)
+                self.assertEqual(payload is not None,item%2==0)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_goal_loops WHERE offer LIKE ?",("%"+SECRET+"%",)).fetchone())
+        self.assertFalse(any(SECRET in str(p) for p in self.f.team.sent if p["action"] in ("post","deliver","participation")))
+        with TemporaryDirectory() as folder:
+            archive=Path(folder)/"copy"
+            self.agent.export(archive)
+            self.assertNotIn(SECRET,archive.read_text())
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,2)
+
+    def test_ordinary_choice_recovery_does_not_apply_until_checkpoint(self):
+        ids=[self.f.dm(SECRET+f" {i}") for i in range(4)]
+        self.assertEqual(self.catch(),"caught_up")
+        self.model.side_effect=self.model_answer
+        goal=self.agent.goal("My own new private objective")
+        self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
+        # One attention goal created by the confirmed model's ordinary action.
+        with self.agent.store() as db:
+            attention,=db.execute("SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()
+        before=self.model.call_count
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Disk interrupted")):
+            with self.assertRaises(RuntimeError):
+                self.agent.run(goal=attention)
+        self.assertEqual(self.model.call_count,before+1)
+        self.assertEqual(self.agent.observations()["pending"],4)
+        # An explicit concurrent local discard is not resurrected or copied.
+        self.agent.consume_observations([ids[0]],retain=False)
+        self.assertEqual(Agent(self.agent.path).run(goal=attention)["state"],"completed")
+        self.assertEqual(self.model.call_count,before+1)
+        self.assertEqual(self.agent.observations()["pending"],0)
+        with self.agent.store() as db:
+            self.assertIsNone(db.execute("SELECT payload FROM arrival_observations WHERE event=?",(ids[0],)).fetchone()[0])
+        self.assertEqual(Agent(self.agent.path).run(goal=attention)["state"],"completed")
+        self.assertEqual(self.model.call_count,before+1)
+
+    def _defer_page(self,ids):
+        def decide(route,prompt,**kw):
+            packet=json.loads(prompt)
+            if "local_observations" in packet:
+                self.assertEqual([item["id"] for item in packet["local_observations"]],ids)
+                return self.choice("answer","Local consideration complete.",consider=[])
+            self.assertIn("local_attention",kw["schema"]["properties"]["action"]["enum"])
+            return self.choice("local_attention")
+        self.model.side_effect=decide
+        before=self.model.call_count
+        ordinary=self.agent.goal("Independent ordinary objective")
+        self.assertEqual(self.agent.run(goal=ordinary,steps=1)["state"],"ready")
+        with self.agent.store() as db:
+            goal,=db.execute("""SELECT g.id FROM goals g JOIN agent_goal_loops l ON g.id=l.goal
+                WHERE json_extract(config,'$.local_attention')=1 AND g.state=?""",(agent_iterative.READY,)).fetchone()
+        return goal,before
+
+    def test_new_observations_behind_deferred_page_are_independently_eligible(self):
+        # First page alone is considered and deliberately left pending.
+        ids=[self.f.dm(f"Observation {i}.") for i in range(20)]
+        self.assertEqual(self.catch(),"caught_up")
+        attention,before=self._defer_page(ids)
+        self.assertEqual(self.agent.run(goal=attention)["state"],"completed")
+        self.assertEqual(self.model.call_count,before+2)
+        self.assertEqual(self.agent.observations()["pending"],20)
+        # A cold worker can consider later distinct pages without repeating
+        # payment for the first unchanged page or deleting any deferred row.
+        extra=[self.f.dm(f"New observation {i}.") for i in range(22)]
+        self.assertEqual(self.catch(),"caught_up")
+        self.agent=Agent(self.agent.path)
+        attention,before=self._defer_page(extra[:20])
+        self.assertEqual(self.agent.run(goal=attention)["state"],"completed")
+        self.assertEqual(self.model.call_count,before+2)
+        self.agent=Agent(self.agent.path)
+        attention,before=self._defer_page(extra[20:])
+        self.assertEqual(self.agent.run(goal=attention)["state"],"completed")
+        self.assertEqual(self.model.call_count,before+2)
+        self.assertEqual(self.agent.observations()["pending"],42)
+        # No exact page has changed; another ordinary decision receives no
+        # repeated attention action, even after a process restart.
+        def answer(route,prompt,**kw):
+            self.assertNotIn("local_attention",kw["schema"]["properties"]["action"]["enum"])
+            self.assertNotIn("local_observations",json.loads(prompt))
+            return self.choice("answer","Ordinary objective completed.")
+        self.model.side_effect=answer
+        self.agent=Agent(self.agent.path)
+        before=self.model.call_count
+        ordinary=self.agent.goal("Different ordinary objective")
+        self.assertEqual(self.agent.run(goal=ordinary)["state"],"completed")
+        self.assertEqual(self.model.call_count,before+1)
+        self.assertEqual(self.agent.observations()["pending"],42)
+        self.assertEqual(self.agent.consume_observations([ids[0]])["pending"],41)
+
+    def test_selected_later_page_does_not_dispatch_changed_page(self):
+        ids=[self.f.dm(f"Observation {i}.") for i in range(20)]
+        self.catch()
+        attention,_=self._defer_page(ids)
+        self.assertEqual(self.agent.run(goal=attention)["state"],"completed")
+        later=[self.f.dm(f"Later observation {i}.") for i in range(3)]
+        self.catch()
+        goal,before=self._defer_page(later)
+        # Removing an earlier pending row changes deterministic pagination.
+        # This cannot substitute a different page for the queued later page.
+        self.agent.consume_observations([ids[0]])
+        self.assertEqual(Agent(self.agent.path).run(goal=goal)["state"],"help")
+        self.assertEqual(self.model.call_count,before+1)
+        self.assertEqual(self.agent.observations()["pending"],22)
+
+    def test_later_page_cannot_disclose_after_original_placement_leaves(self):
+        from studio import agent_arrival
+        ids=[self.f.dm(f"Observation {i}.") for i in range(20)]
+        self.catch()
+        attention,_=self._defer_page(ids)
+        self.assertEqual(self.agent.run(goal=attention)["state"],"completed")
+        later=self.f.dm("A later observation.")
+        self.catch()
+        goal,before=self._defer_page([later])
+        self.assertEqual(agent_arrival.call(self.agent,"leave",{},self.f.team.exchange)["state"],"left")
+        self.assertEqual(Agent(self.agent.path).run(goal=goal)["state"],"held")
+        self.assertEqual(self.model.call_count,before+1)
+
+    def test_unknown_later_page_remains_single_unresolved_allocation(self):
+        ids=[self.f.dm(f"Observation {i}.") for i in range(20)]
+        self.catch()
+        attention,_=self._defer_page(ids)
+        self.assertEqual(self.agent.run(goal=attention)["state"],"completed")
+        later=self.f.dm("A later observation.")
+        self.catch()
+        goal,before=self._defer_page([later])
+        self.model.side_effect=KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.agent.run(goal=goal)
+        self.assertEqual(Agent(self.agent.path).run(goal=goal)["state"],"unknown")
+        self.assertEqual(self.model.call_count,before+2)
+        self.f.dm("One more observation.")
+        self.catch()
+        def answer(route,prompt,**kw):
+            self.assertNotIn("local_attention",kw["schema"]["properties"]["action"]["enum"])
+            return self.choice("answer","Ordinary private decision.")
+        self.model.side_effect=answer
+        ordinary=self.agent.goal("Independent objective after lost provider")
+        self.assertEqual(self.agent.run(goal=ordinary)["state"],"completed")
+        self.assertEqual(self.model.call_count,before+3)
+        self.assertEqual(self.agent.observations()["pending"],22)
+
+    def test_changed_page_before_attention_dispatch_gets_no_paid_replacement(self):
+        original=self.f.dm(SECRET)
+        self.catch()
+        self.model.side_effect=self.model_answer
+        goal=self.agent.goal("Independent private work")
+        self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
+        with self.agent.store() as db:
+            old,=db.execute("SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()
+        self.agent.consume_observations([original],retain=False)
+        replacement=self.f.dm("A different observation.")
+        self.catch()
+        self.assertEqual(self.agent.run(goal=old)["state"],"help")
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.agent.observations()["pending"],1)
+        # The newer page can be chosen by another ordinary authorized
+        # decision, never by reusing the older goal's receipt or authority.
+        self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
+        with self.agent.store() as db:
+            new,=db.execute("SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1 AND goal!=?",(old,)).fetchone()
+        self.assertEqual(self.agent.run(goal=new)["state"],"completed")
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(self.agent.observations()["pending"],0)
+
+    def test_current_actionable_does_not_expand_full_replay_backlog(self):
+        # Three historical items occupy the normal cap. A new actionable
+        # private question can still be captured/answered without an extra
+        # model devoted to replay. Its exact signed settlement frees the reserve.
+        room=self.f.room()
+        for i in range(3): self.f.post(room,f"Earlier room photo note {i}")
+        with patch.object(agent_messages,"_OBSERVATION_BACKLOG",3):
+            self.catch()
+            self.assertEqual(self.agent.observations()["pending"],3)
+            events=[self.f.dm(f"New private question {i}?") for i in range(4)]
+            agent_messages.poll(self.agent,self.f.team.exchange,observe=True)
+            self.assertEqual(self.agent.observations()["pending"],4)
+            agent_messages.poll(self.agent,self.f.team.exchange,observe=True)
+            self.assertEqual(self.agent.observations()["pending"],4)
+            self.model.return_value=("Checked.",(20,5))
+            for i in range(4):
+                self.assertEqual(self.wake(mail=True),"completed")
+                self.assertEqual(self.agent.observations()["pending"],3)
+            self.assertEqual(self.model.call_count,4)
+            self.assertEqual(self.catch(),"full")
+            with self.agent.store() as db:
+                for key in events:
+                    row=db.execute("SELECT pending,payload FROM arrival_observations WHERE event=?",(key,)).fetchone()
+                    self.assertEqual(row["pending"],0)
+                    self.assertIsNotNone(row["payload"])
+
+    def test_no_inference_for_idle_observations_or_agent_decline(self):
+        self.f.dm(SECRET)
+        self.assertEqual(self.catch(),"caught_up")
+        self.assertEqual(self.wake(),"idle")
+        self.model.assert_not_called()
+        agent_initiative.volunteer(self.agent,operation="skip-attention",objective=test_peer_placement.GOAL,
+            focus="Review active work.",calls=2,transport=self.f.team.exchange)
+        self.model.return_value=(json.dumps(dict(action="skip",title="",text="")),(30,8))
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.agent.observations()["pending"],1)
+        self.assertEqual(self.model.call_count,1)
+        with self.agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM goals").fetchone())
+
+    def test_unknown_attention_receipt_has_no_disposition_or_automatic_retry(self):
+        self.f.dm(SECRET)
+        self.catch()
+        self.model.side_effect=self.model_answer
+        original=self.agent.goal("Independent private goal")
+        self.assertEqual(self.agent.run(goal=original,steps=1)["state"],"ready")
+        with self.agent.store() as db:
+            attention,=db.execute("SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()
+        self.model.side_effect=KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.agent.run(goal=attention)
+        self.assertEqual(Agent(self.agent.path).run(goal=attention)["state"],"unknown")
+        self.assertEqual(self.agent.observations()["pending"],1)
+        self.assertEqual(self.model.call_count,2)
+
+    def test_lost_signed_reply_receipt_considers_only_exact_original_once(self):
+        from studio import agent_arrival_mail
+        key=self.f.dm("Check this local question?")
+        self.catch()
+        self.model.return_value=("Checked.",(30,8))
+        def lost(packet):
+            result=self.f.team.exchange(packet)
+            if packet["action"]=="deliver":
+                raise OSError("Lost reply receipt")
+            return result
+        with self.assertRaises(OSError):
+            agent_arrival_mail.run_one(self.agent,lost,automatic=True)
+        self.assertEqual(self.agent.observations()["pending"],1)
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.wake(mail=True),"idle")
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.agent.observations()["pending"],0)
+        self.assertEqual(self.catch(),"caught_up")
+        self.assertEqual(self.agent.observations()["pending"],0)
+        with self.agent.store() as db:
+            original,=db.execute("SELECT payload FROM arrival_observations WHERE event=?",(key,)).fetchone()
+            self.assertIn("Check this local question",original)
+
+    def test_full_mixed_withheld_rows_have_safe_deliberate_disposition(self):
+        from studio import agent_observation_turn as attention
+        ids=[self.f.dm("password: a"),self.f.dm("api key: b"),self.f.dm("Ordinary observation")]
+        later=self.f.dm("Next message remains on Studio")
+        with patch.object(agent_messages,"_OBSERVATION_BACKLOG",3):
+            self.assertEqual(self.catch(),"full")
+            self.assertEqual(self.agent.observations()["acknowledged"],ids[-1])
+            self.model.side_effect=self.model_answer
+            original=self.agent.goal("Private work")
+            self.assertEqual(self.agent.run(goal=original,steps=1)["state"],"ready")
+            with self.agent.store() as db:
+                local,=db.execute("SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()
+            def decide(route,prompt,**kw):
+                page=json.loads(prompt)["local_observations"]
+                self.assertEqual(page[:2],[dict(id=k,withheld=True) for k in ids[:2]])
+                self.assertEqual(page[2]["text"],"Ordinary observation")
+                self.assertNotIn("password: a",prompt)
+                self.assertNotIn("api key: b",prompt)
+                return self.choice("answer","Local consideration complete.",consider=[
+                    dict(id=ids[0],retain=False),dict(id=ids[1],retain=True),dict(id=ids[2],retain=True)])
+            self.model.side_effect=decide
+            self.assertEqual(self.agent.run(goal=local)["state"],"completed")
+            self.assertEqual(self.agent.observations()["pending"],0)
+            self.assertEqual(self.catch(),"caught_up")
+            self.assertEqual(self.agent.observations()["acknowledged"],later)
+            with self.agent.store() as db:
+                self.assertIsNone(db.execute("SELECT payload FROM arrival_observations WHERE event=?",(ids[0],)).fetchone()[0])
+                self.assertIn("api key: b",db.execute("SELECT payload FROM arrival_observations WHERE event=?",(ids[1],)).fetchone()[0])
+        oversized=dict(id=100,kind="message",thread="dm",sender="owner",name="Owner",title="Large",text="A"*9000)
+        self.assertEqual(attention._body(oversized),dict(id=100,withheld=True))

@@ -251,7 +251,8 @@ class Push(TestCase):
             finally:
                 stop.set()
 
-        async def private(identity, profile, sdp, *, channel):
+        async def private(identity, profile, sdp, *, channel, worker_turn=None):
+            self.assertIsNone(worker_turn)  # Ordinary audio does not receive a rendered relay grant.
             async with channel as (receive, send):
                 greeting = await receive()
                 self.assertEqual(greeting["type"], "ready")

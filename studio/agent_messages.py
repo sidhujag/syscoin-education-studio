@@ -1,8 +1,13 @@
 """Signed mail. Store delivery pointers only, with no inference or automatic reply."""
-from . import agent_arrival
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+import json
+import re
+import time
+
+from . import agent_arrival, agent_store
 
 
-def poll(agent, transport, *, groups_after=None, media_previews=None):
+def poll(agent, transport, *, groups_after=None, media_previews=None, observe=False):
     """Save only the pointers needed to answer this signed delivery after restart."""
     data = {} if groups_after is None else {"groups_after": groups_after}
     if media_previews is not None:
@@ -15,6 +20,8 @@ def poll(agent, transport, *, groups_after=None, media_previews=None):
         if (link["id"], link["member"]) != (reply["id"], reply["member"]):
             raise ValueError("The placement changed. Check current messages.")
         _remember(db, link["reference"], reply["result"]["messages"])
+        if observe:
+            observe_inbox(agent,db,link,reply["result"])
     return reply
 
 
@@ -57,3 +64,327 @@ def post(agent, to, body, transport, *, operation, subject="", needs_reply=False
     """Start a private contact. Reuse operation on every retry of that message."""
     data = dict(to=to, body=body, operation=operation, subject=subject, needs_reply=needs_reply)
     return agent_arrival.call(agent, "post", data, transport)
+
+
+_EVENT_CURSOR = b"event-cursor-v1"
+_MAX_EVENT = 2**63-1
+
+
+def issue_event_cursor(signer, reference, member, after, through, items):
+    """A server-signed position, not a receipt of reading or answering."""
+    fields = dict(reference=reference, member=member, after=after, through=through,
+                  count=len(items), stamp=agent_store.digest(items))
+    signed = agent_arrival._signed(signer, _EVENT_CURSOR, fields)
+    return urlsafe_b64encode(agent_store.encode(signed).encode()).rstrip(b"=").decode("ascii")
+
+
+def event_cursor(cursor, workspace, reference, member):
+    if (not isinstance(cursor, str) or not 1 <= len(cursor) <= 2048
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", cursor)):
+        raise ValueError("Check the signed event cursor.")
+    try:
+        signed = json.loads(urlsafe_b64decode(cursor + "="*(-len(cursor)%4)))
+        fields = agent_arrival._verify(workspace, _EVENT_CURSOR, signed)
+        if (set(fields) != {"reference","member","after","through","count","stamp"}
+                or (fields["reference"],fields["member"]) != (reference,member)
+                or type(fields["after"]) is not int or type(fields["through"]) is not int
+                or not 0 <= fields["after"] <= fields["through"] <= _MAX_EVENT
+                or type(fields["count"]) is not int or not 0 <= fields["count"] <= 20
+                or (fields["after"] == fields["through"]) != (fields["count"] == 0)
+                or not agent_arrival._hex(fields["stamp"],64)):
+            raise ValueError()
+        return fields
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise ValueError("Check the signed event cursor.") from None
+
+
+def _acknowledged(db, workspace, reference):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_event_cursor'").fetchone():
+        row = db.execute("SELECT through FROM arrival_event_cursor WHERE workspace=? AND reference=?",
+                         (workspace,reference)).fetchone()
+        if row:
+            return row[0]
+    return 0
+
+
+def events(agent, transport, *, after=None, cursor=None, limit=20, before_dispatch=None):
+    """Fetch one page. Reading it never advances the durable local position."""
+    if (after is not None and (type(after) is not int or not 0 <= after <= _MAX_EVENT)
+            or after is not None and cursor is not None or type(limit) is not int or not 1 <= limit <= 20):
+        raise ValueError("Choose an event position and page size.")
+    client = agent_arrival.Connection(agent,transport,require_placement=True,before_dispatch=before_dispatch)
+    scope = (client.workspace, client.reference, client.member)
+    if cursor is not None:
+        start = event_cursor(cursor,*scope)["through"]
+        data = dict(cursor=cursor,limit=limit)
+    else:
+        with agent.store() as db:
+            client._guard(db)
+            start = _acknowledged(db,*scope[:2]) if after is None else after
+        data = dict(after=start,limit=limit)
+    page = client._exchange("events",data)
+    if (set(page)!={"events","cursor","more"} or not isinstance(page["events"],list)
+            or type(page["more"]) is not bool or len(page["events"])>limit):
+        raise ValueError("Check the signed event page.")
+    items = page["events"]
+    ids = [item.get("id") if isinstance(item,dict) else None for item in items]
+    if (any(type(i) is not int or not start<i<=_MAX_EVENT for i in ids)
+            or ids!=sorted(set(ids)) or page["more"] and not ids):
+        raise ValueError("Check the signed event order.")
+    pin = event_cursor(page["cursor"],*scope)
+    if (pin["after"]!=start or pin["through"]!=(ids[-1] if ids else start)
+            or pin["count"]!=len(items) or pin["stamp"]!=agent_store.digest(items)):
+        raise ValueError("Check the signed event page.")
+    return page
+
+
+def _acknowledge_events(db, cursor):
+    link = agent_arrival._link(db)
+    if not link or link["state"]!="placed" or not link["member"]:
+        raise ValueError("Check the current Studio placement.")
+    scope = link["workspace"],link["reference"]
+    pin = event_cursor(cursor,*scope,link["member"])
+    saved = _acknowledged(db,*scope)
+    if pin["through"]<=saved:
+        return saved
+    if pin["after"]!=saved:
+        raise ValueError("Acknowledge the preceding event page first.")
+    db.execute("""CREATE TABLE IF NOT EXISTS arrival_event_cursor(
+        workspace TEXT, reference TEXT, through INTEGER NOT NULL,
+        PRIMARY KEY(workspace,reference))""")
+    db.execute("""INSERT INTO arrival_event_cursor VALUES(?,?,?)
+        ON CONFLICT(workspace,reference) DO UPDATE SET through=excluded.through""",
+               (*scope,pin["through"]))
+    return pin["through"]
+
+
+def acknowledge_events(agent, cursor):
+    """Advance only a verified, contiguous locally processed page.
+
+    Call this after your application commits the events to its own store.
+    The SDK stores no event content and performs no semantic read/reply.
+    """
+    with agent.store(write=True) as db:
+        return _acknowledge_events(db,cursor)
+
+
+# Optional reference-worker delivery store. This is local received chat, not
+# personal insights, semantic read receipts, new prompts or shared archives.
+_OBSERVATION_BACKLOG = 256
+_OBSERVATION_PAGES = 3
+# One bounded extra slot lets a current actionable delivery finish even when
+# historical consideration is full. It is not a growing inbox bypass.
+_CURRENT_RESERVE = 1
+
+
+class BacklogFull(ValueError):
+    pass
+
+
+def _scope(db):
+    link=agent_arrival._link(db)
+    return (link["workspace"],link["reference"],link["member"]) if (
+        link and link["state"]=="placed" and link["member"]) else None
+
+
+def _active(db,agent,scope):
+    return (_scope(db)==scope and not db.execute("SELECT paused FROM person").fetchone()[0]
+            and (not (check:=getattr(agent.path,"_sponsored",None)) or check(db)))
+
+
+def _has_observations(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observations'").fetchone()
+
+
+def _pending(db,scope):
+    return db.execute("""SELECT count(*) FROM arrival_observations WHERE workspace=? AND reference=?
+        AND member=? AND pending=1""",scope).fetchone()[0] if scope and _has_observations(db) else 0
+
+
+def _store_observations(db,scope,items,*,replay=False):
+    if not items:
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS arrival_observations(
+        workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL, event INTEGER NOT NULL,
+        payload TEXT, observed INTEGER NOT NULL, pending INTEGER NOT NULL,
+        PRIMARY KEY(workspace,reference,member,event))""")
+    db.execute("""CREATE INDEX IF NOT EXISTS arrival_observations_pending ON arrival_observations
+        (workspace,reference,member,pending,event)""")
+    now=int(time.time())
+    pending=_pending(db,scope)
+    for item in items:
+        key=item["id"]
+        if type(key) is not int or not 0<key<=_MAX_EVENT:
+            raise ValueError("Check the local event observation.")
+        agent_store._check(item)
+        prior=db.execute("""SELECT payload,pending FROM arrival_observations WHERE workspace=? AND reference=?
+                            AND member=? AND event=?""",(*scope,key)).fetchone()
+        if prior:
+            if prior["payload"] is None:
+                continue  # The agent explicitly discarded this local copy.
+            old=json.loads(prior["payload"])
+            if any(old.get(k)!=item.get(k) for k in ("id","thread","sender","kind","text")):
+                raise ValueError("The original local message observation changed.")
+            if replay:
+                # Preserve any exact inbox context; fill in canonical event metadata.
+                merged=dict(old,**item)
+            else:
+                # An inbox has no original event time. Do not replace the
+                # canonical history title/name/time already observed.
+                merged=dict(old,**item)
+                if "at" in old:
+                    merged.update({k:old[k] for k in ("at","name","title")})
+            if merged!=old:
+                db.execute("""UPDATE arrival_observations SET payload=? WHERE workspace=? AND reference=?
+                    AND member=? AND event=?""",(agent_store.encode(merged),*scope,key))
+            continue
+        # An already confirmed own reply is evidence of consideration, not
+        # another unprocessed input just because the history feed sees it.
+        known=bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_receipts'").fetchone()
+            and db.execute("""SELECT 1 FROM arrival_observation_receipts WHERE workspace=? AND reference=?
+                AND member=? AND event=?""",(*scope,key)).fetchone() and item.get("sender")==scope[2])
+        cap=_OBSERVATION_BACKLOG+(0 if replay or not item.get("can_reply")
+                                  or item.get("manual_only") else _CURRENT_RESERVE)
+        if not known and pending>=cap:
+            if replay:
+                raise BacklogFull("Consider existing observations before advancing the replay cursor.")
+            continue  # The signed canonical inbox still contains this item.
+        db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+                   (*scope,key,agent_store.encode(item),now,int(not known)))
+        pending+=int(not known)
+
+
+def observe_inbox(agent,db,link,inbox):
+    """Retain only already-authorized current mail, before an optional reply.
+
+    Unlike the history feed, a current private DM can become intentionally
+    unavailable after its answer. Keep its original delivery in this slot.
+    """
+    scope=(link["workspace"],link["reference"],link["member"])
+    if not scope[2] or not _active(db,agent,scope):
+        return
+    actor=scope[2]
+    names={i["id"]:i["name"] for i in inbox.get("contacts",[])}
+    items=[]
+    for msg in inbox["messages"]:
+        kind,sender=msg["kind"],msg["sender"]
+        thread=("group:"+str(msg["group_id"]) if kind=="group" else "dm:"+actor
+                if sender=="owner" else "pair:"+":".join(sorted((actor,sender))))
+        item=dict(id=msg["id"],kind=kind,thread=thread,sender=sender,
+                  name="Owner" if sender=="owner" else names.get(sender,sender),
+                  title=msg["subject"],text=msg["body"])
+        # These are actor-scoped reply hints, not a copy of images or previews.
+        item.update({k:msg[k] for k in ("source","can_reply","role_brief","reply_to",
+                                       "manual_only","can_acknowledge","revision") if k in msg})
+        items.append(item)
+    _store_observations(db,scope,items)
+
+
+
+def captured(db,link,event,source):
+    """Automatic mail may act only on an already observed original delivery."""
+    return bool(_has_observations(db) and db.execute("""SELECT 1 FROM arrival_observations
+        WHERE workspace=? AND reference=? AND member=? AND event=? AND
+        (payload IS NULL OR json_extract(payload,'$.source')=?)""",
+        (link["workspace"],link["reference"],link["member"],event,source)).fetchone())
+
+
+def settle_observation(db,reference,event,source,reply=None):
+    """Commit only the exact signed original reply/read; retain its local copy."""
+    if (not (scope:=_scope(db)) or scope[1]!=reference or not _has_observations(db)
+            or not captured(db,dict(workspace=scope[0],reference=scope[1],member=scope[2]),event,source)):
+        return
+    db.execute("""UPDATE arrival_observations SET pending=0 WHERE workspace=? AND reference=?
+        AND member=? AND event=? AND json_extract(payload,'$.source')=?""",(*scope,event,source))
+    if reply and reply!=event:
+        db.execute("""CREATE TABLE IF NOT EXISTS arrival_observation_receipts(
+            workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL, event INTEGER NOT NULL,
+            PRIMARY KEY(workspace,reference,member,event))""")
+        db.execute("INSERT OR IGNORE INTO arrival_observation_receipts VALUES(?,?,?,?)",(*scope,reply))
+        db.execute("""UPDATE arrival_observations SET pending=0 WHERE workspace=? AND reference=?
+            AND member=? AND event=? AND json_extract(payload,'$.sender')=?""",(*scope,reply,scope[2]))
+
+def catch_up(agent,transport=None):
+    """Bound each automatic sweep; commit and advance the cursor together.
+
+    A full unprocessed replay backlog waits for the agent to consume it,
+    rather than dropping unseen events. Existing actionable inbox receipts
+    remain independently eligible; their original copy is saved on delivery.
+    """
+    with agent.store() as db:
+        scope=_scope(db)
+        if not scope or not _active(db,agent,scope):
+            return "off"
+        origin=agent_arrival._link(db)["origin"]
+    if transport is None:
+        if not origin:
+            return "off"
+        transport=agent_arrival.https(origin)
+    if origin!=getattr(transport,"studio_origin",""):
+        raise ValueError("Use the original Studio HTTPS origin.")
+    for _ in range(_OBSERVATION_PAGES):
+        with agent.store() as db:
+            if not _active(db,agent,scope):
+                return "off"
+            limit=min(20,_OBSERVATION_BACKLOG-_pending(db,scope))
+            if limit<=0:
+                return "full"
+        page=events(agent,transport,limit=limit,
+                    before_dispatch=lambda db:_active(db,agent,scope))
+        try:
+            with agent.store(write=True) as db:
+                if not _active(db,agent,scope):
+                    return "off"
+                pin=event_cursor(page["cursor"],*scope)
+                saved=_acknowledged(db,*scope[:2])
+                if pin["through"]>saved:
+                    if pin["after"]!=saved:
+                        raise ValueError("Check the preceding event page.")
+                    _store_observations(db,scope,page["events"],replay=True)
+                    _acknowledge_events(db,page["cursor"])
+        except BacklogFull:
+            # Another inbox may have filled available capacity. Roll back
+            # the entire page and keep its original signed cursor.
+            return "full"
+        if not page["more"]:
+            return "caught_up"
+    return "more"
+
+
+def observations(agent,*,after=0,limit=20,pending=True):
+    """Read this slot's own untrusted received chat. No provider call."""
+    if (type(after) is not int or not 0<=after<=_MAX_EVENT or type(limit) is not int
+            or not 1<=limit<=20 or type(pending) is not bool):
+        raise ValueError("Choose an observation position and count.")
+    with agent.store() as db:
+        scope=_scope(db)
+        count=_pending(db,scope)
+        result=dict(items=[],pending=count,full=count>=_OBSERVATION_BACKLOG,
+                    acknowledged=_acknowledged(db,*scope[:2]) if scope else 0)
+        if scope and _has_observations(db):
+            rows=db.execute("""SELECT payload,pending,observed FROM arrival_observations
+                WHERE workspace=? AND reference=? AND member=? AND event>? AND payload IS NOT NULL
+                AND (?=0 OR pending=1) ORDER BY event LIMIT ?""",(*scope,after,int(pending),limit))
+            for row in rows:
+                result["items"].append(dict(json.loads(row["payload"]),
+                                           pending=bool(row["pending"]),observed=row["observed"]))
+        return result
+
+
+def consume_observations(agent,ids,*,retain=True):
+    """Explicit local retention/pruning; does not acknowledge or answer Studio mail."""
+    if (not isinstance(ids,(list,tuple)) or not 1<=len(ids)<=_OBSERVATION_BACKLOG
+            or any(type(k) is not int or not 0<k<=_MAX_EVENT for k in ids)
+            or len(set(ids))!=len(ids) or type(retain) is not bool):
+        raise ValueError("Choose distinct local observation IDs.")
+    with agent.store(write=True) as db:
+        scope=_scope(db)
+        if not scope or not _has_observations(db):
+            raise ValueError("Open your current local observations.")
+        where="""workspace=? AND reference=? AND member=?
+                 AND event IN (SELECT value FROM json_each(?))"""
+        args=(*scope,agent_store.encode(ids))
+        if db.execute("SELECT count(*) FROM arrival_observations WHERE "+where,args).fetchone()[0]!=len(ids):
+            raise ValueError("Choose observations from this placement.")
+        db.execute("UPDATE arrival_observations SET pending=0"+("" if retain else ",payload=NULL")+" WHERE "+where,args)
+        return dict(pending=_pending(db,scope),retained=retain)

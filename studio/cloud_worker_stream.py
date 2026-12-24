@@ -159,8 +159,8 @@ async def _request(send, service, link, frame, last):
 async def _voice(service, link, router):
     from . import cloud_operator_live, cloud_ring
 
-    async def open_call(identity, profile, sdp):
-        return await cloud_operator_live._private(identity, profile, sdp, channel=router.open())
+    async def open_call(identity, profile, sdp, *, worker_turn=None):
+        return await cloud_operator_live._private(identity, profile, sdp, channel=router.open(),worker_turn=worker_turn)
 
     delay = 1
     while True:

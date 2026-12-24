@@ -144,7 +144,7 @@ class OfflineWorker(_Commands):
              patch.object(fleet, "tick", side_effect=lambda slots, **kw: {slots[0]: "idle"}) as tick:
             self.assertEqual(self.invoke(*names, *names), {"states": ["idle"] * 100})
             self.assertEqual(tick.call_count, 100)
-            tick.assert_called_with([names[-1]], steps=1, decide=False)
+            tick.assert_called_with([names[-1]], steps=None, decide=False)
 
     def test_deployment_close_failure_keeps_prior_status_without_diagnostics(self):
         @contextmanager

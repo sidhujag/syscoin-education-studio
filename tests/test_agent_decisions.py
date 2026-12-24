@@ -48,6 +48,93 @@ class Decisions(TestCase):
     def decide(self, goal, **kw):
         return decisions.decide(self.a, goal, route=LLAMA, **kw)
 
+    def test_scheduled_decision_uses_ordinary_prompt_for_pinned_context(self):
+        self.grant(payer="personal", calls=2)
+        self.a.prefer(LLAMA, effort="low")
+        selected = self.a.remember("Inspect the upload first.")
+        self.a.remember("Unrelated private note.")
+        for context, notes in (("minimal", []), ("private", [selected])):
+            goal = self.a.goal(OBJECTIVE, text=LOG, context=context, memories=notes)
+            with patch.object(agent_models, "complete", return_value=("stdio", (10, 4))) as model:
+                result = Agent(self.a.path).run(decide=True)
+                self.assertEqual((result["state"], result["goal"]), ("completed", goal))
+                self.assertEqual(self.a.run()["state"], "idle")
+                self.assertEqual(Agent(self.a.path).run(goal=goal, decide=True), result)
+            model.assert_called_once()
+            route, prompt = model.call_args.args
+            self.assertEqual((route, model.call_args.kwargs["effort"]), (LLAMA, "low"))
+            self.assertIsNone(model.call_args.kwargs["schema"])
+            self.assertEqual("Inspect the upload first." in prompt, bool(notes))
+            self.assertNotIn("Unrelated private note.", prompt)
+            with self.a.store() as db:
+                run = db.execute("SELECT payer,scope FROM agent_model_runs WHERE usage_ref=?",
+                                 (result["receipt"]["usage_ref"],)).fetchone()
+                self.assertEqual(tuple(run), ("personal", context))
+        self.a.goal("Another build", text=LOG, context="minimal")
+        self.assertEqual(self.a.run(decide=True)["state"], "held")
+        self.llama.request.assert_not_called()
+
+    def test_ordinary_preference_needs_its_original_permission(self):
+        self.grant(private=False)
+        self.a.prefer(LLAMA)
+        self.a.goal(OBJECTIVE, memories=[self.a.remember("Private build error.")])
+        self.assertEqual(self.a.run(decide=True)["state"], "held")
+        self.llama.request.assert_not_called()
+        goal = self.a.goal(OBJECTIVE, text=LOG, context="minimal")
+        self.llama.getresponse.side_effect = TimeoutError("late")
+        result = self.a.run(decide=True)
+        self.assertEqual(result["state"], "unknown")
+        reopened = Agent(self.a.path)
+        self.assertEqual(reopened.run(decide=True)["state"], "idle")
+        retry = reopened.run(goal=goal, decide=True)
+        self.assertEqual((retry["state"], retry["request_id"]), ("unknown", result["request_id"]))
+        self.llama.request.assert_called_once()
+
+    def test_decision_override_does_not_authorize_a_notebook_prompt(self):
+        self.a.prefer(LLAMA)
+        goal = self.a.goal(OBJECTIVE, text=LOG, memories=[self.a.remember("Selected note.")])
+        result = self.a.run(decide=True, route=LLAMA)
+        self.assertEqual(result["state"], "held")
+        self.assertIn(f"run --goal {goal}", result["reason"])
+        self.assertEqual(Agent(self.a.path).run(decide=True)["state"], "idle")
+        self.assertEqual(self.a.run(goal=goal, decide=True)["state"], "held")
+        self.llama.request.assert_not_called()
+
+    def test_separate_decision_respects_the_same_context_boundary(self):
+        self.a.memory(enabled=True, profile="Unrelated personal profile.")
+        self.a.prefer(LLAMA)
+        selected = self.a.remember("Selected note.")
+        for options in (dict(context="minimal"), dict(memories=[selected])):
+            goal = self.a.goal(OBJECTIVE, text=LOG, **options)
+            with patch.object(agent_models, "complete", return_value=("stdio", (10, 4))) as model:
+                held = self.decide(goal)
+                self.assertEqual(held["state"], "held")
+                self.assertIn(f"run --goal {goal}", held["reason"])
+                model.assert_not_called()
+                # The separate decision API does not change the queue; an
+                # ordinary automatic run still honors the original context.
+                result = self.a.run(decide=True)
+                self.assertEqual((result["state"], result["goal"]), ("completed", goal))
+                model.assert_called_once()
+                self.assertNotIn("Unrelated personal profile.", str(model.call_args))
+                self.assertEqual("Selected note." in model.call_args.args[1], "memories" in options)
+
+    def test_automatic_fallback_does_not_resume_a_new_hold(self):
+        self.a.prefer(LLAMA)
+        goal = self.a.goal(OBJECTIVE, text=LOG, context="minimal")
+        ordinary = decisions.agent_local.run
+
+        def changed(*args, **kwargs):
+            with self.a.store(write=True) as db:
+                db.execute("UPDATE goals SET state='held',reason='Review first.' WHERE id=?", (goal,))
+            return ordinary(*args, **kwargs)
+
+        with patch.object(decisions.agent_local, "run", side_effect=changed), \
+                patch.object(agent_models, "complete") as model:
+            self.assertEqual(self.a.run(decide=True)["state"], "held")
+            model.assert_not_called()
+        self.assertEqual(self.a.run(decide=True)["state"], "idle")
+
     @ENGINE
     def test_choose_verbatim_input_and_restore_without_a_second_decision(self):
         from studio import source_ref

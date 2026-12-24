@@ -103,6 +103,24 @@ class Export(TestCase):
         self.command(*agent, "memory", "--disable")
         self.command(*agent, "reflections")
 
+    def test_appearance_sdk_does_not_load_reference_worker(self):
+        deps = [p for p in sys.path if p and not (Path(p) / "studio").exists()]
+        self.command(sys.executable, "-IB", "-c", dedent("""
+            import sys
+            from pathlib import Path
+            sys.path.insert(0, str(Path.cwd()))
+            sys.path.extend(sys.argv[1:])
+            from studio import sdk
+            client = sdk.Client.create(Path('independent.db'), None)
+            api = client.appearances
+            assert api.agent is client
+            forbidden = {'studio.' + name for name in (
+                'agent', 'agent_decisions', 'agent_local', 'agent_inference',
+                'agent_models', 'agent_wasm', 'agent_placement', 'agent_memory')}
+            assert not forbidden.intersection(sys.modules)
+            assert not any(name.startswith(('studio.org_', 'studio.cloud')) for name in sys.modules)
+        """), *deps)
+
     def test_import_all_and_poll_in_isolation(self):
         # Preserve installed extras such as cryptography while keeping this checkout off sys.path.
         deps = [p for p in sys.path if p and not (Path(p) / "studio").exists()]

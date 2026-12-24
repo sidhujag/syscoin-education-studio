@@ -123,7 +123,312 @@ class Personal(TestCase):
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(set(self.wire()[1]),{"accept_1","decline_1","skip"})
         self.assertNotIn("indigo",str(self.wire()).lower())
-        self.verify_pair(2,public=False)
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn("submit_1",self.wire()[1])
+        self.verify_pair(3,public=False)
+
+    def test_team_acceptance_and_revision_each_get_one_isolated_turn(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve(calls=5)
+        self.answer(decision("accept","I can check the print run."))
+        def lost(packet):
+            reply = self.w.transport(packet)
+            if packet["data"]["action"]=="task":
+                raise TimeoutError
+            return reply
+        self.assertEqual(self.wake(transport=lost),"check slot")
+        self.assertEqual(self.wake(),"ready")
+        self.assertNotIn("indigo",str(self.wire()))
+        self.note()
+        page = self.b.sync()
+        team = next(r for r in page["records"] if r["id"]==1)
+        for field in ("accepted_id","assignment_note","previous_submission"):
+            self.assertNotIn(field,team["task"]["commitments"][0])
+        self.b.task(1,"volunteer",operation="peer",grant=page["grant"],
+                    stamp=team["task"]["stamp"],body="An unrelated commitment.")
+        self.answer(decision("submit","Both sample profiles passed."))
+        self.assertEqual(self.wake(),"ready")
+        card, actions = self.wire()
+        self.assertEqual(set(actions),{"submit_1","update_1","decline_1","skip"})
+        self.assertTrue(card["team_only"])
+        self.assertIn("indigo",str(card))
+        self.assertEqual(card["records"][0]["task"]["assignment_note"],"Can you try an ochre example?")
+        for text in ("unrelated",personal.FOCUS,"stamp","services","onboarding_context"):
+            self.assertNotIn(text,str(card))
+        self.manage(1,"changes",self.w.members[0])
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        revision, choices = self.wire()
+        self.assertIn("Compare both build profiles.",str(revision))
+        self.assertIn("submit_1",choices)
+        self.assertEqual(revision["records"][0]["task"]["previous_submission"],
+                         dict(body="Both sample profiles passed.",truncated=False))
+        self.assertEqual(revision["records"][0]["task"]["assignment_note"],
+                         "Can you try an ochre example?")
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn("An unrelated change.",str(self.wire()[0]))
+        self.assertNotIn("indigo",str(self.wire()))
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.status()["calls"],4)
+        self.assertEqual(self.local.request.call_count,4)
+
+    def test_concurrent_team_commitments_do_not_lose_assignment_or_revision(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve(calls=5)
+        self.answer(decision("accept","I can compare the profiles."))
+        self.assertEqual(self.wake(),"ready")
+
+        def peer(step, body):
+            before = self.history()["task"]
+            page = self.b.sync()
+            team = next(r for r in page["records"] if r["id"]==1)
+            self.b.task(1,step,operation="peer-"+step,grant=page["grant"],
+                        stamp=team["task"]["stamp"],body=body)
+            after = self.history()["task"]
+            self.assertNotEqual(before["stamp"],after["stamp"])
+            self.assertEqual(before["assignment_stamp"],after["assignment_stamp"])
+
+        # A peer update during the model reply changes the normal board stamp.
+        # Lose the submit acknowledgement after the server has committed it.
+        self.answer(decision("submit","Both profiles passed."),
+                    during=lambda:peer("volunteer","An unrelated commitment."))
+        sends = []
+        def lost_commit(packet):
+            reply = self.w.transport(packet)
+            if packet["data"]["action"]=="task":
+                sends.append(packet["data"]["operation"])
+                raise TimeoutError
+            return reply
+        self.assertEqual(self.wake(transport=lost_commit),"check slot")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(len(sends),1)
+        self.assertEqual(self.status()["last"],"posted")
+        self.assertEqual(self.local.request.call_count,2)
+        self.assertEqual(self.history()["task"]["state"],"submitted")
+
+        self.manage(1,"changes",self.w.members[0])
+        self.answer(decision("submit","Confirmed both profiles after revision."))
+        # Change another commitment even after the assignee's last read.
+        # Lose the first revised write before it reaches the server.
+        attempts = []
+        def lost_write(packet):
+            if packet["data"]["action"]=="task":
+                attempts.append(packet["data"]["operation"])
+                if len(attempts)==1:
+                    peer("update","Still comparing the unrelated logs.")
+                    raise TimeoutError
+            return self.w.transport(packet)
+        self.assertEqual(self.wake(transport=lost_write),"check slot")
+        self.assertEqual(self.wake(transport=lost_write),"ready")
+        self.assertEqual(len(attempts),2)
+        self.assertEqual(attempts[0],attempts[1])
+        self.assertEqual(self.status()["last"],"posted")
+        own = next(c for c in self.history()["task"]["commitments"] if c["member"]==self.w.members[0])
+        self.assertEqual(own["body"],"Confirmed both profiles after revision.")
+        self.assertEqual([e["step"] for e in self.history()["events"]
+                          if e["actor"]==self.w.members[0]].count("submit"),2)
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,3)
+
+    def test_team_assignment_stamp_does_not_authorize_transfer_or_stale_work(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve(calls=5)
+        self.answer(decision("accept","I can compare the profiles."))
+        self.assertEqual(self.wake(),"ready")
+        before = self.history()["task"]
+        page = self.a.sync()
+        with self.assertRaises(records.HTTPStatusError) as rejected:
+            self.a.task(1,"transfer",member=self.w.members[1],operation="narrow-transfer",
+                        grant=page["grant"],stamp=before["assignment_stamp"],body="Not a self action.")
+        self.assertEqual(rejected.exception.response.status_code,409)
+        def moved():
+            for client,step,member in ((self.a,"transfer",self.w.members[1]),(self.b,"accept","")):
+                current = client.sync()
+                client.task(1,step,member=member,operation="during-"+step,grant=current["grant"],
+                            stamp=current["records"][0]["task"]["stamp"],body="Change of plans.")
+        self.answer(decision("submit","This old assignee cannot submit."),during=moved)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["last"],"stale")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,2)
+        self.assertNotIn("submit",self.history()["task"]["offers"])
+        page = self.a.sync()
+        with self.assertRaises(records.HTTPStatusError) as rejected:
+            self.a.task(1,"submit",operation="retired-stamp",grant=page["grant"],
+                        stamp=before["assignment_stamp"],body="Stale assignment.")
+        self.assertEqual(rejected.exception.response.status_code,409)
+        self.assertFalse(any(e["step"]=="submit" for e in self.history()["events"]))
+
+    def test_declined_team_transfer_restores_the_unsettled_assignment(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve(calls=5)
+        self.answer(decision("accept","I can compare the profiles."))
+        self.assertEqual(self.wake(),"ready")
+        page = self.a.sync()
+        self.a.task(1,"transfer",member=self.w.members[1],operation="transfer",
+                    grant=page["grant"],stamp=page["records"][0]["task"]["stamp"],body="Can you take this?")
+        self.assertEqual(self.wake(),"waiting")
+        self.local.request.assert_called_once()
+        page = self.b.sync()
+        self.b.task(1,"decline",operation="decline",grant=page["grant"],
+                    stamp=page["records"][0]["task"]["stamp"],body="I am unavailable.")
+        self.answer(decision("submit","Both profiles passed."))
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["last"],"posted")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,2)
+
+    def test_stale_team_decision_can_resume_after_suspension_without_duplicate_post(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve(calls=5)
+        self.answer(decision("accept","I can compare the profiles."))
+        self.assertEqual(self.wake(),"ready")
+        self.answer(decision("submit","This reply became stale."),during=lambda:self.manage(1,"duplicate"))
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["last"],"stale")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,2)
+        self.manage(1,"useful")
+        self.answer(decision("submit","Both profiles passed on the reopened task."))
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["last"],"posted")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,3)
+        submitted = [e for e in self.history()["events"] if e["step"]=="submit"]
+        self.assertEqual([e["body"] for e in submitted],["Both profiles passed on the reopened task."])
+
+    def test_stale_unacknowledged_team_write_reconciles_before_reopening(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve(calls=5)
+        self.answer(decision("accept","I can compare the profiles."))
+        self.assertEqual(self.wake(),"ready")
+        self.answer(decision("submit","This unacknowledged reply became stale."))
+        packets = []
+        def lost(packet):
+            if packet["data"]["action"]=="task":
+                packets.append(packet)
+                raise TimeoutError
+            return self.w.transport(packet)
+        self.assertEqual(self.wake(transport=lost),"check slot")
+        self.assertEqual(self.status()["receipt"],"completed")
+        self.manage(1,"duplicate")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["last"],"stale")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,2)
+        self.manage(1,"useful")
+        # The signed no-commit receipt advanced the application's serial,
+        # so even a delayed copy of the original write cannot now take effect.
+        with self.assertRaises(records.HTTPStatusError):
+            self.w.transport(packets[0])
+        self.answer(decision("submit","New decision on the reopened task."))
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,3)
+        submitted = [e for e in self.history()["events"] if e["step"]=="submit"]
+        self.assertEqual([e["body"] for e in submitted],["New decision on the reopened task."])
+
+    def test_team_revision_after_replaced_contribution_keeps_the_latest_result(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve(calls=4)
+        self.answer(decision("accept","I can read the logs."))
+        self.assertEqual(self.wake(),"ready")
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        grant = self.a.sync()["grant"]
+        first = self.a.publish(dict(records.recipe(1),body="Obsolete result."),
+                               grant=grant,operation="first-result")["id"]
+        latest = "New evidence: " + "corroborated detail. "*24
+        self.a.publish(dict(records.recipe(1,replaces=first),body=latest),
+                       grant=grant,operation="replacement-result")
+        self.manage(1,"changes",self.w.members[0])
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        packet, choices = self.wire()
+        self.assertTrue(packet["team_only"])
+        self.assertIn("submit_1",choices)
+        self.assertEqual(packet["records"][0]["task"]["previous_submission"],
+                         dict(body=latest[:300],truncated=True))
+        self.assertEqual(packet["records"][0]["task"]["assignment_note"],
+                         "Can you try an ochre example?")
+        self.assertNotIn("Obsolete result",str(packet))
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,3)
+
+    def test_team_transfer_cancels_the_original_followup(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve()
+        self.answer(decision("accept","I can check it."))
+        self.assertEqual(self.wake(),"ready")
+        for client,step,member in ((self.a,"transfer",self.w.members[1]),(self.b,"accept","")):
+            page = client.sync()
+            client.task(1,step,member=member,operation=step,grant=page["grant"],
+                        stamp=page["records"][0]["task"]["stamp"],body="Change of plans.")
+            self.assertEqual(self.wake(),"waiting")
+        self.local.request.assert_called_once()
+
+    def test_automatic_team_work_requires_the_original_participation_approval(self):
+        self.grant()
+        with self.w.db(write=True) as db:
+            org_shared_work.change(db,self.w.now,self.w.goal,True)
+        self.invite(private=True)
+        def wake(limit):
+            return self.w.fleet(0).tick(["worker"],peers={"worker":self.w.transport},
+                                       participate=limit)["worker"]
+        self.answer(decision("accept","I can compare the profiles."))
+        self.assertEqual(wake(2),"ready")
+        self.assertNotIn("indigo",str(self.wire()))
+        self.assertEqual(wake(0),"idle")
+        self.assertEqual(wake(3),"held")
+        self.local.request.assert_called_once()
+        self.answer(decision("submit","Both profiles passed."))
+        self.assertEqual(wake(2),"completed")
+        self.assertIn("indigo",str(self.wire()))
+        self.assertEqual(self.history()["task"]["state"],"submitted")
+        self.manage(1,"changes",self.w.members[0])
+        self.assertEqual(wake(2),"idle")
+        self.assertEqual(self.local.request.call_count,2)
+
+    def test_renewing_an_older_approval_keeps_team_text_out(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve()
+        with self.w.reopen(0).store(write=True) as db:
+            db.execute("UPDATE peer_initiative SET approval=json_remove(approval,'$.team_tasks')")
+        self.approve(calls=None)
+        self.answer(decision("accept","I can check this."))
+        self.assertEqual(self.wake(),"ready")
+        self.assertNotIn("indigo",str(self.wire()))
+        self.assertEqual(self.wake(),"waiting")
+        self.local.request.assert_called_once()
+
+    def test_older_pending_invitation_keeps_its_original_stamp(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve()
+        with self.w.reopen(0).store(write=True) as db:
+            db.execute("UPDATE peer_initiative SET approval=json_remove(approval,'$.team_tasks')")
+        with patch.object(ai,"infer",side_effect=OSError):
+            self.assertEqual(self.wake(),"check slot")
+        original = self.history()["task"]["stamp"]
+        with self.w.reopen(0).store() as db:
+            run = json.loads(db.execute("SELECT run FROM peer_initiative").fetchone()[0])
+        self.assertEqual(run["stamps"]["1"],original)
+        self.assertNotIn("assignment",run["stamps"])
+        self.answer(decision("accept","I can compare the profiles."))
+        self.assertEqual(self.wake(),"ready")
+        self.assertNotIn("indigo",str(self.wire()))
+        self.assertEqual(self.wake(),"waiting")
+        self.local.request.assert_called_once()
 
     def test_suspended_revision_is_offered_once_when_actionable(self):
         self.need()
@@ -643,6 +948,41 @@ class Hosted(TestCase):
         self.assertIn(secret,str(packet["peer_board"]))
         self.assertEqual(len(self.board()),1)
         self.assertEqual(self.f.one("SELECT count(*) FROM org_events WHERE title='Peer post held'")[0],1)
+
+    def test_accepted_work_history_is_not_a_mixed_hosted_prompt(self):
+        self.post("rpc", records.need(audience="team"))
+        actor = "engineering-tools"
+        note = "Private amber sample needs a second comparison."
+        submission = "Two sapphire markers were absent from the trace."
+        revision = "Private violet fixtures need another version."
+        def direct(who, action, body, member=""):
+            with org_store.database(self.f.path, write=True) as db:
+                page = org_peers.summary(db, who, self.f.now)
+                task = next(r["task"] for r in page["records"] if r["id"] == 1)
+                org_peers.task(db, who, self.f.now, page["grant"], action, 1, action,
+                               task["stamp"], body, member)
+        def mine():
+            with org_store.database(self.f.path) as db:
+                task = org_peers.summary(db, actor, self.f.now)["records"][0]["task"]
+                return next(c for c in task["commitments"] if c["member"] == actor)
+
+        direct("engineering", "offer", note, actor)
+        direct(actor, "accept", "I can check the sample.")
+        self.assertEqual(mine()["assignment_note"], note)
+        prompt = self.ordinary(actor)["peer_board"]
+        self.assertNotIn(note, str(prompt))
+        self.assertNotIn("accepted_id", str(prompt))
+        self.assertNotIn("assignment_note", str(prompt))
+        direct(actor, "submit", submission)
+        direct("engineering", "changes", revision, actor)
+        self.assertEqual(mine()["previous_submission"]["body"], submission)
+        prompt = self.ordinary(actor, peer=dict(hosted.NEED, body=revision))["peer_board"]
+        self.assertIn(revision, str(prompt))
+        self.assertNotIn(note, str(prompt))
+        self.assertNotIn(submission, str(prompt))
+        self.assertNotIn("previous_submission", str(prompt))
+        self.assertEqual(len(self.board()), 1)  # Existing private-copy guard still applies.
+        self.assertEqual(self.f.one("SELECT count(*) FROM org_events WHERE title='Peer post held'")[0], 1)
 
     def test_oversight_can_ask_the_author_but_cannot_contribute_or_relay(self):
         self.post("rpc",records.need(audience="team"))

@@ -4,6 +4,7 @@ Models and their tools have no access to the store, keys or secret reader.
 """
 import base64
 from contextlib import contextmanager
+from functools import partial
 from hmac import compare_digest
 import os
 import re
@@ -11,6 +12,121 @@ import sqlite3
 
 from .agent_postgres import Postgres, StoreError
 from .agent_store import identifier
+
+
+# Bound completed mail turns, not elapsed time or attempts at an unfinished reply.
+_MAIL_BURST = 3
+_WORK = ("peer", "placement", "initiative")
+
+
+def _cursor(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_poll'").fetchone():
+        row = db.execute("SELECT replies,first,peer_due FROM agent_poll").fetchone()
+        if row:
+            return tuple(row)
+    return 0, 0, False
+
+
+def _observe_mail(agent, transport):
+    # This read-only catch-up is independent of a model turn. A failed
+    # connection or unavailable older server cannot starve ordinary mail.
+    from . import agent_messages
+    try:
+        return agent_messages.catch_up(agent,transport)
+    except Exception:
+        return "waiting"
+
+
+def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation):
+    """Choose the order of existing checks. Only an unused turn can pass to another lane."""
+    from . import agent_peer_work, agent_placement, agent_initiative
+    replies, first, peer_due = cursor
+    work = _WORK[first:] + _WORK[:first] if area != "chat" else ()
+    due = bool(work and replies >= _MAIL_BURST)
+    inbox = ("mail",) if mail else ()
+    order = work + inbox if due else inbox + work
+    if due:
+        replies = 0
+    # A work hint can give away a work-capable turn before the private peer
+    # study gets a chance. Repay that missed check on the next scheduled
+    # poll available for Studio work. Hints never run personal studies.
+    repay_peer = area == "poll" and peer_due
+    if repay_peer:
+        order = ("peer",) + tuple(lane for lane in order if lane != "peer")
+    standby = "idle"
+    try:
+        for lane in order:
+            if lane == "mail":
+                # Count finished answers, including multi-step ones. A chat-only
+                # hint cannot spend the next work-capable turn. Preserve the
+                # due turn across a definite next step, but keep uncertain
+                # replies in front until their receipt is reconciled.
+                prior, replies = replies, min(replies, _MAIL_BURST - 1)
+                state = mail()
+                if state in ("answered", "completed"):
+                    replies = min(_MAIL_BURST, prior + 1)
+                elif state == "ready":
+                    replies = prior
+                elif state in ("idle", "inactive", "confirmed_wait"):
+                    replies = 0 if work else prior
+                    if state != "idle":
+                        standby = "held" if state == "inactive" else "waiting"
+                    continue
+            elif lane == "peer":
+                if area != "poll":
+                    peer_due = True
+                    continue
+                peer_due = False
+                state = agent_peer_work.advance(agent, transport=transport, distinguish_wait=True)
+                if state == "waiting":  # Receipt check. A fresh wait decision returns "waited".
+                    if standby == "idle":
+                        standby = state
+                    continue
+            elif lane == "placement":
+                from . import agent_anam_provision
+                state=agent_anam_provision.coordinator(agent,transport,distinguish_wait=True)
+                if state=="confirmed_wait":
+                    # A pending receipt is not a new paid operation. Keep
+                    # waiting visible without reserving this work lane.
+                    if standby=="idle":
+                        standby="waiting"
+                    state="idle"
+                if state=="idle":
+                    state = agent_placement.idle(agent, transport=transport, distinguish_wait=True)
+                if state == "confirmed_wait":
+                    if standby == "idle":
+                        standby = "waiting"
+                    continue
+            else:
+                state = agent_initiative.idle(agent, transport=transport, distinguish_wait=True, **participation)
+                if state == "confirmed_wait":  # No new board decision was reserved.
+                    if standby == "idle":
+                        standby = "waiting"
+                    continue
+            if state != "idle":
+                if lane != "mail":
+                    replies = 0
+                    # An owed check is not a new round-robin selection.
+                    if not (lane == "peer" and repay_peer and first != 0):
+                        first = (_WORK.index(lane) + 1) % len(_WORK)
+                return "waiting" if state == "waited" else state
+        return standby
+    except Exception:
+        # A failed work check may have sent a request. Never pass that turn
+        # elsewhere, but rotate the next work turn so a persistent error in
+        # one lane cannot prevent the other lanes from being checked.
+        if lane in work:
+            replies = 0
+            if not (lane == "peer" and repay_peer and first != 0):
+                first = (_WORK.index(lane) + 1) % len(_WORK)
+        raise
+    finally:
+        if (replies, first, peer_due) != cursor:
+            with agent.store(write=True) as db:
+                db.execute("""CREATE TABLE IF NOT EXISTS agent_poll(
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), replies INTEGER, first INTEGER,
+                    peer_due INTEGER NOT NULL CHECK(peer_due IN (0,1)))""")
+                db.execute("INSERT OR REPLACE INTO agent_poll VALUES(1,?,?,?)", (replies, first, peer_due))
 
 
 class Fleet:
@@ -22,16 +138,17 @@ class Fleet:
     def slot(self, name):
         return Postgres(self._pool, name, self._key)
 
-    def tick(self, slots, *, steps=1, decide=False, studios=None, peers=None, mail=False, mail_tools=False,
+    def tick(self, slots, *, steps=None, decide=False, studios=None, peers=None, mail=False, mail_tools=False,
              participate=0, allow_paid_participation=False, oversee_participation=False,
              resources=False, owner_resources=False, apps=False, mail_policy=None, _sponsored=None):
-        """Advance personal work, optional Studio mail, then approved idle work."""
+        """Advance personal work, then take one eligible Studio turn when idle."""
         from .agent import Agent
+        from . import agent_activity
         from .client_connector import Unavailable
         names = list(dict.fromkeys(slots))
         if not names or len(names) > 100 or not all(identifier(name) for name in names):
             raise ValueError("Choose one to 100 agent slots.")
-        if type(steps) is not int or not 1 <= steps <= 16:
+        if steps is not None and (type(steps) is not int or not 1 <= steps <= 16):
             raise ValueError("Choose one to 16 steps per agent.")
         if type(decide) is not bool:
             raise ValueError("Choose whether to use personal decisions.")
@@ -50,6 +167,7 @@ class Fleet:
             raise ValueError("Supply personal peer transports only for the requested slots.")
         result = {}
         for name in names:
+            activity = None
             try:
                 agent = Agent(self.slot(name))
                 with agent.store() as db:
@@ -59,8 +177,10 @@ class Fleet:
                         if not _sponsored(db):
                             raise ValueError("Check the original worker placement.")
                         agent.path._sponsored = _sponsored
+                    cursor = _cursor(db)
                     tables = {r[0] for r in db.execute(
                         "SELECT name FROM sqlite_master WHERE name IN ('agent_sandboxes','agent_live_calls')")}
+                activity = agent_activity.begin(agent, (peers or {}).get(name))
                 if "agent_sandboxes" in tables:
                     # Terminal receipts remain due even after a pause or disconnection.
                     from . import agent_managed
@@ -79,9 +199,16 @@ class Fleet:
                         # A pinned shared step must still pass its version and
                         # permission checks. Unrelated local work can continue.
                         agent.disconnect()
+                transport = (peers or {}).get(name)
                 result[name] = agent.run(steps=steps, decide=decide).get("state", "idle")
-                standby = None
-                if (mail or mail_tools) and result[name]=="idle":
+                # The shared feed is optional. Complete local work first,
+                # even if Studio is offline, then catch up between turns.
+                if mail or mail_tools:
+                    _observe_mail(agent,transport)
+                if result[name] != "idle":
+                    continue
+                answer = None
+                if mail or mail_tools:
                     from . import agent_arrival_mail
                     options = {"mail_policy": mail_policy} if mail_policy is not None else {}
                     if decide:
@@ -90,27 +217,11 @@ class Fleet:
                         options["apps"] = True
                     if resources or owner_resources:
                         options["resources"] = True
-                    result[name] = agent_arrival_mail.idle(agent,transport=(peers or {}).get(name),
-                                                           mail_tools=mail_tools, distinguish_wait=True, **options)
-                    standby = {"inactive":"held", "confirmed_wait":"waiting"}.get(result[name])
-                if result[name]=="idle" or standby:
-                    from . import agent_peer_work, agent_initiative, agent_placement
-                    result[name] = agent_peer_work.advance(agent,transport=(peers or {}).get(name),
-                                                           distinguish_wait=True)
-                    if result[name]=="waited":
-                        # A fresh decision to wait was already this poll's initiative.
-                        result[name] = "waiting"
-                    elif result[name] in ("idle","waiting"):
-                        peer = agent_placement.idle(agent,transport=(peers or {}).get(name))
-                        if peer=="idle":
-                            peer = agent_initiative.idle(agent,transport=(peers or {}).get(name),
-                                participate=participate,allow_paid_participation=allow_paid_participation,
-                                oversee_participation=oversee_participation,
-                                **({"resources":True} if resources else {}))
-                        if peer!="idle":
-                            result[name] = peer
-                        elif standby:
-                            result[name] = standby
+                    answer = partial(agent_arrival_mail.idle, agent, transport=transport,
+                                     mail_tools=mail_tools, distinguish_wait=True, **options)
+                result[name] = _studio_turn(agent, cursor, transport, answer, participate=participate,
+                    allow_paid_participation=allow_paid_participation, oversee_participation=oversee_participation,
+                    **({"resources": True} if resources else {}))
             except (OSError, ValueError, StoreError):
                 result[name] = "check slot"
             except Exception as error:
@@ -121,6 +232,9 @@ class Fleet:
                 if not (peers or {}).get(name) or type(status) is not int or not 400 <= status <= 599:
                     raise
                 result[name] = "check slot"
+            finally:
+                if activity:
+                    activity.finish(result.get(name, "check slot"))
         return result
 
 
@@ -168,6 +282,30 @@ def _read(db, label, provider):
     return row[0] if row else ""
 
 
+def connection_generation(db,label,provider,*,renew=False,ensure=False):
+    """Private connection lifecycle, independent of the exact secret value.
+
+    Consumers pin a generation so forgetting and reinstalling the same key
+    cannot resurrect an old authorized operation. Existing slots are not
+    required to rewrite their credential table.
+    """
+    _check(label,provider)
+    if renew or ensure:
+        db.execute("""CREATE TABLE IF NOT EXISTS personal_connection_generations(
+            label TEXT NOT NULL,provider TEXT NOT NULL,generation TEXT NOT NULL,
+            PRIMARY KEY(label,provider))""")
+    elif not db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_connection_generations'").fetchone():
+        return None
+    if renew or ensure:
+        from secrets import token_hex
+        if renew:
+            db.execute("INSERT OR REPLACE INTO personal_connection_generations VALUES(?,?,?)",(label,provider,token_hex(32)))
+        else:
+            db.execute("INSERT OR IGNORE INTO personal_connection_generations VALUES(?,?,?)",(label,provider,token_hex(32)))
+    row=db.execute("SELECT generation FROM personal_connection_generations WHERE label=? AND provider=?",(label,provider)).fetchone()
+    return row[0] if row else None
+
+
 def _put(db, label, provider, value, replace):
     _check(label, provider)
     if not isinstance(value, str) or not re.fullmatch(r"[!-~]{1,8192}", value) or type(replace) is not bool:
@@ -185,6 +323,7 @@ def _put(db, label, provider, value, replace):
         db.execute("UPDATE personal_connections SET value=? WHERE label=?", (value, label))
     else:
         db.execute("INSERT INTO personal_connections VALUES(?,?,?)", (label, provider, value))
+    connection_generation(db,label,provider,renew=True)
     return label
 
 
@@ -211,6 +350,7 @@ def forget_secret(agent, label, provider):
         if not _read(db, label, provider):
             return False
         db.execute("DELETE FROM personal_connections WHERE label=? AND provider=?", (label, provider))
+        connection_generation(db,label,provider,renew=True)
         db.execute("DELETE FROM agent_model_grants WHERE key_env=?", ("@" + label,))
     return True
 

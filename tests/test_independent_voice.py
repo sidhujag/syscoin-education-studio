@@ -280,8 +280,9 @@ class IndependentVoice(TestCase):
         visit,session=self.admitted()
         blocked={"remember_next","studio_work","send_studio_message"}
         self.assertFalse(blocked.intersection(names(session)))
-        with self.assertRaises(ValueError):
-            voice.process(self.service,visit.ticket,dict(tools=[tool("studio_work",request="Do it")]),meeting=True)
+        denied=voice.process(self.service,visit.ticket,dict(tools=[tool("studio_work",request="Do it")]),meeting=True)
+        self.assertIn("error",json.loads(denied["events"][0]["item"]["output"]))
+        self.assertEqual(denied["saved"],0)
         ref=self.messages()["meet"]["reference"]
         msg=self.send("Please ask for my view.",meet_reference=ref)
         guide=cloud_live_chat.Guidance(self.service,visit,"bot_synthetic",lambda:True,lambda:"")

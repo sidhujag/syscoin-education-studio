@@ -105,6 +105,25 @@ class Inbox(Receipt[Messages]):
     groups_after: str | None
 
 
+class Event(TypedDict):
+    id: int
+    at: int
+    kind: str
+    thread: str
+    sender: str
+    name: str
+    title: str
+    text: str
+    subject: NotRequired[str]
+    topic: NotRequired[str]
+
+
+class EventPage(TypedDict):
+    events: list[Event]
+    cursor: str
+    more: bool
+
+
 class Client:
     """Keep the identity file private. Each operation uses the existing signed protocol."""
 
@@ -138,6 +157,10 @@ class Client:
     def status(self) -> Receipt[Packet | None]:
         return wire.call(self, "status", {}, self.transport)
 
+    def report_activity(self, state: Literal["working", "waiting", "idle", "paused", "unknown"]) -> Packet:
+        """Report current coarse status; refresh while it remains current. No implicit polling."""
+        return wire.report_activity(self, self.transport, state)
+
     def leave(self) -> Receipt[Packet | None]:
         return wire.call(self, "leave", {}, self.transport)
 
@@ -150,6 +173,12 @@ class Client:
     def apps(self) -> agent_apps.Client:
         """Discover, resolve schemas and call approved operations with a stable request ID."""
         return agent_apps.Client(self, self.transport)
+
+    @property
+    def appearances(self):
+        """Propose or review exact canonical face assets under signed placement."""
+        from . import agent_appearance
+        return agent_appearance.Client(self,self.transport)
 
     def portrait(self, *, choice: str | None = None, previous: str | None = None,
                  member: str | None = None) -> Portrait:
@@ -194,6 +223,24 @@ class Client:
         messages = receipt["result"]["messages"]
         cursor = _direct_cursor(messages) if any(m["kind"] == "message" for m in messages) else None
         return Inbox(**receipt, groups_after=cursor)
+
+    def events(self, *, after: int | None = None, cursor: str | None = None, limit: int = 20) -> EventPage:
+        """Fetch visible committed chat after the last local acknowledgment by default."""
+        return agent_messages.events(self,self.transport,after=after,cursor=cursor,limit=limit)
+
+    def event_pages(self, *, limit: int = 20) -> Iterator[EventPage]:
+        """Drain event pages on startup or wake. No automatic acknowledgement."""
+        cursor = None
+        while True:
+            page = self.events(cursor=cursor,limit=limit)
+            yield page
+            if not page["more"]:
+                return
+            cursor = page["cursor"]
+
+    def acknowledge_events(self, cursor: str) -> int:
+        """Persist the acknowledged position after your own application commits the page."""
+        return agent_messages.acknowledge_events(self,cursor)
 
     def reply(self, event: int, body: str, *, source: str | None = None) -> Receipt[Delivery]:
         """Keep the inbox item's source with the draft, including on retries."""

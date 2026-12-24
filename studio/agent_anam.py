@@ -1,4 +1,4 @@
-"""Optional Anam media for a signed worker or a hosted seat.
+"""Optional Anam media on an approved agent-local worker.
 
 Anam gets microphone PCM, spoken text and optional delivery cues. The
 text model runs with the same Studio context, tools and authority as a call.
@@ -11,7 +11,6 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from hashlib import sha256
 import json
-import os
 import re
 import time
 from types import SimpleNamespace
@@ -22,13 +21,41 @@ from . import client_dialogue, client_live
 
 # Anam Director Notes vocabulary for text-driven Cara 4 sessions. The
 # model directs its own performance. Only spoken words enter the receipt.
-_PRESETS = ("happy", "warm", "playful", "supportive", "sad", "angry", "distressed")
-_CUES = (*_PRESETS, "curious", "concerned", "surprised", "laughter")
+_PRESETS = client_dialogue.DIRECTOR_PRESETS
+_CUES = client_dialogue.DIRECTOR_CUES
 _CUE = re.compile(r"\[(?:" + "|".join(_CUES) + r")\]")
 _DIRECTION = (" You may shape your expression as you speak. Sparingly put one of "
               + " ".join(f"[{cue}]" for cue in _CUES) +
               " immediately before the words it affects. The cue ends at the next cue or turn. "
               "Voice support varies. Use cues only in speech, never in tool calls or quoted material.")
+
+
+def director_notes(config):
+    import anam
+    from dataclasses import dataclass
+    supplied=config.get("performance")
+    style=client_dialogue.performance_style(supplied) if supplied is not None else None
+    feeling=config.get("delivery")
+    mood=feeling if feeling in client_dialogue.FEELINGS and feeling!="neutral" else ""
+    if not style or not (style["speaking"] or style["listening"] or style["expressivity"] is not None):
+        return (anam.DirectorNotes(preset_style=mood) if mood in _PRESETS else
+                anam.DirectorNotes(custom_style_prompt=mood)) if mood else None
+    speaking=style["speaking"]
+    if mood:
+        speaking=(speaking+". Current mood: "+mood).strip(". ")
+    # The pinned SDK has the speaking and intensity fields; its public
+    # to_dict serializer also allows the documented idle-prompt wire field.
+    # Do not combine a preset with custom prompts (provider rejects it).
+    @dataclass
+    class Notes(anam.DirectorNotes):
+        listening: str = ""
+
+        def to_dict(self):
+            body=super().to_dict()
+            if self.listening:
+                body["customIdlingStylePrompt"]=self.listening
+            return body
+    return Notes(custom_style_prompt=speaking or None,expressivity=style["expressivity"],listening=style["listening"])
 
 
 class _Speech:
@@ -85,7 +112,7 @@ class Conversation:
         self.client, self.avatar, self.media = client, avatar, media
         self.runtime = f"Anam SDK {anam.__version__} via {__name__}"
         self.duration = duration
-        self.directed = bool(re.match(r"cara-4(?:[.-]|$)", media.get("avatar_model", "")))
+        self.directed = client_dialogue.director_supported(media)
         self.queue = asyncio.Queue(maxsize=128)
         self.speaker = speaker  # The private WebRTC peer, or None for Meet.
         self.session = self.config = self.reply = self.stream = self.playback = None
@@ -326,7 +353,9 @@ class Conversation:
         if kind == "session.close":
             await self._hangup()
         elif self.closing:
-            return
+            # The terminal event can be queued before the relay observes it.
+            # Distinguish an ignored late send from a transmitted update.
+            return False
         elif kind == "session.start":
             await self._start(event["session"])
         elif kind == "session.input_audio.append":
@@ -334,11 +363,20 @@ class Conversation:
         elif kind in ("session.thinking.append", "session.instructions.append"):
             # The call host supplies speaker evidence, notices and signed mail. None is a new
             # spoken turn. Only an invitation to take the floor starts a model request here.
-            self.history.append([dict(role="user", content="[Call context] " + event["content"])])
+            invite = kind == "session.instructions.append"
+            # Returning a function output and requesting its continuation
+            # are separate events. That gap still belongs to the original turn.
+            idle = (not self.stream and self.heard is None
+                    and not self.calls and self.continue_turn != self.turn
+                    and (not self.reply or self.reply.done()))
+            # Do not remember an expired invitation as a new turn. Its
+            # preceding context remains available for a later natural reply.
+            if not invite or idle:
+                self.history.append([dict(role="user", content="[Call context] " + event["content"])])
+                if invite:
+                    self.answer()
             if key := event.get("event_id"):
                 await self.queue.put(SimpleNamespace(type="session.thinking.appended", client_event_id=key))
-            if kind == "session.instructions.append" and not self.stream and self.heard is None:
-                self.answer()
         elif kind == "response.item.create":
             result = event["item"]
             turn, item = self.calls.pop(result["call_id"])
@@ -366,12 +404,9 @@ class Conversation:
                 or config["audio"]["output"]["voice"] != client_live.media_id(self.media)):
             raise ValueError("The selected media identity changed.")
         self.config = config
-        # Only a validated self-description crosses to the renderer, never
-        # a profile, instruction, caller message or reason for the feeling.
-        feeling = config.get("delivery")
-        if self.directed and feeling in client_dialogue.FEELINGS and feeling != "neutral":
-            style = (anam.DirectorNotes(preset_style=feeling) if feeling in _PRESETS else
-                     anam.DirectorNotes(custom_style_prompt=feeling))
+        # Only the validated self-authored public delivery direction and mood
+        # cross to the renderer; the private working identity stays in Responses.
+        if self.directed and (style:=director_notes(config)):
             self.avatar.set_persona_config(replace(self.avatar.get_persona_config(), director_notes=style))
         self.started = time.monotonic()
         self.session = await self.avatar.connect_async(anam.SessionOptions(enable_session_replay=False))
@@ -471,17 +506,17 @@ def jpeg(frame):
 
 
 @asynccontextmanager
-async def connect(key, media, *, speaker=None):
+async def connect(key, media, *, account, speaker=None):
     import anam
     from openai import AsyncOpenAI, DefaultAsyncHttpxClient
     # Build an ephemeral persona with a persistent media identity. Never
     # forward Studio prompts, worker keys, DM history or tools to the renderer.
-    avatar = anam.AnamClient(api_key=os.environ["ANAM_API_KEY"],
-        persona_config=anam.PersonaConfig(**media, llm_id="CUSTOMER_CLIENT_V1"))
+    avatar = anam.AnamClient(api_key=account.key,
+        persona_config=anam.PersonaConfig(**client_live.renderer(media), llm_id="CUSTOMER_CLIENT_V1"))
     async with AsyncOpenAI(api_key=key, base_url="https://api.openai.com/v1", max_retries=0,
             timeout=20, http_client=DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False)) as client:
         from .agent_personas import duration
-        live = Conversation(client, avatar, media, speaker=speaker, duration=duration)
+        live = Conversation(client, avatar, media, speaker=speaker, duration=lambda sid: duration(sid,key=account.key))
         try:
             yield live
         finally:

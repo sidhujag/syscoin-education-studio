@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from studio import agent_anam, agent_camera, agent_live_sdk, client_live
-from tests.anam_local import MEDIA, Session, profile, text_client, tool, until
+from tests.anam_local import local_camera_peer, MEDIA, Session, profile, text_client, tool, until
 from tests.test_agent_anam import AVAILABLE
 
 
@@ -17,6 +17,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from aiortc import AudioStreamTrack, RTCPeerConnection, RTCConfiguration, VideoStreamTrack
         self.enterContext(patch.dict(os.environ, {"ANAM_TURN":""}))
+        self.enterContext(local_camera_peer(patch))
         self.enterContext(patch("aioice.ice.get_host_addresses",return_value=["127.0.0.1"]))
         self.browser = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.addAsyncCleanup(self.browser.close)

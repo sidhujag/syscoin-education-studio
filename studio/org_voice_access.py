@@ -16,9 +16,12 @@ def _route():
     return cloud_operator_live.route() or "unavailable"
 
 
+_WORKER_MODES = ("worker", "worker-meet")
+
+
 def _mode(seat):
     # Unmarked digests retain the original paired or vault-funded semantics.
-    return next((mode for mode in ("worker", "worker-meet") if seat.startswith(mode + ":")), "")
+    return next((mode for mode in _WORKER_MODES if seat.startswith(mode + ":")), "")
 
 
 def _connection(mode, route=None):
@@ -74,6 +77,8 @@ def exchange(db, now, row, data, state, *, deployment):
         from . import cloud_operator_live
         return cloud_operator_live.receipt(db, row, data["ticket"])
     options = {}
+    if "studio" in data:
+        raise ValueError("Choose a worker-owned provider connection.")
     if "worker" in data or "meet" in data:
         if data.get("worker") is not True or type(data.get("meet")) is not bool:
             raise ValueError("Choose worker voice before adding Meet.")
@@ -94,7 +99,9 @@ def exchange(db, now, row, data, state, *, deployment):
     # A plain status read describes the existing grant. A different route
     # requires its own scope and a new explicit decision at this revision.
     mode = "worker-meet" if options.get("meet") else "worker" if options else ""
-    if not data and (mode := _mode(saved)):
+    # Revocation may use the current signed route without selecting it anew.
+    plain_withdrawal = data.get("enabled") is False and not options
+    if (not data or plain_withdrawal) and (mode := _mode(saved)):
         options = dict(worker=True, meet=mode == "worker-meet")
     route = _connection(mode)
     operator = ""
@@ -106,7 +113,7 @@ def exchange(db, now, row, data, state, *, deployment):
     available = bool(seat and _offered(deployment) and (not route or operator))
     if writing:
         consent = data.get("enabled") is True and operator and operator != row["public_key"]
-        keys = {"enabled", "scope", "revision", *options}
+        keys = {"enabled", "scope", "revision", *({} if plain_withdrawal else options)}
         if consent:
             keys.add("approval")
         if (set(data) != keys or type(data["enabled"]) is not bool
@@ -154,10 +161,10 @@ def _grant(db, actor, deployment, *, route=None, meeting=False):
         return active[0]["id"], active[0]["revision"]
 
 
-def worker(db, actor, deployment):
-    """Only the placed signer's own outbound connection may open this private call."""
-    active = _active(db, actor, deployment)
-    return bool(active and active[1])
+def worker(db, actor, deployment, *, meeting=False):
+    """Only the placed signer's current worker-owned voice consent."""
+    active = _active(db, actor, deployment, meeting=meeting)
+    return bool(active and active[1] in _WORKER_MODES)
 
 
 def funding(db, actor, service, *, meeting=False):
@@ -200,7 +207,9 @@ def require(db, actor, deployment, *, meeting=False):
         return pin
 
 
-def bind(db, call, pin, *, operator=False):
+def bind(db, call, pin, *, operator=False, private_transcript=False):
+    if private_transcript and not (pin and operator):
+        raise ValueError("Private transcript custody requires the worker's own call.")
     if pin:
         db.execute("""CREATE TABLE IF NOT EXISTS org_voice_call_grants(
             call INTEGER PRIMARY KEY REFERENCES org_calls(id),
@@ -210,6 +219,20 @@ def bind(db, call, pin, *, operator=False):
             db.execute("""CREATE TABLE IF NOT EXISTS org_operator_voice_calls(
                 call INTEGER PRIMARY KEY REFERENCES org_calls(id))""")
             db.execute("INSERT INTO org_operator_voice_calls VALUES(?)", (call,))
+        if private_transcript:
+            db.execute("""CREATE TABLE IF NOT EXISTS org_private_voice_calls(
+                call INTEGER PRIMARY KEY REFERENCES org_calls(id))""")
+            db.execute("INSERT INTO org_private_voice_calls VALUES(?)",(call,))
+
+
+def private_transcript(db,call):
+    """Immutable admission choice, even after withdrawal or route changes.
+
+    The existing Meet channel is itself a private external audience, regardless
+    of payer. Also refuse new speech on older Meet tickets after upgrade.
+    """
+    return call["channel"]=="Meet" or bool(org_peer_access.installed(db,"org_private_voice_calls") and db.execute(
+        "SELECT 1 FROM org_private_voice_calls WHERE call=?",(call["id"],)).fetchone())
 
 
 def pinned(db, call):
@@ -230,7 +253,9 @@ def current(db, call, deployment):
 
 def connected(db, ticket, deployment):
     """Recheck the original grant even during silence or an awaited DM send."""
-    if not org_peer_access.installed(db, "org_voice_call_grants"):
+    if not (org_peer_access.installed(db,"org_voice_call_grants")
+            or org_peer_access.installed(db,"org_call_appearance")):
         return True
+    from . import org_appearance
     call = db.execute("SELECT * FROM org_calls WHERE ticket=?", (ticket,)).fetchone()
-    return bool(call and current(db, call, deployment))
+    return bool(call and current(db, call, deployment) and org_appearance.call_current(db,call))

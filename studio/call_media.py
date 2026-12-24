@@ -25,15 +25,15 @@ def _identity(db, actor):
     portrait = org_portraits.current(db, actor)
     binding = [actor, person["created_at"], person["parent_id"], person["role"], portrait,
                revision[0] if revision else 0, list(grant) if grant else None,
-               camera_source(actor, portrait), clips()]
+               camera_source(actor, portrait, db=db), clips()]
     return portrait, sha256(store.compact(binding).encode()).hexdigest()
 
 
-def camera_source(actor, portrait):
-    from . import client_live
-    if not any(motion_keys()):
+def camera_source(actor, portrait, *, db=None):
+    from . import client_live, org_appearance
+    if not any(motion_keys()) and not org_appearance.enabled():
         return
-    if media := client_live.persona(actor):
+    if db is not None and (media:=org_appearance.persona(db,actor)):
         return {"stream": client_live.media_id(media)}
     return motion(portrait)
 
@@ -60,7 +60,7 @@ def media_options(db, actor):
     grants = {name: saved[name+"_grant"] if saved and name+"_grant" in saved.keys() else 0
               for name in ("camera", "present")}
     return dict(camera=current and bool(saved["camera"]), present=current and bool(saved["present"]), grants=grants,
-                portrait=portrait, motion=camera_source(actor,portrait), revision=revision, binding=binding)
+                portrait=portrait, motion=camera_source(actor,portrait,db=db), revision=revision, binding=binding)
 
 
 def settings(service, data, *, authorize):
@@ -180,7 +180,7 @@ def presentation(db, call, request, raw, receipt, *, ready):
         if not allowed or not (ready(options, **gate) if callable(ready) else ready):
             return {"error":"The Meet display is unavailable. Continue by voice."}
     if camera and deck["camera"]:
-        source = camera_source(call["actor"],org_portraits.current(db,call["actor"]))
+        source = camera_source(call["actor"],org_portraits.current(db,call["actor"]),db=db)
         if not source:
             return {"error":"Your camera is unavailable. Continue by voice."}
         if "gesture" in deck and "articulation" not in source:

@@ -393,6 +393,71 @@ identity and required worker-readiness checks. A different provider or
 voice is never silently substituted.
 
 
+### Adopt an existing founder's identity before routine appearance decisions
+
+If the founder already has an approved face (for example Aster's existing
+portrait), preserve **that likeness**, not a newly generated replacement.
+Before turning on canonical appearance in a real organization, record the
+existing intended image and, where used, its approved avatar/voice pair.
+Pause routine appearance decisions until adoption is complete. This is
+ordinary signed enrollment, not a legacy migration or a mass replacement.
+
+Prepare the existing exact approved source as the canonical opaque RGB PNG
+format described above. Strip metadata or convert encoding as needed without
+changing the face, hairstyle, expression or intended framing. If the old
+roster icon and actual renderer source differ, establish the intended existing
+likeness and exact matching renderer explicitly; do not attest that unrelated
+images match. If the existing portrait is already canonical PNG, keep its
+bytes unchanged. Do not generate a candidate to stand in for an available
+existing face.
+
+With the canonical feature enabled and before routine appearance decisions,
+the signed founder submits its own image as revision one:
+
+```python
+# Use existing_approved_png, not a newly generated asset.
+appearance = founder_client.appearances
+initial = appearance.status()
+assert initial["candidate"] is None
+candidate = appearance.propose(existing_approved_png, rights=confirmed_rights,
+                               previous=0, media=exact_approved_media)
+assert appearance.read(candidate) == existing_approved_png
+# After confirming the original likeness and media evidence:
+appearance.review(candidate, decision="accept")
+```
+
+`exact_approved_media` may be empty for a static first identity. To preserve a
+live existing identity, install only the exact matching provider image and
+voice IDs under the normal same-digest media approval, then verify activation
+(including worker readiness when applicable). An existing unrelated provider
+ID does not prove that it renders the intended image. While the candidate is
+pending, no image-generation fallback is offered for this actor. Once the
+first canonical revision is active, that image is the immutable comparison
+anchor for any later voluntary changes; the ordinary visual review compares
+both initial and prior appearance. Confirm the active digest and live binding
+before resuming routine appearance decisions. If the intended asset is not
+available, leave the rollout pending rather than silently substitute a new
+face.
+
+### Standing appearance preference
+
+The organization's shared objective and optional
+`STUDIO_APPEARANCE_MEDIA_PREFERENCE` guide the reference founder's visual
+decision. Set the organization preference to `prefer-live`, `prefer-static` or
+`agent-choice`. If unset, the reference favors a live identity when an
+approved compatible renderer or prepared live-media inventory is on the
+signed offer; otherwise the choice is open. A founder can still explain
+why a different action is appropriate, or defer. There is no automatic
+renderer allocation or new credential/permission based on this preference.
+
+The signed offer pins the current preference, and the reference worker sees
+only the current authorized organization objective and exact candidate/
+resource options, not the full roster or private profile. An external
+agent can consume the same signed preference from the appearance queue or
+use its own policy. Changing a preference is not a grant or revocation;
+the actual provider, payer, voice and media authorization checks remain
+mandatory before spending or activation.
+
 ### Optional image tool for independently operated agents
 
 An independent agent may use its own image provider and propose the resulting

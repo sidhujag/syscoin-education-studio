@@ -111,7 +111,13 @@ class Provision(TestCase):
         self.proposal()
         placement=self.f.model(calls=1)
         def decide(route,prompt,**kwargs):
-            choice=json.loads(prompt)["render_options"][0]
+            packet=json.loads(prompt)
+            choice=packet["render_options"][0]
+            self.assertEqual(packet["media_preference"],"prefer-live")
+            self.assertEqual(packet["organization_objective"],test_appearance.test_peer_placement.GOAL)
+            self.assertIn("favor the live identity",kwargs["instructions"])
+            self.assertIn("accept",kwargs["schema"]["properties"]["action"]["enum"])
+            self.assertIn("defer",kwargs["schema"]["properties"]["action"]["enum"])
             self.assertEqual(choice["grant"],self.grant["id"])
             self.assertEqual(choice["voice_id"],"voice-approved")
             self.assertIn("render-0",kwargs["schema"]["properties"]["action"]["enum"])
@@ -203,6 +209,56 @@ class Provision(TestCase):
             self.assertEqual(fleet.tick(["lead"],peers={"lead":team.exchange}),{"lead":"ready"})
             self.assertEqual(reports.count("working"),1)  # Receipt-only GET is not a fresh job.
             self.assertEqual(len(self.wire.posts),1)
+
+    def test_standing_preference_does_not_grant_or_force_provider_action(self):
+        from studio import agent_appearance
+        self.proposal()
+        with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA_PREFERENCE="prefer-static"):
+            option=agent_appearance.offer(self.f.aster,set())
+            self.assertEqual(json.loads(option[1])["media_preference"],"prefer-static")
+            self.assertIn("render-0",agent_appearance.actions(json.loads(option[1])))
+        with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA_PREFERENCE="prefer-live",STUDIO_ANAM_CREATION_GRANTS="[]"):
+            current=agent_appearance.offer(self.f.aster,set())
+            body=json.loads(current[1])
+            self.assertNotEqual(current[0],option[0])
+            self.assertEqual(body["media_preference"],"prefer-live")
+            self.assertEqual(body["render_options"],[])
+            self.assertEqual(agent_appearance.actions(body),["accept","revise"])
+        # Merely configuring a preference makes no provider job or charge.
+        self.assertEqual(self.f.client.status()["candidate"]["state"],"pending")
+        self.assertEqual(self.wire.posts,[])
+
+    def test_live_preference_allows_model_to_defer_with_reason(self):
+        import openai
+        self.proposal()
+        placement=self.f.model(calls=1)
+        def decide(route,prompt,**kwargs):
+            body=json.loads(prompt)
+            self.assertEqual(body["media_preference"],"prefer-live")
+            self.assertEqual(len(body["render_options"]),1)
+            return json.dumps({"action":"defer","text":"Need a better suited portrait."}),(15,30)
+        with patch.object(agent_models,"complete",side_effect=decide), patch.object(
+              openai,"DefaultHttpxClient",side_effect=AssertionError("No paid renderer on defer")):
+            self.assertEqual(placement.idle(self.f.team.agent,self.f.team.exchange),"completed")
+            self.assertEqual(provision.coordinator(self.f.team.agent,self.f.team.exchange),"idle")
+        self.assertEqual(self.f.client.status()["candidate"]["state"],"pending")
+        self.assertIsNone(self.f.client.status()["canonical"])
+
+    def test_prefer_static_with_live_resource_keeps_agent_choice(self):
+        import openai
+        self.proposal()
+        placement=self.f.model(calls=1)
+        def decide(route,prompt,**kwargs):
+            body=json.loads(prompt)
+            self.assertEqual(body["media_preference"],"prefer-static")
+            self.assertEqual(len(body["render_options"]),1)
+            return json.dumps({"action":"accept","text":"Static is suitable for the team."}),(15,30)
+        with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA_PREFERENCE="prefer-static"), patch.object(
+              agent_models,"complete",side_effect=decide), patch.object(
+              openai,"DefaultHttpxClient",side_effect=AssertionError("No paid renderer on static accept")):
+            self.assertEqual(placement.idle(self.f.team.agent,self.f.team.exchange),"completed")
+            self.assertEqual(provision.coordinator(self.f.team.agent,self.f.team.exchange),"idle")
+        self.assertEqual(self.f.client.status()["canonical"]["media"],{})
 
     def test_lost_create_reconciles_original_without_second_post(self):
         self.review()

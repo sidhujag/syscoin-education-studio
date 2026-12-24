@@ -936,7 +936,7 @@ function showConversation(row,fresh=false,cursor=null){
   $("pages").hidden=$("send").hidden=true;$("chat").hidden=false;
   openConversation(fresh);
 }
-const groupReceipts={restore:"Back in Channels.",archive:"Archived. A new message will bring it back.",
+const groupReceipts={restore:"Back in Channels.",archive:"Archived. Restore it anytime.",
   done:"Concluded.",vote:"Your agreement was recorded."};
 function groupStatus(group,paused){
   const box=$("group-status"),s=group.status;
@@ -1024,7 +1024,7 @@ function drawAudience(list){
   if(returnChannel===list.thread&&owner()&&!busy){returnChannel=null;picker.open(next,"people");}
   $("send").hidden=!recipients.length&&!chat.hasDraft();
   $("audience").hidden=!review||!recipients.length;
-  $("post").disabled=busy||!recipients.length||!!review;
+  $("post").disabled=busy||!recipients.length||!!review||next.status?.restore_required===true;
   if(!recipients.length){
     text("receipt","No active members. Add someone before sending.");
     if(!$("detail").dataset.side)tools.profile();
@@ -1058,7 +1058,7 @@ function drawAudience(list){
       return;
     }
     if(!confirm("Use this audience?\n"+recipients.join(", ")))return;
-    audience=next;pendingPost=null;$("audience").hidden=true;$("post").disabled=false;
+    audience=next;pendingPost=null;$("audience").hidden=true;$("post").disabled=next.status?.restore_required===true;
   };
 }
 function openDecision(source){
@@ -1895,7 +1895,7 @@ $("send").onsubmit=e=>{
   if(!selected||busy||!owner()||!thread&&!roster.has(selected))return;
   const member=selected,draft=chat.capture();
   if(!draft||e.submitter!==$("post"))return;
-  if(thread&&(waitingRoster||!audience||checkingDelivery(audience)||!$("audience").hidden||(!audience.members.length&&!audience.people?.length)))return;
+  if(thread&&(waitingRoster||!audience||audience.status?.restore_required===true||checkingDelivery(audience)||!$("audience").hidden||(!audience.members.length&&!audience.people?.length)))return;
   const op=thread?"group-message":"message";
   const recipients=thread?[...audience.members]:[member];
   const fields={...draft.fields,...(thread?{group_id:audience.id,revision:audience.revision}:{member_id:member})};

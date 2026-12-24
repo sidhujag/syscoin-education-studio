@@ -43,11 +43,13 @@ class PublicScope(TestCase):
         if len(self.seen)==1:
             self.assertIn(self.private,prompt)
             self.assertIn(self.profile,kw["instructions"])
+            self.assertNotIn("reflection",kw["schema"]["properties"])
             action=next(k for k,v in body["methods"].items() if v.get("name")=="public_appearance")
             return self.response(action,self.note)
         if len(self.seen)==4:
             self.assertIn(self.private,prompt)
             self.assertIn(self.profile,kw["instructions"])
+            self.assertNotIn("reflection",kw["schema"]["properties"])
             self.assertNotIn("Public creative intent: new jacket",prompt)
             self.assertNotIn("Submit the exact reviewed draft",prompt)
             self.assertEqual(body["observations"][-1]["state"],"submitted")
@@ -62,6 +64,7 @@ class PublicScope(TestCase):
         self.assertNotIn(self.profile,material)
         self.assertNotIn("Private guidance",material)
         self.assertNotIn("your_memory",material)
+        self.assertNotIn("reflection",kw["schema"]["properties"])
         self.assertEqual(body["source"],self.canonical["sha256"])
         if len(self.seen)==2:
             self.assertNotIn("previous_decision",body)
@@ -85,6 +88,10 @@ class PublicScope(TestCase):
         result=self.staff.run(goal=self.goal)
         self.assertEqual((result["state"],result.get("text")),("completed","Original private objective answered; public draft submitted for founder review."),result)
         self.assertEqual(self.model.call_count,4)
+        self.assertEqual(self.staff.reflections(),[])
+        from studio import agent_recall
+        with self.staff.store() as db:
+            self.assertIsNone(agent_recall.iteration_receipt(db,self.goal))
         self.provider.assert_called_once()
         self.assertEqual(self.provider.call_args.kwargs["source"],self.first)
         self.assertEqual(self.provider.call_args.args[1],"Public creative intent: new jacket, preserve face.")

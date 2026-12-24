@@ -532,6 +532,9 @@ class Iterative(agent_local.Personal):
             raise _Wait("held", "A reported charge exceeded the total spend allowance.")
         if row["step"] >= config["steps"]:
             raise _Wait("held", "The total step allowance is exhausted.")
+        from . import agent_memory
+        if agent_memory.iteration_context(db,self.goal,row["step"],active=True) is None:
+            raise _Wait("held","The original private reminder source changed. Start a new goal without that context.")
         return row, saved, config, routes
 
     def _offer(self, db, step, prefetched=None):
@@ -902,6 +905,12 @@ class Iterative(agent_local.Personal):
             row, saved, config, _ = self._current(db, step)
             public=agent_public_scope.scope(db,self.goal)
             if step.kind == "model":
+                from . import agent_memory
+                lineage=agent_memory.iteration_context(db,self.goal,row["step"],active=True)
+                if lineage is None:
+                    raise _Wait("held","The original private reminder source changed.")
+                if pin:=lineage["pins"].get(str(row["step"])):
+                    usage=dict(usage,memory_context=pin)
                 if "standing" in config:
                     usage = dict(usage,standing=True)
                 choices, _, route, effort, _ = self._offer(db, step)
@@ -989,7 +998,7 @@ class Iterative(agent_local.Personal):
                        (phase, READY if state == "ready" else state, reason, final, self.goal))
             if step.kind == "model":
                 from . import agent_memory
-                agent_memory.commit(db, step.key, agent_local.now(), accepted=state=="completed")
+                agent_memory.commit(db, step.key, agent_local.now(), accepted=state=="completed", iteration=self.goal)
             if state != "ready":
                 return (agent_local._completed(db, db.execute("SELECT * FROM goals WHERE id=?", (self.goal,)).fetchone())
                         if state == "completed" else dict(state=state, goal=self.goal, reason=reason))

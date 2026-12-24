@@ -27,7 +27,16 @@ def sources(spec):
 def _body(original):
     from .agent_recall import _safe
     body={k:original.get(k) for k in ("id","kind","thread","sender","name","title","text")}
-    if (type(body["id"]) is not int or any(type(v) is not str for k,v in body.items() if k!="id")
+    # Channel metadata belongs to this existing communication source. Other
+    # typed event sources need their own explicit local context contract.
+    if original.get("kind")=="coordination":
+        from .agent_messages import coordination
+        event=coordination(original)
+        if event["type"].startswith("channel."):
+            body["coordination"]=event
+        else:
+            return dict(id=original["id"],withheld=True)
+    if (type(body["id"]) is not int or any(type(v) is not str for k,v in body.items() if k not in ("id","coordination"))
             or not _safe("observation",*(v for v in body.values() if isinstance(v,str)))
             or len(agent_store.encode(body).encode())>_MAX_BYTES-512):
         # Do not let unsafe or indivisible text pin the intake queue forever.

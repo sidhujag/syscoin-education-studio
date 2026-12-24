@@ -281,7 +281,7 @@ class Agent:
                 agent_store.reserve_goal(db, key)
                 db.execute("UPDATE goals SET state='route_check',reason=? WHERE id=?",
                            ("Waiting for the selected worker route.", key))
-            elif config is None and not shared and contacts is None and not selected and evaluation is None:
+            elif not shared and contacts is None and not selected and evaluation is None:
                 from . import agent_memory
                 agent_memory.bind_progress(db, key)
             if recover_reply:

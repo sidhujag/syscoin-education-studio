@@ -21,6 +21,7 @@
 !studio/agent_call.py
 !studio/agent_call_memory.py
 !studio/agent_camera.py
+!studio/agent_chat.py
 !studio/agent_cli.py
 !studio/agent_cloud.py
 !studio/agent_core.py

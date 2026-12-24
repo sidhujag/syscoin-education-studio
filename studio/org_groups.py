@@ -1,7 +1,8 @@
 """Conversation housekeeping, independent of memberships, delivery and work.
 
-Each decision is about a particular audience and last post. A post or a
-membership change makes the old decisions historical without rewriting them.
+Agreement concerns a particular audience and last post. Membership changes
+never implicitly restore an archive. Native channels need an explicit restore;
+existing inbox-shelf groups may also reopen on a new post or authorized reply.
 """
 
 from hashlib import sha256
@@ -45,7 +46,7 @@ def _digest(*facts):
     return sha256(store.compact(facts).encode()).hexdigest()[:32]
 
 
-def _state(g, now, enabled, paused):
+def _state(g, now, enabled, paused, *, native=False):
     """Keep the oldest request visible through later posts and history paging."""
     pending = g["pending"]
     seats = set(g["members"])
@@ -62,7 +63,10 @@ def _state(g, now, enabled, paused):
     lone = g["count"] == 1 and not people
     stale = bool(not concluded and (pending or lone) and now - since >= STALE_AFTER)
     waiting = sorted(pending)
-    if inviting:
+    restore_required = native and g["archived"]
+    if restore_required:
+        reason = "Restore the channel before sending a new message."
+    elif inviting:
         reason = "Ready to invite people or add agents."
     elif not seats and not people:
         reason = "Everyone left. Add a member to reopen the discussion."
@@ -92,6 +96,7 @@ def _state(g, now, enabled, paused):
                          g["held"] or g["last_held"], sorted((k, v["event"]) for k,v in pending.items()))
     return dict(archived=g["archived"], stale=stale, concluded=concluded,
                 checkpoint=checkpoint, reason=reason, waiting=waiting, since=since,
+                restore_required=restore_required,
                 agreed=agreed, total=len(voters), can_archive=not g["held"],
                 can_agree=bool("owner" in voters and "owner" not in g["votes"] and g["last"]
                                and not blocked and not concluded))
@@ -120,7 +125,7 @@ def groups(db, now, ids=None, *, owner_chat=False):
              FROM org_chat_groups g LEFT JOIN org_chat_log l ON l.thread='group:'||g.id
              LEFT JOIN org_events e ON e.id=l.event_id""" + where + " GROUP BY g.id"
     rooms = {r["id"]: dict(r, members={}, votes=set(), pending={}, checks={}, serial=0,
-                            closed=False, archived=False, restored=False, held=False)
+                            closed=False, archived=False, restored=False, held=False, archive_serial=0)
              for r in db.execute(totals, args)
              if r["id"] not in hidden}
     if not rooms:
@@ -136,15 +141,22 @@ def groups(db, now, ids=None, *, owner_chat=False):
             JOIN org_members m ON m.id=c.member_id AND m.active""" + where, args):
         if room in rooms:
             rooms[room]["members"][member] = parent
+    from . import org_agent_chat
+    native_rooms={key for key in rooms if org_agent_chat.native(db,key)}
     if _installed(db):
+        # Votes/checks describe the exact current audience; archive and restore
+        # are explicit administrative state, not reset by a membership edit.
+        # Legacy rooms retain their existing new-message reopening behavior.
         for a in db.execute("""SELECT a.* FROM org_chat_groups g JOIN org_group_actions a
-                ON a.room=g.id AND a.revision=g.revision""" + where + " ORDER BY a.id", args):
+                ON a.room=g.id AND (a.revision=g.revision OR a.action IN ('archived','restored'))"""
+                + where + " ORDER BY a.id", args):
             g = rooms.get(a["room"])
             if not g:
                 continue
             if a["action"] == "checked":
                 g["checks"][a["target"], a["request"]] = a["actor"]
-            if a["after_event"] != g["last"]:
+            admin_state=a["action"] in ("archived","restored") and a["room"] in native_rooms
+            if a["after_event"] != g["last"] and not admin_state:
                 continue
             g["serial"] = a["id"]
             if a["action"] == "agreed":
@@ -154,6 +166,7 @@ def groups(db, now, ids=None, *, owner_chat=False):
             elif a["action"] in ("archived", "restored"):
                 g["archived"] = a["action"] == "archived"
                 g["restored"] = not g["archived"]
+                g["archive_serial"] = a["id"]
     # Use the worker's actual reply routes, including a nested or private
     # result still due back in this room. Do not guess from punctuation.
     # An unanswered private check belongs to the sender in the originating
@@ -195,7 +208,10 @@ def groups(db, now, ids=None, *, owner_chat=False):
         g["last_held"] = g["last"] in held
         for p in g["pending"].values():
             p["at"] = times[p["event"]]
-        g["status"] = _state(g, now, enabled, set() if owner_chat else paused)
+        from . import org_shared_work
+        native = g["id"] in native_rooms
+        g["status"] = _state(g, now, org_shared_work.access(db)["enabled"] if native else enabled,
+                             set() if owner_chat or native else paused, native=native)
     return rooms
 
 

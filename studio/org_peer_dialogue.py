@@ -89,6 +89,12 @@ def _messages(db, now, thread, before, query):
                 name = org_people.names(db, [source]).get(source)
                 if not name or not org_replies.visible_parent(db,now,room["id"],key,0):
                     continue
+            from . import org_agent_chat
+            if org_agent_chat.native(db,room["id"]):
+                stay=db.execute("""SELECT joined_after FROM org_chat_members
+                    WHERE group_id=? AND member_id='coordinator'""",(room["id"],)).fetchone()
+                if not stay or key<=stay[0] or not org_replies.visible_parent(db,now,room["id"],key,stay[0]):
+                    continue
             title = room["title"]
             if subject==room["original"]:
                 subject = ""

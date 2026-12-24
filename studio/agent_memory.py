@@ -66,23 +66,28 @@ def progress(db, scope):
         return {}
     # The same exclusions as personal recall still apply after a goal changes
     # hands. Keep assignment text, tool inputs, reasons and results out entirely.
-    rows = db.execute(f"""SELECT g.state,g.phase,g.step,g.created,
+    rows = db.execute(f"""SELECT g.id,g.state,g.phase,g.step,g.created,
                (SELECT recorded FROM checkpoints WHERE goal=g.id ORDER BY step DESC LIMIT 1) AS last_checkpoint
         FROM agent_goal_scope s JOIN goals g ON g.id=s.goal
         WHERE s.scope=? AND g.id IN ({agent_recall._local_goals(db)})
         ORDER BY coalesce(last_checkpoint,g.created) DESC,g.rowid DESC""", (scope,))
     counts, latest = {}, None
     for row in rows:
-        state = row["state"]
+        state = "ready" if row["state"]=="loop_ready" else row["state"]
         if (state not in ("ready","completed","failed","help","held","unknown","interrupted",
                           "routing","route_check","deciding","decision_retry")
-                or row["phase"] not in ("learn","plan","answer","tool","summarize","done")
+                or row["phase"] not in ("learn","plan","answer","tool","summarize","iterate","iterate_tool","done")
                 or not all(type(row[k]) is int for k in ("step","created"))
                 or row["last_checkpoint"] is not None and type(row["last_checkpoint"]) is not int):
             continue
+        if (state=="completed" and db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone()
+                and db.execute("SELECT 1 FROM agent_goal_loops WHERE goal=?", (row["id"],)).fetchone()
+                and not agent_recall.iteration_receipt(db,row["id"])):
+            continue
         counts[state] = counts.get(state, 0) + 1
         if latest is None:
-            latest = dict(row)
+            latest = dict(row,state=state)
+            del latest["id"]
     return dict(counts=counts,latest=latest) if latest else {}
 
 
@@ -327,13 +332,27 @@ def _related(requested, saved, frequency):
     return matched > max(priority(t) for k in saved.keys() - common for t in saved[k])
 
 
-def _valid(db, origins):
+def _valid(db, origins, memo=None):
     for key, expected in origins.get("notes", {}).items():
         if digest(_seed(db, key)) != expected:
             return False
-    work = origins.get("work")
-    return not work or not db.execute(f"""SELECT value FROM json_each(?)
-        EXCEPT SELECT goal FROM ({agent_recall._local_goals(db)}) LIMIT 1""", (encode(work),)).fetchone()
+    work = origins.get("work", [])
+    if work and db.execute(f"""SELECT value FROM json_each(?)
+        EXCEPT SELECT goal FROM ({agent_recall._local_goals(db)}) LIMIT 1""", (encode(work),)).fetchone():
+        return False
+    iterations = origins.get("iterations", {})
+    if not isinstance(iterations,dict) or any(goal not in work for goal in iterations):
+        return False
+    # An iterative origin is valid only while its exact terminal receipt can
+    # be reopened. Never let a missing pin become ordinary unverified work.
+    if work and db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone():
+        keys = {r[0] for r in db.execute("""SELECT goal FROM agent_goal_loops
+            WHERE goal IN (SELECT value FROM json_each(?))""", (encode(work),))}
+        if keys != set(iterations):
+            return False
+    memo = {} if memo is None else memo
+    return all(isinstance(pin,str) and bool(pin) and agent_recall.iteration_receipt(db,goal,memo)==pin
+               for goal,pin in iterations.items())
 
 
 def _perspectives(db, scope, keys=None):
@@ -448,6 +467,22 @@ def _observed(card, reports):
     kind, key = _origin(card)
     return dict(card, observation=reports[key],
                 observations=frozenset(reports[k] for k in card["origins"][kind]))
+
+
+def _add_origins(origins, cards):
+    for card in cards:
+        for category, values in card["origins"].items():
+            if category == "work":
+                origins[category] = list(dict.fromkeys([*origins.get(category, ()), *values]))
+            elif category == "events":
+                # If a direct lesson and a search pointer both mention the
+                # same event, retain the direct lesson's context check.
+                events = origins.setdefault(category, {})
+                for key, expected in values.items():
+                    if key not in events or key not in card.get("lookups", ()):
+                        events[key] = expected
+            else:
+                origins.setdefault(category, {}).update(values)
 
 
 @dataclass(frozen=True)
@@ -565,24 +600,13 @@ class Context:
         # A related premise might have influenced a model even when the model
         # didn't cite it. Keep all private origins, never trusting invented IDs.
         origins = json.loads(self.source)
-        for card in self.cards:
-            for category, values in card["origins"].items():
-                if category == "work":
-                    origins[category] = list(dict.fromkeys([*origins.get(category, ()), *values]))
-                elif category == "events":
-                    # If a direct lesson and a search pointer both mention the
-                    # same event, retain the direct lesson's context check.
-                    events = origins.setdefault(category, {})
-                    for key, expected in values.items():
-                        if key not in events or key not in card.get("lookups", ()):
-                            events[key] = expected
-                else:
-                    origins.setdefault(category, {}).update(values)
+        _add_origins(origins,self.cards)
         # Retain the private source links even when the working text rolls
         # out of the notebook. Withdrawing a source retires its dependents.
         # Leave one reference for the next question. The size of one page
         # limits the model's context, not how long we can verify its sources.
-        overflow = len(origins.get("events", {})) >= agent_history.MAX_REFERENCES
+        overflow = (len(origins.get("events", {})) >= agent_history.MAX_REFERENCES
+                    or len(origins.get("iterations", {})) >= agent_history.MAX_REFERENCES-1)
         if self.source_terms or overflow:
             draft["terms"] = sorted(_terms(topic+" "+insight))[:36] + list(self.source_terms)
         if overflow:
@@ -714,12 +738,13 @@ def _subject(objective):
 
 def _work(db, key):
     """Reopen just this worker's own original, unassisted private exchange."""
-    row = db.execute("""SELECT g.objective,g.brief,g.result FROM goals g
+    row = db.execute("""SELECT g.objective,g.brief,g.result,c.phase FROM goals g
         JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
         WHERE g.id=? AND g.state='completed' AND g.phase='done' AND g.context='private'
-        AND g.memories='[]' AND c.phase IN ('answer','decision')""", (key,)).fetchone()
-    if row and agent_recall._safe(key, *row):
-        return tuple(row)
+        AND g.memories='[]' AND c.phase IN ('answer','decision','iterate')""", (key,)).fetchone()
+    if (row and (row["phase"]!="iterate" or agent_recall.iteration_receipt(db,key))
+            and agent_recall._safe(key,*row[:3])):
+        return tuple(row[:3])
 
 
 def personal(db, goal, now):
@@ -728,9 +753,9 @@ def personal(db, goal, now):
     if not cfg or not goal:
         return None
     row = db.execute(f"""SELECT * FROM goals WHERE id=? AND context='private'
-        AND phase='answer' AND memories='[]' AND id IN ({agent_recall._local_goals(db)})""",
+        AND phase IN ('answer','iterate') AND memories='[]' AND id IN ({agent_recall._local_goals(db)})""",
                      (goal,)).fetchone()
-    if not row:
+    if not row or row["phase"]=="iterate" and not agent_recall.iteration_current(db,goal):
         return None
     from . import agent_outcomes
     if agent_outcomes.installed(db) and db.execute(
@@ -891,13 +916,117 @@ def opened(plan, items, check):
 
 
 
-def stage(db, request, frame, draft, *, app_lookup=False):
+def _iteration_context_pin(db, goal, step, actor, request, source):
+    run=db.execute("""SELECT r.digest,r.usage_ref FROM agent_model_runs r
+        JOIN agent_model_steps s ON s.actor=r.actor AND s.usage_ref=r.usage_ref
+        WHERE r.actor=? AND r.request_id=? AND r.state='completed'
+        AND s.goal=? AND s.task='iteration'""", (actor,request,goal)).fetchone()
+    if not run:
+        raise ValueError("The private context requires its exact completed receipt.")
+    return digest([goal,step,request,run["digest"],run["usage_ref"],source])
+
+
+def _iteration_context_stage(db, goal, request, frame):
+    """Save only the exact source pins of reminders actually sent to a loop."""
+    if not goal or not frame.cards or not agent_recall.iteration_current(db,goal):
+        return
+    from . import agent_local
+    row = db.execute("SELECT g.step,p.identity,p.actor FROM goals g CROSS JOIN person p WHERE g.id=?", (goal,)).fetchone()
+    if request != agent_local.decision_key(row["identity"],goal,row["step"]):
+        raise ValueError("The private context belongs to another decision.")
+    parents, notes = {}, {}
+    for card in frame.cards:
+        if key:=card.get("key"):
+            parents[key] = digest(card["origins"])
+        else:
+            notes.update(card["origins"]["notes"])
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_iteration_context(
+        goal TEXT REFERENCES goals(id), step INTEGER, request TEXT NOT NULL,
+        sources TEXT NOT NULL, PRIMARY KEY(goal,step))""")
+    source=dict(parents=parents,notes=notes)
+    pin=_iteration_context_pin(db,goal,row["step"],row["actor"],request,source)
+    db.execute("INSERT INTO agent_iteration_context VALUES(?,?,?,?)",
+               (goal,row["step"],request,encode(source)))
+    return pin
+
+
+def iteration_context(db, goal, step, *, active=False, memo=None):
+    """Read the bounded, receipt-bound private lineage, never a saved prompt.
+
+    Prior checkpoints bind their exact context. A just-paid decision's pin
+    may be present at the active step before its outcome is checkpointed.
+    """
+    from . import agent_local, agent_iterative
+    memo = {} if memo is None else memo
+    try:
+        end = step + int(active)
+        if not 0 <= end <= agent_iterative._MAX_STEPS:
+            return None
+        identity,actor = db.execute("SELECT identity,actor FROM person").fetchone()
+        saved = {r["step"]:json.loads(r["receipt"]).get("memory_context")
+                 for r in db.execute("""SELECT step,receipt FROM checkpoints
+                    WHERE goal=? AND phase='iterate' AND step<?""", (goal,end))}
+        pins,parents,notes,cards = {},{},{},[]
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
+            for n,request,raw in db.execute("""SELECT step,request,sources FROM agent_iteration_context
+                         WHERE goal=? AND step<? ORDER BY step""", (goal,end)):
+                if not 0 <= n < end or request != agent_local.decision_key(identity,goal,n):
+                    return None
+                source=json.loads(raw)
+                if (set(source)!={"parents","notes"} or
+                        not all(isinstance(v,dict) for v in source.values()) or
+                        sum(map(len,source.values()))>7):
+                    return None
+                pin = _iteration_context_pin(db,goal,n,actor,request,source)
+                if n in saved and saved[n]!=pin or n not in saved and (not active or n!=step):
+                    return None
+                pins[n]=pin
+                for category,known in (("parents",parents),("notes",notes)):
+                    for k,v in source[category].items():
+                        if known.get(k,v)!=v or not isinstance(v,str):
+                            return None
+                        known[k]=v
+        if any(pin is not None and pins.get(n)!=pin for n,pin in saved.items()):
+            return None
+        if active:
+            # The completed inference and its staged context share one writer.
+            # Before checkpointing, the pending reflection binds the expected
+            # source pin even if that row no longer exists. No sourceful
+            # corrected answer can recover as an unbound, source-free one.
+            staged=pending(db,agent_local.decision_key(identity,goal,step)) or {}
+            if staged.get("iteration_context")!=pins.get(step):
+                return None
+        if len(parents)+len(notes)>agent_history.MAX_REFERENCES:
+            return None
+        if active and pins and not settings(db):
+            return None
+        for key,expected in parents.items():
+            row=db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'", (key,)).fetchone()
+            if not row:
+                return None
+            origins=json.loads(row[0])
+            if digest(origins)!=expected or not _valid(db,origins,memo):
+                return None
+            cards.append(dict(key=key,origins=origins))
+        if not _valid(db,dict(notes=notes),memo):
+            return None
+        if notes:
+            cards.append(dict(origins=dict(notes=notes)))
+        return dict(pins={str(k):v for k,v in pins.items()},cards=cards)
+    except (KeyError,IndexError,TypeError,ValueError):
+        return None
+
+
+def stage(db, request, frame, draft, *, app_lookup=False, iteration=""):
     """A model receipt is not a successful action. Do not learn from it yet."""
     if not frame or not frame.source or not frame.current(db):
         return
+    pin=_iteration_context_stage(db,iteration,request,frame)
     candidate = frame.candidate(draft)
     context = dict(scope=frame.scope, revision=frame.revision, draft=candidate,
                    recall=frame.recall, check=frame.check)
+    if pin:
+        context["iteration_context"]=pin
     if isinstance(draft, dict) and draft.get("feeling") in client_dialogue.FEELINGS:
         context["delivery"] = [draft["feeling"], owner(db)]
     if isinstance(draft,dict) and draft.get("performance") is not None:
@@ -981,11 +1110,34 @@ def _remember(db, key, scope, draft, now):
             db.execute("UPDATE agent_perspectives SET revised=1 WHERE id=?", (previous,))
 
 
-def commit(db, request, now, *, accepted=True):
+def commit(db, request, now, *, accepted=True, iteration=None):
     data = pending(db, request)
     if data is None:
         return
     db.execute("DELETE FROM agent_pending_insights WHERE request=?", (request,))
+    if accepted and iteration:
+        # The model suggested a private lesson before the terminal checkpoint.
+        # Bind that exact committed result here, in the same writer, not before.
+        pin = agent_recall.iteration_receipt(db,iteration)
+        accepted = bool(pin)
+        if accepted and (origins := data["draft"].get("origins")) is not None:
+            if origins.get("work", [])[:1] != [iteration]:
+                accepted = False
+            else:
+                step=db.execute("SELECT step FROM goals WHERE id=?", (iteration,)).fetchone()[0]
+                lineage=iteration_context(db,iteration,step)
+                accepted=bool(lineage is not None)
+                if accepted:
+                    origins.setdefault("iterations", {})[iteration] = pin
+                    _add_origins(origins,lineage["cards"])
+                    parents=data["draft"]["parents"]
+                    data["draft"]["parents"]=list(dict.fromkeys([*parents,
+                        *(c["key"] for c in lineage["cards"] if c.get("key"))]))
+                    if (len(data["draft"]["parents"])>agent_history.MAX_REFERENCES or
+                            any(len(v)>agent_history.MAX_REFERENCES for v in origins.values())):
+                        # The terminal answer is still settled, but a derived
+                        # lesson whose complete lineage does not fit is optional.
+                        data["draft"]={}
     cfg = settings(db)
     if (accepted and cfg and cfg["revision"] == data["revision"]
             and data["scope"] in ("personal", owner(db))

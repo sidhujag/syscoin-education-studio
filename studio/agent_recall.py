@@ -31,6 +31,100 @@ def _local_goals(db):
     return " EXCEPT ".join(sources)
 
 
+def _iteration(db, goal):
+    """Original private text/pure-work loop, not a release or a reserved turn."""
+    from . import agent_iterative, agent_outcomes
+    saved = agent_iterative.policy(db, goal)
+    if not saved:
+        return
+    row = db.execute(f"""SELECT g.*,p.actor,p.identity FROM goals g CROSS JOIN person p
+        WHERE g.id=? AND g.context='private' AND g.memories='[]'
+        AND g.id IN ({_local_goals(db)})""", (goal,)).fetchone()
+    if not row:
+        return
+    config = json.loads(saved["config"])
+    if (config["identity"] != row["identity"] or config.get("assignment") or config.get("local_attention")
+            or config.get("owned_actions") or config.get("public_actions")
+            or agent_outcomes.installed(db) and db.execute(
+                "SELECT 1 FROM agent_model_trials WHERE goal=?", (goal,)).fetchone()):
+        return
+    # This is a whole-goal boundary. A temporarily unavailable paid or
+    # releasable capability must not allow private reminders into a note
+    # that a later turn can use as its operation argument.
+    if (db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_public_scopes'").fetchone()
+            and db.execute("SELECT 1 FROM agent_public_scopes WHERE goal=?", (goal,)).fetchone()
+            or db.execute("""SELECT 1 FROM checkpoints WHERE goal=? AND json_valid(value)
+                AND json_extract(value,'$.tool_plan.owned') IS NOT NULL""", (goal,)).fetchone()):
+        return
+    return row, saved, config
+
+
+def iteration_current(db, goal):
+    """Offer optional memory only on an eligible ordinary private model step."""
+    item = _iteration(db, goal)
+    return bool(item and item[0]["phase"] == "iterate")
+
+
+def iteration_receipt(db, goal, memo=None):
+    """Pin only the exact own completed terminal answer, never an intermediate."""
+    from . import agent_history
+    memo = {} if memo is None else memo
+    if goal not in memo:
+        if len(memo) >= agent_history.MAX_REFERENCES:
+            return None
+        memo[goal] = None  # Reject cycles and share validation of repeated sources.
+        memo[goal] = _iteration_receipt(db,goal,memo)
+    return memo[goal]
+
+
+def _iteration_receipt(db, goal, memo):
+    from . import agent_local, agent_memory, agent_outcomes, client_expenses
+    try:
+        if not agent_outcomes.installed(db):
+            return
+        item = _iteration(db, goal)
+        if not item:
+            return
+        row, saved, config = item
+        if (row["state"] != "completed" or row["phase"] != "done" or not 1 <= row["step"] <= config["steps"]
+                or not _safe(goal, row["objective"], row["brief"], row["result"])):
+            return
+        step = row["step"] - 1
+        key = agent_local.decision_key(row["identity"], goal, step)
+        checkpoint = db.execute("""SELECT value,receipt FROM checkpoints
+            WHERE goal=? AND step=? AND phase='iterate'""", (goal, step)).fetchone()
+        if not checkpoint:
+            return
+        run = db.execute("""SELECT r.* FROM agent_model_runs r
+            JOIN agent_model_steps s ON s.actor=r.actor AND s.usage_ref=r.usage_ref
+            WHERE r.actor=? AND r.request_id=? AND s.goal=? AND s.task='iteration'""",
+            (row["actor"], key, goal)).fetchone()
+        if not run:
+            return
+        value, usage = json.loads(checkpoint["value"]), json.loads(checkpoint["receipt"])
+        proposal = json.loads(run["proposed"] or "null")
+        if (run["state"] != "completed" or run["kind"] != "ordinary" or run["scope"] != "private"
+                or run["delegate"] or run["check_id"] or run["plan_digest"] or run["payer"] != config["payer"]
+                or run["objective"] != client_expenses.objective_id(row["objective"])
+                or run["route"] != saved["route"] or run["effort"] != saved["effort"]
+                or run["route"] not in config["routes"]
+                or not isinstance(proposal,dict) or set(proposal) != {"action","next"}
+                or proposal["action"] != "answer" or value != dict(proposal,text=run["text"])
+                or run["text"] != row["result"] or not run["text"]
+                or any(usage.get(k)!=run[k] for k in ("route","effort","usage_ref"))):
+            return
+        lineage=agent_memory.iteration_context(db,goal,row["step"],memo=memo)
+        if lineage is None:
+            return
+        # Billing can be reconciled later without rewriting the observation.
+        # Keep the completed action, provider route and exact local content.
+        return agent_store.digest([row["identity"],row["actor"],goal,step,
+                    row["objective"],row["brief"],row["arguments"],value,key,run["digest"],run["usage_ref"],
+                    run["route"],run["effort"],run["payer"],lineage["pins"]])
+    except (KeyError,IndexError,TypeError,ValueError):
+        return
+
+
 def _practice(db, local):
     # A practice note can repeat an assigned objective. Require the originating
     # personal exercise as well as its still-active private tool version.
@@ -108,8 +202,9 @@ def _sources(db):
             SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded
             FROM goals g JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
             WHERE g.id IN ({local}) AND g.state='completed' AND g.phase='done'
-            AND c.phase IN ('answer','decision','summarize')"""):
-        if phase == "summarize" and not plans.get(key):
+            AND c.phase IN ('answer','decision','summarize','iterate')"""):
+        if (phase == "summarize" and not plans.get(key)
+                or phase == "iterate" and not iteration_receipt(db,key)):
             continue
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
             continue

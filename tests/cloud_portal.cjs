@@ -4255,6 +4255,34 @@ for(const width of [320,1180])test("Stale and archived filters preserve the chat
   assert.equal(await p.evaluate(()=>document.querySelector("#detail").scrollWidth<=innerWidth),true);
 });
 
+test("Archived native channel retains a draft without submitting until restored",async t=>{
+  const {p,open,handlers,posts,config}=await inboxFixture(t,320);
+  let archived=true;
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],retired:[],archived_groups:+archived,
+    threads:[{thread:"group:8",title:"Native chat",archived}]});
+  handlers.conversation=thread=>({thread,group:{id:8,revision:1,members:["dev-1","eng"],
+    status:{archived,restore_required:archived,checkpoint:"shown",
+      reason:archived?"Restore the channel before sending a new message.":""}},items:[]});
+  handlers.group=()=>{archived=false;return {version:config.version,archived:false};};
+  await open("/#activity");
+  await p.locator("#conversations button").click();
+  await p.waitForSelector("#manage-group");
+  if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
+  await p.getByText("Restore the channel before sending a new message.").waitFor();
+  await p.fill("#draft","Unsaved note");
+  assert.equal(await p.locator("#post").isDisabled(),true);
+  await p.locator("#draft").press("Enter");
+  assert.equal(posts.length,0);
+  assert.equal(await p.inputValue("#draft"),"Unsaved note");
+  await p.getByText("Restore channel",{exact:true}).click();
+  await p.getByText("Archive channel",{exact:true}).waitFor();
+  assert.equal(await p.inputValue("#draft"),"Unsaved note");
+  assert.equal(await p.locator("#post").isEnabled(),true);
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.action,"restore_group");
+});
+
 test("A new reply clears obsolete group confirmations",async t=>{
   const {p,open,handlers,config}=await inboxFixture(t,320);
   let archived=false;

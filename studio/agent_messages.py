@@ -107,6 +107,49 @@ def _acknowledged(db, workspace, reference):
     return 0
 
 
+def coordination(item):
+    """Validate the bounded typed descriptor, not the source's permissions."""
+    if item.get("kind")!="coordination":
+        if "coordination" in item:
+            raise ValueError("Check the signed event type.")
+        return None
+    value=item.get("coordination")
+    if (not isinstance(value,dict) or set(value)!={"type","object","revision","facts","expires"}
+            or not isinstance(value["type"],str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}\.[a-z][a-z0-9_-]{0,31}",value["type"])
+            or not isinstance(value["object"],str) or not 1<=len(value["object"])<=100
+            or type(value["revision"]) is not int or not 1<=value["revision"]<=_MAX_EVENT
+            or type(value["expires"]) is not int or not 0<=value["expires"]<=_MAX_EVENT
+            or not isinstance(value["facts"],dict) or len(agent_store.encode(value).encode())>4096):
+        raise ValueError("Check the signed coordination event.")
+    if value["type"].startswith("channel."):
+        facts,kind=value["facts"],value["type"]
+        if not re.fullmatch(r"group:[1-9][0-9]{0,18}",value["object"]):
+            raise ValueError("Check the channel event source.")
+        if kind=="channel.invited":
+            ok=set(facts)=={"member"} and value["expires"]>0
+            if ok:
+                agent_store.identifier(facts["member"])
+        elif kind=="channel.invitation_state":
+            ok=(set(facts)=={"invitation","state"} and type(facts["invitation"]) is int
+                and 1<=facts["invitation"]<=_MAX_EVENT and facts["state"] in ("declined","withdrawn")
+                and value["expires"]==0)
+        elif kind=="channel.membership":
+            ok=(set(facts)=={"action","members"} and facts["action"] in ("created","added","removed","left")
+                and isinstance(facts["members"],list) and 1<=len(facts["members"])<=128
+                and value["expires"]==0)
+            if ok:
+                for member in facts["members"]:
+                    agent_store.identifier(member)
+                ok=len(set(facts["members"]))==len(facts["members"])
+        elif kind=="channel.agreement":
+            ok=set(facts)=={"concluded"} and type(facts["concluded"]) is bool and value["expires"]==0
+        else:
+            ok=False
+        if not ok:
+            raise ValueError("Check the signed channel facts.")
+    return value
+
+
 def events(agent, transport, *, after=None, cursor=None, limit=20, before_dispatch=None):
     """Fetch one page. Reading it never advances the durable local position."""
     if (after is not None and (type(after) is not int or not 0 <= after <= _MAX_EVENT)
@@ -131,6 +174,8 @@ def events(agent, transport, *, after=None, cursor=None, limit=20, before_dispat
     if (any(type(i) is not int or not start<i<=_MAX_EVENT for i in ids)
             or ids!=sorted(set(ids)) or page["more"] and not ids):
         raise ValueError("Check the signed event order.")
+    for item in items:
+        coordination(item)
     pin = event_cursor(page["cursor"],*scope)
     if (pin["after"]!=start or pin["through"]!=(ids[-1] if ids else start)
             or pin["count"]!=len(items) or pin["stamp"]!=agent_store.digest(items)):
@@ -217,12 +262,15 @@ def _store_observations(db,scope,items,*,replay=False):
         if type(key) is not int or not 0<key<=_MAX_EVENT:
             raise ValueError("Check the local event observation.")
         agent_store._check(item)
+        coordination(item)
         prior=db.execute("""SELECT payload,pending FROM arrival_observations WHERE workspace=? AND reference=?
                             AND member=? AND event=?""",(*scope,key)).fetchone()
         if prior:
             if prior["payload"] is None:
                 continue  # The agent explicitly discarded this local copy.
             old=json.loads(prior["payload"])
+            if (coordination(old) or coordination(item)) and old!=item:
+                raise ValueError("The original coordination event changed.")
             if any(old.get(k)!=item.get(k) for k in ("id","thread","sender","kind","text")):
                 raise ValueError("The original local message observation changed.")
             if replay:

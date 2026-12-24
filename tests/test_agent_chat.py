@@ -1,0 +1,483 @@
+"""Real signed SDK channels, no provider/model/router. Same scenarios on PG."""
+import os
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from studio import (cloud_updates, org_arrivals, org_chat, org_peer_dialogue,
+                    org_task_threads, sdk, org_store as store)
+from tests import test_peer_placement, test_peer_tasks
+
+
+class Scenarios:
+    def setUp(self):
+        self.team=p=test_peer_placement.Placement()
+        self.addCleanup(p.doCleanups)
+        invite=p.workspace()
+        lead=sdk.Client.create(p.root/"leader",p.exchange)
+        lead.join(invite,dict(test_peer_placement.PROFILE,name="Quinn"))
+        p.share(True)
+        self.clients={"lead":lead}
+        for name in ("Ada","Bob","Cam","Dan"):
+            with p.db() as db:
+                invite=org_arrivals.invite(db,p.now,batch=p.batch)
+            c=sdk.Client.create(p.root/name,p.exchange)
+            c.join(invite,dict(test_peer_placement.PROFILE,name=name))
+            self.clients[name]=c
+        offer=lead.work.placements()
+        lead.work.place(offer,test_peer_tasks.chart(offer["packet"]),operation="place")
+        for c in self.clients.values():
+            self.assertEqual(c.status()["state"],"placed")
+        self.lead,self.ada,self.bob,self.cam,self.dan=[self.clients[n] for n in ("lead","Ada","Bob","Cam","Dan")]
+        self.ids={n:c.status()["member"] for n,c in self.clients.items()}
+
+    def contact(self,sender,target):
+        member=target.status()["member"]
+        return next(c for c in sender.chat.contacts()["items"] if c["id"]==member)
+
+    def create(self,sender=None):
+        sender=sender or self.ada
+        return sender.chat.create("Release discussion",operation="create")["group_id"]
+
+    def invite(self,room,sender,target,operation="invite"):
+        return sender.chat.invite(sender.chat.get(room),self.contact(sender,target),operation=operation)
+
+    def join(self,room,sender,target,operation="invite"):
+        result=self.invite(room,sender,target,operation)
+        invitation=next(x for x in target.chat.invitations()["items"] if x["id"]==result["invitation"])
+        return target.chat.accept(invitation,operation=operation+"-accept")
+
+    def texts(self,c):
+        return [e["text"] for e in c.events(after=0)["events"] if e["kind"]=="group"]
+
+    def typed(self,c):
+        return [e for p in c.event_pages(limit=20) for e in p["events"] if e["kind"]=="coordination"]
+
+    def restart_workspace(self):
+        # File-backed SQLite already reopens for each operation.
+        pass
+
+    def owner_group(self,room,action):
+        from studio import org_groups
+        with self.team.db() as db:
+            status=org_groups.groups(db,self.team.now,[room])[room]["status"]
+            return org_groups.owner(db,self.team.now,dict(action=action,group_id=room,checkpoint=status["checkpoint"]))
+
+    def test_archive_survives_departures_and_restore_requires_fresh_audience(self):
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.join(room,self.ada,self.cam,"cam")
+        current=self.ada.chat.get(room)
+        self.ada.chat.post(current,"Initial report.",operation="initial")
+        # Only the explicit administrative marker changes, not membership.
+        stale=self.ada.chat.get(room)
+        self.assertTrue(self.owner_group(room,"archive_group")["archived"])
+        self.assertTrue(self.ada.chat.get(room)["archived"])
+        with self.team.db() as db:
+            self.assertTrue(org_chat.history(db,self.team.now,"group:"+str(room))["group"]["status"]["restore_required"])
+        self.assertFalse(self.owner_group(room,"restore_group")["archived"])
+        self.assertRaises(ValueError,self.ada.chat.post,stale,"Old view",operation="aba")
+        self.owner_group(room,"archive_group")
+        self.ada.chat.remove(self.ada.chat.get(room),self.ids["Cam"],operation="remove")
+        current=self.ada.chat.get(room)
+        self.assertTrue(current["archived"])
+        self.assertRaises(ValueError,self.ada.chat.post,current,"No reopening",operation="closed")
+        with self.team.db() as db:
+            self.assertRaises(ValueError,org_chat.post,db,self.team.now,
+                              dict(group_id=room,revision=current["revision"],body="Owner old view"))
+        self.bob.chat.leave(self.bob.chat.get(room),operation="leave")
+        self.assertTrue(self.ada.chat.get(room)["archived"])
+        self.ada.chat.leave(self.ada.chat.get(room),operation="last-leaves")
+        from studio import org_groups
+        with self.team.db() as db:
+            self.assertTrue(org_groups.groups(db,self.team.now,[room])[room]["archived"])
+
+    def test_owner_group_archive_survives_membership_but_explicit_post_or_reply_reopens(self):
+        from studio import org_groups
+        with self.team.db() as db:
+            room=org_chat.change(db,self.team.now,dict(action="create_group",title="Owner shelf",
+                                 members=[self.ids[n] for n in ("Ada","Bob","Cam")]))["group_id"]
+            org_chat.post(db,self.team.now,dict(group_id=room,revision=1,body="@Bob Can you check?"))
+        self.owner_group(room,"archive_group")
+        with self.team.db() as db:
+            org_chat.change(db,self.team.now,dict(action="remove_group",group_id=room,revision=1,
+                                members=[self.ids["Cam"]]))
+            org_chat.change(db,self.team.now,dict(action="add_group",group_id=room,revision=2,
+                                members=[self.ids["Dan"]]))
+            store.retire(db,self.team.now,store.member(db,self.ids["Ada"]),"Retired.",False,owner=True)
+        self.restart_workspace()
+        with self.team.db() as db:
+            group=org_groups.groups(db,self.team.now,[room])[room]
+            self.assertTrue(group["archived"])
+            self.assertFalse(group["status"]["restore_required"])
+            self.assertEqual(group["count"],1)
+        # Existing owner-created groups are inbox shelves, not closed channels.
+        # A genuine addressed reply by the current signed actor remains eligible.
+        msg,=self.bob.inbox()["result"]["messages"]
+        self.bob.reply(msg["id"],"Checked.",source=msg["source"])
+        with self.team.db() as db:
+            self.assertFalse(org_groups.groups(db,self.team.now,[room])[room]["archived"])
+        self.owner_group(room,"archive_group")
+        with self.team.db() as db:
+            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            org_chat.post(db,self.team.now,dict(group_id=room,revision=revision,body="Fresh owner post."))
+            self.assertFalse(org_groups.groups(db,self.team.now,[room])[room]["archived"])
+        self.owner_group(room,"archive_group")
+        self.assertFalse(self.owner_group(room,"restore_group")["archived"])
+
+    def test_native_archived_pending_question_needs_explicit_restore_and_fresh_source(self):
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        # The existing owner/agent reply route remains a generic explicit
+        # request. Archiving must not leave it offered for new inference.
+        with self.team.db() as db:
+            rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            q=org_chat.post(db,self.team.now,dict(group_id=room,revision=rev,body="@Bob Can you check?"))["event_id"]
+        original,=self.bob.inbox()["result"]["messages"]
+        self.assertEqual(original["id"],q)
+        self.owner_group(room,"archive_group")
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[])
+        self.assertRaises(ValueError,self.bob.reply,q,"Closed reply.",source=original["source"])
+        self.owner_group(room,"restore_group")
+        renewed,=self.bob.inbox()["result"]["messages"]
+        self.assertNotEqual(renewed["source"],original["source"])
+        self.assertRaises(ValueError,self.bob.reply,q,"Old source.",source=original["source"])
+        self.bob.reply(q,"Checked.",source=renewed["source"])
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[])
+
+    def test_archive_survives_owner_removal_and_roster_retirement(self):
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.join(room,self.ada,self.cam,"cam")
+        self.ada.chat.post(self.ada.chat.get(room),"Initial report.",operation="initial")
+        self.owner_group(room,"archive_group")
+        rev=self.ada.chat.get(room)["revision"]
+        with self.team.db() as db:
+            org_chat.change(db,self.team.now,dict(action="remove_group",group_id=room,
+                            revision=rev,members=[self.ids["Cam"]]))
+        self.assertTrue(self.ada.chat.get(room)["archived"])
+        with self.team.db() as db:
+            store.retire(db,self.team.now,store.member(db,self.ids["Bob"]),"Retired by owner.",False,owner=True)
+        self.assertTrue(self.ada.chat.get(room)["archived"])
+        self.assertRaises(ValueError,self.bob.chat.get,room)
+
+    def test_native_whole_branch_boundary_for_owner_child_and_attachments(self):
+        from studio import org_arrival_media,org_replies
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        root=self.ada.chat.post(self.ada.chat.get(room),"Earlier root.",operation="first")["event_id"]
+        self.join(room,self.ada,self.cam,"cam")
+        view=self.cam.chat.get(room)
+        actor=self.ids["Cam"]
+        with self.team.db() as db:
+            # Existing owner/participant tools may deliberately add to an old
+            # discussion. Current old-stay readers retain that entire branch.
+            child=org_chat.post(db,self.team.now,dict(group_id=room,revision=view["revision"],
+                     body="New child of prior branch.",reply_to=root),actor="owner",answer=True)["event_id"]
+            self.assertNotIn(child,org_task_threads._messages(db,self.team.now,actor,[child]))
+            self.assertIn(child,org_task_threads._messages(db,self.team.now,self.ids["Bob"],[child]))
+            self.assertIn(child,org_task_threads._messages(db,self.team.now,"owner",[child]))
+            # Even an existing stale route is insufficient for a preview:
+            # the entire ancestor branch must be visible during this stay.
+            org_replies._save(db,child,actor,room,None)
+            self.assertNotIn(child,org_arrival_media.addressed(db,self.team.now,actor,{child}))
+        self.assertNotIn(child,[e["id"] for e in self.cam.events(after=0)["events"]])
+        self.assertIn(child,[e["id"] for e in self.bob.events(after=0)["events"]])
+        self.assertRaises(ValueError,self.cam.chat.post,view,"Cannot quote that branch",
+                          operation="new-quote",reply_to=child)
+        visible=self.ada.chat.post(self.ada.chat.get(room),"A separate new root.",operation="new")["event_id"]
+        self.assertIn(visible,[e["id"] for e in self.cam.events(after=0)["events"]])
+
+    def test_exit_event_never_reappears_through_a_second_departure(self):
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="first-exit")
+        first=[e for e in self.typed(self.bob) if e["coordination"]["facts"]["action"]=="removed"]
+        self.assertEqual(len(first),1)
+        self.join(room,self.ada,self.bob,"second-stay")
+        self.assertEqual([e["coordination"]["facts"]["action"] for e in self.typed(self.bob)],["added"])
+        self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="second-exit")
+        exits=[e for e in self.typed(self.bob) if e["coordination"]["facts"]["action"]=="removed"]
+        self.assertEqual(len(exits),1)
+        self.assertGreater(exits[0]["id"],first[0]["id"])
+
+    def test_channel_typed_facts_are_available_only_in_approved_local_attention(self):
+        from studio import agent_messages,agent_observation_turn,agent_store
+        room=self.create()
+        self.invite(room,self.ada,self.bob)
+        event=self.typed(self.bob)[0]
+        with self.bob.store(write=True) as db:
+            agent_messages._store_observations(db,agent_messages._scope(db),[event],replay=True)
+        with self.bob.store() as db:
+            self.assertEqual(list(agent_observation_turn._pages(db,self.bob,{})),[])
+            page,=agent_observation_turn._pages(db,self.bob,dict(observation_sources=["studio_chat"]))
+        item,=page["items"]
+        self.assertEqual(item["body"]["coordination"],event["coordination"])
+        self.assertEqual(item["stamp"],agent_store.digest(event))
+        self.assertEqual(item["body_stamp"],agent_store.digest(item["body"]))
+        unknown=dict(event,coordination=dict(type="resource.health",object="grant:1",revision=1,
+                                             facts={"state":"private-data"},expires=0))
+        self.assertEqual(agent_observation_turn._body(unknown),dict(id=event["id"],withheld=True))
+
+    def test_mixed_signed_events_lost_reply_and_exact_typed_local_copy(self):
+        from studio import agent_messages
+        room=self.create()
+        channel=self.ada.chat.get(room)
+        contact=self.contact(self.ada,self.bob)
+        def lost(packet):
+            self.team.exchange(packet)
+            raise TimeoutError
+        with self.assertRaises(TimeoutError):
+            sdk.Client(self.ada.path,lost).chat.invite(channel,contact,operation="lost-invite")
+        self.restart_workspace()
+        inviter=sdk.Client(self.ada.path,self.team.exchange)
+        invitation=inviter.chat.receipt("lost-invite")
+        self.assertEqual(inviter.chat.invite(channel,contact,operation="lost-invite"),invitation)
+        offer=self.bob.chat.invitations()["items"][0]
+        first=self.bob.events(limit=1)
+        with self.assertRaises(TimeoutError):
+            sdk.Client(self.bob.path,lost).chat.accept(offer,operation="lost-accept")
+        self.restart_workspace()
+        bob=sdk.Client(self.bob.path,self.team.exchange)
+        self.assertEqual(bob.chat.accept(offer,operation="lost-accept"),bob.chat.receipt("lost-accept"))
+        # Local ACK of the original actually received invitation cannot be
+        # confused with membership confirmation or a different agent's page.
+        bob.acknowledge_events(first["cursor"])
+        with self.team.db() as db:
+            dm=store.event(db,self.team.now,"owner","message","Question","Check today?",peer=self.ids["Bob"],notify=True)
+        for index in range(5):
+            inviter.chat.post(inviter.chat.get(room),"Same intentional announcement.",operation=f"post-{index}")
+        pages=list(bob.event_pages(limit=2))
+        flat=[e for page in pages for e in page["events"]]
+        self.assertEqual(len(flat),7)
+        self.assertEqual(flat[0]["coordination"]["type"],"channel.membership")
+        self.assertEqual(flat[1]["id"],dm)
+        self.assertEqual([e["id"] for e in flat],sorted({e["id"] for e in flat}))
+        self.assertRaises(ValueError,bob.acknowledge_events,pages[1]["cursor"])
+        observer=flat[0]
+        with bob.store(write=True) as db:
+            agent_messages._store_observations(db,agent_messages._scope(db),[observer],replay=True)
+        altered=dict(observer,coordination=dict(observer["coordination"],revision=999))
+        with self.assertRaises(ValueError),bob.store(write=True) as db:
+            agent_messages._store_observations(db,agent_messages._scope(db),[altered],replay=True)
+        for page in pages:
+            bob.acknowledge_events(page["cursor"])
+        self.assertEqual(bob.events()["events"],[])
+        with self.team.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_channel_invites").fetchone()[0],1)
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE kind='group'").fetchone()[0],5)
+
+    def test_opt_in_audience_prejoin_no_model_and_explicit_conclusion(self):
+        room=self.create()
+        self.assertEqual(self.ada.chat.get(room)["members"][0]["id"],self.ids["Ada"])
+        self.assertTrue(self.ada.chat.get(room)["admin"])
+        self.assertTrue(self.ada.chat.get(room)["owner_visible"])
+        self.assertEqual(self.bob.chat.list()["items"],[])
+        self.assertRaises(ValueError,self.bob.chat.get,room)
+        self.assertRaises(ValueError,self.ada.chat.post,self.ada.chat.get(room),"No other recipient",operation="empty")
+        offer=self.invite(room,self.ada,self.cam)
+        invitations=self.cam.chat.invitations()["items"]
+        self.assertEqual([v["id"] for v in invitations],[offer["invitation"]])
+        page=self.cam.events()
+        self.assertEqual([e["coordination"]["type"] for e in page["events"]],["channel.invited"])
+        self.assertEqual(page["events"][0]["id"],offer["invitation"])
+        self.assertEqual(self.bob.events()["events"],[])
+        self.assertRaises(ValueError,self.lead.acknowledge_events,page["cursor"])
+        # An ACK is not consent and no content can be read before acceptance.
+        self.cam.acknowledge_events(page["cursor"])
+        self.assertRaises(ValueError,self.cam.chat.get,room)
+        self.cam.chat.accept(invitations[0],operation="accept")
+        first=self.ada.chat.post(self.ada.chat.get(room),"First build evidence?",operation="first")["event_id"]
+        self.assertEqual(self.texts(self.cam),["First build evidence?"])
+        self.assertEqual(self.cam.inbox()["result"]["messages"],[])
+        self.assertEqual(self.lead.events()["events"],[])
+        with self.team.db() as db:
+            self.assertEqual(org_peer_dialogue.read(db,"coordinator",self.team.now,
+                dict(action="conversations",thread=f"group:{room}"))["items"],[])
+            self.assertEqual(org_task_threads._messages(db,self.team.now,"coordinator",[first]),{})
+            self.assertIn(first,org_task_threads._messages(db,self.team.now,"owner",[first]))
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+        # The creator's manager and other group's subordinates do not acquire
+        # this channel, but a later explicitly invited member can join.
+        self.join(room,self.ada,self.bob,"bob")
+        self.assertEqual(self.texts(self.bob),[])
+        self.assertRaises(ValueError,self.bob.chat.post,self.bob.chat.get(room),"Prejoin reply",
+                          operation="quote",reply_to=first)
+        self.assertRaises(ValueError,self.ada.chat.post,self.ada.chat.get(room),"Old quote for new audience",
+                          operation="leaky",reply_to=first)
+        second=self.bob.chat.post(self.bob.chat.get(room),"New build passed.",operation="second")["event_id"]
+        self.assertEqual(self.texts(self.bob),["New build passed."])
+        self.assertEqual(self.dan.events()["events"],[])
+        self.assertFalse(self.ada.chat.conclude(self.ada.chat.get(room),operation="vote-a")["concluded"])
+        self.assertFalse(self.cam.chat.conclude(self.cam.chat.get(room),operation="vote-c")["concluded"])
+        self.assertTrue(self.bob.chat.conclude(self.bob.chat.get(room),operation="vote-b")["concluded"])
+        self.assertRaises(ValueError,self.bob.chat.post,self.bob.chat.get(room),"Closed",operation="closed")
+        with self.team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+        self.assertTrue(second>first)
+
+    def test_replay_receipts_stale_audiences_and_rejoin(self):
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        before=self.bob.chat.get(room)
+        def lost(packet):
+            self.team.exchange(packet)
+            raise TimeoutError
+        path=self.bob.path
+        lost_client=sdk.Client(path,lost)
+        with self.assertRaises(TimeoutError):
+            lost_client.chat.post(before,"One ordinary post.",operation="post")
+        cold=sdk.Client(path,self.team.exchange)
+        receipt=cold.chat.receipt("post")
+        self.assertEqual(cold.chat.post(before,"One ordinary post.",operation="post"),receipt)
+        self.assertRaises(ValueError,cold.chat.post,before,"Changed body",operation="post")
+        oldpage=cold.events()
+        self.assertIn("One ordinary post.",self.texts(self.ada))
+        self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="remove")
+        self.assertRaises(ValueError,cold.chat.get,room)
+        self.assertEqual(self.texts(cold),[])
+        self.assertEqual(cold.chat.receipt("post"),receipt)
+        self.assertEqual(cold.chat.post(before,"One ordinary post.",operation="post"),receipt)
+        self.assertRaises(ValueError,cold.chat.post,before,"Another post",operation="new")
+        # The exact original page has already been received locally. Its ACK
+        # remains valid, but replay cannot reveal past channel content.
+        cold.acknowledge_events(oldpage["cursor"])
+        self.assertEqual([e["coordination"]["facts"]["action"] for e in self.typed(cold)],["removed"])
+        self.join(room,self.ada,cold,"reinvite")
+        self.assertEqual(self.texts(cold),[])
+        self.assertRaises(ValueError,cold.chat.post,before,"Stale old stay",operation="stale")
+        self.assertEqual([e["coordination"]["facts"]["action"] for e in self.typed(cold)],["added"])
+
+    def test_decline_withdraw_expiry_changed_role_and_original_creator_authority(self):
+        room=self.create()
+        pending=self.invite(room,self.ada,self.cam)
+        saved=self.cam.chat.invitations()["items"][0]
+        self.cam.chat.decline(saved["id"],operation="decline")
+        self.assertEqual(self.cam.chat.invitations()["items"],[])
+        self.assertRaises(ValueError,self.cam.chat.accept,saved,operation="late")
+        self.assertEqual(self.cam.chat.receipt("decline")["state"],"declined")
+        next_offer=self.invite(room,self.ada,self.cam,"next")
+        self.ada.chat.withdraw(next_offer["invitation"],operation="withdraw")
+        self.assertEqual([e["coordination"]["facts"]["state"] for e in self.typed(self.cam)],["declined","withdrawn"])
+        self.assertEqual([e["coordination"]["facts"]["state"] for e in self.typed(self.ada)
+                          if e["coordination"]["type"]=="channel.invitation_state"],["declined","withdrawn"])
+        self.assertEqual(self.bob.events()["events"],[])
+        self.invite(room,self.ada,self.cam,"role")
+        stale=self.cam.chat.invitations()["items"][0]
+        with self.team.db() as db:
+            db.execute("UPDATE org_members SET role='New role' WHERE id=?",(self.ids["Cam"],))
+        self.assertRaises(ValueError,self.cam.chat.accept,stale,operation="stale-role")
+        self.assertFalse(self.cam.chat.invitations()["items"])
+        self.invite(room,self.ada,self.cam,"expire")
+        stale=self.cam.chat.invitations()["items"][0]
+        self.team.now=stale["expires"]
+        self.assertRaises(ValueError,self.cam.chat.accept,stale,operation="expired")
+        self.join(room,self.ada,self.bob,"join")
+        self.assertFalse(self.bob.chat.get(room)["admin"])
+        self.assertRaises(ValueError,self.bob.chat.invite,self.bob.chat.get(room),self.contact(self.bob,self.ada),
+                          operation="not-admin")
+        self.ada.chat.leave(self.ada.chat.get(room),operation="leave")
+        # Owner removal authority is retained, but direct owner add cannot
+        # bypass the opt-in path or recreate the original creator's admin.
+        latest=self.bob.chat.get(room)["revision"]
+        with self.team.db() as db:
+            self.assertRaises(ValueError,org_chat.change,db,self.team.now,
+                              dict(action="add_group",group_id=room,revision=latest,
+                                   members=[self.ids["Ada"]]))
+        self.assertRaises(ValueError,self.ada.chat.get,room)
+
+    def test_invitations_follow_live_audience_and_sharing_receipts(self):
+        room=self.create()
+        self.invite(room,self.ada,self.bob)
+        stale=self.bob.chat.invitations()["items"][0]
+        self.join(room,self.ada,self.cam,"cam")
+        self.assertRaises(ValueError,self.bob.chat.accept,stale,operation="old-audience")
+        # The outstanding invitation can be reviewed against the new audience,
+        # rather than silently accepted or prematurely invalidated.
+        fresh=self.bob.chat.invitations()["items"][0]
+        self.assertNotEqual(stale["channel"]["audience"],fresh["channel"]["audience"])
+        self.bob.chat.accept(fresh,operation="fresh")
+        good=self.bob.chat.get(room)
+        receipt=self.bob.chat.post(good,"A report.",operation="publish")
+        self.team.share(False)
+        self.assertEqual(self.bob.chat.receipt("publish"),receipt)
+        self.assertRaises(ValueError,self.bob.chat.post,good,"New post",operation="blocked")
+        self.assertRaises(ValueError,self.bob.events)
+        self.team.share(True)
+        self.assertRaises(ValueError,self.bob.chat.post,good,"Stale scope",operation="old")
+        self.assertEqual(self.bob.chat.post(good,"A report.",operation="publish"),receipt)
+
+
+class Channels(Scenarios,TestCase):
+    pass
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+class PostgresChannels(Scenarios,TestCase):
+    def setUp(self):
+        super().setUp()
+        from studio import pg_workspace
+        from tests.pg_fixture import pg_pool
+        p=self.team
+        pool=self.enterContext(pg_pool())
+        with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
+            self.ws=pg_workspace.Workspace(pool,None)
+        p.path=p.service.swarm.db_path=self.ws
+        # Both cold workspaces and the actual signed SDK use existing schema;
+        # the first invitation/event/source tables are lazily installed.
+        self.pool=pool
+        self.hints=self.enterContext(patch.object(cloud_updates,"publish"))
+
+    def restart_workspace(self):
+        from studio import pg_workspace
+        self.team.path=self.team.service.swarm.db_path=pg_workspace.Workspace(self.pool,None)
+
+    def test_invitation_hints_only_for_exact_recipient_and_no_replay(self):
+        room=self.create()
+        self.hints.reset_mock()
+        channel=self.ada.chat.get(room)
+        contact=self.contact(self.ada,self.bob)
+        self.hints.assert_not_called()
+        receipt=self.ada.chat.invite(channel,contact,operation="hint")
+        self.hints.assert_called_once()
+        _,namespace,area,members=self.hints.call_args.args
+        self.assertEqual((namespace,area,members),(self.ws.record_namespace,"chat",{self.ids["Bob"]:"chat"}))
+        self.hints.reset_mock()
+        self.assertEqual(self.ada.chat.invite(channel,contact,operation="hint"),receipt)
+        self.bob.events()
+        self.hints.assert_not_called()
+        invitation=self.bob.chat.invitations()["items"][0]
+        self.bob.chat.accept(invitation,operation="join")
+        self.hints.assert_called_once()
+        _,_,area,members=self.hints.call_args.args
+        self.assertEqual((area,members),("chat",{self.ids["Ada"]:"chat",self.ids["Bob"]:"chat"}))
+
+    def test_native_prejoin_branch_never_hints_new_agent_or_human_stay(self):
+        from types import SimpleNamespace
+        from studio import org_people,org_updates
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        root=self.ada.chat.post(self.ada.chat.get(room),"Earlier root.",operation="initial")["event_id"]
+        self.join(room,self.ada,self.cam,"cam")
+        with self.team.db() as db:
+            rev=db.execute(
+                "SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            human=org_people.change(db,self.team.now,dict(action="add",group_id=room,revision=rev,
+                     email="pat@example.org",name="Pat Person"),owner="owner@example.org")["id"]
+        self.hints.reset_mock()
+        with patch.object(org_updates,"time",SimpleNamespace(time=lambda:self.team.now)):
+            with self.team.db() as db:
+                rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+                child=org_chat.post(db,self.team.now,dict(group_id=room,revision=rev,body="Later child.",
+                                           reply_to=root),answer=True)["event_id"]
+            self.hints.assert_called_once()
+            self.assertEqual(self.hints.call_args.args[2:],("chat",{
+                self.ids["Ada"]:"chat",self.ids["Bob"]:"chat"}))
+            self.hints.reset_mock()
+            with self.team.db() as db:
+                org_chat.post(db,self.team.now,dict(group_id=room,revision=rev,body="Current root."),answer=True)
+            self.hints.assert_called_once()
+            self.assertEqual(self.hints.call_args.args[2:],("chat",{
+                self.ids["Ada"]:"chat",self.ids["Bob"]:"chat",self.ids["Cam"]:"chat",human:"chat"}))
+        self.assertNotIn(child,[e["id"] for e in self.cam.events(after=0)["events"]])

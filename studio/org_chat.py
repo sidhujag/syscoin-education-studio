@@ -592,6 +592,8 @@ def membership(db,now,group,actor,action,people):
     if action in ("left","removed") and not _recipients(db,group):
         from . import org_groups
         org_groups._record(db,now,org_groups.groups(db,now,[group])[group],"","concluded")
+    from . import org_agent_chat
+    org_agent_chat.membership(db,now,group,actor,action,people)
 
 
 def _changes(db,group,first,before):
@@ -641,6 +643,9 @@ def change(db, now, data, *, actor="owner", allowed=None):
     else:
         group = _access(db,actor,data)
         key = group["id"]
+        from . import org_agent_chat
+        if org_agent_chat.native(db,key) and (actor!="owner" or data["action"]=="add_group"):
+            raise store.Conflict("Use an invitation from the channel creator to add an agent.")
         present = {r[0] for r in db.execute("SELECT member_id FROM org_chat_members WHERE group_id=?",(key,))}
         if data["action"]=="remove_group":
             ids.intersection_update(present)
@@ -677,13 +682,16 @@ def _access(db, actor, data):
 
 
 def post(db, now, data, *, actor="owner", question=None, opening=False, answer=False, subject=None,
-         directory_text=None):
+         directory_text=None, passive=False):
     group = _access(db,actor,data)
+    from . import org_agent_chat, org_groups
+    if org_agent_chat.native(db,group["id"]) and org_groups.groups(db,now,[group["id"]])[group["id"]]["archived"]:
+        raise store.Conflict("Restore the channel before posting.")
     if not _recipients(db, group["id"]):
         raise store.Conflict("Invite someone or add an agent before posting.")
     thread = "group:"+str(group["id"])
     body = store.clean(data["body"],1200,"message")
-    if actor!="owner" and not answer and db.execute("""SELECT 1 FROM org_chat_log l JOIN org_events e ON l.event_id=e.id
+    if actor!="owner" and not (answer or passive) and db.execute("""SELECT 1 FROM org_chat_log l JOIN org_events e ON l.event_id=e.id
               WHERE l.thread=? AND e.member_id=? AND e.body=? AND e.created_at>? LIMIT 1""",
               (thread,actor,body,now-3600)).fetchone():
         raise ValueError("This update was already posted to the group.")
@@ -702,7 +710,7 @@ def post(db, now, data, *, actor="owner", question=None, opening=False, answer=F
     reply=reply_target(db,now,thread,data)
     key = store.event(db,now,actor,"group",subject or group["title"],body,reply_to=reply)
     db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(key,thread))
-    if not answer:
+    if not (answer or passive):
         from . import org_replies
         recipients=org_replies.group_post(db,now,group,actor,key,body,reply,question=question,opening=opening,
                                          directory_text=directory_text,

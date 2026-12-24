@@ -1,0 +1,497 @@
+"""Ordinary terminal iterative evidence and reflection use only existing local receipts."""
+import json
+import os
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from studio import agent_inference as ai, agent_iterative, agent_local, agent_memory, agent_recall
+from studio.agent import Agent
+from tests import test_agent_iterative as loops, test_agent_personal_reflections as memories
+
+
+class IterativeMemory(TestCase):
+    def setUp(self):
+        f=self.f=loops.Loops()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.a,self.provider=f.a,f.provider
+        self.a.memory(enabled=True,profile="I prefer verified observations.")
+
+    def choice(self, action, body, reflection=None, next="keep"):
+        return json.dumps(dict(action=action,text=body,next=next,
+                       reflection=reflection or memories.lesson("",""))), (30,8)
+
+    def pending(self):
+        with self.a.store() as db:
+            return db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0]
+
+    def test_pure_tool_model_switch_terminal_reflection_survives_restart(self):
+        self.f.tools()
+        goal=self.a.goal("Quartz length calculation.",text="Measure the Quartz input.",
+            args="abcd",loop=dict(route=loops.A,effort="low",steps=5,budget_micros=0))
+        seen=[]
+        def model(route,prompt,**kw):
+            fields=kw["schema"]["properties"]
+            self.assertIn("reflection",fields)
+            body=json.loads(prompt)
+            self.assertIn("I prefer verified observations.",body["your_memory"]["profile"])
+            self.assertNotIn("abcd",prompt)
+            self.assertNotIn("Intermediate guess",str(body["your_memory"]))
+            seen.append(route)
+            if len(seen)==1:
+                action=next(k for k,v in body["methods"].items() if v["name"]=="count" and v["source"]=="input")
+                return self.choice(action,"Count.",memories.lesson("Quartz","Intermediate guess"),next=loops.B+"/low")
+            if len(seen)==2:
+                self.assertEqual(body["observations"][0]["value"],4)
+                action=next(k for k,v in body["methods"].items() if v["name"]=="double")
+                return self.choice(action,"Double.",memories.lesson("Quartz","Intermediate guess"))
+            self.assertEqual([v["value"] for v in body["observations"]],[4,8])
+            return self.choice("answer","Quartz result was 8.",memories.lesson("Quartz","Check length before doubling."))
+        self.provider.side_effect=model
+        self.assertEqual(self.a.run(goal=goal)["state"],"ready")
+        self.assertEqual(self.a.reflections(),[])
+        self.assertEqual(self.pending(),0)
+        self.assertEqual(Agent(self.f.path).run(goal=goal,steps=3)["state"],"ready")
+        self.assertEqual(self.a.reflections(),[])
+        self.assertEqual(self.pending(),0)
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost checkpoint")):
+            with self.assertRaises(RuntimeError):
+                Agent(self.f.path).run(goal=goal)
+        self.assertEqual(seen,[loops.A,loops.B,loops.B])
+        self.assertEqual(self.pending(),1)
+        self.assertEqual(self.a.reflections(),[])
+        self.assertNotIn("Quartz result was 8.",str(self.a.history("Quartz")))
+        fresh=Agent(self.f.path)
+        self.assertEqual(fresh.run(goal=goal)["text"],"Quartz result was 8.")
+        self.assertEqual(self.pending(),0)
+        self.assertEqual(fresh.run(goal=goal)["text"],"Quartz result was 8.")
+        self.assertEqual(self.provider.call_count,3)
+        lesson,=fresh.reflections("Quartz")
+        self.assertEqual(lesson["insight"],"Check length before doubling.")
+        self.assertIn("Quartz result was 8.",str(fresh.history("Quartz")))
+        with fresh.store() as db:
+            origin=json.loads(db.execute("SELECT origins FROM agent_insights").fetchone()[0])
+            self.assertEqual(origin["iterations"],{goal:agent_recall.iteration_receipt(db,goal)})
+            self.assertTrue(origin["iterations"][goal])
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],2)
+            self.assertEqual({row[0] for row in db.execute("SELECT payer FROM agent_model_runs")},{"own"})
+
+        another=fresh.goal("Quartz length calculation. Explain tomorrow's check.",
+            loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+        def follow(route,prompt,**kw):
+            projection=json.loads(prompt)["your_memory"]
+            self.assertIn("Check length before doubling.",str(projection))
+            self.assertIn("Quartz result was 8.",str(projection))
+            return self.choice("answer","Repeat the measurement.")
+        self.provider.side_effect=follow
+        self.assertEqual(fresh.run(goal=another)["state"],"completed")
+        self.assertEqual(self.provider.call_count,4)
+
+    def test_stop_hold_unknown_never_create_reflection_or_extra_step(self):
+        self.a.continuation(dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+        for action in ("clarify","decline","pause","reconsider"):
+            with self.subTest(action=action):
+                goal=self.a.goal("Rare Spruce "+action,loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+                self.provider.return_value=self.choice(action,"I need more evidence.",memories.lesson("Spruce","Unconfirmed thought"))
+                result=Agent(self.f.path).run(goal=goal,steps=1)
+                self.assertIn(result["state"],("help","ready"))
+                self.assertEqual(self.pending(),0)
+                self.assertEqual(self.a.reflections("Spruce"),[])
+                self.assertNotIn("I need more evidence.",str(self.a.history("Spruce")))
+        unknown=self.a.goal("Rare unknown Sycamore",loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+        self.provider.side_effect=TimeoutError("Transport lost")
+        count=self.provider.call_count
+        result=Agent(self.f.path).run(goal=unknown)
+        self.assertEqual(result["state"],"unknown")
+        self.assertEqual(Agent(self.f.path).run(goal=unknown)["state"],"unknown")
+        self.assertEqual(self.provider.call_count,count+1)
+        self.assertFalse(self.a.reflections())
+        with self.a.store() as db:
+            self.assertIsNone(agent_recall.iteration_receipt(db,unknown))
+
+    def test_budget_and_revocation_before_terminal_checkpoint(self):
+        goal=self.a.goal("Revocable Cedar",loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+        self.provider.return_value=self.choice("answer","Cedar result.",memories.lesson("Cedar","Remember this"))
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost checkpoint")):
+            with self.assertRaises(RuntimeError):
+                self.a.run(goal=goal)
+        self.assertEqual(self.provider.call_count,1)
+        self.assertEqual(self.pending(),1)
+        with self.a.store(write=True) as db:
+            ai.revoke(db,self.a.actor,loops.A)
+        result=Agent(self.f.path).run(goal=goal,steps=1)
+        self.assertEqual(result["state"],"held")
+        self.assertEqual(self.provider.call_count,1)
+        self.assertFalse(self.a.reflections())
+        self.assertNotIn("Cedar result.",str(self.a.history("Cedar")))
+
+        route="openai:memory-price"
+        self.enterContext(patch.dict(os.environ,{"MEMORY_TEST_TOKEN":"synthetic-private-key-12345"}))
+        self.f.grant(route,key_env="MEMORY_TEST_TOKEN",input_rate=1000,output_rate=1000,
+                     budget_micros=100000,efforts=["low"])
+        blocked=self.a.goal("No budget pine",loop=dict(route=route,effort="low",steps=1,budget_micros=0))
+        self.assertEqual(self.a.run(goal=blocked)["state"],"held")
+        self.assertEqual(self.provider.call_count,1)
+        self.assertFalse(self.a.reflections())
+
+    def test_prior_source_forget_holds_before_next_model_or_tool(self):
+        self.a.continuation(dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+        seed=self.a.goal("Rare Cedar work")
+        self.provider.return_value=self.choice("answer","Cedar earlier answer.",
+            memories.lesson("Cedar","Synthetic private forgotten lesson."))
+        self.assertEqual(self.a.run(goal=seed)["state"],"completed")
+        parent,=self.a.reflections()
+        goal=self.a.goal("Rare Cedar work")
+        def model(route,prompt,**kw):
+            self.assertIn("Synthetic private forgotten lesson.",prompt)
+            return self.choice("reconsider","Synthetic private forgotten lesson.")
+        self.provider.side_effect=model
+        self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+        with self.a.store() as db:
+            row=db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?", (goal,)).fetchone()
+            self.assertNotIn("Synthetic private forgotten lesson.",row[0])
+            self.assertTrue(json.loads(row[0])["parents"].get(parent["id"]))
+        self.assertEqual(self.a.forget_reflection(parent["id"]),1)
+        self.assertFalse(self.a.reflections())
+        self.assertEqual(Agent(self.f.path).run(goal=goal)["state"],"held")
+        self.assertEqual(self.provider.call_count,2)
+        self.assertEqual(self.a.reflections(),[])
+        self.assertNotIn("Synthetic private forgotten lesson.",str(self.a.history("Cedar")))
+
+    def test_lost_terminal_checkpoint_withdrawal_keeps_charge_and_blocks_recovery(self):
+        self.a.continuation(dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+        seed=self.a.goal("Rare Larch work")
+        self.provider.return_value=self.choice("answer","Earlier answer.",
+            memories.lesson("Larch","Private terminal source."))
+        self.assertEqual(self.a.run(goal=seed)["state"],"completed")
+        parent,=self.a.reflections()
+        goal=self.a.goal("Rare Larch work")
+        self.provider.return_value=self.choice("answer","Larch settled response.",
+            memories.lesson("Larch","A second lesson."))
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost checkpoint")):
+            with self.assertRaises(RuntimeError):
+                self.a.run(goal=goal)
+        self.assertEqual(self.provider.call_count,2)
+        self.assertEqual(self.pending(),1)
+        self.assertEqual(self.a.forget_reflection(parent["id"]),1)
+        self.assertEqual(Agent(self.f.path).run(goal=goal)["state"],"held")
+        self.assertEqual(self.provider.call_count,2)
+        with self.a.store() as db:
+            self.assertIsNone(agent_recall.iteration_receipt(db,goal))
+            self.assertEqual(db.execute("""SELECT count(*) FROM agent_model_steps
+                WHERE goal=? AND task='iteration'""",(goal,)).fetchone()[0],1)
+        self.assertFalse(self.a.reflections())
+        self.assertNotIn("Larch settled response.",str(self.a.history("Larch")))
+
+    def test_missing_uncheckpointed_context_pin_does_not_recover_as_source_free(self):
+        self.a.continuation(dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+        seed=self.a.goal("Rare Beech work")
+        self.provider.return_value=self.choice("answer","Earlier answer.",
+            memories.lesson("Beech","Synthetic private source."))
+        self.assertEqual(self.a.run(goal=seed)["state"],"completed")
+        parent,=self.a.reflections()
+        goal=self.a.goal("Rare Beech work")
+        self.provider.return_value=self.choice("reconsider","Synthetic private source.")
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost checkpoint")):
+            with self.assertRaises(RuntimeError):
+                self.a.run(goal=goal)
+        with self.a.store(write=True) as db:
+            key=agent_local.decision_key(self.a.identity,goal)
+            self.assertTrue(agent_memory.pending(db,key)["iteration_context"])
+            self.assertEqual(db.execute("SELECT count(*) FROM checkpoints WHERE goal=?", (goal,)).fetchone()[0],0)
+            db.execute("DELETE FROM agent_iteration_context WHERE goal=?", (goal,))
+            self.assertIsNone(agent_memory.iteration_context(db,goal,0,active=True))
+        self.assertEqual(self.a.forget_reflection(parent["id"]),1)
+        self.assertEqual(Agent(self.f.path).run(goal=goal)["state"],"held")
+        self.assertEqual(self.provider.call_count,2)
+        self.assertFalse(self.a.reflections())
+
+    def test_source_withdrawn_during_provider_call_does_not_stage_or_learn(self):
+        seed=self.a.goal("Rare Elm work",loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+        self.provider.return_value=self.choice("answer","Earlier answer.",
+            memories.lesson("Elm","Synthetic private source."))
+        self.assertEqual(self.a.run(goal=seed)["state"],"completed")
+        parent,=self.a.reflections()
+        goal=self.a.goal("Rare Elm work",loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+        def model(route,prompt,**kw):
+            self.assertIn("Synthetic private source.",prompt)
+            self.assertEqual(self.a.forget_reflection(parent["id"]),1)
+            return self.choice("answer","Elm new answer.",memories.lesson("Elm","Derived lesson."))
+        self.provider.side_effect=model
+        self.assertEqual(self.a.run(goal=goal)["state"],"failed")
+        self.assertEqual(self.provider.call_count,2)
+        self.assertEqual(self.pending(),0)
+        self.assertFalse(self.a.reflections())
+        with self.a.store() as db:
+            self.assertIsNone(agent_recall.iteration_receipt(db,goal))
+
+    def test_missing_or_oversized_context_pin_fails_closed(self):
+        self.a.continuation(dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+        seed=self.a.goal("Rare Fir work")
+        self.provider.return_value=self.choice("answer","Earlier answer.",
+            memories.lesson("Fir","Private fir source."))
+        self.assertEqual(self.a.run(goal=seed)["state"],"completed")
+        goal=self.a.goal("Rare Fir work")
+        self.provider.return_value=self.choice("reconsider","Reconsider the source.")
+        self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+        with self.a.store(write=True) as db:
+            row=db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?", (goal,)).fetchone()
+            self.assertTrue(row)
+            sources=json.loads(row[0])
+            sources["parents"].update({str(i):"a"*64 for i in range(8)})
+            db.execute("UPDATE agent_iteration_context SET sources=? WHERE goal=?", (json.dumps(sources),goal))
+            self.assertIsNone(agent_memory.iteration_context(db,goal,1,active=True))
+            db.execute("DELETE FROM agent_iteration_context WHERE goal=?", (goal,))
+            self.assertIsNone(agent_memory.iteration_context(db,goal,1,active=True))
+        self.assertEqual(Agent(self.f.path).run(goal=goal)["state"],"held")
+        self.assertEqual(self.provider.call_count,2)
+
+    def test_previous_reflection_provenance_retained_even_if_not_reoffered(self):
+        self.a.continuation(dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+        seed=self.a.goal("Rare Cedar work")
+        self.provider.return_value=self.choice("answer","Earlier result.",
+            memories.lesson("Cedar","Synthetic private parent lesson."))
+        self.assertEqual(self.a.run(goal=seed)["state"],"completed")
+        parent,=self.a.reflections()
+        goal=self.a.goal("Rare Cedar work")
+        self.provider.return_value=self.choice("reconsider","Could use earlier observation.")
+        self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+        # A later model sees only the same verified decision note, not this
+        # sourceful card; the exact earlier source still influenced this work.
+        original=agent_memory.personal
+        from dataclasses import replace
+        def omit(db,key,now):
+            frame=original(db,key,now)
+            return replace(frame,cards=()) if frame else frame
+        self.provider.return_value=self.choice("answer","Cedar conclusion.",
+            memories.lesson("Cedar","A derived lesson."))
+        with patch.object(agent_memory,"personal",side_effect=omit):
+            self.assertEqual(Agent(self.f.path).run(goal=goal)["state"],"completed")
+        with self.a.store() as db:
+            outcome=agent_recall.iteration_receipt(db,goal)
+            self.assertTrue(outcome)
+        derived=next(x for x in self.a.reflections() if x["insight"]=="A derived lesson.")
+        self.assertIn(parent["id"],derived["parents"])
+        self.assertIn(seed,derived["work"])
+        self.assertEqual(self.a.forget_reflection(parent["id"]),2)
+        self.assertEqual(self.a.reflections(),[])
+        with self.a.store() as db:
+            self.assertIsNone(agent_recall.iteration_receipt(db,goal))
+        self.assertNotIn("Cedar conclusion.",str(self.a.history("Cedar")))
+        self.assertEqual(Agent(self.f.path).run(goal=goal)["text"],"Cedar conclusion.")
+        self.assertEqual(self.provider.call_count,3)
+
+    def test_exact_terminal_receipt_reopening_and_invalidation(self):
+        goal=self.a.goal("Unique Magnolia schedule",text="Review the observation.",
+             loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+        self.provider.return_value=self.choice("answer","Magnolia result is confirmed.",
+                    memories.lesson("Magnolia","Recheck the schedule."))
+        self.assertEqual(self.a.run(goal=goal)["state"],"completed")
+        self.assertEqual(len(self.a.reflections()),1)
+        original=self.a.history("Magnolia")
+        self.assertIn("Magnolia result is confirmed.",str(original))
+        with self.a.store(write=True) as db:
+            request=agent_local.decision_key(self.a.identity,goal)
+            db.execute("UPDATE agent_model_runs SET effort='high' WHERE request_id=?",(request,))
+            self.assertIsNone(agent_recall.iteration_receipt(db,goal))
+        self.assertEqual(self.a.reflections("Magnolia"),[])
+        self.assertNotIn("Magnolia result is confirmed.",str(self.a.history("Magnolia")))
+
+
+class Boundaries(TestCase):
+    """Existing signed assignment/capability paths stay source-isolated."""
+    def test_assignment_delivery_does_not_receive_or_create_private_reflection(self):
+        from tests import test_agent_assignment as assigned
+        f=assigned.Assigned()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.prepare()
+        f.agent.memory(enabled=True,profile="I keep a private experience profile.")
+        f.tools()
+        original=f.model.side_effect
+        def model(route,prompt,**kw):
+            if "delivery" in kw["schema"]["properties"]:
+                self.assertNotIn("reflection",kw["schema"]["properties"])
+                self.assertNotIn("your_memory",prompt)
+            return original(route,prompt,**kw)
+        f.model.side_effect=model
+        goal=f.start()
+        for _ in range(5):
+            self.assertEqual(f.wake(),"ready")
+        self.assertEqual(f.history()["task"]["state"],"submitted")
+        self.assertEqual(f.agent.reflections(),[])
+        with f.agent.store() as db:
+            self.assertIsNone(agent_recall.iteration_receipt(db,goal))
+        self.assertNotIn("Verified the local result",str(f.agent.history("Verified the local result")))
+
+    def test_owned_paid_effect_keeps_existing_profile_only_and_no_evidence(self):
+        from tests import test_agent_owned_actions as owned
+        f=owned.OwnedActions()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.staff.memory(enabled=True,profile="Private style preference.")
+        goal=f.goal()
+        choices=[]
+        def model(route,prompt,**kw):
+            self.assertNotIn("reflection",kw["schema"]["properties"])
+            self.assertNotIn("your_memory",prompt)
+            choices.append(route)
+            return f.choose(route,prompt,**kw)
+        f.model.side_effect=model
+        result=f.staff.run(goal=goal)
+        self.assertEqual(result["text"],"A private draft is ready.")
+        self.assertEqual(len(choices),2)
+        f.provider.assert_called_once()
+        self.assertFalse(f.staff.reflections())
+        with f.staff.store() as db:
+            self.assertIsNone(agent_recall.iteration_receipt(db,goal))
+        self.assertNotIn("A private draft is ready.",str(f.staff.history("private draft")))
+
+    def test_owned_capability_later_available_never_gets_prior_private_reminder(self):
+        from studio import agent_owned_actions
+        from tests import test_agent_owned_actions as owned
+        f=owned.OwnedActions()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.staff.memory(enabled=True)
+        seed=f.goal(owned=False,steps=1)
+        marker="Synthetic private notebook detail."
+        f.model.return_value=json.dumps(dict(action="answer",text="Private answer.",next="keep",
+                    reflection=memories.lesson("Outfit",marker))),(20,10)
+        self.assertEqual(f.staff.run(goal=seed)["state"],"completed")
+        self.assertEqual(len(f.staff.reflections()),1)
+        goal=f.goal(steps=4)
+        def first(route,prompt,**kw):
+            body=json.loads(prompt)
+            self.assertFalse(any(k.startswith("act:") for k in body["methods"]))
+            self.assertNotIn(marker,prompt)
+            self.assertNotIn("your_memory",body)
+            self.assertNotIn("reflection",kw["schema"]["properties"])
+            return json.dumps(dict(action="reconsider",text="Revisit available choices.",next="keep")),(20,10)
+        f.model.side_effect=first
+        with patch.object(agent_owned_actions,"prefetch",return_value={}):
+            self.assertEqual(f.staff.run(goal=goal,steps=1)["state"],"ready")
+        def next_model(route,prompt,**kw):
+            self.assertNotIn(marker,prompt)
+            self.assertNotIn("reflection",kw["schema"]["properties"])
+            return f.choose(route,prompt,**kw)
+        f.model.side_effect=next_model
+        self.assertEqual(Agent(f.staff.path).run(goal=goal)["state"],"completed")
+        f.provider.assert_called_once()
+        self.assertNotIn(marker,str(f.provider.call_args))
+        with f.staff.store() as db:
+            self.assertIsNone(agent_recall.iteration_receipt(db,goal))
+        self.assertEqual(len(f.staff.reflections()),1)
+
+    def test_mixed_capability_goal_that_answers_without_an_effect_remains_profile_only(self):
+        from tests import test_agent_owned_actions as owned
+        f=owned.OwnedActions()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.staff.memory(enabled=True)
+        goal=f.goal(steps=1)
+        def model(route,prompt,**kw):
+            self.assertNotIn("your_memory",prompt)
+            self.assertNotIn("reflection",kw["schema"]["properties"])
+            return json.dumps(dict(action="answer",text="No action needed.",next="keep")),(20,10)
+        f.model.side_effect=model
+        self.assertEqual(f.staff.run(goal=goal)["state"],"completed")
+        self.assertFalse(f.staff.reflections())
+        with f.staff.store() as db:
+            self.assertIsNone(agent_recall.iteration_receipt(db,goal))
+        f.provider.assert_not_called()
+
+    def test_same_seat_progress_counts_real_private_iteration_without_identifiers(self):
+        from tests import test_reference_events as events
+        from studio import agent_models
+        f=events.LocalObservations()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        a=f.agent
+        a.memory(enabled=True)
+        with a.store(write=True) as db:
+            ai.grant(db,a.actor,route=loops.A,private=True,payer="own",calls=4)
+        a.continuation(dict(route=loops.A,effort="low",steps=3,budget_micros=0))
+        goal=a.goal("Private progress 941",text="Secret brief never in progress.")
+        model=self.enterContext(patch.object(agent_models,"complete"))
+        model.return_value=json.dumps(dict(action="pause",next="keep",text="Pause.",reflection=memories.lesson("",""))),(20,5)
+        self.assertEqual(a.run(goal=goal,steps=1)["state"],"ready")
+        with a.store() as db:
+            view=agent_memory.progress(db,agent_memory.owner(db))
+        self.assertEqual(view["counts"],{"ready":1})
+        self.assertEqual((view["latest"]["phase"],view["latest"]["state"]),("iterate","ready"))
+        self.assertNotIn(goal,str(view))
+        self.assertNotIn("Secret brief",str(view))
+        model.return_value=json.dumps(dict(action="answer",next="keep",text="Private result.",reflection=memories.lesson("",""))),(20,5)
+        self.assertEqual(Agent(a.path).run(goal=goal)["state"],"completed")
+        with a.store() as db:
+            view=agent_memory.progress(db,agent_memory.owner(db))
+            self.assertTrue(agent_recall.iteration_receipt(db,goal))
+        self.assertEqual(view["counts"],{"completed":1})
+        self.assertEqual(model.call_count,2)
+        self.assertNotIn("Private result.",str(view))
+        with a.store(write=True) as db:
+            db.execute("UPDATE checkpoints SET value='{}' WHERE goal=? AND step=1",(goal,))
+            self.assertEqual(agent_memory.progress(db,agent_memory.owner(db)),{})
+
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL")
+class EncryptedMemory(TestCase):
+    def test_terminal_reflection_and_receipt_reopen_new_encrypted_pool(self):
+        from tests.pg_fixture import pg_pool
+        from studio.agent_postgres import Postgres
+        from studio.pg_store import Pool
+        from studio import agent_models
+        pool=self.enterContext(pg_pool())
+        with pool.connection() as pg:
+            schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        key=os.urandom(32)
+        a=Agent.create(Postgres(pool,"memory-loop",key),"Builder")
+        def reopen():
+            fresh=Pool(os.environ["STUDIO_TEST_PG_URL"],schema=schema)
+            self.addCleanup(fresh.close)
+            return Agent(Postgres(fresh,"memory-loop",key))
+        with a.store(write=True) as db:
+            ai.grant(db,a.actor,route=loops.A,payer="own",calls=4,private=True)
+        a.memory(enabled=True)
+        seed=a.goal("Encrypted Oak note",loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+        model=self.enterContext(patch.object(agent_models,"complete",
+            return_value=(json.dumps(dict(action="answer",text="Oak prior result",next="keep",
+                                          reflection=memories.lesson("Oak","Recheck the original observation."))),(20,5))))
+        self.assertEqual(a.run(goal=seed)["state"],"completed")
+        parent,=reopen().reflections("Oak")
+        goal=a.goal("Encrypted Oak note",loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+        model.return_value=json.dumps(dict(action="reconsider",text="Review prior source",next="keep",
+                                           reflection=memories.lesson("",""))),(20,5)
+        self.assertEqual(reopen().run(goal=goal,steps=1)["state"],"ready")
+        with reopen().store() as db:
+            row=db.execute("SELECT sources FROM agent_iteration_context WHERE goal=? AND step=0",(goal,)).fetchone()
+            self.assertIn(parent["id"],row[0])
+        model.return_value=json.dumps(dict(action="answer",text="Oak result",next="keep",
+                                           reflection=memories.lesson("Oak","Recheck the observation."))),(20,5)
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost commit")):
+            with self.assertRaises(RuntimeError):
+                reopen().run(goal=goal)
+        self.assertEqual(len(reopen().reflections()),1)
+        self.assertEqual(reopen().run(goal=goal)["text"],"Oak result")
+        self.assertEqual(reopen().run(goal=goal)["text"],"Oak result")
+        lesson=next(x for x in reopen().reflections("Oak") if x["insight"]=="Recheck the observation.")
+        self.assertIn(parent["id"],lesson["parents"])
+        self.assertIn("Oak result",str(reopen().history("Oak")))
+        damaged=a.goal("Encrypted Oak note",loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+        model.return_value=json.dumps(dict(action="answer",text="Uncheckpointed receipt.",next="keep",
+                                           reflection=memories.lesson("Oak","Another derivative."))),(20,5)
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost commit")):
+            with self.assertRaises(RuntimeError):
+                reopen().run(goal=damaged)
+        with reopen().store(write=True) as db:
+            request=agent_local.decision_key(a.identity,damaged)
+            self.assertTrue(agent_memory.pending(db,request)["iteration_context"])
+            db.execute("DELETE FROM agent_iteration_context WHERE goal=?", (damaged,))
+        self.assertEqual(reopen().forget_reflection(parent["id"]),2)
+        self.assertEqual(reopen().run(goal=damaged)["state"],"held")
+        self.assertEqual(reopen().reflections(),[])
+        self.assertNotIn("Oak result",str(reopen().history("Oak")))
+        self.assertEqual(reopen().run(goal=goal)["text"],"Oak result")
+        self.assertEqual(model.call_count,4)

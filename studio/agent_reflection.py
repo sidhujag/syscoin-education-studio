@@ -61,6 +61,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         return prompt, instructions, schema, None
     if not preview:
         memory.compact(db, now)
+    # Eligibility uses the frozen private goal scope, not this turn's menu.
     if frame is None and goal:
         frame = memory.personal(db, goal, now)
     if frame and frame.source or getattr(decision, "channel", False):

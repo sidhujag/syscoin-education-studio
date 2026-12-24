@@ -151,7 +151,7 @@ class _Session:
             raise PermissionError()
         self.service, self.actor, self.authorize = service, actor, authorize
         self.fresh, self.fields, self.intent = fresh, fields, None
-        self.controls = False
+        self.controls = self.requires_fresh = False
         self.identity = None
         self.question = self.approval = None
 
@@ -311,6 +311,14 @@ def portal(service, token, user, data):
         if call and actor == "owner" and not service.apps.path:
             if stamp := owner_preferences_stamp(db):
                 result["app_revision"] = stamp
+        # Local effects and receipts still share this transaction. Retain the
+        # original browser authorization through commit and private projection.
+        # Deferred provider calls perform their own reservation/settlement.
+        if session.requires_fresh:
+            if not fresh():
+                raise app_native.ConfirmAccount()
+        elif not active():
+            raise PermissionError()
     return session.resolve(result)
 
 

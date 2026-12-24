@@ -104,9 +104,7 @@ async def _finish(cleanup):
 
 
 async def _admit(fleet, cfg, packet, nonce, binding):
-    if binding is None:
-        return await asyncio.to_thread(_authorize, fleet, cfg, packet, nonce)
-    # A remote hangup can cancel the ring while a database worker commits.
+    # A remote hangup can cancel either admission while a database worker commits.
     # Reconcile exactly this reservation before releasing its pool. No SDK
     # operation has received the grant at this boundary.
     pending = asyncio.create_task(asyncio.to_thread(_authorize, fleet, cfg, packet, nonce, binding))

@@ -428,6 +428,94 @@ class Mailbox(TestCase):
         self.assertFalse(any(body in str(m) for m in self.f.f.sent[sent_before:]))
         self.assertFalse(self.sent)
 
+    def _commit_worker_reply(self):
+        import json
+        from studio import agent_inference,agent_models,agent_observation_turn
+        self.configure(recipients=[],reply_inbound=True,daily=1)
+        self.f.now+=1
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
+            labels=["received"],to=[INBOX],subject="Build question",text="Which example applies here?",
+            authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
+        self.assertEqual(self.agent.mailbox.poll(),"observed")
+        route="llama:reply-attention"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+            observation_sources=["personal_mail"],observation_wake=True))
+        self.assertEqual(agent_observation_turn.wake(self.agent),"ready")
+        self.agent.memory(enabled=True)
+        reply="The next example uses Juniper."
+        def choose(route,prompt,**kw):
+            item,=json.loads(prompt)["local_observations"]
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=item["id"],retain=True)],mail_reply=dict(id=item["id"],text=reply))),(40,12)
+        with patch.object(agent_models,"complete",side_effect=choose) as model:
+            self.assertEqual(self.agent.run()["state"],"completed")
+            self.assertEqual(model.call_count,1)
+        self.assertFalse(self.sent)
+        with self.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("ready",reply))
+        for i in range(7):
+            self.agent.goal(f"Check {i}",text="Local work.",local_only=True)
+        return reply
+
+    def test_continuous_normal_worker_settles_committed_reply_without_waiting_for_idle(self):
+        from studio import agent_models
+        from tests.test_agent_hiring import PARENT
+        reply=self._commit_worker_reply()
+        fleet=self.f.f.fleet
+        self.agent.pause()
+        with patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+            self.assertEqual(fleet.tick([PARENT],peers={PARENT:self.f.f.send})[PARENT],"paused")
+            model.assert_not_called()
+        self.assertFalse(self.sent)
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM personal_mail_replies").fetchone()[0],"ready")
+        self.agent.resume()
+        with patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+            for _ in range(3):
+                self.assertEqual(fleet.tick([PARENT],peers={PARENT:self.f.f.send})[PARENT],"completed")
+            self.assertEqual(model.call_count,3)
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual((self.sent[0]["to"],self.sent[0]["text"]),([CONTACT],reply))
+        self.assertEqual(self.agent.inspect()["goals"][-1]["state"],"ready")
+        with self.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("accepted",None))
+
+    def test_busy_worker_never_dispatches_a_committed_reply_after_local_revocation(self):
+        from studio import agent_models
+        from tests.test_agent_hiring import PARENT
+        self._commit_worker_reply()
+        self.agent.mailbox.stop()
+        with patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+            self.assertEqual(self.f.f.fleet.tick([PARENT],peers={PARENT:self.f.f.send})[PARENT],"completed")
+            self.assertEqual(model.call_count,1)
+        self.assertFalse(self.sent)
+        with self.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("held",None))
+            self.assertFalse(db.execute("SELECT 1 FROM personal_mail_receipts").fetchone())
+
+    def test_parallel_worker_settles_committed_reply_once_even_when_ack_lost(self):
+        from contextlib import nullcontext,redirect_stdout
+        from io import StringIO
+        from studio import agent_arrival,agent_worker,agent_models
+        from tests.test_agent_hiring import PARENT
+        reply=self._commit_worker_reply()
+        self.lost=True
+        with patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.f.f.fleet)), \
+                patch.object(agent_arrival,"https",return_value=self.f.f.send), \
+                patch.object(agent_models,"complete",wraps=agent_models.complete) as model,redirect_stdout(StringIO()):
+            for _ in range(3):
+                self.assertEqual(agent_worker.main([PARENT,"--parallel","2"]),0)
+            self.assertEqual(model.call_count,6)
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual((self.sent[0]["to"],self.sent[0]["text"]),([CONTACT],reply))
+        self.assertEqual(self.agent.inspect()["goals"][-1]["state"],"ready")
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM personal_mail_replies").fetchone()[0],"unknown")
+            self.assertEqual([r[0] for r in db.execute("SELECT state FROM personal_mail_receipts")],["unknown"])
+
     def test_explicit_model_reply_is_isolated_and_not_a_portable_draft(self):
         import json
         from pathlib import Path

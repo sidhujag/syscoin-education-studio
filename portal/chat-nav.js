@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, showProgress, memberRole, avatarInitials, avatarHue, rememberPosition } from "./ui.js";
+import { $, node, text, showProgress, memberRole, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -105,12 +105,8 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       b.dataset.sector=person.sector;
       b.append(paintPortrait(mark,person.portrait));b.title=person.name+" · "+memberRole(person);
     }else{
-      const ns="http://www.w3.org/2000/svg",mark=document.createElementNS(ns,"svg");
-      mark.setAttribute("viewBox","0 0 24 24");mark.setAttribute("aria-hidden","true");
+      const mark=pathIcon("M10 3 6 21M18 3l-4 18M3 9h18M2 15h18");
       mark.setAttribute("width","19");mark.setAttribute("height","19");
-      const hash=document.createElementNS(ns,"path");
-      hash.setAttribute("d","M10 3 6 21M18 3l-4 18M3 9h18M2 15h18");
-      mark.append(hash);
       b.append(mark);b.title=row.title;
     }
     b.append(node("span","rail-name",row.title));

@@ -68,6 +68,11 @@ export function button(label,run,cls=""){
   const b=node("button",cls,label);b.type="button";b.onclick=run;
   return b;
 }
+export function pathIcon(d){
+  const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg"),path=document.createElementNS(ns,"path");
+  svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");
+  path.setAttribute("d",d);svg.append(path);return svg;
+}
 export const line=(...items)=>items.filter(Boolean).join(" · ");
 export const labelPair=(title,subtitle)=>[node("strong","",title),node("small","",subtitle)];
 export function facts(rows,cls="learn-facts"){

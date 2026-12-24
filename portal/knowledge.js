@@ -1,10 +1,9 @@
-import { $, node, text, citation, showProgress, evidenceLabels } from "./ui.js";
+import { $, node, text, citation, showProgress, evidenceLabels, button, line, pathIcon } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
 const date=(t,guide)=>t?new Date(t*1000).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric",timeZone:guide?"UTC":undefined}):"";
-const line=(...bits)=>bits.filter(Boolean).join(" · ");
 
 const icons={
   check:"m5 12 4 4 10-10",question:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4 2.8c-.9.4-1 1-1 2.2m0 3h.01",
@@ -12,11 +11,7 @@ const icons={
   down:"m6 9 6 6 6-6",source:"M5 19 19 5M7 5h12v12",
   cite:"M9 15 15 9M7 12l-2 2a4 4 0 0 0 6 6l2-2m4-6 2-2a4 4 0 0 0-6-6l-2 2"
 };
-function icon(name){
-  const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg"),path=document.createElementNS(ns,"path");
-  svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");
-  path.setAttribute("d",icons[name]);svg.append(path);return svg;
-}
+const icon=name=>pathIcon(icons[name]);
 
 // A citation is text, never authority. Only a complete citation line becomes
 // a shortcut. The caller still opens the exact current, permitted record.
@@ -37,11 +32,6 @@ export function linkReferences(body,open){
   }
 }
 
-function button(label,run,cls=""){
-  const b=node("button",cls,label);
-  b.type="button";b.onclick=run;
-  return b;
-}
 function badge(item){
   const tags=node("span","kb-tags");
   // Release tests and subsequent reports are separate kinds of evidence.

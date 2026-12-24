@@ -1,14 +1,9 @@
-import { $, node } from "./ui.js";
+import { $, node, button } from "./ui.js";
 
 const date=t=>new Date(t*1000).toLocaleString();
 const steps={guide:"Encontrar la guía",network:"Identificar la red de prueba",explorer:"Consultar el explorador",other:"Otro paso"};
 const stats={onboarding_completion:"Task completed",return_7d:"Community follow-ups",question_resolution:"Confirmed resolutions",repeat_questions:"Asked again"};
 const labels={invited:"Invited",active:"Participating",withdrawn:"Withdrawn",declined:"Declined",revoked:"Removed",cancelled:"Cancelled"};
-function button(name,fn,cls=""){
-  const b=node("button",cls,name);
-  b.type="button";b.onclick=fn;
-  return b;
-}
 function field(form,title,name,limit=0,choices=null,required=true){
   const label=node("label","",title);
   const input=node(choices?"select":limit>100&&name!=="email"?"textarea":"input");

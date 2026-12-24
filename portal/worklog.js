@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, rememberPosition, button as control, facts, citation } from "./ui.js";
+import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { messageSize, mentionPicker } from "./chat.js";
 import { mediaViewer } from "./media.js";
@@ -798,12 +798,9 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
       const b=button(null,()=>setPanel("work","",{thread:identity,id:row.id}),"link-to-task");
       b.dataset.workTrigger=String(row.id);
       b.title=b.ariaLabel="Link message "+row.id+" to a task";
-      const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg");
-      for(const [key,value] of Object.entries({width:"15",height:"15",viewBox:"0 0 24 24","aria-hidden":"true"}))
-        svg.setAttribute(key,value);
-      const path=document.createElementNS(ns,"path");
-      path.setAttribute("d","m9 15 6-6m-5-1 3-3a4.24 4.24 0 0 1 6 6l-3 3m-2 2-3 3a4.24 4.24 0 1 1-6-6l3-3");
-      svg.append(path);b.append(svg);article.querySelector(".message-head")?.append(b);
+      const svg=pathIcon("m9 15 6-6m-5-1 3-3a4.24 4.24 0 0 1 6 6l-3 3m-2 2-3 3a4.24 4.24 0 1 1-6-6l3-3");
+      svg.setAttribute("width","15");svg.setAttribute("height","15");
+      b.append(svg);article.querySelector(".message-head")?.append(b);
       for(const ref of row.tasks||[]){
         const chip=button(ref.title,()=>setPanel("work",ref.key),"linked-task");
         chip.dataset.workTrigger=row.id+":"+ref.key;

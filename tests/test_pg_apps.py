@@ -1,4 +1,5 @@
 """Real portal and independent worker on cold PostgreSQL pools, no remote service."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from importlib.util import find_spec
 import json
@@ -9,7 +10,7 @@ import time
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_apps, agent_arrival, cloud_identity
+from studio import agent_apps, agent_arrival, app_native, cloud, cloud_identity
 from studio.agent import Agent
 from tests import test_app_mcp, test_pg_first_claim
 from tests.test_agent_arrival import PROFILE
@@ -89,6 +90,60 @@ class Apps(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_enrollment").fetchone())
         worker=agent_apps.Client(Agent(self.agent.path),f.send)
         self.assertFalse(any(a["id"]=="studio.mail" for a in worker.catalog()["items"]))
+
+    def test_native_app_original_session_survives_until_local_commit_and_private_result(self):
+        f=self.f
+        self.claim()
+        with f.workspace.org_database(write=True) as db:
+            db.execute("CREATE TABLE org_worker_inboxes(id INTEGER PRIMARY KEY,actor TEXT,closed INTEGER)")
+            db.execute("INSERT INTO org_worker_inboxes VALUES(1,'coordinator',NULL)")
+        mail=next(a for a in self.owner(action="catalog")["items"] if a["id"]=="studio.mail")
+        target=dict(app=mail["id"],revision=mail["revision"])
+        tools={t["name"]:t["version"] for t in self.owner(action="tools",**target)["items"]}
+        def request(name, **args):
+            return dict(action="call",**target,request_id=agent_apps.request_id(),tool=name,
+                        version=tools[name],arguments=args)
+        read=request("inboxes")
+        stop=request("stop_inbox",id=1,confirm=True)
+        view=app_native.Offered.private_view
+        token=f.portal.cookies[cloud.SESSION]
+        def logout_after_view(*args,**kwargs):
+            result=view(*args,**kwargs)
+            with ThreadPoolExecutor(1) as worker:
+                worker.submit(f.service.identity.logout,token).result(timeout=5)
+            return result
+        # The signed-in owner still gets the same private result normally.
+        self.assertIn("data",self.owner(**read)["item"])
+        read=request("inboxes")
+        with patch.object(app_native.Offered,"private_view",logout_after_view):
+            denied=self.owner(403,**read)
+        self.assertNotIn("coordinator",str(denied))
+        self.assertIsNone(f.service.identity.validate(token))
+        f.login()
+        token=f.portal.cookies[cloud.SESSION]
+        with patch.object(app_native.Offered,"private_view",logout_after_view):
+            self.owner(428,**stop)
+        self.assertIsNone(f.service.identity.validate(token))
+        f.login()
+        # The same operation was neither committed nor recorded under the
+        # revoked session. A newly authorized owner can execute it once.
+        ref=dict(**target,request_id=stop["request_id"])
+        self.assertEqual(self.owner(action="receipt",**ref)["item"]["state"],"not_recorded")
+        with f.workspace.org_database() as db:
+            self.assertIsNone(db.execute("SELECT closed FROM org_worker_inboxes WHERE id=1").fetchone()[0])
+        fresh=f.service.identity.validate(f.portal.cookies[cloud.SESSION],fresh=True)
+        clock=[fresh.fresh_until-1]
+        def expire_after_view(*args,**kwargs):
+            result=view(*args,**kwargs)
+            clock[0]=fresh.fresh_until
+            return result
+        with patch.object(f.service.identity,"_clock",side_effect=lambda:clock[0]), \
+                patch.object(app_native.Offered,"private_view",expire_after_view):
+            self.owner(428,**stop)
+        with f.workspace.org_database() as db:
+            self.assertIsNone(db.execute("SELECT closed FROM org_worker_inboxes WHERE id=1").fetchone()[0])
+        self.assertEqual(self.owner(**stop)["item"]["state"],"succeeded")
+        self.assertEqual(self.owner(**stop)["item"]["state"],"succeeded")
 
     @skipUnless(find_spec("mcp") and find_spec("httpx2"), "Install the hosted MCP dependencies")
     def test_external_lost_reply_and_disable_across_pools(self):

@@ -479,7 +479,7 @@ class Tools:
         return dict(state=state,remote=remote)
 
     def dispatch_reply(self):
-        """One previously chosen, committed private reply on this worker's idle turn."""
+        """One previously chosen, committed private reply between this worker's turns."""
         agent_cloud._sealed(self.agent)
         now=agent_local.now()
         with self.agent.store(write=True) as db:

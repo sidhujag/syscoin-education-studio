@@ -498,35 +498,52 @@ class Scenarios:
         stale=self.ada.chat.get(room)
         self.assertTrue(self.owner_group(room,"archive_group")["archived"])
         self.assertTrue(self.ada.chat.get(room)["archived"])
+        from studio import org_conversations
+        def listed():
+            with self.team.db() as db:
+                return {r["id"] for r in org_conversations.page(db)["channels"]}
+        self.assertNotIn(room,listed())
         with self.team.db() as db:
             self.assertTrue(org_chat.history(db,self.team.now,"group:"+str(room))["group"]["status"]["restore_required"])
         self.assertFalse(self.owner_group(room,"restore_group")["archived"])
+        self.assertIn(room,listed())
         self.assertRaises(ValueError,self.ada.chat.post,stale,"Old view",operation="aba")
         self.owner_group(room,"archive_group")
         self.ada.chat.remove(self.ada.chat.get(room),self.ids["Cam"],operation="remove")
         current=self.ada.chat.get(room)
         self.assertTrue(current["archived"])
+        self.assertNotIn(room,listed())
         self.assertRaises(ValueError,self.ada.chat.post,current,"No reopening",operation="closed")
         with self.team.db() as db:
             self.assertRaises(ValueError,org_chat.post,db,self.team.now,
                               dict(group_id=room,revision=current["revision"],body="Owner old view"))
         self.bob.chat.leave(self.bob.chat.get(room),operation="leave")
         self.assertTrue(self.ada.chat.get(room)["archived"])
+        self.assertNotIn(room,listed())
         self.ada.chat.leave(self.ada.chat.get(room),operation="last-leaves")
+        self.assertNotIn(room,listed())
+        self.assertFalse(self.owner_group(room,"restore_group")["archived"])
+        self.assertIn(room,listed())
+        self.assertTrue(self.owner_group(room,"archive_group")["archived"])
         from studio import org_groups
         with self.team.db() as db:
             self.assertTrue(org_groups.groups(db,self.team.now,[room])[room]["archived"])
 
     def test_owner_group_archive_survives_membership_but_explicit_post_or_reply_reopens(self):
-        from studio import org_groups
+        from studio import org_groups, org_conversations
+
+        def listed(db):
+            return room in {r["id"] for r in org_conversations.page(db)["channels"]}
         with self.team.db() as db:
             room=org_chat.change(db,self.team.now,dict(action="create_group",title="Owner shelf",
                                  members=[self.ids[n] for n in ("Ada","Bob","Cam")]))["group_id"]
             org_chat.post(db,self.team.now,dict(group_id=room,revision=1,body="@Bob Can you check?"))
         self.owner_group(room,"archive_group")
         with self.team.db() as db:
+            self.assertFalse(listed(db))
             org_chat.change(db,self.team.now,dict(action="remove_group",group_id=room,revision=1,
                                 members=[self.ids["Cam"]]))
+            self.assertFalse(listed(db))
             org_chat.change(db,self.team.now,dict(action="add_group",group_id=room,revision=2,
                                 members=[self.ids["Dan"]]))
             store.retire(db,self.team.now,store.member(db,self.ids["Ada"]),"Retired.",False,owner=True)
@@ -536,17 +553,21 @@ class Scenarios:
             self.assertTrue(group["archived"])
             self.assertFalse(group["status"]["restore_required"])
             self.assertEqual(group["count"],1)
+            self.assertFalse(listed(db))
         # Existing owner-created groups are inbox shelves, not closed channels.
         # A genuine addressed reply by the current signed actor remains eligible.
         msg,=self.bob.inbox()["result"]["messages"]
         self.bob.reply(msg["id"],"Checked.",source=msg["source"])
         with self.team.db() as db:
             self.assertFalse(org_groups.groups(db,self.team.now,[room])[room]["archived"])
+            self.assertTrue(listed(db))
         self.owner_group(room,"archive_group")
         with self.team.db() as db:
+            self.assertFalse(listed(db))
             revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
             org_chat.post(db,self.team.now,dict(group_id=room,revision=revision,body="Fresh owner post."))
             self.assertFalse(org_groups.groups(db,self.team.now,[room])[room]["archived"])
+            self.assertTrue(listed(db))
         self.owner_group(room,"archive_group")
         self.assertFalse(self.owner_group(room,"restore_group")["archived"])
 

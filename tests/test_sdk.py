@@ -10,6 +10,17 @@ from tests import test_agent_apps, test_peer_placement, test_peer_records
 
 
 class Independent(TestCase):
+    def test_public_partial_plan_type_matches_signed_schema(self):
+        from typing import Literal, NotRequired, get_type_hints
+        from studio import model
+        self.assertEqual(sdk.Plan.__required_keys__, {"placements"})
+        self.assertEqual(sdk.Plan.__optional_keys__, {"partial"})
+        self.assertEqual(get_type_hints(sdk.Plan, include_extras=True)["partial"], NotRequired[Literal[True]])
+        schema = sdk.placement_schema(dict(applications=[], leads=[], rules={"partial": True}))
+        self.assertTrue(model._matches({"placements": []}, schema))
+        self.assertTrue(model._matches({"placements": [], "partial": True}, schema))
+        self.assertFalse(model._matches({"placements": [], "partial": False}, schema))
+
     def test_import_and_reopen_without_provider_or_template(self):
         subprocess.run([sys.executable, "-B", "-c", """
 import sys, tempfile, pathlib, sqlite3

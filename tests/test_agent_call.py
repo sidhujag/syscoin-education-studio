@@ -175,6 +175,41 @@ class Calls(TestCase):
             with patch.dict(os.environ,AGENT_LIVE_SNAPSHOT_CACHE_MIB=value):
                 self.assertEqual(agent_live_command._cache_bytes(),0)
 
+    def test_live_cache_reserves_aggregate_bytes_without_admission_block(self):
+        stores=[self.f.fleet.slot("weighted-capacity-%d"%i) for i in range(6)]
+        def warm(store,mib):
+            with patch.dict(os.environ,AGENT_LIVE_SNAPSHOT_CACHE_MIB=str(mib)):
+                return stack.enter_context(agent_live_command._warm_call(SimpleNamespace(_agent=SimpleNamespace(path=store))))
+        with ExitStack() as stack:
+            for store in stores:
+                warm(store,16)
+            self.assertEqual([s._cache_limit for s in stores],[16*1024*1024]*5+[0])
+        self.assertEqual([s._cache_limit for s in stores],[0]*6)
+        with ExitStack() as stack:
+            warm(stores[0],64)
+            warm(stores[1],64)  # still admitted with a cold store
+            warm(stores[2],16)
+            warm(stores[3],1)
+            self.assertEqual([s._cache_limit for s in stores],[64*1024*1024,0,16*1024*1024,0,0,0])
+        self.assertEqual([s._cache_limit for s in stores],[0]*6)
+        with patch.dict(os.environ,AGENT_LIVE_SNAPSHOT_CACHE_MIB="64"):
+            for _ in range(3):
+                with self.assertRaises(asyncio.CancelledError),agent_live_command._warm_call(SimpleNamespace(_agent=SimpleNamespace(path=stores[0]))):
+                    self.assertEqual(stores[0]._cache_limit,64*1024*1024)
+                    raise asyncio.CancelledError()
+        self.assertEqual((agent_live_command._cache_slots,agent_live_command._cache_reserved),(0,0))
+        # Simultaneous admissions must reserve no more than the same bound.
+        from threading import Barrier
+        from concurrent.futures import ThreadPoolExecutor
+        barrier=Barrier(2,timeout=5)
+        def parallel(store):
+            with agent_live_command._warm_call(SimpleNamespace(_agent=SimpleNamespace(path=store))):
+                barrier.wait()
+                return store._cache_limit
+        with patch.dict(os.environ,AGENT_LIVE_SNAPSHOT_CACHE_MIB="64"),ThreadPoolExecutor(max_workers=2) as workers:
+            self.assertEqual(sorted(workers.map(parallel,stores[:2])),[0,64*1024*1024])
+        self.assertEqual((agent_live_command._cache_slots,agent_live_command._cache_reserved),(0,0))
+
     def test_private_call_cannot_start_a_meet_on_same_approved_account(self):
         self.assertEqual(self.ring(channel="Meet"), REFUSED)
         self.api.assert_not_called()

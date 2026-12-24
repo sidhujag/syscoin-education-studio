@@ -4,7 +4,7 @@ import contextlib
 import os
 import secrets
 import sys
-from threading import BoundedSemaphore
+from threading import Lock
 
 from . import agent_arrival as wire, agent_cloud, agent_hiring
 from .agent import Agent
@@ -14,7 +14,27 @@ from .client_live import LABEL, MAX_FRAME, _decode, _encode
 
 # Bound retained warm images in a multi-slot worker; surplus calls stay
 # fully functional but cold. No global data cache or provider concurrency gate.
-_CACHE_SLOTS=BoundedSemaphore(5)
+_CACHE_LOCK=Lock()
+_CACHE_MAX_BYTES=80*1024*1024
+_cache_slots=0
+_cache_reserved=0
+
+
+def _reserve_cache(size):
+    global _cache_slots,_cache_reserved
+    with _CACHE_LOCK:
+        if _cache_slots>=5 or _cache_reserved+size>_CACHE_MAX_BYTES:
+            return False
+        _cache_slots+=1
+        _cache_reserved+=size
+        return True
+
+
+def _release_cache(size):
+    global _cache_slots,_cache_reserved
+    with _CACHE_LOCK:
+        _cache_slots-=1
+        _cache_reserved-=size
 
 
 def _cache_bytes():
@@ -30,15 +50,17 @@ def _warm_call(grant):
     from .agent_postgres import Postgres
     cache=_cache_bytes()
     store=grant._agent.path
-    if not cache or not isinstance(store,Postgres) or not _CACHE_SLOTS.acquire(blocking=False):
+    if not cache or not isinstance(store,Postgres) or not _reserve_cache(cache):
         yield
         return
     try:
         store.warm_cache(cache)
         yield
     finally:
-        store.warm_cache(0)
-        _CACHE_SLOTS.release()
+        try:
+            store.warm_cache(0)
+        finally:
+            _release_cache(cache)
 
 
 def _authorize(fleet, cfg, packet, nonce, binding=None):

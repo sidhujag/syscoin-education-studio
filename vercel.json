@@ -11,15 +11,6 @@
       "excludeFiles": "{.git/**,tests/**,docs/**,portal/**,public/**,web/**,episodes/**,adapters/**,scripts/**}"
     }
   },
-  "daemons": {
-    "studio-worker": {
-      "root": ".",
-      "entrypoint": "Dockerfile",
-      "instances": { "iad1": 0 },
-      "resources": { "requests": { "memory": "1Gi" } },
-      "terminationGracePeriodSeconds": 300
-    }
-  },
   "headers": [
     {
       "source": "/((?!app-sandbox[.]html$).*)",

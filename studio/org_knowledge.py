@@ -270,7 +270,17 @@ def _scope(sector, member_id, group_ids, member_only, only_scope, *, db=None):
         return "1", ()
     known = org_roster.known_department(db, sector)
     if only_scope == "shared" and (sector is None or known):
-        return "n.shared=1", ()
+        # The public shelf never includes historical source-linked work or
+        # speech. Apply the same boundary before every search and exact read.
+        where = "n.shared=1"
+        if db is not None:
+            tables = {r[0] for r in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
+                AND name IN ('org_meet_parts','org_spoken','org_brief_links')""")}
+            for table, predicate in (("org_meet_parts", "note=n.id"), ("org_spoken", "note=n.id"),
+                                     ("org_brief_links", "family='note' AND ref=n.id")):
+                if table in tables:
+                    where += f" AND NOT EXISTS(SELECT 1 FROM {table} WHERE {predicate})"
+        return where, ()
     if not known:
         raise ValueError("Specify the member's sector.")
     if only_scope in ("lessons", "conversation"):
@@ -362,7 +372,7 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
         args = (*args,json.dumps(ids))
     # A grouped Meet fragment can be half a number or a negation. Members
     # recall it only through the complete, visibility-checked spoken view.
-    if member_id and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_parts'").fetchone():
+    if member_id and only_scope != "shared" and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_parts'").fetchone():
         active += " AND NOT EXISTS(SELECT 1 FROM org_meet_parts p WHERE p.note=n.id)"
     if own_notes is not None and member_id:
         from . import org_spoken
@@ -382,10 +392,13 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
     else:
         terms = list(dict.fromkeys(_terms(sample)))[:MAX_TERMS]
         breadth = max(30,2*limit) if vector else limit
+        if rank_titles:
+            from .org_agent_library import title_key, title_query
+            wanted = title_query(db, sample)
         if vector:
             from . import org_semantic
             similar = org_semantic.notes(db,active,args,vector,breadth)
-        if not terms and not similar:
+        if not terms and not (similar or wanted):
             return []
         # Don't return every Syscoin note for a more specific project question.
         if len(terms)>1 and "Syscoin" in terms:
@@ -394,20 +407,26 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
         # Signed reference searches rank whole titles before cutting the
         # lexical shortlist. No score or matching reason changes.
         priority, extra = "0", ()
-        if rank_titles and terms:
-            from .org_agent_library import title_key, title_query
-            wanted = title_query(db, sample)
+        if wanted:
             priority, extra = "studio_title_key(n.title)=?", (wanted,)
-        rows = list(db.execute(f"""
-            WITH ranked AS (
-              SELECT t.note_id, sum(t.weight) + CASE n.kind WHEN 'core' THEN 2 WHEN 'lesson' THEN 1 ELSE 0 END AS score,
-                     group_concat(t.term || ':' || t.weight, '|') AS hits, n.created_at, {priority} AS exact
-              FROM org_note_terms t CROSS JOIN org_notes n ON n.id=t.note_id
-              WHERE t.term IN ({marks}) AND {active}
-              GROUP BY t.note_id ORDER BY exact DESC,score DESC,n.created_at DESC,t.note_id DESC LIMIT ?
-            )
-            SELECT {_SELECT},r.score,r.hits FROM ranked r JOIN org_notes n ON n.id=r.note_id
-            ORDER BY r.exact DESC,r.score DESC,r.created_at DESC,r.note_id DESC""", (*extra,*terms,*args,breadth)))
+        if not terms and wanted:
+            # A complete title can contain only stop words, punctuation or a
+            # long technical identifier. Apply the same normalized comparison
+            # directly, never turn it into an unfiltered topic search.
+            rows = list(db.execute(f"""SELECT {_SELECT},0,'' FROM org_notes n
+                WHERE {active} AND {priority}
+                ORDER BY n.created_at DESC,n.id DESC LIMIT ?""", (*args,*extra,breadth)))
+        else:
+            rows = list(db.execute(f"""
+                WITH ranked AS (
+                  SELECT t.note_id, sum(t.weight) + CASE n.kind WHEN 'core' THEN 2 WHEN 'lesson' THEN 1 ELSE 0 END AS score,
+                         group_concat(t.term || ':' || t.weight, '|') AS hits, n.created_at, {priority} AS exact
+                  FROM org_note_terms t CROSS JOIN org_notes n ON n.id=t.note_id
+                  WHERE t.term IN ({marks}) AND {active}
+                  GROUP BY t.note_id ORDER BY exact DESC,score DESC,n.created_at DESC,t.note_id DESC LIMIT ?
+                )
+                SELECT {_SELECT},r.score,r.hits FROM ranked r JOIN org_notes n ON n.id=r.note_id
+                ORDER BY r.exact DESC,r.score DESC,r.created_at DESC,r.note_id DESC""", (*extra,*terms,*args,breadth)))
         extras = set(similar).difference(row[0] for row in rows)
         if extras:
             marks = ",".join("?" for _ in extras)
@@ -439,7 +458,9 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
         results.append({**result, "score":score, "reason":reason})
     if similar:
         results.sort(key=lambda r:(r["score"],r["created_at"],r["id"]),reverse=True)
-        if wanted:
+        if wanted and not terms:
+            results.sort(key=lambda r:title_key(r["title"]) == wanted,reverse=True)
+        elif wanted:
             # A one- or two-word title can score below every paraphrase.
             # Surface its best match and preserve the remaining hybrid order.
             for i, item in enumerate(results):

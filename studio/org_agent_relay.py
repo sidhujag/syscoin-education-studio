@@ -167,69 +167,6 @@ def send(studio, binding, item):
             org_replies._save(db, event, peer, None, None)
 
 
-def _new_check(db, context, mail, item):
-    """An inferred reply must not take ownership of a separate assignment."""
-    from . import org_replies
-    if mail.get("answering") or mail.get("attendance_for"):
-        return False
-    if mail.get("needs_reply"):
-        return True
-    # A single unanswered request can still be inferred alongside an unrelated
-    # owner DM. A status or final result is not an outstanding request.
-    if item["kind"] in ("question", "task") and not mail.get("for_owner"):
-        return False
-    return bool(org_replies.origin(db, context, mail))
-
-
-def hosted_target(db, now, sender, recipient, mail, reply, attachment, context):
-    """Resolve the reply and destination together, before checking or recording the handoff."""
-    if not _present(db, "org_portable_relay"):
-        return reply, None
-    refs = mail.get("answering") or ([reply] if reply else [])
-    incoming = [row for event in refs if (row := db.execute(
-        """SELECT * FROM org_portable_relay WHERE event=? AND sender=? AND recipient=?
-           AND target='hosted'""", (event, recipient, sender)).fetchone())]
-    item = incoming[0] if incoming else None
-    fresh = item and not attachment and _new_check(db, context, mail, item)
-    if item and item["parent"] and not fresh:
-        return reply, None  # An existing final response cannot take another reply.
-    grant = _permission(db, recipient, sender, now)
-    if not item and (not grant or not grant[1] or reply or attachment):
-        return reply, None
-    if (not grant or not grant[1] or _target(db, recipient, sender, now) != _HOST
-            or attachment or item and (len(refs) != 1 or item["source"] != grant[0])):
-        raise Unavailable("Check the portable contact and reply to one request without an attachment.")
-    if not item:
-        return reply, (grant[0], "")
-    _visible(db, now, item["event"])
-    if fresh:
-        return None, (grant[0], "")
-    if db.execute("SELECT 1 FROM org_portable_relay WHERE parent=? AND kind IN ('reply','decline')",
-                  (item["operation"],)).fetchone():
-        raise Unavailable("This handoff already has a final answer.")
-    return reply, (grant[0], item["operation"])
-
-
-def from_hosted(db, now, destination, event, sender, recipient, reply, context, mail):
-    """Preserve the exact return link without offering the task to two workers."""
-    from . import org_replies
-    stamp, parent = destination
-    space = db.execute("SELECT id FROM org_portable_space").fetchone()[0]
-    subject, body = db.execute("SELECT title,body FROM org_events WHERE id=?", (event,)).fetchone()
-    origin = None
-    if parent:
-        # A direct answer never starts a second check on an unrelated
-        # owner question in the same packet.
-        org_replies._answered(db, now, reply, sender, event)
-        kind = "reply"
-    else:
-        origin = org_replies.origin(db, context, mail)
-        kind = "task" if origin or mail.get("needs_reply") else "message"
-    op = _key(space, sender, "event:" + str(event), parent, kind)
-    checksum = _content(sender, recipient, kind, parent, subject, body)
-    _record(db, op, event, sender, recipient, _HOST, stamp, kind, parent, checksum, origin)
-
-
 def read(studio, binding):
     """Read only currently authorized, directed events. Never return the rest of the room."""
     from . import org_chat

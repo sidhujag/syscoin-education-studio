@@ -1236,3 +1236,42 @@ test("Interactive shared search and private sent status after actual reload",asy
   assert.notEqual(next[0].request_id,original[0].request_id);
   assert.deepEqual(next[0].values,{note:"A deliberate second answer"});
 });
+
+for(const width of [320,1180])test("Interactive form does not dispatch over the signed response byte bound at "+width,async t=>{
+  const p=await mount(t,width,844);
+  await p.evaluate(()=>{
+    const card={event:55,app:"",mode:"interactive",revision:"fixed",name:"Review card",summary:"Please provide a note.",author:"Ada",
+      data:{status:"ready"},receiver:"ada",actions:[{id:"choose",label:"Add note",inputSchema:{type:"object",additionalProperties:false,
+        properties:{note:{type:"string",title:"Your note",maxLength:800},detail:{type:"string",title:"Detail"},
+          extra:{type:"string",title:"Extra"}},required:["note","detail","extra"]}}],
+      can_respond:true,audience:"Release · 2 members",stamp:"s1",destination:fx.ctx.destination};
+    fx.shared=[card];const slot=document.createElement("div");document.querySelector("#chat").append(slot);fx.panel.card(slot,card);
+    fx.hook=data=>{
+      if(data.action!=="respond")return;
+      const encoder=new TextEncoder();
+      if(Object.values(data.values).some(v=>encoder.encode(v).length>800)||encoder.encode(JSON.stringify(data.values)).length>2000)
+        throw Object.assign(Error("Choose a smaller answer."),{status:400});
+      fx.writes.set(data.request_id,{event:card.event,submitted:true});return fx.writes.get(data.request_id);
+    };
+  });
+  await click(p,"Add note");const note=p.getByLabel("Your note",{exact:true});
+  const detail=p.getByLabel("Detail",{exact:true}),extra=p.getByLabel("Extra",{exact:true});
+  const field="🌐".repeat(200);
+  await note.fill("a".repeat(801));await detail.fill(field);await extra.fill(field);await click(p,"Send privately");
+  assert.equal(await note.evaluate(el=>el.validationMessage),"Use at most 800 characters.");
+  await note.fill("🌐".repeat(201));await click(p,"Send privately");
+  assert.equal(await note.evaluate(el=>el.validationMessage),"Use at most 800 UTF-8 bytes.");
+  await note.fill(field);await detail.fill("🌐".repeat(201));await click(p,"Send privately");
+  assert.equal(await detail.evaluate(el=>el.validationMessage),"Use at most 800 UTF-8 bytes.");
+  assert.equal((await calls(p,"respond")).length,0);
+  // Individually valid fields still exceed the total signed UTF-8 bound.
+  await detail.fill(field);await click(p,"Send privately");
+  await p.getByText("Choose a smaller answer.",{exact:true}).waitFor();
+  assert.equal((await calls(p,"respond")).length,0);
+  for(const input of [note,detail,extra])assert.equal(await input.inputValue(),field);
+  const corrected={note:field,detail:field,extra:"🌐".repeat(91)+"aa"};
+  assert.equal(Buffer.byteLength(JSON.stringify(corrected),"utf8"),2000);
+  await extra.fill(corrected.extra);await click(p,"Send privately");await p.getByText("Sent privately.").waitFor();
+  assert.equal((await calls(p,"respond")).length,1);
+  assert.deepEqual((await calls(p,"respond"))[0].values,corrected);
+});

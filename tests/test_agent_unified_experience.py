@@ -151,6 +151,51 @@ class UnifiedExperience(TestCase):
             config=dict(observation_sources=list(attention.SOURCES))
             return list(attention._pages(db,self.agent,config))
 
+    def test_chat_only_attention_cannot_wake_on_or_dispose_a_signed_callback(self):
+        self.seed_callback()
+        with self.agent.store() as db:
+            records=list(attention.iter_observations(db,self.agent,list(attention.SOURCES)))
+            callback,=[i for i in records if i["source"]=="studio_callbacks"]
+            ordinary=[i["id"] for i in records if i["source"]=="studio_chat" and i["pending"]]
+            original=json.loads(db.execute("SELECT payload FROM arrival_observations WHERE event=?",
+                (callback["source_id"],)).fetchone()[0])
+            alias=attention._item("studio_chat",callback["scope"],callback["source_id"],original,callback["observed"])
+        if ordinary:
+            attention.consume(self.agent,ordinary,retain=True)
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=2,budget_micros=0,
+            observation_sources=["studio_chat"],observation_wake=True))
+        with self.agent.store(write=True) as db:
+            config=dict(observation_sources=["studio_chat"])
+            self.assertEqual(attention._pending_count(db,self.agent,config),0)
+            self.assertEqual(list(attention._pages(db,self.agent,config)),[])
+            self.assertIsNone(attention.open_observation(db,self.agent,attention.pin_item(alias),pending=True))
+            # Even a stale/fabricated source alias cannot dispose the original.
+            attention.apply(db,self.agent,dict(source="mixed",scope=callback["scope"],items=[attention.pin_item(alias)]),
+                [dict(id=alias["id"],retain=False)])
+            self.assertTrue(attention.open_observation(db,self.agent,attention.pin_item(callback),pending=True))
+        self.assertIn(CALLBACK,str(self.agent.history("Cedar")))  # Passive private recall is unchanged.
+        with patch.object(agent_models,"complete") as model:
+            self.assertEqual(attention.wake(self.agent),"idle")
+            model.assert_not_called()
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=2,budget_micros=0,
+            observation_sources=["studio_callbacks"],observation_wake=True))
+        def decide(route,prompt,**kw):
+            item,=json.loads(prompt)["local_observations"]
+            self.assertEqual(item["id"],callback["id"])
+            self.assertEqual(item["source"],"studio_callbacks")
+            self.assertEqual(item["coordination"]["facts"]["values"],{"status":CALLBACK})
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=item["id"],retain=True)])),(40,12)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            self.assertEqual(attention.wake(self.agent),"ready")
+            model.assert_not_called()
+            self.assertEqual(self.agent.run()["state"],"completed")
+            self.assertEqual(attention.wake(self.agent),"idle")
+            self.assertEqual(model.call_count,1)
+        item,=self.agent.open_observations([callback["id"]])["items"]
+        self.assertFalse(item["pending"])
+        self.assertIn(CALLBACK,str(item))
+
     def test_recent_source_limit_matches_unbounded_current_projection(self):
         from studio import agent_mailbox,agent_store
         self.seed_shared()
@@ -176,6 +221,8 @@ class UnifiedExperience(TestCase):
                     body.pop("at",None)  # An inbox-only observation.
                 if i%10==0:
                     body["name"]=""  # A normal original field, not a filter.
+                if i==62:
+                    body["text"]="password: synthetic fixture"  # Actual unsafe chat marker.
                 db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
                     (*scope,key,agent_store.encode(body),observed,i%2))
             db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
@@ -212,6 +259,9 @@ class UnifiedExperience(TestCase):
             chat=attention.observations(db,self.agent,["studio_chat"],limit=12)
             self.assertTrue(any(i["body"].get("superseded") for i in chat))
             self.assertTrue(any(i["body"].get("withheld") for i in chat))
+            callbacks=attention.observations(db,self.agent,["studio_callbacks"],limit=12)
+            self.assertTrue(all(i["body"]["coordination"]["type"]=="card.response" for i in callbacks))
+            self.assertFalse({i["source_id"] for i in chat}&{i["source_id"] for i in callbacks})
             inbox=attention.observations(db,self.agent,["personal_mail"],limit=12)
             self.assertTrue(any(i["body"].get("withheld") for i in inbox))
             self.assertTrue(any(i["body"].get("reply_allowed") for i in inbox))

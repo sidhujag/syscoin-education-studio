@@ -321,8 +321,73 @@ class Mailbox(TestCase):
         self.assertEqual(self.send()["state"],"unknown")
         self.assertEqual(self.send()["state"],"unknown")
         self.configure(replace=True)
+        self.f.now+=local._CLAIM_AGE+1
         with self.assertRaises(ValueError):
             self.send("later")
+        self.assertEqual(len(self.sent),1)
+
+    def test_cold_pre_dispatch_reservation_cannot_block_fresh_send(self):
+        from studio.agent import Agent
+        class WorkerExit(BaseException):
+            pass
+        self.configure()
+        def interrupted():
+            raise WorkerExit()
+        self.change=interrupted
+        with self.assertRaises(WorkerExit):
+            self.send()
+        self.assertEqual(self.agent.mailbox.receipt("first"),dict(state="reserved",remote=None))
+        self.assertFalse(self.sent)
+        self.agent=Agent(self.agent.path)
+        self.change=None
+        self.f.now+=local._CLAIM_AGE-1
+        with self.assertRaises(ValueError):
+            self.send("later")
+        self.f.now+=1
+        self.assertEqual(self.send("later")["state"],"accepted")
+        self.assertEqual(self.send()["state"],"refused")
+        self.assertEqual(len(self.sent),1)
+
+    def test_exact_stale_reservation_replay_settles_without_provider(self):
+        class WorkerExit(BaseException):
+            pass
+        self.configure()
+        self.change=lambda: (_ for _ in ()).throw(WorkerExit())
+        with self.assertRaises(WorkerExit):
+            self.send()
+        self.f.now+=local._CLAIM_AGE
+        count=len(self.requests)
+        self.assertEqual(self.agent.mailbox.receipt("first"),dict(state="reserved",remote=None))
+        with self.assertRaises(ValueError):
+            self.send(text="Another body")
+        self.assertEqual(self.send()["state"],"refused")
+        self.assertEqual(self.agent.mailbox.receipt("first"),dict(state="refused",remote=None))
+        self.assertEqual(self.send()["state"],"refused")
+        self.assertEqual(len(self.requests),count)
+        self.assertFalse(self.sent)
+
+    def test_stale_pre_dispatch_claim_cannot_send_after_fresh_claim(self):
+        self.configure()
+        def overtaken():
+            self.change=None
+            self.f.now+=local._CLAIM_AGE
+            self.assertEqual(self.send("later")["state"],"accepted")
+        self.change=overtaken
+        self.assertEqual(self.send()["state"],"refused")
+        self.assertEqual(self.send()["state"],"refused")
+        self.assertEqual(self.agent.mailbox.receipt("first"),dict(state="refused",remote=None))
+        self.assertEqual(len(self.sent),1)
+
+    def test_transport_failure_before_dispatch_is_not_unknown(self):
+        self.configure()
+        def unavailable():
+            raise OSError("transport failed before authorization")
+        self.change=unavailable
+        self.assertEqual(self.send()["state"],"refused")
+        self.assertFalse(self.sent)
+        self.change=None
+        self.assertEqual(self.send("later")["state"],"accepted")
+        self.assertEqual(self.send()["state"],"refused")
         self.assertEqual(len(self.sent),1)
 
     def test_positive_original_provider_receipt_recovers_without_sending(self):
@@ -482,6 +547,55 @@ class Mailbox(TestCase):
         self.assertEqual(self.agent.inspect()["goals"][-1]["state"],"ready")
         with self.agent.store() as db:
             self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("accepted",None))
+
+    def test_cold_committed_reply_releases_only_its_unstarted_reservation(self):
+        from studio.agent import Agent
+        class WorkerExit(BaseException):
+            pass
+        self._commit_worker_reply()
+        self.change=lambda: (_ for _ in ()).throw(WorkerExit())
+        with self.assertRaises(WorkerExit):
+            self.agent.mailbox.dispatch_reply()
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM personal_mail_replies").fetchone()[0],"sending")
+            self.assertEqual(db.execute("SELECT state FROM personal_mail_receipts").fetchone()[0],"reserved")
+        self.assertFalse(self.sent)
+        self.agent=Agent(self.agent.path)
+        self.change=None
+        self.f.now+=local._CLAIM_AGE
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"refused")
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
+        with self.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("refused",None))
+            self.assertEqual(db.execute("SELECT state FROM personal_mail_receipts").fetchone()[0],"refused")
+        self.assertFalse(self.sent)
+
+    def test_stale_committed_claim_fences_its_late_reservation(self):
+        self._commit_worker_reply()
+        start=local.Tools._start
+        first=True
+        def delay(tool,purpose):
+            nonlocal first
+            if first:
+                first=False
+                self.f.now+=local._CLAIM_AGE-1
+            return start(tool,purpose)
+        def overtaken():
+            self.f.now+=1
+            with self.agent.store() as db:
+                claim=db.execute("SELECT claimed FROM personal_mail_replies").fetchone()[0]
+                created=db.execute("SELECT created FROM personal_mail_receipts").fetchone()[0]
+                self.assertEqual(self.f.now-claim,local._CLAIM_AGE)
+                self.assertEqual(self.f.now-created,1)
+            self.assertEqual(self.agent.mailbox.dispatch_reply(),"refused")
+        self.change=overtaken
+        with patch.object(local.Tools,"_start",delay):
+            self.assertEqual(self.agent.mailbox.dispatch_reply(),"refused")
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
+        self.assertFalse(self.sent)
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM personal_mail_receipts").fetchone()[0],"refused")
+            self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("refused",None))
 
     def test_busy_worker_never_dispatches_a_committed_reply_after_local_revocation(self):
         from studio import agent_models

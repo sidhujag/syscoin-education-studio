@@ -240,46 +240,6 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
 
 
 
-def answering_check(db,actor,recipient,mail,reply):
-    """Repeated wording is fine for a different open question, once per answer."""
-    if not reply or not _installed(db):
-        return False
-    ids=set(mail.get("answering") or [reply])
-    rows=list(db.execute("""SELECT r.answer FROM org_chat_routes r JOIN org_events e ON e.id=r.event
-        WHERE r.event IN (SELECT value FROM json_each(?)) AND r.member=? AND r.room IS NULL
-        AND e.kind='handoff' AND e.member_id=? AND e.peer_id=?""",
-        (store.compact(sorted(ids)),actor,recipient,actor)))
-    if not rows and not mail.get("answering"):
-        return False
-    if len(rows)!=len(ids) or any(row["answer"] is not None for row in rows):
-        raise ValueError("This check is no longer waiting for an answer.")
-    return True
-
-
-def repeated_check(db,recipient,context,mail,prior):
-    """Allow the same check again only after a result and a fresh owner question."""
-    if not _installed(db):
-        return False
-    source=origin(db,context,mail) or {}
-    if question:=source.get("event"):
-        # Check the actual author. A linked colleague request may have owner
-        # priority, but only a new owner post can reopen a completed check.
-        return bool(db.execute("""SELECT 1 FROM org_chat_routes r
-            JOIN org_events e ON e.id=? AND e.member_id='owner' AND e.kind IN ('message','group')
-            WHERE r.event=? AND r.member=? AND r.room IS NULL AND r.answer IS NOT NULL
-            AND r.report<e.id AND r.question IS NOT e.id""",(question,prior,recipient)).fetchone())
-    voice=context.get("voice_request") or {}
-    if voice.get("source")=="Studio call" and source.get("note")==voice.get("note"):
-        return bool(db.execute("""SELECT 1 FROM org_chat_routes r
-            JOIN org_events e ON e.id=r.report
-            JOIN org_notes n ON n.id=? AND n.member_id=e.member_id
-            JOIN org_voice_tools t ON t.seen_turn IS NULL AND json_extract(t.result,'$.note')=n.id
-            WHERE r.event=? AND r.member=? AND r.room IS NULL AND r.answer IS NOT NULL
-            AND coalesce(json_extract(t.result,'$.after_event')>=e.id,n.created_at>e.created_at)
-            AND r.voice IS NOT n.id""",(voice["note"],prior,recipient)).fetchone())
-    return False
-
-
 def handoff(db, now, event, sender, recipient, reply, context, mail):
     if reply and reply==context.get("coaching_request",{}).get("id"):
         # Trash and source holds can both clear unread without delivery.

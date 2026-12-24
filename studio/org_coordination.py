@@ -163,30 +163,6 @@ def _local(db, now, row, issue=None):
         return dict(receipt)
 
 
-def resume_ready(db, now):
-    """Restore a redacted assignment once. Never dispatch or alter a stopped team."""
-    if not integrated(db):
-        return
-    from . import org_lineage
-    org_lineage.resume(db,now)
-    due = db.execute("""SELECT project_id FROM org_briefs_workflow
-                        WHERE recheck_at<=? ORDER BY recheck_at,project_id LIMIT 4""", (now,)).fetchall()
-    for (key,) in due:
-        row = brief(db, key)
-        later = None
-        if row["phase"] not in (*CLOSED, "owner") and row["assignment_id"]:
-            event = db.execute("SELECT peer_id,unread FROM org_events WHERE id=?",
-                               (row["assignment_id"],)).fetchone()
-            if event and not event["unread"]:
-                issue = evidence_issue(db, now, row)
-                if issue == "source":
-                    later = now + 60
-                elif not issue:
-                    db.execute("UPDATE org_events SET unread=1 WHERE id=?", (row["assignment_id"],))
-                    db.execute("UPDATE org_minds SET next_at=0 WHERE id=?", (event["peer_id"],))
-        db.execute("UPDATE org_briefs_workflow SET recheck_at=? WHERE project_id=?", (later,key))
-
-
 def _notify(db, now, key, author, recipient, text, work_id=None):
     row = brief(db, key)
     if row["assignment_id"]:

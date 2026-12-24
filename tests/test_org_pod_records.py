@@ -22,7 +22,7 @@ class PodRecords(TestCase):
         with patch.object(self.trusted,"_open",wraps=self.trusted._open) as opened:
             self.assertEqual(self.notes.count(self.db,A),1)
             self.assertEqual(self.notes.list(self.db,A),[dict(slot="note",revision=1,label=LABEL,kind="note")])
-            self.assertIn("@private",self.f.offer())
+            self.assertTrue(self.f.snapshot())
             self.assertEqual(self.f.lookup("@private:label:Desk account")[0],[])
             self.assertEqual(self.f.lookup("@private:login:1")[0],[])
             self.assertFalse(any(call.args[1] in service for call in opened.call_args_list))
@@ -60,7 +60,7 @@ class PodRecords(TestCase):
     def test_worker_lookup_and_edit_follow_one_note_across_a_credential_change(self):
         f=self.f
         self.trusted.put_credential(self.db,A,"login",1,LABEL,LOGIN,OPAQUE)
-        f.offer()
+        f.snapshot()
         proof=fixture.proof()
         proof.personal_scope=(f.who,f.context)
         proof.private_records=self.notes
@@ -69,18 +69,18 @@ class PodRecords(TestCase):
         self.assertEqual(item,dict(slot="note",label=LABEL,revision=1,text=TEXT))
         self.trusted.put_credential(self.db,A,"login",2,"Desk",LOGIN,OPAQUE)
         self.assertTrue(f.current(proof))
-        self.assertEqual(f.apply(fixture.edit(item,label="Straße café",text="Sunday."),proof),"Updated the private note.")
+        self.notes.put_note(self.db,A,"note",1,"Straße café","Sunday.")
         self.assertFalse(f.current(proof))
         rows,fresh=f.lookup("@private:label:STRASSE CAFE\u0301")
         self.assertEqual(rows,[dict(slot="note",revision=2,label="Straße café",text="Sunday.")])
-        self.assertEqual(f.apply(fixture.edit(rows[0],forget=True),fresh),"Forgot the private note.")
+        self.notes.forget(self.db,A,"note",2)
         self.assertFalse(f.current(fresh))
         self.assertEqual(self.notes.list(self.db,A),[])
         self.assertEqual(self.trusted.count(self.db,A),1)
 
     def test_save_and_forget_preserve_revisions_and_retirement(self):
-        self.f.offer()
-        self.assertEqual(self.f.apply(dict(fixture.SAVE,label="Weekday")),"Saved the private note.")
+        self.f.snapshot()
+        self.notes.put_note(self.db,A,"weekday",0,"Weekday",TEXT)
         item,=self.f.lookup("@private:label:Weekday")[0]
         self.db.commit()
         with store.database(self.f.path,write=True) as db:

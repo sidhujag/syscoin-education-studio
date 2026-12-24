@@ -272,7 +272,7 @@ function decimalKey(text){
   const significant=digits.replace(/0+$/,"");
   return (base.startsWith("-")?"-":"")+significant+"e"+(Number(power)-fraction.length+digits.length-significant.length);
 }
-function field(schema,required,native){
+function field(schema,required,native,textBytes=0){
   if(!schema||typeof schema!=="object")return;
   const options=(schema.anyOf||schema.oneOf)?.filter(v=>v.type!=="null");
   if(options?.length===1)schema={...schema,...options[0]};
@@ -313,7 +313,8 @@ function field(schema,required,native){
       (!Number.isFinite(v)||unsafe(v)||kind==="integer"&&!Number.isInteger(v)||
        decimalKey(input.value)!==decimalKey(String(v)))?"Enter a number within the supported range.":
       kind==="string"&&length&&length<schema.minLength?"Use at least "+schema.minLength+" characters.":
-      kind==="string"&&length>schema.maxLength?"Use at most "+schema.maxLength+" characters.":"");
+      kind==="string"&&length>schema.maxLength?"Use at most "+schema.maxLength+" characters.":
+      kind==="string"&&textBytes&&new TextEncoder().encode(input.value).length>textBytes?"Use at most "+textBytes+" UTF-8 bytes.":"");
   });
   return {input,value};
 }
@@ -346,7 +347,7 @@ function operationForm(app,tool,draft,submit,choice,interaction){
   let supported=schema.type==="object"&&[...required].every(k=>Object.hasOwn(schema.properties||{},k));
   for(const [key,s] of Object.entries(schema.properties||{})){
     if(choice&&Object.hasOwn(choice.arguments,key))continue;
-    const needed=required.has(key),entry=field(s,needed,app?.native);
+    const needed=required.has(key),entry=field(s,needed,app?.native,interaction?800:0);
     const title=s?.title||label(key);
     if(!entry){
       if(needed)supported=false;
@@ -2323,6 +2324,10 @@ export function createApps(host){
       const fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
         new Map(),values=>{
           if(!fields.form.isConnected||!mounted())return;
+          // Match the signed response bound before removing the editable form.
+          if(new TextEncoder().encode(JSON.stringify(values)).length>2000){
+            notice.textContent="Choose a smaller answer.";return;
+          }
           send({action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
         },null,{author:c.author,again:sent});
       editor.replaceChildren(fields.form);

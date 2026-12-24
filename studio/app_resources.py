@@ -57,11 +57,13 @@ def _key(result, args):
         return result["events"][0]["id"] + 1
     if "services" in result:
         return result["services"][0]["grant_id"] if result["services"] else 0
+    if "hosts" in result:
+        return result["hosts"][0]["host"] if result["hosts"] else ""
     return result["id"]
 
 
 def _signed(scope, name, title, description, *, command=None, channel="resource", write=False,
-            optional=(), view=None, item=None, **inputs):
+            optional=(), view=None, item=None, item_type=int, **inputs):
     """Only the commands explicitly registered below can reach these receivers."""
     action = command or name
     exchange = cpu.exchange if channel == "compute" else uses.exchange
@@ -86,7 +88,7 @@ def _signed(scope, name, title, description, *, command=None, channel="resource"
         # Only local projections. Never repeat a signed operation or expire jobs.
         try:
             if item:
-                return (isinstance(proof, list) and len(proof) == 2 and type(proof[0]) is int
+                return (isinstance(proof, list) and len(proof) == 2 and type(proof[0]) is item_type
                         and digest(item(ctx, proof[0])) == proof[1])
             return digest(_reply(title, view(ctx)).data) == proof
         except store.Conflict:
@@ -273,12 +275,23 @@ def _host_result(ctx, key):
     return org_peer_hosts._result(ctx.db, ctx.now, offer, job)
 
 
+def _host_page(ctx, first):
+    if not (seat := org_peer_hosts._binding(ctx.db, ctx.shared)):
+        raise store.Conflict("Check the current host permission.")
+    entries=list(org_peer_hosts.offers(ctx.shared,ctx.row,seat))
+    start=0 if not first else next((i for i,h in enumerate(entries) if h["host"]==first),None)
+    if start is None:
+        raise store.Conflict("Check the current host inventory.")
+    return uses.inventory_page(entries,seat,"peer-hosts",{},"hosts",start=start)
+
+
 def _hosts(ctx):
     if not (seat := org_peer_hosts._binding(ctx.db, ctx.shared)):
         return
     fields = dict(host=_text("Host ID", 64), grant=_GRANT)
     yield _signed(seat, "list", "Worker hosts", "Discover live offers without starting any work.", command="hosts",
-                  view=lambda c: dict(hosts=list(org_peer_hosts.offers(c.shared, c.row, seat))))
+                  grant=_GRANT, after=_text("Next page", 64), optional=("grant","after"),
+                  item=_host_page, item_type=str)
     if next(org_peer_hosts.offers(ctx.shared, ctx.row, seat), None):
         yield _signed(seat, "request", "Request host work",
                       "Queue a listed method, such as capacity or launch_workers. Launch needs staffing approval.",

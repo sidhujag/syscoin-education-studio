@@ -85,6 +85,24 @@ class Services(TypedDict):
     after: str
 
 
+class HostMethod(TypedDict):
+    name: str
+    description: str
+
+
+class Host(TypedDict):
+    host: str
+    label: str
+    methods: list[HostMethod]
+    grant: str
+
+
+class Hosts(TypedDict):
+    grant: str
+    hosts: list[Host]
+    after: str
+
+
 class Preview(TypedDict):
     request: dict[str, Any]
     digest: str
@@ -175,20 +193,36 @@ class Client(agent_peers.Client):
             request["after"] = after
         return self.resource(request)
 
-    def service_pages(self, *, grant: str | None = None) -> Iterator[Services]:
-        """Follow current service permissions without preparing or submitting a request."""
+    def _inventory_pages(self, read, grant):
         after, seen = "", set()
         while True:
-            page = self.services(grant=grant, after=after)
+            page = read(grant=grant, after=after)
             if grant is not None and page["grant"]!=grant:
                 raise ValueError("Refresh the service permissions.")
             grant, after = page["grant"], page["after"]
             if type(after) is not str or after in seen:
-                raise ValueError("Invalid service page.")
+                raise ValueError("Invalid resource page.")
             yield page
             if not after:
                 return
             seen.add(after)
+
+    def service_pages(self, *, grant: str | None = None) -> Iterator[Services]:
+        """Follow current service permissions without preparing or submitting a request."""
+        yield from self._inventory_pages(self.services, grant)
+
+    def hosts(self, *, grant: str | None = None, after: str = "") -> Hosts:
+        """One signed page of complete current peer host offers."""
+        request = dict(action="hosts")
+        if grant is not None:
+            request["grant"] = grant
+        if after:
+            request["after"] = after
+        return self.resource(request)
+
+    def host_pages(self, *, grant: str | None = None) -> Iterator[Hosts]:
+        """Read all current host offers without starting any provider work."""
+        yield from self._inventory_pages(self.hosts, grant)
 
     def preview(self, *, grant: str, grant_id: int, revision: int, target: str, method: str,
                 arguments: dict[str, Any], purpose: str) -> Preview:

@@ -14,7 +14,7 @@ def _slots(pg,actor):
         WHERE slot IN (%s,%s) FOR UPDATE""",("agentmail:"+actor,"botsinbox:"+actor))}
 
 
-def manage(service,data):
+def manage(service,data,*,authorize=None):
     """Only a fresh owner may withdraw a previously approved registration."""
     if data.get("action")!="revoke_registration":
         raise ValueError("Agents manage their own account registration. Review any earlier registration with the provider.")
@@ -24,6 +24,7 @@ def manage(service,data):
             or not re.fullmatch(r"[a-z0-9_.-]{1,128}",actor) or not isinstance(data["scope"],str)):
         raise ValueError("Confirm one member and one registration action.")
     with vault._database(service) as (pg,cipher):
+        vault._authorize(authorize)
         slots=_slots(pg,actor)
         providers={slot:dict(configured=bool(r[1] or vault._open(cipher,r)),revision=r[1])
                    for slot,r in slots.items()}
@@ -35,7 +36,9 @@ def manage(service,data):
                 raise store.Conflict(_CHANGED)
             row=ledger.record(db,actor)
             ledger.move(db,row,"revoked",now=now)
-    return vault.read(service)
+        result=vault._report(service,pg,cipher)
+        vault._authorize(authorize)
+        return result
 
 
 def due(db,swarm,now):

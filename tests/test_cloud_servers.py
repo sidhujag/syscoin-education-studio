@@ -135,6 +135,78 @@ class Access(TestCase):
         self.assertEqual(self.cold(self.client).post(web.API+"resource",json=data).status_code,409)
         call.assert_called_once()
 
+    def test_revoked_before_initial_dispatch_releases_only_own_preparation(self):
+        data=self.offer()
+        token=self.client.cookies[web.cloud.SESSION]
+        database=vault._database
+        from contextlib import contextmanager
+        first=True
+        @contextmanager
+        def after_reservation(service,*args,**kwargs):
+            nonlocal first
+            with database(service,*args,**kwargs) as pair:
+                yield pair
+            if first:
+                first=False
+                service.identity.logout(token)
+        with patch.object(vault,"_database",side_effect=after_reservation), \
+                patch.object(transport,"prepare") as dispatch:
+            self.assertEqual(self.client.post(web.API+"resource",json=data).status_code,428)
+            dispatch.assert_not_called()
+        self.login()
+        self.assertTrue(self.client.get(web.API+"resources").json()["servers"][data["slot"]]["prepare_cpu"])
+        with patch.object(transport,"prepare",return_value=(SAMPLE,"active",IMAGE)) as dispatch:
+            self.assertEqual(self.client.post(web.API+"resource",json=data).json()["preparation"],"ready")
+            dispatch.assert_called_once()
+
+    def test_revoked_before_dispatch_does_not_erase_a_newer_probe_fence(self):
+        data=self.offer()
+        token=self.client.cookies[web.cloud.SESSION]
+        original=vault._database
+        from contextlib import contextmanager
+        first=True
+        @contextmanager
+        def after_reservation(service,*args,**kwargs):
+            nonlocal first
+            with original(service,*args,**kwargs) as pair:
+                yield pair
+            if first:
+                first=False
+                with store.database(service.swarm.db_path,write=True) as db:
+                    self.assertIsNotNone(org_fleet.begin_probe(db,data["slot"],1))
+                service.identity.logout(token)
+        with patch.object(vault,"_database",side_effect=after_reservation), \
+                patch.object(transport,"prepare") as dispatch:
+            self.assertEqual(self.client.post(web.API+"resource",json=data).status_code,428)
+            dispatch.assert_not_called()
+        self.login()
+        entry=self.client.get(web.API+"resources").json()["servers"][data["slot"]]
+        self.assertNotIn("prepare_cpu",entry)
+        with store.database(self.service.swarm.db_path) as db:
+            started=db.execute("SELECT started FROM org_cpu_preparations WHERE slot=?",(data["slot"],)).fetchone()[0]
+            latest=next(iter(org_fleet.inventory(db,started,revisions={data["slot"]:1})))
+            self.assertFalse(servers.can_prepare(db,entry,latest,started+149))
+            self.assertTrue(servers.can_prepare(db,entry,latest,started+150))
+
+    def test_prepare_settles_once_after_original_session_is_revoked(self):
+        data=self.offer()
+        token=self.client.cookies[web.cloud.SESSION]
+        def dispatched(_):
+            self.service.identity.logout(token)
+            return SAMPLE,"active",IMAGE
+        with patch.object(transport,"prepare",side_effect=dispatched) as send, \
+                patch.object(transport,"call") as probe:
+            page=self.client.post(web.API+"resource",json=data)
+            self.assertEqual(page.status_code,200)
+            self.assertEqual(page.json(),{"selected":data["slot"],"preparation":"ready"})
+            send.assert_called_once()
+            probe.assert_not_called()
+            self.login()
+            inventory=self.client.get(web.API+"resources").json()
+            self.assertTrue(inventory["servers"][data["slot"]]["available"])
+            self.assertEqual(self.client.post(web.API+"resource",json=data).status_code,409)
+            send.assert_called_once()
+
     def during_prepare(self, report):
         data=self.offer()
         def delayed(info):

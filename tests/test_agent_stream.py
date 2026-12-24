@@ -240,6 +240,33 @@ class Connections(TestCase):
         self.assertEqual(self.status()["state"], "placed")
         self.http.assert_not_called()
 
+    def test_unreadable_sibling_does_not_close_current_independent_socket(self):
+        inbox=agent_online.Inbox()
+        inbox.links=self.manager
+        args,slots,_,host=agent_worker.configuration([hiring.PARENT,"--mail-tools"])
+        inbox.sync(self.f.fleet,args,slots,host)
+        healthy=self.ready()
+        healthy.mode="hold"
+        self.f.load(data=dict(hiring.PRIVATE,parent="uninitialized"))
+        connection_args=[hiring.PARENT,"uninitialized","--mail-tools"]
+        for extra in ([],["--serve-resources",str(self.f.root/"team.json")]):
+            with self.subTest(host=bool(extra)),ThreadPoolExecutor(1) as pool:
+                pending=pool.submit(self.status)
+                request=healthy.requests.get(timeout=3)
+                # An uninitialized explicit actor, or even a failed hosted
+                # parent, cannot cancel an independent signed request/ring.
+                args,slots,_,host=agent_worker.configuration(connection_args+extra)
+                inbox.sync(self.f.fleet,args,slots,host)
+                self.assertFalse(healthy.closed.is_set())
+                self.assertFalse(pending.done())
+                healthy.push(healthy.response(request))
+                self.assertEqual(pending.result(3)["state"],"placed")
+        self.assertEqual(self.peers,[healthy])
+        self.assertEqual(set(self.manager._slots),{hiring.PARENT})
+        healthy.mode="normal"
+        self.assertEqual(self.status()["state"],"placed")
+        self.http.assert_not_called()
+
     def test_two_slots_one_loop_only_while_placed(self):
         cfg = self.f.load()
         child = self.f.invite(cfg)
@@ -263,8 +290,11 @@ class Connections(TestCase):
         self.assertEqual(self.peers, [parent, other])
         self.http.assert_not_called()
 
-    def _owner_dm(self, mode):
+    def _owner_dm(self, mode, *, failed_host=False):
         argv = [hiring.PARENT, "--mail"]
+        if failed_host:
+            self.f.load(data=dict(hiring.PRIVATE,parent="uninitialized"))
+            argv += ["uninitialized","--serve-resources",str(self.f.root/"team.json")]
         inbox = agent_online.Inbox()
         inbox.links = self.manager
         self.manager.wake = inbox.wake
@@ -311,6 +341,9 @@ class Connections(TestCase):
 
     def test_owner_reply_committed_before_disconnect_reconciles_without_repeating(self):
         self._owner_dm("lose_delivery")
+
+    def test_owner_dm_wake_works_even_when_a_separate_host_cannot_open(self):
+        self._owner_dm("normal",failed_host=True)
 
     def test_forty_two_distinct_encrypted_slots_share_one_loop_and_close_together(self):
         cfg = self.f.load(max_agents=41)

@@ -491,3 +491,48 @@ class Resources(TestCase):
 
     def test_different_sizes(self):
         self.form(["Regional services","Mobile"],[1,4])
+
+    def test_large_authorized_menu_stays_bounded_and_selects_relevant_owner_resource(self):
+        from studio import sdk,org_arrivals,agent_arrival,agent_shared,agent_store
+        from tests.test_agent_arrival import PROFILE
+        providers=[]
+        for index in range(5):
+            with self.f.db() as db:
+                token=org_arrivals.invite(db,team.NOW,batch=self.f.batch)
+            candidate=sdk.Client.create(self.f.root/f"catalog-{index}",self.h.send)
+            self.assertEqual(candidate.join(token,dict(PROFILE,name=f"Catalogue {index}"))["state"],"submitted")
+            providers.append(candidate)
+        self.f.place()
+        audience=[agent_arrival.public_key(self.f.agent)]
+        for index,candidate in enumerate(providers):
+            methods=[dict(name=f"other-{j:02d}",description="𠮷"*240) for j in range(16)]
+            if index==4:
+                methods[-1]=dict(name="capacity",description="Report available worker capacity.")
+            offer=candidate.work.resource(dict(action="host_offer",label=f"Host {index}",
+                audience=audience,methods=methods,version="a"*64))
+        entries=agent_shared.menu(self.f.agent,self.h.send,public=False,owner=True)
+        self.assertGreater(len(agent_store.encode(entries).encode()),63000)
+        self.assertEqual(entries,agent_shared.fit_menu(entries,100000,query="capacity"))
+        self.ask("How much capacity can we use?")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        prompt=self.calls[-1]
+        self.assertLessEqual(len(agent_store.encode(prompt).encode()),63000)
+        count=prompt["resource_inventory"]
+        self.assertEqual(count["shown"],len(prompt["resources"]))
+        self.assertEqual(count["available"],len(entries))
+        self.assertLess(count["shown"],count["available"])
+        match,=[x for x in prompt["resources"] if x["method"]=="capacity"]
+        self.assertEqual(match["server"],"Host 4")
+        self.assertTrue(all(x in entries for x in prompt["resources"]))
+        selected=providers[-1].work
+        job,=selected.resource(dict(action="host_pull",host=offer["host"]))["jobs"]
+        self.assertEqual(job["method"],"capacity")
+        key=dict(host=offer["host"],id=job["id"])
+        self.assertTrue(selected.resource(dict(action="host_check",**key))["current"])
+        selected.resource(dict(action="host_finish",**key,state="succeeded",response={"remaining":7}))
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.answers(),[self.result])
+        self.assertEqual(self.model.call_count,3)
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],1)

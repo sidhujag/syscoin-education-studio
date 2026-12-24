@@ -169,7 +169,7 @@ class Service:
                     version=ctl["version"],goal=ctl["goal"],staffing=bool(ctl["staffing"]),
                     shared_work=shared_work,independent=True,founder_pending=founder_pending)
 
-    def owner_action(self, op, data, member, *, session_end=None, session_scope=None):
+    def owner_action(self, op, data, member, *, session_end=None, session_scope=None, authorize=None):
         if op=="calculation-check":
             if "action" in data:
                 raise ValueError("Choose the calculation to check.")
@@ -270,7 +270,8 @@ class Service:
             return response(cloud_engineering.read(self,data))
         if op in ("resources","resource"):
             from . import cloud_resources
-            return response(cloud_resources.read(self) if op=="resources" else cloud_resources.edit(self,data))
+            return response(cloud_resources.read(self) if op=="resources" else
+                            cloud_resources.edit(self,data,authorize=authorize))
         if op == "messages":
             if not org_chat.ID.fullmatch(member):
                 return error(400, "Choose one member.")
@@ -576,7 +577,16 @@ class Service:
                 **({"session_scope":scope} if scope else {}))
         # A private reply or call is confirmed individually in the owner session.
         # Keep the shorter confirmation window for administration and standing grants.
-        if (op in ("resource","public")
+        if op=="resource":
+            def authorize():
+                return auth.validate(session,fresh=True)==user
+            try:
+                if not authorize():
+                    raise PermissionError()
+                return self.owner_action(op,data,member,authorize=authorize)
+            except PermissionError:
+                return error(428, "You’re signed in. Confirm with Google for this change.")
+        if (op=="public"
                 or (op=="storyboard" and data.get("action") in ("approve","release"))):
             if not auth.validate(session, fresh=True):
                 return error(428, "You’re signed in. Confirm with Google for this change.")

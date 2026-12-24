@@ -660,14 +660,7 @@ def _with_services(client, cfg, prompt):
     # Keep whole records. An optional menu must not crowd out current work.
     packet = json.loads(prompt)
     budget = 64000-len(prompt.encode())-len(',"services":[]')
-    offered = []
-    for entry in services:
-        if not _allowed(entry,cfg):
-            continue
-        cost = len(encode(entry).encode())+int(bool(offered))
-        if cost<=budget:
-            offered.append(entry)
-            budget -= cost
+    offered = agent_shared.fit_menu((entry for entry in services if _allowed(entry,cfg)),budget)
     return encode(dict(packet,services=offered)) if offered else prompt
 
 

@@ -51,30 +51,14 @@ def _services(db, now, actor, deployment, seat, target=None):
 def _page(services, seat, deployment, data, *, first=0):
     """Keep an entire approved target together, including all 16 possible operations."""
     entries = [{k:service[k] for k in (*org_requests.SERVICE_FIELDS, "operations")} for service in services]
-    snapshot = digest([seat, deployment, entries])
-    after = data.get("after", "")
-    if type(after) is not str or after and data.get("grant") != seat:
-        raise store.Conflict(_CHANGED)
-    start = 0
+    start = None
     if first:
         # Internally revalidate a returned page by grant, without a stored
-        # input cursor or repeated scans of all preceding pages.
+        # input cursor or repeated scans of preceding pages.
         start = next((i for i, item in enumerate(entries) if item["grant_id"] == first), None)
         if start is None:
             raise store.Conflict(_CHANGED)
-    elif after:
-        # A grant, its price limits or its inventory may have changed between reads.
-        start = next((i for i in range(1,len(entries)) if digest([snapshot,i])==after), None)
-        if start is None:
-            raise store.Conflict(_CHANGED)
-    page, size = [], 0
-    for i in range(start,len(entries)):
-        item = entries[i]
-        size += len(encode(item).encode())
-        if page and size>16384:
-            return dict(grant=seat, services=page, after=digest([snapshot,i]))
-        page.append(item)
-    return dict(grant=seat, services=page, after="")
+    return uses.inventory_page(entries,seat,deployment,data,"services",start=start)
 
 
 def _record(db, actor, *, key=None, request=None):

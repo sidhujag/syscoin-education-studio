@@ -160,6 +160,62 @@ class Accounts(TestCase):
             self.assertEqual(provision.own(self.agent,self.worker.f.send),"idle")
         self.assertEqual(writes,[{"policy":None,"inventory":[profile(0)]},{"policy":None,"inventory":[]}])
 
+    def test_normal_explicit_worker_syncs_and_withdraws_own_renderer_inventory(self):
+        from studio import agent_appearance,agent_cloud,agent_models,org_arrivals,org_arrival_mail,org_appearance
+        from tests.test_appearance import MemoryAssets
+        from tests.test_agent_hiring import PARENT
+        self.install(self.agent,0)
+        worker=self.worker.f
+        assets=MemoryAssets()
+        packets=[]
+        def handle(db,now,applicant,action,data):
+            if action=="appearance":
+                return org_appearance.exchange(db,now,applicant,data,assets)
+            return org_arrival_mail.handle(db,now,applicant,action,data)
+        def send(packet):
+            packets.append(packet)
+            with worker.db() as db:
+                return org_arrivals.exchange(db,self.worker.now,packet,handler=handle,deployment="test-build")
+        send.studio_origin=worker.send.studio_origin
+        client=agent_appearance.Client(self.agent,send)
+        self.assertEqual(client.render_capabilities()["inventory"],[])
+        with patch.object(wire,"https",return_value=send) as connect, \
+                patch.object(provision,"Provider") as provider,patch.object(agent_models,"complete") as model:
+            self.assertEqual(worker.fleet.tick([PARENT])[PARENT],"ready")
+            self.assertEqual(client.render_capabilities()["inventory"],[profile(0)])
+            self.assertEqual(worker.fleet.tick([PARENT])[PARENT],"idle")
+            self.assertTrue(agent_cloud.forget_secret(self.agent,"renderer","anam"))
+            self.assertEqual(worker.fleet.tick([PARENT])[PARENT],"ready")
+            self.assertEqual(client.render_capabilities()["inventory"],[])
+            self.assertEqual(worker.fleet.tick([PARENT])[PARENT],"idle")
+            self.assertTrue(connect.called)
+            self.assertTrue(all(c.args==(send.studio_origin,) for c in connect.call_args_list))
+            provider.assert_not_called()
+            model.assert_not_called()
+        mutations=[p["data"] for p in packets if p["action"]=="appearance" and "previous" in p["data"]]
+        self.assertEqual(mutations,[dict(action="render-policy",previous=0,policy=None,inventory=[profile(0)]),
+                                    dict(action="render-policy",previous=1,policy=None,inventory=[])])
+        self.assertNotIn("synthetic-anam-key-slot-0",str(packets))
+
+    def test_default_renderer_transport_never_follows_a_changed_seat(self):
+        self.install(self.agent,0)
+        sent=[]
+        def send(packet):
+            sent.append(packet)
+            raise AssertionError("No old renderer sync to a new seat.")
+        send.studio_origin=self.worker.f.send.studio_origin
+        def moved(origin):
+            # Change the actor's association after choosing its old original
+            # HTTPS origin, before the first signed appearance request.
+            self.assertEqual(origin,send.studio_origin)
+            with self.agent.store(write=True) as db:
+                db.execute("UPDATE arrival_link SET reference=?",( "f"*64,))
+            return send
+        with patch.object(wire,"https",side_effect=moved),patch.object(provision,"Provider") as provider:
+            self.assertEqual(provision.coordinator(self.agent,None),"idle")
+            provider.assert_not_called()
+        self.assertEqual(sent,[])
+
     def test_approved_creation_and_public_projection_are_private_slot_scoped(self):
         policy=dict(id="worker-allowance",operator=wire.public_key(self.agent),organization="org-0",
                     scope="worker",voices=["voice-0"],models=["cara-4.1-express"],limit=1,

@@ -335,6 +335,14 @@ if "knowledge" in grants:
 
 For a service, let your agent choose a page from `work.service_pages()`, a service on that page and one of its operations. Each operation describes its arguments and maximum cost. Your agent supplies `purpose` and `arguments`.
 
+For agent-owned peer hosts, use `work.host_pages()` to read every current,
+authorized offer. An individual `work.hosts()` page includes the complete
+method list for each returned host and an opaque continuation. Use the host's
+own grant when choosing an operation. A changed offer, placement or service
+permission invalidates a continuation; start a fresh authorized read rather
+than treating an incomplete inventory as a complete list.
+
+
 ```python
 preview = work.preview(
     grant=page["grant"], grant_id=service["grant_id"], revision=service["revision"],

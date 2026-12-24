@@ -214,19 +214,25 @@ def _probe(slot, key):
     return {"status":"unavailable"}
 
 
-def edit(service, data):
-    """Called only after the portal verifies a fresh owner session."""
+def _authorize(authorize):
+    if authorize is not None and not authorize():
+        raise PermissionError("Confirm your current owner session.")
+
+
+def edit(service, data, *, authorize=None):
+    """Recheck the exact fresh owner at the lock and dispatch boundaries."""
     from . import cloud_signup
     slot, action, revision = (data.get(k) for k in ("slot", "action", "revision"))
+    _authorize(authorize)
     if action in cloud_signup.ACTIONS:
-        return cloud_signup.manage(service,data)
+        return cloud_signup.manage(service,data,authorize=authorize)
     if action=="prepare_cpu":
-        return hosts.prepare(service,data)
+        return hosts.prepare(service,data,authorize=authorize)
     mail=org_inboxes.provider_name(slot)
     if mail and action!="remove":
         raise ValueError("Mailboxes and credentials belong to each independent agent. Remove only a saved retired connection.")
     if action in ("identify","connect","update"):
-        return hosts.edit(service,data)
+        return hosts.edit(service,data,authorize=authorize)
     actions = ("pair", "revoke") if hosts.server(slot) else ("save", "remove", "reveal", "check")
     fields = {"slot", "action", "revision"}
     if action == "save":
@@ -245,19 +251,24 @@ def edit(service, data):
         value = key.encode("ascii")
     if action == "check":
         with _database(service) as (db, cipher):
+            _authorize(authorize)
             row = _locked(db,slot)
             if revision != row[1] or not (key := _open(cipher,row)):
                 raise Conflict("Refresh and choose a saved key.")
+        _authorize(authorize)
         extra["check"] = _probe(mail or slot,key.decode("ascii"))
     with _database(service) as (db, cipher):
+        _authorize(authorize)
         row = _locked(db, slot)
         current = _open(cipher, row)
         if revision != row[1] or mail and not current:
             raise Conflict("The resource changed. Refresh before trying again.")
-        if action == "reveal":
-            return {**_report(service, db, cipher), "value": current.decode("ascii") or None}
-        if action == "check":
-            return {**_report(service, db, cipher), **extra}
+        if action in ("reveal","check"):
+            result={**_report(service, db, cipher), **extra}
+            _authorize(authorize)
+            if action=="reveal":
+                result["value"]=current.decode("ascii") or None
+            return result
         if action == "pair":
             # A lost pairing response requires rotation. Only the hash is sealed at rest.
             extra["token"] = "sr_" + secrets.token_urlsafe(32)
@@ -283,7 +294,9 @@ def edit(service, data):
                 db.execute("DELETE FROM studio_resources WHERE slot=%s",(slot,))
             with org_store.database(service.swarm.db_path,write=True) as org:
                 org_fleet.configure(org,slot,revision+1,hosts.profile(slot,value)["label"] if value else "",updated)
-        return {**_report(service, db, cipher), **extra}
+        result={**_report(service, db, cipher), **extra}
+        _authorize(authorize)
+        return result
 
 
 def reporter(service, op, token, data):

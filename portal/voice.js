@@ -396,7 +396,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         if(videoSection(res.sdp,true,c.avatar))c.display=display;
         else c.screenNote="Video sharing unavailable. This call is audio only.";
       }
-      c.portrait=portrait(c.member.id)??c.member.portrait;
+      c.portrait=typeof res.portrait==="string"?res.portrait:(portrait(c.member.id)??c.member.portrait);
       c.motion=res.motion;
       c.negotiated=true;
       media(c);

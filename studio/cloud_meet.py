@@ -1286,7 +1286,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                     if key!=identity:
                         raise store.Conflict("The operator binding changed.")
                     session=cloud_operator_live.meeting(key,authorize=authorize)
-                elif connect is sdk and (profile_media:=client_live.persona(invite.actor)):
+                elif connect is sdk and (profile_media:=await asyncio.to_thread(cloud_voice.media_for,service,invite.actor)):
                     from . import agent_anam
                     session=agent_anam.connect(key,profile_media)
                 else:

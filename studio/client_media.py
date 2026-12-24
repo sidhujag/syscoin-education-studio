@@ -29,6 +29,17 @@ class Preview:
                 {"type":"input_image","image_url":"data:image/jpeg;base64,"+b64encode(self.jpeg).decode("ascii")}]
 
 
+@dataclass(frozen=True)
+class PublicVisual:
+    """An explicitly shared public image, not an owner's message attachment."""
+    source: str
+    jpeg: bytes
+
+    def content(self):
+        return [{"type":"input_text","text":"Shared appearance image " + self.source},
+                {"type":"input_image","image_url":"data:image/jpeg;base64,"+b64encode(self.jpeg).decode("ascii")}]
+
+
 def _valid(mime, raw):
     if mime=="image/jpeg":
         return raw.startswith(b"\xff\xd8\xff")

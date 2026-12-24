@@ -1,4 +1,5 @@
 """Signed activity reports, independent of work, inference and ordinary receipts."""
+import json
 import time
 import threading
 from unittest import TestCase
@@ -263,3 +264,31 @@ class Reference(TestCase):
             observe("interrupted","waiting")
             observe("completed","idle")
             self.assertEqual(states,["waiting","idle","waiting","idle","waiting","idle"])
+
+    def test_standing_terminal_decline_vs_pause_and_clarification(self):
+        p=self.team
+        p.agent.continuation(dict(route="llama:test",effort="low",steps=2,budget_micros=0))
+        states=[]
+        def report(agent, transport, state, **kw):
+            states.append(state)
+        def reply(action):
+            return json.dumps(dict(action=action,text="Local decision.",next="keep")),(3,2)
+        with (patch.object(wire,"report_activity",side_effect=report),
+              patch.object(agent_models,"complete",side_effect=[reply("decline"),reply("pause"),
+                                                                reply("answer"),reply("clarify")]) as model):
+            declined=p.agent.goal("No action needed.")
+            self.assertEqual(p.agent.run(goal=declined)["state"],"help")
+            agent_activity.begin(p.agent,p.exchange).finish("idle")
+            self.assertEqual(states[-1],"idle")
+            pending=p.agent.goal("Continue on a later poll.")
+            self.assertEqual(p.agent.run(goal=pending)["state"],"ready")
+            agent_activity.begin(p.agent,p.exchange).finish("idle")
+            self.assertEqual(states[-1],"waiting")
+            self.assertEqual(p.agent.run(goal=pending)["state"],"completed")
+            agent_activity.begin(p.agent,p.exchange).finish("idle")
+            self.assertEqual(states[-1],"idle")
+            question=p.agent.goal("Missing information.")
+            self.assertEqual(p.agent.run(goal=question)["state"],"help")
+            agent_activity.begin(p.agent,p.exchange).finish("idle")
+            self.assertEqual(states,["idle","waiting","idle","waiting"])
+            self.assertEqual(model.call_count,4)

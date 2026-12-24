@@ -24,7 +24,8 @@ def private(service, ticket, key, media, config, offer):
         with org_store.database(service.swarm.db_path) as db:
             now = int(time.time())
             call, _ = cloud_voice.current(db, service, ticket, now, revision=revision)
-            return (call["last_ping"] >= now-120 and client_live.persona(call["actor"]) == media)
+            from . import org_appearance
+            return (call["last_ping"] >= now-120 and org_appearance.persona(db,call["actor"]) == media)
 
     async def serve():
         if operator:

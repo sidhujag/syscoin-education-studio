@@ -168,6 +168,8 @@ def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment=""
         if state != "placed":
             raise ValueError(_DENIED)
         return org_presence.report(db, now, row, data)
+    if action == "appearance" and handler:
+        return handler(db, now, row, action, data)
     if action == "board" and handler:
         from . import org_peers
         return org_peers.exchange(db,now,row,data,state,signed=signed)

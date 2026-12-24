@@ -87,7 +87,7 @@ class _Reporter:
                                 WHERE g.state NOT IN ('completed','failed')
                                 AND NOT (g.state='help' AND EXISTS (
                                     SELECT 1 FROM checkpoints c WHERE c.goal=g.id
-                                    AND c.step=g.step-1 AND c.phase='decision'
+                                    AND c.step=g.step-1 AND c.phase IN ('decision','iterate')
                                     AND json_extract(c.value,'$.action')='decline'))
                                 LIMIT 1""").fetchone()
                                 or db.execute("""SELECT 1 FROM agent_model_runs

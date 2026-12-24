@@ -39,7 +39,7 @@ export function portraitPicker({api,refresh,person,members}){
   }
   function open(id){
     const initial=person(id);
-    if(active||!initial)return;
+    if(active||!initial||initial.appearance_managed)return;
     const {name,human}=initial,previous=initial.portrait||"";
     const modal=active=node("dialog","portrait-picker");
     modal.setAttribute("aria-labelledby","portrait-heading");
@@ -142,13 +142,13 @@ export function workspacePortraits({api,refresh,owner,state,member}){
   const edit=button("Change portrait",()=>picker.open(select.value));
   card.id="portraits";
   select.ariaLabel="Choose a profile";
-  const row=node("div","portrait-row");
+  const row=node("div","portrait-row"),appearanceStatus=node("small");
   thumb.ariaHidden=avatar.ariaHidden="true";
-  row.append(thumb,select,edit);
+  row.append(thumb,select,edit,appearanceStatus);
   card.append(node("summary","","Portraits"),row);
   $("settings").append(card);
   setup.append(button("Choose your portrait",()=>picker.open("owner")),
-    node("small","","Your coordinator gets a portrait when they join. You can change it in Settings."));
+    node("small","","Your coordinator’s appearance is set when they join. You can choose your own in Settings."));
   $("welcome").append(setup);
   const caption=node("div"),change=button("Change portrait",()=>picker.open(profile.dataset.id));
   caption.append(name,agent);
@@ -161,6 +161,9 @@ export function workspacePortraits({api,refresh,owner,state,member}){
     thumb.textContent=avatarInitials(p.name);
     paintPortrait(thumb,p.portrait);
     edit.textContent=p.portrait?"Change portrait":"Choose portrait";
+    edit.hidden=!!p.appearance_managed;
+    appearanceStatus.hidden=!p.appearance_managed;
+    appearanceStatus.textContent=p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance";
   }
   select.onchange=showChoice;
   let signature;
@@ -182,17 +185,17 @@ export function workspacePortraits({api,refresh,owner,state,member}){
     showChoice();
   }
   function show(p){
-    profile.hidden=!portraitImage(p?.portrait);
+    profile.hidden=!(p?.appearance_managed||portraitImage(p?.portrait));
     if(profile.hidden){
       delete profile.dataset.id;
       name.textContent=agent.textContent=avatar.textContent="";
       paintPortrait(avatar,null);return;
     }
     profile.dataset.id=p.id;
-    name.textContent=p.name;agent.textContent="AI agent · "+p.id;
+    name.textContent=p.name;agent.textContent=p.appearance_managed?(p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance"):"AI agent · "+p.id;
     avatar.textContent=avatarInitials(p.name);
     paintPortrait(avatar,p.portrait);
-    change.hidden=!owner();
+    change.hidden=!owner()||!!p.appearance_managed;
   }
   return {update,show,close:picker.close};
 }

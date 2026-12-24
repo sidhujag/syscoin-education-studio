@@ -352,6 +352,11 @@ def _deliver(db, now, actor, msg, body):
 def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=None, candidates=None,
            service=None):
     """Recheck the seat and exact input in the same transaction as the reply."""
+    if action == "appearance":
+        from . import org_appearance, cloud_appearance
+        if service is None:
+            raise store.Conflict("Appearance storage is unavailable.")
+        return org_appearance.exchange(db,now,applicant,data,cloud_appearance.Assets(service.pool))
     if action == "leave":
         return _leave(db, now, applicant)
     actor = applicant["member"]

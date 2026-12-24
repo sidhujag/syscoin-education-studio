@@ -223,12 +223,29 @@ def preview_signature(previews):
     return [(p.event,p.slot,p.mime,sha256(p.jpeg).hexdigest()) for p in previews]
 
 
+def visual_signature(visuals):
+    from hashlib import sha256
+    from . import client_media
+    if (not isinstance(visuals,tuple) or not 1<=len(visuals)<=client_media.MAX_FILES
+            or any(type(v) is not client_media.PublicVisual
+                   or not isinstance(v.source,str) or not re.fullmatch("[a-f0-9]{64}",v.source)
+                   or not isinstance(v.jpeg,bytes) or not 0<len(v.jpeg)<=client_media.MAX_PREVIEW
+                   or not client_media._valid("image/jpeg",v.jpeg) or not v.jpeg.endswith(b"\xff\xd9") for v in visuals)
+            or len({v.source for v in visuals})!=len(visuals)):
+        raise ValueError("Review bounded shared visual evidence.")
+    return [(v.source,sha256(v.jpeg).hexdigest()) for v in visuals]
+
+
 def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions="", schema=None, grammar=None,
-             accounts=False, on_throttle=None, previews=(), defer_next=False):
+             accounts=False, on_throttle=None, previews=(), public_visuals=(), defer_next=False):
     if previews:
         if not route.startswith("openai:"):
             raise model.StepError("Choose a provider that supports previews.", unspent=True)
         preview_signature(previews)
+    if public_visuals:
+        if previews or not route.startswith("openai:"):
+            raise model.StepError("Choose a provider that supports visual evidence.", unspent=True)
+        visual_signature(public_visuals)
     if route in LOCAL:
         return _rank(route, prompt, effort)
     provider, _, name = route.partition(":")
@@ -237,9 +254,9 @@ def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions=
         from .client_provider import Provider
         payload = dict(model=name, store=False, input=prompt, max_output_tokens=limit,
                        reasoning=dict(effort=effort))
-        if previews:
+        if previews or public_visuals:
             parts = [dict(type="input_text",text=prompt)]
-            for p in previews:
+            for p in previews or public_visuals:
                 caption, image = p.content()
                 parts.extend((caption,dict(image,detail="low")))
             payload["input"] = [dict(role="user",content=parts)]

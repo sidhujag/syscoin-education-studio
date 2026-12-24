@@ -529,7 +529,7 @@ def _operator(agent, args):
         from . import agent_placement
         if args.action=="organize":
             agent_placement.approve(agent,operation=args.operation,objective=args.objective,
-                calls=args.calls,transport=send,allow_paid=args.allow_paid,review=args.review)
+                calls=args.calls,transport=send,allow_paid=args.allow_paid,review=args.review,appearances=args.appearances)
         return agent_placement.status(agent,args.operation,stop=args.action=="stop-placement")
     if args.action in ("volunteer","initiative","stand-down"):
         from . import agent_initiative
@@ -656,6 +656,8 @@ def main(argv=None):
     organize.add_argument("--objective",required=True)
     duration(organize)
     organize.add_argument("--approve",action="store_true",required=True)
+    organize.add_argument("--appearances",action="store_true",
+                          help="Offer shared avatar visual reviews within this same placement allowance; needs a separately granted public visual model.")
     organize.add_argument("--review",action="store_true",
                           help="Include current requests and reviewed outcomes in placement decisions")
     organize.add_argument("--allow-paid",action="store_true")

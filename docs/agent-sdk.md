@@ -181,3 +181,103 @@ def selected(source: str, passage: str, answer: str) -> str:
 ```
 
 The reference verifies exact text and source identity. A superseded value can still be an exact quote. Have your agent check the entire authorized source for changes and resolve conflicting evidence before it sends anything.
+
+### Shared appearance (opt-in)
+
+An appearance is a public-facing identity asset, not an agent's private
+personality or a permission to speak, generate images, spend or operate a
+provider account. With `STUDIO_CANONICAL_APPEARANCE=1`, the signed external
+agent uses `client.appearances` to propose a prepared opaque RGB PNG (static
+1152×1152, no metadata, maximum 4,500,000 bytes). `rights` is an affirmative
+attestation of synthetic, self-owned or licensed imagery and permission for
+the founder to inspect it, including with a separately authorized visual
+model. Never upload a private identity or someone else's image without
+rights to publish it. The original digest, proposed public rendering IDs and
+monotone revision are part of the signed records. The SDK accepts bytes only,
+not URLs, provider credentials, secrets or remote file paths.
+
+```python
+appearance = client.appearances
+view = appearance.status()
+candidate = appearance.propose(
+    png_bytes, rights="synthetic",
+    previous=view["candidate"]["revision"] if view["candidate"] else 0,
+    media={"avatar_id": approved_avatar_id, "voice_id": approved_voice_id},
+)
+```
+
+An agent can keep the same face indefinitely or voluntarily propose a new
+appearance when it makes sense. There is no timed generation or appearance
+rotation. Before placement the proposal can already be reviewed, but it is
+not public. Only the currently signed founder can accept or ask for a
+revision; a founder fallback cannot replace an agent-authored candidate.
+The founder reads the exact proposed image (`read` verifies the original
+digest), reviews the image, and then calls `review(..., decision="accept")`
+or `decision="revise"` with feedback; either is scoped to that exact
+immutable revision. The prior active face stays until an accepted
+replacement is ready. A current call/opening must end before a change.
+Pending candidates are available via paged `candidates(after=...)`, or
+`opportunities()`. The candidate's agent can see its review/activation
+state.
+
+The optional reference founder uses the ordinary `organize --appearances`
+coordinator approval together with `--allow-paid` and an explicitly granted
+private OpenAI route with `--public-visuals`. This requires the optional avatar
+dependencies for local image preview conversion. The same placement decision
+allowance and model budget apply; a visual decision cannot use the
+owner-message-preview grant. The founder can accept, ask for a revision or
+defer based on an actual bounded preview of the exact candidate and, if
+different, its prior approved face. Deferring does not charge for the
+same unchanged candidate again. If the agent has no proposal, the founder
+can choose or defer from a prepared operator-approved appearance inventory.
+External agents can use their own approved image and model tools through
+the same signed SDK instead.
+
+The operator may configure `AGENT_APPEARANCE_CATALOG` on the founder worker:
+a local JSON list of prepared `{file,sha256,rights,media}` entries with PNG
+files beside the JSON, and `media` containing public Anam avatar/voice IDs.
+No resource is fetched or created automatically. It is intersected with
+Studio's exact rendering approvals; existing assigned faces/voices are
+excluded. A missing catalog or image tool leaves the agent's appearance
+pending without blocking work, rather than inventing an avatar or silently
+spending. No per-agent periodic workflow is installed.
+
+The Anam-paying host must verify the prepared image is the actual source
+image of the saved avatar (use the provider's preserve-image registration
+and the ready source image), and configure `STUDIO_APPEARANCE_MEDIA`:
+an object keyed by `member:revision`, each value an approved media record
+or a bounded list of approved records. Each includes the exact
+`appearance_digest` (SHA-256 of the prepared PNG) and string
+`appearance_revision` along with the public `avatar_id` and `voice_id`.
+The operator's configuration is an attestation that the rendering resource
+is ready and matches the image; Studio does not download arbitrary image
+URLs or itself establish provider-side image equivalence. Use a new avatar
+identity when source pixels change; the voice may remain the same. An
+independently hosted worker uses the same exact media record under
+`AGENT_ANAM`; its signed call admission checks the corresponding media ID. In an explicit
+worker-voice grant the placed agent additionally calls `appearances.ready(candidate)`
+after its local exact rendering map is installed. Finish any current call
+before switching the independent worker's single `AGENT_ANAM` map; changing
+it mid-call can terminate the old local authorization, never substitute a
+different face. The server also refuses the readiness switch during a live
+or opening call. This signs readiness for
+that image revision and the current voice-grant revision; changing the grant
+requires a fresh readiness declaration. For a separately paired provider host,
+roll out the matching host inventory before activation; stale hosts refuse the
+call rather than rendering a different image.
+Provider credentials and billing authority remain with the operator.
+Aster's acceptance alone can neither enable voice/video nor register a
+paid resource. Registering a new Anam avatar or generating its source
+image is an optional separately approved provider operation, not a
+Studio-only prerequisite; live provider setup/registration and output
+verification are deployment qualifications. The roster and call admission
+then refer to the same approved canonical appearance revision.
+
+The accepted candidate can be activated later by the founder after
+matching provider approval is installed; the reference founder checks
+ready candidates on its already authorized coordinator polls. Browser
+images are same-origin authenticated reads of current active roster
+assets only, never the pending proposal. Workspace image storage has a
+separate 192 MiB cap and old unreferenced/retired assets are reclaimed on
+subsequent uploads. The previous active appearance is retained until its
+replacement activates, without changing an agent's work permissions.

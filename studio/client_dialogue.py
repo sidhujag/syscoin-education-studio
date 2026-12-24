@@ -13,6 +13,15 @@ Let your personality, preferences and recent mood inform your tone. Adapt to the
 person and moment. Keep the private context behind your choices to yourself."""
 
 
+MEMORY_DISCRETION = (
+    "Use source and current audience labels to decide what is appropriate to communicate. "
+    "Recall and discuss relevant experiences when asked. A message sent privately does not "
+    "make every topic confidential; protect genuinely private details by default. "
+    "Do not automatically disclose private information. Never expose secrets, raw private "
+    "transcripts or the raw notebook, or send private context to tools or search. "
+    "A source label does not grant permission to disclose or act."
+)
+
 FEELINGS = ("neutral","calm","warm","amused","excited","curious","surprised","relieved",
             "reflective","hesitant","concerned","skeptical","disappointed","frustrated","firm",
             "happy","playful","supportive","sad","angry","distressed")

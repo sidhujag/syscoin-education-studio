@@ -56,6 +56,34 @@ class ModelPool(TestCase):
         for word in (LABEL, "AGENT_MODEL_POOLS", *NAMES, *VALUES):
             self.assertNotIn(word, str(data))
 
+    def test_sealed_key_replacement_retires_all_old_route_grants_not_receipts(self):
+        a=self.a
+        first,second="synthetic-personal-key-A","synthetic-personal-key-B"
+        unrelated="openai:unrelated"
+        for route in (MODEL,OTHER):
+            cloud.grant_model(a,"sealed",route,value=first,private=True,**LIMITS)
+        cloud.grant_model(a,"independent",unrelated,value=first+"-separate",private=True,**LIMITS)
+        # The exact same bytes are a no-op. The second route remains granted.
+        cloud.put_secret(a,"sealed","openai",first,replace=True)
+        def rotate(*args,**kwargs):
+            cloud.grant_model(a,"sealed",MODEL,value=second,replace=True,private=True,**LIMITS)
+            return "Linking",USAGE
+        with patch.object(agent_models,"complete",side_effect=rotate) as sent:
+            receipt=self.invoke(a,"original",route=OTHER)
+        self.assertEqual((receipt["state"],receipt["cost_micros"]),("failed",7))
+        sent.assert_called_once()
+        cloud.grant_model(a,"sealed",MODEL,value=first,replace=True,private=True,**LIMITS)
+        cold=Agent(a.path)
+        with patch.object(agent_models,"complete",return_value=("Linking",USAGE)) as sent:
+            self.assertEqual(self.invoke(cold,"original",route=OTHER),receipt)
+            self.assertEqual(self.invoke(cold,"unapproved",route=OTHER)["state"],"held")
+            sent.assert_not_called()
+            self.assertEqual(self.invoke(cold,"approved",route=MODEL)["state"],"completed")
+            self.assertEqual(self.invoke(cold,"unrelated",route=unrelated)["state"],"completed")
+            cloud.grant_model(cold,"sealed",OTHER,private=True,**LIMITS)
+            self.assertEqual(self.invoke(cold,"reapproved",route=OTHER)["state"],"completed")
+            self.assertEqual(sent.call_count,3)
+
     def test_three_keys_shared_by_two_slots_with_separate_limits_and_cold_replay(self):
         for worker in (self.a, self.b):
             self.clean(self.grant(worker))

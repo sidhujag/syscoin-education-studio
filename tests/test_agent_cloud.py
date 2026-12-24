@@ -116,6 +116,34 @@ with deployment() as f:
         self.assertEqual(len(a.inspect()["models"]), 3)
         self.assertFalse(cloud.forget_secret(a, "paid", "openai"))
 
+    def test_real_pg_key_rotation_cannot_reanimate_other_route_grant(self):
+        from studio import agent_inference as ai
+        from tests.test_agent_model_pool import MODEL,OTHER as SECOND,LIMITS as terms,USAGE
+        a=Agent.create(self.fleet.slot("one"),"One")
+        first,second=VALUE,VALUE+"-replacement"
+        for route in (MODEL,SECOND):
+            cloud.grant_model(a,"sealed",route,value=first,private=True,**terms)
+        def invoke(agent,ident,route):
+            return ai.infer(agent.path,agent.actor,"Which step failed?",route=route,
+                            request_id=ident,objective="build",now=1800000000)
+        def rotate(*args,**kwargs):
+            cloud.grant_model(a,"sealed",MODEL,value=second,replace=True,private=True,**terms)
+            return "Linking",USAGE
+        with patch.object(agent_models,"complete",side_effect=rotate) as provider:
+            receipt=invoke(a,"original",SECOND)
+        provider.assert_called_once()
+        self.assertEqual((receipt["state"],receipt["cost_micros"]),("failed",7))
+        cloud.grant_model(a,"sealed",MODEL,value=first,replace=True,private=True,**terms)
+        cold=Agent(self.fleet.slot("one"))
+        with patch.object(agent_models,"complete",return_value=("Linking",USAGE)) as provider:
+            self.assertEqual(invoke(cold,"original",SECOND),receipt)
+            self.assertEqual(invoke(cold,"held",SECOND)["state"],"held")
+            provider.assert_not_called()
+            self.assertEqual(invoke(cold,"approved",MODEL)["state"],"completed")
+            cloud.grant_model(cold,"sealed",SECOND,private=True,**terms)
+            self.assertEqual(invoke(cold,"reapproved",SECOND)["state"],"completed")
+            self.assertEqual(provider.call_count,2)
+
     def test_one_deployment_forty_two_agents_recreated_without_worker_state(self):
         names = ["member-%02d" % i for i in range(42)]
         for n, name in enumerate(names):

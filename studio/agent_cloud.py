@@ -354,6 +354,10 @@ def _put(db, label, provider, value, replace):
         if not replace:
             raise ValueError("That label is in use. Explicitly authorize a replacement.")
         db.execute("UPDATE personal_connections SET value=? WHERE label=?", (value, label))
+        # A changed connection retires every grant bound to its old key.
+        # Reinstalling those bytes later must not revive an obsolete route.
+        # The calling grant_model can approve its selected route atomically.
+        db.execute("DELETE FROM agent_model_grants WHERE key_env=?", ("@" + label,))
     else:
         db.execute("INSERT INTO personal_connections VALUES(?,?,?)", (label, provider, value))
     connection_generation(db,label,provider,renew=True)

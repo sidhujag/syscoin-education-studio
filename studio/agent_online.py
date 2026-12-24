@@ -174,9 +174,11 @@ class Inbox:
         except Exception:
             options = {}
         self.links.sync(fleet, list(options), capabilities=options)
-        # Provider-owned mailbox hooks work even before joining or when Studio
-        # is disconnected; only this process's explicitly configured slots.
-        self.links.mailboxes(fleet,slots)
+        # Provider-owned mailbox hooks work independently of Studio. Include
+        # the same validated managed children this process already operates,
+        # and explicit local slots even before joining. Each mailbox resolves
+        # only its actor's own configured key and current local grant.
+        self.links.mailboxes(fleet,list(dict.fromkeys([*slots,*options])))
 
     def respond(self, argv, changes):
         args, slots, plan, host = agent_worker.configuration(argv)
@@ -198,7 +200,14 @@ class Inbox:
                         from . import agent_mailbox, agent_observation_turn
                         shared_due=area=="all-personal" and name in seats
                         try:
-                            agent=Agent(fleet.slot(name))
+                            row=seats.get(name)
+                            if row is not None:
+                                from . import agent_hiring as team
+                                parent=Agent(fleet.slot(host.parent))
+                                agent=team._child(fleet,parent,row)
+                                team._start(agent,host,row)
+                            else:
+                                agent=Agent(fleet.slot(name))
                             observed=agent_mailbox.Tools(agent).poll(hint=True)
                             if observed=="observed":
                                 # Scheduling only, under the existing explicit

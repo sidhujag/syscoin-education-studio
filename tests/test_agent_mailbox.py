@@ -141,6 +141,77 @@ class Mailbox(TestCase):
             model.assert_called_once()
         self.assertEqual([p["data"]["event"] for p in self.f.f.sent if p["action"]=="deliver"],[event])
 
+    def test_managed_child_mailbox_push_follows_current_validated_actor(self):
+        from contextlib import nullcontext
+        from unittest.mock import AsyncMock
+        from studio import agent_arrival,agent_online,agent_stream,agent_worker,agent_models
+        from tests import test_agent_team as team
+        from tests.test_agent_hiring import PARENT
+        t=team.Team()
+        self.addCleanup(t.doCleanups); t.setUp(); t.cohort(1)
+        child,=t.workers
+        child_slot,=t.slots
+        self.agent=child
+        self.configure(recipients=[],daily=0)
+        self.assertEqual(local.socket_settings(child).inbox,INBOX)
+        argv=[PARENT,"--serve-resources",str(t.f.root/"team.json")]
+        args,slots,_,host=agent_worker.configuration(argv)
+        inbox=agent_online.Inbox()
+        self.f.now+=1
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
+            labels=["received"],to=[INBOX],subject="Build note",text="Child personal observation.",
+            authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
+        with agent_stream.Connections(inbox.wake) as inbox.links, \
+                patch.object(inbox.links,"activate") as activate, \
+                patch.object(inbox.links,"_sync_mailboxes",new_callable=AsyncMock) as subscriptions, \
+                patch.object(agent_arrival,"https",return_value=t.send), \
+                patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(t.f.fleet)), \
+                patch.object(agent_models,"complete") as model:
+            count=len(self.requests)
+            inbox.sync(t.f.fleet,args,slots,host)
+            self.assertIn(child_slot,activate.call_args.args[0])
+            self.assertEqual(set(subscriptions.await_args.args[0]),{child_slot})
+            self.assertEqual(subscriptions.await_args.args[0][child_slot].inbox,INBOX)
+            self.assertEqual(len(self.requests),count)  # Subscribe without polling provider.
+            inbox.wake(child_slot,"personal-mail")
+            self.assertEqual(inbox.respond(argv,inbox.take()),["idle"])
+            model.assert_not_called()
+            with child.store() as db:
+                (_,item),=local.pending(db,child)
+                self.assertEqual(item["text"],"Child personal observation.")
+            # An ordinary repeat notification within the read cooldown is
+            # free and cannot duplicate the captured observation or infer.
+            count=len(self.requests)
+            inbox.wake(child_slot,"personal-mail")
+            self.assertEqual(inbox.respond(argv,inbox.take()),["idle"])
+            self.assertEqual(len(self.requests),count)
+            child.pause()
+            inbox.sync(t.f.fleet,args,slots,host)
+            self.assertNotIn(child_slot,activate.call_args.args[0])
+            self.assertEqual(subscriptions.await_args.args[0],{})
+            inbox.wake(child_slot,"personal-mail")
+            self.assertEqual(inbox.respond(argv,inbox.take()),["check slot"])
+            self.assertEqual(len(self.requests),count)
+            model.assert_not_called()
+            self.assertFalse(self.sent)
+            child.resume()
+            self.assertEqual(agent_arrival.call(child,"leave",{},t.send)["state"],"left")
+            inbox.sync(t.f.fleet,args,slots,host)
+            self.assertNotIn(child_slot,activate.call_args.args[0])
+            self.assertEqual(subscriptions.await_args.args[0],{})
+            inbox.wake(child_slot,"personal-mail")
+            self.assertEqual(inbox.respond(argv,inbox.take()),["check slot"])
+            self.assertEqual(len(self.requests),count)
+            # Explicit local-only mailbox configuration remains independent of
+            # managed placement/parent sponsorship, with its own grant checks.
+            local_args,local_slots,_,local_host=agent_worker.configuration([child_slot])
+            inbox.sync(t.f.fleet,local_args,local_slots,local_host)
+            self.assertEqual(set(subscriptions.await_args.args[0]),{child_slot})
+            self.assertTrue(agent_cloud.forget_secret(child,"mail",local._PROVIDER))
+            inbox.sync(t.f.fleet,local_args,local_slots,local_host)
+            self.assertEqual(subscriptions.await_args.args[0],{})
+            model.assert_not_called()
+
     def test_offline_inbox_larger_than_listing_cap_drains_complete_prefixes(self):
         from datetime import datetime
         self.configure(recipients=[],daily=0)

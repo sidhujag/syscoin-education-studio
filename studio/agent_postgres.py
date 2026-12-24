@@ -288,7 +288,7 @@ class Postgres:
             raise StoreError("The agent snapshot exceeds the storage limit.")
         revision = old_revision + 1
         count = (len(image) + _BLOCK - 1) // _BLOCK
-        before = memoryview(old or b"")
+        before = old or b""
         changes = []
         versions = []
         cache=self._cache

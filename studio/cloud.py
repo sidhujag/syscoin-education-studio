@@ -77,10 +77,9 @@ class Config:
 
 
 class Service:
-    def __init__(self, config, pool, *, inference_adapters=None, member_cipher=None, persistent_voice=False):
+    def __init__(self, config, pool, *, inference_adapters=None, member_cipher=None):
         config.check()
         self.config, self.pool = config,pool
-        self.persistent_voice = bool(persistent_voice and os.getenv("VERCEL") != "1")
         self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
         self.vault = cloud_vault.Vault(pool,config.encryption)
         if inference_adapters is None and config.inference_routes:
@@ -206,7 +205,7 @@ class Service:
                     **({"unspent_wait":wait} if wait else {}),
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
-    def owner_action(self, op, data, member, *, session_end=None):
+    def owner_action(self, op, data, member, *, session_end=None, session_scope=None):
         if op=="calculation-check":
             if "action" in data:
                 raise ValueError("Choose the calculation to check.")
@@ -286,7 +285,7 @@ class Service:
             return response(org_storyboard.action(self.swarm,data))
         if op=="voice":
             from . import cloud_voice
-            return response(cloud_voice.route(self,data,session_end=session_end))
+            return response(cloud_voice.route(self,data,session_end=session_end,**({"session_scope":session_scope} if session_scope else {})))
         if op == "conversations":
             from . import org_conversations
             with org_store.database(self.swarm.db_path) as db:
@@ -361,6 +360,8 @@ class Service:
                 prefs=None if member in org_arrival_mail.external(db) else org_pods.preferences(db,member)
                 schedule=org_checkins.schedule(db,member,now) if prefs else None
                 shared_voice=org_voice_access.funding(db,member,self) if not prefs else ""
+                private_transcript=bool(shared_voice=="operator" and
+                    org_voice_access.worker(db,member,self.config.deployment))
                 previews=not prefs and org_arrival_media.available(db,member)
             # Vault metadata uses a separate connection. Do not hold the
             # workspace lock while checking actual funding availability.
@@ -369,6 +370,10 @@ class Service:
             try:
                 from . import cloud_voice
                 provider = "anam" if cloud_voice.media_for(self,member) else None
+                if provider=="anam":
+                    from . import cloud_ice
+                    if not cloud_ice.available():
+                        provider="unavailable"
             except ValueError:
                 provider = "unavailable"
             available=provider!="unavailable" and (shared_voice=="operator" or shared_voice=="studio" and self.vault.metadata()["configured"])
@@ -379,6 +384,7 @@ class Service:
                              "before":history["before"], "reports":reports,**history["owner"],
                              **({"preferences":prefs.view(),"schedule":schedule} if prefs else {"voice":available}),
                              **({"voice_provider":provider} if provider else {}),
+                             **({"private_transcript":True} if private_transcript else {}),
                              **({"media_previews":True} if previews else {}),
                              **({"role_brief":brief} if brief else {}),
                              **({"direct":direct} if direct else {}),
@@ -691,11 +697,14 @@ class Service:
                 return response(cloud_voice.route(self,data,authorize=authorize))
             except PermissionError:
                 return error(428, "Confirm with Google and review the current selection.")
-        if op=="voice" and data.get("action")=="start":
+        if op=="voice" and data.get("action") in ("start","prepare"):
             # Leave time for the final WebRTC transcript, usage and end receipts.
             if user.expires_at-int(time.time())<90:
                 return error(428, "Your Studio session is ending. Sign in to call again.")
-            return self.owner_action(op,data,member,session_end=user.expires_at)
+            from hashlib import sha256
+            scope=sha256(session.encode()).hexdigest() if data.get("action")=="prepare" or "relay" in data else None
+            return self.owner_action(op,data,member,session_end=user.expires_at,
+                **({"session_scope":scope} if scope else {}))
         # A private reply or call is confirmed individually in the owner session.
         # Keep the shorter confirmation window for administration and standing grants.
         if (op in ("save-key","reveal-key","resource","browser","public") or (op=="compute" and data.get("action")!="disable")
@@ -773,7 +782,7 @@ def _valid_body(op, data):
     return True
 
 
-def configured_service(*, persistent_voice=False):
+def configured_service():
     from . import pg_tls
     remote = os.getenv("STUDIO_REMOTE_WORKER") == "1"
     if remote:
@@ -782,7 +791,7 @@ def configured_service(*, persistent_voice=False):
     config = Config.env()
     pool = Pool(pg_tls.settings(os.environ))
     try:
-        service = Service(config,pool,persistent_voice=persistent_voice)
+        service = Service(config,pool)
         if remote:
             from . import org_semantic, pg_encoder
             client = pg_encoder.Client(pool, service.swarm.db_path.record_namespace, config.deployment)
@@ -794,7 +803,7 @@ def configured_service(*, persistent_voice=False):
         raise
 
 
-def routes(service=None, *, persistent_voice=False):
+def routes(service=None):
     app = FastAPI(docs_url=None,redoc_url=None,openapi_url=None,redirect_slashes=False)
     lock = threading.Lock()
 
@@ -802,7 +811,7 @@ def routes(service=None, *, persistent_voice=False):
         nonlocal service
         with lock:
             if service is None:
-                service = configured_service(persistent_voice=persistent_voice)
+                service = configured_service()
             return service
 
     @app.websocket("/api/studio")

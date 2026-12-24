@@ -30,10 +30,12 @@ def _words(text):
 
 
 class Captions:
-    def __init__(self,api,bot,epoch_ms):
+    def __init__(self,api,bot,epoch_ms,*,transient=False):
         self.api=participants(api)
         self.bot=bot
         self.epoch=epoch_ms
+        self.transient=transient
+        self.live_lines=[]
         self.captions={}
         self.events={}
         self.watermark=None
@@ -71,6 +73,11 @@ class Captions:
                     self.speech=True
         if rows is not None:
             self.transcript_watermark=now
+        if self.transient:
+            # The optional provider's word evidence is needed only briefly
+            # for current speaker attribution; never retain a room transcript.
+            self.captions=dict(sorted(((key,row) for key,row in self.captions.items() if key[1]>=now-60000),
+                                      key=lambda pair:pair[0][1])[-256:])
         self.watermark=now
 
     def boundary(self,key,offset,at):
@@ -97,6 +104,41 @@ class Captions:
         for line in lines:
             text=line["text"]
             self.edges[line["id"]]=(text[:1].isspace(),text[-1:].isspace())
+
+    def observe(self,lines):
+        """Bounded visit-local hearing for speaker labels, never a database row."""
+        self.spacing(lines)
+        # Only an actual heard participant line can establish speaker labels.
+        self.live_lines.extend(dict(line,text=store.clean(line["text"],2400,"caption"))
+                               for line in lines if line["role"]=="user")
+        if self.live_lines:
+            end=max(line["to"] for line in self.live_lines)
+            self.live_lines=sorted((line for line in self.live_lines if line["to"]>=end-60000),
+                                   key=lambda line:(line["from"],line["to"]))[-96:]
+        keep={line["id"] for line in self.live_lines}
+        self.edges={key:value for key,value in self.edges.items() if key in keep}
+        # Keep current incomplete caption boundaries while the next batch drains.
+        self.cuts=defaultdict(list,((key,value) for key,value in list(self.cuts.items())[-192:] if key in keep or key not in self.labels))
+
+    def reconcile_live(self):
+        """Reuse exact speaker evidence in memory. No notes or shared history."""
+        lines=self.live_lines
+        if self.watermark is not None:
+            lines=[line for line in lines if self.epoch+line["to"]>=self.watermark-60000]
+            self.live_lines=lines
+        ids={line["id"] for line in lines}
+        labels=self._matches(lines)
+        updates=[]
+        for key,(turns,parts,cut) in self.labels.items():
+            if (key in ids and labels.get(key)!=self.labels[key]
+                    and (key not in labels or labels[key][1:]!=(parts,cut))
+                    and all(part in ids for part,_ in parts)):
+                updates.extend(dict(display="unknown",heard=text) for _,text in turns)
+        for key,(turns,parts,cut) in labels.items():
+            if self.labels.get(key)!=labels[key]:
+                updates.extend(dict(display=name,heard=text) for name,text in turns)
+        self.labels=labels
+        return updates
 
     def _runs(self,lines):
         """Bounded Live runs. Never bridge overlapping speech or an unavailable part."""

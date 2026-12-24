@@ -2,13 +2,12 @@
 from hashlib import sha256
 from io import BytesIO
 import json
-import os
 import re
 import time
 from urllib.parse import urlsplit
 
-from . import appearance_bytes as image, agent_arrival
-from .agent_store import digest
+from . import appearance_bytes as image, agent_arrival, agent_anam_account
+from .agent_store import digest, encode
 
 API="https://api.anam.ai/v1/"
 SOURCE_LIMIT=8*1024*1024
@@ -22,32 +21,28 @@ def _unique(pairs):
     return result
 
 
-def settings(request,*,inspect_only=False):
+def settings(request,*,agent=None,db=None,inspect_only=False):
     """Explicit standing local grant; never take credentials from a proposal."""
     try:
-        key=os.environ["ANAM_API_KEY"]
-        rows=json.loads(os.environ["AGENT_ANAM_CREATION"],object_pairs_hook=_unique)
-        if (not re.fullmatch(r"[!-~]{16,1024}",key) or not isinstance(rows,list) or len(rows)>16):
-            raise ValueError()
-        allowed=[row for row in rows if row.get("policy",{}).get("id")==request["grant"]]
-        if len(allowed)!=1:
+        if db is None:
+            if agent is None:
+                return None
+            with agent.store() as store:
+                return settings(request,db=store,inspect_only=inspect_only)
+        account=agent_anam_account.current(db)
+        if (not account or account.organization!=request.get("organization")
+                or not inspect_only and agent_anam_account.active_grant(db,account)!=request.get("grant")):
             return None
-        row=allowed[0]
-        policy=row["policy"]
-        if (set(row)!={"policy","key_sha256","source_hosts"}
-                or set(policy)!={"id","operator","organization","voices","models","limit","expires","scope"}
-                or row["key_sha256"]!=sha256(key.encode()).hexdigest()
-                or digest(policy)!=request["terms"] or request.get("provider")!="anam"
+        configured=agent_anam_account.creation(db,account,request["grant"])
+        if not configured:
+            return None
+        policy,hosts=configured
+        if (digest(policy)!=request["terms"] or request.get("provider")!="anam"
                 or any(request.get(k)!=policy[k] for k in ("operator","organization","scope","limit","expires"))
-                or not isinstance(policy["voices"],list) or request["voice_id"] not in policy["voices"]
-                or not isinstance(policy["models"],list) or request["avatar_model"] not in policy["models"]
-                or type(policy["limit"]) is not int or not 1<=policy["limit"]<=1000
-                or type(policy["expires"]) is not int or not inspect_only and policy["expires"]<=int(time.time())
-                or not isinstance(row["source_hosts"],list) or not 1<=len(row["source_hosts"])<=12
-                or any(not isinstance(v,str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,}",v)
-                       for v in row["source_hosts"])):
+                or request["voice_id"] not in policy["voices"] or request["avatar_model"] not in policy["models"]
+                or not inspect_only and policy["expires"]<=int(time.time())):
             return None
-        return key,tuple(row["source_hosts"]),policy["limit"]
+        return account,hosts,policy["limit"]
     except (ValueError,KeyError,TypeError,AttributeError,RecursionError):
         return None
 
@@ -211,7 +206,7 @@ def _install(db):
 
 def _reserve(client,request,claimed,snapshot,approved):
     with client.agent.store(write=True) as db:
-        if not _allowed(client,db,snapshot) or settings(request)!=approved:
+        if not _allowed(client,db,snapshot) or settings(request,db=db)!=approved:
             return False
         _install(db)
         prior=db.execute("SELECT * FROM agent_anam_creates WHERE name=? ORDER BY attempt DESC LIMIT 1",
@@ -219,22 +214,22 @@ def _reserve(client,request,claimed,snapshot,approved):
         attempt=claimed["attempt"]
         if (type(attempt) is not int or not 1<=attempt<=3
                 or prior and (prior["state"]!="busy" or prior["attempt"]+1!=attempt
-                              or prior["terms"]!=request["terms"])
+                              or prior["terms"]!=digest([request["terms"],approved[0].pin]))
                 or not prior and attempt!=1
                 or db.execute("SELECT coalesce(sum(charged),0) FROM agent_anam_creates WHERE grant_id=?",
                               (request["grant"],)).fetchone()[0]>=approved[2]):
             return False
         db.execute("INSERT INTO agent_anam_creates VALUES(?,?,?,?,'unknown',1)",
-                   (request["grant"],claimed["name"],attempt,request["terms"]))
+                   (request["grant"],claimed["name"],attempt,digest([request["terms"],approved[0].pin])))
         return True
 
 
-def _record(client,request,claimed,outcome):
+def _record(client,request,claimed,outcome,approved):
     with client.agent.store(write=True) as db:
         _install(db)
         prior=db.execute("SELECT * FROM agent_anam_creates WHERE name=? AND attempt=?",
                         (claimed["name"],claimed["attempt"])).fetchone()
-        if prior and prior["terms"]!=request["terms"]:
+        if prior and prior["terms"]!=digest([request["terms"],approved[0].pin]):
             raise ValueError("The original creation allowance changed.")
         if prior:
             old=prior["state"]
@@ -245,7 +240,7 @@ def _record(client,request,claimed,outcome):
             # A read-only recovery on a restored paying worker is an observed
             # charge reservation, not authority to create another avatar.
             db.execute("INSERT INTO agent_anam_creates VALUES(?,?,?,?,?,1)",
-                       (request["grant"],claimed["name"],claimed["attempt"],request["terms"],outcome))
+                       (request["grant"],claimed["name"],claimed["attempt"],digest([request["terms"],approved[0].pin]),outcome))
 
 
 def advance(client,candidate,*,application=None,factory=None,inspect_only=False):
@@ -255,7 +250,7 @@ def advance(client,candidate,*,application=None,factory=None,inspect_only=False)
         return "idle"
     request=render["request"]
     snapshot=_snapshot(client)
-    if not snapshot or request["operator"]!=agent_arrival.public_key(client.agent,create=False) or not (approved:=settings(request,inspect_only=inspect_only)):
+    if not snapshot or request["operator"]!=agent_arrival.public_key(client.agent,create=False) or not (approved:=settings(request,agent=client.agent,inspect_only=inspect_only)):
         return "idle"
     # Recheck the signed current candidate before reading any image/provider.
     current=client.status(application)["candidate"]
@@ -292,9 +287,14 @@ def advance(client,candidate,*,application=None,factory=None,inspect_only=False)
     if inspect_only and step["action"]!="inspect":
         return "held"
     claimed=step["render"]
-    if claimed["name"]!=render["name"] or claimed["request"]!=request or settings(request,inspect_only=inspect_only)!=approved:
+    if claimed["name"]!=render["name"] or claimed["request"]!=request or settings(request,agent=client.agent,inspect_only=inspect_only)!=approved:
         return "held"
-    provider=Provider(approved[0],approved[1],factory=factory)
+    with client.agent.store() as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_anam_creates'").fetchone():
+            prior=db.execute("SELECT terms FROM agent_anam_creates WHERE name=? ORDER BY attempt DESC LIMIT 1",(claimed["name"],)).fetchone()
+            if prior and prior["terms"]!=digest([request["terms"],approved[0].pin]):
+                return "held"
+    provider=Provider(approved[0].key,approved[1],factory=factory)
     try:
         if step["action"]=="create":
             if raw is None:
@@ -303,7 +303,7 @@ def advance(client,candidate,*,application=None,factory=None,inspect_only=False)
                 return "held"
             # Final local authority check immediately before the costly send.
             with client.agent.store() as db:
-                if not _allowed(client,db,snapshot) or settings(request)!=approved:
+                if not _allowed(client,db,snapshot) or settings(request,db=db)!=approved:
                     return "held"
             from . import agent_activity
             with agent_activity.working(getattr(client.agent,"actor","")):
@@ -311,7 +311,7 @@ def advance(client,candidate,*,application=None,factory=None,inspect_only=False)
             source=""
         elif step["action"]=="inspect":
             with client.agent.store() as db:
-                if not _allowed(client,db,snapshot) or settings(request,inspect_only=inspect_only)!=approved:
+                if not _allowed(client,db,snapshot) or settings(request,db=db,inspect_only=inspect_only)!=approved:
                     return "held"
             outcome,avatar,source=provider.inspect(claimed["name"],request,claimed["avatar"],expected)
         else:
@@ -320,15 +320,87 @@ def advance(client,candidate,*,application=None,factory=None,inspect_only=False)
         # An exception after permission was reserved is uncertain. No blind
         # create retry, no provider URLs/keys/error body in any log.
         return "held"
-    _record(client,request,claimed,outcome)
+    _record(client,request,claimed,outcome,approved)
+    if outcome=="ready" and application is None:
+        # A checked provider GET and exact source pixels authorize this
+        # slot's own immutable media identity. Do not overwrite current
+        # appearance: signed founder activation chooses which approved ID
+        # the next call may use. A receipt is safe to recover without charge.
+        with client.agent.store(write=True) as db:
+            if _allowed(client,db,snapshot) and settings(request,db=db,inspect_only=inspect_only)==approved:
+                agent_anam_account.remember(db,approved[0],dict(avatar_id=avatar,voice_id=request["voice_id"],
+                    avatar_model=request["avatar_model"],appearance_digest=candidate["sha256"],
+                    appearance_revision=str(candidate["revision"])))
     client._call("render-result",application,revision=candidate["revision"],attempt=claimed["attempt"],
                  name=claimed["name"],sha256=candidate["sha256"],result=outcome,avatar=avatar,pixels=source)
     return "ready" if outcome=="ready" else "held" if outcome=="blocked" else "waiting"
 
 
+def own(agent,transport,*,distinguish_wait=False):
+    """Reconcile only this actor's local approved capability/accepted renderer."""
+    from . import agent_appearance, agent_local
+    if not transport:
+        return "idle"
+    with agent.store() as db:
+        if (not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_anam_account'").fetchone()
+                or db.execute("SELECT paused FROM person").fetchone()[0]):
+            return "idle"
+        link=agent_arrival._link(db)
+        if not link or link["state"]!="placed":
+            return "idle"
+        seat=(link["workspace"],link["reference"],link["id"],link["member"])
+        epoch=db.execute("SELECT epoch FROM person").fetchone()[0]
+        public=agent_anam_account.public(db)
+    client=agent_appearance.Client(agent,transport)
+    saved=client.render_capabilities()
+    # The ordinary signed read itself advances the wire serial. Compare
+    # the stable seat and local approval epoch, not the entire link row.
+    if dict(policy=saved["policy"],inventory=sorted(saved["inventory"],key=encode))!=public:
+        with agent.store() as db:
+            link=agent_arrival._link(db)
+            if (not link or link["state"]!="placed" or (link["workspace"],link["reference"],link["id"],link["member"])!=seat
+                    or tuple(db.execute("SELECT epoch,paused FROM person").fetchone())!=(epoch,0)
+                    or agent_anam_account.public(db)!=public):
+                return "idle"
+        client.render_capabilities(previous=saved["revision"],**public)
+        return "ready"
+    status=client.status()
+    candidate=status.get("candidate")
+    if not candidate or candidate["state"] not in ("accepted","active"):
+        return "idle"
+    render=candidate.get("render")
+    if candidate["state"]=="accepted" and render and render["request"]["operator"]==agent_arrival.public_key(agent,create=False):
+        if render["state"] in ("requested","busy","unknown","pending") and render["next_at"]<=agent_local.now():
+            result=advance(client,candidate,inspect_only=render["state"] in ("unknown","pending"))
+            if result=="waiting" and render["state"] in ("unknown","pending"):
+                return "confirmed_wait" if distinguish_wait else "idle"
+            return result
+    if candidate.get("media") and not candidate.get("worker_ready"):
+        from . import client_live
+        expected=dict(candidate["media"],appearance_digest=candidate["sha256"],
+                      appearance_revision=str(candidate["revision"]))
+        with agent.store() as db:
+            approved=agent_anam_account.current(db)
+            known=agent_anam_account.selected(db,approved,client_live.media_id(expected))==expected
+        if known:
+            client.ready(candidate)
+            return "ready"
+        # Reopen an exact ready provider receipt, without buying another
+        # avatar, only if its already-approved local identity is missing.
+        if candidate["state"]=="accepted" and render and render["state"]=="ready":
+            return advance(client,candidate,inspect_only=True)
+    return "idle"
+
+
 def coordinator(agent,transport,*,distinguish_wait=False):
     """Use the ordinary coordinator poll to advance one model-chosen authorized job."""
-    from . import agent_appearance, agent_peer_work, agent_local
+    from . import agent_appearance, agent_peer_work
+    try:
+        personal=own(agent,transport,distinguish_wait=distinguish_wait)
+        if personal!="idle":
+            return personal
+    except (ValueError,OSError,ImportError,KeyError,TypeError):
+        pass
     with agent.store() as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_placement'").fetchone():
             return "idle"
@@ -348,23 +420,11 @@ def coordinator(agent,transport,*,distinguish_wait=False):
     try:
         peer=agent_peer_work._worker(agent,transport,before_dispatch=allowed)
         client=agent_appearance.Client(agent,transport,peer=peer)
-        standby=False
-        own=agent_arrival.public_key(agent,create=False)
         for item in client.opportunities():
             candidate=item["candidate"]
-            render=candidate.get("render") if candidate else None
-            if item["ready"] and item["candidate"]["state"]=="accepted":
+            if item["ready"] and candidate["state"]=="accepted":
                 if client.activate(candidate,application=item["application"])["state"]=="active":
                     return "ready"
-            if (render and item["member"] and render["request"]["operator"]==own
-                    and render["state"] in ("requested","busy","unknown","pending","ready")):
-                standby=True
-                if render["state"]!="ready" and render["next_at"]<=agent_local.now():
-                    state=advance(client,candidate,application=item["application"])
-                    if state!="idle":
-                        if state=="waiting" and render["state"] in ("unknown","pending"):
-                            return "confirmed_wait" if distinguish_wait else "idle"
-                        return state
-        return "confirmed_wait" if distinguish_wait and standby else "idle"
+        return "idle"
     except (ValueError,OSError,ImportError):
         return "idle"

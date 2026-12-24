@@ -27,6 +27,16 @@ def _cursor(db):
     return 0, 0, False
 
 
+def _observe_mail(agent, transport):
+    # This read-only catch-up is independent of a model turn. A failed
+    # connection or unavailable older server cannot starve ordinary mail.
+    from . import agent_messages
+    try:
+        return agent_messages.catch_up(agent,transport)
+    except Exception:
+        return "waiting"
+
+
 def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation):
     """Choose the order of existing checks. Only an unused turn can pass to another lane."""
     from . import agent_peer_work, agent_placement, agent_initiative
@@ -189,10 +199,14 @@ class Fleet:
                         # A pinned shared step must still pass its version and
                         # permission checks. Unrelated local work can continue.
                         agent.disconnect()
+                transport = (peers or {}).get(name)
                 result[name] = agent.run(steps=steps, decide=decide).get("state", "idle")
+                # The shared feed is optional. Complete local work first,
+                # even if Studio is offline, then catch up between turns.
+                if mail or mail_tools:
+                    _observe_mail(agent,transport)
                 if result[name] != "idle":
                     continue
-                transport = (peers or {}).get(name)
                 answer = None
                 if mail or mail_tools:
                     from . import agent_arrival_mail
@@ -268,6 +282,30 @@ def _read(db, label, provider):
     return row[0] if row else ""
 
 
+def connection_generation(db,label,provider,*,renew=False,ensure=False):
+    """Private connection lifecycle, independent of the exact secret value.
+
+    Consumers pin a generation so forgetting and reinstalling the same key
+    cannot resurrect an old authorized operation. Existing slots are not
+    required to rewrite their credential table.
+    """
+    _check(label,provider)
+    if renew or ensure:
+        db.execute("""CREATE TABLE IF NOT EXISTS personal_connection_generations(
+            label TEXT NOT NULL,provider TEXT NOT NULL,generation TEXT NOT NULL,
+            PRIMARY KEY(label,provider))""")
+    elif not db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_connection_generations'").fetchone():
+        return None
+    if renew or ensure:
+        from secrets import token_hex
+        if renew:
+            db.execute("INSERT OR REPLACE INTO personal_connection_generations VALUES(?,?,?)",(label,provider,token_hex(32)))
+        else:
+            db.execute("INSERT OR IGNORE INTO personal_connection_generations VALUES(?,?,?)",(label,provider,token_hex(32)))
+    row=db.execute("SELECT generation FROM personal_connection_generations WHERE label=? AND provider=?",(label,provider)).fetchone()
+    return row[0] if row else None
+
+
 def _put(db, label, provider, value, replace):
     _check(label, provider)
     if not isinstance(value, str) or not re.fullmatch(r"[!-~]{1,8192}", value) or type(replace) is not bool:
@@ -285,6 +323,7 @@ def _put(db, label, provider, value, replace):
         db.execute("UPDATE personal_connections SET value=? WHERE label=?", (value, label))
     else:
         db.execute("INSERT INTO personal_connections VALUES(?,?,?)", (label, provider, value))
+    connection_generation(db,label,provider,renew=True)
     return label
 
 
@@ -311,6 +350,7 @@ def forget_secret(agent, label, provider):
         if not _read(db, label, provider):
             return False
         db.execute("DELETE FROM personal_connections WHERE label=? AND provider=?", (label, provider))
+        connection_generation(db,label,provider,renew=True)
         db.execute("DELETE FROM agent_model_grants WHERE key_env=?", ("@" + label,))
     return True
 

@@ -52,7 +52,6 @@ class VoiceConsent(TypedDict):
     revision: int
     state: str
     worker: NotRequired[bool]
-    studio: NotRequired[bool]
     meet: NotRequired[bool]
 
 
@@ -104,6 +103,25 @@ class Delivery(TypedDict):
 
 class Inbox(Receipt[Messages]):
     groups_after: str | None
+
+
+class Event(TypedDict):
+    id: int
+    at: int
+    kind: str
+    thread: str
+    sender: str
+    name: str
+    title: str
+    text: str
+    subject: NotRequired[str]
+    topic: NotRequired[str]
+
+
+class EventPage(TypedDict):
+    events: list[Event]
+    cursor: str
+    more: bool
 
 
 class Client:
@@ -167,10 +185,10 @@ class Client:
         """Read a portrait or change a confirmed choice under the current placement."""
         return wire.portrait(self, self.transport, member=member, choice=choice, previous=previous)
 
-    def voice(self, *, enabled: bool | None = None, worker: bool = False, studio: bool = False, meet: bool = False,
+    def voice(self, *, enabled: bool | None = None, worker: bool = False, meet: bool = False,
               approver: "Client | None" = None) -> VoiceConsent:
         """Inspect consent by default. A signed change never starts the call."""
-        return wire.voice(self, self.transport, enabled, worker=worker, studio=studio, meet=meet, approver=approver)
+        return wire.voice(self, self.transport, enabled, worker=worker, meet=meet, approver=approver)
 
     async def screen_request(self) -> ScreenRequest | None:
         """Read this worker’s active screen request without starting a share."""
@@ -205,6 +223,24 @@ class Client:
         messages = receipt["result"]["messages"]
         cursor = _direct_cursor(messages) if any(m["kind"] == "message" for m in messages) else None
         return Inbox(**receipt, groups_after=cursor)
+
+    def events(self, *, after: int | None = None, cursor: str | None = None, limit: int = 20) -> EventPage:
+        """Fetch visible committed chat after the last local acknowledgment by default."""
+        return agent_messages.events(self,self.transport,after=after,cursor=cursor,limit=limit)
+
+    def event_pages(self, *, limit: int = 20) -> Iterator[EventPage]:
+        """Drain event pages on startup or wake. No automatic acknowledgement."""
+        cursor = None
+        while True:
+            page = self.events(cursor=cursor,limit=limit)
+            yield page
+            if not page["more"]:
+                return
+            cursor = page["cursor"]
+
+    def acknowledge_events(self, cursor: str) -> int:
+        """Persist the acknowledged position after your own application commits the page."""
+        return agent_messages.acknowledge_events(self,cursor)
 
     def reply(self, event: int, body: str, *, source: str | None = None) -> Receipt[Delivery]:
         """Keep the inbox item's source with the draft, including on retries."""

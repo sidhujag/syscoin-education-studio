@@ -1,4 +1,4 @@
-"""Optional Anam media for a signed worker or a hosted seat.
+"""Optional Anam media on an approved agent-local worker.
 
 Anam gets microphone PCM, spoken text and optional delivery cues. The
 text model runs with the same Studio context, tools and authority as a call.
@@ -11,7 +11,6 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from hashlib import sha256
 import json
-import os
 import re
 import time
 from types import SimpleNamespace
@@ -354,7 +353,9 @@ class Conversation:
         if kind == "session.close":
             await self._hangup()
         elif self.closing:
-            return
+            # The terminal event can be queued before the relay observes it.
+            # Distinguish an ignored late send from a transmitted update.
+            return False
         elif kind == "session.start":
             await self._start(event["session"])
         elif kind == "session.input_audio.append":
@@ -505,17 +506,17 @@ def jpeg(frame):
 
 
 @asynccontextmanager
-async def connect(key, media, *, speaker=None):
+async def connect(key, media, *, account, speaker=None):
     import anam
     from openai import AsyncOpenAI, DefaultAsyncHttpxClient
     # Build an ephemeral persona with a persistent media identity. Never
     # forward Studio prompts, worker keys, DM history or tools to the renderer.
-    avatar = anam.AnamClient(api_key=os.environ["ANAM_API_KEY"],
+    avatar = anam.AnamClient(api_key=account.key,
         persona_config=anam.PersonaConfig(**client_live.renderer(media), llm_id="CUSTOMER_CLIENT_V1"))
     async with AsyncOpenAI(api_key=key, base_url="https://api.openai.com/v1", max_retries=0,
             timeout=20, http_client=DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False)) as client:
         from .agent_personas import duration
-        live = Conversation(client, avatar, media, speaker=speaker, duration=duration)
+        live = Conversation(client, avatar, media, speaker=speaker, duration=lambda sid: duration(sid,key=account.key))
         try:
             yield live
         finally:

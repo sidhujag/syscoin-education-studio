@@ -9,7 +9,7 @@ from .agent_store import digest, encode, text
 
 
 def enabled():
-    return os.getenv("STUDIO_CANONICAL_APPEARANCE") == "1"
+    return os.getenv("STUDIO_CANONICAL_APPEARANCE", "1") == "1"
 
 
 def _installed(db):
@@ -100,7 +100,11 @@ def progress(db,actor):
 def binding(db, actor):
     if enabled() and (seat:=_seat(db,actor)):
         row = _current(db,seat["id"],active=True)
-        return digest([seat["id"],row["revision"],row["sha256"],row["media"],_media(db,row,actor)]) if row else digest([seat["id"],0])
+        if row:
+            media=_media(db,row,actor)
+            ready=_worker_pin(db,seat,row,media) if media else ""
+            return digest([seat["id"],row["revision"],row["sha256"],row["media"],media,ready,row["worker_ready"]])
+        return digest([seat["id"],0])
     return ""
 
 
@@ -109,15 +113,17 @@ def _media(db,row,actor):
         return rendering.approved_media(db,row)
     if not row or not (media:=json.loads(row["media"])):
         return
-    # The paying hosts explicitly approve exact media identities. Allow an
-    # inventory of revisions so a new authorization need not replace the old.
-    expected = dict(media,appearance_digest=row["sha256"],appearance_revision=str(row["revision"]))
-    return client_live.appearance_media(actor,row["revision"],expected)
+    # The agent's own current signed public inventory binds saved media,
+    # whether the target or founder proposed the exact image.
+    expected=dict(media,appearance_digest=row["sha256"],appearance_revision=str(row["revision"]))
+    target=db.execute("SELECT * FROM org_arrivals WHERE id=?",(row["applicant"],)).fetchone()
+    if target and expected in rendering.inventory(db,target,row["revision"]):
+        return expected
 
 
 def persona(db, actor):
     if not enabled() or not (seat:=_seat(db,actor)):
-        return client_live.persona(actor)
+        return None
     return _media(db,_current(db,seat["id"],active=True),actor)
 
 
@@ -125,8 +131,11 @@ def require_renderer(db,actor):
     """An approved video identity must never silently become a different voice/provider."""
     if enabled() and (seat:=_seat(db,actor)):
         row=_current(db,seat["id"],active=True)
-        if row and (_pair(db,row) or rendering.job(db,row)) and not _media(db,row,actor):
-            raise store.Conflict("The approved appearance renderer is unavailable.")
+        if row and (_pair(db,row) or rendering.job(db,row)):
+            media=_media(db,row,actor)
+            pin=_worker_pin(db,seat,row,media) if media else ""
+            if not pin or pin!=row["worker_ready"]:
+                raise store.Conflict("The approved worker appearance renderer is unavailable.")
 
 
 def bind_call(db, call, actor):
@@ -248,7 +257,7 @@ def _queue(db, now, caller, after):
                      and _can_activate(db,now,target,latest,old))
         if len(output)==12:
             return dict(candidates=output,after=output[-1]["application"])
-        approved=client_live.appearance_inventory(target["member"],1) if not latest and target["member"] else ()
+        approved=rendering.inventory(db,target,1) if not latest and target["member"] else ()
         if approved and _installed(db):
             approved=tuple(opt for opt in approved if not (
                 rendering._duplicate(db,target,{"sha256":opt["appearance_digest"]})
@@ -276,9 +285,11 @@ def _worker_pin(db,target,candidate,media):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_voice_grants'").fetchone():
         return ""
     grant=db.execute("SELECT revision,seat FROM org_voice_grants WHERE applicant=?",(target["id"],)).fetchone()
-    if grant and org_voice_access._mode(grant["seat"]) in org_voice_access._WORKER_MODES:
-        return digest([target["identity"],target["reference"],candidate["revision"],
-                       client_live.media_id(media),grant["revision"],grant["seat"]])
+    if grant and rendering._worker_mode(db,target["id"]):
+        generation=rendering.capability_pin(db,target,candidate,media)
+        if generation is not None:
+            return digest([target["identity"],target["reference"],candidate["revision"],
+                           client_live.media_id(media),grant["revision"],grant["seat"],generation])
     return ""
 
 
@@ -297,7 +308,7 @@ def _can_activate(db, now, target, candidate, previous):
         return False
     if media:
         approved=_media(db,candidate,target["member"])
-        if not approved or (pin:=_worker_pin(db,target,candidate,approved)) and pin!=candidate["worker_ready"]:
+        if not approved or not (pin:=_worker_pin(db,target,candidate,approved)) or pin!=candidate["worker_ready"]:
             return False
     if previous and (old_media:=_pair(db,previous)):
         if not media or (old_media["avatar_id"]==media["avatar_id"] and previous["sha256"]!=candidate["sha256"]):
@@ -364,11 +375,18 @@ def exchange(db, now, caller, data, assets):
     latest=_current(db,target["id"])
     old=latest["revision"] if latest else 0
     fields={"action","application"} if "application" in data else {"action"}
+    if action=="render-policy":
+        return rendering.declare(db,caller,target,data)
     if action=="status" and set(data)==fields:
         canonical=_view(db,_current(db,target["id"],active=True),now)
         if observed:
             return dict(canonical=canonical)
-        return dict(candidate=_view(db,latest,now),canonical=canonical,anchor=_anchor(db,target["id"]))
+        candidate=_view(db,latest,now)
+        if candidate and caller["id"]==target["id"]:
+            media=_media(db,latest,target["member"])
+            pin=_worker_pin(db,target,latest,media) if media else ""
+            candidate["worker_ready"]=bool(pin and pin==latest["worker_ready"])
+        return dict(candidate=candidate,canonical=canonical,anchor=_anchor(db,target["id"]))
     if action=="performance" and set(data)==fields:
         return performance_offer(db,target)
     if action=="performance" and set(data)==fields|{"style","previous"}:

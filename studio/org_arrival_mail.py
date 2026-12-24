@@ -165,7 +165,8 @@ def _quote(db, now, applicant, group, event, participants):
         return
 
 
-def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None, candidates=None):
+def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None, candidates=None,
+              replay_after=None, replay_limit=0):
     actor = who["id"]
     # Explicit sharing follows the current seat, including changes to managers.
     # Preserve existing Start-bound receipts for teams using implicit sharing.
@@ -185,6 +186,12 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             AND r.member=e.peer_id AND r.room IS NULL AND r.answer IS NULL)"""
     args = (actor, now, event, event)
     limit = _PAGE
+    if replay_after is not None:
+        # Delivery replay preserves the normal current-message eligibility,
+        # but does not require an answer before receiving a later message.
+        limit = replay_limit
+        extra += " AND e.id>? AND e.created_at>=?"
+        args += (replay_after,applicant["placed"])
     if candidates is not None:
         # A scoped reply needs only enough eligible messages to detect ambiguity.
         limit = 2
@@ -203,7 +210,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
           AND NOT EXISTS(SELECT 1 FROM org_chat_answers a WHERE a.message=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_events a WHERE a.reply_to=e.id
               AND a.kind='handoff' AND a.member_id=e.peer_id AND a.peer_id=e.member_id)
-          {extra} ORDER BY e.member_id!='owner',requested DESC,e.id""", args)
+          {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',requested DESC,e.id"}""", args)
     direct = []
     private = False
     for row in rows:
@@ -220,6 +227,10 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             _text(item["subject"], 125, optional=True)
         except ValueError:
             continue
+        if replay_after is not None and owner and not media:
+            from . import org_arrival_media
+            if org_arrival_media._marked(db,[item["id"]]):
+                continue
         private |= owner
         # A signed FYI explicitly declines a reply. A hosted handoff without
         # a request route (e.g. onboarding) can still be answered by hand.
@@ -258,13 +269,18 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         direct = []
         private = False
     reserved = sum(m["can_reply"] and not m.get("manual_only") for m in direct)
-    if private or reserved == limit:
+    if replay_after is None and (private or reserved == limit):
         yield from direct
         return
     groups = []
     participants = _installed(db, "org_people_channels")
-    for route in org_replies.pending(db, now, actor=actor):
+    routes = org_replies.pending(db, now, actor=actor)
+    if replay_after is not None:
+        routes = sorted(routes,key=lambda r:r["event"])
+    for route in routes:
         key = route["event"]
+        if replay_after is not None and (key<=replay_after or route["asked_at"]<applicant["placed"]):
+            continue
         if candidates is not None and key not in candidates:
             continue
         if not route["room"] or route["answer"] or route["asked_at"] > now or (event and key != event):
@@ -293,13 +309,16 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             from . import org_people_chat
             item["subject"] = org_people_chat.subject(db, route["sender"])
         groups.append(item)
-        if len(groups) + reserved == limit:
+        if len(groups) + (reserved if replay_after is None else 0) == limit:
             break
     if media and groups:
         media.bind_channel(db, now, applicant, groups)
     for item in groups:
         item["source"] = digest([applicant["reference"], actor, epoch, item])
 
+    if replay_after is not None:
+        yield from sorted(direct+groups,key=lambda item:item["id"])[:limit]
+        return
     # Reserve room for addressed questions before limiting the private
     # backlog. Keep the usual direct-then-group order for manual polling.
     yield from direct[:limit-len(groups)]
@@ -367,6 +386,11 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
     ctl = org_shared_work.access(db)
     busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
         AND status IN ('preparing','working')""", (actor, now)).fetchone()
+    if action == "events":
+        from . import org_agent_history
+        if not ctl["enabled"] or busy or applicant["sponsor"]:
+            raise store.Conflict("Check this independent placement and shared work.")
+        return org_agent_history.events(db, now, applicant, data)
     if action == "history":
         from . import org_arrival_context
         if not ctl["enabled"] or busy or applicant["sponsor"]:

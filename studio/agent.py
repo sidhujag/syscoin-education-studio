@@ -123,6 +123,16 @@ class Agent:
         with self.store(write=True) as db:
             return agent_memory.forget(db, key)
 
+    def observations(self, *, after=0, limit=20, pending=True):
+        """Inspect the reference worker's own received Studio chat, offline."""
+        from . import agent_messages
+        return agent_messages.observations(self,after=after,limit=limit,pending=pending)
+
+    def consume_observations(self, ids, *, retain=True):
+        """Mark local observations considered; retain or explicitly discard them."""
+        from . import agent_messages
+        return agent_messages.consume_observations(self,ids,retain=retain)
+
     def history(self, query="", *, transport=None, **filters):
         """Look up private history here, optionally adding signed Studio results."""
         from . import agent_history

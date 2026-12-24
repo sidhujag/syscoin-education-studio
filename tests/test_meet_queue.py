@@ -233,13 +233,13 @@ class MeetQueue(TestCase):
         self.assertEqual(self.deliveries("coordinator")[message],"received")
         self.deliver_reply(visit,message,body)
 
-    def test_worker_sees_current_meet_words_and_distinct_receipts_for_two_dms(self):
+    def test_worker_does_not_receive_meet_transcript_but_distinct_receipts_for_two_dms(self):
         visit=self.join("coordinator")
         self.f.now+=2
         spoken="The demo moved to the Jade room."
         line={"id":"topic","role":"user","text":spoken,"from":100,"to":1500}
         saved=cloud_voice.process(self.service,visit.ticket,dict(lines=[line]),meeting=True)
-        self.assertEqual(saved["saved"],1)
+        self.assertEqual(saved["saved"],0)
         text="Which room did we just discuss in Meet?"
         first=self.send("coordinator",body=text)
         self.deliver(visit,first,text)
@@ -249,7 +249,7 @@ class MeetQueue(TestCase):
         self.assertTrue(self.f.tick(after=2,meet_action="none",meet_status=False,meet_request=0,
                                     other_answer="",report=answer))
         context=self.f.sent[-1]
-        self.assertIn(spoken,[r["text"] for r in context["recent_dialogue"] if r["source"]=="Meet"])
+        self.assertNotIn(spoken,str(context.get("recent_dialogue",[])))
         self.assertEqual(context["meet"]["live_messages"],
                          [dict(id=first,delivery="received"),dict(id=second,delivery="pending")])
         page=cloud_briefing.conversation(self.f.swarm,"dm:coordinator",None)

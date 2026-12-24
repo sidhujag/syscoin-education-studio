@@ -428,7 +428,7 @@ class Attendance(TestCase):
         self.assertTrue(f.tick(after=5,meet_action="join"))
         self.assertIn(ACTOR,self.sync())
 
-    def test_another_watcher_shortens_both_admission_and_transcript(self):
+    def test_another_watcher_shortens_admission_and_drops_all_transcript_uploads(self):
         from studio import cloud_meet
         ticket=self.join()
         self.events[ACTOR]=replace(self.events[ACTOR],end=self.f.now+6)
@@ -438,7 +438,9 @@ class Attendance(TestCase):
         lines=[dict(id="before",role="assistant",text="Goodbye.",**{"from":5800,"to":5999}),
                dict(id="after",role="assistant",text="Late.",**{"from":6000,"to":6080})]
         result=cloud_voice.process(self.service,ticket,dict(lines=lines,seconds=7),meeting=True,terminal=True)
-        self.assertEqual(result["accepted"],[0])
+        self.assertEqual(result["saved"],0)
+        self.assertNotIn("relay_until",result)
+        self.assertEqual(self.f.one("SELECT count(*) FROM org_spoken")[0],0)
         self.assertEqual(self.f.one("SELECT expires FROM org_calls WHERE ticket=?",ticket)[0],self.f.now-1)
 
     def test_repeated_poll_and_owner_action_leave_the_current_schema_alone(self):
@@ -753,7 +755,7 @@ class Attendance(TestCase):
         with self.db() as db:
             self.assertIn("out",org_chat.history(db,self.f.now,"dm:"+ACTOR)["items"][-1]["body"])
 
-    def test_mixed_cutoff_receipt_identifies_exact_new_spoken_positions(self):
+    def test_mixed_cutoff_receipt_settles_without_any_stored_speech(self):
         ticket=self.join()
         self.f.now+=6
         self.action("leave")
@@ -761,8 +763,12 @@ class Attendance(TestCase):
                dict(id="before",role="assistant",text="Goodbye",**{"from":5500,"to":6000})]
         def save():
             return cloud_voice.process(self.service,ticket,dict(lines=lines,seconds=6),meeting=True,terminal=True)
-        self.assertEqual(save()["accepted"],[1])
-        self.assertEqual(save()["accepted"],[])
+        for _ in range(2):
+            result=save()
+            self.assertEqual(result["saved"],0)
+            self.assertNotIn("relay_until",result)
+        self.assertEqual(self.f.one("SELECT count(*) FROM org_spoken")[0],0)
+        self.assertEqual(tuple(self.f.one("SELECT live_seconds,usage_final FROM org_calls")),(6,1))
 
     def test_all_active_roles_have_the_same_choices_and_no_calendar_link(self):
         self.events={a:event(a,self.f.now) for a, in self.f.rows("SELECT id FROM org_members WHERE active")}
@@ -1007,7 +1013,8 @@ class Attendance(TestCase):
         early={"id":"before","role":"user","text":"Test launch","from":8000,"to":8900}
         late={"id":"after","role":"user","text":"Secret","from":8920,"to":9080}
         saved=cloud_voice.process(self.service,ticket,dict(lines=[early,late],seconds=10),meeting=True,terminal=True)
-        self.assertEqual(saved["saved"],1)
+        self.assertEqual(saved["saved"],0)
+        self.assertEqual(self.f.one("SELECT count(*) FROM org_spoken")[0],0)
         self.assertEqual(self.f.one("SELECT count(*) FROM org_voice_tools")[0],0)
         self.assertEqual(tuple(self.f.one("SELECT live_seconds,usage_final FROM org_calls")),(10,1))
 

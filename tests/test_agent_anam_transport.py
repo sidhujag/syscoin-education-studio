@@ -8,8 +8,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from studio import agent_anam, agent_arrival, agent_live_sdk, agent_store, call_media
-from studio import client_live, cloud_meet, cloud_meet_stage, cloud_operator_live, cloud_voice, org_arrivals, org_store
+from studio import agent_anam, agent_arrival, agent_live_sdk, agent_store, call_media, agent_anam_account, agent_live
+from studio import client_live, cloud_meet, cloud_meet_stage, cloud_operator_live, cloud_voice, org_appearance, org_arrivals, org_store
 from tests.anam_local import MEDIA, Session, text_client, tool, until
 from tests.test_agent_anam import AVAILABLE
 
@@ -22,15 +22,21 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.worker.doCleanups)
         self.worker.setUp()
         member = self.worker.record()["member"]
-        slots = json.dumps({member:MEDIA})
-        self.enterContext(patch.dict(os.environ, STUDIO_ANAM=slots, AGENT_ANAM=slots))
+        # Real calls use the accepted signed appearance. This transport
+        # fixture isolates its exact public profile without legacy host maps.
+        self.enterContext(patch.object(org_appearance,"persona",return_value=MEDIA))
+        self.enterContext(patch.dict(os.environ,ANAM_API_KEY="unused-host-global-synthetic"))
+        self.anam_key="synthetic-unique-worker-anam-key"
+        agent_anam_account.configure(self.worker.agent,"renderer","test-org",value=self.anam_key,media=MEDIA)
         self.peer = Session()
         self.requests, self.responses, self.external = [], [[tool()],["I hear you."]], []
         client = await self.enterAsyncContext(text_client(self.responses, self.requests))
 
         @asynccontextmanager
-        async def connect(key, media, *, speaker=None):
+        async def connect(key, media, *, account, speaker=None):
             self.assertEqual((key,media),(self.grant.api_key,MEDIA))
+            self.assertEqual(account.key,self.anam_key)
+            self.assertEqual(account.organization,"test-org")
             self.live = agent_anam.Conversation(client, self.peer.client, media, speaker=speaker,
                                     duration=lambda sid: 7 if sid==self.peer.session_id else None)
             try:
@@ -53,10 +59,12 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         packet = dict(type="session.start" if shared else "private",session=config)
         if offer:
             packet["sdp"] = offer
-        self.grant = self.worker.reserve("Meet" if shared else "Studio call",
-                                        content=agent_store.digest(packet))
+        record=self.worker.record(channel="Meet" if shared else "Studio call",content=agent_store.digest(packet))
+        self.grant=agent_live.reserve(self.worker.f.fleet,self.worker.cfg,record,packet=packet)
         if change:
-            os.environ["AGENT_ANAM"] = json.dumps({self.member:dict(MEDIA, voice_id="different")})
+            # A changed sealed renderer binding must invalidate the signed
+            # call, even if the old public pair is still shown in Studio.
+            agent_anam_account.configure(self.worker.agent,"renderer","test-org",value="synthetic-replacement-anam-key",replace=True,media=MEDIA)
         await self.commands.put(packet)
 
         async def send(data):
@@ -90,6 +98,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.worker.rows("agent_live_responses")),len(self.requests))
         self.assertTrue(all(req["model"]==self.grant.model for req in self.requests))
         self.assertNotIn(self.grant.api_key,str(self.external))
+        self.assertNotIn(self.anam_key,str(self.external))
         self.peer.client.connect_async.assert_awaited_once()
 
     async def test_lost_starting_reply_settles_the_original_session(self):
@@ -168,20 +177,21 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         stream.started = True
         stage = cloud_meet_stage.Stage(None,None,None)
         stage.camera, stage.ack_until = True, time.monotonic()+30
-        peer, batches = Peer(), []
+        peer, batches, observed = Peer(), [], []
         def record(batch):
+            self.assertNotIn("lines",batch)
             batches.append(batch)
             if batch["tools"]:
                 item, = batch["tools"]
                 call = item["call_id"]
                 receipt = dict(type="function_call_output",call_id=call,
                                output=json.dumps(dict(visual="camera",visual_order=1)))
-                return dict(agent_camera=True,agent_camera_id=call,events=[
+                return dict(agent_camera=True,agent_camera_id=call,relay_until=86400000,events=[
                     dict(type="response.item.create",item=receipt),dict(type="response.create")])
-            return dict(events=[])
+            return dict(events=[],relay_until=86400000)
         async with asyncio.timeout(8):
             task = asyncio.create_task(cloud_meet.relay(peer,stream,"bot_one",self.member,cloud_meet.Floor(),
-                                                        record,stage=stage))
+                                                        record,stage=stage,observe=observed.extend))
             self.addAsyncCleanup(self.stop,task)
             await self.peer.words("user1","Can you hear me?")
             await until(lambda:self.live.camera and stage.visible and self.peer.speech)
@@ -197,14 +207,22 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertIsNone(stage.latest)
         self.assertFalse(any(p["type"]=="session.output_transcript.delta" for p in self.external))
-        self.assertEqual([(line["role"],line["text"]) for batch in batches for line in batch["lines"]],
-                         [("user","Can you hear me?"), ("draft","I hear you.")])
-        self.assertTrue(all("image_url" not in str(batch) for batch in batches))
+        self.assertEqual([(line["role"],line["text"]) for line in observed],
+                         [("user","Can you hear me?")])
+        self.assertTrue(all("lines" not in batch and "image_url" not in str(batch) for batch in batches))
+        self.assertNotIn("Can you hear me?",str(batches))
+        self.assertNotIn("I hear you.",str(batches))
         await self.ledger()
+        with self.worker.agent.store() as db:
+            self.assertEqual([(row["role"],row["body"]) for row in db.execute(
+                "SELECT role,body FROM agent_private_captions ORDER BY rowid")],
+                [("user","Can you hear me?"),("draft","I hear you.")])
 
     @unittest.skipUnless(os.environ.get("STUDIO_TEST_RTC")=="1", "Requires local WebRTC")
     async def test_private_peer_survives_the_signalling_reply(self):
         from aiortc import AudioStreamTrack, RTCPeerConnection, RTCConfiguration, RTCSessionDescription, VideoStreamTrack
+        from tests.anam_local import local_camera_peer
+        self.enterContext(local_camera_peer(patch))
         self.enterContext(patch("aioice.ice.get_host_addresses",return_value=["127.0.0.1"]))
         self.enterContext(patch.dict(os.environ, ANAM_TURN=""))
         browser = RTCPeerConnection(RTCConfiguration(iceServers=[]))

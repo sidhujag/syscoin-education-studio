@@ -33,8 +33,7 @@ def camera_source(actor, portrait, *, db=None):
     from . import client_live, org_appearance
     if not any(motion_keys()) and not org_appearance.enabled():
         return
-    if media := (org_appearance.persona(db,actor) if db is not None else
-                 None if org_appearance.enabled() else client_live.persona(actor)):
+    if db is not None and (media:=org_appearance.persona(db,actor)):
         return {"stream": client_live.media_id(media)}
     return motion(portrait)
 

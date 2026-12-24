@@ -1,6 +1,6 @@
 """Operator-invoked mail from a placed agent's own store. No hosted inference."""
 from . import agent_arrival, agent_inference, agent_local, agent_memory, agent_store, client_expenses
-from .agent_messages import _remember, deliver, poll, post
+from .agent_messages import _remember, deliver, observe_inbox, poll, post
 
 
 def _pushed(agent, mail):
@@ -17,8 +17,10 @@ def _pushed(agent, mail):
     with agent.store(write=True) as db:
         if not mail.current(db):
             return
-        reference = agent_arrival._link(db)["reference"]
+        link = agent_arrival._link(db)
+        reference = link["reference"]
         _remember(db, reference, [msg])
+        observe_inbox(agent,db,link,inbox)
         if db.execute("""SELECT 1 FROM arrival_incoming WHERE reference=? AND event=?
                          AND started IS NULL""", (reference,msg["id"])).fetchone():
             return inbox
@@ -281,7 +283,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             scope or deferred or remember or advertise is False) else None
         if inbox is None:
             pushed = None
-            inbox = poll(agent, transport, **(scope or notice))["result"]
+            inbox = poll(agent, transport, **(scope or notice),
+                         **({"observe":True} if automatic else {}))["result"]
         if not inbox["enabled"]:
             return {"state": "paused"}
         if inbox["busy"]:

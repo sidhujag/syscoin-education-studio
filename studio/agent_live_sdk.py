@@ -39,9 +39,15 @@ def _id(value):
     return value
 
 
+def _keys(grant):
+    account = getattr(grant,"anam_account",None)
+    return (grant.api_key,account.key) if account else (grant.api_key,)
+
+
 def _bounded(packet,key,limit=MAX_PACKET):
     raw = agent_store.encode(packet)
-    _require(isinstance(packet,dict) and len(raw.encode())<=limit and key not in raw)
+    keys=(key,) if isinstance(key,str) else key
+    _require(isinstance(packet,dict) and len(raw.encode())<=limit and not any(k in raw for k in keys))
 
 
 def _tools(tools,meet):
@@ -75,7 +81,7 @@ def _tools(tools,meet):
 
 def _profile(grant,packet,meet):
     """Validate Studio's display and task envelope. The worker chooses both actual models."""
-    _bounded(packet,grant.api_key,256*1024)
+    _bounded(packet,_keys(grant),256*1024)
     _require(set(packet)==({"type","session"} if meet else {"type","session","sdp"}))
     _require(packet["type"]==("session.start" if meet else "private"))
     config = packet["session"]
@@ -137,7 +143,7 @@ async def _personalize(grant,session,receive,send):
     """A brief optional hint. Never put it into a config returned in a session snapshot."""
     from openai import AsyncOpenAI, DefaultAsyncHttpxClient
     text = agent_store.text(grant.instructions,client_live.MAX_BACKGROUND)
-    _require(grant.api_key not in text)
+    _require(not any(key in text for key in _keys(grant)))
     async with AsyncOpenAI(api_key=grant.api_key,base_url="https://api.openai.com/v1",max_retries=0,
              http_client=DefaultAsyncHttpxClient(follow_redirects=False,trust_env=False)) as client:
         async with client.live.sideband.connect(session_id=session,max_retries=0,
@@ -240,11 +246,45 @@ class _Relay:
         self.ready = set()
         self.seen = set()
         self.draining = False
+        self.captions=(asyncio.Queue(maxsize=64) if hasattr(grant,"remember_captions") and (
+                       grant.context=="meet" or grant.context=="private"
+                       and getattr(grant,"anam_account",None)) else None)
+
+    def _caption(self,data):
+        if self.captions is None:
+            return
+        if self.captions.full():
+            # A slow local database must not block direct live media. Keep
+            # bounded recent context even during a temporary store outage.
+            self.captions.get_nowait()
+        self.captions.put_nowait(data.copy())
+
+    async def _remember(self):
+        while True:
+            first=await self.captions.get()
+            if first is None:
+                return
+            batch=[first]
+            end=False
+            while len(batch)<16 and not self.captions.empty():
+                item=self.captions.get_nowait()
+                if item is None:
+                    end=True
+                    break
+                batch.append(item)
+            try:
+                await asyncio.to_thread(self.grant.remember_captions,self.session,batch)
+            except Exception:
+                # Local retention is best effort if the encrypted store is
+                # unavailable. Never forward to Studio or retry the provider.
+                pass
+            if end:
+                return
 
     async def incoming(self,receive):
         while not self.draining:
             event = await receive()
-            _bounded(event,self.grant.api_key)
+            _bounded(event,_keys(self.grant))
             kind = event["type"]
             if kind=="session.close":
                 _require(set(event)=={"type"})
@@ -275,7 +315,16 @@ class _Relay:
             else:
                 raise ValueError("Unsupported Live command.")
             if not self.draining:
-                await self.live.send(event)
+                sent=await self.live.send(event)
+                if (sent is not False and self.captions is not None and self.grant.context=="meet"
+                        and kind=="session.thinking.append"):
+                    # Keep only context actually sent on this authenticated
+                    # local relay. Unkeyed room updates are separate observed
+                    # sends; do not content-dedupe legitimate repeated text.
+                    # This is not a spoken turn or a provider acknowledgment.
+                    from .agent_call_memory import MEET_TEXT
+                    self._caption(dict(type=MEET_TEXT,event_id=event.get("event_id") or secrets.token_hex(16),
+                        start_ms=0,end_ms=0,delta=event["content"]))
 
     async def delegation(self,event):
         kind = event.get("type")
@@ -314,7 +363,7 @@ class _Relay:
                 # Preserve its receipt ID, not oversized or sensitive input.
                 try:
                     args = agent_store.text(item.get("arguments"),8192)
-                    if self.grant.api_key in args:
+                    if any(key in args for key in _keys(self.grant)):
                         raise ValueError
                 except ValueError:
                     args = "{}"
@@ -361,6 +410,8 @@ class _Relay:
                          and 0<=event.start_ms<=event.end_ms<=86400000)
                 data.update(event_id=_id(event.event_id),start_ms=event.start_ms,end_ms=event.end_ms,
                             delta=agent_store.text(event.delta,8192,empty=True))
+                _bounded(data,_keys(self.grant))
+                self._caption(data)
             elif kind=="session.thinking.appended" and getattr(event,"client_event_id",None):
                 data["client_event_id"] = _id(event.client_event_id)
             elif kind=="error":
@@ -374,7 +425,7 @@ class _Relay:
             else:
                 continue
             if notify and (not self.draining or final or "usage" in data):
-                _bounded(data,self.grant.api_key)
+                _bounded(data,_keys(self.grant))
                 await self.send(data)
             if final:
                 return
@@ -402,6 +453,7 @@ class _Relay:
         writer = asyncio.create_task(self.incoming(receive))
         authority = asyncio.create_task(self.authorized())
         tasks = (reader,writer,authority)
+        notes=asyncio.create_task(self._remember()) if self.captions is not None else None
         try:
             done,_ = await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
             if reader in done:
@@ -415,6 +467,16 @@ class _Relay:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)
+            if notes:
+                # Final bounded batch can finish after provider receipt or
+                # browser disconnect. It never opens a provider session.
+                try:
+                    async with asyncio.timeout(3):
+                        await self.captions.put(None)
+                        await notes
+                except TimeoutError:
+                    notes.cancel()
+                    await asyncio.gather(notes,return_exceptions=True)
 
 
 async def _avatar(grant, config, packet, names, receive, send, dispatch):
@@ -423,7 +485,7 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch):
     private = grant.context=="private"
     peer = agent_camera.answer(packet["sdp"]) if private else contextlib.nullcontext((None,None))
     async with peer as (speaker, answer), agent_anam.connect(
-            grant.api_key, grant.media, speaker=speaker) as live:
+            grant.api_key, grant.media, account=grant.anam_account, speaker=speaker) as live:
         async with asyncio.timeout(10):
             await grant.confirm(receive,send)
             await dispatch()
@@ -444,7 +506,7 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch):
                         result["sources"] = list(sources)
             else:
                 result = dict(type="session.started",session=dict(id=sid))
-            _bounded(result,grant.api_key,256*1024)
+            _bounded(result,_keys(grant),256*1024)
             _require(await asyncio.to_thread(grant.current))
             await send(result)
             if private:
@@ -510,7 +572,7 @@ async def run(grant,receive,send):
             _require(reply.session.model==client_live.MODEL and reply.transport.type=="webrtc"
                      and reply.transport.sdp.startswith("v=0"))
             answer = dict(type="private",id=sid,sdp=reply.transport.sdp)
-            _bounded(answer,grant.api_key,256*1024)
+            _bounded(answer,_keys(grant),256*1024)
             await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
             with contextlib.suppress(Exception):
                 async with asyncio.timeout(2):

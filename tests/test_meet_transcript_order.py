@@ -1,4 +1,4 @@
-"""The Live reader orders a DM between two sentences, regardless of write order."""
+"""Meet relay preserves DM acknowledgments without storing either surrounding sentence."""
 import asyncio
 from importlib.util import find_spec
 from threading import Event
@@ -40,6 +40,7 @@ class TranscriptOrder(TestCase):
             commits.append("ack")
 
         def record(batch):
+            self.assertNotIn("lines",batch)
             result = cloud_voice.process(f.v.service, f.ticket, batch, meeting=True)
             commits.append(result["saved"])
             loop.call_soon_threadsafe(saved.set)
@@ -79,7 +80,7 @@ class TranscriptOrder(TestCase):
                                      record, guidance=guide)
         finally:
             release.set()
-        self.assertEqual(commits, [2, "ack"] if delay_ack else ["ack", 2])
+        self.assertEqual(commits, [0, "ack"] if delay_ack else ["ack", 0])
 
     def check_turn(self, *, delay_ack, split=False):
         f = self.f
@@ -87,19 +88,19 @@ class TranscriptOrder(TestCase):
         asyncio.run(self.exchange(delay_ack, split))
         self.assertEqual(f.cursor(), f.question)
         with f.p.db() as db:
-            rows = db.execute("SELECT start_ms,after_event FROM org_spoken WHERE start_ms>=3000 ORDER BY start_ms")
-            self.assertEqual(list(map(tuple, rows)), [(3060, f.initial), (3500, f.question)])
-        f.v.reply("I heard Nora.")
-        self.assertEqual(f.h.speech()[0]["text"], CORRECTION)
-        self.assertNotIn(order.LATER, str(f.h.speech()))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+        f.v.reply("I received the private message.")
+        self.assertFalse(f.h.speech())
         f.h.w.wake("idle")
         self.assertEqual(len(f.h.w.c.requests("deliver")), deliveries + 1)
-        self.assertIn(order.LATER, str(f.anchor(f.h.ask("What about that?"))))
+        anchor=f.anchor(f.h.ask("What about that?"))
+        for text in (CORRECTION,order.LATER,order.HEARD):
+            self.assertNotIn(text,str(anchor))
 
-    def test_preceding_sentence_survives_an_ack_saved_before_the_batch(self):
+    def test_preceding_sentence_not_stored_after_ack_saved_before_batch(self):
         self.check_turn(delay_ack=False)
 
-    def test_following_sentence_stays_out_even_when_ack_persistence_lags(self):
+    def test_following_sentence_not_stored_when_ack_persistence_lags(self):
         self.check_turn(delay_ack=True)
 
     def test_only_the_final_part_advances_the_cursor(self):
@@ -133,7 +134,9 @@ class TranscriptOrder(TestCase):
         event = f.h.ask(order.QUESTION)
         f.v.pump()
         line = calls.line(order.LATER, 3500)
-        with self.assertRaises(ValueError):
-            f.write(dict(line, after_event=0))
-        self.assertEqual(f.write(line), 1)
-        self.assertNotIn(order.LATER, str(f.anchor(event)))
+        self.assertEqual(f.write(dict(line, after_event=0)),0)
+        self.assertEqual(f.write(line),0)
+        self.assertEqual(f.cursor(),event)
+        self.assertNotIn(order.LATER,str(f.anchor(event)))
+        with f.p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)

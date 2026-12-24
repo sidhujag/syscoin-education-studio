@@ -1,5 +1,6 @@
 import { $, text, citation } from "./ui.js";
 import { callMedia, canShareVideo, callButton } from "./call-media.js";
+import * as turn from "./turn.js";
 
 // Require H.264 on the actual negotiated video m-line, not just a browser codec list.
 function videoSection(sdp,answer=false,avatar=false,sharing=true){
@@ -23,7 +24,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   // The Live event can precede the negotiated answer. Never offer capture
   // until both belong to this open call.
   function media(c){
-    if(!c?.ready||!c.negotiated||active!==c)return;
+    if(!c?.ready||!c.negotiated||active!==c||c.avatar&&!c.relayQualified)return;
     c.media??=callMedia(c,(request,signal)=>
       api("voice",{action:"screen",ticket:c.ticket,request},"",false,signal));
     c.media.connected(c.peer.connectionState!=="disconnected");
@@ -186,9 +187,10 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   function flush(c,tools=[],check=false) {
     clearTimeout(c.flush);
     c.flush=0;
-    const lines=c.words.splice(0).filter(line=>line.text.trim());
+    const lines=c.privateTranscript?[]:c.words.splice(0).filter(line=>line.text.trim());
+    if(c.privateTranscript)c.words.length=0;
     if(!lines.length&&!tools.length&&!check)return;
-    const batch={lines,tools,seconds:c.seconds,responses:c.receipts,
+    const batch={...(c.privateTranscript?{}:{lines}),tools,seconds:c.seconds,responses:c.receipts,
       ...(c.meter?{speaking:!!c.talking&&!c.ending}:{})};
     c.reported=c.seconds;
     c.receipts=[];
@@ -225,8 +227,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       for(const event of data.events)if(event.type!=="session.thinking.append")c.events.send(JSON.stringify(event));
     }).catch(()=>{
       c.unsaved=true;
-      if(active===c)close("Connection lost. Some recent speech may be missing from memory.");
-      else finalStatus(c,"Call ended. The last words may not have saved.");
+      if(active===c)close(c.privateTranscript?"Call connection lost.":"Connection lost. Some recent speech may be missing from memory.");
+      else finalStatus(c,c.privateTranscript?"Call ended. Final update unconfirmed.":"Call ended. The last words may not have saved.");
     });
     if(lines.length){
       const saved=c.speech=c.queue;
@@ -280,6 +282,9 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       const role=e.type==="session.output_draft.delta"?"draft":e.type.includes(".input_")?"user":"assistant";
       // Only signal the turn. No words or mic samples enter the camera.
       if(role==="user"&&!c.ending)c.media?.listening();
+      // The worker/browser peer already has these captions. Never enqueue
+      // them for the shared Studio API on an actor-local private call.
+      if(c.privateTranscript)return;
       let part=c.words.at(-1);
       if(!part||role==="draft"||part.role!==role||part.text.length+e.delta.length>1050||
          e.start_ms<part.from||e.start_ms-part.to>900){
@@ -313,7 +318,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     }
   }
   async function negotiate(c,track,wantScreen){
-    const peer=c.peer=new RTCPeerConnection();
+    const peer=c.peer=new RTCPeerConnection(c.avatar?{
+      iceServers:[c.transport.ice],iceTransportPolicy:"relay",bundlePolicy:"max-bundle"}:undefined);
     peer.addTrack(track,c.mic);
     let display;
     try{
@@ -330,8 +336,10 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       }
       const events=peer.createDataChannel("oai-events");
       await peer.setLocalDescription(await peer.createOffer());
+      if(c.avatar)await turn.gathered(peer);
       if((display||c.avatar)&&!videoSection(peer.localDescription.sdp,false,c.avatar,wantScreen))throw new Error();
-      return {peer,events,display};
+      const sdp=c.avatar?turn.sanitize(peer.localDescription.sdp,c.transport.relay):peer.localDescription.sdp;
+      return {peer,events,display,sdp};
     }catch(e){
       peer.close();
       // There has been no request to OpenAI. Never retry a paid opening.
@@ -342,7 +350,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   async function open(remaining){
     if(active||!member)return;
     clearSources();
-    const c=active={member,avatar:!!member.avatar,ticket:crypto.randomUUID(),audio:new Audio(),words:[],receipts:[],sources:new Set(),
+    const c=active={member,avatar:!!member.avatar,privateTranscript:true,ticket:crypto.randomUUID(),audio:new Audio(),words:[],receipts:[],sources:new Set(),
                     seen:new Set(),progress:new Map(),queue:Promise.resolve()};
     const limit=remaining<3630?" · About "+Math.floor((remaining-30)/60)+" min before sign-in expires":"";
     view(c);status("Waiting for microphone access…"+limit);
@@ -353,8 +361,13 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       c.timeout=setTimeout(()=>{if(active===c)close("Voice took too long to connect.");},25000);
       status("Connecting to "+c.member.name+"…"+limit);
       const track=mic.getAudioTracks()[0];
+      if(c.avatar)track.enabled=false;
       track.onended=()=>{if(c===active)close("Microphone disconnected.");};
-      const {peer,events,display}=await negotiate(c,track,canShareVideo());
+      if(c.avatar){
+        c.transport=turn.preparation(await api("voice",{action:"prepare",ticket:c.ticket,member:c.member.id}));
+        if(c!==active||!$("detail").open)return;
+      }
+      const {peer,events,display,sdp}=await negotiate(c,track,canShareVideo());
       if(c!==active||!$("detail").open)return;
       peer.ontrack=e=>{
         if(c!==active)return;
@@ -364,15 +377,34 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         }
         c.audio.srcObject=e.streams[0]||new MediaStream([e.track]);
         watchAudio(c);
-        c.audio.play().catch(()=>{if(c===active)$("hear").hidden=false;});
+        if(!c.avatar||c.relayQualified)c.audio.play().catch(()=>{if(c===active)$("hear").hidden=false;});
       };
       const lost=()=>{if(c.ending)finish(c);else if(c===active)close("Voice disconnected. You can call again.");};
+      const qualify=async()=>{
+        if(!c.avatar||c!==active||peer.connectionState!=="connected")return;
+        try{
+          if(!await turn.qualified(peer,c.transport.relay))throw new Error();
+          if(c!==active||peer.connectionState!=="connected")return;
+          c.relayQualified=true;
+          track.enabled=!c.muted;
+          for(const raw of c.relayPending?.splice(0)||[])message(c,raw);
+          if(c.audio.srcObject)c.audio.play().catch(()=>{if(c===active)$("hear").hidden=false;});
+          media(c);
+        }catch{lost();}
+      };
+      peer.oniceconnectionstatechange=()=>{
+        if(c.avatar&&!["connected","completed"].includes(peer.iceConnectionState)){
+          c.relayQualified=false;track.enabled=false;c.audio.pause();
+        }
+        qualify();
+      };
       peer.onconnectionstatechange=()=>{
         // ICE can be briefly disconnected during a network handoff. Keep
         // this one session and its receipts. Explicit hang-up stays immediate.
         if(peer.connectionState==="connected"){
           clearTimeout(c.disconnect);
           c.disconnect=null;
+          qualify();
         }else if(peer.connectionState==="disconnected"&&!c.disconnect){
           c.disconnect=setTimeout(lost,8000);
         }
@@ -380,16 +412,33 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         if(["closed","failed"].includes(peer.connectionState))lost();
       };
       c.events=events;
-      events.onmessage=e=>{try{message(c,e.data);}catch{lost();}};
+      events.onmessage=e=>{
+        try{
+          if(c.avatar&&!c.relayQualified&&!c.ending){
+            c.relayPending??=[];
+            if(c.relayPending.length>=32)throw new Error();
+            c.relayPending.push(e.data);
+          }else message(c,e.data);
+        }catch{lost();}
+      };
       events.onclose=events.onerror=lost;
       c.started=true;
+      if(c.avatar&&Date.now()/1000>=c.transport.expires)throw new Error();
+      if(c.avatar){
+        clearTimeout(c.timeout);
+        c.timeout=setTimeout(()=>{if(active===c)close("Voice took too long to connect.");},25000);
+      }
       const opening=api("voice",{action:"start",ticket:c.ticket,member:c.member.id,
-                                 sdp:peer.localDescription.sdp,confirm:true,demos:true,...(display?{screen:true}:{})});
+                                 sdp,confirm:true,demos:true,...(c.avatar?{relay:c.transport.proof}:{}),
+                                 ...(display?{screen:true}:{})});
       // A hangup during admission must close this ticket exactly once,
       // after Studio has had a chance to record the opening request.
       c.queue=opening.then(()=>{},()=>{});
       const res=await opening;
       if(c!==active)return;
+      // Default to private even with a missing/older server field.
+      c.privateTranscript=c.member.privateTranscript===true||res.private_transcript!==false;
+      if(c.avatar)turn.sanitize(res.sdp,c.transport.relay,false);
       await peer.setRemoteDescription({type:"answer",sdp:res.sdp});
       if(c!==active)return;
       if(display){
@@ -409,7 +458,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       c.deadline=setTimeout(expired,Math.max(0,res.expires*1000-Date.now()));
       c.watch=setInterval(()=>{
         if(Date.now()>=res.expires*1000)expired();
-        else flush(c,[],true);
+        else {qualify();flush(c,[],true);}
       },12000);
     }catch(e){
       if(active===c&&e.status===428)$("call-renew").hidden=false;
@@ -433,7 +482,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   $("mute").onclick=()=>{
     if(!active?.mic)return;
     active.muted=!active.muted;
-    for(const t of active.mic.getAudioTracks())t.enabled=!active.muted;
+    for(const t of active.mic.getAudioTracks())t.enabled=!active.muted&&(!active.avatar||active.relayQualified);
     view(active);
   };
   $("hear").onclick=()=>active?.audio.play().then(()=>{$("hear").hidden=true;}).catch(()=>status("Enable sound in this browser."));
@@ -463,7 +512,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       $("call-bar").hidden=!person;
       if(person){
         caller.setAttribute("aria-label","Call "+person.name);
-        caller.title="Private call with "+(person.avatar?"Anam":"OpenAI Live")+" · Studio saves the transcript.";
+        caller.title="Private call with "+(person.avatar?"Anam":"OpenAI Live")+
+          (person.privateTranscript?" · Private transcript stays on the agent.":" · Studio saves the transcript.");
       }
     }
   };

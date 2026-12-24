@@ -12,7 +12,7 @@ import secrets
 import time
 
 from . import agent_arrival as wire, agent_hiring as hiring, agent_inference as ai
-from . import agent_history, agent_memory, agent_model_pool as pools, client_live, client_stream
+from . import agent_history, agent_memory, agent_model_pool as pools, client_live, client_stream, agent_anam_account
 from .agent import Agent
 from .agent_store import digest, encode, text
 
@@ -128,7 +128,7 @@ def _plan(db, record, packet, now):
                                     recall=tuple(ids), check=digest(query))
 
 
-def _authorization(db, agent, cfg, record, child):
+def _authorization(db, agent, cfg, record, child, media_id=""):
     who = _seat(db, agent)
     _require(who["origin"] == cfg.origin and all(who[k] == record[k] for k in _SEAT))
     if child:
@@ -137,10 +137,16 @@ def _authorization(db, agent, cfg, record, child):
     row, keys = _source(db, agent, cfg)
     instructions = _private(db) if record["channel"] == "Studio call" else ""
     _require(not any(key in instructions for key in keys))
-    media = client_live.persona(record["member"], worker=True)
-    voice = client_live.media_id(media) if media else client_live.MODEL
-    pin = digest([who, epoch, row["generation"], voice, instructions])
-    return row, keys, pin, instructions
+    account = agent_anam_account.current(db) if media_id else None
+    media = agent_anam_account.selected(db,account,media_id) if account else None
+    _require(not media_id or account and media)
+    _require(not account or account.key not in instructions)
+    # The signed call's opaque voice ID selects only an already approved
+    # identity on this exact agent's private renderer account.
+    voice = media_id or client_live.MODEL
+    pin = digest([who, epoch, row["generation"], voice, instructions] +
+                 ([account.authority] if account else []))
+    return row, keys, pin, instructions, account, media
 
 
 def _remaining(db, row, now):
@@ -173,10 +179,16 @@ class Grant:
     _plan: agent_memory.Context | None = None
     _verified: agent_memory.Context | None = None
     _connection: client_stream.Snapshot | None = None
+    _anam: agent_anam_account.Account | None = None
+    _media_json: str = ""
 
     @property
     def media(self):
-        return client_live.persona(self._record["member"], worker=True)
+        return json.loads(self._media_json) if self._media_json else None
+
+    @property
+    def anam_account(self):
+        return self._anam
 
     @property
     def references(self):
@@ -212,11 +224,14 @@ class Grant:
             if self._connection is not None:
                 _require(client_stream.snapshot_from_db(db) == self._connection)
             call = _row(db, self.ticket)
-            row, keys, pin, _ = _authorization(db, self._agent, self._cfg, self._record, child)
+            row, keys, pin, _, account, media = _authorization(db, self._agent, self._cfg, self._record, child,
+                client_live.media_id(self.media) if self.media else "")
+            _require(account==self._anam and media==self.media)
             if self._verified:
                 _require(not dispatch and call["state"] == "open" and self._verified.current(db)
                          and self._verified.scope == agent_memory.owner(db)
-                         and not any(key in self.instructions for key in keys))
+                         and not any(key in self.instructions for key in keys)
+                         and (not account or account.key not in self.instructions))
                 # A rolling summary can replace a thought without changing
                 # the row ID or the memory settings revision.
                 for card in self._verified.cards:
@@ -300,6 +315,27 @@ class Grant:
                 WHERE actor=? AND request_id=?""", (int(time.time()) + seconds + 1, self._agent.actor,
                                                     call["request"])).rowcount)
 
+    def remember_captions(self,session,events):
+        """Retain observations from this actor's own authorized local relay."""
+        if not (self.context=="meet" or self.context=="private" and self._anam):
+            return
+        from . import agent_call_memory
+        with self._agent.store(write=True) as db:
+            who=_seat(db,self._agent)
+            if (not all(who[k]==self._record[k] for k in _SEAT)
+                    or db.execute("SELECT paused FROM person").fetchone()[0]):
+                return
+            # Terminal receipts may precede a queued local caption batch;
+            # nothing here grants a new provider/tool call or another audience.
+            try:
+                row,keys=_source(db,self._agent,self._cfg)
+            except ValueError:
+                keys=(self.api_key,)
+            account=agent_anam_account.current(db)
+            render_keys=tuple(a.key for a in (self._anam,account) if a)
+            agent_call_memory.remember(db,self._record,session,events,now=int(time.time()),
+                                       keys=(*keys,self.api_key,*render_keys))
+
     def settle(self, usage, *, final):
         """The original provider may settle after revocation, without re-arming the grant."""
         with self._agent.store(write=True) as db:
@@ -343,6 +379,15 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
              and re.fullmatch(r"[0-9a-f]{64}", record["nonce"])
              and re.fullmatch(r"[0-9a-f]{64}", record["content"]))
     record = record.copy()
+    media_id = ""
+    if packet is not None:
+        _require(record["content"]==digest(packet))
+        try:
+            if packet["session"]["model"]=="anam":
+                media_id=packet["session"]["audio"]["output"]["voice"]
+                _require(isinstance(media_id,str) and re.fullmatch(r"anam-[a-f0-9]{64}",media_id))
+        except (KeyError,TypeError):
+            raise ValueError(_DENIED) from None
     slot, connection = cfg.parent, None
     if binding is not None:
         name, connection = binding
@@ -362,7 +407,7 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
             # A socket for one placement cannot start another slot's call.
             # Recheck the original epoch under the reservation lock.
             _require(name == slot and client_stream.snapshot_from_db(db) == connection)
-        row, keys, pin, instructions = _authorization(db, agent, cfg, record, agent is not parent)
+        row, keys, pin, instructions, account, media = _authorization(db, agent, cfg, record, agent is not parent,media_id)
         now = int(time.time())
         _require(now < record["expires"] <= now + client_live.LENGTH)
         pools.install(db)
@@ -383,11 +428,18 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
         db.execute("""INSERT INTO agent_live_calls(ticket,request,binding,seat,approval,channel,
                        model,expires,state) VALUES(?,?,?,?,?,?,?,?,'ready')""",
                    (ticket, request, digest(record), digest(_seat(db, agent)), pin, channel,
-                    (client_live.media_id(media) if (media:=client_live.persona(record["member"],worker=True))
-                     else client_live.MODEL), record["expires"]))
+                    media_id or client_live.MODEL, record["expires"]))
+        if account and channel=="Studio call":
+            from . import agent_call_memory
+            history=agent_call_memory.context(db,record,keys=(*keys,account.key),
+                budget=client_live.MAX_BACKGROUND-len(instructions.encode())-1)
+            if history:
+                # Snapshot earlier local call context once. Captions from
+                # this call cannot mutate its durable authorization pin.
+                instructions=(instructions+"\n"+history).strip()
     return Grant(key, row["route"].partition(":")[2], instructions,
                  "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record, plan,
-                 _connection=connection)
+                 _connection=connection,_anam=account,_media_json=encode(media) if media else "")
 
 
 def _record(db, actor, call, now, *, refused=False):

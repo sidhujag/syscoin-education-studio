@@ -242,16 +242,18 @@ class Visits(Workspace):
         with self.t.db() as db:
             return org_attendance.view(db, voice.ACTOR, self.t.now)
 
-    def test_speech_only_from_this_call_and_only_under_history_permissions(self):
+    def test_current_meet_has_no_studio_speech_even_under_history_permissions(self):
         t = self.t
         self.live()
         self.client.preferences(self.app, subscribed=True)
         t.now += 3
         text = "The sample size is twenty."
-        cloud_voice.process(t.service, self.invite.ticket, dict(seconds=2, lines=[voice.line(text)]), meeting=True)
-        item, = agent_arrival.call(t.agent, "history", agent_history.selector(), t.exchange)["result"]["speech"]
-        view = self.call("my_visit")["meet"]
-        self.assertEqual(view["speech"], [dict(ref=item["ref"], at=item["at"])])
+        receipt=cloud_voice.process(t.service,self.invite.ticket,dict(seconds=2,lines=[voice.line(text)]),meeting=True)
+        self.assertEqual(receipt["saved"],0)
+        history=agent_arrival.call(t.agent,"history",agent_history.selector(),t.exchange)["result"]
+        self.assertNotIn(text,str(history))
+        view=self.call("my_visit")["meet"]
+        self.assertEqual(view["speech"],[])
         self.assertEqual(view["actions"], ["leave"])
         for private in (text, self.invite.ticket, self.invite.address, "bot_synthetic", "synthetic_live"):
             self.assertNotIn(private, str([view, self.client.results(self.app)]))
@@ -305,8 +307,9 @@ class Visits(Workspace):
         t = self.t
         ref = self.live()
         t.now += 2
-        cloud_voice.process(t.service, self.invite.ticket, dict(lines=[voice.line("Earlier visit.")]), meeting=True)
-        self.assertTrue(self.call("my_visit")["meet"]["speech"])
+        receipt=cloud_voice.process(t.service,self.invite.ticket,dict(lines=[voice.line("Earlier visit.")]),meeting=True)
+        self.assertEqual(receipt["saved"],0)
+        self.assertEqual(self.call("my_visit")["meet"]["speech"],[])
         key, tool, args = uuid4().hex, self.listed()["leave"], dict(reference=ref)
         with patch.object(org_app_results, "_receipt", side_effect=RuntimeError("rollback")):
             with self.assertRaisesRegex(RuntimeError, "rollback"):

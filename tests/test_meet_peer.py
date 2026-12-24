@@ -1,4 +1,4 @@
-"""Only persisted, played speech may substitute for echo-suppressed Meet audio."""
+"""Only currently authorized, actually played speech can transiently reach admitted peers."""
 import asyncio
 from base64 import b64encode
 from collections import deque
@@ -71,12 +71,14 @@ class Parting(IsolatedAsyncioTestCase):
                     test.closing.set()
 
         def save(batch):
-            self.batches.append(batch)
-            if before_commit and batch["lines"]:
+            self.assertNotIn("lines",batch)
+            self.batches.append(dict(batch))
+            if before_commit and batch.get("seconds")==4:
                 before_commit()
-            result = dict(saved=len(batch["lines"]),events=[],leaving=bool(batch["tools"]))
-            if receipt and batch["lines"]:
-                result.update(receipt)
+            result=dict(saved=0,events=[],leaving=bool(batch["tools"]))
+            # The actual server returns authorization/cutoff metadata only;
+            # stale or revoked receipts deliberately omit it.
+            result.update({"relay_until":86400000} if receipt is None else receipt)
             return result
 
         async with asyncio.timeout(3):
@@ -93,6 +95,7 @@ class Parting(IsolatedAsyncioTestCase):
         self.assertNotIn("a",self.floor.admitted)
         self.assertTrue(self.confirmed.is_set())
         self.assertEqual([b["seconds"] for b in self.batches if b.get("terminal")],[6])
+        self.assertTrue(all("lines" not in b for b in self.batches))
 
     async def test_long_final_fee_reaches_the_peer_after_leave(self):
         text=("Before I sign off, please tell the Pali team that the fee shown in the old screenshot "
@@ -149,10 +152,10 @@ class Parting(IsolatedAsyncioTestCase):
         self.assertEqual(self.signals,["session.close"])
         self.assertEqual(sum(len(b["tools"]) for b in self.batches),1)
 
-    async def test_remote_close_uses_exact_saved_positions(self):
+    async def test_remote_close_uses_exact_validated_caption_cutoff(self):
         async def events(_):
             yield audio(100)
-            yield words(100,"Filtered")
+            yield words(100,"Filtered\x00text")
             yield words(500,"Private input",source="input")
             yield audio(1100)
             yield words(1100,"Keep this")
@@ -160,10 +163,10 @@ class Parting(IsolatedAsyncioTestCase):
             yield words(2400,"After the cutoff")
             yield CLOSED
 
-        await self.relay(events,receipt=dict(saved=2,accepted=[1,2]))
+        await self.relay(events,receipt=dict(relay_until=1300))
         self.assertEqual(self.captions(self.peer),["Keep this"])
 
-    async def test_partial_save_without_positions_cannot_identify_safe_line(self):
+    async def test_missing_authorized_cutoff_cannot_share_played_lines(self):
         async def events(_):
             yield audio(100)
             yield words(100,"Earlier")
@@ -173,6 +176,35 @@ class Parting(IsolatedAsyncioTestCase):
 
         await self.relay(events,receipt=dict(saved=1))
         self.assertFalse(self.peer)
+
+    async def test_revoked_receipt_cannot_share_played_words(self):
+        async def events(_):
+            yield audio(100)
+            yield words(100,"No longer authorized")
+            yield CLOSED
+        await self.relay(events,receipt=dict(leaving=True))
+        self.assertFalse(self.peer)
+
+    def test_actual_self_leave_has_cutoff_but_subsequent_stale_batch_has_none(self):
+        from tests.test_private_meet import Privacy
+        from studio import cloud_voice, org_spoken, org_store
+        from unittest.mock import patch
+        fixture=Privacy()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        speech=dict(id="last",role="assistant",text="Last already played words",**{"from":10,"to":20})
+        with patch.object(org_spoken,"write",side_effect=AssertionError("No central transcript")):
+            result=cloud_voice.process(fixture.service,fixture.ticket,
+                        {"lines":[speech],"tools":[{"name":"leave_call","call_id":"self-leave","arguments":"{}"}]},
+                        meeting=True)
+            self.assertTrue(result["leaving"])
+            self.assertEqual(result["saved"],0)
+            self.assertGreaterEqual(result["relay_until"],speech["to"])
+            late=cloud_voice.process(fixture.service,fixture.ticket,{"lines":[speech],"seconds":1},meeting=True)
+            self.assertTrue(late["leaving"])
+            self.assertNotIn("relay_until",late)
+        with org_store.database(fixture.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
 
     async def test_eof_accepts_delayed_caption_for_played_audio_only(self):
         async def events(_):
@@ -230,7 +262,7 @@ class Parting(IsolatedAsyncioTestCase):
             self.assertTrue(release.wait(2))
         async def events(_):
             yield audio(1200)
-            yield words(1200,"Already spoken")
+            yield words(1200,"Already spoken.")
             yield Event(type="session.usage.updated",usage=Event(seconds=4))
             await entered.wait()
             self.late = self.join("late")
@@ -241,7 +273,7 @@ class Parting(IsolatedAsyncioTestCase):
             yield CLOSED
 
         await self.relay(events,before_commit=pause)
-        self.assertEqual(self.captions(self.peer),["Already spoken"])
+        self.assertEqual(self.captions(self.peer),["Already spoken."])
         self.assertFalse(self.late)
 
     async def test_suppressed_output_cannot_create_a_caption(self):
@@ -276,7 +308,7 @@ class Parting(IsolatedAsyncioTestCase):
         self.assertTrue(self.notes.empty())
         self.assertFalse(self.peer)
         self.assertFalse(self.frames)
-        self.assertFalse(any(batch["lines"] for batch in self.batches))
+        self.assertTrue(all("lines" not in batch for batch in self.batches))
 
     async def test_untimed_tail_without_enough_audio_cannot_be_shared_on_close(self):
         async def events(_):

@@ -11,7 +11,7 @@ import json
 import os
 import time
 
-from . import agent_anam, client_live
+from . import agent_anam, client_live, client_turn
 
 
 def _track(kind, limit):
@@ -35,27 +35,68 @@ def _track(kind, limit):
 
 
 def _ice():
-    from aiortc import RTCConfiguration, RTCIceServer
-    servers = []
-    if raw := os.environ.get("ANAM_TURN"):
-        entry = json.loads(raw)
-        if (set(entry) != {"urls", "username", "credential"} or not all(
-                isinstance(v,str) and v for v in entry.values()) or not entry["urls"].startswith(("turn:", "turns:"))):
-            raise ValueError("Check the private call relay.")
-        servers.append(RTCIceServer(**entry))
-    return RTCConfiguration(iceServers=servers)
+    from aiortc import RTCConfiguration, RTCIceServer, RTCIceTransportPolicy, RTCBundlePolicy
+    relay,ice=client_turn.worker_config(os.environ.get("ANAM_TURN"))
+    return relay,RTCConfiguration(iceServers=[RTCIceServer(**ice)],
+        iceTransportPolicy=RTCIceTransportPolicy.RELAY,bundlePolicy=RTCBundlePolicy.MAX_BUNDLE)
+
+
+def _transports(pc):
+    result={t.receiver.transport.transport for t in pc.getTransceivers()}
+    if pc.sctp:
+        result.add(pc.sctp.transport.transport)
+    if not result:
+        raise ValueError("No private media transport.")
+    return result
 
 
 class Peer:
     def __init__(self):
-        from aiortc import RTCPeerConnection
-        self.pc = RTCPeerConnection(_ice())
+        self.pc=self._connection()
         self.sound, self.picture = _track("audio", 10), _track("video", 1)
         self.channel = self.source = None
         self.stopped, self.connected = asyncio.Event(), asyncio.Event()
         self.inbox = asyncio.Queue(maxsize=32)
         self.sharing = False
         self.frame = self.last = None
+
+    def _connection(self):
+        from aiortc import RTCPeerConnection
+        self.relay,config=_ice()
+        return RTCPeerConnection(config)
+
+    def _remote(self,offer):
+        remote,self.endpoints=client_turn.sanitize(offer,self.relay,strip=False)
+        return remote
+
+    def _guard(self):
+        # aiortc 1.18 / aioice 0.15.1 can otherwise learn a new peer-reflexive
+        # address from a valid ICE request. Restrict even authenticated
+        # incoming checks to the signed offer before any transport gathers.
+        for t in _transports(self.pc):
+            connection=t._connection
+            original=connection.request_received
+            def check(message,addr,protocol,original=original):
+                if addr in self.endpoints and protocol.local_candidate.type=="relay":
+                    return original(message,addr,protocol)
+            connection.request_received=check
+
+    def _answer(self):
+        clean,_=client_turn.sanitize(self.pc.localDescription.sdp,self.relay)
+        return clean
+
+    def qualified(self):
+        # Check actual nominated pairs, not the sanitized signaling alone.
+        for transport in _transports(self.pc):
+            selected=[p for p in transport._connection.get_statistics() if p.selected]
+            if transport.state!="completed" or not selected:
+                return False
+            for pair in selected:
+                local,remote=pair.local_candidate,pair.remote_candidate
+                if not (local.type==remote.type=="relay" and self.relay.address(local.host,local.port)
+                        and (remote.host,remote.port) in self.endpoints):
+                    return False
+        return True
 
     async def prepare(self, offer):
         from aiortc import RTCSessionDescription
@@ -64,7 +105,8 @@ class Peer:
 
         @self.pc.on("connectionstatechange")
         def state():
-            if self.pc.connectionState in ("failed", "closed"):
+            if self.pc.connectionState in ("failed", "closed") or (
+                    self.connected.is_set() and self.pc.connectionState=="connected" and not self.qualified()):
                 self.stopped.set()
 
         @self.pc.on("datachannel")
@@ -83,16 +125,13 @@ class Peer:
                 self.inbox.put_nowait(raw)
             self.connected.set()
 
-        # Do not initiate checks against addresses in an offer. The browser
-        # starts the ICE exchange against this answer (including a TURN relay
-        # on a private network). Do not pass candidate hostnames to DNS.
-        remote = "\r\n".join(line for line in offer.splitlines()
-            if not line.startswith(("a=candidate:", "a=end-of-candidates"))) + "\r\n"
-        await self.pc.setRemoteDescription(RTCSessionDescription(type="offer", sdp=remote))
+        remote=self._remote(offer)
+        await self.pc.setRemoteDescription(RTCSessionDescription(type="offer",sdp=remote))
         self.pc.addTrack(self.sound)
         self.pc.addTrack(self.picture)
+        self._guard()
         await self.pc.setLocalDescription(await self.pc.createAnswer())
-        return self.pc.localDescription.sdp
+        return self._answer()
 
     def audio(self, pcm, when):
         from av import AudioFrame
@@ -143,16 +182,23 @@ class Peer:
 
     async def run(self, live, relay):
         from aiortc.mediastreams import MediaStreamError
+        # No model reply, microphone, screen or call instructions cross an
+        # unqualified media route. Direct/unknown nominated pair fails closed.
+        await asyncio.wait_for(self.connected.wait(),18)
+        if self.stopped.is_set() or not self.qualified():
+            raise ValueError("Private media relay not established.")
 
         async def listen(track):
             async def frames():
                 while True:
                     yield await track.recv()
             async for data,_ in agent_anam.pcm(frames()):
+                if not self.qualified():
+                    self.stopped.set()
+                    return
                 await live.input(data)
 
         async def session():
-            await asyncio.wait_for(self.connected.wait(), 18)
             await self.send(dict(type="session.started",session=dict(id=relay.session)))
             live.answer()
             await relay.pump(self.receive)

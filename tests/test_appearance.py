@@ -54,7 +54,8 @@ class MemoryAssets:
 
 class Appearance(TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ,{"STUDIO_CANONICAL_APPEARANCE":"1","STUDIO_APPEARANCE_MEDIA":""}))
+        self.enterContext(patch.dict(os.environ,{"STUDIO_CANONICAL_APPEARANCE":"1","STUDIO_SHARED_VOICE":"1",
+                                                 "STUDIO_LIVE_OPERATOR":"","STUDIO_APPEARANCE_MEDIA":""}))
         self.assets=MemoryAssets()
         self.enterContext(patch.object(cloud_appearance,"Assets",return_value=self.assets))
         self.team=team=test_peer_placement.Placement()
@@ -75,6 +76,51 @@ class Appearance(TestCase):
     def approve(self, candidate):
         self.assertEqual(self.aster.read(candidate,application=self.application),self.assets.read(candidate["asset"]))
         return self.aster.review(candidate,application=self.application,decision="accept")
+
+    def declare(self,*,policy=None,inventory=()):
+        previous=self.client._call("render-policy")["revision"]
+        return self.client._call("render-policy",previous=previous,policy=policy,inventory=list(inventory))
+
+    def worker_ready(self,candidate,media):
+        # Test the signed server boundary independently of a local provider.
+        return self.client._call("ready",revision=candidate["revision"],media_id=client_live.media_id(media))
+
+    def worker_voice(self):
+        self.assertTrue(agent_arrival.voice(self.staff,self.team.exchange,enabled=True,worker=True)["enabled"])
+
+    def test_target_owned_renderer_policy_is_discovered_not_centrally_configured(self):
+        self.place()
+        grant=dict(id="same-local-name",operator=agent_arrival.public_key(self.staff),
+                   organization="own-organization",voices=["voice"],models=["cara-4.1-express"],
+                   scope="worker",limit=3,expires=self.team.now+600)
+        self.worker_voice()
+        with self.assertRaises(PermissionError):
+            self.aster._call("render-policy",self.application,previous=0,policy=grant,inventory=[])
+        with self.assertRaises(ValueError):
+            self.declare(policy=dict(grant,operator=agent_arrival.public_key(self.team.agent)))
+        with self.assertRaises(ValueError):
+            self.declare(policy=dict(grant,key="not-allowed"))
+        policy=self.declare(policy=grant)
+        self.assertEqual(policy["policy_revision"],1)
+        self.assertEqual(self.declare(policy=grant),policy)
+        candidate=self.client.propose(self.first,rights="synthetic",previous=0)
+        offered=next(r for r in self.aster.opportunities() if r["application"]==self.application)
+        choice,=offered["render_options"]
+        self.assertEqual(choice["operator"],grant["operator"])
+        self.assertEqual(choice["capability_revision"],1)
+        self.assertEqual(self.aster.review(candidate,application=self.application,decision="accept",renderer=choice)["state"],"accepted")
+        self.declare(policy=grant,inventory=[dict(avatar_id="other",voice_id="other",
+                             appearance_revision="1",appearance_digest=candidate["sha256"])])
+        self.assertEqual(self.client._call("render-policy")["policy_revision"],1)
+        with self.assertRaises(PermissionError):
+            self.aster._call("render-next",self.application,revision=1)
+        self.declare()  # Withdraw and restore before dispatch: never inherit stale creation authority.
+        self.assertEqual(self.client._call("render-next",revision=1)["action"],"hold")
+        self.declare(policy=grant)
+        self.assertEqual(self.client._call("render-policy")["policy_revision"],3)
+        self.assertEqual(self.client._call("render-next",revision=1)["action"],"hold")
+        with self.team.db() as db:
+            self.assertEqual(db.execute("SELECT sum(charged) FROM org_arrival_render_jobs").fetchone()[0],0)
 
     def test_own_canonical_probe_never_supersedes_a_signed_mutation(self):
         self.place()
@@ -239,7 +285,10 @@ class Appearance(TestCase):
         candidate=self.client.propose(self.first,rights="self",previous=0,media=pair)
         self.assertEqual(self.approve(candidate)["state"],"accepted")
         approved=dict(pair,appearance_digest=candidate["sha256"],appearance_revision="1")
-        with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA=json.dumps({member+":1":approved})):
+        self.worker_voice()
+        self.declare(inventory=[approved])
+        self.worker_ready(candidate,approved)
+        with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA=""):
             self.assertEqual(self.aster.activate(candidate,application=self.application)["state"],"active")
             with self.team.db() as db:
                 before=org_appearance.binding(db,member)
@@ -265,7 +314,10 @@ class Appearance(TestCase):
             self.assertIsNone(org_appearance.persona(db,member))
             original=org_appearance.binding(db,member)
         approved=dict(pair,appearance_digest=chosen["sha256"],appearance_revision="1")
-        with patch.dict(os.environ,{"STUDIO_APPEARANCE_MEDIA":json.dumps({member+":1":approved})}):
+        self.worker_voice()
+        self.declare(inventory=[approved])
+        self.worker_ready(chosen,approved)
+        with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA=""):
             self.assertEqual(self.aster.activate(chosen,application=self.application)["state"],"active")
             with self.team.db() as db:
                 self.assertEqual(org_appearance.persona(db,member),approved)
@@ -276,7 +328,9 @@ class Appearance(TestCase):
                 self.assertEqual(org_appearance.persona(db,member),approved)
                 self.assertEqual(org_portraits.current(db,member),"a"+chosen["asset"])
             approved2=dict(second["media"],appearance_digest=second["sha256"],appearance_revision="2")
-            with patch.dict(os.environ,{"STUDIO_APPEARANCE_MEDIA":json.dumps({member+":1":approved,member+":2":approved2})}):
+            self.declare(inventory=[approved,approved2])
+            self.worker_ready(second,approved2)
+            with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA=""):
                 self.assertEqual(self.aster.activate(second,application=self.application)["state"],"active")
                 with self.team.db() as db:
                     self.assertEqual(org_appearance.persona(db,member),approved2)
@@ -413,8 +467,10 @@ class Appearance(TestCase):
         (path.parent/"face.png").write_bytes(self.first)
         pair={"avatar_id":"saved-face","voice_id":"saved-voice"}
         path.write_text(json.dumps([dict(file="face.png",sha256=image.check(self.first),rights="licensed",media=pair)]))
-        self.enterContext(patch.dict(os.environ,{"AGENT_APPEARANCE_CATALOG":str(path),
-            "STUDIO_APPEARANCE_MEDIA":json.dumps({member+":1":dict(pair,appearance_digest=image.check(self.first),appearance_revision="1")})}))
+        approved=dict(pair,appearance_digest=image.check(self.first),appearance_revision="1")
+        self.worker_voice()
+        self.declare(inventory=[approved])
+        self.enterContext(patch.dict(os.environ,{"AGENT_APPEARANCE_CATALOG":str(path)}))
         placement=self.model()
         def choose(route,prompt,**kwargs):
             body=json.loads(prompt)
@@ -426,6 +482,10 @@ class Appearance(TestCase):
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
             model.assert_called_once()
+        chosen=self.client.status()["candidate"]
+        self.assertEqual(chosen["state"],"accepted")
+        self.worker_ready(chosen,approved)
+        self.assertEqual(self.aster.activate(chosen,application=self.application)["state"],"active")
         self.assertEqual(self.client.status()["canonical"]["media"],pair)
 
 
@@ -774,22 +834,22 @@ class Appearance(TestCase):
 
     def test_worker_voice_requires_signed_exact_local_readiness(self):
         member=self.place()
-        with self.team.db() as db:
-            db.execute("""CREATE TABLE org_voice_grants(applicant INTEGER PRIMARY KEY,revision INTEGER,seat TEXT)""")
-            db.execute("INSERT INTO org_voice_grants VALUES(?,1,'worker:fixture')",(self.application,))
+        self.worker_voice()
         pair={"avatar_id":"face","voice_id":"voice"}
         candidate=self.client.propose(self.first,rights="synthetic",previous=0,media=pair)
         approved=dict(pair,appearance_digest=candidate["sha256"],appearance_revision="1")
-        with patch.dict(os.environ,{"STUDIO_APPEARANCE_MEDIA":json.dumps({member+":1":approved}),"AGENT_ANAM":""}):
-            self.assertEqual(self.approve(candidate)["state"],"accepted")
-            self.assertRaises(ValueError,self.client.ready,candidate)
-            with patch.dict(os.environ,{"AGENT_ANAM":json.dumps({member:approved})}):
-                self.assertTrue(self.client.ready(candidate)["ready"])
-                with self.team.db() as db:
-                    db.execute("UPDATE org_voice_grants SET revision=2 WHERE applicant=?",(self.application,))
-                self.assertEqual(self.aster.activate(candidate,application=self.application)["state"],"accepted")
-                self.assertTrue(self.client.ready(candidate)["ready"])
-                self.assertEqual(self.aster.activate(candidate,application=self.application)["state"],"active")
+        self.declare(inventory=[approved])
+        self.assertEqual(self.approve(candidate)["state"],"accepted")
+        with self.assertRaises(ValueError):
+            self.worker_ready(candidate,dict(approved,voice_id="wrong"))
+        self.assertTrue(self.worker_ready(candidate,approved)["ready"])
+        self.assertTrue(self.client.status()["candidate"]["worker_ready"])
+        self.assertFalse(agent_arrival.voice(self.staff,self.team.exchange,enabled=False)["enabled"])
+        self.worker_voice()
+        self.assertFalse(self.client.status()["candidate"]["worker_ready"])
+        self.assertEqual(self.aster.activate(candidate,application=self.application)["state"],"accepted")
+        self.assertTrue(self.worker_ready(candidate,approved)["ready"])
+        self.assertEqual(self.aster.activate(candidate,application=self.application)["state"],"active")
 
     def test_model_defer_and_lost_signed_confirmation_do_not_repeat_inference(self):
         from studio import agent_models
@@ -838,7 +898,10 @@ class Appearance(TestCase):
         pair={"avatar_id":"face","voice_id":"voice"}
         candidate=self.client.propose(self.first,rights="synthetic",previous=0,media=pair)
         approved=dict(pair,appearance_digest=candidate["sha256"],appearance_revision="1")
-        with patch.dict(os.environ,{"STUDIO_APPEARANCE_MEDIA":json.dumps({member+":1":approved})}):
+        self.worker_voice()
+        self.declare(inventory=[approved])
+        self.worker_ready(candidate,approved)
+        with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA=""):
             self.assertEqual(self.approve(candidate)["state"],"active")
             with self.team.db() as db:
                 org_spoken.install(db)
@@ -848,8 +911,14 @@ class Appearance(TestCase):
                     (member,who["sector"],self.team.now-3,self.team.now+60,self.team.now-1))
                 org_appearance.bind_call(db,1,member)
                 self.assertTrue(org_appearance.call_current(db,db.execute("SELECT * FROM org_calls WHERE id=1").fetchone()))
-        # Removing the operator approval does not change the roster, and does
-        # not substitute a different provider. Existing call yields receipts only.
+        # Adding a future pair must not interrupt this call. Removing or
+        # restoring the actual pair cannot inherit the old ready receipt.
+        self.declare(inventory=[approved,dict(approved,avatar_id="future",appearance_revision="2")])
+        with self.team.db() as db:
+            self.assertTrue(org_appearance.call_current(db,db.execute("SELECT * FROM org_calls WHERE id=1").fetchone()))
+        self.declare()
+        self.declare(inventory=[approved])
+        # Existing call yields receipts only even if the same pair returns.
         self.team.service.vault=SimpleNamespace(metadata=lambda:{"revision":1})
         with self.team.db() as db:
             self.assertRaises(ValueError,org_appearance.require_renderer,db,member)

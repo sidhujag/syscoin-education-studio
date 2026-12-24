@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {preparation,sanitize,qualified} from "../portal/turn.js";
+const relay={urls:"turn:8.8.8.8:3478?transport=udp",ip:"8.8.8.8",first:50000,last:50015};
+const raw=["v=0","o=- 123 1 IN IP4 192.168.0.1","s=-","t=0 0","a=group:BUNDLE 0 1 2",
+ "m=audio 50000 UDP/TLS/RTP/SAVPF 111","c=IN IP4 8.8.8.8","a=rtcp:2255 IN IP4 10.0.0.10",
+ "a=candidate:1 1 udp 100 10.0.0.10 23456 typ host",
+ "a=candidate:2 1 udp 100 8.8.8.8 50000 typ relay raddr 10.0.0.10 rport 2233",
+ "a=mid:0","a=end-of-candidates","m=video 9 UDP/TLS/RTP/SAVPF 96","c=IN IP4 0.0.0.0","a=mid:1",
+ "a=recvonly","a=rtpmap:96 H264/90000","m=application 9 UDP/DTLS/SCTP webrtc-datachannel","c=IN IP4 0.0.0.0","a=mid:2",""].join("\r\n");
+test("relay-only offer and answer scrub related and direct IP metadata",()=>{
+ const clean=sanitize(raw,relay);
+ assert(!/192\.168|10\.0\.0\.10|raddr|rport|typ host|a=rtcp:/.test(clean));
+ assert.equal(sanitize(clean,relay,false),clean);
+ for(const bad of [raw,clean.replace("8.8.8.8","1.1.1.1"),clean.replace("50000","50016"),
+                   clean.replace(" udp "," tcp "),clean.replace(" typ relay"," typ srflx"),
+                   clean.replace("a=candidate:","a=CANDIDATE:"),clean.replace("BUNDLE 0 1 2","BUNDLE 2 1 0")])
+   assert.throws(()=>sanitize(bad,relay,false));
+});
+test("preparation needs fresh credential and exact relay, qualification requires actual selected relay pair",async()=>{
+ const ice={urls:relay.urls,username:"test",credential:"synthetic"};
+ const value={relay,ice,proof:"a".repeat(64),expires:Math.ceil(Date.now()/1000)+60};
+ assert.equal(preparation(value).proof,value.proof);
+ assert.throws(()=>preparation({...value,expires:1}));
+ assert.throws(()=>preparation({...value,ice:{...ice,urls:"stun:8.8.8.8"}}));
+ const rows=new Map([
+  ["t",{type:"transport",selectedCandidatePairId:"p"}],
+  ["p",{state:"succeeded",localCandidateId:"l",remoteCandidateId:"r"}],
+  ["l",{candidateType:"relay",address:relay.ip,port:50000}],
+  ["r",{candidateType:"relay",address:relay.ip,port:50001}]
+ ]);
+ const peer={getStats:async()=>rows};
+ assert(await qualified(peer,relay));
+ rows.get("r").candidateType="prflx";assert.equal(await qualified(peer,relay),false);
+ rows.get("r").candidateType="relay";rows.get("r").port=1234;assert.equal(await qualified(peer,relay),false);
+ rows.delete("t");assert.equal(await qualified(peer,relay),false);
+});
+
+test("browser may gather canonical UDP and TCP controls only on one approved relay",()=>{
+ const urls=[relay.urls,relay.urls.replace("=udp","=tcp")];
+ const both={...relay,urls};
+ const ice={urls:[...urls],username:"test",credential:"synthetic"};
+ const value={relay:both,ice,proof:"a".repeat(64),expires:Math.ceil(Date.now()/1000)+60};
+ assert.deepEqual(preparation(value).ice.urls,urls);
+ const clean=sanitize(raw,both);
+ assert.equal(sanitize(clean,both,false),clean);
+ for(const bad of [[...urls].reverse(),[urls[0]],[urls[0],urls[0]],[...urls,urls[0]],
+   [urls[0],urls[1].replace("8.8.8.8","1.1.1.1")],[urls[0],urls[1].replace("3478","3479")],
+   [urls[0],"stun:8.8.8.8:3478"],[undefined,urls[1]]]){
+   assert.throws(()=>preparation({...value,relay:{...both,urls:bad},ice:{...ice,urls:bad}}));
+ }
+ assert.throws(()=>preparation({...value,ice:{...ice,urls:urls[0]}}));
+ assert.throws(()=>preparation({...value,ice:{...ice,urls:[...urls].reverse()}}));
+});

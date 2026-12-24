@@ -212,8 +212,9 @@ def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment=""
         if action != "deliver" and agent_history.topic(action, data):
             data, intent = agent_history.verify_intent(signed)
         return handler(db, now, row, action, data, intent=intent, vector=vector)
-    if action in ("poll", "post", "deliver"):
-        # Mail owns durable event IDs and rechecks withdrawn sources on retry.
+    if action in ("poll", "post", "deliver", "events"):
+        # Recheck current visibility on every replay; never cache an event page.
+        # Mail also owns durable event IDs and rechecks withdrawn sources on retry.
         return handler(db, now, row, action, data)
     checksum = digest(data)
     operation = identifier(data["operation"]) if "operation" in data else checksum

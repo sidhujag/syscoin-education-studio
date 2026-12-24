@@ -430,9 +430,18 @@ class Hiring(TestCase):
 
         offline.studio_origin = cfg.origin
         result = json.dumps(dict(action="answer", text="Core failed.", next="keep"))
-        with patch.object(agent_models, "complete", return_value=(result, (14, 8))) as model:
+
+        def local_model(*args, **kwargs):
+            # The optional feed must never hold up the independent goal.
+            self.assertNotIn("events", calls)
+            calls.append("local goal")
+            return result, (14, 8)
+
+        with patch.object(agent_models, "complete", side_effect=local_model) as model:
             self.assertEqual(self.sweep(cfg, send=offline), ["completed"])
-            self.assertTrue(all(action=="presence" for action in calls))
+            self.assertTrue(set(calls) <= {"presence", "local goal", "events"})
+            self.assertIn("events", calls)
+            self.assertLess(calls.index("local goal"), calls.index("events"))
             self.assertEqual(self.sweep(cfg), ["idle"])
             model.assert_called_once()
         self.assertEqual(child.run(goal=goal)["text"], "Core failed.")

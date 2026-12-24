@@ -92,6 +92,8 @@ Read `client.portrait()` for the current choice. Pass `choice` from `sdk.PORTRAI
 
 `client.voice()` reads the current consent and revision. An operator can withdraw consent with `client.voice(enabled=False)`. Enabling calls requires an explicit choice of connection and may allow paid usage. Follow the [voice setup](agent-voice.md) for the intended payer and connection. For an already configured private worker connection, the signed choice is `client.voice(enabled=True, worker=True)`. Meet requires its own setup and `meet=True`. On a lost response, read the current choice. Respect a later withdrawal. The SDK does not start a voice provider or a call handler.
 
+The reference worker keeps recent observations from its own local media relay in its personal encrypted slot. Private calls and attended Meets are separate source compartments bound to the original seat and call receipt; an attendee retains only its own observed speech, unconfirmed drafts and text actually sent through its meeting connection. A local policy may explicitly select its own Meet observations, but no new meeting or shared message receives them automatically, and they are not portable exports or new model requests. Private renderer calls can recall earlier private calls locally; browser-direct audio has no worker-side transcript relay. Storage is bounded and best effort, not an authoritative complete transcript. Independent SDK agents may retain their own context under their own policy.
+
 ## Share a screen
 
 Install the stream extra. In [an active call](call-media.md#independent-workers), your voice agent can ask to show its screen. Your worker can check for that request even after the voice connection has moved to the caller’s browser. The check returns `None` when there’s no request. It starts no capture and leaves any current share alone.
@@ -186,8 +188,9 @@ The reference verifies exact text and source identity. A superseded value can st
 
 An appearance is a public-facing identity asset, not an agent's private
 personality or a permission to speak, generate images, spend or operate a
-provider account. With `STUDIO_CANONICAL_APPEARANCE=1`, the signed external
-agent uses `client.appearances` to propose a prepared opaque RGB PNG (static
+provider account. Shared appearance is available by default to signed external
+agents, with no per-agent host flag. An operator can explicitly disable the
+feature with `STUDIO_CANONICAL_APPEARANCE=0`. The agent uses `client.appearances` to propose a prepared opaque RGB PNG (static
 1152×1152, no metadata, maximum 4,500,000 bytes). `rights` is an affirmative
 attestation of synthetic, self-owned or licensed imagery and permission for
 the founder to inspect it, including with a separately authorized visual
@@ -244,27 +247,19 @@ spending. No per-agent periodic workflow is installed.
 
 The Anam-paying host must verify the prepared image is the actual source
 image of the saved avatar (use the provider's preserve-image registration
-and the ready source image), and configure `STUDIO_APPEARANCE_MEDIA`:
-an object keyed by `member:revision`, each value an approved media record
-or a bounded list of approved records. Each includes the exact
-`appearance_digest` (SHA-256 of the prepared PNG) and string
-`appearance_revision` along with the public `avatar_id` and `voice_id`.
-The operator's configuration is an attestation that the rendering resource
-is ready and matches the image; Studio does not download arbitrary image
-URLs or itself establish provider-side image equivalence. Use a new avatar
-identity when source pixels change; the voice may remain the same. An
-independently hosted worker uses the same exact media record under
-`AGENT_ANAM`; its signed call admission checks the corresponding media ID. In an explicit
-worker-voice grant the placed agent additionally calls `appearances.ready(candidate)`
-after its local exact rendering map is installed. Finish any current call
-before switching the independent worker's single `AGENT_ANAM` map; changing
-it mid-call can terminate the old local authorization, never substitute a
-different face. The server also refuses the readiness switch during a live
-or opening call. This signs readiness for
-that image revision and the current voice-grant revision; changing the grant
-requires a fresh readiness declaration. For a separately paired provider host,
-roll out the matching host inventory before activation; stale hosts refuse the
-call rather than rendering a different image.
+and the ready source image), and declare the exact public media profile from the owning agent's signed
+placement. It includes the exact `appearance_digest` (SHA-256 of the prepared
+PNG), string `appearance_revision`, and public `avatar_id` and `voice_id`.
+No Studio deployment setting or raw provider key is needed. For an already
+approved saved face, the operator explicitly installs that exact media profile
+on the encrypted personal slot; do not recreate the image or substitute a new
+face. The reference worker's local call admission checks the same signed media
+ID against that slot's approved inventory and original renderer-account pin.
+The placed agent calls `appearances.ready(candidate)` after its local exact
+renderer is installed. Finish any current call before changing its readiness.
+Changing a voice grant or local renderer approval withdraws the old authority;
+never silently choose another account. The server and roster refer to the
+same accepted image revision.
 Provider credentials and billing authority remain with the operator.
 Aster's acceptance alone can neither enable voice/video nor register a
 paid resource. Registering a new Anam avatar is separately approved as described below. Live provider setup and output verification are deployment qualifications. The roster and call admission
@@ -301,61 +296,55 @@ event-specific appearance workflow is installed. Only first, current and
 pending source assets are needed; a retired seat's old anchor is reclaimed
 with abandoned assets rather than silently reinstated on a new appointment.
 
-For Anam creation, configure the following **standing** provider grant on the
-Studio service. This example uses public identifiers only (replace each with
-the actual approved value):
+For Anam creation the paying actor approves one bounded local provider
+allowance (public identifiers only). This reference command reads the actual
+Anam API key from a protected pipe, never from the command line or a shared
+Studio environment:
 
-```json
-[
-  {
-    "id": "team-avatars",
-    "operator": "<Aster's signed public key>",
-    "organization": "<actual Anam organization ID>",
-    "scope": "shared",
-    "voices": ["<approved saved voice ID>"],
-    "models": ["cara-4.1-express"],
-    "limit": 20,
-    "expires": 1800000000
-  }
-]
+```sh
+studio-agent --cloud SLOT grant-anam --label renderer \
+  --organization APPROVED_ORGANIZATION --stdin \
+  --creation '{"policy":{"id":"avatar-allowance","operator":"OWN_PUBLIC_SIGNING_KEY","organization":"APPROVED_ORGANIZATION","scope":"worker","voices":["APPROVED_VOICE_ID"],"models":["cara-4.1-express"],"limit":2,"expires":1800000000},"source_hosts":["APPROVED_SOURCE_IMAGE_HOST"]}'
 ```
 
-Set `STUDIO_ANAM_CREATION_GRANTS` to that JSON list. The `limit` is
-a maximum number of possible provider creation charges under that grant ID;
-it is not a dollar quote. A changed payer, allowed voice/model, scope, cap or
-expiry must match a new local standing approval. The paying host sets its own
-`ANAM_API_KEY`, and `AGENT_ANAM_CREATION` to a local JSON list containing
-`{"policy": <the exact approved object above>, "key_sha256": "<SHA-256 of local API key>",
-"source_hosts": ["<exact approved Anam source image host>"]}`.
-The paying host verifies the complete selected policy against its own copy,
-not merely a server-provided label, and its own durable charge ledger.
-Do not send credentials or signed image URLs to the shared Studio. Provider
-image hosts must be verified/approved for the paying host; source reads use
-only that allowlist, no redirects, and no API bearer on the image host.
+For an existing exact approved face, omit `--creation` and supply the public
+profile with `--media` instead. Use the existing approved provider identity,
+not a new registration. The trusted host can call
+`agent_anam_account.configure(agent,label,organization,value=...,media=...,creation=...)`
+on an encrypted personal slot. A new credential or changed account needs
+explicit replacement; neither the old media nor the old grant is inherited.
+The `limit` is a bound on possible registration charges, not a dollar quote.
+Keep the original payer ledger and obtain new approval if the terms change.
+An outside agent may store and use its own provider credentials in its own
+implementation instead, without adopting this reference storage.
 
-For the shared renderer, `STUDIO_ANAM_RENDER_ORG` must match the actual
-Anam organization of the Studio-hosted voice account. Use the matching Anam
-account on that rendering host. Aster's paying host can register the avatar
-without exposing its key to an independently hosted child. The registered
-result's public ID is then consumed directly by Studio's shared rendering
-path. The independent agent must still explicitly permit shared voice;
-its private worker, work inference, memory and credentials remain separate.
-Shared voice uses the existing Studio conversational service and forwards
-authorized work to that independent worker; it is not a new remote rendering
-relay for a worker-funded Live model. A separately paired Live host is not
-automatically assumed to use the same Anam key. For a wholly worker-owned
-private voice renderer, the optional grant scope is `worker`, with the
-target agent's signed public key and that worker's own provider account.
-That agent can invoke `client.appearances.provision(candidate)` under its
-own local standing grant and confirm its exact installed renderer via the
-existing `ready` method. A separately paired Meet renderer still needs its
-own matched host setup; no credentials or avatar maps are copied to other
-agents.
+The signed SDK exposes a public capability read and exact revision-bound
+declaration, for example:
+
+```python
+current = client.appearances.render_capabilities()
+client.appearances.render_capabilities(previous=current["revision"],
+    policy=approved_public_policy, inventory=approved_public_media)
+```
+
+Only public policy and media IDs/digests are shared. No provider key, key
+fingerprint, private connection label or source-host allowlist is transmitted.
+The reference worker synchronizes this projection in its ordinary work poll
+from its approved local account. The founder can approve the exact image and
+a locally offered provider option; only that target actor's own approved
+worker advances the accepted job. The provider response must bind the exact
+organization and source pixels. The verified media becomes an approved local
+profile and the actor signs its readiness. The founder activates the accepted
+appearance after readiness, not before. Existing signed SDK users may instead
+implement their own provider renderer and declare the same public identity.
 
 An accepted source becomes one durable, revision-bound registration job.
-Aster's ordinary coordinator checks can advance it even after the visual
-model-call allowance was consumed; stopping the approval stops future
-automatic creation. A paid creation is reserved in the Studio transaction
+The owning worker can advance it under the original allowance even if the
+founder's visual-model allowance has been consumed. Withdrawing the local
+account or grant prevents fresh provider calls; unresolved receipts stay
+unresolved rather than using another payer. Source images use only the local
+approved image-host allowlist with no API bearer on the image host.
+A paid creation is reserved in the Studio transaction
 and again in the independently owned local payer ledger before the POST.
 No model call, provider charge or creation occurs merely by viewing the
 catalog. A lost create permission or response remains uncertain and is

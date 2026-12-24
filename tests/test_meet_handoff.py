@@ -165,7 +165,7 @@ class Handoff(IsolatedAsyncioTestCase):
     async def test_operator_rechecks_grant_before_context_and_turn_notices(self):
         for kind in ("session.thinking.append", "session.instructions.append"):
             with self.subTest(kind=kind):
-                grant = Event(api_key="sentinel-not-in-content", current=lambda: False)
+                grant = Event(api_key="sentinel-not-in-content", context="meet", current=lambda: False)
                 live = AsyncMock()
                 relay = agent_live_sdk._Relay(grant, live, None, [], "test")
                 incoming = AsyncMock(return_value=dict(type=kind, delegation_id=None,
@@ -177,7 +177,7 @@ class Handoff(IsolatedAsyncioTestCase):
     async def test_worker_refuses_optional_invalid_handoff_without_ending_call(self):
         for bad in ("x" * 9000, "password=0123456789abcdefghij", "sentinel-not-in-content"):
             with self.subTest(bad=bad[:16]):
-                grant = Event(api_key="sentinel-not-in-content", current=lambda: True)
+                grant = Event(api_key="sentinel-not-in-content", context="meet", current=lambda: True)
                 live = AsyncMock()
                 relay = agent_live_sdk._Relay(grant, live, None, [handoff.NAME], "test")
                 routed = await relay.delegation(dict(type="response.output_item.done",
@@ -294,10 +294,11 @@ class MeetPair(IsolatedAsyncioTestCase):
     async def test_two_anam_workers_exchange_once_and_can_decline(self):
         from studio.agent_anam import Conversation
         floor = cloud_meet.Floor()
-        sockets, tasks, agents, requests, batches = [], [], [], [], []
+        sockets, tasks, agents, requests, batches, spoken = [], [], [], [], [], []
         def record(batch):
+            self.assertNotIn("lines",batch)
             batches.append(batch)
-            return dict(events=[], saved=len(batch["lines"]))
+            return dict(events=[],saved=0,relay_until=86400000)
         async def join(actor, replies):
             floor.appointments[actor] = "review"
             observed = []
@@ -314,7 +315,8 @@ class MeetPair(IsolatedAsyncioTestCase):
             sockets.append(socket)
             agents.append(agent)
             tasks.append(asyncio.create_task(cloud_meet.relay(socket, agent, "bot_"+actor, actor, floor,
-                         record, name=actor.title(), permitted=lambda: True, handoff=lambda: True)))
+                         record, name=actor.title(), permitted=lambda: True, handoff=lambda: True,
+                         observe=spoken.extend)))
             return media
 
         try:
@@ -337,6 +339,6 @@ class MeetPair(IsolatedAsyncioTestCase):
             for socket in sockets:
                 socket.stop.set()
             await asyncio.wait_for(asyncio.gather(*tasks), 6)
-        self.assertEqual([line["text"] for b in batches for line in b["lines"]],
-                         ["Ask the other reviewer to weigh in."])
+        self.assertEqual([line["text"] for line in spoken],["Ask the other reviewer to weigh in."])
+        self.assertNotIn("Ask the other reviewer",str(batches))
         self.assertFalse(floor.seats)

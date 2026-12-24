@@ -295,7 +295,8 @@ class Connections(TestCase):
         self.assertEqual(len(self.peers), 1 if mode == "normal" else 2)
         sent = [p.requests.get_nowait()["message"]["action"] for p in self.peers for _ in range(p.requests.qsize())]
         self.assertEqual(sent.count("deliver"), 1)
-        self.assertEqual(set(sent), {"poll", "deliver"})
+        self.assertEqual(set(sent), {"events", "poll", "deliver"})
+        self.assertGreaterEqual(sent.count("events"),1)
         with self.f.db() as db:
             question, answer = org_chat.history(db, now + 2, "dm:coordinator")["items"]
             self.assertEqual(question["body"], "Which build passed?")

@@ -560,7 +560,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     }
     const choice=selected();
     if(!choice?.proof||!fresh())return;
-    if(confirm("Connect Meet on "+choice.label+"? Invited agents will request admission automatically, even when "+pauseState()+". This uses paid GPT Live audio, lets admitted agents inspect shared presentations via OpenAI and saves transcripts. Confirm you have permission from the participants."))
+    if(confirm("Connect Meet on "+choice.label+"? Invited agents will request admission automatically, even when "+pauseState()+". This uses paid GPT Live audio, lets admitted agents inspect shared presentations via OpenAI. Studio does not save meeting transcripts; provider retention settings still apply. Confirm you have permission from the participants."))
       request("set-meet-host",{action:"auto",revision:host.revision,slot:choice.slot,proof:choice.proof});
   };
   prepare.onclick=()=>{

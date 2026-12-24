@@ -1596,9 +1596,10 @@ function memberStatus(){
   $("member-voice-note").hidden=!p.independent&&!memberDetails.avatar&&!memberDetails.voiceUnavailable;
   text("member-voice-note",memberDetails.voiceUnavailable?
     "Calls unavailable. Check the configured faces and voices. Messages still work.":memberDetails.avatar&&voiceAllowed()?
-    "Anam handles call audio and the agent’s video. Studio saves the transcript. Calls can incur charges.":
+    "Anam handles call audio and the agent’s video. Private transcript stays on the agent. Calls can incur charges.":
     !p.independent?"":memberDetails.sharedVoice?
-    "Calls use paid OpenAI voice. Studio saves call transcripts.":
+    (memberDetails.privateTranscript?"Calls use paid OpenAI voice. Private transcript stays on the agent.":
+      "Calls use paid OpenAI voice. Studio saves call transcripts.") :
     "Studio voice is unavailable. Independent agents can opt in from their own worker.");
   const plan=memberDetails.schedule;
   const stamp=t=>new Date(t*1000).toLocaleString([],{dateStyle:"medium",timeStyle:"short"});
@@ -1911,11 +1912,11 @@ function drawMessages(list,auth=session){
     const sharedVoice=!voiceUnavailable&&person?.independent&&auth.voice===true&&list.voice===true;
     memberDetails=person?.independent||list.preferences?.member===selected?{
       member:selected,calendar:messageCursor?null:list.calendar,calendarTag:list.calendar_tag,hasMeet:!!list.meet,
-      sharedVoice,avatar:list.voice_provider==="anam",voiceUnavailable,
+      sharedVoice,avatar:list.voice_provider==="anam",voiceUnavailable,privateTranscript:list.private_transcript===true,
       schedule:!person?.independent&&list.schedule?.member===selected?{...list.schedule,held:paused.includes(selected)}:null
     }:null;
     if(person&&auth.voice&&(!voiceAllowed()||!voice.active()))
-      voice.select(voiceAllowed()?{...person,avatar:list.voice_provider==="anam"}:null);
+      voice.select(voiceAllowed()?{...person,avatar:list.voice_provider==="anam",privateTranscript:list.private_transcript===true}:null);
     if(!messageCursor&&person&&auth.voice&&voiceAllowed())voice.observed(selected,list.items.at(-1)?.id);
     memberStatus();
   }

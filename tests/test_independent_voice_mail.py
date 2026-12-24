@@ -14,6 +14,7 @@ from studio import org_agent_history, org_knowledge, org_store as store, org_voi
 from tests import test_agent_memory_mail as mail, test_independent_voice as calls
 from tests.test_agent_mail_context import decision
 from tests import test_meet_queue as queue, test_org_attendance as attendance
+from tests.meet_legacy_fixture import seed
 
 
 @skipUnless(find_spec("agents"), "Voice setup needs the hosted SDK.")
@@ -311,17 +312,18 @@ class VoiceMail(TestCase):
         self.pump()
         self.assertEqual(self.frames, [])
 
-    def spoken(self, line):
+    def legacy_spoken(self, line):
+        # Pre-cutover retained notes exercise authorized historical reads,
+        # not a new call's private transcript path.
         self.p.now += 1
-        receipt = voice.process(self.service, self.visit.ticket, dict(lines=[calls.line(line)]), meeting=True)
-        self.assertEqual(receipt["saved"], 1)
+        self.assertEqual(seed(self.service,self.visit.ticket,[calls.line(line)],now=self.p.now),1)
         with self.p.db() as db:
             return db.execute("""SELECT s.note FROM org_spoken s JOIN org_calls c ON c.id=s.call
                 WHERE c.ticket=?""",(self.visit.ticket,)).fetchone()[0]
 
-    def discussion(self):
+    def legacy_discussion(self):
         self.join()
-        note = self.spoken("The Cypress speaker is Emma.")
+        note = self.legacy_spoken("The Cypress speaker is Emma.")
         self.dm("Who is the Cypress speaker?")
         self.pump()
         answer = "Emma is on Cypress."
@@ -329,9 +331,9 @@ class VoiceMail(TestCase):
         self.assertIn("Balsam", str(self.f.a.reflections()))
         return note, answer
 
-    def test_only_current_meet_speech_returns_once_without_promoting_to_shared_history(self):
+    def test_legacy_only_current_meet_speech_returns_once_without_promoting_to_shared_history(self):
         self.operator()
-        note, answer = self.discussion()
+        note, answer = self.legacy_discussion()
         reminders = self.worker.packet()["your_memory"]["reminders"]
         line, = next(r["sources"] for r in reminders if r["kind"]=="speech")
         self.assertEqual((line["ref"], line["sender"]), (f"meet:{note}", "participant"))
@@ -349,8 +351,8 @@ class VoiceMail(TestCase):
             key = db.execute("SELECT report FROM org_meet_speech_replies").fetchone()[0]
             self.assertFalse(org_agent_history.anchors(db,self.p.now,self.actor,key,[key]))
 
-    def test_withdrawn_speech_after_claim_cannot_authorize_an_append(self):
-        note, answer = self.discussion()
+    def test_legacy_withdrawn_speech_after_claim_cannot_authorize_an_append(self):
+        note, answer = self.legacy_discussion()
         original = self.guide._claim
         def withdraw():
             item = original()
@@ -362,16 +364,16 @@ class VoiceMail(TestCase):
         self.assertEqual(len(self.frames), 1)
         self.assertNotIn(answer, str(self.frames))
 
-    def test_replacing_sharing_after_answer_stops_speech_replay(self):
-        self.discussion()
+    def test_legacy_replacing_sharing_after_answer_stops_speech_replay(self):
+        self.legacy_discussion()
         self.p.share(False)
         self.p.share(True)
         self.pump()
         self.assertEqual(len(self.frames), 1)
 
-    def test_older_meet_is_a_different_visit_even_on_the_same_link(self):
+    def test_legacy_older_meet_is_a_different_visit_even_on_the_same_link(self):
         ticket = self.join()
-        self.spoken("The Cypress speaker is Harper.")
+        self.legacy_spoken("The Cypress speaker is Harper.")
         voice.end(self.service,ticket,departed=True)
         self.p.now += 960
         self.assertNotEqual(self.join(),ticket)
@@ -383,12 +385,12 @@ class VoiceMail(TestCase):
         self.assertEqual(len(self.frames),1)
         self.assertNotIn("Harper", str(self.frames))
 
-    def test_mixed_visits_cannot_export_a_reply_even_if_both_are_meet_speech(self):
+    def test_legacy_mixed_visits_cannot_export_a_reply_even_if_both_are_meet_speech(self):
         ticket = self.join()
-        old = self.spoken("The Cypress speaker is Harper.")
+        old = self.legacy_spoken("The Cypress speaker is Harper.")
         voice.end(self.service,ticket,departed=True)
         self.p.now += 960
-        current, answer = self.discussion()
+        current, answer = self.legacy_discussion()
         reminders = self.worker.packet()["your_memory"]["reminders"]
         refs = next(r["sources"] for r in reminders if r["kind"]=="speech")
         self.assertCountEqual([r["ref"] for r in refs], [f"meet:{old}", f"meet:{current}"])
@@ -397,18 +399,18 @@ class VoiceMail(TestCase):
         self.assertNotIn(answer, str(self.frames))
         self.assertNotIn("Harper", str(self.frames))
 
-    def test_old_operator_route_cannot_take_a_meet_answer_after_host_replacement(self):
+    def test_legacy_old_operator_route_cannot_take_a_meet_answer_after_host_replacement(self):
         route = self.operator()
-        self.discussion()
+        self.legacy_discussion()
         route.return_value = "b"*64
         self.pump()
         self.assertEqual(len(self.frames), 1)
 
-    def test_same_visit_speech_cannot_unseal_a_chat_only_topic(self):
+    def test_legacy_same_visit_speech_cannot_unseal_a_chat_only_topic(self):
         self.worker.ask("The Cypress speaker is Emma.")
         self.reply("Understood.")
         self.join()
-        self.spoken("The Cypress report arrived.")
+        self.legacy_spoken("The Cypress report arrived.")
         self.dm("Who is the Cypress speaker?")
         self.pump()
         self.reply("Emma is the Cypress speaker.")
@@ -512,8 +514,8 @@ class VoiceMail(TestCase):
         self.assertFalse(self.frames)
         self.assertEqual(len(self.chat()["items"]),2)
 
-    def test_same_visit_spoken_reply_cannot_override_an_attachment_mark(self):
-        self.discussion()
+    def test_legacy_same_visit_spoken_reply_cannot_override_an_attachment_mark(self):
+        self.legacy_discussion()
         self.mark_private_media(self.chat()["items"][-1]["id"])
         self.pump()
         self.assertEqual(len(self.frames),1)
@@ -539,3 +541,27 @@ class VoiceMail(TestCase):
         self.pump()
         self.pump()
         self.assertEqual(len(self.frames),3)
+
+    def test_new_meet_speech_stays_in_local_worker_and_explicit_dms_still_cross(self):
+        ticket=self.join()
+        speech="The private meeting target is Cedar."
+        self.p.now+=1
+        receipt=voice.process(self.service,ticket,dict(lines=[calls.line(speech)],seconds=3),meeting=True)
+        self.assertEqual(receipt["saved"],0)
+        question="Can you check the agenda?"
+        key=self.dm(question)
+        self.pump()
+        response="I will check the agenda."
+        row=self.reply(response)
+        self.assertEqual(row["answers"],[key])
+        memory=str(self.worker.packet()["your_memory"])
+        self.assertNotIn(speech,memory)
+        self.pump()
+        self.pump()
+        self.assertEqual(len(self.frames),2)
+        self.assertTrue(self.frames[0]["content"].endswith(question))
+        self.assertTrue(self.frames[1]["content"].endswith(response))
+        self.assertNotIn(speech,str((self.frames,self.chat(),self.p.sent)))
+        with self.p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body=?",(speech,)).fetchone())

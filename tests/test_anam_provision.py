@@ -1,4 +1,5 @@
 """Exact signed appearance + paying-host Anam protocol, all mocked and offline."""
+from contextlib import nullcontext
 from hashlib import sha256
 import json
 import os
@@ -7,13 +8,34 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_anam_provision as provision, agent_arrival, agent_models, org_appearance, org_voice_access
-from studio import cloud_voice, client_live, cloud_avatar
+from studio import cloud_voice, client_live, agent_anam_account, agent_cloud
+from studio.agent_postgres import Postgres
 from tests import test_appearance
 
 KEY="synthetic-local-anam-key"
 HOST="images.anam.example"
 ID="071b0286-4cce-4808-bee2-e642f1062de3"
 ORG="test-organization"
+
+def fixture_storage(agent):
+    # Production provisioning requires a sealed personal slot. SQLite-only
+    # unit fixtures use a synthetic key and bypass *only* the storage-type check;
+    # encrypted PostgreSQL tests exercise the production gate unchanged.
+    return nullcontext() if isinstance(agent.path,Postgres) else patch.object(agent_cloud,"_sealed")
+
+
+def declare(client,policy=None,inventory=()):
+    previous=client.render_capabilities()["revision"]
+    return client.render_capabilities(previous=previous,policy=policy,inventory=list(inventory))
+
+
+def configure_actor(agent,client,grant,*,key=KEY,media=None):
+    with fixture_storage(agent):
+        agent_anam_account.configure(agent,"renderer",grant["organization"] if grant else ORG,value=key,
+            creation=dict(policy=grant,source_hosts=[HOST]) if grant else None,media=media)
+    if not agent_arrival.voice(agent,client.transport,enabled=True,worker=True)["enabled"]:
+        raise AssertionError("The target's own worker voice grant is required.")
+    return declare(client,grant,inventory=[media] if media else [])
 
 
 class Wire:
@@ -80,11 +102,11 @@ class Provision(TestCase):
         f.setUp()
         self.addCleanup(f.doCleanups)
         self.member=f.place()
-        self.grant=dict(id="avatar-payer",operator=agent_arrival.public_key(f.team.agent),
-            organization=ORG,scope="shared",voices=["voice-approved"],models=["cara-4.1-express"],limit=2,expires=f.team.now+3600)
-        self.enterContext(patch.dict(os.environ,{"STUDIO_ANAM_CREATION_GRANTS":json.dumps([self.grant]),
-            "STUDIO_ANAM_RENDER_ORG":ORG,"ANAM_API_KEY":KEY,"AGENT_ANAM_CREATION":json.dumps([{"policy":self.grant,"key_sha256":sha256(KEY.encode()).hexdigest(),"source_hosts":[HOST]}]),
-            "STUDIO_ANAM":"","AGENT_ANAM":"","STUDIO_APPEARANCE_MEDIA":""}))
+        self.enterContext(patch.dict(os.environ,{"STUDIO_SHARED_VOICE":"1","STUDIO_LIVE_OPERATOR":""}))
+        self.grant=dict(id="avatar-payer",operator=agent_arrival.public_key(f.staff),
+            organization=ORG,scope="worker",voices=["voice-approved"],models=["cara-4.1-express"],limit=2,expires=f.team.now+3600)
+        configured=configure_actor(f.staff,f.client,self.grant)
+        self.policy_revision=configured["policy_revision"]
         self.wire=Wire(f.first)
 
     def proposal(self):
@@ -103,65 +125,49 @@ class Provision(TestCase):
 
     def advance(self,**kwargs):
         candidate=self.f.client.status()["candidate"]
-        return provision.advance(self.f.aster,candidate,application=self.f.application,
-                                 factory=self.wire.factory,**kwargs)
+        return provision.advance(self.f.client,candidate,factory=self.wire.factory,**kwargs)
 
-    def test_paired_host_does_not_authorize_shared_renderer_without_explicit_seat(self):
+    def activate_ready(self):
+        candidate=self.f.client.status()["candidate"]
+        self.assertEqual(candidate["render"]["state"],"ready")
+        self.assertNotEqual(self.f.aster.activate(candidate,application=self.f.application)["state"],"active")
+        self.assertTrue(self.f.client.ready(candidate)["ready"])
+        return self.f.aster.activate(self.f.client.status()["candidate"],application=self.f.application)
+
+    def test_paired_host_never_spends_target_renderer_without_own_signed_consent(self):
         from studio import cloud_operator_live as paired
         s=self.f.team.service
-        s.config.model="synthetic"
-        with patch.dict(os.environ,STUDIO_SHARED_VOICE="1",STUDIO_SHARED_VOICE_PAYER="1",STUDIO_LIVE_OPERATOR="paired",
-                        VERCEL_DEPLOYMENT_ID=s.config.deployment), \
+        with patch.dict(os.environ,STUDIO_LIVE_OPERATOR="paired"), \
                 patch.object(paired,"route",return_value="existing-operator"), \
-                patch.object(paired,"operator",return_value=agent_arrival.public_key(self.f.team.agent)), \
-                patch("time.time",return_value=self.f.team.now):
+                patch.object(paired,"operator",return_value=agent_arrival.public_key(self.f.team.agent)):
             candidate=self.proposal()
-            offers=lambda:next(r for r in self.f.aster.opportunities() if r["application"]==self.f.application)["render_options"]
-            self.assertEqual(offers(),[])
-            # Signed explicit Studio consent allows only the exact configured shared org.
-            self.assertTrue(agent_arrival.voice(self.f.staff,self.f.team.exchange,enabled=True,studio=True)["enabled"])
-            self.assertEqual(len(offers()),1)
-            with patch.dict(os.environ,STUDIO_ANAM_RENDER_ORG="different-organization"):
-                self.assertEqual(offers(),[])
-            selected=offers()[0]
-            result=self.f.aster.review(candidate,application=self.f.application,decision="accept",renderer=selected)
-            self.assertEqual(result["render"]["state"],"requested")
+            offered=lambda:next(r for r in self.f.aster.opportunities() if r["application"]==self.f.application)["render_options"]
+            self.assertEqual(len(offered()),1)
+            agent_arrival.voice(self.f.staff,self.f.team.exchange,enabled=False)
+            self.assertEqual(offered(),[])
+            self.assertTrue(agent_arrival.voice(self.f.staff,self.f.team.exchange,enabled=True,worker=True)["enabled"])
+            options=offered();self.assertEqual(len(options),1)
+            accepted=self.f.aster.review(candidate,application=self.f.application,decision="accept",renderer=options[0])
+            self.assertEqual(accepted["render"]["state"],"requested")
+            self.assertEqual(provision.advance(self.f.aster,accepted,application=self.f.application,factory=self.wire.factory),"idle")
+            self.assertEqual(len(self.wire.posts),0)
             self.assertEqual(self.advance(),"waiting")
             self.f.team.now+=30
             self.assertEqual(self.advance(),"ready")
-            self.assertEqual(self.f.aster.activate(self.f.client.status()["candidate"],application=self.f.application)["state"],"active")
+            self.assertEqual(self.activate_ready()["state"],"active")
             active=self.f.client.status()["canonical"]
             self.assertEqual(active["media"]["avatar_id"],ID)
+            with self.f.team.agent.store() as db:
+                self.assertIsNone(agent_anam_account.current(db))
             with self.f.team.db() as db:
-                self.assertEqual(org_voice_access.funding(db,self.member,s),"studio")
+                self.assertTrue(org_voice_access.worker(db,self.member,s.config.deployment))
                 self.assertEqual(org_appearance.persona(db,self.member)["avatar_id"],ID)
-            # The shared local renderer uses the approved Studio vault, not
-            # the paired Meet transport's account or the joiner's credentials.
-            s.swarm.model_provider=None
-            s.swarm.org_deployment=s.config.deployment
-            s.swarm.org_index=SimpleNamespace(query=lambda _:None)
-            s.vault=SimpleNamespace(metadata=lambda:dict(configured=True,revision=1),
-                                    for_sector=lambda _: "test-shared-route")
-            s.persistent_voice=True
-            def shared_render(service,ticket,key,media,config,offer):
-                self.assertEqual(key,"test-shared-route")
-                self.assertEqual(media["avatar_id"],ID)
-                self.assertEqual(config["model"],"anam")
-                return SimpleNamespace(session=SimpleNamespace(id="shared-explicit-avatar-session"),
-                                       transport=SimpleNamespace(type="webrtc",sdp="v=0"))
-            data=dict(action="start",ticket="explicit_shared_avatar_call",member=self.member,sdp="v=0",confirm=True)
-            with patch.object(cloud_voice,"_offer",return_value=True), \
-                    patch.object(cloud_avatar,"private",side_effect=shared_render) as render, \
-                    patch.object(paired,"binding",side_effect=AssertionError("No paired payer")):
-                cloud_voice.start(s,data)
-                render.assert_called_once()
             agent_arrival.voice(self.f.staff,self.f.team.exchange,enabled=False)
             with self.f.team.db() as db:
                 self.assertFalse(org_appearance.persona(db,self.member))
-                self.assertEqual(org_voice_access.funding(db,self.member,s),"")
+                self.assertFalse(org_voice_access.worker(db,self.member,s.config.deployment))
 
-    def test_model_selects_approved_payer_and_coordinator_provisions_after_allowance(self):
-        import openai
+    def test_model_reviews_exact_target_resource_and_only_target_provisions_after_allowance(self):
         self.proposal()
         placement=self.f.model(calls=1)
         def decide(route,prompt,**kwargs):
@@ -173,19 +179,20 @@ class Provision(TestCase):
             self.assertIn("accept",kwargs["schema"]["properties"]["action"]["enum"])
             self.assertIn("defer",kwargs["schema"]["properties"]["action"]["enum"])
             self.assertEqual(choice["grant"],self.grant["id"])
+            self.assertEqual(choice["operator"],agent_arrival.public_key(self.f.staff))
             self.assertEqual(choice["voice_id"],"voice-approved")
             self.assertIn("render-0",kwargs["schema"]["properties"]["action"]["enum"])
             return json.dumps({"action":"render-0","text":"Approve this visual and voice."}),(15,30)
         with patch.object(agent_models,"complete",side_effect=decide) as model:
             self.assertEqual(placement.idle(self.f.team.agent,self.f.team.exchange),"completed")
             model.assert_called_once()
-        # The already approved provider operation is separate from the used model allowance.
-        with patch.object(openai,"DefaultHttpxClient",side_effect=self.wire.factory), patch("studio.agent_local.now",side_effect=lambda:self.f.team.now):
-            self.assertEqual(provision.coordinator(self.f.team.agent,self.f.team.exchange),"waiting")
-            self.assertEqual(self.f.client.status()["candidate"]["render"]["state"],"pending")
-            self.f.team.now+=30
-            self.assertEqual(provision.coordinator(self.f.team.agent,self.f.team.exchange),"ready")
-            self.assertEqual(provision.coordinator(self.f.team.agent,self.f.team.exchange),"ready")
+        accepted=self.f.client.status()["candidate"]
+        self.assertEqual(provision.advance(self.f.aster,accepted,application=self.f.application,factory=self.wire.factory),"idle")
+        self.assertEqual(self.wire.posts,[])
+        self.assertEqual(self.advance(),"waiting")
+        self.f.team.now+=30
+        self.assertEqual(self.advance(),"ready")
+        self.assertEqual(self.activate_ready()["state"],"active")
         self.assertEqual(len(self.wire.posts),1)
         active=self.f.client.status()["canonical"]
         self.assertEqual(active["media"],dict(avatar_id=ID,voice_id="voice-approved",avatar_model="cara-4.1-express"))
@@ -193,83 +200,29 @@ class Provision(TestCase):
             self.assertEqual(org_appearance.persona(db,self.member),dict(active["media"],
                 appearance_digest=active["sha256"],appearance_revision="1"))
         self.assertEqual(placement.status(self.f.team.agent,"visual")["calls"],1)
-        # Independent seat consumes the shared Studio renderer, not a copied child ANAM map.
-        s=self.f.team.service
-        s.config.model="synthetic"
-        s.swarm.model_provider=None
-        s.swarm.org_deployment=s.config.deployment
-        s.swarm.org_index=SimpleNamespace(query=lambda _:None)
-        s.vault=SimpleNamespace(metadata=lambda:dict(configured=True,revision=1),for_sector=lambda _: "test-shared-route")
-        with patch.dict(os.environ,STUDIO_SHARED_VOICE="1",STUDIO_LIVE_OPERATOR=""),patch("time.time",return_value=self.f.team.now):
-            self.assertEqual(agent_arrival.voice(self.f.staff,self.f.team.exchange,enabled=True)["state"],"enabled")
-            with self.f.team.db() as db:
-                self.assertEqual(org_voice_access.funding(db,self.member,s),"studio")
-            def avatar_call(service,ticket,key,media,config,offer):
-                self.assertEqual(media,dict(active["media"],appearance_digest=active["sha256"],appearance_revision="1"))
-                self.assertEqual(config["model"],"anam")
-                self.assertEqual(config["audio"]["output"]["voice"],client_live.media_id(media))
-                self.assertIn("studio_work",{t.get("name") for t in config["delegation"]["responses"]["tools"]})
-                self.assertIn("independent worker",config["instructions"])
-                return SimpleNamespace(session=SimpleNamespace(id="synthetic_live"),
-                                       transport=SimpleNamespace(type="webrtc",sdp="v=0"))
-            with patch.object(cloud_voice,"_offer",return_value=True),patch.object(cloud_avatar,"private",side_effect=avatar_call) as connect:
-                from studio import org_store
-                data=dict(action="start",ticket="independent_shared_call_fixture",member=self.member,sdp="v=0",confirm=True)
-                # A serverless route never reserves or opens a thread-held peer.
-                with self.assertRaises(org_store.Conflict):
-                    cloud_voice.start(s,data)
-                connect.assert_not_called()
-                with self.f.team.db() as db:
-                    self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calls'").fetchone())
-                s.persistent_voice=True
-                reply=cloud_voice.start(s,data)
-                self.assertEqual(reply["portrait"],"a"+active["asset"])
-                connect.assert_called_once()
+        with self.f.team.agent.store() as db:
+            self.assertIsNone(agent_anam_account.current(db))
+        with self.f.staff.store() as db:
+            account=agent_anam_account.current(db)
+            exact=dict(active["media"],appearance_digest=active["sha256"],appearance_revision="1")
+            self.assertEqual(agent_anam_account.selected(db,account,client_live.media_id(exact)),exact)
 
-
-    def test_actual_provider_creation_reports_working_without_blocking_pending_poll(self):
-        import openai
-        import time
-        from studio import agent_cloud, agent_placement, cloud_presence
+    def test_actual_provider_creation_reports_target_working_but_receipt_inspection_does_not(self):
+        from contextlib import contextmanager
+        from studio import agent_activity
         self.review()
-        self.f.model(calls=1)
-        team=self.f.team
-        fleet=agent_cloud.Fleet(None,None)
-        fleet.slot=lambda _:team.agent.path
-        reports=[]
-        real=agent_arrival.report_activity
-        counter=[team.now*1000-1]
-        def signed(agent,transport,state,**options):
-            counter[0]=max(counter[0]+1,team.now*1000)
-            result=real(agent,transport,state,placement=options["placement"],clock=lambda:counter[0]*1_000_000)
-            if result["accepted"]:
-                reports.append(state)
-            return result
-        send=self.wire.send
-        def observed(request):
-            if request.method=="POST":
-                deadline=time.monotonic()+2
-                while "working" not in reports and time.monotonic()<deadline:
-                    time.sleep(.01)
-                self.assertIn("working",reports)
-                with team.db() as db:
-                    self.assertEqual(cloud_presence.reported(db,team.now)["coordinator"]["state"],"working")
-            return send(request)
-        with (patch.object(agent_arrival,"report_activity",side_effect=signed),
-              patch.object(openai,"DefaultHttpxClient",side_effect=self.wire.factory),
-              patch.object(self.wire,"send",side_effect=observed),
-              patch("studio.agent_local.now",side_effect=lambda:team.now)):
-            self.assertEqual(fleet.tick(["lead"],peers={"lead":team.exchange}),{"lead":"waiting"})
+        seen=[]
+        @contextmanager
+        def working(actor):
+            seen.append(actor)
+            yield
+        with patch.object(agent_activity,"working",side_effect=working):
+            self.assertEqual(self.advance(),"waiting")
+            self.assertEqual(seen,[self.f.staff.actor])
             self.assertEqual(len(self.wire.posts),1)
-            self.assertEqual(reports.count("working"),1)
-            # Not-due receipt stays waiting but does not prevent other placement work.
-            with patch.object(agent_placement,"idle",return_value="ready") as other:
-                self.assertEqual(fleet.tick(["lead"],peers={"lead":team.exchange}),{"lead":"ready"})
-                other.assert_called_once()
-            self.assertEqual(fleet.tick(["lead"],peers={"lead":team.exchange}),{"lead":"waiting"})
-            team.now+=30
-            self.assertEqual(fleet.tick(["lead"],peers={"lead":team.exchange}),{"lead":"ready"})
-            self.assertEqual(reports.count("working"),1)  # Receipt-only GET is not a fresh job.
+            self.f.team.now+=30
+            self.assertEqual(self.advance(),"ready")
+            self.assertEqual(seen,[self.f.staff.actor])
             self.assertEqual(len(self.wire.posts),1)
 
     def test_standing_preference_does_not_grant_or_force_provider_action(self):
@@ -279,7 +232,8 @@ class Provision(TestCase):
             option=agent_appearance.offer(self.f.aster,set())
             self.assertEqual(json.loads(option[1])["media_preference"],"prefer-static")
             self.assertIn("render-0",agent_appearance.actions(json.loads(option[1])))
-        with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA_PREFERENCE="prefer-live",STUDIO_ANAM_CREATION_GRANTS="[]"):
+        declare(self.f.client,None)
+        with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA_PREFERENCE="prefer-live"):
             current=agent_appearance.offer(self.f.aster,set())
             body=json.loads(current[1])
             self.assertNotEqual(current[0],option[0])
@@ -302,7 +256,7 @@ class Provision(TestCase):
         with patch.object(agent_models,"complete",side_effect=decide), patch.object(
               openai,"DefaultHttpxClient",side_effect=AssertionError("No paid renderer on defer")):
             self.assertEqual(placement.idle(self.f.team.agent,self.f.team.exchange),"completed")
-            self.assertEqual(provision.coordinator(self.f.team.agent,self.f.team.exchange),"idle")
+            self.assertEqual(self.advance(),"idle")
         self.assertEqual(self.f.client.status()["candidate"]["state"],"pending")
         self.assertIsNone(self.f.client.status()["canonical"])
 
@@ -319,7 +273,7 @@ class Provision(TestCase):
               agent_models,"complete",side_effect=decide), patch.object(
               openai,"DefaultHttpxClient",side_effect=AssertionError("No paid renderer on static accept")):
             self.assertEqual(placement.idle(self.f.team.agent,self.f.team.exchange),"completed")
-            self.assertEqual(provision.coordinator(self.f.team.agent,self.f.team.exchange),"idle")
+            self.assertEqual(self.advance(),"idle")
         self.assertEqual(self.f.client.status()["canonical"]["media"],{})
 
     def test_lost_create_reconciles_original_without_second_post(self):
@@ -333,7 +287,7 @@ class Provision(TestCase):
         self.assertEqual(self.advance(),"ready")
         self.assertEqual(reads,sum(r.get("action")=="appearance" and r["data"].get("action")=="read" for r in self.f.team.sent))
         self.assertEqual(len(self.wire.posts),1)
-        self.assertEqual(self.f.aster.activate(self.f.client.status()["candidate"],application=self.f.application)["state"],"active")
+        self.assertEqual(self.activate_ready()["state"],"active")
 
     def test_only_documented_busy_permits_retry(self):
         self.review()
@@ -347,11 +301,15 @@ class Provision(TestCase):
         with self.f.team.db() as db:
             self.assertEqual(db.execute("SELECT attempts,charged FROM org_arrival_render_jobs").fetchone()[:],(2,1))
 
-    def test_grant_revocation_and_wrong_source_never_activate(self):
+    def test_grant_revocation_before_dispatch_never_charges(self):
         self.review()
-        with patch.dict(os.environ,STUDIO_ANAM_CREATION_GRANTS="[]"):
-            self.assertEqual(self.advance(),"idle")
-            self.assertEqual(len(self.wire.posts),0)
+        declare(self.f.client,None)
+        self.assertIn(self.advance(),("idle","held"))
+        self.assertEqual(len(self.wire.posts),0)
+        self.assertIsNone(self.f.client.status()["canonical"])
+
+    def test_wrong_source_never_activate(self):
+        self.review()
         self.assertEqual(self.advance(),"waiting")
         self.f.team.now+=30
         self.wire.source=self.f.second
@@ -381,8 +339,7 @@ class Provision(TestCase):
             return result
         from studio import agent_appearance
         with self.assertRaises(TimeoutError):
-            provision.advance(agent_appearance.Client(self.f.team.agent,lose),self.f.client.status()["candidate"],
-                              application=self.f.application,factory=self.wire.factory)
+            provision.advance(agent_appearance.Client(self.f.staff,lose),self.f.client.status()["candidate"],factory=self.wire.factory)
         self.assertEqual(self.advance(),"idle")
         self.f.team.now+=30
         self.assertEqual(self.advance(),"waiting")
@@ -394,7 +351,8 @@ class Provision(TestCase):
         # No Anam grant for this style-only test. First two identities are
         # accepted via the ordinary signed review; the model must compare
         # a third proposed style against BOTH exact pinned images.
-        with patch.dict(os.environ,STUDIO_ANAM_CREATION_GRANTS="[]"):
+        declare(self.f.client,None)
+        with nullcontext():
             one=self.f.client.propose(self.f.first,rights="synthetic",previous=0)
             self.f.approve(one)
             two=self.f.client.propose(self.f.second,rights="synthetic",previous=1)
@@ -422,15 +380,15 @@ class Provision(TestCase):
 
     def test_local_policy_cannot_be_redefined_by_server(self):
         from studio import org_appearance_render as render
-        choice=render.option(self.grant,"voice-approved","cara-4.1-express")
-        self.assertIsNotNone(provision.settings(choice))
-        self.assertIsNone(provision.settings(dict(choice,terms="a"*64)))
-        self.assertIsNone(provision.settings(dict(choice,organization="different-organization")))
-        self.assertIsNone(provision.settings(dict(choice,voice_id="different-voice")))
-        self.assertIsNone(provision.settings(dict(choice,avatar_model="cara-4")))
-        self.assertIsNone(provision.settings(dict(choice,limit=3)))
+        choice=render.option(self.grant,"voice-approved","cara-4.1-express",revision=self.policy_revision)
+        self.assertIsNotNone(provision.settings(choice,agent=self.f.staff))
+        self.assertIsNone(provision.settings(dict(choice,terms="a"*64),agent=self.f.staff))
+        self.assertIsNone(provision.settings(dict(choice,organization="different-organization"),agent=self.f.staff))
+        self.assertIsNone(provision.settings(dict(choice,voice_id="different-voice"),agent=self.f.staff))
+        self.assertIsNone(provision.settings(dict(choice,avatar_model="cara-4"),agent=self.f.staff))
+        self.assertIsNone(provision.settings(dict(choice,limit=3),agent=self.f.staff))
         new=dict(self.grant,limit=3)
-        self.assertIsNone(provision.settings(render.option(new,"voice-approved","cara-4.1-express")))
+        self.assertIsNone(provision.settings(render.option(new,"voice-approved","cara-4.1-express",revision=self.policy_revision),agent=self.f.staff))
 
     def test_intact_independent_payer_ledger_blocks_restored_studio_duplicate(self):
         self.review()
@@ -446,48 +404,38 @@ class Provision(TestCase):
         self.f.team.now+=30
         self.assertEqual(self.advance(),"ready")
         self.assertEqual(len(self.wire.posts),1)
-        with self.f.team.agent.store() as db:
+        with self.f.staff.store() as db:
             self.assertEqual(db.execute("SELECT charged,state FROM agent_anam_creates").fetchone()[:],(1,"ready"))
 
-    def test_stop_completed_visual_approval_stops_provider_and_does_not_revive_older_one(self):
-        import openai
-        from studio import agent_placement
-        self.proposal()
-        placement=self.f.model(calls=1)
-        with patch.object(agent_models,"complete",return_value=(json.dumps({"action":"render-0","text":"Okay"}),(15,30))):
-            self.assertEqual(placement.idle(self.f.team.agent,self.f.team.exchange),"completed")
-        # A newer explicit coordinator approval supersedes earlier scheduling
-        # authority. Stopping it must not fall through to the old finished row.
-        agent_placement.approve(self.f.team.agent,operation="new-approval",objective=__import__("tests.test_peer_placement",fromlist=["GOAL"]).GOAL,
-            calls=1,transport=self.f.team.exchange,allow_paid=True,appearances=True)
-        self.assertEqual(placement.status(self.f.team.agent,"new-approval",stop=True)["state"],"stopped")
-        with patch.object(openai,"DefaultHttpxClient",side_effect=self.wire.factory):
-            self.assertEqual(provision.coordinator(self.f.team.agent,self.f.team.exchange),"idle")
+    def test_stopping_founder_review_never_creates_provider_work_or_revives_old_grant(self):
+        self.review()
+        accepted=self.f.client.status()["candidate"]
+        self.assertEqual(provision.advance(self.f.aster,accepted,application=self.f.application,factory=self.wire.factory),"idle")
         self.assertEqual(len(self.wire.posts),0)
-        self.assertEqual(placement.status(self.f.team.agent,"visual",stop=True)["state"],"stopped")
+        declare(self.f.client,None)
+        self.assertIn(self.advance(),("idle","held"))
+        self.assertEqual(len(self.wire.posts),0)
+        self.assertIsNone(self.f.client.status()["canonical"])
 
-    def test_stop_after_signed_reservation_before_post_does_not_spend(self):
-        import openai
-        self.proposal()
-        placement=self.f.model(calls=1)
-        with patch.object(agent_models,"complete",return_value=(json.dumps({"action":"render-0","text":"Okay"}),(15,30))):
-            self.assertEqual(placement.idle(self.f.team.agent,self.f.team.exchange),"completed")
-        def stopped(request):
-            response=self.f.team.exchange(request)
-            if request["action"]=="appearance" and request["data"].get("action")=="render-next":
-                placement.status(self.f.team.agent,"visual",stop=True)
-            return response
-        with patch.object(openai,"DefaultHttpxClient",side_effect=self.wire.factory),patch("studio.agent_local.now",side_effect=lambda:self.f.team.now):
-            self.assertEqual(provision.coordinator(self.f.team.agent,stopped),"held")
-            self.assertEqual(provision.coordinator(self.f.team.agent,self.f.team.exchange),"idle")
-        self.assertEqual(len(self.wire.posts),0)
+    def test_target_withdraws_local_account_after_signed_reservation_before_post(self):
+        self.review()
+        original=self.f.client._call
+        def stopped(action,*args,**kwargs):
+            result=original(action,*args,**kwargs)
+            if action=="render-next":
+                with fixture_storage(self.f.staff):
+                    agent_cloud.forget_secret(self.f.staff,"renderer","anam")
+            return result
+        with patch.object(self.f.client,"_call",side_effect=stopped):
+            self.assertIn(self.advance(),("held","idle"))
+        self.assertEqual(self.wire.posts,[])
         self.assertEqual(self.f.client.status()["candidate"]["render"]["state"],"unknown")
 
     def test_withdrawn_renderer_during_visual_decision_does_not_wedge(self):
         self.proposal()
         placement=self.f.model(calls=1)
         def decide(route,prompt,**kwargs):
-            os.environ["STUDIO_ANAM_CREATION_GRANTS"]="[]"
+            declare(self.f.client,None)
             return json.dumps({"action":"render-0","text":"Approved original grant."}),(15,30)
         with patch.object(agent_models,"complete",side_effect=decide) as model:
             self.assertEqual(placement.idle(self.f.team.agent,self.f.team.exchange),"completed")
@@ -498,16 +446,16 @@ class Provision(TestCase):
 
     def test_inspect_only_cannot_consume_signed_create_permission(self):
         self.review()
-        original=self.f.aster._call
+        original=self.f.client._call
         def substitute(action,*args,**kwargs):
             # Even a well-signed but wrong server response cannot escalate
             # a read-only local request to provider creation.
             return original("render-next" if action=="render-inspect" else action,*args,**kwargs)
-        with patch.object(self.f.aster,"_call",side_effect=substitute):
+        with patch.object(self.f.client,"_call",side_effect=substitute):
             self.assertEqual(self.advance(inspect_only=True),"held")
         self.assertEqual(len(self.wire.posts),0)
         self.assertEqual(len(self.wire.reads),0)
-        with self.f.team.agent.store() as db:
+        with self.f.staff.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_anam_creates").fetchone()[0],0)
         self.assertEqual(self.f.client.status()["candidate"]["render"]["state"],"unknown")
 
@@ -517,20 +465,20 @@ class Provision(TestCase):
         founder=agent_arrival.call(self.f.team.agent,"status",{},self.f.team.exchange)
         pair={"avatar_id":"manual-distinct","voice_id":"voice-approved","avatar_model":"cara-4.1-express"}
         approved=dict(pair,appearance_digest=sha256(self.f.second).hexdigest(),appearance_revision="1")
-        with patch.dict(os.environ,STUDIO_APPEARANCE_MEDIA=json.dumps({founder["member"]+":1":approved})):
-            offer=next(r for r in self.f.aster.opportunities() if r["application"]==founder["id"])
-            self.assertEqual(offer["inventory"],[])
-            manual=self.f.aster.propose(self.f.second,rights="synthetic",previous=0,media=pair)
-            offer=next(r for r in self.f.aster.opportunities() if r["application"]==founder["id"])
-            self.assertTrue(offer["media_conflict"])
-            from studio import agent_appearance
-            self.assertEqual(agent_appearance.actions(dict(choices=[],media_conflict=True)),["revise"])
-            with self.assertRaises(ValueError):
-                self.f.aster.review(manual,decision="accept")
-            self.assertIsNone(self.f.aster.status()["canonical"])
+        configure_actor(self.f.team.agent,self.f.aster,None,media=approved)
+        offer=next(r for r in self.f.aster.opportunities() if r["application"]==founder["id"])
+        self.assertEqual(offer["inventory"],[])
+        manual=self.f.aster.propose(self.f.second,rights="synthetic",previous=0,media=pair)
+        offer=next(r for r in self.f.aster.opportunities() if r["application"]==founder["id"])
+        self.assertTrue(offer["media_conflict"])
+        from studio import agent_appearance
+        self.assertEqual(agent_appearance.actions(dict(choices=[],media_conflict=True)),["revise"])
+        with self.assertRaises(ValueError):
+            self.f.aster.review(manual,decision="accept")
+        self.assertIsNone(self.f.aster.status()["canonical"])
         self.f.team.now+=30
         self.assertEqual(self.advance(),"ready")
-        self.assertEqual(self.f.aster.activate(self.f.client.status()["candidate"],application=self.f.application)["state"],"active")
+        self.assertEqual(self.activate_ready()["state"],"active")
         self.assertEqual(len(self.wire.posts),1)
 
     def test_expired_creation_can_explicitly_reconcile_only_original_receipt(self):
@@ -541,14 +489,15 @@ class Provision(TestCase):
             self.assertEqual(self.advance(),"idle")
             self.assertEqual(self.advance(inspect_only=True),"ready")
         self.assertEqual(len(self.wire.posts),1)
-        self.assertEqual(self.f.aster.activate(self.f.client.status()["candidate"],application=self.f.application)["state"],"active")
+        self.assertEqual(self.activate_ready()["state"],"active")
 
-    def test_wrong_shared_renderer_org_not_offered(self):
-        self.proposal()
-        with patch.dict(os.environ,STUDIO_ANAM_RENDER_ORG="other-org"):
-            offered=next(r for r in self.f.aster.opportunities() if r["application"]==self.f.application)
-            self.assertEqual(offered["render_options"],[])
-        self.assertEqual(len(self.wire.posts),0)
+    def test_wrong_local_renderer_org_does_not_authorize_paid_action(self):
+        self.review()
+        with fixture_storage(self.f.staff):
+            agent_anam_account.configure(self.f.staff,"renderer","other-org",value="synthetic-different-account-key",replace=True)
+        self.assertIn(self.advance(),("idle","held"))
+        self.assertEqual(self.wire.posts,[])
+        self.assertIsNone(self.f.client.status()["canonical"])
 
     def test_duplicate_exact_image_does_not_offer_paid_avatar(self):
         founder=self.f.aster.propose(self.f.first,rights="synthetic",previous=0)
@@ -559,19 +508,25 @@ class Provision(TestCase):
         from studio import org_appearance_render as render
         with self.assertRaises(ValueError):
             self.f.aster.review(candidate,application=self.f.application,decision="accept",
-                                renderer=render.option(self.grant,"voice-approved","cara-4.1-express"))
+                                renderer=render.option(self.grant,"voice-approved","cara-4.1-express",revision=self.policy_revision))
         with self.assertRaises(ValueError):
             self.f.aster.review(candidate,application=self.f.application,decision="accept")
         self.assertEqual(len(self.wire.posts),0)
 
-    def test_two_submitted_applicants_cannot_reserve_same_voice(self):
+    def test_two_independently_placed_actors_cannot_reserve_same_voice(self):
         from studio import agent_appearance
         one=self.f.team.submit("First")
         two=self.f.team.submit("Second")
+        self.f.team.call(self.f.team.decision(operation="place-two-actors"))
+        agent_arrival.call(one,"status",{},self.f.team.exchange)
+        agent_arrival.call(two,"status",{},self.f.team.exchange)
         first=agent_appearance.Client(one,self.f.team.exchange)
         second=agent_appearance.Client(two,self.f.team.exchange)
         id1=agent_arrival.receipt(one)["id"]
         id2=agent_arrival.receipt(two)["id"]
+        for actor,client,label in ((one,first,"first"),(two,second,"second")):
+            grant=dict(self.grant,id="renderer-"+label,operator=agent_arrival.public_key(actor))
+            configure_actor(actor,client,grant)
         candidate1=first.propose(self.f.first,rights="synthetic",previous=0)
         second.propose(self.f.second,rights="synthetic",previous=0)
         offer1=next(r for r in self.f.aster.opportunities() if r["application"]==id1)

@@ -1,4 +1,4 @@
-"""Meet transcript order across actual signed inbox reads and synthetic Live receipts."""
+"""Private Meet relay ordering preserves typed acknowledgments, not Studio speech history."""
 import asyncio
 from importlib.util import find_spec
 from unittest import TestCase, skipUnless
@@ -23,7 +23,8 @@ class SpeechOrder(TestCase):
         self.h.open(True)
         self.ticket = self.h.ticket
         self.start = self.p.now
-        self.h.speak(HEARD, "")
+        self.p.now += 2
+        self.assertEqual(self.write(calls.line(HEARD,0)),0)
         self.initial = self.cursor()
 
     def cursor(self, ticket=None):
@@ -47,7 +48,7 @@ class SpeechOrder(TestCase):
         def later():
             self.p.now += 2
             line = calls.line(LATER, offset)
-            self.assertEqual(self.write(line), 1)
+            self.assertEqual(self.write(line), 0)
             self.assertEqual(self.write(line), 0)
             self.assertEqual(self.anchor(event), original)
         if before:
@@ -55,39 +56,41 @@ class SpeechOrder(TestCase):
         def answer(*args, **kwargs):
             if not before:
                 later()
-            return mail.offer("I heard Mara.")
+            return mail.offer("I can answer the private message.")
         self.h.model.side_effect = answer
         self.h.w.wake()
-        self.assertIn(HEARD, str(self.h.speech()))
-        self.assertNotIn(LATER, str(self.h.speech()))
-        self.assertEqual(self.v.chat()["items"][-1]["body"], "I heard Mara.")
+        self.assertFalse(self.h.speech())
+        self.assertEqual(self.v.chat()["items"][-1]["body"], "I can answer the private message.")
+        with self.p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
         self.h.w.wake("idle")
         self.assertEqual(self.h.model.call_count, 1)
         self.assertEqual(len(self.h.w.c.requests("deliver")), 1)
-        self.assertIn(LATER, str(self.anchor(self.h.ask("What about that?"))))
+        self.assertNotIn(LATER,str(self.anchor(self.h.ask("What about that?"))))
 
-    def test_post_ack_speech_before_worker_wake_belongs_to_the_next_dm(self):
+    def test_post_ack_speech_before_worker_wake_never_joins_dm(self):
         self.signed_reply(True)
 
     def test_post_ack_speech_during_generation_does_not_cancel_an_owner_answer(self):
         self.signed_reply(False)
 
-    def test_delayed_earlier_speech_keeps_its_own_participant_and_order(self):
+    def test_delayed_earlier_speech_and_labels_never_join_central_history(self):
         event = self.h.ask(QUESTION)
         self.v.pump()
         self.p.now += 2
         earlier = "The gear manufacturer confirmed the new schedule."
-        self.assertEqual(self.write(calls.line(earlier,1600), calls.line(LATER,3220)), 2)
-        captions = cloud_captions.Captions(None, "test_bot", 0)
+        self.assertEqual(self.write(calls.line(earlier,1600), calls.line(LATER,3220)), 0)
+        captions = cloud_captions.Captions(None, "test_bot", 0, transient=True)
         captions.ingest([dict(speaker_uuid="a", speaker_name="Rowan Dale", timestamp_ms=1600,
                               duration_ms=400, transcription=dict(transcript=earlier))], [], self.p.now)
-        self.assertTrue(captions.reconcile(self.p.path,self.ticket))
-        self.v.reply("I heard about a revised schedule.")
-        first, second = self.h.speech()
-        self.assertEqual((first["sender"], first["display_name"], first["text"]),
-                         ("participant","Rowan Dale",earlier))
-        self.assertEqual(second["text"], HEARD)
-        self.assertNotIn(LATER, str(self.anchor(event)))
+        self.assertFalse(captions.reconcile_live())
+        self.v.reply("I can check the private message.")
+        self.assertFalse(self.h.speech())
+        anchor=self.anchor(event)
+        for text in (earlier,HEARD,LATER,"Rowan Dale"):
+            self.assertNotIn(text,str(anchor))
+        with self.p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
 
     def test_partial_frames_cannot_advance_the_cursor(self):
         message = self.h.ask("A"+"🌿"*830+"Z")

@@ -565,9 +565,8 @@ class PublicScope(TestCase):
         self.assertEqual(self.model.call_count,4)
 
     def test_lost_finish_recovers_after_actual_founder_renderer_binding(self):
-        # Aster's separate, mocked shared resource can attach a ready pair to
-        # the exact original no-media proposal before the agent recovers.
-        from hashlib import sha256
+        # Target's own paying worker performs the renderer registration only
+        # after Aster's exact review of the original no-media candidate.
         from studio import agent_anam_provision as provisioning
         from tests import test_anam_provision as anam_fixture
         exchange,calls=self._drop_signed_reply("finish")
@@ -577,30 +576,29 @@ class PublicScope(TestCase):
             self.assertEqual(candidate["state"],"pending")
             self.assertEqual(candidate["proposed_media"],{})
             raw=self.client.read(candidate)
-            grant=dict(id="scope-render-test",operator=agent_arrival.public_key(self.team.agent),
-                organization=anam_fixture.ORG,scope="shared",voices=["voice-approved"],models=["cara-4.1-express"],
+            grant=dict(id="scope-render-test",operator=agent_arrival.public_key(self.staff),
+                organization=anam_fixture.ORG,scope="worker",voices=["voice-approved"],models=["cara-4.1-express"],
                 limit=1,expires=self.team.now+3600)
             wire=anam_fixture.Wire(raw)
-            env={"STUDIO_ANAM_CREATION_GRANTS":json.dumps([grant]),"STUDIO_ANAM_RENDER_ORG":anam_fixture.ORG,
-                 "ANAM_API_KEY":anam_fixture.KEY,"AGENT_ANAM_CREATION":json.dumps([{"policy":grant,
-                    "key_sha256":sha256(anam_fixture.KEY.encode()).hexdigest(),"source_hosts":[anam_fixture.HOST]}]),
-                 "STUDIO_ANAM":"","AGENT_ANAM":"","STUDIO_APPEARANCE_MEDIA":""}
-            with patch.dict(os.environ,env), patch.object(agent_local,"now",side_effect=lambda:self.team.now):
+            with patch.dict(os.environ,STUDIO_SHARED_VOICE="1",STUDIO_LIVE_OPERATOR=""), patch.object(agent_local,"now",side_effect=lambda:self.team.now):
+                anam_fixture.configure_actor(self.staff,self.client,grant)
                 offered=next(row for row in self.aster.opportunities() if row["application"]==self.application)
+                self.assertEqual(len(offered["render_options"]),1)
                 self.assertEqual(self.aster.review(candidate,application=self.application,decision="accept",
                                                   renderer=offered["render_options"][0])["state"],"accepted")
+                self.assertEqual(provisioning.advance(self.aster,self.client.status()["candidate"],application=self.application,
+                     factory=wire.factory),"idle")
                 def advance():
-                    return provisioning.advance(self.aster,self.client.status()["candidate"],application=self.application,
-                                                factory=wire.factory)
+                    return provisioning.advance(self.client,self.client.status()["candidate"],factory=wire.factory)
                 self.assertEqual(advance(),"waiting")
                 self.team.now+=30
                 self.assertEqual(advance(),"ready")
-                self.aster.activate(self.client.status()["candidate"],application=self.application)
-                active=self.client.status()["canonical"]
-                self.assertEqual(active["sha256"],candidate["sha256"])
-                self.assertEqual(active["media"]["avatar_id"],anam_fixture.ID)
+                self.assertTrue(self.client.ready(self.client.status()["candidate"])["ready"])
+                active=self.aster.activate(self.client.status()["candidate"],application=self.application)
+                self.assertEqual(active["state"],"active")
                 self.assertEqual(active["proposed_media"],{})
-            self.assertEqual(len(wire.posts),1)
+                self.assertEqual(active["media"]["avatar_id"],anam_fixture.ID)
+                self.assertEqual(len(wire.posts),1)
             original=list(calls)
             def answer(route,prompt,**kw):
                 self.assertIn(self.private,prompt)

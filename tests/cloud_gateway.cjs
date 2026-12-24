@@ -9,7 +9,7 @@ const config=require("../vercel.json");
 const stageHelper="scripts/stage_call_assets.py";
 const mediaCatalog="studio/call_assets.py";
 const noMedia={STUDIO_ARTICULATED_PORTRAITS:"",STUDIO_PRESENTATION_CLIPS:""};
-const assets=["access.js","app-sandbox.html","app-view.js","app.js","apps-shell.css","apps-shell.js","apps.css","apps.js","call-media.css","call-media.js","chat-nav.js","chat-size.js","chat.js","community.js","engineering.js","groups.js","hosting.js","inbox.js","index.html","knowledge.css","knowledge.js","learning.js","media.js","oversight.js","p01.png","participants.css","participants.js","peer-compute.js","peers.js","portrait-image.js","portraits.css","portraits.js","presence.js","public.js","research.js","resources.js","signin.html","signin.js","stage.css","stage.js","storyboard.js","style.css","syscoin.svg","team.png","thread-files.js","ui.js","voice.js","work.js","worklog.js"];
+const assets=["access.js","app-sandbox.html","app-view.js","app.js","apps-shell.css","apps-shell.js","apps.css","apps.js","call-media.css","call-media.js","chat-nav.js","chat-size.js","chat.js","community.js","engineering.js","groups.js","hosting.js","inbox.js","index.html","knowledge.css","knowledge.js","learning.js","media.js","oversight.js","p01.png","participants.css","participants.js","peer-compute.js","peers.js","portrait-image.js","portraits.css","portraits.js","presence.js","public.js","research.js","resources.js","signin.html","signin.js","stage.css","stage.js","storyboard.js","style.css","syscoin.svg","team.png","thread-files.js","turn.js","ui.js","voice.js","work.js","worklog.js"];
 
 function headers(route){
   const values={};

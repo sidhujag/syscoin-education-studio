@@ -20,7 +20,7 @@ class Rotation(IsolatedAsyncioTestCase):
 
     async def test_rotation_during_lookup_drains_only_receipts(self):
         closed,confirmed=asyncio.Event(),asyncio.Event()
-        sent=[]
+        sent,observed=[],[]
         async def rotate():
             self.revision+=1
             self.enterContext(patch("time.time",return_value=self.now+6))
@@ -43,7 +43,8 @@ class Rotation(IsolatedAsyncioTestCase):
                 yield Event(type="session.closed",reason="remote_hangup",usage=Event(seconds=7))
         async with asyncio.timeout(4):
             await cloud_meet.relay(Peer(),Live(),self.bot,self.invite.actor,cloud_meet.Floor(),
-                                   lambda batch:self.record(**batch),confirmed=confirmed,screens=self.screens)
+                                   lambda batch:self.record(**batch),confirmed=confirmed,screens=self.screens,
+                                   observe=observed.extend)
         self.assertTrue(confirmed.is_set())
         self.assertEqual(sent,["session.close"])
         self.assertFalse(self.display.available())
@@ -51,7 +52,8 @@ class Rotation(IsolatedAsyncioTestCase):
         with store.database(self.path) as db:
             self.assertEqual(tuple(db.execute("SELECT status,last_ping,live_seconds,usage_final FROM org_calls")
                                    .fetchone()),("ended",self.now,7,1))
-            self.assertEqual([r[0] for r in db.execute("SELECT event FROM org_spoken")],["event_100"])
+            self.assertEqual([r[0] for r in db.execute("SELECT event FROM org_spoken")],[])
+            self.assertEqual([line["text"] for line in observed],["Before."])
             usage=cloud_usage.summary(db,self.now+7)
             self.assertEqual((usage["voice_seconds"],usage["voice_unreported"],usage["inputs"],usage["outputs"]),
                              (7,0,3,2))

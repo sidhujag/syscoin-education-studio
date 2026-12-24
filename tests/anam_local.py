@@ -132,3 +132,22 @@ async def until(function, duration=3):
     async with asyncio.timeout(duration):
         while not function():
             await asyncio.sleep(.01)
+
+
+def local_camera_peer(mp):
+    """Synthetic loopback-only media fixture; production has no direct fallback."""
+    from aiortc import RTCPeerConnection, RTCConfiguration
+    from studio import agent_camera
+    class LoopbackPeer(agent_camera.Peer):
+        def _connection(self):
+            return RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        def _remote(self,offer):
+            return "\r\n".join(line for line in offer.splitlines()
+                if not line.startswith(("a=candidate:","a=end-of-candidates"))) + "\r\n"
+        def _guard(self):
+            pass
+        def _answer(self):
+            return self.pc.localDescription.sdp
+        def qualified(self):
+            return self.pc.connectionState=="connected"
+    return mp.object(agent_camera,"Peer",LoopbackPeer)

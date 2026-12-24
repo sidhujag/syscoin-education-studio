@@ -16,32 +16,17 @@ def _route():
     return cloud_operator_live.route() or "unavailable"
 
 
-def _studio_offered(deployment):
-    # Existing paired consent alone is not authority over the Studio vault.
-    return _offered(deployment) and os.getenv("STUDIO_SHARED_VOICE_PAYER")=="1"
-
-
 _WORKER_MODES = ("worker", "worker-meet")
-_STUDIO_MODES = ("studio", "studio-meet")
 
 
 def _mode(seat):
     # Unmarked digests retain the original paired or vault-funded semantics.
-    return next((mode for mode in (*_WORKER_MODES, *_STUDIO_MODES) if seat.startswith(mode + ":")), "")
-
-
-def _options(mode):
-    if mode in _WORKER_MODES:
-        return dict(worker=True, meet=mode=="worker-meet")
-    if mode in _STUDIO_MODES:
-        return dict(studio=True, meet=mode=="studio-meet")
-    return {}
+    return next((mode for mode in _WORKER_MODES if seat.startswith(mode + ":")), "")
 
 
 def _connection(mode, route=None):
-    if mode == "worker" or mode in _STUDIO_MODES:
-        # The explicit payer's route does not inherit the paired Meet transport.
-        return ""
+    if mode == "worker":
+        return ""  # The worker's own connection never needs a paired host.
     if route is None:
         route = _route()
     return "unavailable" if mode == "worker-meet" and not route else route
@@ -78,7 +63,7 @@ def _approved(db, row, data, operator):
     space = wire._public(org_arrivals._signer(db))
     expected = wire._voice_terms(space, row["identity"], row["public_key"], row["reference"],
                                  row["member"], data["scope"], data["revision"],
-                                 worker=data.get("worker", False), studio=data.get("studio", False), meet=data.get("meet", False))
+                                 worker=data.get("worker", False), meet=data.get("meet", False))
     fields = wire._verify(operator, b"live-operator", data["approval"])
     if digest(fields) != digest(expected):
         raise store.Conflict("Check the operator approval for this worker.")
@@ -92,11 +77,12 @@ def exchange(db, now, row, data, state, *, deployment):
         from . import cloud_operator_live
         return cloud_operator_live.receipt(db, row, data["ticket"])
     options = {}
-    if any(k in data for k in ("worker","studio","meet")):
-        selected=[k for k in ("worker","studio") if k in data]
-        if len(selected)!=1 or data[selected[0]] is not True or type(data.get("meet")) is not bool:
-            raise ValueError("Choose one voice connection before adding Meet.")
-        options = {selected[0]:True, "meet":data["meet"]}
+    if "studio" in data:
+        raise ValueError("Choose a worker-owned provider connection.")
+    if "worker" in data or "meet" in data:
+        if data.get("worker") is not True or type(data.get("meet")) is not bool:
+            raise ValueError("Choose worker voice before adding Meet.")
+        options = dict(worker=True, meet=data["meet"])
     writing = set(data) != set(options)
     if state != "placed":
         if writing:
@@ -112,14 +98,11 @@ def exchange(db, now, row, data, state, *, deployment):
     revision, saved = previous or (0, "")
     # A plain status read describes the existing grant. A different route
     # requires its own scope and a new explicit decision at this revision.
-    mode = next((k for k in ("worker","studio") if k in options),"")
-    if mode and options["meet"]:
-        mode += "-meet"
-    # A route-free withdrawal may still revoke the actual selected grant.
-    # A route-free enable must never select an explicit payer implicitly.
-    plain_withdrawal=data.get("enabled") is False and not options
+    mode = "worker-meet" if options.get("meet") else "worker" if options else ""
+    # Revocation may use the current signed route without selecting it anew.
+    plain_withdrawal = data.get("enabled") is False and not options
     if (not data or plain_withdrawal) and (mode := _mode(saved)):
-        options = _options(mode)
+        options = dict(worker=True, meet=mode == "worker-meet")
     route = _connection(mode)
     operator = ""
     if route and route != "unavailable":
@@ -127,8 +110,7 @@ def exchange(db, now, row, data, state, *, deployment):
         operator = cloud_operator_live.operator()
     seat = _seat(db, row, route, mode)
     scope = digest(["voice", deployment, seat, row["reference"]])
-    available = bool(seat and _offered(deployment) and (not route or operator)
-                     and (mode not in _STUDIO_MODES or _studio_offered(deployment)))
+    available = bool(seat and _offered(deployment) and (not route or operator))
     if writing:
         consent = data.get("enabled") is True and operator and operator != row["public_key"]
         keys = {"enabled", "scope", "revision", *({} if plain_withdrawal else options)}
@@ -166,22 +148,11 @@ def _active(db, actor, deployment, *, route=None, meeting=False):
     if not row:
         return None
     mode = _mode(row["seat"])
-    if mode in _STUDIO_MODES and not _studio_offered(deployment):
-        return None
-    if meeting and mode in ("worker","studio"):
+    if meeting and mode == "worker":
         return None
     route = _connection(mode, route)
     if route != "unavailable" and row["seat"] == _seat(db, row, route, mode):
         return row, mode, route
-
-
-def explicit_studio(db, row):
-    """A current signed Studio-funded consent, independent of the paired transport."""
-    if not _studio_offered(os.getenv("VERCEL_DEPLOYMENT_ID","")) or not org_peer_access.installed(db,"org_voice_grants"):
-        return False
-    saved=db.execute("SELECT seat FROM org_voice_grants WHERE applicant=?",(row["id"],)).fetchone()
-    mode=_mode(saved[0]) if saved else ""
-    return bool(mode in _STUDIO_MODES and saved[0]==_seat(db,row,"",mode))
 
 
 def _grant(db, actor, deployment, *, route=None, meeting=False):
@@ -190,9 +161,9 @@ def _grant(db, actor, deployment, *, route=None, meeting=False):
         return active[0]["id"], active[0]["revision"]
 
 
-def worker(db, actor, deployment):
-    """Only the placed signer's own outbound connection may open this private call."""
-    active = _active(db, actor, deployment)
+def worker(db, actor, deployment, *, meeting=False):
+    """Only the placed signer's current worker-owned voice consent."""
+    active = _active(db, actor, deployment, meeting=meeting)
     return bool(active and active[1] in _WORKER_MODES)
 
 
@@ -203,7 +174,7 @@ def funding(db, actor, service, *, meeting=False):
     if not active:
         return ""
     row, mode, route = active
-    if mode in _WORKER_MODES and not meeting:
+    if mode and not meeting:
         return "operator"
     if not route:
         return "studio" if getattr(config, "model", "") else ""
@@ -236,7 +207,9 @@ def require(db, actor, deployment, *, meeting=False):
         return pin
 
 
-def bind(db, call, pin, *, operator=False):
+def bind(db, call, pin, *, operator=False, private_transcript=False):
+    if private_transcript and not (pin and operator):
+        raise ValueError("Private transcript custody requires the worker's own call.")
     if pin:
         db.execute("""CREATE TABLE IF NOT EXISTS org_voice_call_grants(
             call INTEGER PRIMARY KEY REFERENCES org_calls(id),
@@ -246,6 +219,20 @@ def bind(db, call, pin, *, operator=False):
             db.execute("""CREATE TABLE IF NOT EXISTS org_operator_voice_calls(
                 call INTEGER PRIMARY KEY REFERENCES org_calls(id))""")
             db.execute("INSERT INTO org_operator_voice_calls VALUES(?)", (call,))
+        if private_transcript:
+            db.execute("""CREATE TABLE IF NOT EXISTS org_private_voice_calls(
+                call INTEGER PRIMARY KEY REFERENCES org_calls(id))""")
+            db.execute("INSERT INTO org_private_voice_calls VALUES(?)",(call,))
+
+
+def private_transcript(db,call):
+    """Immutable admission choice, even after withdrawal or route changes.
+
+    The existing Meet channel is itself a private external audience, regardless
+    of payer. Also refuse new speech on older Meet tickets after upgrade.
+    """
+    return call["channel"]=="Meet" or bool(org_peer_access.installed(db,"org_private_voice_calls") and db.execute(
+        "SELECT 1 FROM org_private_voice_calls WHERE call=?",(call["id"],)).fetchone())
 
 
 def pinned(db, call):

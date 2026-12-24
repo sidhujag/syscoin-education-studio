@@ -8,6 +8,7 @@
 !studio/agent_actions.py
 !studio/agent_activity.py
 !studio/agent_anam.py
+!studio/agent_anam_account.py
 !studio/agent_anam_provision.py
 !studio/agent_app_tools.py
 !studio/agent_app_turn.py
@@ -17,6 +18,7 @@
 !studio/agent_arrival_mail.py
 !studio/agent_authoring.py
 !studio/agent_call.py
+!studio/agent_call_memory.py
 !studio/agent_camera.py
 !studio/agent_cli.py
 !studio/agent_cloud.py
@@ -106,6 +108,7 @@
 !studio/client_session_api.py
 !studio/client_stream.py
 !studio/client_terms.py
+!studio/client_turn.py
 !studio/model.py
 !studio/peer_participation.py
 !studio/pg_bridge.py

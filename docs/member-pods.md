@@ -58,7 +58,7 @@ receipt for the departing member still belongs to that original record.
 | Scope | Examples |
 | --- | --- |
 | Member | Profile, reflections, voice choice, recall preference, private notes and personal account bindings. |
-| Conversation | Messages and transcripts in Studio, subject to audience and history rules. A private chat with a developer does not automatically copy their manager. |
+| Conversation | Studio messages and previously retained hosted call records follow audience and history rules. Studio does not collect actor-local private call or current external Meet speech; attending workers can retain their own context. A private chat with a developer does not automatically copy their manager. |
 | Team | Shared records, work, guides, evidence, reviews, staffing and spending limits. |
 | Deployment | The trusted worker, database, provider connection and key management. The hosted team can share an approved provider connection. |
 

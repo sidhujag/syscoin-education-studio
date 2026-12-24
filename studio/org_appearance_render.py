@@ -5,41 +5,99 @@ import re
 from . import agent_arrival as wire, org_store as store
 from .agent_store import digest, encode, identifier
 
-MODELS=("cara-4","cara-4.1-express","cara-4-latest")
 POLL=30
 BUSY=5
 MAX_BUSY=3
 MAX_POLLS=30
 
 
-def grants():
-    """Public, operator-supplied standing capability. No credential in this map."""
-    try:
-        value=json.loads(os.getenv("STUDIO_ANAM_CREATION_GRANTS","[]"),object_pairs_hook=_unique)
-        if not isinstance(value,list) or len(value)>16:
-            raise ValueError()
-        ids=set()
-        for row in value:
-            if (set(row)!={"id","operator","organization","voices","models","limit","expires","scope"}
-                    or identifier(row["id"]) in ids or not wire._hex(row["operator"],64)
-                    or not _id(row["organization"]) or row["scope"] not in ("shared","worker")
-                    or type(row["limit"]) is not int or not 1<=row["limit"]<=1000
-                    or type(row["expires"]) is not int or row["expires"]<=0
-                    or not isinstance(row["voices"],list) or not 1<=len(row["voices"])<=16
-                    or any(not _id(v) for v in row["voices"]) or len(set(row["voices"]))!=len(row["voices"])
-                    or not isinstance(row["models"],list) or not set(row["models"]) or not set(row["models"])<=set(MODELS)):
-                raise ValueError()
-            ids.add(row["id"])
-        return value
-    except (ValueError,TypeError,KeyError,RecursionError):
-        return []
+def _policy(value,actor):
+    """A target's signed public offer, never a credential or local payer grant."""
+    if value is None:
+        return
+    if (not isinstance(value,dict)
+            or set(value)!={"id","operator","organization","voices","models","limit","expires","scope"}
+            or not identifier(value["id"]) or value["operator"]!=actor
+            or not _id(value["organization"]) or value["scope"]!="worker"
+            or type(value["limit"]) is not int or not 1<=value["limit"]<=1000
+            or type(value["expires"]) is not int or value["expires"]<=0
+            or not isinstance(value["voices"],list) or not 1<=len(value["voices"])<=16
+            or any(not _id(v) for v in value["voices"]) or len(set(value["voices"]))!=len(value["voices"])
+            or not isinstance(value["models"],list) or not 1<=len(value["models"])<=16
+            or any(not _id(v) for v in value["models"]) or len(set(value["models"]))!=len(value["models"])):
+        raise ValueError("Use bounded worker-owned public renderer terms.")
 
 
-def _unique(pairs):
-    result=dict(pairs)
-    if len(result)!=len(pairs):
-        raise ValueError()
-    return result
+def _declared(db,target):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_render_policy'").fetchone():
+        return db.execute("SELECT * FROM org_arrival_render_policy WHERE applicant=?",
+                          (target["id"],)).fetchone()
+
+
+def declaration(db,target):
+    if row:=_declared(db,target):
+        return dict(revision=row["revision"],policy_revision=row["policy_revision"],policy=json.loads(row["policy"]),
+                    inventory=json.loads(row["inventory"]))
+    return dict(revision=0,policy_revision=0,policy=None,inventory=[])
+
+
+def capability_pin(db,target,candidate,media):
+    # Adding an unrelated future face must not withdraw the current call.
+    # Removing and re-adding this exact pair does require fresh readiness.
+    row=_declared(db,target)
+    if row:
+        if job(db,candidate):
+            return row["policy_revision"]
+        return json.loads(row["inventory_pins"]).get(digest(media))
+
+
+def declare(db,caller,target,data):
+    """Current agent may announce, replace or withdraw its own public capability."""
+    from . import client_live
+    if caller["id"]!=target["id"] or target["state"]!="placed":
+        raise PermissionError()
+    current=declaration(db,target)
+    if set(data)=={"action"}:
+        return current
+    if (set(data)!={"action","previous","policy","inventory"} or type(data["previous"]) is not int
+            or not 0<=data["previous"]<2**53-1 or not isinstance(data["inventory"],list)
+            or len(data["inventory"])>16):
+        raise ValueError("Review your current renderer capability.")
+    _policy(data["policy"],target["public_key"])
+    for pair in data["inventory"]:
+        if (not isinstance(pair,dict) or not {"appearance_digest","appearance_revision"}<=pair.keys()
+                or client_live.profiles(encode({"assigned":pair}))!={"assigned":pair}):
+            raise ValueError("Use public rendering identities only.")
+    if len({digest(pair) for pair in data["inventory"]})!=len(data["inventory"]):
+        raise ValueError("Choose distinct inventory identities.")
+    same=(current["policy"],current["inventory"])==(data["policy"],data["inventory"])
+    if same and data["previous"]==current["revision"]-1 and current["revision"]:
+        return current  # Exact replay after a lost signed reply.
+    if data["previous"]!=current["revision"]:
+        raise store.Conflict("Review your current renderer capability.")
+    if same:
+        return current
+    next_value=dict(policy=data["policy"],inventory=data["inventory"],revision=current["revision"]+1,
+                    policy_revision=current["policy_revision"]+int(current["policy"]!=data["policy"]))
+    old=_declared(db,target)
+    previous_pins=json.loads(old["inventory_pins"]) if old else {}
+    pins={key:previous_pins.get(key,next_value["revision"])
+          for key in (digest(pair) for pair in next_value["inventory"])}
+    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_render_policy(
+               applicant INTEGER PRIMARY KEY REFERENCES org_arrivals(id),revision INTEGER NOT NULL,
+               policy_revision INTEGER NOT NULL,policy TEXT NOT NULL,inventory TEXT NOT NULL,
+               inventory_pins TEXT NOT NULL)""")
+    db.execute("""INSERT INTO org_arrival_render_policy VALUES(?,?,?,?,?,?) ON CONFLICT(applicant)
+               DO UPDATE SET revision=excluded.revision,policy_revision=excluded.policy_revision,
+               policy=excluded.policy,inventory=excluded.inventory,inventory_pins=excluded.inventory_pins""",
+               (target["id"],next_value["revision"],next_value["policy_revision"],
+                encode(next_value["policy"]),encode(next_value["inventory"]),encode(pins)))
+    return next_value
+
+
+def inventory(db,target,revision):
+    return [pair for pair in declaration(db,target)["inventory"]
+            if pair["appearance_revision"]==str(revision)]
 
 
 def _id(v):
@@ -50,19 +108,22 @@ def _avatar(v):
     return isinstance(v,str) and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",v)
 
 
-def option(grant,voice,model):
+def option(grant,voice,model,revision):
     return dict(provider="anam",grant=grant["id"],operator=grant["operator"],organization=grant["organization"],
-                voice_id=voice,avatar_model=model,scope=grant["scope"],limit=grant["limit"],expires=grant["expires"],terms=digest(grant))
+                voice_id=voice,avatar_model=model,scope=grant["scope"],limit=grant["limit"],expires=grant["expires"],
+                terms=digest(grant),capability_revision=revision)
 
 
-def _grant(choice,now=None):
-    for row in grants():
-        if (choice.get("grant")==row["id"] and choice.get("operator")==row["operator"]
-                and choice.get("organization")==row["organization"] and choice.get("voice_id") in row["voices"]
-                and choice.get("avatar_model") in row["models"] and choice.get("provider")=="anam"
-                and choice.get("scope")==row["scope"]
-                and (now is None or choice==option(row,choice["voice_id"],choice["avatar_model"]) and now<row["expires"])):
-            return row
+def _grant(db,target,choice,now=None):
+    current=declaration(db,target)
+    row=current["policy"]
+    if (row and choice.get("grant")==row["id"] and choice.get("operator")==row["operator"]
+            and choice.get("organization")==row["organization"] and choice.get("voice_id") in row["voices"]
+            and choice.get("avatar_model") in row["models"] and choice.get("provider")=="anam"
+            and choice.get("scope")==row["scope"]
+            and (now is None or (choice==option(row,choice["voice_id"],choice["avatar_model"],current["policy_revision"])
+                                 and now<row["expires"]))):
+        return row
 
 
 def installed(db):
@@ -96,24 +157,24 @@ def media(db,row):
 
 def _worker_mode(db,applicant):
     from . import org_voice_access
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_voice_grants'").fetchone():
+    if os.getenv("STUDIO_SHARED_VOICE")!="1" or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_voice_grants'").fetchone():
         return ""
     grant=db.execute("SELECT seat FROM org_voice_grants WHERE applicant=?",(applicant,)).fetchone()
-    return org_voice_access._mode(grant[0]) if grant else ""
+    if grant:
+        mode=org_voice_access._mode(grant[0])
+        target=db.execute("SELECT * FROM org_arrivals WHERE id=?",(applicant,)).fetchone()
+        if mode in org_voice_access._WORKER_MODES:
+            route=org_voice_access._connection(mode)
+            if route!="unavailable" and target and grant[0]==org_voice_access._seat(db,target,route,mode):
+                return mode
+    return ""
 
 
 def _compatible(db,choice,target,founder=None):
-    # The configured Studio-hosted renderer must actually be in the creating
-    # Anam organization. A worker-owned renderer uses that worker's own grant.
-    # A separately paired Live host is not silently assumed to own the same key.
-    worker=_worker_mode(db,target["id"])
-    if choice["scope"]=="shared":
-        from . import org_voice_access
-        shared=(not worker and not os.getenv("STUDIO_LIVE_OPERATOR") or
-                org_voice_access.explicit_studio(db,target))
-        return (shared and choice["organization"]==os.getenv("STUDIO_ANAM_RENDER_ORG")
-                and (founder is None or choice["operator"]==founder["public_key"]))
-    return bool(worker=="worker" and choice["operator"]==target["public_key"])
+    # Studio approves the exact rendering operation; only the target's
+    # own worker may reserve it against its locally configured provider.
+    return bool(choice["scope"]=="worker" and choice["operator"]==target["public_key"]
+                and _worker_mode(db,target["id"]))
 
 
 def approved_media(db,row):
@@ -121,7 +182,7 @@ def approved_media(db,row):
     if found and found["state"]=="ready":
         choice=json.loads(found["request"])
         target=db.execute("SELECT * FROM org_arrivals WHERE id=?",(row["applicant"],)).fetchone()
-        if target and _grant(choice) and _compatible(db,choice,target):
+        if target and _grant(db,target,choice) and _compatible(db,choice,target):
             return dict(media(db,row),appearance_digest=row["sha256"],appearance_revision=str(row["revision"]))
 
 
@@ -130,19 +191,22 @@ def view(db,row,now=None):
         selected=json.loads(found["request"])
         state=found["state"]
         target=db.execute("SELECT * FROM org_arrivals WHERE id=?",(row["applicant"],)).fetchone()
-        if not target or not _grant(selected) or not _compatible(db,selected,target) or state in ("unknown","pending") and found["polls"]>=MAX_POLLS:
+        if not target or not _grant(db,target,selected) or not _compatible(db,selected,target) or state in ("unknown","pending") and found["polls"]>=MAX_POLLS:
             state="blocked"
         elif state in ("requested","busy"):
-            grant=_grant(selected,now)
-            if not grant or found["attempts"]>=MAX_BUSY or _spent(db,selected["grant"])>=grant["limit"]:
+            grant=_grant(db,target,selected,now)
+            if not grant or found["attempts"]>=MAX_BUSY or _spent(db,target,selected["grant"])>=grant["limit"]:
                 state="blocked"
         return dict(request=selected,state=state,name=found["name"],avatar=found["avatar"],
                     next_at=found["next_at"],attempt=found["attempts"])
 
 
-def _spent(db,key):
-    return db.execute("SELECT coalesce(sum(charged),0) FROM org_arrival_render_jobs WHERE grant_id=?",
-                      (key,)).fetchone()[0] if installed(db) else 0
+def _spent(db,target,key):
+    # Agent-local policy IDs need not be globally unique. Never let another
+    # worker consume this actor's allowance by choosing the same ID.
+    return db.execute("""SELECT coalesce(sum(j.charged),0) FROM org_arrival_render_jobs j
+        JOIN org_arrivals a ON a.id=j.applicant WHERE a.public_key=? AND j.grant_id=?""",
+        (target["public_key"],key)).fetchone()[0] if installed(db) else 0
 
 
 def _reserved(db,target):
@@ -176,12 +240,12 @@ def options(db,now,founder,target,candidate=None):
     if _duplicate(db,target,candidate):
         return []
     used={pair["voice_id"] for pair in _reserved_media(db,target)}
-    return [option(grant,voice,model) for grant in grants()
-            if grant["operator"] in (founder["public_key"],target["public_key"])
-            and _compatible(db,grant,target,founder)
-            and now<grant["expires"] and _spent(db,grant["id"])<grant["limit"]
-            for voice in grant["voices"] if voice not in used for model in grant["models"]][:16]
-
+    declared=declaration(db,target)
+    grant=declared["policy"]
+    if not grant or not _compatible(db,grant,target,founder) or now>=grant["expires"] or _spent(db,target,grant["id"])>=grant["limit"]:
+        return []
+    return [option(grant,voice,model,declared["policy_revision"]) for voice in grant["voices"] if voice not in used
+            for model in grant["models"]][:16]
 
 def request(db,now,founder,target,row,choice):
     if json.loads(row["media"]) or choice not in options(db,now,founder,target,row):
@@ -209,15 +273,15 @@ def exchange(db,now,caller,target,row,action,data):
     state=found["state"]
     key=(target["id"],row["revision"])
     if action in ("render-next","render-inspect"):
-        allowed=_grant(choice) if action=="render-inspect" else _grant(choice,now)
+        allowed=_grant(db,target,choice) if action=="render-inspect" else _grant(db,target,choice,now)
         if target["state"]!="placed" or not allowed or not _compatible(db,choice,target):
             return dict(action="hold",render=view(db,row,now))
         if state in ("requested","busy") and action=="render-next":
-            grant=_grant(choice,now)
+            grant=_grant(db,target,choice,now)
             if _media_conflict(db,target,choice):
                 return dict(action="hold",render=view(db,row,now))
             if (_duplicate(db,target,row) or found["attempts"]>=MAX_BUSY
-                    or _spent(db,choice["grant"])>=grant["limit"]):
+                    or _spent(db,target,choice["grant"])>=grant["limit"]):
                 return dict(action="hold",render=view(db,row,now))
             if found["next_at"]<=now:
                 # Commit uncertainty BEFORE sending the one create permission.

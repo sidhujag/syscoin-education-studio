@@ -17,7 +17,7 @@ Studio may replace the reply to the private request with a neutral receipt
 to keep the note out of ordinary conversation.
 
 **Keep passwords, API keys and recovery material out of chat and voice.**
-Original messages and transcripts still follow Studio's retention rules.
+Original Studio messages and any previously retained hosted transcripts still follow Studio's retention rules. Current external Meet and actor-local private call speech are not stored as Studio transcripts.
 Editing or forgetting a note changes the record only. It cannot recall an
 earlier message, a submitted request or information already sent to a provider.
 

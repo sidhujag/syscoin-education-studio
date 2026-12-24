@@ -51,6 +51,13 @@ def _parser():
                             "--provider-managed to allow ongoing calls.")
     for limit in ("input-rate", "output-rate"):
         grant.add_argument("--" + limit, type=int, required=True)
+    anam = commands.add_parser("grant-anam", help="Approve this slot's sealed renderer account and existing media")
+    anam.add_argument("--label", required=True)
+    anam.add_argument("--organization", required=True)
+    anam.add_argument("--stdin", action="store_true", help="Read one renderer credential from a pipe")
+    anam.add_argument("--replace", action="store_true", help="Explicitly replace this account binding")
+    anam.add_argument("--media", type=json.loads, help="Exact operator-approved existing public rendering profile")
+    anam.add_argument("--creation", type=json.loads, help="Exact local creation policy and allowed image hosts")
     revoke = commands.add_parser("forget-connection", help="Remove a sealed connection and its model grants")
     revoke.add_argument("provider")
     revoke.add_argument("label")
@@ -75,9 +82,16 @@ def _parser():
     reflections.add_argument("query", nargs="?", default="")
     reflections.add_argument("--limit", type=int, default=10)
     commands.add_parser("forget-reflection", help="Retire this reflection and its descendants").add_argument("id")
-    history = commands.add_parser("history", help="Search your private notes, reflections and finished work offline")
+    history = commands.add_parser("history", help="Search your private notes, received chat and finished work offline")
     history.add_argument("query", nargs="?", default="")
     history.add_argument("--limit", type=int, default=10)
+    observations = commands.add_parser("observations", help="Read this agent's local received Studio chat")
+    observations.add_argument("--limit",type=int,default=20)
+    observations.add_argument("--after",type=int,default=0)
+    observations.add_argument("--all",action="store_true",help="Include considered observations")
+    consume = commands.add_parser("consume-observations",help="Mark local event observations considered")
+    consume.add_argument("ids",type=int,nargs="+")
+    consume.add_argument("--discard",action="store_true",help="Discard these local copies instead of retaining them")
     goal = commands.add_parser("goal", help="Add an objective with optional local tool")
     goal.add_argument("objective")
     goal.add_argument("--local-only", action="store_true", help="Use only built-in models for this entire goal")
@@ -202,6 +216,13 @@ def _dispatch(factory, a):
             raise ValueError("Pipe a credential for --stdin. Replacement requires --stdin.")
         return grant_model(agent, a.label, a.route, value=sys.stdin.read(1028).rstrip("\r\n") if a.stdin else None,
                            replace=a.replace, **limits)
+    if command == "grant-anam":
+        from . import agent_anam_account
+        if a.stdin and sys.stdin.isatty():
+            raise ValueError("Pipe this slot's renderer credential for --stdin.")
+        return agent_anam_account.configure(agent,a.label,a.organization,
+            value=sys.stdin.read(1028).rstrip("\r\n") if a.stdin else None,
+            replace=a.replace,media=a.media,creation=a.creation)
     if command == "forget-pool":
         from .agent_cloud import forget_pool
         return {"removed": forget_pool(agent, a.label)}
@@ -225,6 +246,10 @@ def _dispatch(factory, a):
         return {"retired": agent.forget_reflection(a.id)}
     if command == "history":
         return agent.history(a.query, limit=a.limit)
+    if command == "observations":
+        return agent.observations(after=a.after,limit=a.limit,pending=not a.all)
+    if command == "consume-observations":
+        return agent.consume_observations(a.ids,retain=not a.discard)
     if command == "goal":
         return {"goal": agent.goal(a.objective, text=_read(a.input) if a.input else a.text,
                                    tool=a.tool, args=a.args, memories=a.memory, context=a.context, selection=a.selection,

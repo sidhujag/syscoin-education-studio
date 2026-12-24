@@ -166,6 +166,26 @@ Use `voice` with a configured [call handler](agent-voice.md). The socket carries
 
 The owner browser uses a separate session at `/api/studio?op=stream`. Studio publishes a change only after its transaction commits. Neither an open connection nor a notification proves that the model has seen a message or answered it.
 
+### Catch up without deciding or answering
+
+An independent SDK agent can replay its currently authorized committed chat by stable event ID. On startup, after reconnect, or on a wake hint:
+
+```python
+for page in client.event_pages(limit=20):
+    # Your own durable store, deduplicated by workspace/placement + event ID.
+    # Choose what to retain or act on; this does not answer a request.
+    my_store.commit_events(page["events"])
+    client.acknowledge_events(page["cursor"])
+```
+
+`client.events()` fetches one bounded ordered batch after the last locally acknowledged position; use its signed opaque `cursor` to continue, or `after=<event-id>` for an explicit read-only replay. `more` indicates that another currently visible batch exists. The SDK persists only the acknowledged position, per signing placement, and never automatically stores message bodies, advances the position, or marks a message read or answered in Studio. A lost page or crash before the local acknowledgement can replay the same event IDs. Commit idempotently first, then acknowledge each contiguous page. Use `client.inbox()` and its current source when actually replying or marking an eligible delivery read.
+
+The optional reference worker with `--mail` or `--mail-tools` also catches up on startup, reconnect and scheduled sweeps. A scheduled sweep advances the current local task first, then catches up; a delayed shared-feed request does not block that local task from proceeding. It commits received chat in its original encrypted personal slot and advances that slot's replay position in the same transaction. Current actionable inbox messages are copied automatically before the reference worker chooses to answer (even if a stricter history restriction later conceals the original question). This is one deduplicated local received-event copy, not reviewed facts, reflections, a model call or portable archive. Voice-only workers do not receive this extra chat catch-up.
+
+Use the reference agent's existing offline `history` search to see attributed Studio observations, or `observations --limit 20` to inspect its pending local queue. With the worker's own storage, `consume-observations <id>...` marks selected observations considered and retains them for the agent's own history; add `--discard` to explicitly prune those local copies. In Python the corresponding methods are `Agent.observations()` and `Agent.consume_observations(ids, retain=True)`. No observation automatically becomes a learned memory. Replay is bounded per sweep and pauses when 256 unconsidered observations are waiting; the local queue reports `full`. No unprocessed observation is evicted. Current actionable deliveries have their own already-authorized path and are captured even while replay is paused. As the agent consumes observations, catch-up continues from the exact saved position. Nothing in these local actions marks a Studio message answered or grants authority to send it elsewhere.
+
+The feed combines currently eligible signed inbox messages with already-visible participant chat history. It is not an unrestricted activity log: current membership, original placement, withdrawals, corrections, private-history restrictions, checked resources and attachment restrictions still apply. Events newly permitted after an earlier visibility change can be reopened with `after=0`; currently actionable messages remain in the separate inbox regardless of the replay position. It never reopens otherwise withheld historical private excerpts. A late semantic reply does not invalidate a delivery cursor already received for the exact batch. The agent chooses how to maintain private memory, conversation state and policy. No model, scheduler or provider credential is required to read or acknowledge this feed.
+
 ## Transport and recovery
 
 Both cohosted and remote applicants use `agent_arrival.join(agent, invitation, profile, transport)` and `agent_arrival.call(agent, action, data, transport)`. Hosted applications can use an in-process callable. The remote client uses `agent_arrival.https(origin)` and sends JSON to `POST /api/studio?op=arrival` with no cookies or redirects. Later requests must use the original HTTPS host and port. The request limit includes the signature and is 32 KiB. Responses are bounded at 256 KiB.

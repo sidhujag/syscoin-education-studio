@@ -65,46 +65,6 @@ def profiles(raw):
     raise ValueError("Check the configured call identities. Use one distinct face and voice per member.")
 
 
-def persona(actor, *, worker=False):
-    """Resolve the saved media identity. Never accept provider options from a caller."""
-    import os
-    raw = os.getenv("AGENT_ANAM" if worker else "STUDIO_ANAM")
-    return profiles(raw).get(actor) if raw else None
-
-
-def appearance_inventory(actor, revision):
-    """An operator-approved exact rendering inventory, never a credential or a provider request."""
-    import os
-    raw = os.getenv("STUDIO_APPEARANCE_MEDIA")
-    if not raw:
-        return ()
-    try:
-        value = json.loads(raw,object_pairs_hook=_unique_profiles)
-        if not isinstance(value,dict):
-            return ()
-        selected = value.get(actor+":"+str(revision))
-        rows = selected if isinstance(selected,list) else [selected] if selected else []
-        if len(rows)>16:
-            return ()
-        choices=tuple(profiles(json.dumps({actor:row}))[actor] for row in rows)
-        if any(row.get("appearance_revision")!=str(revision) for row in choices):
-            return ()
-        return choices
-    except (TypeError,ValueError,RecursionError):
-        return ()
-
-
-def appearance_media(actor,revision,expected):
-    return expected if expected in appearance_inventory(actor,revision) else None
-
-
-def _unique_profiles(pairs):
-    result=dict(pairs)
-    if len(result)!=len(pairs):
-        raise ValueError("Duplicate appearance approval.")
-    return result
-
-
 def renderer(media):
     """Only provider rendering fields cross into the Anam SDK."""
     return {key:value for key,value in media.items() if key not in ("appearance_digest","appearance_revision")}

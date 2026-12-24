@@ -166,7 +166,7 @@ def _signed(identity, nonce, packet, *, challenge=None, recall=None, approved=No
                 fields["events"] = org_voice_followup.current_sources(db,call,now,approved)
             return wire._signed(signer, purpose, fields)
         if recall is not None:
-            if identity.channel!="Studio call" or set(recall)!={"type","ids"} or recall["type"]!="recall":
+            if org_voice_access.private_transcript(db,call) or identity.channel!="Studio call" or set(recall)!={"type","ids"} or recall["type"]!="recall":
                 raise ValueError(_UNAVAILABLE)
             check = _witness(db,now,identity.actor,recall["ids"])
             return wire._signed(signer, RECALL, dict(binding=digest(record),**check))

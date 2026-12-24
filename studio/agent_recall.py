@@ -91,6 +91,19 @@ def _sources(db):
         notes.add(key)
         yield key, source, at, order, (text,)
 
+    # These are attributed prior chat observations on the current signing
+    # placement, never self-authored memories or verified facts. They are
+    # exposed only when the agent explicitly searches its private history.
+    from . import agent_messages
+    if (scope:=agent_messages._scope(db)) and agent_messages._has_observations(db):
+        for order,event,raw,observed in db.execute("""SELECT rowid,event,payload,observed FROM arrival_observations
+                WHERE workspace=? AND reference=? AND member=? AND payload IS NOT NULL""",scope):
+            item=json.loads(raw)
+            key="studio-event-"+agent_store.digest([*scope,event])
+            line=f"Studio event #{event} · {item['name']} ({item['thread']})\n{item['text']}"
+            if _safe(key,line):
+                yield key,"studio observation",item.get("at",observed),order,(line,)
+
     for order, key, question, brief, result, inputs, phase, at in db.execute(f"""
             SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded
             FROM goals g JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1

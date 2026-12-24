@@ -93,21 +93,23 @@ class Stream(TestCase):
 
     def test_camera_opt_out_preserves_the_voice_identity(self):
         import os
-        from studio import call_media, client_live
+        from studio import call_media, org_appearance
         roster={"member":dict(avatar_id="face",voice_id="voice")}
         with patch.dict(os.environ,STUDIO_ANAM=json.dumps(roster),
-                        STUDIO_MOTION_PORTRAITS="", STUDIO_ARTICULATED_PORTRAITS=""):
+                        STUDIO_MOTION_PORTRAITS="", STUDIO_ARTICULATED_PORTRAITS="",STUDIO_CANONICAL_APPEARANCE="0"):
             self.assertIsNone(call_media.camera_source("member","p01"))
-            self.assertEqual(client_live.persona("member"),roster["member"])
+            # Stale global avatar maps cannot select a provider. Canonical
+            # signed worker readiness is tested on the actor-local route.
+            self.assertIsNone(org_appearance.persona(None,"member"))
 
-    def test_bad_call_config_leaves_messages_available(self):
+    def test_stale_call_config_leaves_messages_available(self):
         import os
-        with patch.dict(os.environ,STUDIO_ANAM="invalid"):
+        with patch.dict(os.environ,STUDIO_ANAM="invalid",STUDIO_CANONICAL_APPEARANCE="0"):
             response=self.client.get("/api/studio",headers=self.http,
                                      params=dict(op="messages",member="coordinator"))
         self.assertEqual(response.status_code,200)
         self.assertIn("items",response.json())
-        self.assertEqual(response.json()["voice_provider"],"unavailable")
+        self.assertNotIn("voice_provider",response.json())
 
     def test_secure_origin_and_exact_handshake(self):
         for url,headers in (

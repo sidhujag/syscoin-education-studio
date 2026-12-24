@@ -58,7 +58,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser}={}){
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|worklog\.js|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|worklog\.js|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
@@ -2630,7 +2630,7 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
     Object.assign(fixture.config,configuration);
     handlers.snapshot().members[0].independent=true;
     user.direct_model=fixture.config.model;
-    handlers.messages=member=>({member,voice:true,items:[{id:7,member_id:"owner",created_at:now,
+    handlers.messages=member=>({member,voice:true,private_transcript:configuration.privateTranscript===true,items:[{id:7,member_id:"owner",created_at:now,
       subject:"Voice follow-up",body:"Send me a summary of the last test."}]});
   }
   const dialogs=[];
@@ -2656,9 +2656,9 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
     };
   },pending);
   handlers.voice=body=>{
-    if(body.action==="start")return {sdp:"v=0\r\nm=audio 88",expires:now+1800};
+    if(body.action==="start")return {sdp:"v=0\r\nm=audio 88",expires:now+1800,private_transcript:configuration.responsePrivateTranscript??(configuration.privateTranscript===true)};
     if(body.action==="end")return {ended:true};
-    const {lines,tools}=JSON.parse(body.payload);
+    const {lines=[],tools}=JSON.parse(body.payload);
     return {saved:lines.length,events:tools.length?[{type:"response.item.create",item:{call_id:tools[0].call_id}},
       {type:"response.create"}]:[]};
   };
@@ -2863,6 +2863,28 @@ test("Live confirms ordered private context before the cursor advances, even acr
     for(let i=0;i<100&&!ready();i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(ready());
   }
+});
+
+for(const responsePrivateTranscript of [true,false])test("Actor-local private captions never enter Studio update payloads ("+responsePrivateTranscript+")",async t=>{
+  const {p,posts}=await liveCall(t,390,false,true,{privateTranscript:true,responsePrivateTranscript});
+  await p.waitForSelector("#mute");
+  assert.match(await p.getAttribute("#call","title"),/transcript stays on the agent/i);
+  await p.evaluate(()=>{
+    const kinds=["session.input_transcript.delta","session.output_transcript.delta","session.output_draft.delta"];
+    kinds.forEach((type,i)=>emitLive({type,event_id:"private-"+i,delta:"private-captions-"+i,start_ms:100*i,end_ms:100*i+80}));
+    emitLive({type:"response.event",event:{type:"response.completed",response:{id:"usage-private",usage:{input_tokens:8,output_tokens:2}}}});
+  });
+  await p.waitForFunction(()=>audioTrace.peers===1);
+  await p.click("#hangup");
+  await p.evaluate(()=>emitLive({type:"session.closed",reason:"close_requested",usage:{seconds:4}}));
+  await p.waitForFunction(()=>audioTrace.closed);
+  for(let i=0;i<100&&!posts.some(row=>row.body.action==="end");i++)await new Promise(r=>setTimeout(r,10));
+  assert.ok(posts.some(row=>row.body.action==="end"));
+  const updates=posts.filter(row=>row.body.action==="update").map(row=>JSON.parse(row.body.payload));
+  assert.ok(updates.length);
+  assert.ok(updates.every(row=>!("lines" in row)&&!JSON.stringify(row).includes("private-captions-")));
+  assert.ok(updates.some(row=>row.responses.some(response=>response.id==="usage-private")));
+  assert.ok(updates.some(row=>row.seconds===4));
 });
 
 test("The transcript is split at a DM acknowledgement even when speech alone would batch",async t=>{
@@ -3112,7 +3134,7 @@ async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
     probe.audio=()=>probe.mic.getAudioTracks()[0];
   },mode);
   handlers.voice=async body=>body.action==="start"?
-    mode==="lost answer"?"drop":{sdp:await p.evaluate(sdp=>probe.answer(sdp),body.sdp),expires:now+duration,motion}:
+    mode==="lost answer"?"drop":{sdp:await p.evaluate(sdp=>probe.answer(sdp),body.sdp),expires:now+duration,motion,private_transcript:false}:
     body.action==="end"?{ended:true}:{events:[]};
   await open();
   await p.click('[data-member="coordinator"]');
@@ -3428,7 +3450,7 @@ test("Native WebRTC exchanges audio and Live data events with an offline peer",a
     if(body.action==="start"){
       assert.match(body.sdp,/m=audio /);
       assert.doesNotMatch(body.sdp,/m=video /);
-      return {sdp:await p.evaluate(sdp=>window.answer(sdp),body.sdp),expires:now+1800};
+      return {sdp:await p.evaluate(sdp=>window.answer(sdp),body.sdp),expires:now+1800,private_transcript:false};
     }
     if(body.action==="end")return {ended:true};
     return {events:[]};

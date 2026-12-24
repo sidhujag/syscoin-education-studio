@@ -202,6 +202,9 @@ class Portal(TestCase):
 
 class Signed(TestCase):
     def setUp(self):
+        # This suite exercises the stock-portrait compatibility route under
+        # the explicit emergency disable, not the default signed appearance.
+        self.enterContext(patch.dict("os.environ",STUDIO_CANONICAL_APPEARANCE="0"))
         from studio import agent_arrival
         from tests import test_peer_placement
         self.wire = agent_arrival
@@ -211,6 +214,19 @@ class Signed(TestCase):
         self.staff = team.submit("Uma")
         team.call(team.decision())
         self.member = agent_arrival.call(self.staff, "status", {}, team.exchange)["member"]
+
+    def test_default_managed_pending_seat_has_no_stock_override(self):
+        import os
+        with patch.dict(os.environ):
+            os.environ.pop("STUDIO_CANONICAL_APPEARANCE",None)
+            team,picture=self.team,self.wire.portrait
+            self.assertEqual(picture(self.staff,team.exchange)["portrait"],"")
+            with self.assertRaises((ValueError,store.Conflict)):
+                picture(self.staff,team.exchange,choice="p07",previous="")
+            with team.db() as db:
+                self.assertEqual(portraits.current(db,self.member),"")
+                if portraits._installed(db):
+                    self.assertIsNone(db.execute("SELECT actor FROM org_portraits WHERE actor=?",(self.member,)).fetchone())
 
     def test_new_placement_signed_self_and_authorized_assignment(self):
         team, picture = self.team, self.wire.portrait

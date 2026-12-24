@@ -60,6 +60,12 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
         agent_host.serve(fleet, host, wake=area == "work")
     answer = None
     if mail:
+        # Startup and reconnect issue an "all" hint. Periodic worker sweeps
+        # also catch up while ordinary actionable messages are processed.
+        # Chat wakes retain their existing fast signed inbox; its current
+        # deliveries are copied before reply, independent of event replay.
+        if area == "all":
+            agent_cloud._observe_mail(agent,transport)
         pushed = None
         if links and area in ("chat", "all"):
             pushed = links.take_mail(name, agent)

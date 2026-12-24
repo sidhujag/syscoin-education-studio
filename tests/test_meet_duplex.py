@@ -50,10 +50,10 @@ class Duplex(TestCase):
     def test_ordinary_meet_poll_delivers_owner_and_worker_messages_without_browser_refresh(self):
         asyncio.run(self.exchange("Who is the Cypress speaker?"))
 
-    def test_current_meet_speech_is_available_without_repeating_the_subject(self):
+    def test_meet_speech_not_copied_to_studio_without_repeating_subject(self):
         asyncio.run(self.exchange("What did they just say in Meet?"))
 
-    def test_current_meet_speech_is_available_without_naming_the_call(self):
+    def test_meet_speech_not_copied_to_studio_without_naming_call(self):
         asyncio.run(self.exchange("Who just spoke about our work?"))
 
     async def exchange(self, question):
@@ -103,6 +103,7 @@ class Duplex(TestCase):
                     frames.put_nowait(p.commands[-1])
 
             def record(batch):
+                self.assertNotIn("lines",batch)
                 result = voice.process(service, invite.ticket, batch, meeting=True,
                                        terminal=batch.pop("terminal",False))
                 loop.call_soon_threadsafe(saved.put_nowait, result)
@@ -123,7 +124,7 @@ class Duplex(TestCase):
                     self.assertEqual(await observed.get(), "session.input_transcript.delta")
                     self.assertTrue(saved.empty())
                     (await ticks[.2].get()).set()
-                    self.assertEqual((await saved.get())["saved"], 1)
+                    self.assertEqual((await saved.get())["saved"],0)
                     answer = "Emma is speaking on Cypress."
                     event = p.ask(question, meet_reference=reference)
                     self.assertTrue(frames.empty())
@@ -142,7 +143,7 @@ class Duplex(TestCase):
                                 self.assertIsNotNone(db.execute(
                                     "SELECT received FROM org_meet_chat WHERE message=?", (event,)).fetchone()[0])
                             packet = p.reply(answer)
-                            self.assertIn(speech, str(packet))
+                            self.assertNotIn(speech,str(packet))
                     ordinary = "Read this in Studio alone."
                     p.ask(ordinary)
                     poll.set()
@@ -168,16 +169,20 @@ class Checkpoint(IsolatedAsyncioTestCase):
         loop = asyncio.get_running_loop()
 
         def record(batch):
-            if batch["lines"]:
-                self.saved.append([row["text"] for row in batch["lines"]])
-                self.meters.append(batch.get("seconds"))
-                loop.call_soon_threadsafe(self.committed.set)
-            return dict(events=[], saved=len(batch["lines"]))
+            self.assertNotIn("lines",batch)
+            self.last_meter=batch.get("seconds")
+            return dict(events=[],saved=0,relay_until=86400000)
+
+        def observe(lines):
+            if lines:
+                self.saved.append([row["text"] for row in lines])
+                self.meters.append(self.last_meter)
+                self.committed.set()
 
         timeline = SimpleNamespace(monotonic=lambda:self.elapsed)
         with patch.object(meet, "asyncio", clock), patch.object(meet, "time", timeline):
             async with asyncio.timeout(3):
-                await meet.relay(test_meet_receipts.Peer(), stream(), "bot", "member", meet.Floor(), record)
+                await meet.relay(test_meet_receipts.Peer(),stream(),"bot","member",meet.Floor(),record,observe=observe)
 
     async def test_pending_checkpoint_never_flushes_a_split_number(self):
         async def stream():

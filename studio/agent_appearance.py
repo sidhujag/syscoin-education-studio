@@ -32,6 +32,14 @@ class Client:
             return self._call("status",observe=True)
         return self._call("status",application)
 
+    def render_capabilities(self, *, policy=None, inventory=None, previous=None):
+        """Announce only this actor's approved public renderer choices, using signed CAS."""
+        if previous is None and policy is None and inventory is None:
+            return self._call("render-policy")
+        if type(previous) is not int or previous<0 or not isinstance(inventory,list):
+            raise ValueError("Choose the current rendering capability revision.")
+        return self._call("render-policy",previous=previous,policy=policy,inventory=inventory)
+
     def performance(self, *, style=None, previous=None, application=None):
         """Discover capabilities, or self-author public delivery for future calls.
 
@@ -137,15 +145,27 @@ class Client:
         from . import agent_anam_provision
         return agent_anam_provision.advance(self,candidate,application=application,inspect_only=inspect_only)
 
-    def ready(self,candidate):
-        """The actual placed worker confirms its locally configured exact renderer, not a voice grant."""
+    def ready(self,candidate,*,media_id=None):
+        """Confirm the exact installed renderer from the actor's own adapter.
+
+        Reference workers check the encrypted slot inventory. Independent
+        SDK clients may attest the exact approved ID from their own adapter;
+        the signed server still enforces current placement and readiness.
+        """
         from . import client_live
         state=agent_arrival.call(self.agent,"status",{},self.transport)
         expected=dict(candidate["media"],appearance_digest=candidate["sha256"],
                       appearance_revision=str(candidate["revision"]))
-        if state["state"]!="placed" or client_live.persona(state["member"],worker=True)!=expected:
+        identity=client_live.media_id(expected)
+        if state["state"]!="placed" or media_id is not None and media_id!=identity:
             raise ValueError("Install the exact approved worker renderer first.")
-        return self._call("ready",revision=candidate["revision"],media_id=client_live.media_id(expected))
+        if media_id is None:
+            from . import agent_anam_account
+            with self.agent.store() as db:
+                account=agent_anam_account.current(db)
+                if agent_anam_account.selected(db,account,identity)!=expected:
+                    raise ValueError("Install the exact approved worker renderer first.")
+        return self._call("ready",revision=candidate["revision"],media_id=identity)
 
 
 def catalog():
@@ -214,7 +234,7 @@ def offer(client, seen, *, expected=None, generation=None, objective=""):
         anchor=item.get("anchor")
         from . import agent_anam_provision
         own=agent_arrival.public_key(client.agent,create=False)
-        render_options=[r for r in item.get("render_options",[]) if r["operator"]!=own or agent_anam_provision.settings(r)]
+        render_options=[r for r in item.get("render_options",[]) if r["operator"]!=own or agent_anam_provision.settings(r,agent=client.agent)]
         if candidate and candidate["state"]=="pending":
             # Proposed-media lineage belongs to the signed CAS receipt. The
             # visual review uses the effective pair already present; this
@@ -297,7 +317,7 @@ def apply(client,body,proposal):
     entry,renderer=_selected(body,action)
     if renderer and renderer["operator"]==agent_arrival.public_key(client.agent,create=False):
         from . import agent_anam_provision
-        if not agent_anam_provision.settings(renderer):
+        if not agent_anam_provision.settings(renderer,agent=client.agent):
             raise ValueError("The paying host's exact approval changed.")
     if candidate:=body["candidate"]:
         return client.review(candidate,application=target,decision="revise" if action=="revise" else "accept",
@@ -329,7 +349,7 @@ def reconcile(client, body, proposal):
     local_withdrawn=False
     if renderer and renderer["operator"]==agent_arrival.public_key(client.agent,create=False):
         from . import agent_anam_provision
-        local_withdrawn=not agent_anam_provision.settings(renderer)
+        local_withdrawn=not agent_anam_provision.settings(renderer,agent=client.agent)
     if prior:
         if not chosen or any(chosen[key]!=prior[key] for key in ("revision","sha256","source")):
             return dict(appearance_superseded=True)

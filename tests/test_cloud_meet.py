@@ -96,7 +96,7 @@ class Stream(IsolatedAsyncioTestCase):
         self.assertTrue(confirmed.is_set())
         self.assertEqual(sent,["session.close"])
         self.assertEqual([r["seconds"] for r in saved],[8,13])
-        self.assertEqual(saved[-1]["lines"][0]["text"],"Last words")
+        self.assertTrue(all("lines" not in r for r in saved))
         self.assertFalse(any(r["tools"] for r in saved))
 
     def setUp(self):
@@ -316,9 +316,9 @@ class Stream(IsolatedAsyncioTestCase):
         self.assertEqual(control.count("/bot_one/leave"),1)
         with store.database(self.f.cold().swarm.db_path) as db:
             heard=org_spoken.history(db,"coordinator",self.f.now)
-            self.assertEqual([(h["role"],h["text"]) for h in heard],
-                             [("user","Try the Bogotá demo first."),("assistant","Buena idea."),("user","Then Lima.")])
-            self.assertEqual(heard[0]["source"],"Meet")
+            self.assertFalse(heard)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
+            self.assertTrue(db.execute("SELECT 1 FROM org_calls WHERE actor='coordinator' AND channel='Meet'").fetchone())
             self.assertFalse(org_spoken.history(db,"engineering",self.f.now))
 
     async def test_invite_revoked_while_admission_posts_does_not_leave_an_orphan(self):

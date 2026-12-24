@@ -47,7 +47,9 @@ The reference worker uses OpenAI `gpt-live-1.2` by default. For a configured mem
    Rate and total allocation limits remain essential. A later ICE restart
    needs a new authorized call, not a reused expired credential. Browser ICE
    can gather either approved TURN control transport before starting a paid
-   call; the worker uses its configured single transport and never falls back
+   call; at a bounded gathering deadline it closes a non-trickle offer using
+   only already gathered approved candidates, or refuses before dispatch if
+   none are usable. The worker uses its configured single transport and never falls back
    after dispatch. Preparation opens no provider session. Offers/answers include
    only approved relay candidates (no host, related IP, or direct fallback);
    selected pairs must be relay/relay before carrying media. Configure the

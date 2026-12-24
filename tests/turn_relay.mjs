@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {preparation,sanitize,qualified} from "../portal/turn.js";
+import {preparation,sanitize,qualified,gathered} from "../portal/turn.js";
 const relay={urls:"turn:8.8.8.8:3478?transport=udp",ip:"8.8.8.8",first:50000,last:50015};
 const raw=["v=0","o=- 123 1 IN IP4 192.168.0.1","s=-","t=0 0","a=group:BUNDLE 0 1 2",
  "m=audio 50000 UDP/TLS/RTP/SAVPF 111","c=IN IP4 8.8.8.8","a=rtcp:2255 IN IP4 10.0.0.10",
@@ -51,4 +51,32 @@ test("browser may gather canonical UDP and TCP controls only on one approved rel
  }
  assert.throws(()=>preparation({...value,ice:{...ice,urls:urls[0]}}));
  assert.throws(()=>preparation({...value,ice:{...ice,urls:[...urls].reverse()}}));
+});
+
+test("bounded browser gathering snapshots only already approved non-trickle candidates",async t=>{
+ t.mock.timers.enable({apis:["setTimeout"]});
+ const peer=Object.assign(new EventTarget(),{iceGatheringState:"gathering",connectionState:"new",
+   localDescription:{sdp:raw}});
+ const ready=gathered(peer,relay);
+ t.mock.timers.tick(7000);
+ const offer=await ready;
+ assert.equal(sanitize(offer,relay,false),offer);
+ assert.equal(offer.match(/a=end-of-candidates/g).length,3);
+ assert(!/raddr|rport|typ host/.test(offer));
+ // Late candidates cannot alter the already returned non-trickle offer.
+ peer.localDescription.sdp=raw.replace("50000 typ relay","50001 typ relay");
+ assert(!offer.includes("50001 typ relay"));
+ const missing=Object.assign(new EventTarget(),{iceGatheringState:"gathering",connectionState:"new",
+   localDescription:{sdp:raw.replace(/^a=candidate:2.*\r\n/m,"")}});
+ const refused=assert.rejects(gathered(missing,relay));
+ t.mock.timers.tick(7000);await refused;
+ const closed=Object.assign(new EventTarget(),{iceGatheringState:"gathering",connectionState:"new",
+   localDescription:{sdp:raw}});
+ const stopped=assert.rejects(gathered(closed,relay));
+ closed.connectionState="closed";closed.dispatchEvent(new Event("connectionstatechange"));await stopped;
+ const complete=Object.assign(new EventTarget(),{iceGatheringState:"complete",connectionState:"new",
+   localDescription:{sdp:raw}});
+ assert.equal(await gathered(complete,relay),offer);
+ complete.connectionState="failed";
+ await assert.rejects(gathered(complete,relay));
 });

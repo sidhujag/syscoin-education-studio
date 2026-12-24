@@ -73,20 +73,44 @@ export function sanitize(sdp,relay,strip=true){
   if(!strip&&sdp!==clean)fail();
   return clean;
 }
-export async function gathered(peer){
-  if(peer.iceGatheringState==="complete")return;
-  await new Promise((resolve,reject)=>{
+export async function gathered(peer,relay){
+  const unavailable=()=>[peer.connectionState,peer.iceConnectionState,peer.signalingState]
+    .some(state=>state==="closed"||state==="failed");
+  if(unavailable())fail();
+  if(peer.iceGatheringState!=="complete")await new Promise((resolve,reject)=>{
     const check=()=>{
-      if(peer.iceGatheringState==="complete"){finish(resolve);}
-      else if(peer.connectionState==="closed"||peer.connectionState==="failed"){finish(reject);}
+      if(unavailable()){finish(reject);}
+      else if(peer.iceGatheringState==="complete"){finish(resolve);}
     };
     const finish=done=>{
       clearTimeout(timeout);peer.removeEventListener("icegatheringstatechange",check);
       peer.removeEventListener("connectionstatechange",check);done();
     };
-    const timeout=setTimeout(()=>finish(reject),7000);
+    // Chromium can still be gathering after usable UDP/TCP relay candidates
+    // exist. At this deadline snapshot only already gathered, approved ones.
+    const timeout=setTimeout(()=>finish(unavailable()?reject:resolve),7000);
     peer.addEventListener("icegatheringstatechange",check);peer.addEventListener("connectionstatechange",check);check();
   });
+  if(unavailable())fail();
+  // No valid relay in the first BUNDLE section means sanitize() fails,
+  // before any paid dispatch. Close this non-trickle offer; the worker
+  // separately pins these exact endpoints and rejects later candidates.
+  const clean=sanitize(peer.localDescription?.sdp,relay);
+  const result=[];
+  let media=false,ended=false;
+  for(const line of clean.slice(0,-2).split("\r\n")){
+    if(line.startsWith("m=")){
+      if(media&&!ended)result.push("a=end-of-candidates");
+      media=true;ended=false;
+    }
+    if(line==="a=end-of-candidates"){
+      if(!media||ended)fail();
+      ended=true;
+    }
+    result.push(line);
+  }
+  if(media&&!ended)result.push("a=end-of-candidates");
+  return result.join("\r\n")+"\r\n";
 }
 export async function qualified(peer,relay){
   const report=await peer.getStats(),pairs=[...report.values()].filter(x=>x.type==="transport"&&x.selectedCandidatePairId);

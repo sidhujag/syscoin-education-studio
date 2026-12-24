@@ -336,9 +336,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       }
       const events=peer.createDataChannel("oai-events");
       await peer.setLocalDescription(await peer.createOffer());
-      if(c.avatar)await turn.gathered(peer);
-      if((display||c.avatar)&&!videoSection(peer.localDescription.sdp,false,c.avatar,wantScreen))throw new Error();
-      const sdp=c.avatar?turn.sanitize(peer.localDescription.sdp,c.transport.relay):peer.localDescription.sdp;
+      const sdp=c.avatar?await turn.gathered(peer,c.transport.relay):peer.localDescription.sdp;
+      if((display||c.avatar)&&!videoSection(sdp,false,c.avatar,wantScreen))throw new Error();
       return {peer,events,display,sdp};
     }catch(e){
       peer.close();

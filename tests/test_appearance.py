@@ -397,6 +397,26 @@ class Appearance(TestCase):
             model.assert_called_once()
             generator.assert_not_called()
 
+    def test_supplied_existing_founder_likeness_is_reviewed_not_generated(self):
+        self.place()
+        founder=agent_arrival.receipt(self.team.agent)["id"]
+        existing=self.aster.propose(self.first,rights="synthetic",previous=0)
+        # Even if a generation resource is offered, the existing supplied
+        # founder identity must be the exact visual candidate, not a new face.
+        capability={"route":"openai:fixture","model":"synthetic-image"}
+        offered=agent_appearance.offer(self.aster,set(),generation=capability)
+        body=json.loads(offered[1])
+        self.assertEqual(body["application"],founder)
+        self.assertEqual(body["candidate"]["sha256"],existing["sha256"])
+        self.assertNotIn("generation",body)
+        self.assertNotIn("generate",agent_appearance.actions(body))
+        self.assertEqual(offered[2][0].source,existing["sha256"])
+        self.assertEqual(self.aster.read(existing),self.first)
+        self.aster.review(existing,decision="accept")
+        status=self.aster.status()
+        self.assertEqual(status["canonical"]["sha256"],existing["sha256"])
+        self.assertEqual(status["anchor"]["sha256"],existing["sha256"])
+
     def test_active_call_pins_the_prior_face_until_end(self):
         member=self.place()
         candidate=self.client.propose(self.first,rights="synthetic",previous=0)

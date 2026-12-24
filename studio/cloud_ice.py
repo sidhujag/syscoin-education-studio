@@ -64,11 +64,19 @@ def _proof(secret,row):
         row["issued"],row["expires"],row["credential_end"]]).encode(),sha256).hexdigest()
 
 
-def _reply(relay,secret,row):
+def _browser_quota(secret,workspace,actor):
+    # Coturn strips the timestamp before applying its per-user allocation
+    # quota. Keep a stable opaque actor bucket across browser tickets and
+    # owner sessions; existing authenticated allocations may outlive expiry.
+    return hmac.new(secret.encode(),encode(["studio-turn-quota/v1",workspace,actor,"browser"]).encode(),
+                    sha256).hexdigest()[:32]
+
+
+def _reply(relay,secret,row,workspace):
     # Coturn REST authentication: HMAC-SHA1 over an expiring username.
     # No issuer secret, agent credential or provider data in the reply.
     proof=_proof(secret,row)
-    username=str(row["credential_end"])+":studio:"+proof[:32]
+    username=str(row["credential_end"])+":studio:"+_browser_quota(secret,workspace,row["actor"])
     password=b64encode(hmac.new(secret.encode(),username.encode(),"sha1").digest()).decode()
     public=relay.public()
     return dict(relay=public,ice=dict(urls=public["urls"],username=username,credential=password),
@@ -92,6 +100,8 @@ def prepare(service,data,*,session_end,session_scope):
     relay,secret=_settings()
     with store.database(service.swarm.db_path,write=True) as db:
         terms=_terms(db,service,actor,ticket,relay,session_end,session_scope)
+        from . import agent_arrival as wire, org_arrivals
+        workspace=wire._public(org_arrivals._signer(db))
         _install(db)
         # Retain grants through the bearer credential lifetime, not merely
         # its shorter admission proof, to bound outstanding allocations.
@@ -109,13 +119,13 @@ def prepare(service,data,*,session_end,session_scope):
         if row:
             if row["terms"]!=terms or row["used"] or row["expires"]<=now:
                 raise store.Conflict(_ERROR)
-            return _reply(relay,secret,row)
+            return _reply(relay,secret,row,workspace)
         if db.execute("SELECT count(*) FROM org_turn_preparation WHERE actor=?",(actor,)).fetchone()[0]>=_LIMIT:
             raise store.Conflict("Wait briefly before preparing another call.")
         expiry=min(now+_ALLOCATION,session_end-30)
         db.execute("INSERT INTO org_turn_preparation(ticket,actor,terms,issued,expires,credential_end) VALUES(?,?,?,?,?,?)",
                    (ticket,actor,terms,now,min(now+_WINDOW,expiry),expiry))
-        return _reply(relay,secret,db.execute("SELECT * FROM org_turn_preparation WHERE ticket=?",(ticket,)).fetchone())
+        return _reply(relay,secret,db.execute("SELECT * FROM org_turn_preparation WHERE ticket=?",(ticket,)).fetchone(),workspace)
 
 
 def validate(service,data,*,session_end,session_scope):

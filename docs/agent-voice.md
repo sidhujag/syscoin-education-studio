@@ -44,6 +44,9 @@ The reference worker uses OpenAI `gpt-live-1.2` by default. For a configured mem
    (at most five minutes), and a one-use admission proof (at most 90 seconds).
    Existing authenticated allocations can refresh; expiry prevents new
    allocations, not a guarantee of immediate termination of existing ones.
+   Each workspace/actor has one opaque browser quota identity across tickets
+   and owner sessions, so reissuing a credential cannot evade the per-user
+   allocation limit. The separate one-use proof still binds the exact ticket.
    Rate and total allocation limits remain essential. A later ICE restart
    needs a new authorized call, not a reused expired credential. Browser ICE
    can gather either approved TURN control transport before starting a paid

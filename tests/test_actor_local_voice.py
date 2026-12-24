@@ -172,6 +172,81 @@ class ActorLocalCalls(TestCase):
                 row=db.execute("SELECT used FROM org_turn_preparation WHERE ticket=?",(data["ticket"],)).fetchone()
                 self.assertEqual(row["used"],0)
 
+
+    def test_turn_browser_quota_is_stable_across_tickets_sessions_and_expiry(self):
+        from base64 import b64encode
+        import hmac
+        from studio import org_arrivals
+        def suffix(reply):
+            issued,tag,identity=reply["ice"]["username"].split(":")
+            self.assertEqual(tag,"studio")
+            self.assertEqual(len(identity),32)
+            self.assertEqual(int(issued),self.team.now+cloud_ice._ALLOCATION)
+            config=self.relay_config()
+            expected=b64encode(hmac.new(config["secret"].encode(),
+                reply["ice"]["username"].encode(),"sha1").digest()).decode()
+            self.assertEqual(reply["ice"]["credential"],expected)
+            return identity
+        with patch.dict(os.environ,STUDIO_TURN=json.dumps(self.relay_config())), \
+                patch.object(paired,"private") as ring,patch.object(cloud_voice,"sdk") as direct:
+            with self.team.db() as db:
+                workspace=agent_arrival._public(org_arrivals._signer(db))
+            old,auth,first=self.prepared(0)
+            self.assertEqual(first,self.prepared(0)[2])
+            stable=suffix(first)
+            # New tickets remain exact admission proofs, but coturn sees one
+            # pseudonymous quota bucket for this actor, not per-ticket buckets.
+            self.team.now+=1
+            second,other_auth,second_reply=self.prepared(0,suffix="_second")
+            self.assertEqual(suffix(second_reply),stable)
+            self.assertNotEqual(second_reply["proof"],first["proof"])
+            session_auth=dict(other_auth,session_scope="c"*64)
+            request=dict(action="prepare",ticket=self.data(0,suffix="_new_session")["ticket"],member=self.members[0])
+            new_session=cloud_ice.prepare(self.service,request,**session_auth)
+            self.assertEqual(suffix(new_session),stable)
+            other_actor=self.prepared(1)[2]
+            self.assertNotEqual(suffix(other_actor),stable)
+            for reply in (first,second_reply,new_session,other_actor):
+                for private in (workspace,self.members[0],self.members[1],
+                                old["ticket"],second["ticket"],self.relay_config()["secret"],
+                                reply["proof"][:32]):
+                    self.assertNotIn(private,reply["ice"]["username"])
+            with self.assertRaises((ValueError,org_store.Conflict)):
+                cloud_voice.start(self.service,dict(second,relay=first["proof"]),**other_auth)
+            self.team.now+=cloud_ice._WINDOW+1
+            with self.assertRaises((ValueError,org_store.Conflict)):
+                cloud_voice.start(self.service,old,**auth)
+            self.team.now+=cloud_ice._ALLOCATION
+            # Even after the expired preparation row is swept, a new ticket
+            # cannot evade the quota with a previously authenticated allocation.
+            _,_,renewed=self.prepared(0,suffix="_renewed")
+            self.assertEqual(suffix(renewed),stable)
+            self.assertNotEqual(renewed["ice"]["username"],first["ice"]["username"])
+            self.assertNotEqual(renewed["proof"],first["proof"])
+            ring.assert_not_called()
+            direct.assert_not_called()
+
+    def test_turn_quota_separates_actual_workspaces_sharing_same_member_id(self):
+        from studio import org_arrivals
+        with patch.dict(os.environ,STUDIO_TURN=json.dumps(self.relay_config())):
+            first=self.prepared(0)[2]
+            with self.team.db() as db:
+                first_workspace=agent_arrival._public(org_arrivals._signer(db))
+            # Same logical member slug in a second independent Studio,
+            # same issuer secret, but not the same TURN quota identity.
+            other=ActorLocalCalls()
+            self.addCleanup(other.doCleanups)
+            other.setUp()
+            self.assertEqual(other.members[0],self.members[0])
+            with other.team.db() as db:
+                second_workspace=agent_arrival._public(org_arrivals._signer(db))
+            self.assertNotEqual(first_workspace,second_workspace)
+            second=other.prepared(0)[2]
+            self.assertNotEqual(first["ice"]["username"].split(":",1)[1],
+                                second["ice"]["username"].split(":",1)[1])
+            self.assertNotIn(first_workspace,first["ice"]["username"])
+            self.assertNotIn(second_workspace,second["ice"]["username"])
+
     def test_private_worker_admission_never_loads_studio_history_or_writes_captions(self):
         ticket=self.data(0)["ticket"]
         actor=self.members[0]

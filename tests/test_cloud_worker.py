@@ -97,6 +97,73 @@ class Pairing(TestCase):
         self.assertIsNone(getattr(service.swarm, "org_index", None))
         self.assertEqual(len(self.history), 1)
 
+    def test_retired_model_environment_does_not_block_existing_signed_team(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from fastapi.testclient import TestClient
+        from studio import cloud, cloud_assembly, org_founder, org_store, pg_store, sdk
+        # Establish a real signed founder and collaboration scope before either
+        # process reopens this database under stale, unrelated hosted settings.
+        home = Path(self.enterContext(TemporaryDirectory()))
+        founder = sdk.Client.create(home/"founder", lambda packet: cloud_assembly.exchange(self.api, packet))
+        team = cloud_assembly.status(self.api)
+        invitation = cloud_assembly.change(self.api, dict(action="invite", batch=team["batch"],
+            founder=True, founder_revision=team["founder_revision"]), authorize=lambda:True)["invitation"]
+        self.assertEqual(founder.join(invitation, dict(name="Fixture Lead", role="Coordinator",
+            region="Global", qualifications="Synthetic test", introduction="Test signed scope."))["member"], "coordinator")
+        access = cloud_assembly.status(self.api)["access"]
+        cloud_assembly.change(self.api, dict(action="access", preview=access["preview"], enabled=True,
+            goal="Retain signed team"), authorize=lambda:True)
+        original = founder.status()
+        namespace = self.api.swarm.db_path.record_namespace
+
+        api_pool = pg_store.Pool(os.environ["STUDIO_TEST_PG_URL"], schema=self.schema)
+        self.addCleanup(api_pool.close)
+        api_env = dict(CLOUD_API_MODEL="old-hosted-api", CLOUD_INFERENCE_ROUTES="unused-api-routes")
+        with patch.dict(os.environ, api_env):
+            api = cloud.Service(cloud.Config.env(), api_pool)
+            self.assertEqual(api.config.model, "")
+        self.http = self.enterContext(TestClient(cloud.routes(api), base_url=ORIGIN))
+
+        def api_relay(headers):
+            with patch.dict(os.environ, api_env):
+                return self.relay(headers)
+        self.target = api_relay
+        other = pg_store.Pool(os.environ["STUDIO_TEST_PG_URL"], schema=self.schema)
+        self.addCleanup(other.close)
+        with patch.dict(os.environ, CLOUD_API_MODEL="old-hosted-worker", CLOUD_INFERENCE_ROUTES="unused-worker-routes"):
+            # Retired settings are unrelated on the two processes. No obsolete
+            # value may become a model choice, a credential, or a request.
+            profile = self.request("profile")
+            self.assertEqual(profile["model"], "")
+            self.assertNotIn("old-hosted", json.dumps(profile))
+            with patch.object(cloud, "Pool", return_value=other):
+                service = worker.connect()
+            self.assertEqual(os.environ["CLOUD_API_MODEL"], "old-hosted-worker")
+        self.assertEqual(api.config, service.config)
+        self.assertEqual(service.swarm.db_path.record_namespace, namespace)
+        self.assertFalse(hasattr(service.swarm, "org_api_request"))
+        self.assertEqual(founder.status(), original)
+        state = cloud_assembly.status(service)
+        self.assertEqual(state["placed"], 1)
+        self.assertTrue(state["access"]["enabled"])
+        with org_store.database(service.swarm.db_path) as db:
+            self.assertFalse(org_founder.pending(db))
+            self.assertFalse(org_store.settings(db)["enabled"])
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+    def test_nonblank_profile_model_does_not_configure_worker(self):
+        from studio import cloud
+        original = worker._profile
+        def changed(service):
+            return dict(original(service), model="unexpected-hosted-model")
+        with patch.object(worker, "_profile", side_effect=changed):
+            with patch.object(self.pool, "close") as closed, patch.object(cloud, "Service") as start:
+                with self.assertRaisesRegex(ValueError, "settings do not match"):
+                    worker.connect()
+                closed.assert_called_once()
+                start.assert_not_called()
+
     def test_one_use_and_no_credential_transfer(self):
         data = self.request("profile")
         self.assertEqual(data["alias"], ALIAS)

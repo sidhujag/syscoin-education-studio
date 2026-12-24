@@ -23,6 +23,17 @@ class Retirement(TestCase):
                    "member-preferences","prepare-profiles","personal-profiles","browser"):
             self.assertNotIn(op,cloud.READS|cloud.WRITES)
 
+    def test_environment_never_selects_a_retired_model(self):
+        settings = dict(VERCEL_ENV="production", VERCEL_DEPLOYMENT_ID="fixture",
+                        STUDIO_PORTAL_ORIGIN="https://studio.example.org",
+                        CLOUD_GOOGLE_CLIENT_ID="123-test.apps.googleusercontent.com",
+                        CLOUD_OWNER_EMAIL="owner@example.org", CLOUD_VAULT_KEY=token_urlsafe(32),
+                        CLOUD_API_MODEL="old-hosted-mode", CLOUD_INFERENCE_ROUTES="unused")
+        with patch.dict(os.environ, settings, clear=True):
+            config = cloud.Config.env()
+            self.assertEqual(config.model, "")
+            config.check()
+
 
 class PostgresRetirement(TestCase):
     def setUp(self):

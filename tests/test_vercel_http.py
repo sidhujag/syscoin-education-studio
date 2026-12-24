@@ -338,7 +338,7 @@ class VercelHTTP(TestCase):
         current=cloud.Service(config,self.pool)
         other=cloud.Service(replace(config,deployment="previous"),self.pool)
         env=dict(VERCEL_ENV="production",VERCEL_DEPLOYMENT_ID=config.deployment,
-                 CLOUD_API_MODEL=config.model,CLOUD_WORKERS=str(config.workers),
+                 CLOUD_API_MODEL="obsolete-hosted-model",CLOUD_WORKERS=str(config.workers),
                  DATABASE_URL="postgresql://localhost/example?sslmode=require")
 
         @contextmanager
@@ -359,6 +359,11 @@ class VercelHTTP(TestCase):
             self.assertEqual(current.presence()[1],expected[0]==0)
 
         check((2,"unknown"))
+        with self.pool.connection() as db:
+            db.execute("""INSERT INTO studio_presence_workers(deployment,model,capacity,seen)
+                VALUES(%s,%s,%s,clock_timestamp())""", (config.deployment,env["CLOUD_API_MODEL"],config.workers))
+        # A matching retired model row cannot make the current worker healthy.
+        check((1,"different build"))
         other.heartbeat()
         check((1,"different build"))
         current.heartbeat()
@@ -368,6 +373,8 @@ class VercelHTTP(TestCase):
             db.execute("UPDATE studio_presence_workers SET seen=now()-interval '95 seconds' WHERE deployment='current'")
         check((1,"stale"))
         current.heartbeat()
+        check((0,"current"))
+        env["CLOUD_API_MODEL"]="invalid obsolete model"
         check((0,"current"))
 
     def test_legacy_heartbeat_retains_its_age_across_cold_upgrade(self):

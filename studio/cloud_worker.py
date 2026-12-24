@@ -49,9 +49,9 @@ def _commit():
 def _environment():
     """Never synchronize credentials or app definitions over HTTP."""
     # An empty worker configuration must not retire existing coding sources,
-    # change visibility or run under a different routing policy.
+    # change visibility or run under a different shared service policy.
     fields = ("CLOUD_REPOSITORIES", "CLOUD_ENGINEERING_PROFILES", "CLOUD_VIEWERS",
-              "CLOUD_INFERENCE_ROUTES", "CLOUD_SERVICE_CONNECTIONS", "STUDIO_PUBLIC_READINGS",
+              "CLOUD_SERVICE_CONNECTIONS", "STUDIO_PUBLIC_READINGS",
               "STUDIO_RPC_ROLLOUTS", "STUDIO_PGVECTOR")
     return sha256(org_store.compact([os.getenv(k, "") for k in fields]).encode()).hexdigest()
 
@@ -184,12 +184,13 @@ def connect():
         request = Channel(pool, os.environ["STUDIO_PORTAL_ORIGIN"], os.environ["VERCEL_DEPLOYMENT_ID"])
         profile = request("profile")
         if (request.origin not in (profile["origin"], profile["alias"])
-                or profile["operator"] != cloud_operator_live.route() or profile["settings"] != _environment()):
+                or profile["model"] != "" or profile["operator"] != cloud_operator_live.route()
+                or profile["settings"] != _environment()):
             raise ValueError("Worker settings do not match the portal.")
         os.environ.update(STUDIO_PORTAL_ORIGIN=profile["origin"], STUDIO_PORTAL_ALIAS=profile["alias"],
                           CLOUD_GOOGLE_CLIENT_ID=profile["google"], CLOUD_OWNER_EMAIL=profile["owner"],
                           CLOUD_CALENDAR_READER=profile["reader"], CLOUD_CALENDAR_PROVIDER=profile["provider"],
-                          CLOUD_API_MODEL=profile["model"], CLOUD_WORKERS=str(profile["workers"]))
+                          CLOUD_WORKERS=str(profile["workers"]))
         for key in _FEATURES:
             os.environ[key] = "1" if profile["features"][key] is True else "0"
         service = cloud.Service(cloud.Config.env(), pool)

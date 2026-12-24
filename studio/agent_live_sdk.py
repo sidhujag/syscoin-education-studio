@@ -242,6 +242,7 @@ class _Relay:
         self.draining = False
         self.worker=worker
         self.context_seen={}
+        self._context_read=None
         self.recall_sources=set()
         self.recalled=False
         self.closed = False
@@ -510,11 +511,20 @@ class _Relay:
                 return
         raise RuntimeError("Missing Live receipt.")
 
+    async def _discard_context(self):
+        if self._context_read:
+            task,_=self._context_read
+            self._context_read=None
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
     async def abort(self):
         # A late withdrawal or lost Studio connection can race the paid start.
         # Settle against this socket only. No further audio, tools or requests.
-        if not self.draining:
-            self.draining = True
+        already_draining=self.draining
+        self.draining=True
+        await self._discard_context()
+        if not already_draining:
             with contextlib.suppress(Exception):
                 async with asyncio.timeout(2):
                     await self.live.send(dict(type="session.close"))
@@ -531,26 +541,65 @@ class _Relay:
                     qualified=await asyncio.to_thread(self.grant.observer_current,ended=True)
             await asyncio.to_thread(self.grant.end_observer,self.session,closed=qualified)
 
+    async def _local_current(self):
+        if not await asyncio.to_thread(self.grant.current):
+            return False
+        if self.worker is not None and (self.context_seen or self.recalled):
+            sources=self.recall_sources | {ident.partition(":")[0] for ident in self.context_seen}
+            if not await asyncio.to_thread(self.grant.context_access,sources):
+                # This native provider run cannot forget previously exposed
+                # input after its authority is withdrawn.
+                return False
+        return True
+
+    async def _local_authority(self,deadline):
+        while asyncio.get_running_loop().time()<deadline:
+            await asyncio.sleep(1)
+            if not await self._local_current():
+                return
+
     async def authorized(self):
         deadline=asyncio.get_running_loop().time()+client_live.LENGTH
+        if not await self._local_current():
+            return
+        if self.grant.context!="private":
+            return await self._local_authority(deadline)
+        # A stalled remote observer must not postpone checking a locally
+        # acknowledged pause, revocation, or provider withdrawal.
+        refresh=asyncio.Event()
+        tasks=[asyncio.create_task(self._local_authority(deadline)),
+               asyncio.create_task(self._remote_authority(deadline,refresh))]
+        if self.worker is not None:
+            tasks.append(asyncio.create_task(self._context_updates(refresh)))
+        try:
+            done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
+
+    async def _context_updates(self,wake):
+        # Context validation can take longer than a watchdog interval. Keep
+        # exactly one read/validation active while either authority can stop it.
+        while not self.draining:
+            await wake.wait()
+            wake.clear()
+            with contextlib.suppress(Exception):
+                await self.refresh_context()
+
+    async def _remote_authority(self,deadline,refresh):
         next_check=0
         failures=0
         from . import agent_stream
         wake=agent_stream.context_changed(getattr(self.grant,"_connection",None)) if self.worker is not None else None
         while asyncio.get_running_loop().time()<deadline:
-            if not await asyncio.to_thread(self.grant.current):
-                return
-            if self.worker is not None and (self.context_seen or self.recalled):
-                sources=self.recall_sources | {ident.partition(":")[0] for ident in self.context_seen}
-                if not await asyncio.to_thread(self.grant.context_access,sources):
-                    # Retained cognition is not deleted. But this specific
-                    # provider run cannot forget now-revoked input authority.
-                    return
             now=asyncio.get_running_loop().time()
             hinted=bool(wake and wake.is_set())
             if hinted:
                 wake.clear()  # Coalesced hint; exact signed replay owns the source.
-            if self.grant.context=="private" and (now>=next_check or hinted):
+            if now>=next_check or hinted:
                 next_check=now+5
                 try:
                     if not await asyncio.to_thread(self.grant.observer_current):
@@ -562,9 +611,7 @@ class _Relay:
                 else:
                     failures=0
                     if self.worker is not None:
-                        with contextlib.suppress(Exception):
-                            async with asyncio.timeout(2):
-                                await self.refresh_context()
+                        refresh.set()
             if wake is None:
                 await asyncio.sleep(1)
             else:
@@ -575,22 +622,50 @@ class _Relay:
         if self.draining or not hasattr(self.grant,"live_context"):
             return
         renderer=bool(getattr(self.grant,"media",None))
-        # A timed-out to_thread keeps running. Its private scratch view must
-        # never acknowledge observations that did not reach the provider.
-        seen={} if renderer else dict(self.context_seen)
-        context=await asyncio.to_thread(self.grant.live_context,"",seen)
+        # A timed-out read keeps running. Preserve one scratch result for
+        # the next wake rather than restarting the same signed network reads.
+        # This does not acknowledge a source until actual provider dispatch.
+        reused=self._context_read is not None
+        if not reused:
+            seen={} if renderer else dict(self.context_seen)
+            self._context_read=(asyncio.create_task(asyncio.to_thread(
+                self.grant.live_context,"",seen)),seen)
+        task,seen=self._context_read
+        try:
+            context=await asyncio.shield(task)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._context_read=None
+            raise
         if self.draining or not await asyncio.to_thread(self.grant.current):
+            self._context_read=None
             return
+        if context:
+            # The final voice observer RPC or a timed-out read can outlive the
+            # signed audience page. Reopen each newly exposed shared body
+            # before publication; this validation is not cached across wakes.
+            self._context_read=None
+            shared={ident:stamp for ident,stamp in seen.items()
+                    if ident.partition(":")[0] in ("studio_chat","studio_callbacks")
+                    and stamp!="withdrawn" and (renderer or self.context_seen.get(ident)!=stamp)}
+            if shared:
+                if not await asyncio.to_thread(self.grant.context_fresh,shared):
+                    return
+                if self.draining or not await asyncio.to_thread(self.grant.current):
+                    return
         if renderer:
             sources={ident.partition(":")[0] for ident in seen}
             # Unlike an ongoing native provider, the renderer's next model
             # request can omit a withdrawn cache without ending media.
             self.live.private_context=lambda _query:context if context and self.grant.context_access(sources,pins=seen) else ""
+            self._context_read=None
             return
         # Keep the independently rechecked key order even when there was
         # no new provider input. Never commit changed stamps before sending.
         self.context_seen={ident:self.context_seen[ident] for ident in seen if ident in self.context_seen}
         if not context:
+            self._context_read=None
             return
         sources={ident.partition(":")[0] for ident in seen}
         # Previously exposed inputs and withdrawal notices are not new source
@@ -602,13 +677,16 @@ class _Relay:
         attempted=False
         while raw:
             if self.draining or not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):
+                self._context_read=None
                 return
             part=raw[:client_live.HINT_BYTES].decode(errors="ignore")
             if self.draining:
+                self._context_read=None
                 return
             if not attempted:
                 # Commit only at the first actual attempt (even if a later
                 # fragment is withheld). Never replay an ambiguous append.
+                self._context_read=None
                 self.context_seen.update(seen)
                 attempted=True
             await self.live.send(dict(type="session.thinking.append",delegation_id=None,
@@ -640,6 +718,7 @@ class _Relay:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)
+            await self._discard_context()
             if notes and not notes.done():
                 # Final bounded batch can finish after provider receipt or
                 # browser disconnect. It never opens a provider session.

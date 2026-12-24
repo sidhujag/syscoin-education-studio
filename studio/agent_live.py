@@ -364,6 +364,11 @@ class Grant:
             return not pins or {item["id"]:item["body_stamp"] for item in
                 attention.open_ids(db,self._agent,list(pins))}==pins
 
+    def context_fresh(self,pins):
+        """Reopen exact authority for newly exposed or changed shared context."""
+        from . import agent_call_memory
+        return agent_call_memory.shared_context_current(self,pins)
+
     def local_recall_allowed(self):
         return self.context_access()
 

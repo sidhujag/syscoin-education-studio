@@ -395,6 +395,42 @@ class ActorAudio(IsolatedAsyncioTestCase):
         self.assertNotIn("Alder late locally revoked speech.",str(self.agent.history("Alder")))
         self.assertEqual(self.calls,1)
 
+    async def test_known_local_pause_stops_raw_pcm_even_during_stalled_remote_check(self):
+        import inspect
+        import threading
+        await self.open()
+        entered,release=threading.Event(),threading.Event()
+        original=agent_live.Grant.observer_current
+        checks=[]
+        def stalled(grant,*,ended=False):
+            # Block only the actual remote heartbeat; local source capture
+            # and the separate context reader keep their original behavior.
+            inner=any(frame.function=="live_context" and frame.filename.endswith("agent_call_memory.py")
+                      for frame in inspect.stack())
+            if not ended and not inner and grant.ticket==self.grant.ticket:
+                checks.append(grant.ticket)
+                entered.set()
+                release.wait(8)
+            return original(grant,ended=ended)
+        with patch.object(agent_live.Grant,"observer_current",stalled):
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait,8))
+                self.assertTrue(self.agent.pause()["paused"])
+                await until(lambda:self.provider.close_count>0,duration=2)
+                # The blocked heartbeat has not returned. Local authority
+                # owns the termination and no replacement read has started.
+                self.assertFalse(release.is_set())
+                self.assertEqual(checks,[self.grant.ticket])
+                await self.browser.close()
+                await asyncio.wait_for(self.runner,4)
+                stopped=sum(e["type"]=="session.input_audio.append" for e in self.provider.commands)
+            finally:
+                release.set()
+            await asyncio.sleep(.10)
+            self.assertEqual(sum(e["type"]=="session.input_audio.append" for e in self.provider.commands),stopped)
+            self.assertEqual(self.provider.close_count,1)
+            self.assertEqual(self.calls,1)
+
     async def test_browser_cannot_inject_context_or_dispatch_a_model(self):
         await self.open()
         forged="Browser injected context must not reach native Live."

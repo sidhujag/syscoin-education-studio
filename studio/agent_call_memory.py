@@ -210,20 +210,20 @@ def _has_dispositions(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_caption_dispositions'").fetchone()
 
 
-def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_only=False,received_only=False,exclude_ticket=None,all_pending=False):
+def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_only=False,received_only=False,exclude_ticket=None,all_pending=False,count_only=False):
     """Reopen exact receipt-backed local observations, including received input."""
     from . import agent_live, agent_messages
     placement=agent_messages._scope(db)
     if (not placement or not agent_messages._active(db,agent,placement)
             or channel not in _CHANNELS or not db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='agent_private_captions'").fetchone()):
-        return ()
+        return 0 if count_only else ()
     seat=agent_live._seat(db,agent)
     disposition=_has_dispositions(db)
     fields=("d.retained" if disposition else "NULL")+" AS retained"
     join=(" LEFT JOIN agent_caption_dispositions d ON d.ticket=o.ticket AND d.event=o.event" if disposition else "")
     if retained_only and not disposition:
-        return ()
+        return 0 if count_only else ()
     conditions=(" AND d.retained IS NULL" if disposition and pending_only else
                 " AND d.retained=1" if retained_only else "")
     if received_only:
@@ -235,10 +235,12 @@ def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_
     if key is not None:
         conditions+=" AND o.rowid=?"
         args.append(key)
-    return db.execute("""SELECT o.rowid AS id,o.*,c.channel,c.binding,c.session,"""+fields+
-        """ FROM agent_private_captions o JOIN agent_live_calls c ON c.ticket=o.ticket"""+join+
-        """ WHERE c.channel=? AND o.scope=? AND o.body!=''
-            AND c.session IS NOT NULL AND c.session!=''"""+conditions+_receipt_filter(db)+
+    where=(" FROM agent_private_captions o JOIN agent_live_calls c ON c.ticket=o.ticket"+join+
+        " WHERE c.channel=? AND o.scope=? AND o.body!='' AND c.session IS NOT NULL AND c.session!=''"+
+        conditions+_receipt_filter(db))
+    if count_only:
+        return db.execute("SELECT count(*)"+where,args).fetchone()[0]
+    return db.execute("""SELECT o.rowid AS id,o.*,c.channel,c.binding,c.session,"""+fields+where+
             (" ORDER BY o.observed DESC,o.rowid DESC LIMIT ?" if recent else
              " ORDER BY o.observed,o.rowid" if pending_only and all_pending else
              " ORDER BY o.rowid"+(" LIMIT 257" if pending_only and key is None else "")),
@@ -297,6 +299,38 @@ def natural_authority(db,agent,route):
         return None
     allowed=tuple(source for source in attention.SOURCES if attention._source_scope(db,agent,source))
     return (mind["revision"],row["generation"]),allowed
+
+
+def shared_context_current(grant,pins):
+    """Reopen each exact shared source via its existing signed audience page."""
+    from . import agent_arrival as wire, agent_messages, agent_observation_turn as attention
+    pins={key:stamp for key,stamp in pins.items()
+          if key.partition(":")[0] in ("studio_chat","studio_callbacks")}
+    if not pins:
+        return True
+    agent=grant._agent
+    try:
+        with agent.store() as db:
+            items=attention.open_ids(db,agent,list(pins))
+        if {item["id"]:item["body_stamp"] for item in items}!=pins:
+            return False
+        transport=wire.https(grant._cfg.origin)
+        pending={item["source_id"]:item for item in items}
+        while pending:
+            page=agent_messages.events(agent,transport,after=min(pending)-1,limit=20)
+            events={event["id"]:event for event in page["events"]}
+            # An exact missing first ID is no longer visible; no sparse fallback.
+            if min(pending) not in events:
+                return False
+            for key in pending.keys() & events.keys():
+                item=pending[key]
+                fresh=attention._item(item["source"],item["scope"],key,events[key],item["observed"])
+                if fresh["body_stamp"]!=item["body_stamp"]:
+                    return False
+            pending={key:item for key,item in pending.items() if key not in events}
+        return True
+    except (OSError,ValueError,KeyError,TypeError,wire.Superseded):
+        return False
 
 
 def live_context(grant,query="",seen=None):

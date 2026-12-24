@@ -68,6 +68,79 @@ class Mailbox(TestCase):
         fields=dict(purpose=PURPOSE,to=CONTACT,subject="Build",text="The build passed.")
         return self.agent.mailbox.send(operation,**dict(fields,**changes))
 
+    def test_coalesced_personal_and_studio_hints_keep_both_independent_turns(self):
+        from contextlib import nullcontext
+        import json
+        from studio import agent_arrival,agent_inference,agent_models,agent_online,org_store
+        from tests.test_agent_hiring import PARENT,NOW
+        self.configure(recipients=[],daily=0)
+        self.f.now+=1
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
+            labels=["received"],to=[INBOX],subject="Build note",text="Personal mail observation.",
+            authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
+        route="llama:coalesced-hints"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+            observation_sources=["personal_mail"],observation_wake=True))
+        with self.f.f.db() as db:
+            event=org_store.event(db,NOW,"owner","message","Question","Studio owner question?",peer="coordinator",notify=True)
+        inbox=agent_online.Inbox()
+        inbox.wake(PARENT,"chat")
+        inbox.wake(PARENT,"personal-mail")
+        changes=inbox.take()
+        self.assertEqual(changes,{PARENT:"all-personal"})
+        argv=[PARENT,"--mail"]
+        with patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.f.f.fleet)), \
+                patch.object(agent_arrival,"https",return_value=self.f.f.send), \
+                patch.object(agent_models,"complete",return_value=("Studio response.",(7,3))) as model:
+            self.assertEqual(inbox.respond(argv,changes),["ready"])
+            model.assert_not_called()
+            self.assertEqual(inbox.take(),{PARENT:"all"})
+            self.assertEqual(inbox.respond(argv,{PARENT:"all"}),["completed"])
+            self.assertEqual(model.call_count,1)
+            self.assertEqual(inbox.respond(argv,inbox.take()),["idle"])
+            model.assert_called_once()
+            def consider(route,prompt,**kw):
+                row,=json.loads(prompt)["local_observations"]
+                self.assertEqual(row["text"],"Personal mail observation.")
+                self.assertNotIn("Studio owner question?",str(row))
+                return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                    consider=[dict(id=row["id"],retain=True)])),(40,12)
+            model.side_effect=consider
+            self.assertEqual(self.agent.run()["state"],"completed")
+            self.assertEqual(model.call_count,2)
+        replies=[p for p in self.f.f.sent if p["action"]=="deliver"]
+        self.assertEqual([p["data"]["event"] for p in replies],[event])
+        self.assertFalse(self.sent)
+
+    def test_failed_local_mailbox_hint_cannot_drop_a_coalesced_studio_message(self):
+        from contextlib import nullcontext
+        from studio import agent_arrival,agent_inference,agent_models,agent_online,org_store
+        from tests.test_agent_hiring import PARENT,NOW
+        route="llama:coalesced-mail-error"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=4,payer="own")
+        self.agent.prefer(route)
+        with self.f.f.db() as db:
+            event=org_store.event(db,NOW,"owner","message","Question","Studio owner question?",peer="coordinator",notify=True)
+        inbox=agent_online.Inbox()
+        inbox.wake(PARENT,"personal-mail")
+        inbox.wake(PARENT,"chat")
+        argv=[PARENT,"--mail"]
+        with patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.f.f.fleet)), \
+                patch.object(agent_arrival,"https",return_value=self.f.f.send), \
+                patch.object(agent_models,"complete",return_value=("Studio response.",(7,3))) as model:
+            with patch.object(local.Tools,"poll",side_effect=OSError("Mailbox unavailable")):
+                self.assertEqual(inbox.respond(argv,inbox.take()),["check slot"])
+            model.assert_not_called()
+            self.assertEqual(inbox.take(),{PARENT:"all"})
+            self.assertEqual(inbox.respond(argv,{PARENT:"all"}),["completed"])
+            self.assertEqual(inbox.respond(argv,inbox.take()),["idle"])
+            model.assert_called_once()
+        self.assertEqual([p["data"]["event"] for p in self.f.f.sent if p["action"]=="deliver"],[event])
+
     def test_offline_inbox_larger_than_listing_cap_drains_complete_prefixes(self):
         from datetime import datetime
         self.configure(recipients=[],daily=0)

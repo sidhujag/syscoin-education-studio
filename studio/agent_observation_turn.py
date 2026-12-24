@@ -134,18 +134,27 @@ def _projection(original,source):
     return _call_body(original) if source in _CALL_CHANNELS else _body(original,source)
 
 
-def _source_rows(db,agent,config,scope,source,*,pending=True,exact=None,recent=None,received_only=False,exclude_ticket=None):
+def _source_rows(db,agent,config,scope,source,*,pending=True,exact=None,recent=None,received_only=False,exclude_ticket=None,count_only=False):
     from . import agent_messages as events
     if source=="personal_mail":
         from . import agent_mailbox
-        for row in agent_mailbox._observations(db,agent,pending=pending is True,event=exact,
-                                                retained=pending is False,all_rows=True,recent=recent,chronological=pending is True):
+        rows=agent_mailbox._observations(db,agent,pending=pending is True,event=exact,
+                    retained=pending is False,all_rows=True,recent=recent,chronological=pending is True,count_only=count_only)
+        if count_only:
+            yield rows
+            return
+        for row in rows:
             original=dict(json.loads(row["payload"]),id=row["id"])
             yield row["id"],original,original.get("observed",original["at"]),bool(row["pending"])
     elif source in _CALL_CHANNELS:
         from . import agent_call_memory as calls
-        for row in calls._select(db,agent,_CALL_CHANNELS[source],pending_only=pending is True,key=exact,
-                                 recent=recent,retained_only=pending is False,received_only=received_only,exclude_ticket=exclude_ticket,all_pending=True):
+        rows=calls._select(db,agent,_CALL_CHANNELS[source],pending_only=pending is True,key=exact,
+                            recent=recent,retained_only=pending is False,received_only=received_only,
+                            exclude_ticket=exclude_ticket,all_pending=True,count_only=count_only)
+        if count_only:
+            yield rows
+            return
+        for row in rows:
             if pending is None or (row["retained"] is None)==pending:
                 yield row["id"],calls._original(row),row["observed"],row["retained"] is None
     elif events._has_observations(db):
@@ -164,6 +173,10 @@ def _source_rows(db,agent,config,scope,source,*,pending=True,exact=None,recent=N
             where+=" AND "+card_type
         elif "studio_callbacks" in sources(config):
             where+=" AND NOT ("+card_type+")"
+        where=" FROM arrival_observations WHERE workspace=? AND reference=? AND member=?"+where
+        if count_only:
+            yield db.execute("SELECT count(*)"+where,args).fetchone()[0]
+            return
         chronological="coalesce(json_extract(payload,'$.at'),observed)"
         if recent is not None and pending is not True and exact is None:
             order=f" ORDER BY {chronological} DESC,observed DESC,event DESC LIMIT ?"
@@ -172,8 +185,7 @@ def _source_rows(db,agent,config,scope,source,*,pending=True,exact=None,recent=N
             order=f" ORDER BY {chronological},observed,event"
         else:
             order=" ORDER BY event"
-        for row in db.execute("""SELECT event,payload,observed,pending FROM arrival_observations WHERE workspace=? AND reference=?
-            AND member=?"""+where+order,args):
+        for row in db.execute("SELECT event,payload,observed,pending"+where+order,args):
             original=json.loads(row["payload"])
             yield row["event"],original,row["observed"],bool(row["pending"])
 
@@ -217,6 +229,22 @@ def _items(db,agent,config,*,pending=True,exact=None,recent=None,received_only=F
             yield dict(_item(source,binding,key,original,observed),pending=is_pending)
 
 
+def _pending_items(db,agent,config):
+    """Merge the same source-ordered pending rows for bounded local reads."""
+    from heapq import merge
+    streams=(_items(db,agent,config,only_source=source) for source in sources(config))
+    return merge(*streams,key=_chronological)
+
+
+def _pending_count(db,agent,config):
+    """Exact authorized count without materializing any source body."""
+    total=0
+    for source in sources(config):
+        if binding:=_source_scope(db,agent,source):
+            total+=next(_source_rows(db,agent,config,binding,source,count_only=True),0)
+    return total
+
+
 def _pages(db,agent,config,*,byte_limit=_MAX_BYTES):
     """One bounded chronological stream; a reply-eligible email stays alone."""
     if not (scope_key:=scope(db)):
@@ -228,9 +256,7 @@ def _pages(db,agent,config,*,byte_limit=_MAX_BYTES):
     limit=min(_MAX_BYTES,byte_limit)
     # Stream source-ordered rows instead of accumulating the whole inbox.
     # Each model page remains bounded even as passive history grows.
-    from heapq import merge
-    streams=(_items(db,agent,config,only_source=source) for source in sources(config))
-    for item in merge(*streams,key=_chronological):
+    for item in _pending_items(db,agent,config):
         reply=item["source"]=="personal_mail" and item["body"].get("reply_allowed")
         length=len(agent_store.encode(item["body"]).encode())
         if items and (reply or size+1+length>limit):
@@ -414,15 +440,17 @@ def inbox(agent,*,limit=20):
     """One bounded oldest-first queue of this actor's unconsidered observations."""
     if type(limit) is not int or not 1<=limit<=20:
         raise ValueError("Choose a positive observation count up to 20.")
+    from itertools import islice
+    config=dict(observation_sources=list(SOURCES))
     with agent.store() as db:
-        items=sorted(_items(db,agent,dict(observation_sources=list(SOURCES))),key=_chronological)
+        pending=_pending_count(db,agent,config)
         result=[]
-        for item in items[:limit]:
+        for item in islice(_pending_items(db,agent,config),limit):
             body=item["body"]
             if len(agent_store.encode([*result,body]).encode())>_MAX_BYTES:
                 break
             result.append(body)
-        return dict(items=result,pending=len(items),more=len(result)<len(items))
+        return dict(items=result,pending=pending,more=len(result)<pending)
 
 
 def open_records(db,agent,ids):
@@ -456,7 +484,7 @@ def consume(agent,ids,*,retain=True):
             raise ValueError("Choose current local observations.")
         for item in items:
             _dispose(db,agent,item,retain,discard_retained=not retain)
-        pending=sum(1 for _ in _items(db,agent,dict(observation_sources=list(SOURCES))))
+        pending=_pending_count(db,agent,dict(observation_sources=list(SOURCES)))
         return dict(pending=pending,retained=retain)
 
 
@@ -478,12 +506,31 @@ def plan(db,agent,route,generation):
     # An unresolved allocation for this exact current standing placement
     # must settle first. Old retired seats do not block.
     scope_key=agent_store.encode(list(placement))
-    prior="""SELECT 1 FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
+    prior="""SELECT g.id,g.step,g.state,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
        WHERE json_extract(l.config,'$.local_attention')=1 AND json_extract(l.config,'$.standing')=?
        AND json_extract(l.config,'$.attention_scope')=? AND """
     keys=(saved["generation"],scope_key)
-    if db.execute(prior+"g.state NOT IN ('completed','help','failed')",keys).fetchone():
-        return None
+    for goal in db.execute(prior+"g.state NOT IN ('completed','help','failed')",keys):
+        # A held mixed page can contain a source whose independent grant has
+        # since been replaced. A settled old result cannot apply to that page,
+        # but should not strand unrelated current observations. Require positive
+        # evidence of a different binding and the exact known model receipt;
+        # unknown receipts and current/unavailable sources still block. Keep the
+        # original held goal, receipt and fingerprint for exact recovery/audit.
+        if goal["state"]!="held" or not goal["offer"]:
+            return None
+        from . import agent_inference, agent_local
+        try:
+            page=json.loads(goal["offer"]).get("local_observations")
+            retired=bool(page and any(
+                (binding:=_source_scope(db,agent,item["source"])) and tuple(item["scope"])!=binding
+                for item in page["items"]))
+            receipt=agent_inference.receipt(db,agent.actor,
+                agent_local.decision_key(agent.identity,goal["id"],goal["step"]))
+        except (KeyError,TypeError,ValueError):
+            return None
+        if not retired or not receipt or receipt["state"] not in ("completed","failed"):
+            return None
     # Unconsidered exact pages remain available, across the durable mixed inbox.
     for page in _pages(db,agent,base):
         fingerprint=agent_store.digest(pin(page))

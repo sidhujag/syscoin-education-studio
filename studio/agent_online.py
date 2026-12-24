@@ -196,17 +196,26 @@ class Inbox:
                     area=changes[name]
                     if area in ("personal-mail","all-personal"):
                         from . import agent_mailbox, agent_observation_turn
-                        agent=Agent(fleet.slot(name))
-                        observed=agent_mailbox.Tools(agent).poll(hint=True)
-                        if observed=="observed":
-                            # Scheduling only, under the existing explicit
-                            # standing event allowance. No provider callback text.
-                            state=agent_observation_turn.wake(agent)
-                            if state=="ready":
-                                return state
-                        if area=="personal-mail" or name not in seats:
-                            return "idle"
-                        area="all"
+                        shared_due=area=="all-personal" and name in seats
+                        try:
+                            agent=Agent(fleet.slot(name))
+                            observed=agent_mailbox.Tools(agent).poll(hint=True)
+                            if observed=="observed":
+                                # Scheduling only, under the existing explicit
+                                # standing event allowance. No provider callback text.
+                                state=agent_observation_turn.wake(agent)
+                                if state=="ready":
+                                    return state
+                            if not shared_due:
+                                return "idle"
+                            area="all"
+                            shared_due=False
+                        finally:
+                            # A local mailbox allocation or error must not eat
+                            # a coalesced Studio notification. It remains a
+                            # generic existing wake, never a paid dispatch.
+                            if shared_due:
+                                self.wake(name,"all")
                     state = _answer(fleet, name, seats[name], area, args, host,
                                     links=getattr(self, "links", None))
                     # Ready means the current private answer needs a follow-up

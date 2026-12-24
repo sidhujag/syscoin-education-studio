@@ -75,12 +75,12 @@ def _mailbox(p):
     return store.digest([p["inbox"],p["address"]])
 
 
-def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=False,recent=None,chronological=False):
+def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=False,recent=None,chronological=False,count_only=False):
     """Exact current local allowance; no Studio connection or model request."""
     try:
         p,_,_=_current(db,agent)
     except ValueError:
-        return []
+        return 0 if count_only else []
     args=[_mailbox(p),p["permission"]]
     where="mailbox=? AND generation=? AND payload IS NOT NULL"
     if pending:
@@ -90,6 +90,8 @@ def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=Fa
     if event is not None:
         where+=" AND id=?"
         args.append(event)
+    if count_only:
+        return db.execute("SELECT count(*) FROM personal_mail_observations WHERE "+where,args).fetchone()[0]
     if recent is not None and all_rows and not pending and event is None:
         # Exact source-local chronological rank, before Python projection.
         order=(" ORDER BY json_extract(payload,'$.at') DESC,"

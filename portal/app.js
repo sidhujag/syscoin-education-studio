@@ -508,7 +508,7 @@ function clean(){
   for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
   notice();
   returnMemberFocus=null;
-  expandedBranches.clear();reportsByManager.clear();
+  expandedBranches.clear();reportsByManager.clear();teamRendered=null;
   viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
   decisions.close();
@@ -627,22 +627,29 @@ function activityLabel(p){
 function workingNow(p){
   return p.working||reportedActivity(p)==="working";
 }
+// The same render projection detects unchanged Team rows. Provider heartbeat
+// timestamps and unrelated snapshot fields are not display state.
+function cardState(p){
+  const reports=directReports(p.id).length,manager=roster.get(p.manager_id);
+  return {id:p.id,name:p.name,sector:p.sector,role:memberRole(p),manager:p.manager_id,
+    managerName:manager?.name,portrait:p.portrait,reports,detail:activityLabel(p)||lastActivity(p),
+    active:workingNow(p),phase:p.live?.[0]?.label,
+    assignment:p.assignment&&{key:p.assignment.key,title:p.assignment.title,active:p.assignment.active,when:elapsed(p.assignment.at)}};
+}
 function personCard(p,cls=""){
-  const b=node("button","person "+cls);
-  b.dataset.member=p.id; b.dataset.sector=p.sector;
+  const card=cardState(p),b=node("button","person "+cls);
+  b.dataset.member=card.id; b.dataset.sector=card.sector;
   const body=node("span","copy");
-  body.append(node("strong","",p.name),node("small","",memberRole(p)));
-  const reports=directReports(p.id).length, manager=roster.get(p.manager_id);
-  const detail=activityLabel(p)||lastActivity(p);
+  body.append(node("strong","",card.name),node("small","",card.role));
   if(!cls||cls==="leader"||cls==="report"){
-    const structure=[manager?"Reports to "+manager.name:"",reports&&cls!=="report"?reports+" direct report"+(reports===1?"":"s"):""].filter(Boolean);
+    const structure=[card.managerName?"Reports to "+card.managerName:"",card.reports&&cls!=="report"?card.reports+" direct report"+(card.reports===1?"":"s"):""].filter(Boolean);
     if(structure.length)body.append(node("span","person-structure",structure.join(" · ")));
   }
-  if(p.assignment)b.title=p.assignment.title+" · "+elapsed(p.assignment.at);
-  body.append(node("span","time"+(workingNow(p)?" active":""),detail));
-  if(p.live?.length)b.dataset.phase=p.live[0].label;
+  if(card.assignment)b.title=card.assignment.title+" · "+card.assignment.when;
+  body.append(node("span","time"+(card.active?" active":""),card.detail));
+  if(card.phase)b.dataset.phase=card.phase;
   b.append(avatar(p),body);
-  b.onclick=e=>{inspect(p.id);if(!e.detail&&owner())chat.focusComposer();};
+  b.onclick=e=>{inspect(card.id);if(!e.detail&&owner())chat.focusComposer();};
   return b;
 }
 // The shared manager index is also used by the directory and contact panel.
@@ -659,7 +666,7 @@ function reportBranch(person,ancestors=new Set(),lead=false){
   const list=node("div","report-list");
   tree.append(summary,list);branch.append(tree);
   const show=()=>{
-    if(tree.open)list.replaceChildren(...children.map(p=>reportBranch(p,path)));
+    if(tree.open)list.replaceChildren(...directReports(person.id).filter(p=>!path.has(p.id)).map(p=>reportBranch(p,path)));
     else list.replaceChildren();
   };
   tree.open=expandedBranches.has(person.id);
@@ -705,10 +712,11 @@ function listRow(p,title,when){
 }
 // A refresh replaces the member buttons. The same person can appear in
 // the org chart and the directory, so restore the original section too.
-let returnMemberFocus=null;
+let returnMemberFocus=null,teamRendered=null;
 function memberFocus(){
-  const button=document.activeElement,section=button?.closest("#root,#branches,#people");
+  const button=document.activeElement,section=button?.closest("#root,#branches,#people,#filters");
   if(!section)return;
+  if(section.id==="filters")return {section,group:button.dataset.group};
   if(button.dataset.reportBranch)return {section,id:button.dataset.reportBranch,disclosure:true};
   const task=button.classList.contains("task-jump");
   const id=(task?button.previousElementSibling:button)?.dataset.member;
@@ -727,6 +735,11 @@ function restoreMemberFocus(anchor){
     return;
   }
   if(view!=="team")return;
+  if(anchor.section.id==="filters"){
+    const rows=[...anchor.section.children];
+    (rows.find(b=>b.dataset.group===anchor.group)||rows.find(b=>b.dataset.group===filter)||$("find")).focus({preventScroll:true});
+    return;
+  }
   const person=[...anchor.section.querySelectorAll("[data-member]")].find(b=>b.dataset.member===anchor.id);
   const task=anchor.task&&person?.closest(".directory-contact")?.querySelector(".task-jump");
   const disclosure=anchor.disclosure&&[...anchor.section.querySelectorAll("[data-report-branch]")].find(b=>b.dataset.reportBranch===anchor.id);
@@ -763,7 +776,9 @@ function render(){
   $("team-sharing").hidden=!first?.independent||roster.size!==1;
   text("ask-aster","Message "+(first?.name||"coordinator"));
   text("remote-chat","Chat with "+(first?.name||"coordinator"));
-  if(view==="team"){
+  const teamProjection=view==="team"?JSON.stringify([hasRail(),first?.id,plannedDepartments(),state.members.map(cardState)]):null;
+  const teamChanged=view==="team"&&teamProjection!==teamRendered;
+  if(teamChanged){
     $("root").replaceChildren(...(first?[personCard(first,"leader")]:[]));
     for(const tree of $("branches").querySelectorAll(".report-tree")){
       const id=tree.firstElementChild.dataset.reportBranch;
@@ -783,6 +798,7 @@ function render(){
       return b;
     }));
     directory();
+    teamRendered=teamProjection;
   }
   if(view==="activity"){
     workSections();
@@ -792,7 +808,7 @@ function render(){
     $("jobs").replaceChildren(...work.map(j=>listRow(roster.get(j.lead_id),j.title+" · "+j.status.replaceAll("_"," "),j.updated_at)));
     if(!work.length) $("jobs").append(node("p","empty","No shared projects or cases yet."));
   }
-  restoreMemberFocus(active);
+  if(teamChanged)restoreMemberFocus(active);
 }
 function waitForSettings(){
   delete $("settings").dataset.ready;

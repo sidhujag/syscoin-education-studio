@@ -77,12 +77,19 @@ _STOP = set("""
 
 def _words(text):
     normalized = unicodedata.normalize("NFKD", text.casefold())
-    return re.findall(r"[^\W_]+", "".join(c for c in normalized if not unicodedata.combining(c)))
+    if not normalized.isascii():
+        normalized = "".join(c for c in normalized if not unicodedata.combining(c))
+    return re.findall(r"[^\W_]+", normalized)
 
 
 _ALIASES = {tuple(_words(alias)): concept for concept, aliases in _CONCEPTS.items()
             for alias in (concept, *aliases)}
-_LONGEST = max(map(len, _ALIASES))
+# Derive the possible lengths from the same aliases. Ordinary words need no
+# longest-phrase scan; overlapping aliases still match longest first.
+_ALIAS_LENGTHS = {}
+for _phrase in _ALIASES:
+    _ALIAS_LENGTHS.setdefault(_phrase[0], set()).add(len(_phrase))
+_ALIAS_LENGTHS = {word:tuple(sorted(lengths, reverse=True)) for word,lengths in _ALIAS_LENGTHS.items()}
 
 
 def _phrases(text):
@@ -90,12 +97,14 @@ def _phrases(text):
     words = _words(text)
     i = 0
     while i < len(words):
-        for length in range(min(_LONGEST, len(words)-i), 0, -1):
-            phrase = tuple(words[i:i+length])
-            if phrase in _ALIASES:
+        for length in _ALIAS_LENGTHS.get(words[i], ()):
+            if length <= len(words)-i and (phrase := tuple(words[i:i+length])) in _ALIASES:
+                yield phrase, _ALIASES[phrase]
+                i += length
                 break
-        yield phrase, _ALIASES.get(phrase, phrase[0])
-        i += len(phrase)
+        else:
+            yield (words[i],), words[i]
+            i += 1
 
 
 def _terms(text, *, index=False, subphrases=False):

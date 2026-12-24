@@ -132,7 +132,7 @@ def _receipt(db, now, applicant, data):
         return 0
     actor = applicant["member"]
     try:
-        placed = org_agent_history._placement(db, now, actor)
+        placed = org_agent_history._placement(db, now, actor, communication=True)
     except store.Conflict:
         return 0
     # A private lookup intentionally prevents model replay. Require the actual
@@ -184,8 +184,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     # Preserve existing Start-bound receipts for teams using implicit sharing.
     from . import org_peer_access
     if ctl["explicit"]:
-        scope=org_peer_access.Scope(db,now,actor,read_only=replay_after is not None)
-        epoch=scope.seat(actor).grant if replay_after is not None else scope.grant
+        scope=org_peer_access.Scope(db,now,actor,read_only=replay_after is not None or not ctl["enabled"])
+        epoch=scope.seat(actor).grant
     else:
         epoch=ctl["epoch"]
     extra = org_chat.replay_filter(db)
@@ -273,6 +273,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     org_chat_sources.annotate(db,now,actor,direct)
     for item in direct:
         item["recipient_rank"] = who["rank"]
+        if not ctl["enabled"] and ctl["explicit"]:
+            item["conversation_only"] = True
         if brief and item["sender"] == "owner":
             item["role_brief"] = brief
         item["source"] = digest([applicant["reference"], actor, epoch, item])
@@ -344,6 +346,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         media.bind_channel(db, now, applicant, groups)
     org_chat_sources.annotate(db,now,actor,groups)
     for item in groups:
+        if not ctl["enabled"] and ctl["explicit"]:
+            item["conversation_only"] = True
         pin=[applicant["reference"], actor, epoch, item]
         # Archive/restore of a native channel must not resurrect a prior
         # actionable draft, even if the membership and message are unchanged.
@@ -424,6 +428,12 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         raise store.Conflict("A current placement is required.")
     from . import org_shared_work
     ctl = org_shared_work.access(db)
+    # An explicitly placed independent actor may converse while shared work is
+    # paused. No executable work, reference or resource grant is created.
+    communication=ctl["enabled"] or (ctl["explicit"] and not applicant["sponsor"])
+    if communication and not ctl["enabled"]:
+        from . import org_peer_access
+        org_peer_access.Scope(db,now,actor,read_only=True)
     busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
         AND status IN ('preparing','working')""", (actor, now)).fetchone()
     if action == "events":
@@ -442,7 +452,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             # A private memory still requires the stricter owner receipt below.
             event = store.integer(data["delivered"], 1, 2**63-1, "a message")
             checksum = data["checksum"]
-            if (not ctl["enabled"] or busy or not isinstance(checksum, str) or len(checksum) != 64
+            if (not communication or busy or not isinstance(checksum, str) or len(checksum) != 64
                     or not _installed(db,"org_arrival_mail")):
                 return {"event": 0}
             ack = db.execute("""SELECT e.id,e.kind FROM org_arrival_mail m JOIN org_events e ON e.id=m.event
@@ -453,13 +463,14 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 return {"event": 0}
             return {"event":ack[0]}
         if set(data) == {"receipt", "checksum"}:
-            allowed = ctl["enabled"] and not busy and not applicant["sponsor"]
+            allowed = communication and not busy and not applicant["sponsor"]
             return {"event": _receipt(db, now, applicant, data) if allowed else 0}
         if set(data) in ({"event", "source", "lookup"}, {"event", "source", "recall"},
                          {"event", "source", "preview"}, {"event", "source", "preview_check"}):
             from . import org_arrival_context
-            if not ctl["enabled"] or busy:
-                raise store.Conflict("Wait for shared work to open and the member to be free.")
+            media_read=bool(set(data)&{"preview","preview_check"})
+            if busy or not (communication if media_read else ctl["enabled"]):
+                raise store.Conflict("Check current conversation and shared work access.")
             event = store.integer(data["event"], 1, 2**63-1, "a message")
             msg = _question(db, now, who, applicant, ctl, event, data, media=media)
             if "preview_check" in data:
@@ -487,11 +498,11 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         if data and (set(data) != {"groups_after"} or not isinstance(cursor, str) or len(cursor) != 64):
             raise ValueError("Check current messages before requesting group posts.")
         inbox = ()
-        if ctl["enabled"] and not busy:
+        if communication and not busy:
             inbox = _incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media, candidates=candidates)
-        view = dict(enabled=bool(ctl["enabled"]), busy=bool(busy), messages=list(inbox),
+        view = dict(enabled=bool(communication), busy=bool(busy), messages=list(inbox),
                     contacts=[] if data or candidates is not None else list(_contacts(db, who).values()))
-        if (view["messages"] and not applicant["sponsor"] and
+        if (ctl["enabled"] and view["messages"] and not applicant["sponsor"] and
                 (private := _private_text(db, now, actor, view["messages"]))):
             view["private_text"] = private
         return view
@@ -525,8 +536,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 or group and not _group(db, now, actor, event, sent)):
             raise store.Conflict("The original message changed or is unavailable.")
     else:
-        if not ctl["enabled"] or busy:
-            raise store.Conflict("Wait for shared work to open and the member to be free.")
+        if not communication or busy or not ctl["enabled"] and set(data)&{"lookup","recall","app_evidence"}:
+            raise store.Conflict("Check current conversation and shared work access.")
         if event:
             from . import org_arrival_context
             msg = _question(db, now, who, applicant, ctl, event, data, media=media)

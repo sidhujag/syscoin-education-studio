@@ -325,7 +325,7 @@ class Recall(TestCase):
         self.p.now += 6
         self.assertEqual(self.receipt(reply), answer)
         self.p.share(False)
-        self.assertEqual(self.receipt(reply), 0)
+        self.assertEqual(self.receipt(reply), answer)
         self.p.share(True)
         self.f.owner("message", member_id=self.f.b, body="Use 0.125 SYS instead.", reply_to=source["event"],supersedes=source["event"])
         self.assertEqual(self.receipt(reply), 0)

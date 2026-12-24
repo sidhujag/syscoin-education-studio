@@ -1,6 +1,6 @@
 import { $, node, text, showProgress, rememberPosition, button as control, facts, citation } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
-import { messageSize } from "./chat.js";
+import { messageSize, mentionPicker } from "./chat.js";
 import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
 import { repairLabel, repairScope, reviewRepair } from "./oversight.js";
@@ -334,9 +334,15 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
   input.id="discussion-draft";input.rows=2;input.enterKeyHint="send";
   input.placeholder=input.ariaLabel="Reply in thread";
   submit.id="discussion-send";submit.type="submit";status.setAttribute("role","status");
-  form.append(input,submit);pane.append(log,form,status);
+  const menu=node("div","mention-menu");menu.id="discussion-mentions";menu.hidden=true;
+  menu.setAttribute("role","listbox");menu.ariaLabel="Mention a channel member";
+  form.append(input,submit,menu);pane.append(log,form,status);
   let group,root,page,cursor,request,revision,pending,readAt,progress,sending=false,notice="";
   const recipients=()=>[...(group?.members||[]).map(name),...(group?.people||[]).map(p=>p.name)];
+  const mentions=mentionPicker({input,menu,members:()=>[...(group?.members||[]),...(group?.people||[]).map(p=>p.id)],
+    author:id=>group?.people?.find(p=>p.id===id)?.name||name(id),
+    ready:()=>current()&&ready()&&!input.readOnly&&!pending&&group?.revision===page?.group.revision,
+    changed:()=>{revision=revision??group?.revision;notice="";controls();}});
   function remove(box,event,id){
     for(const file of box.querySelectorAll('article[data-message="'+Number(event)+'"] .chat-file')){
       if(file.dataset.file===String(id)){file.release();file.remove();}
@@ -373,7 +379,7 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     log.replaceChildren();controls();
   }
   function reset(){
-    root=cursor=revision=pending=null;sending=false;input.value=notice="";
+    root=cursor=revision=pending=null;sending=false;input.value=notice="";mentions.clear();
     suspend();
   }
   function canLeave(){
@@ -455,16 +461,21 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     if(root&&root!==id&&!canLeave())return;
     group=audience;
     if(!root||id!==root){
-      suspend();notice=input.value="";pending=revision=cursor=null;root=id;
+      suspend();notice=input.value="";mentions.clear();pending=revision=cursor=null;root=id;
     }
     show();log.focus({preventScroll:true});
     load(focus&&info?.latest!==focus?focus+1:null,focus);
   }
+  input.onbeforeinput=e=>mentions.before(e);
   input.oninput=()=>{
-    revision=input.value?revision??group?.revision:null;
-    notice="";controls();
+    mentions.update();revision=input.value?revision??group?.revision:null;
+    notice="";controls();mentions.suggest();
   };
+  input.onclick=mentions.suggest;
+  input.onselect=()=>{if(input.selectionStart!==input.selectionEnd)mentions.dismiss();};
+  input.onblur=()=>mentions.dismiss();
   input.onkeydown=e=>{
+    if(mentions.key(e))return;
     if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){
       e.preventDefault();
       if(!e.repeat&&!submit.disabled)form.requestSubmit(submit);
@@ -483,7 +494,9 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
         return;
       }
       if(!validate(input.value,msg=>{notice=msg;controls();input.focus();}))return;
-      pending={body:input.value,reply_to:root,group_id:group.id,revision,version:version(),request_id:crypto.randomUUID()};
+      const selected=mentions.selected(msg=>{notice=msg;controls();input.focus();});
+      if(selected===null)return;
+      pending={body:input.value,...(selected.length?{mentions:selected}:{}),reply_to:root,group_id:group.id,revision,version:version(),request_id:crypto.randomUUID()};
     }
     // A lost response may follow a commit. Only an explicit retry can
     // replay that exact request, even when the channel has since changed.
@@ -508,7 +521,7 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
       return;
     }
     if(sent!==pending)return;
-    pending=revision=null;sending=false;input.value="";notice="Reply saved.";controls();settled();
+    pending=revision=null;sending=false;input.value="";mentions.clear();notice="Reply saved.";controls();settled();
     if(!cursor&&page?.items.some(item=>item.id===saved.event_id))log.scrollTop=log.scrollHeight;
     else load(null,null,true);
     posted();
@@ -525,6 +538,7 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     removed:(event,id)=>remove(log,event,id),
     update(list){
       const fresh=group!==list.group;
+      if(group?.revision!==list.group?.revision)mentions.dismiss();
       group=list.group?.id?list.group:null;
       if(!current())return;
       controls();

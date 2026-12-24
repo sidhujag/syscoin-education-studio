@@ -62,7 +62,7 @@ def _members(db, room, scope, *, capture=False):
     for r in db.execute("""SELECT c.member_id id,c.joined_after,m.name,m.role
         FROM org_chat_members c JOIN org_members m ON m.id=c.member_id AND m.active
         WHERE c.group_id=? ORDER BY c.member_id""",(room,)):
-        a = _placed(db,r["id"],scope,capture=capture)
+        a = _placed(db,r["id"],scope,capture=capture or not scope.enabled)
         seat = scope.seat(r["id"])
         members.append(dict(id=r["id"],name=r["name"],role=r["role"],
                             stay=_stay(db,room,r["id"]), after=r["joined_after"],
@@ -185,8 +185,6 @@ def event_visible(db, now, applicant, key, payload, pin, *, scope=None):
         return bool(row and row["room"]==room and row["state"]==facts["state"]
                     and applicant["id"] in (row["issuer"],row["target"]) and pin=="invite-result")
     if payload["type"]=="channel.mention":
-        if not scope.enabled:
-            return False
         from . import org_chat_cleanup
         stay=_stay(db,room,actor)
         if (not stay or room in org_chat_cleanup.rooms(db)
@@ -384,6 +382,7 @@ def _mutation(db, now, applicant, scope, data):
                     or actor in requested or "attachment" in data):
                 raise ValueError("Choose distinct current channel members for attention.")
             audience={m["id"]:m for m in _members(db,room,scope)}
+            send["mentions"]=requested
             for member in requested:
                 if not (target:=audience.get(identifier(member))) or not target["placement"]:
                     raise store.Conflict(_CHANGED)
@@ -442,7 +441,9 @@ def exchange(db, now, applicant, data):
                 raise store.Conflict("This channel operation has different contents.")
             import json
             return json.loads(old[1])
-    scope=org_peer_access.Scope(db,now,applicant["member"])
+    from . import org_shared_work
+    communication=org_shared_work.access(db)["explicit"] and action in ("get","list","post")
+    scope=org_peer_access.Scope(db,now,applicant["member"],read_only=communication)
     if action in _READS:
         return _read(db,now,applicant,scope,data)
     result=_mutation(db,now,applicant,scope,data)

@@ -176,13 +176,21 @@ class SharedWork(TestCase):
         self.assertFalse(owner["enabled"])
         self.assertEqual(owner["records"][0]["id"],entry)
         self.assertNotIn("grant",owner)
-        self.assertFalse(mail.poll(self.agent,self.transport)["result"]["enabled"])
+        paused=mail.poll(self.agent,self.transport)["result"]
+        self.assertTrue(paused["enabled"])
+        paused_msg,=paused["messages"]
+        self.assertTrue(paused_msg["conversation_only"])
+        self.assertEqual(paused_msg["id"],event)
+        self.assertNotEqual(paused_msg["source"],old["source"])
         with self.assertRaises(Rejected): self.board.sync()
-        with self.assertRaises(Rejected): mail.deliver(self.agent,event,"Sunday.",self.transport)
-        with self.assertRaises(Rejected): mail.post(self.agent,"coordinator","Closed.",self.transport,operation="hold")
+        with self.assertRaises(Rejected):
+            agent_arrival.call(self.agent,"deliver",dict(event=event,source=old["source"],body="Sunday."),self.transport)
+        post=mail.post(self.agent,"coordinator","Still available to discuss.",self.transport,operation="conversation")
+        self.assertGreater(post["result"]["event"],event)
         self.change(True)
         with self.assertRaises(Rejected): self.board.close(entry,grant=grant,operation="stale")
-        with self.assertRaises(Rejected): mail.deliver(self.agent,event,"Sunday.",self.transport)
+        with self.assertRaises(Rejected):
+            agent_arrival.call(self.agent,"deliver",dict(event=event,source=paused_msg["source"],body="Sunday."),self.transport)
         updated=self.board.sync()
         self.assertNotEqual(updated["grant"],grant)
         self.assertEqual(updated["records"][0]["id"],entry)
@@ -210,7 +218,10 @@ class SharedWork(TestCase):
         paused=self.change(False)["access"]
         self.restart()
         self.assertEqual(self.change(False)["access"]["revision"],paused["revision"])
-        self.assertFalse(mail.poll(self.agent,self.transport)["result"]["enabled"])
+        inbox=mail.poll(self.agent,self.transport)["result"]
+        self.assertTrue(inbox["enabled"])
+        self.assertFalse(inbox["messages"])
+        self.assertFalse(self.api()["access"]["enabled"])
         with self.assertRaises(Rejected): self.board.sync()
         self.no_hosted()
 
@@ -223,7 +234,11 @@ class SharedWork(TestCase):
         for goal in ("Plan a concert.",GOAL):
             self.change(False)
             self.api(dict(action="access",enabled=False,goal=goal,preview=self.api()["access"]["preview"]),409)
-            self.assertFalse(mail.poll(self.agent,self.transport)["result"]["enabled"])
+            inbox=mail.poll(self.agent,self.transport)["result"]
+            self.assertTrue(inbox["enabled"])
+            self.assertEqual([m["id"] for m in inbox["messages"]],[event])
+            self.assertTrue(inbox["messages"][0]["conversation_only"])
+            self.assertFalse(self.api()["access"]["enabled"])
             with self.assertRaises(Rejected): self.board.sync()
             self.change(True,goal)
         self.api(dict(action="access",enabled=True,goal=GOAL,preview=preview),409)
@@ -261,7 +276,10 @@ class SharedWork(TestCase):
         self.assertEqual(self.board.sync()["grant"],old["grant"])
         self.change(False)
         with self.db() as db: self.assertIsNone(org_peers.grant(db,team.members[0],team.now))
-        self.assertFalse(mail.poll(self.agent,self.transport)["result"]["enabled"])
+        inbox=mail.poll(self.agent,self.transport)["result"]
+        self.assertTrue(inbox["enabled"])
+        self.assertTrue(all(m["conversation_only"] for m in inbox["messages"]))
+        self.assertFalse(self.api()["access"]["enabled"])
         self.change(True)
         restored=self.board.sync()
         self.assertNotEqual(restored["grant"],old["grant"])

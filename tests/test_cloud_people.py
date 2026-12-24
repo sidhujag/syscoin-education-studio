@@ -156,6 +156,46 @@ class Channels(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE id=?", (actor,)).fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
+    def test_owner_http_typed_mention_reaches_only_selected_signed_inbox(self):
+        self.add()
+        result=self.owner_post("group-message",group_id=self.room,revision=2,body="Check the selected report.",
+                               mentions=[self.marketing])
+        self.assertEqual(result["responders"],[self.marketing])
+        self.assertFalse(self.fixture.agents["engineering"].inbox()["result"]["messages"])
+        msg,=self.fixture.agents["marketing"].inbox()["result"]["messages"]
+        self.assertEqual(msg["id"],result["event_id"])
+
+    def test_exact_invited_human_mentions_route_only_current_selected_recipient(self):
+        actor=self.add()
+        other=self.add(revision=2,email="jo@example.org",name="Jo Lane")
+        guest=self.sign_in()
+        engineer=self.fixture.agents["engineering"]
+        marketer=self.fixture.agents["marketing"]
+        payload=self.post(revision=3,body="@Ambiguous rendered label, can you check?",mentions=[self.engineering])
+        first=self.ok(guest.post(POST,json=payload))
+        self.assertEqual(first["responders"],[self.engineering])
+        self.assertEqual(self.ok(self.cold(guest).post(POST,json=payload)),first)
+        msg,=engineer.inbox()["result"]["messages"]
+        self.assertEqual((msg["id"],msg["sender"]),(first["event_id"],actor))
+        self.assertEqual(marketer.inbox()["result"]["messages"],[])
+        engineer.reply(msg["id"],"Checked.",source=msg["source"])
+        self.assertEqual(self.ok(guest.get(CHANNEL+str(self.room)))["items"][-1]["body"],"Checked.")
+        human=self.ok(guest.post(POST,json=self.post(revision=3,request_id="human-only",mentions=[other])))
+        self.assertEqual(human["responders"],[])
+        self.assertFalse(engineer.inbox()["result"]["messages"])
+        self.assertFalse(marketer.inbox()["result"]["messages"])
+        for i,invalid in enumerate(([],None,"Engineering",[self.engineering,self.engineering],[actor],["coordinator"])):
+            with self.subTest(invalid=invalid):
+                response=guest.post(POST,json=self.post(revision=3,request_id=f"invalid-{i}",mentions=invalid))
+                self.assertEqual(response.status_code,400,response.text)
+        self.owner_post("group",action="remove_group",group_id=self.room,revision=3,members=[self.engineering],teams=[])
+        self.assertEqual(guest.post(POST,json=self.post(revision=3,request_id="stale",mentions=[self.engineering])).status_code,409)
+        self.assertEqual(guest.post(POST,json=self.post(revision=4,request_id="former",mentions=[self.engineering])).status_code,400)
+        # A committed historical receipt remains idempotent, not a new wake.
+        self.assertEqual(self.ok(guest.post(POST,json=payload)),first)
+        self.assertFalse(engineer.inbox()["result"]["messages"])
+        self.assertFalse(marketer.inbox()["result"]["messages"])
+
     def test_cross_room_access_membership_changes_and_rejoin_need_current_identity(self):
         other = self.create("Unrelated discussion")
         actor = self.add()

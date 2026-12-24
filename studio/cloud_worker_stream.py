@@ -77,7 +77,7 @@ def _authenticate(service, challenge, proof):
 def _context(db, now, applicant, first, media):
     """Use the normal scoped owner recall for this one question, never a speculative search."""
     from . import org_arrival_context
-    if not stream.simple_owner(first):
+    if first.get("conversation_only") or not stream.simple_owner(first):
         return None
     try:
         who = store.member(db, applicant["member"])

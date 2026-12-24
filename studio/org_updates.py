@@ -205,25 +205,30 @@ def collect(db, watched):
                 members[person] = "chat"
     placed = _placed(db)
     sharing = org_shared_work.access(db)
-    if not placed or not sharing["enabled"]:
+    if not placed:
         return owner, members
 
     def add(actor, area="work"):
         if actor in placed:
             members[actor] = area if members.get(actor, area)==area else "all"
 
+    # Conversation hints are transport, not approval to execute work.
+    if sharing["explicit"] or sharing["enabled"]:
+        for key in changes["chat_log"]:
+            for actor in _chat(db, now, key):
+                add(actor, "chat")
+        if changes["coord_audience"]:
+            from . import org_coord_events
+            for event in changes["coord_audience"]:
+                for actor in org_coord_events.recipients(db,now,event,placed):
+                    add(actor,"chat")
+    if not sharing["enabled"]:
+        return owner, members
+
     if "shared_work" in changes or ("control" in changes and not sharing["explicit"]):
         return owner, {**members, **dict.fromkeys(placed, "all")}
     if "staffing" in changes["control"]:
         add(org_roster.coordinator(db))
-    for key in changes["chat_log"]:
-        for actor in _chat(db, now, key):
-            add(actor, "chat")
-    if changes["coord_audience"]:
-        from . import org_coord_events
-        for event in changes["coord_audience"]:
-            for actor in org_coord_events.recipients(db,now,event,placed):
-                add(actor,"chat")
     for key in changes["arrivals"]:
         row = db.execute("SELECT state,member FROM org_arrivals WHERE id=?", (key,)).fetchone()
         if row and row["state"] in ("submitted", "placed", "left", "declined"):

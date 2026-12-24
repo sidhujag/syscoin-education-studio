@@ -585,7 +585,7 @@ class _Relay:
             sources={ident.partition(":")[0] for ident in seen}
             # Unlike an ongoing native provider, the renderer's next model
             # request can omit a withdrawn cache without ending media.
-            self.live.private_context=lambda _query:context if context and self.grant.context_access(sources) else ""
+            self.live.private_context=lambda _query:context if context and self.grant.context_access(sources,pins=seen) else ""
             return
         # Keep the independently rechecked key order even when there was
         # no new provider input. Never commit changed stamps before sending.
@@ -593,16 +593,24 @@ class _Relay:
         if not context:
             return
         sources={ident.partition(":")[0] for ident in seen}
-        if not await asyncio.to_thread(self.grant.context_access,sources) or self.draining:
-            return
-        # Commit only when a send is actually about to be attempted. No retry
-        # after an ambiguous provider write, no suppression on pre-send timeout.
-        self.context_seen.update(seen)
+        # Previously exposed inputs and withdrawal notices are not new source
+        # transport. Every fresh/changed body must still match its exact pin
+        # at the native append boundary, just as the renderer's next request.
+        pins={ident:stamp for ident,stamp in seen.items()
+              if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
         raw=context.encode()
+        attempted=False
         while raw:
+            if self.draining or not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):
+                return
             part=raw[:client_live.HINT_BYTES].decode(errors="ignore")
             if self.draining:
                 return
+            if not attempted:
+                # Commit only at the first actual attempt (even if a later
+                # fragment is withheld). Never replay an ambiguous append.
+                self.context_seen.update(seen)
+                attempted=True
             await self.live.send(dict(type="session.thinking.append",delegation_id=None,
                 event_id="hint-"+secrets.token_hex(16),content=part))
             raw=raw[len(part.encode()):]
@@ -687,6 +695,12 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
             _require(await asyncio.to_thread(grant.current))
             await send(result)
             if private:
+                # Same current, source-labelled local context as native audio.
+                # No reserve-time caption copy and no separate model request.
+                # Voice admission never depends on optional memory retrieval.
+                with contextlib.suppress(Exception):
+                    async with asyncio.timeout(.8):
+                        await relay.refresh_context()
                 await speaker.run(live,relay)
             else:
                 await relay.pump(receive)

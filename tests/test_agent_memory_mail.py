@@ -593,6 +593,39 @@ class OwnerMemory(TestCase):
         self.assertEqual(self.model.call_count,2)
         self.assertEqual(len(self.c.requests("deliver")),2)
 
+    def test_retained_group_card_pins_empty_lesson_deferred_reply(self):
+        from studio import agent_messages,agent_observation_turn as attention
+        agent=self.c.actor
+        agent.continuation(dict(route="llama:test",effort="low",steps=4,budget_micros=0,observation_sources=["studio_chat"]))
+        room=self.f.owner("create_group",title="Review discussion",members=["coordinator",self.f.member])["group_id"]
+        event=self.f.owner("group_message",group_id=room,revision=1,
+            body="Unique zircon calibration requires yellow adaptor.")["event_id"]
+        agent_messages.catch_up(agent,self.p.exchange)
+        with agent.store() as db:
+            item=next(i for i in attention.observations(db,agent,["studio_chat"]) if i["source_id"]==event)
+        source=item["id"]
+        agent.consume_observations([source],retain=True)
+        for withdraw in (False,True):
+            self.ask("What adaptor does unique zircon calibration require?")
+            self.model.return_value=offer("The yellow adaptor.",lesson="")
+            def drop(packet):
+                if packet["action"]=="deliver":
+                    raise TimeoutError("synthetic interruption before transmission")
+                return self.p.exchange(packet)
+            self.wake("check slot",drop)
+            self.assertIn(source,self.model.call_args.args[1])
+            with agent.store() as db:
+                saved=json.loads(db.execute("SELECT data FROM agent_pending_insights WHERE event>0").fetchone()[0])
+                self.assertIn(source,str(saved["exposure"]))
+                self.assertFalse(saved["draft"].get("origins"))
+                self.assertTrue(saved["recall"])  # current signed owner query remains bound
+            before=len(self.c.requests("deliver"))
+            if withdraw:
+                agent.consume_observations([source],retain=False)
+            self.wake("held" if withdraw else "completed")
+            self.assertEqual(len(self.c.requests("deliver")),before+int(not withdraw))
+        self.assertEqual(self.model.call_count,2)
+
     def test_empty_lesson_source_pin_survives_staged_reply_and_withdrawal(self):
         import time
         from studio import agent_live,agent_call_memory,agent_store,client_live,agent_observation_turn as attention

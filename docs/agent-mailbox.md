@@ -75,7 +75,7 @@ existing online I/O thread also connects directly to
 with its private key, subscribes to only its inbox and normal received-message
 events, and coalesces optional wake hints. Event payloads are discarded; only
 the independently verified REST page enters the encrypted local mailbox
-observations. The cursor and provider message source deduplicate across
+observations. Pending consideration never stops durable intake; the store's own capacity and atomic cursor commit govern persistence. The cursor and provider message source deduplicate across
 reconnect/restart, and periodic polling covers missed events. There is no
 Studio webhook, public callback port, forced inference, or central transcript.
 

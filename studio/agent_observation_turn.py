@@ -139,13 +139,13 @@ def _source_rows(db,agent,config,scope,source,*,pending=True,exact=None,recent=N
     if source=="personal_mail":
         from . import agent_mailbox
         for row in agent_mailbox._observations(db,agent,pending=pending is True,event=exact,
-                                                retained=pending is False,all_rows=pending is not True):
+                                                retained=pending is False,all_rows=True,recent=recent,chronological=pending is True):
             original=dict(json.loads(row["payload"]),id=row["id"])
             yield row["id"],original,original.get("observed",original["at"]),bool(row["pending"])
     elif source in _CALL_CHANNELS:
         from . import agent_call_memory as calls
         for row in calls._select(db,agent,_CALL_CHANNELS[source],pending_only=pending is True,key=exact,
-                                 recent=recent,retained_only=pending is False,received_only=received_only,exclude_ticket=exclude_ticket):
+                                 recent=recent,retained_only=pending is False,received_only=received_only,exclude_ticket=exclude_ticket,all_pending=True):
             if pending is None or (row["retained"] is None)==pending:
                 yield row["id"],calls._original(row),row["observed"],row["retained"] is None
     elif events._has_observations(db):
@@ -157,13 +157,24 @@ def _source_rows(db,agent,config,scope,source,*,pending=True,exact=None,recent=N
         if exact is not None:
             where+=" AND event=?"
             args.append(exact)
+        # Split sources before ordering or any bounded recent lookup; an
+        # approved callback must not be hidden behind unrelated chat records.
+        card_type="coalesce(json_extract(payload,'$.coordination.type'),'')='card.response'"
+        if source=="studio_callbacks":
+            where+=" AND "+card_type
+        elif "studio_callbacks" in sources(config):
+            where+=" AND NOT ("+card_type+")"
+        chronological="coalesce(json_extract(payload,'$.at'),observed)"
+        if recent is not None and pending is not True and exact is None:
+            order=f" ORDER BY {chronological} DESC,observed DESC,event DESC LIMIT ?"
+            args.append(recent)
+        elif pending is True:
+            order=f" ORDER BY {chronological},observed,event"
+        else:
+            order=" ORDER BY event"
         for row in db.execute("""SELECT event,payload,observed,pending FROM arrival_observations WHERE workspace=? AND reference=?
-            AND member=?"""+where+" ORDER BY event"+(" LIMIT 257" if pending is True else ""),args):
+            AND member=?"""+where+order,args):
             original=json.loads(row["payload"])
-            card=original.get("coordination",{}).get("type")=="card.response"
-            if source=="studio_callbacks" and not card or (
-                    source=="studio_chat" and card and "studio_callbacks" in sources(config)):
-                continue
             yield row["event"],original,row["observed"],bool(row["pending"])
 
 
@@ -196,8 +207,10 @@ def _chronological(item):
     return (item["body"]["at"],item["observed"],item["source"],item["source_id"],item["id"])
 
 
-def _items(db,agent,config,*,pending=True,exact=None,recent=None,received_only=False,exclude_ticket=None):
+def _items(db,agent,config,*,pending=True,exact=None,recent=None,received_only=False,exclude_ticket=None,only_source=None):
     for source in sources(config):
+        if only_source is not None and source!=only_source:
+            continue
         if not (binding:=_source_scope(db,agent,source)):
             continue
         for key,original,observed,is_pending in _source_rows(db,agent,config,binding,source,pending=pending,exact=exact,recent=recent,received_only=received_only,exclude_ticket=exclude_ticket):
@@ -213,7 +226,11 @@ def _pages(db,agent,config,*,byte_limit=_MAX_BYTES):
     def page(source="mixed"):
         return dict(source=source,scope=list(scope_key),items=items)
     limit=min(_MAX_BYTES,byte_limit)
-    for item in sorted(_items(db,agent,config),key=_chronological):
+    # Stream source-ordered rows instead of accumulating the whole inbox.
+    # Each model page remains bounded even as passive history grows.
+    from heapq import merge
+    streams=(_items(db,agent,config,only_source=source) for source in sources(config))
+    for item in merge(*streams,key=_chronological):
         reply=item["source"]=="personal_mail" and item["body"].get("reply_allowed")
         length=len(agent_store.encode(item["body"]).encode())
         if items and (reply or size+1+length>limit):
@@ -467,7 +484,7 @@ def plan(db,agent,route,generation):
     keys=(saved["generation"],scope_key)
     if db.execute(prior+"g.state NOT IN ('completed','help','failed')",keys).fetchone():
         return None
-    # Unconsidered exact pages remain available, across the bounded mixed backlog.
+    # Unconsidered exact pages remain available, across the durable mixed inbox.
     for page in _pages(db,agent,base):
         fingerprint=agent_store.digest(pin(page))
         if db.execute(prior+"json_extract(l.config,'$.attention_page')=?",(*keys,fingerprint)).fetchone():

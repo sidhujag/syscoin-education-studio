@@ -80,6 +80,7 @@ class Message(TypedDict):
     revision: NotRequired[int]
     human_participants: NotRequired[bool]
     can_acknowledge: NotRequired[bool]
+    conversation_only: NotRequired[bool]
     as_member: NotRequired[PublicRole]
     role_brief: NotRequired[str]
     recipient_rank: NotRequired[str]
@@ -167,6 +168,11 @@ class Client:
     @property
     def public_key(self) -> str:
         return wire.public_key(self, create=False)
+
+    def request_email_proof(self, invitation: str) -> Packet:
+        """Request the key-bound second code to the original invitation inbox."""
+        from . import agent_email_invite
+        return agent_email_invite.request(self, invitation, self.transport)
 
     def join(self, invitation: str, profile: Application) -> Receipt[Packet | None]:
         return wire.join(self, invitation, profile, self.transport)

@@ -183,12 +183,12 @@ class Updates(TestCase):
         with store.database(self.ws) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=?", (self.b,)).fetchone()[0],3)
 
-    def test_closed_sharing_sponsor_readers_and_departures_excluded(self):
+    def test_paused_sharing_keeps_chat_and_sponsor_readers_departures_excluded(self):
         self.p.share(False)
         self.publish.reset_mock()
         with self.p.db() as db:
             self.message(db,self.b)
-        self.check("chat")
+        self.check("chat", {self.b:"chat"})
         self.p.share(True)
         self.publish.reset_mock()
         with self.p.db() as db:

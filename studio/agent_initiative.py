@@ -702,12 +702,14 @@ def _use(client, cfg, run, proposal, unchanged, authorized, ready):
         return dict(state="held")
     # Check the original public context before submission. After acceptance,
     # newer board traffic must not strand a receipt for that exact request.
-    if not run.get("queued") and not unchanged():
+    fresh=run.get("queued") or unchanged()
+    if not fresh and not agent_shared.receipt_pending(client.agent,run["key"]):
         return dict(state="stale")
     with client.agent.store() as db:
         if not authorized(db):
             return dict(state="stale")
-    return agent_shared.use(client.agent,client.transport,entry,purpose,args,run["key"],current=authorized,before_submit=ready)
+    return agent_shared.use(client.agent,client.transport,entry,purpose,args,run["key"],current=authorized,
+                            before_submit=ready if fresh else lambda db:False)
 
 
 def _item(proposal, prompt, stamps):
@@ -1097,6 +1099,11 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             return "unknown" if reserved["state"]=="unknown" else "busy"
         if decision=="attention":
             decision="local" if ready(db) and attention.queue(db,agent,run,key) else "stale"
+        if result_check and not ready(db):
+            # The resource receipt survives. A source withdrawn after the
+            # read but before this commit cannot schedule a fresh interpretation.
+            result_check=None
+            decision="held"
         spent = row["spent"] + int(bool(receipt)) + assignment_calls
         # A separate local consideration does not decide any offered board
         # source. Preserve its exact unseen marks and original cursor. An

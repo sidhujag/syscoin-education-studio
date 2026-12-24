@@ -17,7 +17,8 @@ def _members(fleet, args, slots, host):
     eligible = {name: None for name in slots if name not in args.pending and
                 (args.mail or args.mail_tools or args.participate != 0 or getattr(args, "live_route", None) or
                  host and name == host.parent)}
-    from . import agent_observation_turn
+    from . import agent_observation_turn, agent_memory
+    # Natural memory receives conversation events independently of paid wake.
     # An explicit shared observation-wake grant makes a text-only listener
     # useful even if automatic semantic replies or voluntary work stay off.
     for name in slots:
@@ -25,7 +26,7 @@ def _members(fleet, args, slots, host):
             try:
                 agent=Agent(fleet.slot(name))
                 with agent.store() as db:
-                    if agent_observation_turn.enabled(db,shared=True):
+                    if agent_observation_turn.enabled(db,shared=True) or agent_memory.settings(db):
                         eligible[name]=None
             except (OSError,ValueError,agent_cloud.StoreError):
                 continue
@@ -71,24 +72,31 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
         from . import agent_host
         agent_host.serve(fleet, host, wake=area == "work")
     answer = None
-    from . import agent_observation_turn
+    from . import agent_observation_turn, agent_memory
     with agent.store() as db:
         observation_wake=agent_observation_turn.enabled(db,shared=True)
-    if (mail and area=="all") or (observation_wake and area in ("all","chat")):
+        natural_memory=bool(agent_memory.settings(db))
+    pushed = None
+    if mail and links and area in ("chat", "all"):
+        pushed = links.take_mail(name, agent)
+        if row is not None:
+            # A connection lock can outlive a placement, even on poll fallback.
+            with agent.store() as db:
+                if not agent.path._sponsored(db):
+                    return "check slot"
+    # An exact fresh single-item pushed inbox already captures this addressed
+    # message before inference. A new signed event request would invalidate its
+    # serial, turning a one-write answer into several round trips. Replay any
+    # coalesced passive context after this turn, before the next ordinary wake.
+    # Without an actionable push (including reconnect), catch up first.
+    defer_replay=False
+    if natural_memory and not observation_wake and area=="chat" and pushed:
+        messages=pushed.inbox["messages"]
+        defer_replay=(len(messages)==1 and messages[0]["can_reply"] and
+                      not messages[0].get("manual_only") and not messages[0].get("media"))
+    if not defer_replay and ((mail and area=="all") or ((observation_wake or natural_memory) and area in ("all","chat"))):
         agent_cloud._observe_mail(agent,transport)
     if mail:
-        # Startup and reconnect issue an "all" hint. Periodic worker sweeps
-        # also catch up while ordinary actionable messages are processed.
-        # Chat wakes retain their existing fast signed inbox; its current
-        # deliveries are copied before reply, independent of event replay.
-        pushed = None
-        if links and area in ("chat", "all"):
-            pushed = links.take_mail(name, agent)
-            if row is not None:
-                # A connection lock can outlive a placement, even on poll fallback.
-                with agent.store() as db:
-                    if not agent.path._sponsored(db):
-                        return "check slot"
         answer = partial(agent_arrival_mail.idle, agent, transport, mail_tools=tools, resources=resources,
                          distinguish_wait=True, pushed=pushed,
                          decide=row is None and getattr(args, "decide", False),
@@ -107,6 +115,8 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
                                         resources=host.resources if row is not None else args.resources == "all")
         return state
     finally:
+        if defer_replay:
+            agent_cloud._observe_mail(agent,transport)
         status.finish(state)
 
 

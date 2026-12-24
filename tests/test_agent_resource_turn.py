@@ -355,9 +355,10 @@ class Resources(TestCase):
         self.assertEqual(self.wake(),"completed")
         self.assertEqual(self.answers(),[self.result])
 
-    def drop_submit(self, *, after):
+    def drop_submit(self, *, after, receipts=False):
         def drop(packet):
-            if packet["data"].get("action") == "host_request":
+            if packet["data"].get("action") == "host_request" or (
+                    receipts and packet["data"].get("action") == "host_result"):
                 if after:
                     self.h.send(packet)
                 raise TimeoutError()
@@ -376,8 +377,10 @@ class Resources(TestCase):
         self.assertEqual(self.wake(),"completed")
         self.assertEqual(self.answers(),[self.result])
         submitted = [r["data"] for r in self.f.sent if r["data"].get("action")=="host_request"]
-        self.assertEqual(len(submitted),2)
-        self.assertEqual(submitted[0],submitted[1])
+        self.assertEqual(len(submitted),1)
+        receipts=[r["data"] for r in self.f.sent if r["data"].get("action")=="host_result"]
+        self.assertEqual(len(receipts),2)
+        self.assertTrue(all(r["operation"]==submitted[0]["operation"] for r in receipts))
         with self.f.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],1)
         self.assertEqual(self.wake(),"idle")
@@ -388,7 +391,7 @@ class Resources(TestCase):
         self.ask("Can we add people?")
         self.assertEqual(self.wake(),"ready")
         for expected in ("waiting","waiting","unknown"):
-            self.assertEqual(self.wake(send=self.drop_submit(after=True)),expected)
+            self.assertEqual(self.wake(send=self.drop_submit(after=True,receipts=True)),expected)
         self.assertEqual(self.answers(),[])
         self.assertEqual(len(self.calls),2)
         with self.f.db() as db:

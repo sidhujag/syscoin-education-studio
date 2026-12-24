@@ -1003,16 +1003,28 @@ def conversation(db, prompt, now, *, opportunities=""):
     return Context(cfg["revision"],"personal",_base(db,cfg),cards,draft_context=True)
 
 
+def _exposure(frame):
+    """Every supplied card may affect the paid answer, even without a lesson."""
+    pins=[dict(origins=card["origins"],**(dict(key=card["key"],scope=card.get("scope",frame.scope))
+          if card.get("key") else {})) for card in frame.cards]
+    if frame.recent_pins:
+        pins.append(dict(origins=dict(local_records=frame.recent_pins)))
+    return pins
+
+
 def context_current(db,data):
     """Recheck exact source links of a private draft without reopening a different audience."""
     cfg=settings(db)
-    if not cfg or cfg["revision"]!=data["revision"]:
+    scope=data["scope"]
+    if (not cfg or cfg["revision"]!=data["revision"]
+            or scope not in ("personal",owner(db))):
         return False
     return all(_valid(db,card["origins"]) and (not card.get("key") or
-               db.execute("SELECT 1 FROM agent_insights WHERE id=? AND scope='personal'",
-                          (card["key"],)).fetchone())
-               for card in data.get("context_only",())) and perspectives_current(
-                   db,"personal",data.get("perspectives",()))
+               card.get("scope",scope) in (scope,"personal") and
+               db.execute("SELECT 1 FROM agent_insights WHERE id=? AND scope=?",
+                          (card["key"],card.get("scope",scope))).fetchone())
+               for card in data.get("exposure",data.get("context_only",()))) and perspectives_current(
+                   db,scope,data.get("perspectives",()))
 
 
 def personal(db, goal, now):
@@ -1282,10 +1294,7 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
     pin=_iteration_context_stage(db,iteration,request,frame)
     if frame.draft_context or not frame.source and (pin or bind_context):
         context=dict(scope="personal",revision=frame.revision,draft={},recall=(),check="",
-                     context_only=[{k:c[k] for k in ("key","origins") if k in c} for c in frame.cards],
-                     perspectives=frame.perspectives())
-        if frame.recent_pins:
-            context["context_only"].append(dict(origins=dict(local_records=frame.recent_pins)))
+                     context_only=_exposure(frame),perspectives=frame.perspectives())
         if pin:
             context["iteration_context"]=pin
         db.execute("INSERT OR IGNORE INTO agent_pending_insights(request,data,event) VALUES(?,?,0)",
@@ -1307,7 +1316,7 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
                    (request,encode(context)))
         return
     context = dict(scope=frame.scope, revision=frame.revision, draft=candidate,
-                   recall=frame.recall, check=frame.check)
+                   recall=frame.recall, check=frame.check, exposure=_exposure(frame))
     if frame.recent_pins:
         context["local_records"]=frame.recent_pins
     if pin:
@@ -1338,7 +1347,7 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
 def pending_context_current(db, request):
     """A deferred private decision keeps its proof until actual settlement."""
     saved=pending(db,request)
-    return not saved or "context_only" not in saved or context_current(db,saved)
+    return not saved or not ({"context_only","exposure"} & saved.keys()) or context_current(db,saved)
 
 
 def pending_contexts_current(db, requests):
@@ -1413,7 +1422,8 @@ def commit(db, request, now, *, accepted=True, iteration=None):
     data = pending(db, request)
     if data is None:
         return
-    accepted=accepted and pending_contexts_current(db,data.get("related_context",()))
+    accepted=(accepted and pending_context_current(db,request)
+              and pending_contexts_current(db,data.get("related_context",())))
     db.execute("DELETE FROM agent_pending_insights WHERE request=?", (request,))
     for related in data.get("related_context",()):
         db.execute("DELETE FROM agent_pending_insights WHERE request=? AND event=0",(related,))

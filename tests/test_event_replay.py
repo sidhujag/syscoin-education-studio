@@ -104,7 +104,7 @@ class Events(TestCase):
         self.assertNotIn(included,current)
         self.assertNotIn(other,current)
 
-    def test_paused_work_keeps_authorized_replay_but_denies_writes(self):
+    def test_paused_work_keeps_authorized_replay_and_conversation(self):
         key=self.dm("Original visible question?")
         page=self.client.events()
         self.team.share(False)
@@ -112,8 +112,8 @@ class Events(TestCase):
         self.dm("The coordinator alone sees this.",actor="coordinator")
         self.assertEqual([e["id"] for e in self.client.events(after=0)["events"]],[key,next_key])
         self.assertEqual([e["id"] for e in self.client.events(cursor=page["cursor"])["events"]],[next_key])
-        with self.assertRaises(ValueError):
-            self.client.post("coordinator","Not while paused.",operation=sdk.request_id())
+        result=self.client.post("coordinator","Still a conversation while paused.",operation=sdk.request_id())
+        self.assertGreater(result["result"]["event"],next_key)
         # A passive SDK read still caches no message body.
         with self.client.store() as db:
             self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_incoming'").fetchone())

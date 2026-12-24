@@ -48,6 +48,31 @@ class Context(TestCase):
         client = Client(self.p.agent,self.p.exchange)
         return client.publish(need(),grant=client.sync()["grant"],operation="release")["id"]
 
+    def test_independent_natural_memory_chat_while_shared_work_paused(self):
+        from studio import org_shared_work
+        agent_arrival.call(self.actor,"status",{},self.p.exchange)
+        self.actor.memory(enabled=True,profile="Prefer direct answers.")
+        self.p.share(False)
+        event=self.f.owner(body="Which build failed?")["event_id"]
+        room=self.f.owner("create_group",title="Paused discussion",members=["coordinator",self.f.member])["group_id"]
+        group=self.f.owner("group_message",group_id=room,revision=1,body="@Leo Grey What is your view?")["event_id"]
+        self.model.return_value=decision("answer","Build two failed.")
+        self.assertEqual(self.wake(),"completed")
+        schema=self.model.call_args.kwargs["schema"]
+        self.assertNotIn("worklog",schema["properties"]["action"]["enum"])
+        self.assertNotIn("resources",schema["properties"]["action"]["enum"])
+        self.assertEqual(self.f.history()[-1]["reply_to"],event)
+        self.model.return_value=decision("answer","I can check it.")
+        self.assertEqual(self.f.wake(decide=True),"completed")
+        self.assertEqual(self.f.history(f"group:{room}")[-1]["reply_to"],group)
+        self.assertEqual(self.model.call_count,2)
+        self.assertFalse(any(set(p)&{"lookup","recall"} for p in self.requests("poll")))
+        with self.p.db() as db:
+            self.assertFalse(org_shared_work.access(db)["enabled"])
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.model.call_count,2)
+
     def test_reply_uses_only_the_linked_post_from_this_stay(self):
         room = self.f.owner("create_group", title="Planning", members=["coordinator", self.f.member])["group_id"]
 
@@ -466,7 +491,7 @@ class Context(TestCase):
     def test_stopped_then_reopened_does_not_transfer_the_old_lookup(self):
         self.start()
         self.p.share(False)
-        self.assertEqual(self.wake(),"paused")
+        self.assertEqual(self.wake(),"held")
         self.p.share(True)
         self.assertEqual(self.wake(cold=True),"held")
         self.assertFalse(self.requests("deliver"))

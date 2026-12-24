@@ -75,7 +75,7 @@ def _mailbox(p):
     return store.digest([p["inbox"],p["address"]])
 
 
-def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=False):
+def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=False,recent=None,chronological=False):
     """Exact current local allowance; no Studio connection or model request."""
     try:
         p,_,_=_current(db,agent)
@@ -90,8 +90,17 @@ def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=Fa
     if event is not None:
         where+=" AND id=?"
         args.append(event)
-    rows=db.execute("SELECT id,payload,pending FROM personal_mail_observations WHERE "+where+
-                      " ORDER BY id"+("" if all_rows else " LIMIT 257"),args)
+    if recent is not None and all_rows and not pending and event is None:
+        # Exact source-local chronological rank, before Python projection.
+        order=(" ORDER BY json_extract(payload,'$.at') DESC,"
+               "coalesce(json_extract(payload,'$.observed'),json_extract(payload,'$.at')) DESC,id DESC LIMIT ?")
+        args.append(recent)
+    elif chronological:
+        order=(" ORDER BY json_extract(payload,'$.at'),"
+               "coalesce(json_extract(payload,'$.observed'),json_extract(payload,'$.at')),id")
+    else:
+        order=" ORDER BY id"+("" if all_rows else " LIMIT 257")
+    rows=db.execute("SELECT id,payload,pending FROM personal_mail_observations WHERE "+where+order,args)
     return rows if all_rows else rows.fetchall()
 
 
@@ -338,7 +347,8 @@ class Tools:
         """One due local inbox check, no inference or Studio event.
 
         Reserve its polling time first, then commit a bounded complete page.
-        A full pending backlog keeps the original cursor and never evicts it.
+        Durably retain received inputs regardless of pending consideration.
+        Storage failure leaves the original cursor available for retry.
         """
         agent_cloud._sealed(self.agent)
         now=agent_local.now()
@@ -349,8 +359,6 @@ class Tools:
                 prior=db.execute("SELECT observed,next_at FROM personal_mail_poll WHERE mailbox=?",(mailbox,)).fetchone()
                 if not prior or prior["next_at"]>now+(110 if hint else 0):
                     return "idle"
-                if len(_observations(db,self.agent,pending=True))>=256:
-                    return "full"
                 if not db.execute("UPDATE personal_mail_poll SET next_at=? WHERE mailbox=? AND next_at=?",
                                   (now+120,mailbox,prior["next_at"])).rowcount:
                     return "idle"
@@ -375,8 +383,6 @@ class Tools:
                     # A source tombstone is permanent; never expose it anew.
                     continue
                 fresh.append((mailbox,source,p["permission"],store.encode(dict(body,observed=now)),stamp))
-            if len(_observations(db,self.agent,pending=True))+len(fresh)>256:
-                return "full"
             db.executemany("""INSERT INTO personal_mail_observations(mailbox,source,generation,payload,stamp,pending)
                 VALUES(?,?,?,?,?,1)""",fresh)
             latest=max([prior["observed"],*[item["at"] for item in items]])

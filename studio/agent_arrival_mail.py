@@ -168,7 +168,7 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False)
                            (reference, msg["id"])).fetchone() if reads else None
         group = msg["kind"] == "group"
         listen = decide and group and msg.get("can_acknowledge") and not msg.get("media")
-        tools = mail_tools and msg["sender"] == "owner" and (
+        tools = mail_tools and not msg.get("conversation_only") and msg["sender"] == "owner" and (
             msg["kind"] == "message" or group and msg.get("media"))
         # An approved structured actor-owned model may consult its own
         # history in ordinary messages too. This is not an offer of owner

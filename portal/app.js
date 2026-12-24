@@ -1374,7 +1374,7 @@ function memberStatus(){
   calendarTag(p.independent?memberDetails.calendarTag:"");
   $("member-voice-note").hidden=false;
   text("member-voice-note",memberDetails.voiceUnavailable?
-    "Private calls unavailable. Messages still work."+ (meetAllowed()?" Meet has its own connection.":" Check the configured faces and voices."):memberDetails.avatar&&voiceAllowed()?
+    "Private calls unavailable. Messages still work."+ (meetAllowed()?" Meet has its own connection.":" Check the agent’s voice connection and Studio’s relay setup."):memberDetails.avatar&&voiceAllowed()?
     "Anam handles call audio and the agent’s video. Studio does not save call transcripts. The agent or its providers may retain call media. Calls can incur charges.":
     memberDetails.sharedVoice?
     "Calls use the agent’s own voice connection. Studio does not save call transcripts. The agent or its providers may retain call media. Calls can incur charges." :

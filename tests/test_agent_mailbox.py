@@ -72,10 +72,10 @@ class Mailbox(TestCase):
         from datetime import datetime
         self.configure(recipients=[],daily=0)
         start=self.f.now
-        self.f.now+=300
+        self.f.now+=350
         # >250 ordered messages with a tie on the first batch boundary.
         rows=[dict(inbox_id=INBOX,message_id=f"m{i}",timestamp=start+min(i+1,25) if i<27 else start+i+1,
-                   labels=["received"],subject="Build report",text="Build passed.",**{"from":CONTACT}) for i in range(251)]
+                   labels=["received"],subject="Build report",text="Build passed.",**{"from":CONTACT}) for i in range(275)]
         listing=[]
         def provider(host,key,path,*,params=None,**kw):
             if path.endswith("/messages"):
@@ -92,12 +92,14 @@ class Mailbox(TestCase):
             with self.agent.store() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM personal_mail_observations").fetchone()[0],27)
                 self.assertEqual(db.execute("SELECT observed FROM personal_mail_poll").fetchone()[0],start+25)
+            self.agent=type(self.agent)(self.agent.path)
             for _ in range(12):
                 self.f.now+=121
                 self.agent.mailbox.poll()
             with self.agent.store() as db:
-                self.assertEqual(db.execute("SELECT count(*) FROM personal_mail_observations").fetchone()[0],251)
-                self.assertEqual(db.execute("SELECT observed FROM personal_mail_poll").fetchone()[0],start+251)
+                self.assertEqual(db.execute("SELECT count(*) FROM personal_mail_observations").fetchone()[0],275)
+                self.assertEqual(db.execute("SELECT observed FROM personal_mail_poll").fetchone()[0],start+275)
+                self.assertEqual(db.execute("SELECT count(*) FROM personal_mail_observations WHERE pending=1").fetchone()[0],275)
             self.assertLess(max(listing),5)
 
     def test_exact_scope_standing_read_send_and_no_replay(self):

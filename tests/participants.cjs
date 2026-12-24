@@ -426,6 +426,23 @@ for(const width of [320,1180])test("Tab chooses a highlighted mention and otherw
   assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==="channel-post")),false);
 });
 
+for(const width of [320,1180])test("Selected agent mention uses the exact ID and receipt at "+width,async t=>{
+  const p=await mount(t,width),draft=typed(p,"Message #Release planning");
+  await p.evaluate(()=>fixture.lost=true);
+  await draft.fill("@An");await button(p,"@Ana Cruz").click();
+  await p.keyboard.type("Review please.");
+  await button(p,"Send message").click();
+  await button(p,"Retry same message").waitFor();await button(p,"Retry same message").click();
+  await p.waitForFunction(()=>!home.hasDraft());
+  const posts=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  assert.deepEqual(posts[0].mentions,["ana"]);assert.deepEqual(posts[1],posts[0]);
+  await draft.fill("@An");await button(p,"@Ana Cruz").click();
+  await draft.fill("Ordinary manual @Kai Lee");await button(p,"Send message").click();
+  await p.waitForFunction(()=>!home.hasDraft());
+  const raw=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").at(-1).body);
+  assert.equal(raw.body,"Ordinary manual @Kai Lee");assert.equal(raw.mentions,undefined);
+});
+
 test("An open picker cannot replace a selection, a different name or a following word",async t=>{
   const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
   const pick=async(text,start,end=start)=>{

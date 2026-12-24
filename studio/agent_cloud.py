@@ -224,9 +224,9 @@ class Fleet:
                     pass  # Delayed private mail never starves unrelated work.
                 # The shared feed is optional. Complete local work first,
                 # even if Studio is offline, then catch up between turns.
-                from . import agent_observation_turn
+                from . import agent_observation_turn, agent_memory
                 with agent.store() as db:
-                    observe=agent_observation_turn.enabled(db,shared=True)
+                    observe=agent_observation_turn.enabled(db,shared=True) or bool(agent_memory.settings(db))
                 if mail or mail_tools or observe:
                     _observe_mail(agent,transport)
                 if result[name] != "idle":

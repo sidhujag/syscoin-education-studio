@@ -37,6 +37,8 @@ def _page(agent, transport, msg, ids, snapshot):
 
 def prepare(agent, transport, msg, *, private_text=False, snapshot=None):
     from dataclasses import replace
+    if msg.get("conversation_only"):
+        return  # Actor-local memory stays available; shared reference reads are paused.
     with agent.store() as db:
         plan = memory.owner_plan(db, msg, agent_local.now())
         if plan:
@@ -125,6 +127,8 @@ def current(db, request, *, private_text=True):
         return True
     if "context_only" in saved:
         return memory.context_current(db,saved)
+    if "exposure" in saved and not memory.context_current(db,saved):
+        return False
     cfg = memory.settings(db)
     draft = saved["draft"]
     if "progress_check" in saved and (not private_text or

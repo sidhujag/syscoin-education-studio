@@ -186,14 +186,29 @@ def visible_parent(db, now, room, parent, joined_after):
 
 
 def group_post(db, now, group, sender, event, body, reply, *, question=None, opening=False, recover=False,
-               explicit_only=False, directory_text=None):
+               explicit_only=False, directory_text=None, mentions=None):
     """Only tag current members. An open question has one designated responder."""
     people=list(db.execute("""SELECT m.id,m.name,m.rank,c.joined_after,r.member_id IS NOT NULL AS reader
         FROM org_chat_members c JOIN org_members m ON m.id=c.member_id
         LEFT JOIN org_reading r ON r.member_id=m.id WHERE c.group_id=? AND m.active
         ORDER BY m.rank='staff',m.id!=?,m.rowid""",(group["id"],group["creator"])))
     human=sender.startswith("human-")
-    if human or ("@" in body and not recover):
+    if mentions is not None:
+        # Explicit composer/SDK selection is authority only for current room
+        # members, never an instruction to resolve names in prose. Human
+        # recipients still observe the conversation; only agents get routes.
+        from . import org_people
+        participants=org_people.people(db,group["id"])
+        audience={p["id"] for p in people+participants}
+        if (type(mentions) is not list or not 1<=len(mentions)<=16
+                or any(type(member) is not str for member in mentions)
+                or len(set(mentions))!=len(mentions) or sender in mentions
+                or not set(mentions)<=audience):
+            raise ValueError("Tag distinct current members of this group.")
+        targets=set(mentions)-{p["id"] for p in participants}
+        if not targets:
+            return []
+    elif human or ("@" in body and not recover):
         from . import org_people
         participants=org_people.people(db,group["id"])
         tags=_mentions(db,body,people+participants,room=group["id"])
@@ -215,12 +230,12 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
         if _mentions(db,body,directory)!=targets:
             return []
     eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
-    if sender!="owner" and informational(body):
+    if mentions is None and sender!="owner" and informational(body):
         return []
     tagged = bool(targets)
     # An owner sharing a channel preview may be addressing only the people
     # in the room. Never assign that upload to an agent by implication.
-    if (not explicit_only and not targets and not (sender!="owner" and org_chat.owner_tag(body))
+    if (mentions is None and not explicit_only and not targets and not (sender!="owner" and org_chat.owner_tag(body))
             and (sender=="owner" or opening or question or "?" in body or "？" in body)):
         # Prefer the person being replied to, then a named colleague or
         # their closest manager in this room. Do not wake every seat.
@@ -232,7 +247,7 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
         target=next((m for m in [*requested,*names.values()] if m in eligible),None)
         if target:
             targets.add(target)
-    if sender=="owner" and targets-eligible:
+    if (sender=="owner" or mentions is not None) and targets-eligible:
         raise ValueError("This member cannot respond to that request.")
     assigned=sorted(targets & eligible)
     if assigned and reply:

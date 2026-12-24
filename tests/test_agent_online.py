@@ -24,6 +24,18 @@ class Wake(TestCase):
         self.enterContext(patch.object(wire, "https", return_value=t.send))
         self.model = self.enterContext(patch.object(agent_models, "complete", return_value=("Checking.", (4, 2))))
 
+    def test_passive_chat_hint_replays_natural_memory_without_standing_wake(self):
+        from studio import agent_messages
+        slot=self.t.slots[0]
+        agent=self.t.workers[0]
+        agent.memory(enabled=True,profile="A natural conversational agent.")
+        self.t.ask(0)
+        # No mail permission, standing wake or paid inference: the actor still
+        # keeps authorized chat observations from the signed events stream.
+        self.assertEqual(self.inbox.respond([slot],{slot:"chat"}),["idle"])
+        self.model.assert_not_called()
+        self.assertTrue(agent_messages.observations(agent)["items"])
+
     def test_chat_burst_yields_one_work_turn_without_a_second_decision(self):
         from studio import agent_initiative, agent_placement
         slot, other, _ = self.t.slots

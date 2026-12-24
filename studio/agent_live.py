@@ -351,13 +351,18 @@ class Grant:
         from . import agent_call_memory
         return agent_call_memory.live_context(self,query,seen)
 
-    def context_access(self,sources=()):
-        from . import agent_call_memory
+    def context_access(self,sources=(),*,pins=None):
+        from . import agent_call_memory,agent_observation_turn as attention
         if self.context!="private":
             return False
         with self._agent.store() as db:
             authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
-            return bool(authority and set(sources)<=set(authority[1]))
+            if not authority or not set(sources)<=set(authority[1]):
+                return False
+            # A fresh renderer request has not exposed this cache yet. Reopen
+            # the exact local observations, not just the source category.
+            return not pins or {item["id"]:item["body_stamp"] for item in
+                attention.open_ids(db,self._agent,list(pins))}==pins
 
     def local_recall_allowed(self):
         return self.context_access()
@@ -533,14 +538,6 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
                        model,expires,state) VALUES(?,?,?,?,?,?,?,?,'ready')""",
                    (ticket, request, digest(record), digest(_seat(db, agent)), pin, channel,
                     media_id or client_live.MODEL, record["expires"]))
-        if channel=="Studio call":
-            from . import agent_call_memory
-            history=agent_call_memory.context(db,record,keys=(*keys,*((account.key,) if account else ())),
-                budget=client_live.MAX_BACKGROUND-len(instructions.encode())-1)
-            if history:
-                # Snapshot earlier local call context once. Captions from
-                # this call cannot mutate its durable authorization pin.
-                instructions=(instructions+"\n"+history).strip()
     return Grant(key, row["route"].partition(":")[2], instructions,
                  "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record, plan,
                  _connection=connection,_anam=account,_media_json=encode(media) if media else "")

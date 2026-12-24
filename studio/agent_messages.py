@@ -247,15 +247,8 @@ def acknowledge_events(agent, cursor):
 
 # Optional reference-worker delivery store. This is local received chat, not
 # personal insights, semantic read receipts, new prompts or shared archives.
-_OBSERVATION_BACKLOG = 256
+_CONSUME_LIMIT = 256
 _OBSERVATION_PAGES = 3
-# One bounded extra slot lets a current actionable delivery finish even when
-# historical consideration is full. It is not a growing inbox bypass.
-_CURRENT_RESERVE = 1
-
-
-class BacklogFull(ValueError):
-    pass
 
 
 def _scope(db):
@@ -335,7 +328,6 @@ def _store_observations(db,scope,items,*,replay=False):
     db.execute("""CREATE INDEX IF NOT EXISTS arrival_observations_pending ON arrival_observations
         (workspace,reference,member,pending,event)""")
     now=int(time.time())
-    pending=_pending(db,scope)
     for item in items:
         key=item["id"]
         if type(key) is not int or not 0<key<=_MAX_EVENT:
@@ -375,15 +367,8 @@ def _store_observations(db,scope,items,*,replay=False):
         known=bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_receipts'").fetchone()
             and db.execute("""SELECT 1 FROM arrival_observation_receipts WHERE workspace=? AND reference=?
                 AND member=? AND event=?""",(*scope,key)).fetchone() and item.get("sender")==scope[2])
-        cap=_OBSERVATION_BACKLOG+(0 if replay or not item.get("can_reply")
-                                  or item.get("manual_only") else _CURRENT_RESERVE)
-        if not known and pending>=cap:
-            if replay:
-                raise BacklogFull("Consider existing observations before advancing the replay cursor.")
-            continue  # The signed canonical inbox still contains this item.
         db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
                    (*scope,key,agent_store.encode(item),now,int(not known)))
-        pending+=int(not known)
 
 
 def observe_inbox(agent,db,link,inbox):
@@ -439,9 +424,9 @@ def settle_observation(db,reference,event,source,reply=None):
 def catch_up(agent,transport=None):
     """Bound each automatic sweep; commit and advance the cursor together.
 
-    A full unprocessed replay backlog waits for the agent to consume it,
-    rather than dropping unseen events. Existing actionable inbox receipts
-    remain independently eligible; their original copy is saved on delivery.
+    Persist authorized inputs independently of optional consideration. The
+    local store enforces its own capacity; a failed transaction cannot
+    acknowledge data it did not durably retain.
     """
     with agent.store() as db:
         scope=_scope(db)
@@ -455,29 +440,18 @@ def catch_up(agent,transport=None):
     if origin!=getattr(transport,"studio_origin",""):
         raise ValueError("Use the original Studio HTTPS origin.")
     for _ in range(_OBSERVATION_PAGES):
-        with agent.store() as db:
+        page=events(agent,transport,limit=20,
+                    before_dispatch=lambda db:_active(db,agent,scope))
+        with agent.store(write=True) as db:
             if not _active(db,agent,scope):
                 return "off"
-            limit=min(20,_OBSERVATION_BACKLOG-_pending(db,scope))
-            if limit<=0:
-                return "full"
-        page=events(agent,transport,limit=limit,
-                    before_dispatch=lambda db:_active(db,agent,scope))
-        try:
-            with agent.store(write=True) as db:
-                if not _active(db,agent,scope):
-                    return "off"
-                pin=event_cursor(page["cursor"],*scope)
-                saved=_acknowledged(db,*scope[:2])
-                if pin["through"]>saved:
-                    if pin["after"]!=saved:
-                        raise ValueError("Check the preceding event page.")
-                    _store_observations(db,scope,page["events"],replay=True)
-                    _acknowledge_events(db,page["cursor"])
-        except BacklogFull:
-            # Another inbox may have filled available capacity. Roll back
-            # the entire page and keep its original signed cursor.
-            return "full"
+            pin=event_cursor(page["cursor"],*scope)
+            saved=_acknowledged(db,*scope[:2])
+            if pin["through"]>saved:
+                if pin["after"]!=saved:
+                    raise ValueError("Check the preceding event page.")
+                _store_observations(db,scope,page["events"],replay=True)
+                _acknowledge_events(db,page["cursor"])
         if not page["more"]:
             return "caught_up"
     return "more"
@@ -491,7 +465,7 @@ def observations(agent,*,after=0,limit=20,pending=True):
     with agent.store() as db:
         scope=_scope(db)
         count=_pending(db,scope)
-        result=dict(items=[],pending=count,full=count>=_OBSERVATION_BACKLOG,
+        result=dict(items=[],pending=count,
                     acknowledged=_acknowledged(db,*scope[:2]) if scope else 0)
         if scope and _has_observations(db):
             rows=db.execute("""SELECT payload,pending,observed FROM arrival_observations
@@ -505,7 +479,7 @@ def observations(agent,*,after=0,limit=20,pending=True):
 
 def consume_observations(agent,ids,*,retain=True):
     """Explicit local retention/pruning; does not acknowledge or answer Studio mail."""
-    if (not isinstance(ids,(list,tuple)) or not 1<=len(ids)<=_OBSERVATION_BACKLOG
+    if (not isinstance(ids,(list,tuple)) or not 1<=len(ids)<=_CONSUME_LIMIT
             or any(type(k) is not int or not 0<k<=_MAX_EVENT for k in ids)
             or len(set(ids))!=len(ids) or type(retain) is not bool):
         raise ValueError("Choose distinct local observation IDs.")

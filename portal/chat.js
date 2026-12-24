@@ -145,6 +145,133 @@ export function messageSize(value){
   return {over:left<0,hint:left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
     left<100?left+(left===1?" character left":" characters left"):""};
 }
+// The display token is ordinary text; only an explicitly selected span
+// carries an identity. Do not infer identities from edits or pasted text.
+export function mentionDraft(input,members,author){
+  let slots=[],previous=input.value,edit=null;
+  function clear(){slots=[];previous=input.value;edit=null;}
+  function clean(){
+    slots=slots.filter(t=>input.value.slice(t.start,t.end)===t.text);
+  }
+  function sync(){
+    if(previous!==input.value){slots=[];previous=input.value;}
+    clean();
+  }
+  function before(e){
+    sync();
+    edit={start:input.selectionStart,end:input.selectionEnd,type:e?.inputType};
+  }
+  function update(){
+    if(!edit)return sync();
+    const old=previous,next=input.value;
+    let {start,end,type}=edit;
+    edit=null;
+    if(start===end&&type?.startsWith("delete")&&next.length<old.length){
+      if(type.endsWith("Backward"))start=Math.max(0,start+next.length-old.length);
+      else if(type.endsWith("Forward"))end=Math.min(old.length,end+old.length-next.length);
+    }
+    const added=next.length-old.length+(end-start),after=start+added;
+    if(added<0||next.slice(0,start)!==old.slice(0,start)||next.slice(after)!==old.slice(end)){
+      slots=[];
+    }else{
+      slots=slots.flatMap(t=>t.end<=start?[t]:t.start>=end?
+        [{...t,start:t.start+after-end,end:t.end+after-end}]:[]);
+    }
+    previous=next;clean();
+  }
+  function replace(value,start,end){
+    before();edit={start,end};input.setRangeText(value,start,end,"end");update();
+  }
+  function selected(report){
+    sync();
+    slots=slots.filter(t=>(!t.start||/[\s(,¿¡«“]/u.test(input.value[t.start-1]))&&
+      !/^[\p{L}\p{M}\p{N}_'’-]/u.test(input.value.slice(t.end)));
+    if(!slots.length)return [];
+    if(slots.some(t=>!members().includes(t.id)||"@"+author(t.id)!==t.text)){
+      report("A selected mention is no longer current. Edit or select it again.");return null;
+    }
+    // Explicit and raw name addressing must never silently mix.
+    for(const match of input.value.matchAll(/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
+      const start=match.index+match[0].length-1;
+      if(!slots.some(t=>t.start===start)){
+        report("Select each @mention when using selected recipients.");return null;
+      }
+    }
+    return [...new Set(slots.map(t=>t.id))];
+  }
+  return {before,update,replace,clear,selected,
+    bind(id,start,label){
+      sync();const end=start+label.length+1;
+      slots=slots.filter(t=>t.end<=start||t.start>=end);
+      slots.push({id,start,end,text:"@"+label});clean();
+    },
+    snapshot(){sync();return slots.map(t=>({...t}));},
+    restore(next){slots=next.map(t=>({...t}));previous=input.value;edit=null;clean();}};
+}
+
+export function mentionPicker({input,menu,members,author,ready,changed,beforeShow=()=>{}}){
+  const draft=mentionDraft(input,members,author);
+  let choice=0;
+  const normalized=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[‘’‛ʼʻ]/gu,"'").toLowerCase().replace(/\s+/gu," ");
+  function dismiss(){
+    menu.hidden=true;menu.replaceChildren();
+    input.removeAttribute("aria-activedescendant");input.removeAttribute("aria-controls");
+  }
+  function highlight(i){
+    choice=(i+menu.children.length)%menu.children.length;
+    [...menu.children].forEach((b,index)=>b.setAttribute("aria-selected",String(index===choice)));
+    const button=menu.children[choice];
+    input.setAttribute("aria-activedescendant",button.id);
+    button.scrollIntoView({block:"nearest"});
+  }
+  function suggest(){
+    dismiss();const slots=draft.snapshot();
+    const current=members();
+    if(!ready()||!current.length||input.selectionStart!==input.selectionEnd)return;
+    const end=input.selectionStart,match=input.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{M}\d'’.-]*(?: [\p{L}\p{M}'’.-]+)?)$/u);
+    if(!match)return;
+    const query=normalized(match[1]),start=end-match[1].length;
+    for(const id of current.filter(id=>normalized(author(id)).split(" ").some(w=>w.startsWith(query))||
+                                       normalized(author(id)).startsWith(query)).slice(0,8)){
+      const label=author(id),duplicates=current.filter(k=>normalized(author(k))===normalized(label)).length>1;
+      if(normalized(label)===query&&!duplicates&&!slots.length)continue;
+      if(slots.some(t=>t.start===start-1&&t.end===end))continue;
+      const button=node("button","","@"+label+(duplicates?" · "+id:""));
+      button.type="button";button.id=menu.id+"-option-"+menu.children.length;
+      button.setAttribute("role","option");
+      button.onmousedown=e=>e.preventDefault();
+      button.onclick=()=>{
+        if(!ready()||!members().includes(id)||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
+        const rest=input.value.slice(end);
+        const length=label.length-match[1].length;
+        const suffix=query&&length>0&&normalized(match[1]+rest.slice(0,length))===normalized(label)&&
+          !/^[\p{L}\p{M}\p{N}_'’-]/u.test(rest.slice(length))?length:0;
+        const tail=rest.slice(suffix);
+        const space=tail&&/^[\s,.:;!?)]/u.test(tail)?"":" ";
+        draft.replace(label+space,start,end+suffix);
+        draft.bind(id,start-1,label);dismiss();changed();input.focus();
+      };
+      menu.append(button);
+    }
+    if(!menu.children.length)return;
+    beforeShow();menu.hidden=false;input.setAttribute("aria-controls",menu.id);highlight(0);
+  }
+  function key(e){
+    if(!menu.hidden&&input.selectionStart!==input.selectionEnd)dismiss();
+    if(menu.hidden||e.isComposing||e.keyCode===229)return false;
+    if(e.key==="Escape"){e.stopPropagation();e.preventDefault();dismiss();return true;}
+    if(["ArrowDown","ArrowUp"].includes(e.key)){
+      e.preventDefault();highlight(choice+(e.key==="ArrowDown"?1:-1));return true;
+    }
+    if(!e.shiftKey&&(e.key==="Enter"||e.key==="Tab"&&!e.ctrlKey&&!e.altKey&&!e.metaKey)){
+      e.preventDefault();menu.children[choice].click();return true;
+    }
+    if(["ArrowLeft","ArrowRight","Home","End"].includes(e.key))dismiss();
+    return false;
+  }
+  return {...draft,suggest,key,dismiss,clear(){draft.clear();dismiss();}};
+}
+
 export function chatPanel({api,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
@@ -189,7 +316,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     if(messageSize(input.value+append).over)return "The reference won’t fit in the draft. Copy it instead.";
     cited.set(item.key,{line,status:item.status});
     if(append){
-      input.setRangeText(append,input.value.length,input.value.length,"end");
+      mentions.replace(append,input.value.length,input.value.length);
       input.dispatchEvent(new Event("input",{bubbles:true}));
     }
   }
@@ -216,7 +343,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
   }
   question.onclick=accept;
   const menu=$("mentions");
-  let members=[],choice=0;
+  let members=[];
   const normalized=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[‘’‛ʼʻ]/gu,"'").toLowerCase().replace(/\s+/gu," ");
   function validTags(raw,report){
     for(const match of raw.matchAll(/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
@@ -232,50 +359,10 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     }
     return true;
   }
-  function dismiss(){
-    menu.hidden=true;menu.replaceChildren();
-    input.removeAttribute("aria-activedescendant");input.removeAttribute("aria-controls");
-  }
-  function highlight(i){
-    choice=(i+menu.children.length)%menu.children.length;
-    [...menu.children].forEach((b,index)=>b.setAttribute("aria-selected",String(index===choice)));
-    const button=menu.children[choice];
-    input.setAttribute("aria-activedescendant",button.id);
-    button.scrollIntoView({block:"nearest"});
-  }
-  function suggest(){
-    dismiss();
-    if(!ready()||!members.length||!active?.group||!$("audience").hidden||input.selectionStart!==input.selectionEnd)return;
-    const end=input.selectionStart,match=input.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{M}\d'’.-]*(?: [\p{L}\p{M}'’.-]+)?)$/u);
-    if(!match)return;
-    const query=normalized(match[1]),start=end-match[1].length;
-    for(const id of members.filter(id=>normalized(author(id)).split(" ").some(w=>w.startsWith(query))||
-                                       normalized(author(id)).startsWith(query)).slice(0,8)){
-      const label=author(id);
-      if(normalized(label)===query)continue;
-      const button=node("button","","@"+label);
-      button.type="button";button.id="tag-option-"+menu.children.length;
-      button.setAttribute("role","option");
-      button.onmousedown=e=>e.preventDefault();
-      button.onclick=()=>{
-        if(!members.includes(id)||!$("audience").hidden||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
-        const rest=input.value.slice(end);
-        // Only complete a name under the caret. A new @ before existing
-        // text inserts a mention without replacing the following word.
-        const length=label.length-match[1].length;
-        const suffix=query&&length>0&&normalized(match[1]+rest.slice(0,length))===normalized(label)&&
-          !/^[\p{L}\p{M}\p{N}_'’-]/u.test(rest.slice(length))?length:0;
-        const tail=rest.slice(suffix);
-        const space=tail&&/^[\s,.:;!?)]/u.test(tail)?"":" ";
-        input.setRangeText(label+space,start,end+suffix,"end");
-        dismiss();resize();input.focus();
-      };
-      menu.append(button);
-    }
-    if(!menu.children.length)return;
-    emojis(false);menu.hidden=false;
-    input.setAttribute("aria-controls",menu.id);highlight(0);
-  }
+  const mentions=mentionPicker({input,menu,members:()=>members,author,
+    ready:()=>ready()&&active?.group&&$("audience").hidden,
+    changed:resize,beforeShow:()=>emojis(false)});
+  const dismiss=mentions.dismiss,suggest=mentions.suggest;
   function resize(){
     const size=messageSize(input.value);
     $("draft-size").hidden=!size.hint;
@@ -302,7 +389,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     pick.onclick=()=>{
       nextDraft();
       const {selectionStart:a,selectionEnd:b}=input;
-      input.setRangeText(emoji,a,b,"end");
+      mentions.replace(emoji,a,b);
       emojis(false);resize();input.focus();
     };
     tray.append(pick);
@@ -372,7 +459,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     $("typing").hidden=true;text("typing","");
     $("quote").hidden=true;$("quote").replaceChildren();
     $("person-more").hidden=true;$("manage-group").hidden=true;
-    input.value="";input.style.removeProperty("height");
+    input.value="";mentions.clear();input.style.removeProperty("height");
     $("draft-size").hidden=true;
     $("post").title="Send";$("attach").hidden=true;
     hint("");
@@ -385,10 +472,10 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     if(sending.files.length)media.park(sending.files);
     if(target&&target===sending.quote)reply(null,false);
     else sending.quote=null;
-    sending.edited=true;draftVisit=undefined;cited.clear();
+    sending.edited=true;draftVisit=undefined;cited.clear();mentions.clear();
   }
-  input.onbeforeinput=nextDraft;
-  input.oninput=()=>{if(cited.size)activeReferences();resize();suggest();};
+  input.onbeforeinput=e=>{nextDraft();mentions.before(e);};
+  input.oninput=()=>{mentions.update();if(cited.size)activeReferences();resize();suggest();};
   input.onclick=suggest;
   input.onselect=()=>{if(input.selectionStart!==input.selectionEnd)dismiss();};
   input.onkeydown=e=>{
@@ -397,17 +484,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
         !e.ctrlKey&&!e.metaKey&&menu.hidden&&!question.hidden&&!busy()){
       e.preventDefault();accept();return;
     }
-    if(!menu.hidden&&input.selectionStart!==input.selectionEnd)dismiss();
-    if(!menu.hidden&&!e.isComposing&&e.keyCode!==229){
-      if(e.key==="Escape"){e.stopPropagation();e.preventDefault();dismiss();return;}
-      if(["ArrowDown","ArrowUp"].includes(e.key)){
-        e.preventDefault();highlight(choice+(e.key==="ArrowDown"?1:-1));return;
-      }
-      if(!e.shiftKey&&(e.key==="Enter"||e.key==="Tab"&&!e.ctrlKey&&!e.altKey&&!e.metaKey)){
-        e.preventDefault();menu.children[choice].click();return;
-      }
-      if(["ArrowLeft","ArrowRight","Home","End"].includes(e.key))dismiss();
-    }
+    if(mentions.key(e))return;
     if(e.key==="Enter"&&!e.isComposing&&!e.shiftKey&&e.keyCode!==229){
       e.preventDefault();
       if(!e.repeat&&!busy()&&!$("post").disabled)$("send").requestSubmit($("post"));
@@ -659,8 +736,10 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
         files[0]?.file.type.startsWith("audio/")?"Audio":
         files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
     if(!body||active?.group&&!validTags(body))return;
+    const selectedMentions=active?.group?mentions.selected(msg=>{hint(msg);input.focus();}):[];
+    if(selectedMentions===null)return;
     const quote=target,proposal=offered,visit=draftVisit;
-    const citations=activeReferences(),submitted={raw,files,quote,cited:new Map(cited)};
+    const citations=activeReferences(),submitted={raw,files,quote,cited:new Map(cited),mentions:mentions.snapshot()};
     let row;
     function forget(){
       if(!row)return;
@@ -668,7 +747,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     }
     function restore(){
       forget();
-      input.value=raw;cited=submitted.cited;draftVisit=visit;
+      input.value=raw;cited=submitted.cited;draftVisit=visit;mentions.restore(submitted.mentions);
       if(submitted.edited){
         if(files.length)media.restore(files);
         if(submitted.quote)reply(submitted.quote,false);
@@ -677,7 +756,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     }
     return {
       visit:files.length?null:visit,
-      fields:{body,...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(target?.correction?{supersedes:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
+      fields:{body,...(selectedMentions.length?{mentions:selectedMentions}:{}),...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(target?.correction?{supersedes:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
               ...(active?.channel&&files.length?{share_previews:true}:{}),
 },
       restart:()=>files.forEach(f=>{f.next=0;}),
@@ -717,7 +796,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       saved(){
         sending=null;forget();
         if(proposal)used=proposal;
-        if(!submitted.edited&&input.value===raw){dismiss();input.value="";cited.clear();resize();}
+        if(!submitted.edited&&input.value===raw){dismiss();input.value="";cited.clear();mentions.clear();resize();}
         if(!submitted.edited&&target&&target===quote)reply(null,false);
         media.discard(files);
         box.scrollTop=box.scrollHeight;

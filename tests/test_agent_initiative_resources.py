@@ -120,6 +120,116 @@ class Signed(TestCase):
         self.assertEqual(self.wake(resources=True),"waiting")
         self.assertEqual(self.model.call_count,2)
 
+    def test_lost_host_ack_reconciles_read_only_after_source_withdrawal(self):
+        self.seat("manager")
+        server=agent_resources.Client(self.p.agent,self.p.exchange)
+        offer=server.resource(dict(action="host_offer",label="Build desk",version="e"*64,
+            audience=[agent_arrival.public_key(self.agent,create=False)],
+            methods=[dict(name="check_version",description="Give component and release number.")]))
+        entry=next(e for e in agent_shared.menu(self.agent,self.p.exchange) if e["method"]=="check_version")
+        state={"current":True,"lost":False}
+        sent=[]
+        def send(packet):
+            response=self.p.exchange(packet)
+            if packet["action"]=="resource":
+                sent.append(packet["data"]["action"])
+                if packet["data"]["action"]=="host_request" and not state["lost"]:
+                    state["lost"]=True
+                    raise OSError("synthetic lost acknowledgement after commit")
+            return response
+        def use():
+            return agent_shared.use(self.agent,send,entry,cpu.PURPOSE,dict(component="parser",release=17),
+                "review-host-receipt",current=lambda db:True,before_submit=lambda db:state["current"])
+        self.assertEqual(use(),dict(state="waiting",unconfirmed=True))
+        state["current"]=False
+        recovered=use()
+        self.assertEqual(recovered["state"],"waiting")
+        job,=server.resource(dict(action="host_pull",host=offer["host"]))["jobs"]
+        self.assertEqual(recovered["job"],job["id"])
+        key=dict(id=job["id"],host=offer["host"])
+        self.assertTrue(server.resource(dict(key,action="host_check"))["current"])
+        server.resource(dict(key,action="host_finish",state="succeeded",response=dict(detail="Private raw result")))
+        self.assertEqual(use(),dict(state="held",job=job["id"]))
+        self.assertEqual(sent.count("host_request"),1)
+        self.assertEqual(sent.count("host_result"),2)
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT job FROM agent_shared_calls WHERE operation='review-host-receipt'").fetchone()[0],job["id"])
+        self.model.assert_not_called()
+
+    def test_source_withdrawal_after_lost_host_ack_tracks_original_turn(self):
+        import time
+        from studio import agent_live,agent_call_memory,agent_store,client_live,agent_observation_turn as attention
+        self.seat("manager")
+        agent=self.agent
+        agent.memory(enabled=True)
+        now=int(time.time())
+        with agent.store(write=True) as db:
+            seat=agent_live._seat(db,agent)
+            record=dict(seat,channel="Studio call",ticket="host-receipt-speech-ticket")
+            sid="host-receipt-speech-session"
+            agent_live._install(db)
+            db.execute("""INSERT INTO agent_live_calls(ticket,request,binding,seat,approval,channel,model,expires,state,session)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",(record["ticket"],"host-receipt-speech",agent_store.digest(record),
+                agent_store.digest(seat),"approval","Studio call",client_live.MODEL,now+100,"open",agent_store.digest(sid)))
+            agent_call_memory.begin_direct(db,record,sid)
+            agent_call_memory.remember(db,record,sid,[dict(type="session.input_transcript.delta",event_id="part",
+                start_ms=1,end_ms=2,delta="Tentative local host source")],now=now,keys=())
+            source,=attention.observations(db,agent,["studio_calls"])
+        server=agent_resources.Client(self.p.agent,self.p.exchange)
+        offer=server.resource(dict(action="host_offer",label="Build desk",version="e"*64,
+            audience=[agent_arrival.public_key(agent,create=False)],
+            methods=[dict(name="check_version",description="Give component and release number.")]))
+        self.select("check_version",dict(component="parser",release=17))
+        original=self.p.exchange
+        sent=[]
+        def transport(packet):
+            result=original(packet)
+            if packet["action"]=="resource":
+                sent.append(packet["data"]["action"])
+                if packet["data"]["action"]=="host_request":
+                    raise OSError("synthetic lost response after committed job")
+            return result
+        with patch.object(self.p,"exchange",transport):
+            self.assertEqual(self.wake(resources=True),"waiting")
+            self.assertIn("Tentative local host source",self.model.call_args.args[1])
+            agent.consume_observations([source["id"]],retain=False)
+            self.assertEqual(self.wake(resources=True),"waiting")
+            job,=server.resource(dict(action="host_pull",host=offer["host"]))["jobs"]
+            key=dict(id=job["id"],host=offer["host"])
+            self.assertTrue(server.resource(dict(key,action="host_check"))["current"])
+            server.resource(dict(key,action="host_finish",state="succeeded",response=dict(detail="Private raw result")))
+            self.assertEqual(self.wake(resources=True),"ready")
+        self.assertEqual(sent.count("host_request"),1)
+        self.assertGreaterEqual(sent.count("host_result"),2)
+        self.assertEqual(initiative.status(agent,"participate")["last"],"held")
+        self.model.assert_called_once()
+        self.assertFalse(Client(self.p.agent,original).sync()["records"])
+
+    def test_lost_cpu_ack_without_receipt_lookup_stays_unknown_after_withdrawal(self):
+        self.seat()
+        with self.p.db() as db:
+            cpu.sample(db,self.p.now)
+            cpu.authorize(db,self.p.now,actor=self.actor,deployment="offline")
+        entry=next(e for e in agent_shared.menu(self.agent,self.p.exchange) if e["method"]=="calculate")
+        sent=[]
+        state={"current":True}
+        def send(packet):
+            result=self.p.exchange(packet)
+            if packet["action"]=="compute" and packet["data"]["action"]=="submit":
+                sent.append(packet)
+                raise OSError("synthetic lost committed CPU operation reply")
+            return result
+        def use():
+            return agent_shared.use(self.agent,send,entry,cpu.PURPOSE,dict(program=cpu.PROGRAM),
+                "review-cpu-receipt",current=lambda db:True,before_submit=lambda db:state["current"])
+        self.assertEqual(use(),dict(state="waiting",unconfirmed=True))
+        state["current"]=False
+        self.assertEqual(use(),dict(state="unknown"))
+        self.assertEqual(len(sent),1)
+        with self.p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_jobs").fetchone()[0],1)
+        self.model.assert_not_called()
+
     def test_founder_public_turn_never_offers_private_recruitment(self):
         self.seat()
         coworker = Client(self.agent,self.p.exchange)

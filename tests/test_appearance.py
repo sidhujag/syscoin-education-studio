@@ -309,6 +309,25 @@ class Appearance(TestCase):
             calls=calls,transport=self.team.exchange,allow_paid=True,appearances=True)
         return agent_placement
 
+    def test_additive_proposed_media_receipt_field_does_not_create_new_paid_review(self):
+        from studio import agent_models
+        self.place()
+        self.client.propose(self.first,rights="synthetic",previous=0)
+        placement=self.model(calls=3)
+        original=org_appearance._view
+        def previous(*args,**kw):
+            row=original(*args,**kw)
+            return {k:v for k,v in row.items() if k!="proposed_media"} if row else None
+        def defer(route,prompt,**kw):
+            self.assertNotIn("proposed_media",json.loads(prompt)["candidate"])
+            return json.dumps({"action":"defer","text":"Wait for a better opportunity."}),(15,30)
+        with patch.object(agent_models,"complete",side_effect=defer) as model:
+            with patch.object(org_appearance,"_view",side_effect=previous):
+                self.assertIn(placement.idle(self.team.agent,self.team.exchange),("ready","completed"))
+                self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
+            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
+            model.assert_called_once()
+
     def test_reference_coordinator_reviews_exact_visible_image_once(self):
         from studio import agent_models
         member=self.place()

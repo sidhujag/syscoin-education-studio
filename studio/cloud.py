@@ -77,9 +77,10 @@ class Config:
 
 
 class Service:
-    def __init__(self, config, pool, *, inference_adapters=None, member_cipher=None):
+    def __init__(self, config, pool, *, inference_adapters=None, member_cipher=None, persistent_voice=False):
         config.check()
         self.config, self.pool = config,pool
+        self.persistent_voice = bool(persistent_voice and os.getenv("VERCEL") != "1")
         self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
         self.vault = cloud_vault.Vault(pool,config.encryption)
         if inference_adapters is None and config.inference_routes:
@@ -772,7 +773,7 @@ def _valid_body(op, data):
     return True
 
 
-def configured_service():
+def configured_service(*, persistent_voice=False):
     from . import pg_tls
     remote = os.getenv("STUDIO_REMOTE_WORKER") == "1"
     if remote:
@@ -781,7 +782,7 @@ def configured_service():
     config = Config.env()
     pool = Pool(pg_tls.settings(os.environ))
     try:
-        service = Service(config,pool)
+        service = Service(config,pool,persistent_voice=persistent_voice)
         if remote:
             from . import org_semantic, pg_encoder
             client = pg_encoder.Client(pool, service.swarm.db_path.record_namespace, config.deployment)
@@ -793,7 +794,7 @@ def configured_service():
         raise
 
 
-def routes(service=None):
+def routes(service=None, *, persistent_voice=False):
     app = FastAPI(docs_url=None,redoc_url=None,openapi_url=None,redirect_slashes=False)
     lock = threading.Lock()
 
@@ -801,7 +802,7 @@ def routes(service=None):
         nonlocal service
         with lock:
             if service is None:
-                service = configured_service()
+                service = configured_service(persistent_voice=persistent_voice)
             return service
 
     @app.websocket("/api/studio")
@@ -852,7 +853,7 @@ def routes(service=None):
                    {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})
         if any(k not in allowed or len(query.getlist(k))!=1 for k in query):
             return error(400, "Invalid query.")
-        if any(sum(part.strip().split("=",1)[0] == name for line in header.getlist("cookie")
+        if any(sum(part.split("=",1)[0].strip() == name for line in header.getlist("cookie")
                    for part in line.split(";")) > 1 for name in (NONCE,SESSION)):
             return error(400, "Ambiguous browser session.")
         try:

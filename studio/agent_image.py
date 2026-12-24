@@ -208,28 +208,44 @@ def _derivative_rights(candidate):
                  candidate.get("rights")=="self" and candidate["source"]=="agent"))
 
 
-def _canonical(client):
-    # Bound the signed source before its potentially multipart read. A
-    # malformed server reply is not usable authority even with a signature.
-    candidate=client.status(observe=True).get("canonical")
+def _canonical_status(client):
+    # Bound the signed source before its potentially multipart read. An
+    # invalid reply cannot be confused with an authenticated empty source.
+    reply=client.status(observe=True)
+    if type(reply) is not dict or set(reply)!={"canonical"}:
+        raise ValueError("Check the signed own canonical appearance.")
+    candidate=reply["canonical"]
+    if candidate is None:
+        return None
     if (type(candidate) is not dict or candidate.get("state")!="active"
             or not isinstance(candidate.get("sha256"),str) or not re.fullmatch(r"[0-9a-f]{64}",candidate["sha256"])
             or type(candidate.get("revision")) is not int or not 0<candidate["revision"]<=client_expenses.MAX
             or type(candidate.get("size")) is not int or not 1<=candidate["size"]<=_LIMIT
-            or not _derivative_rights(candidate)):
+            or candidate.get("source") not in ("agent","founder") or candidate.get("rights") not in ("synthetic","self","licensed")):
+        raise ValueError("Check the signed own canonical appearance.")
+    return candidate
+
+
+def _canonical(client):
+    candidate=_canonical_status(client)
+    if not candidate or not _derivative_rights(candidate):
         raise ValueError("No current synthetic or self-owned approved appearance.")
     return candidate
 
 
-def appearance_source(agent, transport):
-    """Read only the caller's signed current active image identity."""
+def _appearance_observation(agent, transport):
     from .agent_appearance import Client
     with agent.store() as db:
         link=_appearance_link(db)
     candidate=_canonical(Client(agent,transport))
     with agent.store() as db:
         _appearance_link(db,link)
-    return dict(kind="appearance",sha256=candidate["sha256"],revision=candidate["revision"],rights=candidate["rights"],source=candidate["source"],**link)
+    return (dict(kind="appearance",sha256=candidate["sha256"],revision=candidate["revision"],rights=candidate["rights"],source=candidate["source"],**link),candidate)
+
+
+def appearance_source(agent, transport):
+    """Read only the caller's signed current active image identity."""
+    return _appearance_observation(agent,transport)[0]
 
 
 def _source_bytes(agent, source, transport):
@@ -273,7 +289,7 @@ def generate(agent, prompt, *, operation, objective, capability, before_send=Non
     return _perform(agent,prompt,operation=operation,objective=objective,capability=capability,before_send=before_send)
 
 
-def edit(agent, prompt, *, operation, objective, capability, source, transport=None, before_send=None, _reservation=None):
+def edit(agent, prompt, *, operation, objective, capability, source, transport=None, before_send=None, _reservation=None, _before_dispatch=None):
     """Edit one exact own local asset or current signed own canonical image."""
     # Pin caller-owned values before hashing or invoking any transport or
     # authorization callback. Those callbacks must not change the source
@@ -291,10 +307,10 @@ def edit(agent, prompt, *, operation, objective, capability, source, transport=N
             or source.get("kind") not in ("asset","appearance")):
         raise ValueError("Choose one exact owned image source.")
     return _perform(agent,prompt,operation=operation,objective=objective,capability=capability,
-                    source=source,transport=transport,before_send=before_send,_reservation=_reservation)
+                    source=source,transport=transport,before_send=before_send,_reservation=_reservation,_before_dispatch=_before_dispatch)
 
 
-def _perform(agent, prompt, *, operation, objective, capability, before_send=None, source=None, transport=None, _reservation=None):
+def _perform(agent, prompt, *, operation, objective, capability, before_send=None, source=None, transport=None, _reservation=None, _before_dispatch=None):
     """A stable receipt in the same payer ledger as model inference.
 
     Hosts must explicitly grant the selected image action and configure its fixed cost
@@ -381,9 +397,19 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
     state,reason,asset,counts,estimate="unknown","No confirmed image receipt.",None,None,None
     called=monotonic_ns()
     still_current=True
+    # Owned public scopes can impose a stronger signed remote boundary, even
+    # when the selected source is a local derivative. Check outside the store
+    # after reserving, but before any paid dispatch. The private SDK's ordinary
+    # canonical pin remains unchanged when no stronger guard is installed.
     if canonical:
         try:
             still_current=appearance_source(agent,transport)==source
+        except (ValueError,OSError,KeyError,TypeError):
+            still_current=False
+    if _before_dispatch:
+        try:
+            scoped=bool(_before_dispatch())
+            still_current=still_current and scoped
         except (ValueError,OSError,KeyError,TypeError):
             still_current=False
     with agent.store() as db:

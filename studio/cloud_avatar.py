@@ -7,15 +7,23 @@ import asyncio
 from concurrent.futures import Future
 from threading import Thread
 import time
+import os
 from types import SimpleNamespace
 
 from . import client_live, cloud_operator_live, cloud_voice, org_store
+
+
+def persistent(service):
+    """Only the explicit persistent API entrypoint can keep a local call peer."""
+    return getattr(service,"persistent_voice",False) is True and os.getenv("VERCEL")!="1"
 
 
 def private(service, ticket, key, media, config, offer):
     operator = cloud_voice.operator_binding(key)
     if operator and key.route == cloud_operator_live.WORKER:
         return cloud_operator_live.private(key, config, offer)
+    if not persistent(service):
+        raise cloud_operator_live.Refused("The persistent media connection is unavailable.")
 
     result = Future()
 

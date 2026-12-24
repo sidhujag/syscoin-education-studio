@@ -216,8 +216,13 @@ def offer(client, seen, *, expected=None, generation=None, objective=""):
         own=agent_arrival.public_key(client.agent,create=False)
         render_options=[r for r in item.get("render_options",[]) if r["operator"]!=own or agent_anam_provision.settings(r)]
         if candidate and candidate["state"]=="pending":
-            body=dict(application=target,name=item["name"],candidate=candidate,
-                      prior=old, anchor=anchor, choices=[],render_options=render_options,image_conflict=item.get("image_conflict",False),
+            # Proposed-media lineage belongs to the signed CAS receipt. The
+            # visual review uses the effective pair already present; this
+            # redundant field must not create a fresh paid visual opportunity.
+            def review_view(row):
+                return {k:v for k,v in row.items() if k!="proposed_media"} if row else None
+            body=dict(application=target,name=item["name"],candidate=review_view(candidate),
+                      prior=review_view(old), anchor=anchor, choices=[],render_options=render_options,image_conflict=item.get("image_conflict",False),
                       media_conflict=item.get("media_conflict",False))
             entries=None
         elif not candidate:

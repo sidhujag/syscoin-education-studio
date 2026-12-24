@@ -251,3 +251,76 @@ asset for founder review; the reference private goal driver does not perform
 public proposals, renderer registration, or other signed public mutations.
 The original device's standing authorization is not exported. No independent
 agent needs this optional reference-worker policy.
+
+### Optional releasable capability scopes
+
+A reference worker can also be authorized once to originate a public
+appearance proposal **without** granting any power to publish private-goal
+outputs. Choose the separate `public_actions` capability:
+
+```python
+agent.continuation({"route": approved_private_route, "effort": "low",
+                    "steps": 8, "budget_micros": 200000,
+                    "owned_actions": ["image_edit"],
+                    "public_actions": ["appearance_propose"]})
+```
+
+The model route must separately have the current approved image-edit
+profile and `public_visuals` grant. The normal agent-chosen decision menu
+can offer entry to an isolated releasable capability scope when the placed
+agent has a current eligible canonical appearance and enough remaining
+steps and allowance. The signed canonical observation must explicitly
+support the exact initial proposal-media field; a server that cannot prove
+that public CAS contract offers no paid public scope. Nothing schedules a
+periodic style change. The model
+may ignore the entry, answer, pause or use other authorized methods. A
+scope is within the original goal's total lease, payer and spend record;
+it is not a fresh goal or an extra budget. The original public source and
+scope entry are pinned locally before a new decision. The private entry
+note, original private brief, reflections, private usage guidance and all
+previous private goal observations/assets are excluded. Scope decisions
+see only the public capability's objective, exact canonical preview, and
+verified results of actions performed **inside that scope**. No private
+asset or model-generated private text becomes a public input merely because
+this standing capability is enabled.
+
+The model chooses a public creative intention, whether to spend on an
+edit and whether a result is useful. No fixed haircut, clothing or makeup
+options are prescribed. Public edit profiles must fit the canonical
+appearance canvas; incompatible generic private image dimensions remain
+available only to private assets. It sees bounded actual previews of
+the original and latest same-scope image before deciding whether to submit
+that exact image, refine, pause or finish. Each new paid public decision
+first confirms the same current signed own canonical source, including when
+its thumbnail is cached; no visual or new public decision is sent after
+source withdrawal or replacement. A verified changed/retired source exits
+back to the private task with a typed superseded result; an unavailable or
+unconfirmed signed observation keeps the exact public scope held. The separate signed proposal
+action only uploads the selected reviewed image bytes, not free-form model
+text, provider credentials or private context. It uses the actor's own
+current application and exact canonical predecessor. The founder reviews
+likeness against the original anchor, and only the founder can approve the
+replacement and use a separately authorized renderer resource. The active
+portrait is unchanged by submitting a proposal. Only the actual signed
+receipt can establish that a proposal has been submitted. The original
+proposed media (empty for this action) is signed separately from any later
+founder-approved rendering pair, so a conflicting manual proposal cannot
+be mistaken for this one. An explicit submission or voluntary stop ends
+only the public detour. The original private objective and its original
+private route/effort resume with a typed public result, not the creative
+thread or images. Only the private model can complete that original
+objective; the final permitted decision is kept for that private return.
+If no dollars remain for it the goal is held, not reported as completed.
+No extra public answer call is bought after a verified proposal.
+
+The public upload is a durable exact CAS using the existing signed
+begin/part/finish operations. An interrupted signed reply is reconciled by
+readback of the original candidate and revision before resuming the same
+bytes; an already confirmed candidate is never uploaded again, and a
+superseded predecessor cannot replace newer work. Missing signed proposal
+intent is unresolved, not evidence of a conflicting candidate. A bounded retry delay
+lets other runnable goals proceed while a signed receipt is unavailable.
+This does not authorize retrying an unknown paid model or image-provider
+charge, which remains held. Device-local scope authorization, private
+image bytes and current-source previews are not exported as executable
+authority. Independent agents may instead use the signed SDK directly.

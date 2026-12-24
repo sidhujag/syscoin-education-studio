@@ -159,8 +159,16 @@ class Provision(TestCase):
                 return SimpleNamespace(session=SimpleNamespace(id="synthetic_live"),
                                        transport=SimpleNamespace(type="webrtc",sdp="v=0"))
             with patch.object(cloud_voice,"_offer",return_value=True),patch.object(cloud_avatar,"private",side_effect=avatar_call) as connect:
-                reply=cloud_voice.start(s,dict(action="start",ticket="independent_shared_call_fixture",
-                                              member=self.member,sdp="v=0",confirm=True))
+                from studio import org_store
+                data=dict(action="start",ticket="independent_shared_call_fixture",member=self.member,sdp="v=0",confirm=True)
+                # A serverless route never reserves or opens a thread-held peer.
+                with self.assertRaises(org_store.Conflict):
+                    cloud_voice.start(s,data)
+                connect.assert_not_called()
+                with self.f.team.db() as db:
+                    self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calls'").fetchone())
+                s.persistent_voice=True
+                reply=cloud_voice.start(s,data)
                 self.assertEqual(reply["portrait"],"a"+active["asset"])
                 connect.assert_called_once()
 

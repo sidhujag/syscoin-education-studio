@@ -695,9 +695,12 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 or not before_send or replan or goal):
             raise ValueError("Choose a confirmed private owner message for previews.")
         request.append(models.preview_signature(previews))
+    release=bool(getattr(personal,"public_release",False))
+    if release and (not goal or not before_send or previews or memory is not None or replan or dialogue):
+        raise ValueError("Use the original releasable personal scope.")
     if public_visuals:
         if (previews or not route.startswith("openai:") or context!="private" or personal is None
-                or not before_send or replan or goal or dialogue):
+                or not before_send or replan or goal and not release or dialogue):
             raise ValueError("Choose an explicitly approved shared visual decision.")
         request.append(["public-visuals",models.visual_signature(public_visuals)])
     if plan_digest:
@@ -725,6 +728,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             return _receipt(previous)
         task = "helper" if kind == "helper" else "answer"
         if goal:
+            from . import agent_public_scope, agent_iterative
+            if (bool(agent_public_scope.scope(db,goal))!=release
+                    or release and not isinstance(personal,agent_iterative.Choice)):
+                raise ValueError("Use only the original releasable scope and its authorized decision.")
             task = agent_outcomes.worker_task(db, actor, goal, objective, request_id, personal is not None)
             from . import agent_store
             if agent_store.local_only(db, goal):
@@ -760,7 +767,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         frame = None
         if (context == "private" and (personal is not None or goal)
                 and not (check_id or tools or delegate or plan_digest) and kind == "ordinary"
-                and task not in ("summarize", "plan") and allow_external):
+                and task not in ("summarize", "plan") and allow_external and not release):
             # An extractive engine can echo any input line as its entire answer.
             # Keep that exact source boundary and the original local ranker.
             preview = choose(db, actor, **options, now=now, task=task)
@@ -772,11 +779,11 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         # Dynamic statistics are attached only to a new send, after matching
         # the stable request identity. A replay never needs yesterday's balance.
         private_totals = ()
-        if personal is not None and not getattr(personal, "channel", False):
+        if personal is not None and not getattr(personal, "channel", False) and not release:
             # A private decision can weigh another step. Keep usage out of
             # shared channel answers, tool inputs and the saved user prompt.
             instructions, private_totals = _guidance(db, actor, now, instructions)
-        if personal is not None and personal.preferences:
+        if personal is not None and personal.preferences and not release:
             goal_allowance = None
             if goal:
                 from . import agent_iterative

@@ -531,6 +531,8 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
         if iterative and row["state"] in ("help", "failed"):
             return dict(state=row["state"], goal=row["id"], reason=row["reason"])
         if row["deadline"] > now():
+            if not row["lease"]:
+                return dict(state="ready",goal=row["id"],reason=row["reason"],retry_at=row["deadline"])
             return {"state": "busy", "goal": row["id"], "reason": "This step is already claimed."}
         from . import agent_relay
         if agent_relay.waiting(db, row):
@@ -635,8 +637,17 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                 elif (driver.route or driver.effort) and (
                         not driver.candidate or not agent_discovery.exact(db, driver.goal)):
                     state = "route_check"
-            db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?",
-                       (agent_iterative.READY if iterative and state == "ready" else state, wait.reason, lease))
+            retry_at=wait.details.pop("retry_at",0)
+            if iterative and state=="ready" and type(retry_at) is int and retry_at>now():
+                # A bounded delayed observation of an exact idempotent operation.
+                # Release its lease while the existing ready selector respects
+                # the not-before time; unrelated work can continue.
+                db.execute("UPDATE goals SET state=?,reason=?,lease='',deadline=? WHERE lease=?",
+                           (agent_iterative.READY,wait.reason,retry_at,lease))
+                wait.details["retry_at"]=retry_at
+            else:
+                db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?",
+                           (agent_iterative.READY if iterative and state == "ready" else state, wait.reason, lease))
             if wait.state == "failed" and "tool_receipt" not in wait.details:
                 wait.details.update(route_notice(db, agent.actor, row["id"]))
             if wait.state in ("help", "failed") and (options := agent_discovery.questions(db, agent, row["id"])):

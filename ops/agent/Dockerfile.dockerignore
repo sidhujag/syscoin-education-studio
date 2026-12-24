@@ -63,6 +63,7 @@
 !studio/agent_placement.py
 !studio/agent_postgres.py
 !studio/agent_practice.py
+!studio/agent_public_scope.py
 !studio/agent_recall.py
 !studio/agent_reflection.py
 !studio/agent_relay.py

@@ -20,6 +20,38 @@
       "terminationGracePeriodSeconds": 300
     }
   },
+  "routes": [
+    {
+      "src": "^/api/studio$",
+      "methods": ["POST"],
+      "has": [
+        { "type": "host", "value": { "eq": "studio.syscoin.org" } },
+        { "type": "query", "key": "op", "value": { "eq": "voice" } }
+      ],
+      "dest": "https://faucet-zk.tanenbaum.io/studio-voice",
+      "headers": {
+        "Cache-Control": "private, no-store",
+        "CDN-Cache-Control": "no-store",
+        "Vercel-CDN-Cache-Control": "no-store"
+      },
+      "transforms": [
+        {
+          "type": "request.headers", "op": "set",
+          "target": { "key": "x-studio-origin-secret" },
+          "args": "$STUDIO_VOICE_ORIGIN_SECRET",
+          "env": ["STUDIO_VOICE_ORIGIN_SECRET"]
+        },
+        {
+          "type": "request.headers", "op": "set",
+          "target": { "key": "x-forwarded-host" }, "args": "studio.syscoin.org"
+        },
+        {
+          "type": "request.headers", "op": "set",
+          "target": { "key": "x-forwarded-proto" }, "args": "https"
+        }
+      ]
+    }
+  ],
   "headers": [
     {
       "source": "/((?!app-sandbox[.]html$).*)",

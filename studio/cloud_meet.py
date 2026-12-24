@@ -1157,7 +1157,7 @@ async def _control(service,ticket,ready=None):
         await asyncio.sleep(1)
 
 
-async def _close_start(live,service,ticket,remote):
+async def _close_start(live,service,ticket,remote,*,shared_anam=False):
     # A change during the paid handshake forbids all media and tools. Read
     # only the closing receipt, just as we would after a normal departure.
     seconds=None
@@ -1168,7 +1168,7 @@ async def _close_start(live,service,ticket,remote):
                 if event.type=="session.closed":
                     seconds=getattr(getattr(event,"usage",None),"seconds",None)
                     break
-    await asyncio.to_thread(cloud_voice.declined_start,service,ticket,remote,seconds)
+    await asyncio.to_thread(cloud_voice.declined_start,service,ticket,remote,seconds,shared_anam=shared_anam)
 
 
 def _can_view(service,api,invite,bot,authorize):
@@ -1281,6 +1281,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                     await asyncio.to_thread(authorize)
                 identity=await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,address=invite.address)
                 operator=cloud_voice.operator_binding(key)
+                shared_anam=False
                 if operator:
                     from . import cloud_operator_live
                     if key!=identity:
@@ -1288,6 +1289,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                     session=cloud_operator_live.meeting(key,authorize=authorize)
                 elif connect is sdk and (profile_media:=await asyncio.to_thread(cloud_voice.media_for,service,invite.actor)):
                     from . import agent_anam
+                    shared_anam=True
                     session=agent_anam.connect(key,profile_media)
                 else:
                     session=connect(key)
@@ -1318,12 +1320,18 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                         if first.type!="session.started":
                             raise RuntimeError("Missing Live acknowledgement.")
                         remote=first.session.id
-                        await asyncio.to_thread(cloud_voice.mark_live,service,invite.ticket,remote)
+                        await asyncio.to_thread(cloud_voice.mark_live,service,invite.ticket,remote,
+                                                **({"shared_anam":True} if shared_anam else {}))
                     except (Exception,asyncio.CancelledError) as error:
-                        if operator and isinstance(error,cloud_operator_live.Refused):
+                        if isinstance(error,cloud_voice.DuplicateAnamSession):
+                            # Close only this attempted transport in its
+                            # context manager. Never retrieve or attribute
+                            # the other participant's reported duration.
+                            pass
+                        elif operator and isinstance(error,cloud_operator_live.Refused):
                             await _finish(asyncio.to_thread(cloud_voice.refused_start,service,invite.ticket,"Meet"))
                         else:
-                            await _finish(_close_start(live,service,invite.ticket,remote))
+                            await _finish(_close_start(live,service,invite.ticket,remote,shared_anam=shared_anam))
                         raise
                     if stage and (stage.camera or stage.present):
                         stage.start(service,bot,name,authorize)

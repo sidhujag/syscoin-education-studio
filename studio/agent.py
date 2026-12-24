@@ -445,7 +445,7 @@ class Agent:
             person.update(paused=bool(person["paused"]), preferences=json.loads(person["preferences"]))
             goals = [dict(r, memories=json.loads(r["memories"])) for r in db.execute(
                 """SELECT id,objective,step,phase,state,reason,result,tool,context,memories,
-                   created,deadline FROM goals ORDER BY rowid""")]
+                   created,deadline,lease FROM goals ORDER BY rowid""")]
             from . import agent_outcomes, agent_iterative
             evaluations = agent_outcomes.evaluations(db, self.actor)
             local = set(agent_store.local_goals(db))
@@ -479,8 +479,12 @@ class Agent:
                             goal["request_id"] = key
                     if goal["state"] == "decision_retry":
                         goal["state"] = "ready"
+                claimed=bool(goal.pop("lease"))
                 if goal["deadline"] > agent_local.now() and goal["state"] != "completed":
-                    goal.update(state="running", reason="A step is active. Use resume --recover only after a crash.")
+                    if claimed:
+                        goal.update(state="running", reason="A step is active. Use resume --recover only after a crash.")
+                    else:
+                        goal.update(state="ready",retry_at=goal["deadline"])
             checkpoints = [dict(r, value=json.loads(r["value"]), receipt=json.loads(r["receipt"]))
                            for r in db.execute("SELECT * FROM checkpoints ORDER BY rowid")]
             from . import agent_relay

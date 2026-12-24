@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import json
 from uuid import uuid4
 
-from . import agent_decisions, agent_discovery, agent_inference as ai, agent_local, agent_owned_actions, agent_tools, agent_wasm, source_ref
+from . import agent_decisions, agent_discovery, agent_inference as ai, agent_local, agent_owned_actions, agent_public_scope, agent_tools, agent_wasm, source_ref
 from .agent_store import database, digest, encode, text
 
 PHASES = ("iterate", "iterate_tool")
@@ -79,7 +79,7 @@ def arm_claim(db, goal, lease):
 
 def _config(db, actor, spec):
     required={"route", "effort", "steps", "budget_micros"}
-    if (type(spec) is not dict or not required<=set(spec)<=required|{"owned_actions"}
+    if (type(spec) is not dict or not required<=set(spec)<=required|{"owned_actions","public_actions"}
             or type(spec["steps"]) is not int or not 1 <= spec["steps"] <= _MAX_STEPS
             or type(spec["budget_micros"]) is not int or not 0 <= spec["budget_micros"] <= _MAX_MONEY
             or not isinstance(spec["route"], str) or not spec["route"]
@@ -105,6 +105,10 @@ def _config(db, actor, spec):
     if (type(owned) is not list or any(type(a) is not str or a not in agent_owned_actions.ACTIONS for a in owned)
             or len(owned)!=len(set(owned))):
         raise ValueError("Choose approved owned-action capabilities.")
+    public=spec.get("public_actions",[])
+    if (type(public) is not list or any(type(a) is not str or a not in agent_public_scope.ACTIONS for a in public)
+            or len(set(public))!=len(public) or not agent_public_scope.compatible(public,owned)):
+        raise ValueError("Choose separate approved public proposal capabilities and the owned edit capability.")
     return dict(spec, effort=effort, payer=anchor["payer"], routes=allowed,
                 identity=db.execute("SELECT identity FROM person").fetchone()[0])
 
@@ -146,7 +150,7 @@ def standing_settings(db, actor, spec=None):
     routes = _routes(db,actor,config)
     return dict(enabled=True, available=config["route"] in routes, route=config["route"], effort=config["effort"],
                 steps=config["steps"], budget_micros=config["budget_micros"], routes=sorted(routes),
-                **({"owned_actions":config["owned_actions"]} if "owned_actions" in config else {}))
+                **{k:config[k] for k in ("owned_actions","public_actions") if k in config})
 
 
 def _standing_current(db, actor, config):
@@ -166,7 +170,7 @@ def resolve(db, actor, objective, spec):
     """
     saved = _standing(db)
     if saved is None:
-        if spec is not None and type(spec) is dict and spec.get("owned_actions"):
+        if spec is not None and type(spec) is dict and (spec.get("owned_actions") or spec.get("public_actions")):
             raise ValueError("Approve owned actions in the standing worker allowance first.")
         return None if spec is None else _config(db,actor,spec)
     if saved["config"]=="null":
@@ -189,13 +193,15 @@ def resolve(db, actor, objective, spec):
         if route not in routes or base["route"] not in routes:
             return dict(base,route=route,effort=effort,standing=saved["generation"])
         spec = dict(route=route,effort=effort,steps=base["steps"],budget_micros=base["budget_micros"])
-        if "owned_actions" in base:
-            spec["owned_actions"]=base["owned_actions"]
+        for key in ("owned_actions","public_actions"):
+            if key in base:
+                spec[key]=base[key]
     config = _config(db,actor,spec)
     if (config["route"] not in routes or base["route"] not in routes
             or config["payer"]!=base["payer"] or config["steps"]>base["steps"]
             or config["budget_micros"]>base["budget_micros"]
-            or not set(config.get("owned_actions",[]))<=set(base.get("owned_actions",[]))):
+            or not set(config.get("owned_actions",[]))<=set(base.get("owned_actions",[]))
+            or not set(config.get("public_actions",[]))<=set(base.get("public_actions",[]))):
         raise ValueError("Choose a goal allocation within the original standing continuation approval.")
     config["routes"] = {r:g for r,g in config["routes"].items() if base["routes"].get(r)==g}
     return dict(config,standing=saved["generation"])
@@ -281,6 +287,7 @@ class Choice(agent_decisions.Choices):
     again: bool = False
     pause: bool = False
     standing: bool = False
+    public_release: bool = False
 
     def contract(self):
         actions = ["answer", "clarify", "decline", *self.methods]
@@ -302,6 +309,15 @@ class Choice(agent_decisions.Choices):
             guide += (" An act option is a separately approved owned capability. Its listed input is fixed. "
                       "Use text as the capability's listed argument. The result is private and does not authorize "
                       "publication or other effects. Never claim evidence you did not observe.")
+        if any(k.startswith("scope:") for k in self.methods):
+            guide += (" A scope option enters the offered releasable context. Your text is not carried into it; "
+                      "choose only if you want to consider that public capability within this goal's remaining allowance. "
+                      "Use keep or one of the listed public_visual_routes when entering.")
+        if self.public_release:
+            guide += (" This is an isolated releasable context. Only the listed public source and scoped observations "
+                      "are available; no private history is included. A publish option submits only its listed reviewed asset "
+                      "for the specified public action, and authorizes no other effect. "
+                      "If the result is not shown, do not claim to have seen it. You can answer or stop without submitting.")
         if self.pause:
             guide += " Pause saves your decision and resumes on a later eligible work poll."
         if self.standing:
@@ -320,11 +336,19 @@ def _current_tools(db, actor):
             and not card.get("manual_only")}
 
 
-def _source(db, row, actor, cards):
-    values, observations, assets = {"input": _source_value(row)}, [], []
+def _source(db, row, actor, cards, public=None):
+    values, observations, assets = ({} if public else {"input":_source_value(row)}), [], []
+    begin=public["begin"] if public else 0
+    history=agent_public_scope.history(db,row["id"]) if not public else None
     for index, value, usage in db.execute("""SELECT step,value,receipt FROM checkpoints
-            WHERE goal=? AND phase='iterate_tool' ORDER BY step""", (row["id"],)):
+            WHERE goal=? AND phase='iterate_tool' AND step>=? ORDER BY step""", (row["id"],begin)):
+        if history and history["end"] is not None and history["begin"]<=index<=history["end"]:
+            continue  # A scoped asset is not an input to the originating private work.
         value, usage = json.loads(value), json.loads(usage)
+        if "public_proposal" in usage:
+            # A signed proposal and scope exit are checkpointed together.
+            # An active scope cannot legitimately contain its terminal action.
+            raise _Wait("held","The original public scope boundary changed.")
         if "owned" in usage:
             try:
                 identity=db.execute("SELECT identity FROM person").fetchone()[0]
@@ -338,6 +362,8 @@ def _source(db, row, actor, cards):
                 assets.append(asset)
             observations.append(dict(source=f"result:{index}",tool=usage["owned"],**value))
             continue
+        if public:
+            raise _Wait("held","Private observations cannot enter a public capability scope.")
         try:
             tool, receipt = agent_tools._verified_run(db, actor, usage["usage_ref"])
             pin = usage["tool"]
@@ -354,6 +380,9 @@ def _source(db, row, actor, cards):
         if value["ok"]:
             values[label] = value["value"]
         observations.append(dict(source=label, tool=pin["name"], **value))
+    if history and history["end"] is not None:
+        observations.append(dict(source=f"public_scope:{history['begin']}",tool="public_scope",
+                                 public_action=history["kind"],**history["result"]))
     return values, observations, assets
 
 
@@ -423,13 +452,22 @@ class Iterative(agent_local.Personal):
 
     def _offer(self, db, step, prefetched=None):
         row, saved, config, routes = self._current(db, step)
-        cards = _current_tools(db, self.agent.actor)
-        values, observations, assets = _source(db, row, self.agent.actor, cards)
+        public=agent_public_scope.scope(db,self.goal)
+        if public and (public["kind"] not in config.get("public_actions",[]) or
+                       not agent_public_scope.source_current(db,self.agent.actor,public)):
+            raise _Wait("held","Original public capability approval or placement changed.")
+        cards = {} if public else _current_tools(db, self.agent.actor)
+        values, observations, assets = _source(db, row, self.agent.actor, cards,public)
         remaining = config["steps"] - row["step"]
         standing = "standing" in config
         previous = None
-        if standing and (last:=db.execute("""SELECT value,receipt FROM checkpoints WHERE goal=? AND phase='iterate'
-                ORDER BY step DESC LIMIT 1""",(self.goal,)).fetchone()):
+        history=agent_public_scope.history(db,self.goal)
+        # Returning to the original objective carries only a typed outcome;
+        # never copy the public creative thread into its private decision notes.
+        excluded=(history["begin"],history["end"]) if history and history["end"] is not None and not public else (-1,-1)
+        if standing and (last:=db.execute("""SELECT value,receipt FROM checkpoints WHERE goal=? AND phase='iterate' AND step>=?
+                AND NOT(step>=? AND step<=?) ORDER BY step DESC LIMIT 1""",
+                (self.goal,public["begin"] if public else 0,*excluded)).fetchone()):
             note = json.loads(last[0])
             prior = note.get("text","").encode()
             if config.get("owned_actions") and json.loads(last[1]).get("route")!=saved["route"]:
@@ -440,22 +478,40 @@ class Iterative(agent_local.Personal):
                 prior=b"A prior choice was recorded. Consult the verified observations."
             previous = dict(action=note["action"], note=prior[:1200].decode(errors="ignore"),
                             truncated=len(prior)>1200)
-        material = [row["objective"], row["brief"], row["arguments"], row["context"], observations]
+        material = ([public,observations] if public else
+                    [row["objective"], row["brief"], row["arguments"], row["context"], observations])
+        # Only local same-scope asset previews are available here. Their exact
+        # digest is part of the inference identity and the durable offer.
+        try:
+            proposals,visuals=(agent_public_scope.proposal(db,self.agent.actor,self.goal,config,public,saved["route"],assets,remaining)
+                               if public else ({},()))
+        except (ValueError,KeyError,TypeError,OSError):
+            raise _Wait("held","The original public visual or grant is unavailable.") from None
+        if visuals:
+            from . import agent_models
+            material.append(agent_models.visual_signature(visuals))
         if standing:
             material.append(previous)
         if saved["offer"]:
             offer = json.loads(saved["offer"])
         else:
-            methods = _menu(row, cards, values) if remaining >= 3 else {}
-            if remaining>=3 and standing and config.get("owned_actions"):
-                methods.update(agent_owned_actions.menu(db,self.agent.actor,config,prefetched,assets,
-                    max(0,config["budget_micros"]-_spent(db,self.agent.actor,self.goal)),saved["route"]))
+            methods = _menu(row, cards, values) if remaining >= 3 and not public else {}
+            if remaining>=(4 if public else 3) and standing and config.get("owned_actions"):
+                sources=agent_public_scope.owned_sources(public) if public else prefetched
+                owned=agent_owned_actions.menu(db,self.agent.actor,config,sources,assets,
+                    max(0,config["budget_micros"]-_spent(db,self.agent.actor,self.goal)),saved["route"])
+                methods.update({k:v for k,v in owned.items() if not public or agent_public_scope.allows_owned(public,v)})
+            if public:
+                methods.update(proposals)
+            elif standing and not history:
+                methods.update(agent_public_scope.entry(db,self.agent.actor,config,saved["route"],prefetched,remaining,
+                    max(0,config["budget_micros"]-_spent(db,self.agent.actor,self.goal))))
             prefs = {f"{name}/{effort}": [name, effort] for name, route in routes.items()
-                     for effort in route["efforts"]} if remaining >= 2 else {}
-            offer = dict(methods=methods, preferences=prefs, again=remaining >= 2,
+                     for effort in route["efforts"] if not public or agent_public_scope.visuals_allowed(db,self.agent.actor,name)} if remaining >= 2 else {}
+            offer = dict(methods=methods, preferences=prefs, again=remaining >= (3 if public else 2),
                          source=digest(material), step=row["step"])
             if standing:
-                offer["pause"] = remaining >= 2
+                offer["pause"] = remaining >= (3 if public else 2)
             db.execute("UPDATE agent_goal_loops SET offer=? WHERE goal=?",
                        (encode(offer), self.goal))
         if (offer["step"] != row["step"] or offer["source"] != digest(material)
@@ -463,8 +519,15 @@ class Iterative(agent_local.Personal):
             raise _Wait("held", "The original decision inputs or permissions changed.")
         try:
             for item in offer["methods"].values():
-                if "owned" in item:
-                    if not agent_owned_actions.verify(db,self.agent.actor,config,item):
+                if "public_scope" in item:
+                    if public or not agent_public_scope.verify_entry(db,self.agent.actor,config,saved["route"],item):
+                        raise ValueError
+                elif "public_proposal" in item:
+                    if not public or item not in proposals.values():
+                        raise ValueError
+                elif "owned" in item:
+                    if (public and not agent_public_scope.allows_owned(public,item) or
+                            not agent_owned_actions.verify(db,self.agent.actor,config,item)):
                         raise ValueError
                 else:
                     _input(row, cards, values, item)
@@ -472,43 +535,81 @@ class Iterative(agent_local.Personal):
             raise _Wait("held", "An offered tool or its input changed.") from None
         choices = Choice(offer["methods"], {}, offer["preferences"], 0, 0,
                          digest([config, saved["route"], saved["effort"], offer]), again=offer["again"],
-                         pause=offer.get("pause",False), standing=standing)
-        prompt = dict(objective=row["objective"], brief=row["brief"],
-                      input_supplied_locally=json.loads(row["arguments"]) is not None,
-                      observations=observations, remaining_steps=remaining,
-                      methods={k:(agent_owned_actions.describe(v) if "owned" in v else
-                               dict(name=v["tool"]["name"], source=v["source"],
-                                    purpose=v["purpose"], contract=v["contract"]))
-                               for k,v in choices.methods.items()})
+                         pause=offer.get("pause",False), standing=standing, public_release=bool(public))
+        prompt = (dict(objective=agent_public_scope.objective(public),source=public["source"]["sha256"])
+                  if public else dict(objective=row["objective"],brief=row["brief"],
+                                      input_supplied_locally=json.loads(row["arguments"]) is not None))
+        def describe(v):
+            if "owned" in v: return agent_owned_actions.describe(v)
+            if "public_scope" in v: return agent_public_scope.describe_entry(v)
+            if "public_proposal" in v: return agent_public_scope.describe_proposal(v)
+            return dict(name=v["tool"]["name"],source=v["source"],purpose=v["purpose"],contract=v["contract"])
+        prompt.update(observations=observations,remaining_steps=remaining,
+                      methods={k:describe(v) for k,v in choices.methods.items()})
+        if not public and any(k.startswith("scope:") for k in choices.methods):
+            prompt["public_visual_routes"]=[name for name in routes if agent_public_scope.visuals_allowed(db,self.agent.actor,name)]
         if previous is not None:
             prompt["previous_decision"] = previous
         try:
             prompt = text(encode(prompt), 64000)
         except ValueError:
             raise _Wait("held", "The bounded observation packet is too large.") from None
-        return choices, prompt, saved["route"], saved["effort"]
+        return choices, prompt, saved["route"], saved["effort"], visuals
 
     def infer(self, step):
         with self.agent.store() as db:
             receipt = ai.receipt(db, self.agent.actor, step.key)
             row,saved,config,_=self._current(db,step,receipt)
+            public=agent_public_scope.scope(db,self.goal)
             fetch=({cap["action"] for cap in agent_owned_actions.capabilities(db,self.agent.actor,config,available=True,selected_route=saved["route"])}
-                   if not receipt and not saved["offer"] and config["steps"]-row["step"]>=3 else set())
+                   if not receipt and not saved["offer"] and not agent_public_scope.scope(db,self.goal)
+                   and config["steps"]-row["step"]>=3 else set())
+        if public and receipt is None and config["steps"]-row["step"]<=1:
+            # Keep the last decision for the originating private objective.
+            # This is an allowance boundary, not a paid or fake model result.
+            with self.agent.store(write=True) as db:
+                row,_,config,_=self._current(db,step,ai.receipt(db,self.agent.actor,step.key))
+                if agent_public_scope.scope(db,self.goal)!=public or ai.receipt(db,self.agent.actor,step.key):
+                    raise _Wait("held","Check the original public scope before returning.")
+                agent_public_scope.leave(db,self.goal,row["step"]-1,dict(ok=True,state="not_submitted",reason="Public scope step limit."))
+                db.execute("UPDATE agent_goal_loops SET offer='' WHERE goal=?",(self.goal,))
+            public,fetch=None,set()
         # No signed network request spans a local database lock. If the
         # source cannot be proved now, the fresh offer simply omits it.
         prefetched=agent_owned_actions.prefetch(self.agent,fetch) if fetch else None
+        if public:
+            def current(db):
+                try:
+                    _,saved,_,_=self._current(db,step,receipt)
+                    return (agent_public_scope.scope(db,self.goal)==public and
+                            agent_public_scope.visuals_allowed(db,self.agent.actor,saved["route"]))
+                except _Wait:
+                    return False
+            state=agent_public_scope.prepare_preview(self.agent,self.goal,public,current=current,fresh=receipt is None)
+            if state=="superseded" and receipt is None:
+                # Signed evidence of a changed/retired source ends only this
+                # public detour. Keep the same next step for private work.
+                with self.agent.store(write=True) as db:
+                    row,_,_,_=self._current(db,step,ai.receipt(db,self.agent.actor,step.key))
+                    if agent_public_scope.scope(db,self.goal)!=public or ai.receipt(db,self.agent.actor,step.key):
+                        raise _Wait("held","Check the original public scope before returning.")
+                    agent_public_scope.leave(db,self.goal,row["step"]-1,dict(ok=False,state="superseded",reason="The signed own canonical source changed."))
+                    db.execute("UPDATE agent_goal_loops SET offer='' WHERE goal=?",(self.goal,))
+                public=None
+            elif state!="ready":
+                raise _Wait("held","Check the exact original public canonical visual.")
         with self.agent.store(write=True) as db:
             receipt = ai.receipt(db, self.agent.actor, step.key)
             self._current(db, step, receipt)
-            choices, prompt, route, effort = self._offer(db, step, prefetched)
+            choices, prompt, route, effort, visuals = self._offer(db, step, prefetched)
         def authorized(db, destination):
             return (destination == route and
-                    self._offer(db, step) == (choices, prompt, route, effort))
+                    self._offer(db, step) == (choices, prompt, route, effort, visuals))
         if receipt is None:
             with database(self.agent.path, detached=True) as db:
                 receipt = ai.infer(db, self.agent.actor, prompt, objective=self.objective, request_id=step.key,
                     route=route, effort=effort, now=agent_local.now(), context="private",
-                    personal=choices, goal=self.goal, before_send=authorized)
+                    personal=choices, goal=self.goal, before_send=authorized, public_visuals=visuals)
         if receipt["state"] != "completed" or receipt["route"] != route or receipt["effort"] != effort:
             raise _Wait(receipt["state"] if receipt["state"] != "completed" else "held",
                         receipt["reason"] or "The decision receipt no longer matches its approved route.")
@@ -525,8 +626,12 @@ class Iterative(agent_local.Personal):
         return result, agent_local.decision_usage(receipt)
 
     def operation(self, step, result):
-        if result["action"].startswith(("use:","act:")) or result["action"] == "reconsider":
+        if result["action"].startswith(("use:","act:","scope:","publish:")) or result["action"] == "reconsider":
             return result
+        if result["action"] in ("answer","clarify","decline"):
+            with self.agent.store() as db:
+                if agent_public_scope.scope(db,self.goal):
+                    return result  # This ends a public detour, not the private objective.
 
     def _owned(self,db,step,*,dispatch=False):
         # The image primitive refuses a recovered unknown receipt before
@@ -538,7 +643,9 @@ class Iterative(agent_local.Personal):
         if not token.get("owned"):
             return None
         plan=json.loads(saved["offer"])["methods"][choice["action"]]
-        if token!=dict(owned=plan["owned"],pin=digest(plan)) or not agent_owned_actions.verify(db,self.agent.actor,config,plan):
+        public=agent_public_scope.scope(db,self.goal)
+        if (token!=dict(owned=plan["owned"],pin=digest(plan)) or public and not agent_public_scope.allows_owned(public,plan)
+                or not agent_owned_actions.verify(db,self.agent.actor,config,plan)):
             raise _Wait("held","The original owned capability or source changed.")
         return plan,choice["text"],config
 
@@ -557,9 +664,29 @@ class Iterative(agent_local.Personal):
                 return False
         def reserve(db,ref):
             agent_owned_actions.bind(db,self.agent.actor,self.goal,ref)
+        with self.agent.store() as db:
+            public=agent_public_scope.scope(db,self.goal)
+            prior=ai.receipt(db,self.agent.actor,step.key)
+        boundary=None
+        def current_scope(db):
+            try:
+                selected=self._owned(db,step,dispatch=True)
+                return bool(selected and selected[0]==plan and selected[1]==prompt)
+            except (_Wait,ValueError,KeyError,TypeError):
+                return False
+        def remote_current():
+            nonlocal boundary
+            boundary=agent_public_scope.prepare_preview(self.agent,self.goal,public,current=current_scope,fresh=True)
+            return boundary=="ready"
+        if public and not prior and not remote_current():
+            if boundary=="superseded":
+                with self.agent.store() as db:
+                    _,usage,_=agent_owned_actions.expected(db,self.agent.actor,self.goal,step.key,plan["owned"],no_dispatch=True)
+                return dict(ok=False,state="superseded",reason="The signed own canonical source changed."),dict(usage,scope_superseded=True)
+            raise _Wait("held","The original public source or signed proposal capability is unconfirmed.")
         try:
             result=agent_owned_actions.execute(self.agent,plan,prompt,step.key,self.objective,
-                        before_send=authorized,reserve=reserve)
+                        before_send=authorized,reserve=reserve,before_dispatch=remote_current if public and not prior else None)
         except (ValueError,KeyError,TypeError):
             # A malformed choice cannot make an outstanding receipt disappear.
             result={"state":"held","reason":"Check the original owned inputs."}
@@ -576,11 +703,52 @@ class Iterative(agent_local.Personal):
                                                            no_dispatch=result["state"]=="held")
             except (ValueError,KeyError,TypeError):
                 raise _Wait("held","The exact owned operation receipt changed.") from None
+        if public and boundary=="superseded":
+            return dict(ok=False,state="superseded",reason="The signed own canonical source changed."),dict(usage,scope_superseded=True)
+        if public and boundary=="held":
+            raise _Wait("held","The original public source or signed proposal capability is unconfirmed.")
         return value,usage
+
+    def _public_plan(self,db,step):
+        row,saved,config,_=self._current(db,step)
+        choice=agent_local.checkpoint(db,self.goal,row["step"]-1)
+        token=choice["tool_plan"]
+        if not token.get("public_proposal"):
+            return None
+        public=agent_public_scope.scope(db,self.goal)
+        plan=json.loads(saved["offer"])["methods"][choice["action"]]
+        _,_,assets=_source(db,row,self.agent.actor,{},public)
+        try:
+            if token!=dict(public_proposal=True,pin=digest(plan)) or not agent_public_scope.verify_proposal(db,self.agent.actor,config,public,plan,assets):
+                raise ValueError
+        except (ValueError,KeyError,TypeError):
+            raise _Wait("held","The exact public proposal input or permission changed.") from None
+        return plan
+
+    def _observe_public(self,step,plan):
+        def current(db):
+            try:
+                return self._public_plan(db,step)==plan
+            except (_Wait,KeyError,ValueError,TypeError):
+                return False
+        result=agent_public_scope.publish(self.agent,self.goal,step.key,plan,current=current)
+        if result["state"]=="unknown":
+            # Unlike an unresolved paid inference, the signed CAS can be
+            # reconciled by exact readback without buying new work. Schedule
+            # this same step, not a fresh mutation, and let other goals run.
+            raise _Wait("ready",result["reason"],retry_at=agent_local.now()+30)
+        if result["state"]!="completed":
+            raise _Wait(result["state"],result["reason"])
+        with self.agent.store() as db:
+            self._current(db,step)
+            return agent_public_scope.expected(db,self.goal,step.key)
 
     def observe(self, step):
         with self.agent.store() as db:
+            proposal=self._public_plan(db,step)
             owned=self._owned(db,step)
+        if proposal:
+            return self._observe_public(step,proposal)
         if owned:
             return self._observe_owned(step,owned)
         with self.agent.store(write=True) as db, ai.tool_costs(db, self.agent.actor, self.goal):
@@ -602,10 +770,12 @@ class Iterative(agent_local.Personal):
         text(encode(value), 131072, empty=True)
         with self.agent.store(write=True) as db:
             row, saved, config, _ = self._current(db, step)
+            public=agent_public_scope.scope(db,self.goal)
             if step.kind == "model":
                 if "standing" in config:
                     usage = dict(usage,standing=True)
-                choices, _, route, effort = self._offer(db, step)
+                choices, _, route, effort, _ = self._offer(db, step)
+                return_route,return_effort=route,effort
                 if proposed := value.get("tool_plan"):
                     if choices.methods.get(value["action"]) != proposed:
                         raise _Wait("held", "The selected tool no longer matches the durable offer.")
@@ -613,21 +783,56 @@ class Iterative(agent_local.Personal):
                     route, effort = choices.preferences[value["next"]]
                 # The exact owned offer stays device-local until its signed
                 # receipt is checkpointed; archive only the opaque pin.
-                keep_offer=bool(value.get("tool_plan",{}).get("owned"))
-                if keep_offer:
-                    plan=value["tool_plan"]
-                    value=dict(value,tool_plan=dict(owned=plan["owned"],pin=digest(plan)))
+                plan=value.get("tool_plan",{})
+                keep_offer=bool(plan.get("owned") or plan.get("public_proposal"))
+                if plan.get("public_scope"):
+                    if not agent_public_scope.visuals_allowed(db,self.agent.actor,route):
+                        raise _Wait("held","Choose an approved visual route for the public scope.")
+                    agent_public_scope.start(db,self.goal,row["step"],plan,return_route,return_effort)
+                    value=dict(value,tool_plan=dict(public_scope=plan["public_scope"],pin=digest(plan)))
+                elif keep_offer:
+                    token=dict(owned=plan["owned"],pin=digest(plan)) if plan.get("owned") else dict(public_proposal=True,pin=digest(plan))
+                    value=dict(value,tool_plan=token)
                 db.execute("UPDATE agent_goal_loops SET route=?,effort=?,offer=? WHERE goal=?",
                            (route, effort, saved["offer"] if keep_offer else "",self.goal))
+                if public and value["action"] in ("answer","clarify","decline"):
+                    agent_public_scope.leave(db,self.goal,row["step"],dict(ok=True,state="not_submitted"))
             elif phase == "iterate":
                 # A local pure execution receipt is committed before the
                 # next decision. Recheck it before making it an observation.
-                if "owned" in usage:
-                    self._owned(db,step)
-                    actual, proof, _=agent_owned_actions.expected(db,self.agent.actor,self.goal,step.key,usage["owned"],
-                                                                    no_dispatch=usage.get("no_dispatch",False))
+                if "public_proposal" in usage:
+                    self._public_plan(db,step)
+                    actual,proof=agent_public_scope.expected(db,self.goal,step.key)
                     if actual!=value or proof!=usage:
-                        raise _Wait("held","The owned operation receipt changed.")
+                        raise _Wait("held","The exact public proposal receipt changed.")
+                    db.execute("UPDATE agent_goal_loops SET offer='' WHERE goal=?",(self.goal,))
+                    # This model already chose its terminal public action.
+                    # Return only the verified signed receipt to private work.
+                    agent_public_scope.leave(db,self.goal,row["step"],value)
+                elif "owned" in usage:
+                    if usage.get("scope_superseded"):
+                        # The selected paid step was prevented by a verified
+                        # signed source change. A paid receipt, if reserved,
+                        # must be a confirmed zero-dispatch failure. Never
+                        # ask a model to decide again using the stale visual.
+                        choice=agent_local.checkpoint(db,self.goal,row["step"]-1)
+                        plan=json.loads(saved["offer"])["methods"][choice["action"]]
+                        expected=dict(owned=plan["owned"],pin=digest(plan))
+                        actual,proof,_=agent_owned_actions.expected(db,self.agent.actor,self.goal,step.key,plan["owned"],
+                                                                      no_dispatch=usage.get("no_dispatch",False))
+                        prior=ai.receipt(db,self.agent.actor,step.key)
+                        if (not public or choice["tool_plan"]!=expected or actual["ok"]
+                                or value!=dict(ok=False,state="superseded",reason="The signed own canonical source changed.")
+                                or proof!={k:v for k,v in usage.items() if k!="scope_superseded"}
+                                or prior and (prior["state"]!="failed" or prior["cost_micros"]!=0)):
+                            raise _Wait("held","Check the prevented public action receipt.")
+                        agent_public_scope.leave(db,self.goal,row["step"],value)
+                    else:
+                        self._owned(db,step)
+                        actual, proof, _=agent_owned_actions.expected(db,self.agent.actor,self.goal,step.key,usage["owned"],
+                                                                        no_dispatch=usage.get("no_dispatch",False))
+                        if actual!=value or proof!=usage:
+                            raise _Wait("held","The owned operation receipt changed.")
                     db.execute("UPDATE agent_goal_loops SET offer='' WHERE goal=?",(self.goal,))
                 else:
                     pin = usage["tool"]
@@ -651,7 +856,7 @@ class Iterative(agent_local.Personal):
     def advance(self, step, action, usage, observation):
         if step.kind == "tool":
             return self._commit(step, observation, usage, "iterate")
-        return self._commit(step, action, usage, "iterate_tool" if "tool_plan" in action else "iterate")
+        return self._commit(step, action, usage, "iterate_tool" if "tool_plan" in action and not action["tool_plan"].get("public_scope") else "iterate")
 
     def finish(self, step, result, usage):
         if result["action"] == "answer":
@@ -662,10 +867,14 @@ class Iterative(agent_local.Personal):
         return self._commit(step, result, usage, "iterate", "help")
 
     def pending(self, step):
-        with self.agent.store() as db:
+        with self.agent.store(write=True) as db:
             saved = policy(db, self.goal)
-            row = db.execute("SELECT step FROM goals WHERE id=?", (self.goal,)).fetchone()
+            row = db.execute("SELECT step,lease FROM goals WHERE id=?", (self.goal,)).fetchone()
             config = json.loads(saved["config"])
+            if row["lease"]==self.lease and row["step"]>=config["steps"]:
+                reason="The original goal has no remaining authorized steps."
+                db.execute("UPDATE goals SET state='held',reason=? WHERE id=? AND lease=?",(reason,self.goal,self.lease))
+                return dict(state="held",goal=self.goal,request_id=step.key,reason=reason,remaining_steps=0)
             return dict(state="ready", goal=self.goal, request_id=step.key, next=step.kind,
                         remaining_steps=config["steps"]-row["step"],
                         next_route=saved["route"], next_effort=saved["effort"])

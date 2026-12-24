@@ -1,0 +1,24 @@
+{
+  "routes": [
+    {
+      "src": "^/api/studio$",
+      "methods": ["POST"],
+      "has": [{"type": "query", "key": "op", "value": "voice"}],
+      "dest": "https://voice-origin.example.invalid/api/studio",
+      "headers": {
+        "Cache-Control": "private, no-store",
+        "CDN-Cache-Control": "no-store",
+        "Vercel-CDN-Cache-Control": "no-store"
+      },
+      "transforms": [
+        {
+          "type": "request.headers",
+          "op": "set",
+          "target": {"key": "x-studio-origin-secret"},
+          "args": "$STUDIO_VOICE_ORIGIN_SECRET",
+          "env": ["STUDIO_VOICE_ORIGIN_SECRET"]
+        }
+      ]
+    }
+  ]
+}

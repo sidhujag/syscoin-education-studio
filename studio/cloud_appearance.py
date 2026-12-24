@@ -73,7 +73,7 @@ async def endpoint(request, get_service):
             or any(len(request.query_params.getlist(k))!=1 for k in request.query_params)
             or not re.fullmatch("[a-f0-9]{64}",request.query_params.get("asset",""))
             or request.headers.get("sec-fetch-site") not in (None,"same-origin","none")
-            or sum(part.strip().split("=",1)[0]==cloud.SESSION
+            or sum(part.split("=",1)[0].strip()==cloud.SESSION
                    for line in request.headers.getlist("cookie") for part in line.split(";"))>1):
         return cloud.error(404,"Appearance unavailable.")
     def load():

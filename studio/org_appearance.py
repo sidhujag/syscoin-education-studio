@@ -69,7 +69,7 @@ def _view(db,row,now=None):
         result = dict(revision=row["revision"], state=row["state"], asset=row["asset"],
                     source="agent" if row["applicant"]==row["proposer"] else "founder",
                     sha256=row["sha256"], size=row["size"], rights=row["rights"],
-                    media=_pair(db,row), note=row["note"])
+                    media=_pair(db,row), proposed_media=json.loads(row["media"]),note=row["note"])
         if render:=rendering.view(db,row,now):
             result["render"]=render
         return result

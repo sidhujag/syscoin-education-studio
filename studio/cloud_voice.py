@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from functools import lru_cache
 from hashlib import sha256
 import json
+import os
 import re
 from threading import Lock
 import time
@@ -310,6 +311,13 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None, sc
             raise ValueError("Check this worker's approved voice connection.")
         if funding=="studio" and not key["configured"]:
             raise ValueError("Configure an API key first.")
+        if not meeting and org_appearance.persona(db,actor):
+            # A worker-stream peer lives on its own host. Other media peers
+            # must outlive the HTTP response on an explicitly persistent API.
+            from . import cloud_avatar
+            if not (pin and org_voice_access.worker(db,actor,service.config.deployment)
+                    or cloud_avatar.persistent(service)):
+                raise store.Conflict("The persistent media connection is unavailable.")
         if pin:
             if room or invitation:
                 from . import cloud_calendar
@@ -388,7 +396,33 @@ def current(db, service, ticket, now, *, revision=None, status="live", closing=F
     return call,who if who["active"] else None
 
 
-def mark_live(service,ticket,remote,*,owner_sources=None,include_portrait=False):
+class DuplicateAnamSession(store.Conflict):
+    """The provider returned an identity already bound to another retained call."""
+
+
+def _pin_anam_session(db,call,remote):
+    # One local shared renderer account per workspace. Persist only the public
+    # organization namespace (if known), never the payer's provider key. The
+    # independent/paired renderer and OpenAI IDs are not in this namespace.
+    organization=os.getenv("STUDIO_ANAM_RENDER_ORG","")
+    if (organization and not re.fullmatch(r"[A-Za-z0-9_.-]{1,160}",organization)
+            or not client_live.KEY.fullmatch(remote) or remote=="pending"):
+        raise ValueError("Check the shared renderer session identity.")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_anam_sessions(
+        call INTEGER PRIMARY KEY REFERENCES org_calls(id) ON DELETE CASCADE,
+        organization TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_calls_remote ON org_calls(remote)")
+    # A local final/expired call does not prove a remote session closed, and
+    # an opaque provider session ID must never be billed/attached twice.
+    # Retain ownership for the lifetime of its existing call receipt.
+    if db.execute("""SELECT 1 FROM org_anam_sessions a JOIN org_calls c ON c.id=a.call
+            WHERE a.call!=? AND c.remote=? AND (a.organization='' OR ?='' OR a.organization=?)
+            LIMIT 1""",(call["id"],remote,organization,organization)).fetchone():
+        raise DuplicateAnamSession("The shared renderer session already belongs to another call.")
+    db.execute("INSERT INTO org_anam_sessions VALUES(?,?)",(call["id"],organization))
+
+
+def mark_live(service,ticket,remote,*,owner_sources=None,include_portrait=False,shared_anam=False):
     # Provider IDs are opaque. An empty ID cannot establish a session or replace
     # the pending usage marker if the provider actually accepted the request.
     if not isinstance(remote,str) or not remote.strip():
@@ -399,6 +433,8 @@ def mark_live(service,ticket,remote,*,owner_sources=None,include_portrait=False)
         call,_=current(db,service,ticket,now,revision=revision,status="opening")
         if call["room"]:
             org_attendance.check(db,ticket,now)
+        if shared_anam:
+            _pin_anam_session(db,call,remote)
         db.execute("UPDATE org_calls SET status='live',remote=?,start=?,last_ping=? WHERE id=?",
                    (remote,now,now,call["id"]))
         if owner_sources:
@@ -458,7 +494,7 @@ def operator_binding(value):
     return isinstance(value,cloud_operator_live.Binding)
 
 
-def declined_start(service,ticket,remote,seconds):
+def declined_start(service,ticket,remote,seconds,*,shared_anam=False):
     """An attempted Live start lost its authority before passing any audio."""
     if not isinstance(remote,str) or not remote.strip():
         remote="pending"
@@ -466,7 +502,15 @@ def declined_start(service,ticket,remote,seconds):
         call=db.execute("""SELECT * FROM org_calls WHERE ticket=? AND channel='Meet'
                         AND remote='pending'""",(ticket,)).fetchone()
         if call:
-            org_spoken.usage(db,call,int(time.time()),{"seconds":seconds})
+            now=int(time.time())
+            if shared_anam and remote!="pending":
+                try:
+                    _pin_anam_session(db,call,remote)
+                except ValueError:
+                    # Do not associate another call's duration with this
+                    # attempt. Keep the original unresolved dispatch marker.
+                    return
+            org_spoken.usage(db,call,now,{"seconds":seconds})
             db.execute("UPDATE org_calls SET remote=?,usage_final=? WHERE id=?",
                        (remote,int(seconds is not None),call["id"]))
 
@@ -555,11 +599,12 @@ def start(service,data,*,session_end=None):
             if reply.transport.type!="webrtc" or not reply.transport.sdp.startswith("v=0"):
                 raise ValueError("Bad answer.")
             source=getattr(reply,"owner_sources",None) if operator else None
+            binding={"shared_anam":True} if media and not operator else {}
             if org_appearance.enabled():
-                expires,portrait=mark_live(service,ticket,reply.session.id,owner_sources=source,include_portrait=True)
+                expires,portrait=mark_live(service,ticket,reply.session.id,owner_sources=source,include_portrait=True,**binding)
                 answer=dict(sdp=reply.transport.sdp,expires=expires,portrait=portrait)
             else:
-                expires=mark_live(service,ticket,reply.session.id,owner_sources=source)
+                expires=mark_live(service,ticket,reply.session.id,owner_sources=source,**binding)
                 answer=dict(sdp=reply.transport.sdp,expires=expires)
             if data.get("demos") and motion:
                 answer["motion"]=motion

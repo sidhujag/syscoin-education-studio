@@ -24,9 +24,11 @@ class ImageEdit:
         from . import agent_image
         try:
             if connection:=self.transport(agent):
-                return agent_image.appearance_source(agent,connection)
+                source,observed=agent_image._appearance_observation(agent,connection)
+                return source,isinstance(observed.get("proposed_media"),dict)
         except (ValueError,OSError,KeyError,TypeError,ImportError):
-            return None
+            pass
+        return None,False
 
     def capability(self,db,actor,route,available):
         from . import agent_image
@@ -62,11 +64,11 @@ class ImageEdit:
             return dict(ok=True,asset=source["sha256"],state="private"),source
         return dict(ok=False,error="The confirmed owned image operation did not produce an asset."),None
 
-    def execute(self,agent,item,prompt,operation,objective,*,before_send,reserve):
+    def execute(self,agent,item,prompt,operation,objective,*,before_send,reserve,before_dispatch=None):
         from . import agent_image
         return agent_image.edit(agent,prompt,operation=operation,objective=objective,
             capability=item["capability"],source=item["source"],transport=self.transport(agent),
-            before_send=before_send,_reservation=reserve)
+            before_send=before_send,_reservation=reserve,_before_dispatch=before_dispatch)
 
 
 # Host-reviewed typed adapters, not a model-selected Python/URL interface.
@@ -96,7 +98,15 @@ def capabilities(db,actor,config,*,available=False,selected_route=None):
 
 
 def prefetch(agent,actions):
-    return {action:ADAPTERS[action].prefetch(agent) for action in actions}
+    sources={}
+    for action in actions:
+        source,public_ready=ADAPTERS[action].prefetch(agent)
+        sources[action]=source
+        if public_ready:
+            # Explicit signed capability evidence from the same observation.
+            # The exact private source descriptor stays unchanged.
+            sources["public:"+action]=source
+    return sources
 
 
 def menu(db,actor,config,sources,assets,remaining,selected_route):
@@ -151,6 +161,6 @@ def bind(db,actor,goal,ref):
     db.execute("INSERT INTO agent_model_steps VALUES(?,?,?,?,?)",(actor,ref,goal,"tool",root))
 
 
-def execute(agent,item,prompt,operation,objective,*,before_send,reserve):
+def execute(agent,item,prompt,operation,objective,*,before_send,reserve,before_dispatch=None):
     return ADAPTERS[item["owned"]].execute(agent,item,prompt,operation,objective,
-                                        before_send=before_send,reserve=reserve)
+                                        before_send=before_send,reserve=reserve,before_dispatch=before_dispatch)

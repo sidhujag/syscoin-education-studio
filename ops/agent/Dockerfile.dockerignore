@@ -29,6 +29,7 @@
 !studio/agent_introduction.py
 !studio/agent_invitation_bots.py
 !studio/agent_invitation_mail.py
+!studio/agent_iterative.py
 !studio/agent_live.py
 !studio/agent_live_command.py
 !studio/agent_live_sdk.py

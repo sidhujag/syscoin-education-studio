@@ -179,7 +179,7 @@ class Agent:
 
     def goal(self, objective, *, text="", tool="", args=None, memories=(), context="private",
              examples=None, shared=False, contacts=None, exact=False, operation="", evaluation=None, selection=None,
-             require_route=False, recover_reply=False, local_only=False):
+             require_route=False, recover_reply=False, local_only=False, loop=None):
         """Pin selected personal inputs. Unselected memories are never inferred or synchronized."""
         key = uuid4().hex
         phase = "plan" if tool else "answer"
@@ -202,6 +202,13 @@ class Agent:
             phase = "learn"
         agent_store._check(args)
         selected = list(dict.fromkeys(memories))
+        if loop is not None:
+            if (context != "private" or selected or examples is not None or shared or contacts is not None
+                    or exact or operation or evaluation is not None or selection is not None or local_only
+                    or require_route or recover_reply or tool):
+                raise ValueError("An iterative goal uses a private brief or typed local input and its own scoped allowance.")
+            from . import agent_iterative
+            phase = "iterate"
         if context not in ("private", "minimal") or selected and context != "private":
             raise ValueError("Personal memories require a private context.")
         with self.store(write=True) as db:
@@ -240,6 +247,8 @@ class Agent:
             # Restores can continue a prior step locally. Only newly created
             # goals can acquire a new billable request on another device.
             db.execute("INSERT INTO originated VALUES(?)", (key,))
+            if loop is not None:
+                agent_iterative.configure(db, self.actor, key, loop)
             if local_only:
                 agent_store.restrict_inference(db, key)
             if operation:
@@ -257,7 +266,7 @@ class Agent:
                 agent_store.reserve_goal(db, key)
                 db.execute("UPDATE goals SET state='route_check',reason=? WHERE id=?",
                            ("Waiting for the selected worker route.", key))
-            elif not shared and contacts is None and not selected and evaluation is None:
+            elif loop is None and not shared and contacts is None and not selected and evaluation is None:
                 from . import agent_memory
                 agent_memory.bind_progress(db, key)
             if recover_reply:
@@ -422,11 +431,18 @@ class Agent:
             goals = [dict(r, memories=json.loads(r["memories"])) for r in db.execute(
                 """SELECT id,objective,step,phase,state,reason,result,tool,context,memories,
                    created,deadline FROM goals ORDER BY rowid""")]
-            from . import agent_outcomes
+            from . import agent_outcomes, agent_iterative
             evaluations = agent_outcomes.evaluations(db, self.actor)
             local = set(agent_store.local_goals(db))
             for goal in goals:
-                if goal["id"] in local:
+                if spec := agent_iterative.policy(db, goal["id"]):
+                    config = json.loads(spec["config"])
+                    goal["loop"] = dict(step_limit=config["steps"], remaining_steps=max(0,config["steps"]-goal["step"]),
+                        budget_micros=config["budget_micros"], reserved_micros=agent_iterative._spent(db,self.actor,goal["id"]),
+                        next_route=spec["route"], next_effort=spec["effort"])
+                elif agent_iterative.active(goal):
+                    goal.update(state="held", reason="The original device's loop authorization is unavailable.")
+                elif goal["id"] in local:
                     goal["local_only"] = True
                 elif goal["state"] == "ready" and goal["step"]:
                     goal.update(agent_local.route_notice(db, self.actor, goal["id"]))

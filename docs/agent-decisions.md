@@ -103,3 +103,57 @@ If a provider was revoked after returning a decision but before the agent could 
 Repeating the separate `decide` call on a committed goal returns the original checkpoint. A scheduled `run --decide` can advance a pending tool or summary instead. For an interrupted write, reopen the original agent and repeat the call with the same options. Studio checks the recorded request and current permissions before reusing a response. If a worker stopped before recording a request, the next automatic run holds that goal for an explicit route check. An uncertain call needs [receipt reconciliation](agent-inference.md) using the request ID from `inspect`. A receipt without a confirmed action cannot authorize work.
 
 If an ordinary run has already started a request, switching to a decision cannot replace that attempt. Recover the original step. After transfer a restored goal can continue locally or return its saved choice. Only a new goal originating on that device can make a new decision request. If the agent asked for a missing log, use `provide GOAL TEXT` before continuing. This preserves any supplied practice examples. An oversized decision prompt is held before a request. Use a shorter brief on a new goal or explicitly run the original locally.
+
+## Optional bounded, result-driven goals (reference worker)
+
+For a fresh private goal, an operator can explicitly approve an iterative turn.
+The worker decides, observes, and decides again instead of treating the first
+tool result as necessarily final. For example:
+
+```sh
+studio-agent --db builder.db goal "Inspect the supplied value and explain it." \
+  --args '"abcd"' \
+  --loop '{"route":"llama:qwen-local","effort":"low","steps":5,"budget_micros":0}'
+studio-agent --db builder.db run --steps 5
+```
+
+The route must already be an approved private structured model. The step limit
+is cumulative, includes every model decision and tool invocation, and must be
+between 1 and 16. The amount is an additional conservative per-goal ceiling
+in USD micros: a zero limit permits unpriced local routes only. The ledger
+counts each prior reservation (or the higher reported charge) even if actual
+usage was lower. It is a bound according to configured provider rates, not a
+guarantee of an external provider's invoice. Ordinary rolling call and spend
+limits still apply. When comparing priced routes, the worker gets a per-route
+affordability bit for a same-sized follow-up after the current reservation,
+without seeing the payer or amount. The actual later input is priced again.
+
+Each decision sees the original brief, earlier verified observations, typed
+methods compatible with an exact original input or observed result, and allowed
+next models/efforts. The original separate typed argument is not sent directly; a chosen tool may
+return it as an observation. It can
+choose a pure method, reconsider with another permitted model, answer, decline
+or ask for clarification. No action mutates global model preferences or grants.
+The model cannot supply a different tool input: the chosen source and method
+version are pinned and rechecked. A failed pure execution is evidence rather
+than permission to repeat the operation.
+
+A next model must be inside the same original payer, grant generations and
+call/spend ceilings. A new or changed grant cannot widen a running goal. Each
+step uses the existing goal lease, checkpoint and durable request/receipt
+keys. Restarting after a receipt does not rerun it; an uncertain provider result
+must be reconciled first. A changed tool or authorization holds the goal. A
+goal that asks for clarification or declines is held for the operator; create
+a new approved goal when the required input is known. Device-only authorization
+does not travel with an exported goal.
+
+This opt-in is independent of `--decide`, which still selects only the first
+step of an ordinary goal. It currently supports locally owned, tested,
+side-effect-free WebAssembly tools and private structured model grants. It
+does not add tool publication, shared or external tools, peer delegation,
+selected notebook context, the exact-delivery goal mode, or new permissions to the
+personal loop. A composite delivery can use multiple models, so it is tracked
+in the delivery/cost ledger but does not count as individual-model ranking
+evidence and cannot receive a personal independent evaluation. Independent agents can use Studio's existing signed SDK and
+their own decision policies. It changes neither the SDK nor the organization
+protocol.

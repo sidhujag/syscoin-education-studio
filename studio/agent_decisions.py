@@ -348,6 +348,11 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
         if not row:
             raise ValueError("No such personal objective.")
+        from . import agent_iterative
+        if agent_iterative.active(row):
+            if not scheduled:
+                raise ValueError("Use run to continue the iterative goal's approved allowance.")
+            return _Ordinary(goal, route, effort, ready_only=automatic)
         retry = agent_local.decision_retry(db, row)
         first = agent_local.initial_plan(db, row) or bool(retry)
         saved = agent_local.latest_decision(db, goal)

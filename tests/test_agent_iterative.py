@@ -1,0 +1,331 @@
+"""Bounded result-driven decisions, real isolated tools, offline receipts."""
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from studio import agent_inference as ai, agent_iterative, agent_models
+from studio.agent import Agent
+from tests.test_agent_tools import module
+from tests.test_agent_authoring import DOUBLE, CASES
+
+A, B = "llama:iterate-a", "llama:iterate-b"
+
+
+class Loops(TestCase):
+    def setUp(self):
+        for name in ("socket.socket.connect", "socket.getaddrinfo"):
+            self.enterContext(patch(name, side_effect=AssertionError("Offline only.")))
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "worker"
+        self.a = Agent.create(self.path, "Worker")
+        self.provider = self.enterContext(patch.object(agent_models, "complete"))
+        self.grant(A)
+        self.grant(B)
+
+    def grant(self, route, **kw):
+        with self.a.store(write=True) as db:
+            ai.grant(db, self.a.actor, **dict(dict(route=route, payer="own", calls=12, private=True), **kw))
+
+    def goal(self, *, steps=5, budget=0, **kw):
+        return self.a.goal("Compute the length and then double it.", text="Measure the provided value.",
+            loop=dict(route=A, effort="low", steps=steps, budget_micros=budget), **kw)
+
+    def response(self, action, text="Ready.", next="keep"):
+        return json.dumps(dict(action=action, text=text, next=next)), (30, 8)
+
+    def tools(self):
+        count = self.a.author(dict(name="count", purpose="Count a short ASCII value.",
+                contract=dict(input="string", output="integer"),
+                source=module("(i32.store8 (i32.const 32768) (i32.add (local.get 0) (i32.const 48))) (i32.const 1)"),
+                tests=[dict(input="a", output=1), dict(input="xx", output=2)]), objective="Length")
+        double = self.a.author(dict(name="double", purpose="Double one digit.", contract=dict(input="integer", output="integer"),
+                source=DOUBLE, tests=CASES), objective="Double")
+        self.assertTrue(count["ok"], count)
+        self.assertTrue(double["ok"], double)
+        return count, double
+
+    def test_result_changes_tool_and_model_on_restart(self):
+        self.tools()
+        self.a.remember("Unrelated private notebook entry.")
+        self.grant("llama:other-payer", payer="elsewhere")
+        self.grant("llama:higher-ceiling", calls=20)
+        goal = self.goal(args="abcd")
+        seen = []
+        def model(route,prompt,**kw):
+            body = json.loads(prompt)
+            options = kw["schema"]["properties"]["next"]["enum"]
+            self.assertNotIn("llama:other-payer/low", options)
+            self.assertNotIn("llama:higher-ceiling/low", options)
+            self.assertNotIn("Unrelated private notebook entry.", prompt)
+            self.assertNotIn("abcd", prompt)
+            seen.append((route, body["observations"]))
+            if len(seen)==1:
+                self.assertEqual(route,A)
+                choice = next(k for k,v in body["methods"].items() if v["name"]=="count" and v["source"]=="input")
+                return self.response(choice, next=B+"/low")
+            if len(seen)==2:
+                self.assertEqual(route,B)
+                self.assertEqual(body["observations"][0]["value"],4)
+                choice = next(k for k,v in body["methods"].items() if v["name"]=="double"
+                              and v["source"]==body["observations"][0]["source"])
+                return self.response(choice)
+            self.assertEqual(route,B)
+            self.assertEqual([v["value"] for v in body["observations"]],[4,8])
+            return self.response("answer", "8")
+        self.provider.side_effect = model
+        self.assertEqual(self.a.run(goal=goal, decide=True)["state"],"ready")
+        self.assertEqual(Agent(self.path).run(goal=goal,steps=1)["state"],"ready")
+        result = Agent(self.path).run(goal=goal,steps=8)
+        self.assertEqual((result["state"],result.get("text")),("completed","8"),result)
+        self.assertEqual(Agent(self.path).run(goal=goal),result)
+        self.assertEqual(self.provider.call_count,3)
+        with self.a.store() as db:
+            runs = list(db.execute("SELECT route,payer,scope FROM agent_model_runs"))
+            self.assertEqual([tuple(r) for r in runs],[(A,"own","private"),(B,"own","private"),(B,"own","private")])
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT count(DISTINCT root) FROM agent_model_steps WHERE goal=?", (goal,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_preferences WHERE objective!=''").fetchone()[0],0)
+            from studio import agent_outcomes, client_expenses
+            objective = client_expenses.objective_id("Compute the length and then double it.")
+            (_, attempt), = agent_outcomes.attempts(db, self.a.actor, objective)
+            self.assertTrue(attempt.delivered)
+            self.assertFalse(attempt.eligible)
+            self.assertEqual(len(attempt.costs),5)
+
+    def test_budget_and_terminal_step(self):
+        route = "openai:local-stub"
+        self.enterContext(patch.dict(os.environ, {"ITERATE_TEST_MODEL":"synthetic-private-key-12345"}))
+        self.grant(route, key_env="ITERATE_TEST_MODEL", input_rate=1000, output_rate=1000,
+                   budget_micros=100000, efforts=["low"])
+        goal = self.a.goal("Bounded test.", loop=dict(route=route, effort="low", steps=2, budget_micros=0))
+        result = self.a.run(goal=goal)
+        self.assertEqual(result["state"],"held",result)
+        self.provider.assert_not_called()
+
+    def test_aggregate_spend_reservation_holds_followup(self):
+        route = "openai:local-stub"
+        self.enterContext(patch.dict(os.environ, {"ITERATE_TEST_MODEL":"synthetic-private-key-12345"}))
+        self.grant(route,key_env="ITERATE_TEST_MODEL",input_rate=1000,output_rate=1000,
+                   budget_micros=100000,efforts=["low"])
+        goal = self.a.goal("Bounded aggregate test.", loop=dict(route=route,effort="low",steps=2,budget_micros=5000))
+        def choose(route_,prompt,**kw):
+            flags = json.loads(prompt)["goal_affordable_next"]
+            self.assertEqual(flags[route], 0)
+            self.assertEqual(flags[A], 1)
+            # Even ignoring the hint cannot overspend the goal.
+            return self.response("reconsider")
+        self.provider.side_effect = choose
+        self.assertEqual(self.a.run(goal=goal)["state"], "ready")
+        held = Agent(self.path).run(goal=goal)
+        self.assertEqual(held["state"],"held",held)
+        self.assertIn("spend allowance",held["reason"])
+        self.provider.assert_called_once()
+        with self.a.store() as db:
+            reserve, = db.execute("SELECT reserve FROM agent_model_runs").fetchone()
+            self.assertGreater(reserve,2500)
+            self.assertLessEqual(reserve,5000)
+
+    def test_lost_model_checkpoint_uses_exact_receipt(self):
+        goal = self.goal(steps=2)
+        self.provider.return_value = self.response("reconsider",next=B+"/low")
+        with patch.object(agent_iterative.Iterative, "_commit", side_effect=RuntimeError("simulated crash")):
+            with self.assertRaises(RuntimeError):
+                self.a.run(goal=goal)
+        self.assertEqual(self.provider.call_count,1)
+        self.assertEqual(Agent(self.path).run(goal=goal)["state"],"ready")
+        self.assertEqual(self.provider.call_count,1)
+        self.provider.return_value = self.response("answer","Done.")
+        self.assertEqual(Agent(self.path).run(goal=goal)["text"],"Done.")
+        self.assertEqual(self.provider.call_count,2)
+
+    def test_lost_tool_checkpoint_reuses_pure_receipt(self):
+        self.tools()
+        goal = self.goal(args="abc")
+        def choice(route,prompt,**kw):
+            selected = next(k for k,v in json.loads(prompt)["methods"].items() if v["name"]=="count")
+            return self.response(selected)
+        self.provider.side_effect = choice
+        self.assertEqual(self.a.run(goal=goal)["state"],"ready")
+        with patch.object(agent_iterative.Iterative, "_commit", side_effect=RuntimeError("simulated crash")):
+            with self.assertRaises(RuntimeError):
+                self.a.run(goal=goal)
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+        self.assertEqual(Agent(self.path).run(goal=goal)["state"],"ready")
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+        self.provider.assert_called_once()
+
+    def test_competing_worker_and_pause_recover_same_decision(self):
+        goal = self.goal(steps=2)
+        def interrupted(route,prompt,**kw):
+            self.assertEqual(Agent(self.path).run(goal=goal)["state"],"busy")
+            self.a.pause()
+            return self.response("reconsider",next=B+"/low")
+        self.provider.side_effect = interrupted
+        result = self.a.run(goal=goal)
+        self.assertEqual(result["state"],"interrupted",result)
+        self.a.resume()
+        self.assertEqual(self.a.run(goal=goal)["state"],"ready")
+        self.provider.assert_called_once()
+        self.provider.side_effect = None
+        self.provider.return_value = self.response("answer","Recovered.")
+        self.assertEqual(self.a.run(goal=goal)["text"],"Recovered.")
+        self.assertEqual(self.provider.call_count,2)
+
+    def test_unoffered_action_never_runs_a_tool(self):
+        self.tools()
+        goal = self.goal(args="abc")
+        self.provider.return_value = self.response("publish")
+        result = self.a.run(goal=goal)
+        self.assertEqual(result["state"],"failed",result)
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],0)
+        self.provider.assert_called_once()
+
+    def test_changed_tool_never_executes_saved_plan(self):
+        from studio import agent_tools
+        count, _ = self.tools()
+        goal = self.goal(args="abc")
+        def choice(route,prompt,**kw):
+            selected = next(k for k,v in json.loads(prompt)["methods"].items() if v["name"]=="count")
+            return self.response(selected)
+        self.provider.side_effect = choice
+        self.assertEqual(self.a.run(goal=goal)["state"],"ready")
+        with self.a.store(write=True) as db:
+            agent_tools.withdraw(db,self.a.actor,count["id"],count["version"],now=1,reason="Withdraw review.")
+        self.assertEqual(Agent(self.path).run(goal=goal)["state"],"held")
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],0)
+        self.provider.assert_called_once()
+
+    def test_total_steps_bound_and_no_repeated_answer(self):
+        goal = self.goal(steps=2)
+        def model(route,prompt,**kw):
+            options = kw["schema"]["properties"]["action"]["enum"]
+            if self.provider.call_count==1:
+                self.assertIn("reconsider",options)
+                return self.response("reconsider",next=B+"/low")
+            self.assertEqual(route,B)
+            self.assertNotIn("reconsider",options)
+            self.assertFalse(any(k.startswith("use:") for k in options))
+            return self.response("answer","Finished")
+        self.provider.side_effect = model
+        self.assertEqual(self.a.run(decide=True,steps=10)["text"],"Finished")
+        self.assertEqual(self.a.run(goal=goal,steps=10)["text"],"Finished")
+        self.assertEqual(self.provider.call_count,2)
+
+    def test_unknown_receipt_never_reissued(self):
+        goal = self.goal()
+        self.provider.side_effect = TimeoutError("offline")
+        first = self.a.run(goal=goal)
+        self.assertEqual(first["state"],"unknown",first)
+        self.assertEqual(Agent(self.path).run()["state"],"idle")
+        retry = Agent(self.path).run(goal=goal,decide=True)
+        self.assertEqual((retry["state"],retry["request_id"]),("unknown",first["request_id"]))
+        self.provider.assert_called_once()
+
+    def test_revoked_route_never_reselects_and_restore_drops_permission(self):
+        goal = self.goal()
+        self.provider.return_value = self.response("reconsider",next=B+"/low")
+        self.assertEqual(self.a.run(goal=goal)["state"],"ready")
+        self.grant(B)  # Replacement grant has a fresh generation.
+        self.assertEqual(Agent(self.path).run(goal=goal)["state"],"held")
+        self.provider.assert_called_once()
+        archive = self.path.parent / "archive.json"
+        self.a.export(archive)
+        restored = Agent.restore(self.path.parent / "restored", archive)
+        self.assertEqual(restored.run(goal=goal)["state"],"held")
+        self.provider.assert_called_once()
+
+    def test_independent_grading_is_not_available_for_composite_goals(self):
+        goal = self.goal(steps=1)
+        for worker in (self.a, Agent(self.path)):
+            with self.assertRaisesRegex(ValueError,"composite iterative goal"):
+                worker.evaluate(goal, reviewer="independent", check_id="check", expected="Done.")
+        self.provider.assert_not_called()
+        self.provider.return_value = self.response("answer","Done.")
+        self.assertEqual(self.a.run(goal=goal)["state"],"completed")
+        archive = self.path.parent / "completed-loop.json"
+        self.a.export(archive)
+        restored = Agent.restore(self.path.parent / "completed-restore",archive)
+        with self.assertRaisesRegex(ValueError,"composite iterative goal"):
+            restored.evaluate(goal,reviewer="independent",check_id="check",expected="Done.")
+        with restored.store() as db:
+            from studio import agent_outcomes, client_expenses
+            objective = client_expenses.objective_id("Compute the length and then double it.")
+            (_, attempt), = agent_outcomes.attempts(db, restored.actor, objective)
+            self.assertTrue(attempt.delivered)
+            self.assertFalse(attempt.eligible)
+
+    def test_mode_cannot_widen_context(self):
+        for options in (dict(context="minimal"), dict(memories=[self.a.remember("Only selected")]),
+                        dict(exact=True),dict(shared=True),dict(local_only=True),dict(tool="auto")):
+            with self.assertRaises(ValueError):
+                self.goal(**options)
+        self.provider.assert_not_called()
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use an isolated loopback PostgreSQL server")
+class EncryptedLoop(TestCase):
+    def test_composite_tool_receipt_survives_new_encrypted_worker(self):
+        from tests.pg_fixture import pg_pool
+        from studio.agent_postgres import Postgres
+        from studio.pg_store import Pool
+        from tests.test_agent_tools import copy_tool
+
+        pool = self.enterContext(pg_pool())
+        with pool.connection() as pg:
+            schema = pg.execute("SELECT current_schema()").fetchone()[0]
+        key = os.urandom(32)
+
+        def reopen():
+            # A different pool and worker share only the encrypted slot.
+            other = Pool(os.environ["STUDIO_TEST_PG_URL"], schema=schema)
+            self.addCleanup(other.close)
+            return Agent(Postgres(other, "loop", key))
+
+        a = Agent.create(Postgres(pool, "loop", key), "Builder")
+        with a.store(write=True) as db:
+            for route in (A, B):
+                ai.grant(db, a.actor, route=route, payer="own", calls=8, private=True)
+        echo = a.author(dict(copy_tool(), tests=[dict(input="first",output="first"),
+                  dict(input="second",output="second")]), objective="Echo")
+        self.assertTrue(echo["ok"],echo)
+        goal = a.goal("Process supplied text.", args="hello observed",
+                      loop=dict(route=A, effort="low", steps=3, budget_micros=0))
+
+        calls = []
+        def infer(route, prompt, **kw):
+            payload = json.loads(prompt)
+            calls.append(route)
+            if route == A:
+                self.assertNotIn("hello observed", prompt)
+                action = next(k for k,v in payload["methods"].items() if v["name"]=="echo")
+                decision = dict(action=action,text="Use the measured value.",next=B+"/low")
+            else:
+                self.assertEqual(payload["observations"][0]["value"],"hello observed")
+                decision = dict(action="answer",text=payload["observations"][0]["value"],next="keep")
+            return json.dumps(decision), (30,8)
+
+        with patch.object(agent_models,"complete",side_effect=infer) as provider:
+            # Model receipt survives worker loss, even before its checkpoint.
+            with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Worker lost.")):
+                with self.assertRaises(RuntimeError):
+                    a.run(goal=goal)
+            self.assertEqual(reopen().run(goal=goal)["state"],"ready")
+            self.assertEqual(provider.call_count,1)
+            # Pure tool receipt also survives worker loss without rerunning.
+            with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Worker lost.")):
+                with self.assertRaises(RuntimeError):
+                    reopen().run(goal=goal)
+            self.assertEqual(reopen().run(goal=goal)["state"],"ready")
+            done = reopen().run(goal=goal)
+            self.assertEqual((done["state"],done["text"]),("completed","hello observed"))
+            self.assertEqual(reopen().run(goal=goal),done)
+            self.assertEqual(calls,[A,B])
+            with reopen().store() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],2)

@@ -87,6 +87,8 @@ def _parser():
     goal.add_argument("--examples", type=Path, help="Learn or reuse a private text tool from 2–5 JSON pairs")
     goal.add_argument("--args", type=json.loads, help="Typed JSON input, defaults to model-selected text")
     goal.add_argument("--selection", type=json.loads, help="A JSON source reference from studio.source_ref.locate")
+    goal.add_argument("--loop", type=json.loads,
+                      help='Opt-in result-driven local goal: {"route": "...", "effort": "", "steps": 5, "budget_micros": 0}')
     run = commands.add_parser("run", help="Continue a goal through the next checkpoint")
     run.add_argument("--goal", default="", help="Goal ID, by default the oldest ready goal")
     run.add_argument("--decide", action="store_true",
@@ -219,7 +221,7 @@ def _dispatch(factory, a):
         return {"goal": agent.goal(a.objective, text=_read(a.input) if a.input else a.text,
                                    tool=a.tool, args=a.args, memories=a.memory, context=a.context, selection=a.selection,
                                    examples=json.loads(_read(a.examples)) if a.examples else None,
-                                   local_only=a.local_only)}
+                                   local_only=a.local_only, loop=a.loop)}
     if command == "reply-policy":
         return agent.reply_policy(a.goal, recover=a.policy == "once")
     if command == "run":

@@ -610,7 +610,8 @@ def message_bound(db, actor, now, prompt, offer, frame):
     return _bound(prompt, instructions, schema)
 
 
-def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, output_limit):
+def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, output_limit, *,
+              goal_allowance=None):
     """Expose an affordability bit, never a payer label, grant, ceiling or account balance."""
     offered = {r for r, _ in choices.preferences.values()}
     offered_routes = {r["route"]: r for r in discover(db, actor) if r["route"] in offered}
@@ -622,6 +623,14 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
         return prompt, instructions
     body = json.loads(prompt)
     body["affordable_now"] = flags = {r: 0 for r in offered_routes}
+    after = None
+    if goal_allowance is not None:
+        current, remaining = goal_allowance
+        if current in offered_routes:
+            after = body["goal_affordable_next"] = dict(flags)
+            instructions += (" For an iterative goal, prefer a next route with goal_affordable_next=1 "
+                             "(a same-sized request fits its total remaining allowance after this reservation; "
+                             "the actual next request is checked separately).")
     # Compare the prices of available methods without disclosing an account,
     # the owner's budget or their negotiated rates to the model.
     if any(pools.separate(pin) and r in offered_routes for r, pin in db.execute(
@@ -650,6 +659,9 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
     for name, option in offered_routes.items():
         allowance = _allowance(option, windows[option["payer"]], bound, output_limit)
         flags[name] = int(allowance["affordable"])
+        if after is not None:
+            after[name] = int(remaining >= _price(offered_routes[current],bound,output_limit)
+                              + allowance["reserve_micros"])
     return _json(body), instructions
 
 
@@ -760,8 +772,15 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             # shared channel answers, tool inputs and the saved user prompt.
             instructions, private_totals = _guidance(db, actor, now, instructions)
         if personal is not None and personal.preferences:
+            goal_allowance = None
+            if goal:
+                from . import agent_iterative
+                if isinstance(personal, agent_iterative.Choice):
+                    remaining = agent_iterative.remaining(db, actor, goal)
+                    if remaining is not None:
+                        goal_allowance = route, remaining
             prompt, instructions = _forecast(db, actor, prompt, instructions, schema, personal,
-                                               objective, now, output_limit)
+                                               objective, now, output_limit, goal_allowance=goal_allowance)
             if len(prompt.encode()) > 64000:
                 return _hold(route, "Shorten the decision brief or run this goal directly.")
             if replan:
@@ -809,6 +828,13 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             return _hold(target, "Check the approved provider settings.")
         grammar = personal.grammar(prompt, schema) if personal and target.startswith("llama:") else None
         reserve = decision["reserve_micros"]
+        if goal:
+            from . import agent_iterative
+            if (agent_iterative.policy(db, goal) is not None or agent_iterative.active(
+                    db.execute("SELECT phase FROM goals WHERE id=?", (goal,)).fetchone())) and (
+                    not isinstance(personal, agent_iterative.Choice)
+                    or not agent_iterative.admissible(db, actor, goal, decision, reserve)):
+                return _hold(target, "The iterative goal's original route or total spend allowance is exhausted.")
         sponsored = getattr(store, "_sponsored", None)
         def authorized(tx):
             if sponsored is not None and not sponsored(tx, row):

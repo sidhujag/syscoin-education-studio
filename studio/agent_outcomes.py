@@ -52,7 +52,9 @@ def tool_costs(db, actor, goal):
 def bind(db, actor, goal, task, ref):
     """A summary belongs to its planner. An explicit retry starts a fresh attempt."""
     install(db)
-    root = (task == "summarize" and _root(db, actor, goal)) or ref
+    from . import agent_iterative
+    continuation = task == "decision" and agent_iterative.policy(db, goal) is not None
+    root = ((task == "summarize" or continuation) and _root(db, actor, goal)) or ref
     db.execute("INSERT INTO agent_model_steps VALUES(?,?,?,?,?)", (actor, ref, goal, task, root))
     db.execute("""UPDATE agent_model_steps SET root=? WHERE actor=? AND goal=? AND root=''""",
                (root, actor, goal))
@@ -74,12 +76,15 @@ def evaluate(db, actor, *, goal, reviewer, check_id, expected):
     """Trusted application only. Pin the independent answer before a fresh worker run."""
     from .agent_local import decision_key, _step
     from .agent_store import digest, identifier
+    from . import agent_iterative
     install(db)
     person = db.execute("SELECT identity,actor FROM person").fetchone()
     row = db.execute("SELECT * FROM goals WHERE id=?", (identifier(goal),)).fetchone()
     if (not person or person["actor"] != actor or identifier(reviewer) in (actor, person["identity"])
             or not isinstance(expected, str) or not expected.strip() or not row):
         raise ValueError("Use a fresh personal goal and an independent reviewer.")
+    if agent_iterative.iterative_goal(db, row):
+        raise ValueError("A composite iterative goal does not support individual-model evaluation.")
     trial = db.execute("""SELECT c.check_id,c.reviewer,c.expected,c.withdrawn FROM agent_model_trials t
         JOIN agent_model_checks c USING(actor,check_id) WHERE t.actor=? AND t.goal=?""", (actor, goal)).fetchone()
     claim = (identifier(check_id), reviewer, digest(expected.strip()), 0)
@@ -229,6 +234,12 @@ def _worker(db, actor, row, now):
         AND s.usage_ref=json_extract(c.receipt,'$.usage_ref')
         WHERE c.goal=? AND c.step=? AND s.actor=? AND s.root=?""",
         (goal, result["step"] - 1, actor, root)).fetchone())
+    from . import agent_iterative
+    if agent_iterative.iterative_goal(db, result):
+        # This is a composite delivery, potentially mixing several models.
+        # Preserve the delivery/cost ledger without attributing its outcome
+        # to the first model or treating it as comparable grading evidence.
+        return attempt
     discarded = any(_discarded(db, actor, result, c["usage_ref"], c["reason"]) for c in charges)
     # A queued question leaves the goal waiting for another participant.
     # Match its exact decision so any earlier failed step still counts.

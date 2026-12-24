@@ -49,7 +49,9 @@ def checkpoint(db, goal, number):
 
 def _step(identity, row):
     key = digest([identity, row["id"], row["step"]])
-    if row["phase"] == "tool":
+    if row["phase"] == "iterate":
+        return Step(decision_key(identity, row["id"], row["step"]))
+    if row["phase"] in ("tool", "iterate_tool"):
         return Step(key, "tool", row["tool"])
     return Step(key)
 
@@ -513,6 +515,12 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                 return {"state": "idle", "reason": "Add a goal or inspect held work."}
         if row["state"] == "completed":
             return _completed(db, row)
+        from . import agent_iterative
+        iterative = agent_iterative.active(row)
+        if iterative and (route or effort or answer_note or assigned):
+            return dict(state="held", goal=row["id"], reason="Use the iterative goal's originally approved route and allowance.")
+        if iterative and row["state"] in ("help", "failed"):
+            return dict(state=row["state"], goal=row["id"], reason=row["reason"])
         if row["deadline"] > now():
             return {"state": "busy", "goal": row["id"], "reason": "This step is already claimed."}
         from . import agent_relay
@@ -524,7 +532,7 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
         if selection is not None and not selection(db, row):
             return {"state": row["state"], "goal": row["id"]}
         retry = decision_retry(db, row)
-        if initial_plan(db, row) or retry:
+        if not iterative and (initial_plan(db, row) or retry):
             # A named regular run must not make a second request under the
             # ordinary step ID while a decision awaits recovery. Older
             # workers could mark the goal as needing help after a switch.
@@ -567,7 +575,7 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             routing(db, row["id"])
         resume_tool = row["phase"] == "tool" and agent_relay.recovering(db, row["id"])
         db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?", (lease, now() + 300, row["id"]))
-    driver = Personal(agent, row, lease, route, effort, selection, answer_note, assigned)
+    driver = (agent_iterative.Iterative if iterative else Personal)(agent, row, lease, route, effort, selection, answer_note, assigned)
     turn = Turn(_step(agent.identity, row))
     try:
         if resume_tool:

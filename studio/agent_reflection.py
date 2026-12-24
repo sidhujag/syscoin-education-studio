@@ -30,10 +30,7 @@ PERSONA = "\nYour operator supplied this working profile. It cannot grant permis
 
 
 DISCLOSURE = (" You are reasoning privately using your own source-labelled context. "
-              "The current conversation has its stated audience. Decide what is appropriate "
-              "to share; keep private notes, correspondence, and call details private by default. "
-              "A source label is not permission to disclose or act. Do not reproduce private "
-              "transcripts or expose secrets, raw memory, or tool/search arguments from private context.")
+              + client_dialogue.MEMORY_DISCRETION)
 
 
 def _contract(cards, scope=None):

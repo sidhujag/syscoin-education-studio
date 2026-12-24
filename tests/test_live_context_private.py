@@ -3,7 +3,7 @@ import os
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
-from studio import agent_call_memory,agent_inference,agent_arrival,agent_messages,agent_live,agent_model_pool
+from studio import agent_call_memory,agent_inference,agent_arrival,agent_messages,agent_live,agent_model_pool,client_dialogue
 from tests import test_reference_events as fixture, test_agent_operator_accounts as accounts
 from tests.test_agent_live import TERMS
 
@@ -37,6 +37,7 @@ class Context(TestCase):
         context=agent_call_memory.live_context(self.grant,"Atlas")
         self.assertIn("Group source Atlas readiness.",context)
         self.assertIn("Owner source Walnut decision.",context) # ordinary signed stream
+        self.assertIn(client_dialogue.MEMORY_DISCRETION,context)
         self.assertIn('"audience":"group"',context)
         seen={}
         self.assertIn("Owner source Walnut decision.",agent_call_memory.live_context(self.grant,"",seen))
@@ -91,6 +92,7 @@ class Context(TestCase):
                 caption("session.input_transcript.delta","hint",0,0,"Not received speech")],now=now,keys=())
             view,pin=agent_call_memory.active_context(db,self.agent.actor,self.route,now)
             self.assertIn("Real received input",view)
+            self.assertIn(client_dialogue.MEMORY_DISCRETION,view)
             self.assertNotIn("Unconfirmed answer",view)
             self.assertNotIn("Not received speech",view)
             agent_call_memory.remember(db,record,session,[caption("session.input_transcript.delta","next",10,20,"New fragment")],now=now,keys=())

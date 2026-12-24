@@ -256,7 +256,7 @@ class ActorAudio(IsolatedAsyncioTestCase):
         # tentative until the native terminal receipt, never public context.
         self.owner("What did you hear about Birch just now and how does Maple relate?")
         self.catch()
-        from studio import agent_arrival_mail
+        from studio import agent_arrival_mail,client_dialogue
         from tests.test_agent_memory_mail import offer
         route=self.live_fixture.cfg.live_route
         self.agent.prefer(route)
@@ -271,6 +271,7 @@ class ActorAudio(IsolatedAsyncioTestCase):
             self.assertIn("Maple previous review direction.",visible)
             self.assertNotIn(CONTEXT_ECHO,visible)
             self.assertIn("source",visible)
+            self.assertIn(client_dialogue.MEMORY_DISCRETION,visible)
             fields=(kw.get("schema") or {}).get("properties",{})
             self.assertNotIn("reflection",fields) # incomplete speech cannot be a durable lesson
             if fields:

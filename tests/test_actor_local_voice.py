@@ -103,12 +103,19 @@ class ActorLocalCalls(TestCase):
             self.assertTrue(self.consent(i,worker=True)["enabled"])
         barrier=threading.Barrier(5,timeout=10)
         opened=[]
-        def ring(key,profile,offer):
+        def ring(key,profile,offer,*,worker_turn):
             self.assertEqual(key.route,paired.WORKER)
             i=self.members.index(key.actor)
             self.assertEqual(profile["model"],"anam")
             self.assertEqual(profile["audio"]["output"]["voice"],cloud_voice.client_live.media_id(self.media[key.actor]))
-            opened.append(key.actor)
+            data,_,browser=inputs[i]
+            self.assertEqual(worker_turn["ticket"],data["ticket"])
+            self.assertEqual(worker_turn["relay"],browser["relay"])
+            self.assertEqual(worker_turn["expires"],int(browser["ice"]["username"].split(":")[0]))
+            self.assertNotEqual(worker_turn["ice"]["username"],browser["ice"]["username"])
+            self.assertNotEqual(worker_turn["ice"]["credential"],browser["ice"]["credential"])
+            self.assertNotIn(self.relay_config()["secret"],str(worker_turn))
+            opened.append((key.actor,worker_turn["ice"]["username"],worker_turn["ice"]["credential"]))
             barrier.wait()
             return SimpleNamespace(session=SimpleNamespace(id=f"session-{i}"),
                                    transport=SimpleNamespace(type="webrtc",sdp=self.sdp()))
@@ -120,10 +127,15 @@ class ActorLocalCalls(TestCase):
                 replies=list(pool.map(lambda item:cloud_voice.start(self.service,item[0],**item[1]),inputs))
             self.assertEqual(len(replies),5)
             self.assertTrue(all(reply["private_transcript"] for reply in replies))
+            for actor,username,credential in opened:
+                self.assertNotIn(username,str(replies))
+                self.assertNotIn(credential,str(replies))
             with self.assertRaises(org_store.Conflict):
                 self.prepared(0,suffix="_second")
             direct.assert_not_called()
-        self.assertEqual(set(opened),set(self.members))
+        self.assertEqual({actor for actor,_,_ in opened},set(self.members))
+        self.assertEqual(len({username for _,username,_ in opened}),5)
+        self.assertEqual(len({credential for _,_,credential in opened}),5)
         self.service.vault.for_sector.assert_not_called()
         with self.team.db() as db:
             self.assertEqual(dict(db.execute("SELECT actor,remote FROM org_calls WHERE status='live'")),
@@ -300,3 +312,44 @@ class ActorLocalCalls(TestCase):
                 self.assertIsNone(org_appearance.persona(db,self.members[0]))
             config,_=cloud_voice.reserve(self.service,self.members[0],self.data(0)["ticket"])
             self.assertNotEqual(config["model"],"anam")
+
+    def test_worker_turn_requires_consumed_current_exact_opening_without_new_authority(self):
+        with patch.dict(os.environ,STUDIO_TURN=json.dumps(self.relay_config())), \
+                patch.object(paired,"private") as ring,patch.object(cloud_voice,"sdk") as direct:
+            data,auth,browser=self.prepared(0)
+            relay=client_turn.Relay.read(browser["relay"])
+            def issue(actor=data["member"],ticket=data["ticket"],proof=data["relay"],**change):
+                return cloud_ice.worker_grant(self.service,actor,ticket,proof,
+                        change.get("session_end",auth["session_end"]),change.get("scope",auth["session_scope"]),relay)
+            with self.assertRaises((ValueError,org_store.Conflict)):
+                issue()
+            transport=(data["relay"],auth["session_end"],auth["session_scope"],relay)
+            cloud_voice.reserve(self.service,data["member"],data["ticket"],transport=transport)
+            worker=issue()
+            self.assertEqual(worker,issue())
+            self.assertNotEqual(worker["ice"]["username"],browser["ice"]["username"])
+            for args in (dict(actor=self.members[1]),dict(ticket=data["ticket"]+"_other"),
+                         dict(proof="0"*64),dict(scope="c"*64)):
+                with self.assertRaises((ValueError,org_store.Conflict)):
+                    issue(**args)
+            # Minting is read-only and cannot repeat admission or change the
+            # original exact call horizon.
+            with self.team.db() as db:
+                row=db.execute("SELECT * FROM org_turn_preparation WHERE ticket=?",(data["ticket"],)).fetchone()
+                self.assertEqual(row["used"],1)
+                self.assertNotIn(worker["ice"]["credential"],str(dict(row)))
+            key=cloud_voice.credential(self.service,data["ticket"])
+            cloud_voice.preflight(self.service,data["ticket"],admitted=True,expected=key)
+            with self.assertRaises((ValueError,org_store.Conflict)):
+                issue()
+            cloud_voice.end(self.service,data["ticket"],failed=True)
+            self.team.now+=cloud_ice._ALLOCATION+1
+            second,second_auth,second_browser=self.prepared(0,suffix="_next")
+            second_relay=client_turn.Relay.read(second_browser["relay"])
+            transport=(second["relay"],second_auth["session_end"],second_auth["session_scope"],second_relay)
+            cloud_voice.reserve(self.service,second["member"],second["ticket"],transport=transport)
+            next_worker=cloud_ice.worker_grant(self.service,second["member"],second["ticket"],*transport)
+            self.assertEqual(worker["ice"]["username"].split(":",1)[1],next_worker["ice"]["username"].split(":",1)[1])
+            self.assertNotEqual(worker["ice"]["credential"],next_worker["ice"]["credential"])
+            self.assertNotEqual(worker["ice"]["username"],next_worker["ice"]["username"])
+            direct.assert_not_called();ring.assert_not_called()

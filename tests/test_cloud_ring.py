@@ -195,6 +195,19 @@ class Handoff(IsolatedAsyncioTestCase):
             listener.cancel()
             await asyncio.gather(listener, return_exceptions=True)
 
+    async def test_worker_transport_only_crosses_exact_encrypted_claim(self):
+        transport=dict(ticket=TICKET,relay={"ip":"8.8.8.8"},
+                       ice=dict(username="opaque-worker-user",credential="opaque-worker-password"),expires=1800000200)
+        task=self.launch(ring.request(self.identity,self.profile,OFFER,worker_turn=transport))
+        await asyncio.wait_for(self.pool.queued.wait(),2)
+        self.assertNotIn("opaque-worker-user",repr((self.pool.row(),self.pool.hints)))
+        self.assertNotIn("opaque-worker-password",repr((self.pool.row(),self.pool.hints)))
+        self.listen()
+        result=await task
+        self.server.assert_awaited_once_with(self.identity,self.profile,OFFER,worker_turn=transport)
+        self.assertNotIn("opaque-worker-password",repr(result))
+        self.retired()
+
     async def test_encrypted_pending_then_two_sockets_and_duplicate_request(self):
         task = await self.ready()
         self.assertEqual(self.pool.row()[3],"waiting")

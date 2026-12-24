@@ -8,7 +8,6 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 from fractions import Fraction
 import json
-import os
 import time
 
 from . import agent_anam, client_live, client_turn
@@ -34,9 +33,11 @@ def _track(kind, limit):
     return Output()
 
 
-def _ice():
+def _ice(transport=None):
     from aiortc import RTCConfiguration, RTCIceServer, RTCIceTransportPolicy, RTCBundlePolicy
-    relay,ice=client_turn.worker_config(os.environ.get("ANAM_TURN"))
+    if transport is None:
+        raise ValueError("Missing authorized private-call transport.")
+    relay,ice=transport
     return relay,RTCConfiguration(iceServers=[RTCIceServer(**ice)],
         iceTransportPolicy=RTCIceTransportPolicy.RELAY,bundlePolicy=RTCBundlePolicy.MAX_BUNDLE)
 
@@ -51,8 +52,8 @@ def _transports(pc):
 
 
 class Peer:
-    def __init__(self):
-        self.pc=self._connection()
+    def __init__(self, transport=None):
+        self.pc=self._connection(transport) if transport is not None else self._connection()
         self.sound, self.picture = _track("audio", 10), _track("video", 1)
         self.channel = self.source = None
         self.stopped, self.connected = asyncio.Event(), asyncio.Event()
@@ -60,9 +61,9 @@ class Peer:
         self.sharing = False
         self.frame = self.last = None
 
-    def _connection(self):
+    def _connection(self, transport=None):
         from aiortc import RTCPeerConnection
-        self.relay,config=_ice()
+        self.relay,config=_ice(transport) if transport is not None else _ice()
         return RTCPeerConnection(config)
 
     def _remote(self,offer):
@@ -227,8 +228,8 @@ class Peer:
 
 
 @asynccontextmanager
-async def answer(offer):
-    peer = Peer()
+async def answer(offer, *, transport=None):
+    peer = Peer(transport) if transport is not None else Peer()
     try:
         async with asyncio.timeout(7):
             sdp = await peer.prepare(offer)

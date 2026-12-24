@@ -48,7 +48,8 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.commands, self.events = asyncio.Queue(), asyncio.Queue()
         self.member = member
 
-    async def open(self, offer=None, *, change=False, lost=False, performance=None):
+    async def open(self, offer=None, *, change=False, lost=False, performance=None, make_turn=None,
+                   altered=None):
         shared = offer is None
         with self.worker.f.db() as db:
             config = cloud_voice.setup(db, org_store.member(db,self.member), self.worker.now,
@@ -57,15 +58,25 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             config["performance"]=performance
         call_media.offer(config,camera=True,worker=True)
         packet = dict(type="session.start" if shared else "private",session=config)
+        from secrets import token_hex
+        ticket=token_hex(18)
         if offer:
             packet["sdp"] = offer
-        record=self.worker.record(channel="Meet" if shared else "Studio call",content=agent_store.digest(packet))
+            from tests.test_client_turn import DATA
+            expiry=int(time.time())+120
+            turn=dict(ticket=ticket,relay=DATA,ice=dict(urls=DATA["urls"],
+                username=f"{expiry}:studio:"+"a"*32,credential="a"*27+"="),expires=expiry)
+            if make_turn is not None:
+                turn=make_turn(turn)
+            if turn is not None:
+                packet["turn"]=turn
+        record=self.worker.record(channel="Meet" if shared else "Studio call",ticket=ticket,content=agent_store.digest(packet))
         self.grant=agent_live.reserve(self.worker.f.fleet,self.worker.cfg,record,packet=packet)
         if change:
             # A changed sealed renderer binding must invalidate the signed
             # call, even if the old public pair is still shown in Studio.
             agent_anam_account.configure(self.worker.agent,"renderer","test-org",value="synthetic-replacement-anam-key",replace=True,media=MEDIA)
-        await self.commands.put(packet)
+        await self.commands.put(altered(packet) if altered is not None else packet)
 
         async def send(data):
             if data["type"] in ("dispatch","background"):
@@ -224,7 +235,8 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         from tests.anam_local import local_camera_peer
         self.enterContext(local_camera_peer(patch))
         self.enterContext(patch("aioice.ice.get_host_addresses",return_value=["127.0.0.1"]))
-        self.enterContext(patch.dict(os.environ, ANAM_TURN=""))
+        from tests.test_client_turn import DATA
+        self.enterContext(patch.dict(os.environ, ANAM_TURN=json.dumps(DATA)))
         browser = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.addAsyncCleanup(browser.close)
         events, channel = asyncio.Queue(), browser.createDataChannel("oai-events")
@@ -245,3 +257,54 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await events.get())["type"],"session.closed")
             await browser.close()
             await self.ledger()
+
+    async def test_private_rejects_missing_expired_wrong_or_altered_signed_turn_before_provider(self):
+        from studio import agent_camera, client_turn
+        from tests.test_client_turn import DATA, RAW
+        offer=client_turn.sanitize(RAW,client_turn.Relay.read(DATA))[0]
+        with patch.dict(os.environ,ANAM_TURN=json.dumps(DATA)), \
+                patch.object(agent_camera,"answer") as camera,patch.object(agent_anam,"connect") as connect:
+            for change in (lambda g:None,lambda g:dict(g,ticket="wrong"),
+                           lambda g:dict(g,expires=int(time.time())-1),
+                           lambda g:dict(g,relay=dict(DATA,last=50014)),
+                           lambda g:dict(g,ice=dict(g["ice"],credential=""))):
+                result=await self.open(offer,make_turn=change)
+                self.assertEqual(result,dict(type="error",status="refused"))
+                await self.pump
+            # A stale or substituted packet cannot reuse the original signed
+            # receipt even if the replacement's transport fields look valid.
+            def alter(packet):
+                turn=packet["turn"]
+                return dict(packet,turn=dict(turn,ice=dict(turn["ice"],
+                    username=turn["ice"]["username"][:-1]+"b")))
+            self.assertEqual(await self.open(offer,altered=alter),dict(type="error",status="refused"))
+            await self.pump
+            with patch.dict(os.environ,ANAM_TURN=json.dumps(dict(DATA,username="old",credential="old"))):
+                self.assertEqual(await self.open(offer),dict(type="error",status="refused"))
+                await self.pump
+            camera.assert_not_called();connect.assert_not_called()
+        self.peer.client.connect_async.assert_not_awaited()
+        self.assertFalse(self.worker.rows("agent_model_runs"))
+        self.assertTrue(all(row["state"]=="refused" for row in self.worker.rows()))
+
+    async def test_private_turn_expiry_during_gather_refuses_before_provider(self):
+        from studio import agent_camera, client_turn
+        from tests.test_client_turn import DATA, RAW
+        offer=client_turn.sanitize(RAW,client_turn.Relay.read(DATA))[0]
+        from types import SimpleNamespace
+        clock=[int(time.time())]
+        @asynccontextmanager
+        async def delayed(offer,*,transport=None):
+            relay,ice=transport
+            self.assertEqual(relay.public(),DATA)
+            self.assertNotIn("static",str(ice))
+            clock[0]+=121
+            yield object(),offer
+        with patch.dict(os.environ,ANAM_TURN=json.dumps(DATA)),patch.object(agent_camera,"answer",delayed), \
+                patch.object(client_turn,"time",SimpleNamespace(time=lambda:clock[0])), \
+                patch.object(agent_anam,"connect") as connect:
+            self.assertEqual(await self.open(offer),dict(type="error",status="refused"))
+            await self.pump
+            connect.assert_not_called()
+        self.peer.client.connect_async.assert_not_awaited()
+        self.assertFalse(self.worker.rows("agent_model_runs"))

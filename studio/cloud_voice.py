@@ -580,9 +580,11 @@ def start(service,data,*,session_end=None,session_scope=None):
                 call_media.offer(config,camera=bool(motion),worker=worker)
         with nullcontext() if operator else sdk(key) as client:
             if operator:
+                worker_turn=cloud_ice.worker_grant(service,data["member"],ticket,*transport) if transport else None
                 preflight(service,ticket,admitted=True,expected=key)
                 creating=True
-                reply=cloud_operator_live.private(key,config,sdp)
+                reply=cloud_operator_live.private(key,config,sdp,worker_turn=worker_turn) if transport else (
+                    cloud_operator_live.private(key,config,sdp))
             else:
                 preflight(service,ticket,admitted=True)
                 creating=True

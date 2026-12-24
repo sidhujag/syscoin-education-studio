@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from ipaddress import IPv4Address
 import json
 import re
+import time
 
 _ERROR = "Check the approved private-call media relay."
 
@@ -48,14 +49,6 @@ class Relay:
     def address(self,ip,port):
         return ip==self.ip and type(port) is int and self.first<=port<=self.last
 
-    def worker(self,raw):
-        if not isinstance(raw,dict) or set(raw)!={"username","credential",*self.public()}:
-            raise ValueError(_ERROR)
-        # aiortc uses one TURN transport per gatherer. The browser's URL
-        # list is not a worker retry strategy; the operator selects one
-        # working local control transport independently, before any call.
-        _require(isinstance(raw["urls"],str) and Relay.read({k:raw[k] for k in self.public()})==self)
-        return credentials(raw)
 
 
 def credentials(data):
@@ -64,11 +57,32 @@ def credentials(data):
     return dict(urls=data["urls"],username=data["username"],credential=data["credential"])
 
 
-def worker_config(raw):
+def grant_current(grant, *, now=None):
+    now=int(time.time()) if now is None else now
+    _require(type(grant.get("expires")) is int and now<grant["expires"]<=now+300)
+
+
+def worker_config(raw, *, grant=None, ticket=None, now=None):
     value=json.loads(raw or "{}")
-    _require(isinstance(value,dict) and set(value)=={"urls","ip","first","last","username","credential"})
-    relay=Relay.read({k:value[k] for k in ("urls","ip","first","last")})
-    return relay,relay.worker(value)
+    fields={"urls","ip","first","last"}
+    _require(isinstance(value,dict) and set(value)==fields)
+    relay=Relay.read(value)
+    # Only the signed per-call grant authorizes credentials. A malformed or
+    # expired grant cannot alter the local relay pin or use a static fallback.
+    _require(isinstance(grant,dict) and set(grant)=={"ticket","relay","ice","expires"}
+             and isinstance(ticket,str) and grant["ticket"]==ticket)
+    grant_current(grant,now=now)
+    remote=Relay.read(grant["relay"])
+    allowed=(remote.urls,) if isinstance(remote.urls,str) else remote.urls
+    _require(isinstance(relay.urls,str) and relay.urls in allowed and
+             (relay.ip,relay.first,relay.last)==(remote.ip,remote.first,remote.last))
+    raw_ice=grant["ice"]
+    _require(isinstance(raw_ice,dict) and set(raw_ice)=={"urls","username","credential"}
+             and raw_ice["urls"]==remote.public()["urls"])
+    ice=credentials(raw_ice)
+    _require(re.fullmatch(str(grant["expires"])+r":studio:[a-f0-9]{32}",ice["username"])
+             and re.fullmatch(r"[A-Za-z0-9+/]{27}=",ice["credential"]))
+    return relay,dict(ice,urls=relay.urls)
 
 
 def candidate(line,relay):

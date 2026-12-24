@@ -139,7 +139,7 @@ def local_camera_peer(mp):
     from aiortc import RTCPeerConnection, RTCConfiguration
     from studio import agent_camera
     class LoopbackPeer(agent_camera.Peer):
-        def _connection(self):
+        def _connection(self,transport=None):
             return RTCPeerConnection(RTCConfiguration(iceServers=[]))
         def _remote(self,offer):
             return "\r\n".join(line for line in offer.splitlines()

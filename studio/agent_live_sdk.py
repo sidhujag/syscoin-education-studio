@@ -82,7 +82,11 @@ def _tools(tools,meet):
 def _profile(grant,packet,meet):
     """Validate Studio's display and task envelope. The worker chooses both actual models."""
     _bounded(packet,_keys(grant),256*1024)
-    _require(set(packet)==({"type","session"} if meet else {"type","session","sdp"}))
+    fields={"type","session"} if meet else {"type","session","sdp"}
+    if not meet and getattr(grant,"media",None):
+        fields.add("turn")
+        _require(isinstance(packet.get("turn"),dict) and agent_store.digest(packet)==grant._record["content"])
+    _require(set(packet)==fields)
     _require(packet["type"]==("session.start" if meet else "private"))
     config = packet["session"]
     expected = {"model","store","speech_eagerness","instructions","input","audio","delegation"}
@@ -479,13 +483,19 @@ class _Relay:
                     await asyncio.gather(notes,return_exceptions=True)
 
 
-async def _avatar(grant, config, packet, names, receive, send, dispatch):
+async def _avatar(grant, config, packet, names, receive, send, dispatch, *, transport=None):
     """Keep the authorized worker alive for the media session on either transport."""
     from . import agent_anam, agent_camera
     private = grant.context=="private"
-    peer = agent_camera.answer(packet["sdp"]) if private else contextlib.nullcontext((None,None))
-    async with peer as (speaker, answer), agent_anam.connect(
-            grant.api_key, grant.media, account=grant.anam_account, speaker=speaker) as live:
+    options={"transport":transport} if transport is not None else {}
+    peer = agent_camera.answer(packet["sdp"],**options) if private else contextlib.nullcontext((None,None))
+    async with contextlib.AsyncExitStack() as stack:
+        speaker,answer=await stack.enter_async_context(peer)
+        if transport is not None:
+            from . import client_turn
+            client_turn.grant_current(packet["turn"])
+        live=await stack.enter_async_context(agent_anam.connect(
+            grant.api_key,grant.media,account=grant.anam_account,speaker=speaker))
         async with asyncio.timeout(10):
             await grant.confirm(receive,send)
             await dispatch()
@@ -548,11 +558,18 @@ async def run(grant,receive,send):
         config,names = _profile(grant,packet,meet)
         _require(await asyncio.to_thread(grant.current))
         if getattr(grant, "media", None):
+            from . import client_turn
+            turn=packet.get("turn")
+            transport=client_turn.worker_config(os.environ.get("ANAM_TURN"),grant=turn,ticket=grant.ticket) if turn is not None else None
             async def dispatch():
                 nonlocal dispatched
-                await asyncio.to_thread(_dispatch,grant,config)
+                def admit():
+                    if turn is not None:
+                        client_turn.grant_current(turn)
+                    _dispatch(grant,config)
+                await asyncio.to_thread(admit)
                 dispatched = True
-            return await _avatar(grant,config,packet,names,receive,send,dispatch)
+            return await _avatar(grant,config,packet,names,receive,send,dispatch,transport=transport)
         if not meet:
             with client_live.sdk(grant.api_key,observe_headers=headers) as client:
                 await grant.confirm(receive,send)

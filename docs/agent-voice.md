@@ -38,14 +38,19 @@ The reference worker uses OpenAI `gpt-live-1.2` by default. For a configured mem
    coturn static-auth-secret; do not decode it.
    On the paying worker configure `ANAM_TURN` with the same approved IP
    and port range, one chosen `urls` string (UDP or TCP control, selected
-   for its own network), and its own authorized `username` and `credential`, never the
-   issuer secret or another agent's provider key. The owner-only preparation
-   returns a per-ticket browser transport credential for new allocations
-   (at most five minutes), and a one-use admission proof (at most 90 seconds).
+   for its own network); no issuer secret or static username/credential is
+   needed. The owner-only preparation returns a browser transport credential
+   for new allocations (at most five minutes), and a one-use admission proof
+   (at most 90 seconds). After exact admission only, the worker receives its
+   own separate credential inside the encrypted single-claim ring and signed
+   private call packet. Its local relay pin must match, and the worker refuses
+   missing, changed or expired grants before opening paid media. The worker
+   chooses the approved control transport locally. Static
+   credentials are not accepted.
    Existing authenticated allocations can refresh; expiry prevents new
    allocations, not a guarantee of immediate termination of existing ones.
-   Each workspace/actor has one opaque browser quota identity across tickets
-   and owner sessions, so reissuing a credential cannot evade the per-user
+   Each workspace/actor has separate opaque browser and worker quota identities
+   across tickets and owner sessions, so reissuing a credential cannot evade the per-user
    allocation limit. The separate one-use proof still binds the exact ticket.
    Rate and total allocation limits remain essential. A later ICE restart
    needs a new authorized call, not a reused expired credential. Browser ICE

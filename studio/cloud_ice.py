@@ -64,22 +64,25 @@ def _proof(secret,row):
         row["issued"],row["expires"],row["credential_end"]]).encode(),sha256).hexdigest()
 
 
-def _browser_quota(secret,workspace,actor):
+def _quota(secret,workspace,actor,leg):
     # Coturn strips the timestamp before applying its per-user allocation
-    # quota. Keep a stable opaque actor bucket across browser tickets and
+    # quota. Keep a stable opaque actor bucket across tickets and
     # owner sessions; existing authenticated allocations may outlive expiry.
-    return hmac.new(secret.encode(),encode(["studio-turn-quota/v1",workspace,actor,"browser"]).encode(),
+    return hmac.new(secret.encode(),encode(["studio-turn-quota/v1",workspace,actor,leg]).encode(),
                     sha256).hexdigest()[:32]
+
+
+def _ice(relay,secret,row,workspace,leg):
+    username=str(row["credential_end"])+":studio:"+_quota(secret,workspace,row["actor"],leg)
+    password=b64encode(hmac.new(secret.encode(),username.encode(),"sha1").digest()).decode()
+    return dict(urls=relay.public()["urls"],username=username,credential=password)
 
 
 def _reply(relay,secret,row,workspace):
     # Coturn REST authentication: HMAC-SHA1 over an expiring username.
     # No issuer secret, agent credential or provider data in the reply.
     proof=_proof(secret,row)
-    username=str(row["credential_end"])+":studio:"+_browser_quota(secret,workspace,row["actor"])
-    password=b64encode(hmac.new(secret.encode(),username.encode(),"sha1").digest()).decode()
-    public=relay.public()
-    return dict(relay=public,ice=dict(urls=public["urls"],username=username,credential=password),
+    return dict(relay=relay.public(),ice=_ice(relay,secret,row,workspace,"browser"),
                 proof=proof,expires=row["expires"])
 
 
@@ -153,3 +156,32 @@ def consume(db,service,actor,ticket,proof,session_end,session_scope,relay):
     # TURN allocations refresh independently. The call itself keeps the
     # original owner/session horizon, never a longer one.
     return min(session_end-30,now+client_live.LENGTH)
+
+
+
+def worker_grant(service,actor,ticket,proof,session_end,session_scope,relay):
+    """Issue the other transport leg only for this consumed, current opening.
+
+    This is an ephemeral ring payload, never a provider credential or a
+    separately callable grant endpoint. The exact signed call packet binds it
+    to its authorized worker. No bearer is stored alongside the preparation.
+    """
+    from . import cloud_voice, agent_arrival as wire, org_arrivals
+    configured,secret=_settings()
+    _session(session_end,session_scope)
+    if relay!=configured:
+        raise ValueError(_ERROR)
+    revision=service.vault.metadata()["revision"]
+    with store.database(service.swarm.db_path) as db:
+        now=int(time.time())
+        call,_=cloud_voice.current(db,service,ticket,now,revision=revision,status="opening")
+        if call["actor"]!=actor or call["channel"]!="Studio call" or call["remote"]:
+            raise ValueError(_ERROR)
+        terms=_terms(db,service,actor,ticket,relay,session_end,session_scope)
+        row=db.execute("SELECT * FROM org_turn_preparation WHERE ticket=?",(ticket,)).fetchone()
+        if not row or not row["used"] or row["actor"]!=actor or row["terms"]!=terms or now>=row["credential_end"] or not (
+                hmac.compare_digest(proof,_proof(secret,row))):
+            raise ValueError(_ERROR)
+        workspace=wire._public(org_arrivals._signer(db))
+        return dict(ticket=ticket,relay=relay.public(),ice=_ice(relay,secret,row,workspace,"worker"),
+                    expires=row["credential_end"])

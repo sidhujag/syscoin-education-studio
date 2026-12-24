@@ -154,14 +154,16 @@ def _result(reply):
                            session=SimpleNamespace(id=sid),owner_sources=sources)
 
 
-async def request(identity, profile, sdp):
+async def request(identity, profile, sdp, *, worker_turn=None):
     service = identity.service
     attempted = False
     try:
         target, until = await asyncio.to_thread(_opening,identity)
         key = _ticket(service,identity.ticket), target, token_hex(24)
-        packet = _packet(service,key,"offer",seal=dict(type="private",ticket=identity.ticket,
-            actor=identity.actor,pin=identity.pin,profile=profile,sdp=sdp))
+        data=dict(type="private",ticket=identity.ticket,actor=identity.actor,pin=identity.pin,profile=profile,sdp=sdp)
+        if worker_turn is not None:
+            data["turn"]=worker_turn
+        packet = _packet(service,key,"offer",seal=data)
         async with cloud_updates.listen(service,"ring:"+key[2]) as updates:
             attempted = True
             submit = asyncio.create_task(asyncio.to_thread(_submit,service,key,until,packet))
@@ -211,7 +213,8 @@ async def _serve(service, updates, serve, key, packet):
             if not await asyncio.to_thread(_active,service,key):
                 return
 
-    call = asyncio.create_task(serve(identity,data["profile"],data["sdp"]))
+    options={"worker_turn":data["turn"]} if "turn" in data else {}
+    call = asyncio.create_task(serve(identity,data["profile"],data["sdp"],**options))
     stop = asyncio.create_task(cancelled())
     try:
         done, _ = await asyncio.wait((call,stop),timeout=_CALL,return_when=asyncio.FIRST_COMPLETED)

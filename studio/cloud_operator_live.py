@@ -279,7 +279,7 @@ async def meeting(identity, *, authorize=None, channel=None):
                       handoffs=hello.get("handoffs") is True)
 
 
-async def _private(identity,profile,sdp,*,channel=None,connected=None):
+async def _private(identity,profile,sdp,*,channel=None,connected=None,worker_turn=None):
     stream = None
     try:
         async with asyncio.timeout(18) as opening:
@@ -294,6 +294,10 @@ async def _private(identity,profile,sdp,*,channel=None,connected=None):
                     if stream.displays:
                         call_media.offer(profile, camera=display["camera"], worker=True)
                 packet = dict(type="private",session=profile,sdp=sdp)
+                if worker_turn is not None:
+                    if identity.route!=WORKER:
+                        raise Refused(_UNAVAILABLE)
+                    packet["turn"]=worker_turn
                 await stream.send(packet)
                 result = await stream.read()
                 owner_sources = None
@@ -349,8 +353,10 @@ async def _private(identity,profile,sdp,*,channel=None,connected=None):
         raise RuntimeError(_UNAVAILABLE) from None
 
 
-def private(identity,profile,sdp):
+def private(identity,profile,sdp,*,worker_turn=None):
     if identity.route == WORKER:
         from . import cloud_ring
-        return asyncio.run(cloud_ring.request(identity,profile,sdp))
+        return asyncio.run(cloud_ring.request(identity,profile,sdp,worker_turn=worker_turn))
+    if worker_turn is not None:
+        raise Refused(_UNAVAILABLE)
     return asyncio.run(_private(identity,profile,sdp))

@@ -51,8 +51,13 @@ class RelayOnly(TestCase):
         self.assertEqual(client_turn.sanitize(clean,relay,strip=False),(clean,peers))
         # An independently configured worker can choose either control
         # transport with no change to the actual UDP relay endpoint policy.
+        now=1800000000
+        expiry=now+120
+        ticket="test-ticket"
+        grant=dict(ticket=ticket,relay=relay.public(),expires=expiry,ice=dict(urls=urls,
+            username=f"{expiry}:studio:"+"a"*32,credential="a"*27+"="))
         for url in urls:
-            worker,ice=client_turn.worker_config(json.dumps(dict(DATA,urls=url,username="x",credential="x")))
+            worker,ice=client_turn.worker_config(json.dumps(dict(DATA,urls=url)),grant=grant,ticket=ticket,now=now)
             self.assertEqual(ice["urls"],url)
             self.assertEqual(client_turn.sanitize(clean,worker,strip=False),(clean,peers))
         for bad in (urls[::-1],urls[:1],urls+[urls[0]],urls[:1]*2,
@@ -63,3 +68,37 @@ class RelayOnly(TestCase):
                 client_turn.Relay.read(dict(DATA,urls=bad))
         with self.assertRaises(ValueError):
             client_turn.worker_config(json.dumps(dict(DATA,urls=urls,username="x",credential="x")))
+
+    def test_per_call_worker_grants_require_local_relay_and_exact_ticket(self):
+        now=1800000000
+        expiry=now+300
+        urls=[DATA["urls"],DATA["urls"].replace("=udp","=tcp")]
+        remote=dict(DATA,urls=urls)
+        ticket="local-ticket-unique-owner"
+        grant=dict(ticket=ticket,relay=remote,ice=dict(urls=urls,
+            username=f"{expiry}:studio:"+"a"*32,credential="a"*27+"="),expires=expiry)
+        for url in urls:
+            raw=json.dumps(dict(DATA,urls=url))
+            relay,ice=client_turn.worker_config(raw,grant=grant,ticket=ticket,now=now)
+            self.assertEqual(relay.urls,url)
+            self.assertEqual(ice,dict(grant["ice"],urls=url))
+            with self.assertRaises(ValueError):
+                client_turn.worker_config(json.dumps(dict(DATA,urls=url,username="static",credential="old")),
+                                          grant=grant,ticket=ticket,now=now)
+        raw=json.dumps(DATA)
+        for bad in ({},dict(grant,ticket="wrong"),dict(grant,expires=now),
+                    dict(grant,expires=expiry+1),dict(grant,relay=dict(remote,last=50014)),
+                    dict(grant,relay=dict(remote,urls=urls[1])),
+                    dict(grant,relay=dict(DATA,ip="1.1.1.1",urls="turn:1.1.1.1:3478?transport=udp")),
+                    dict(grant,ice=dict(grant["ice"],username=f"{now}:studio:"+"a"*32)),
+                    dict(grant,ice=dict(grant["ice"],credential="")),dict(grant,ice=dict(grant["ice"],urls=urls[1]))):
+            with self.assertRaises(ValueError):
+                client_turn.worker_config(raw,grant=bad,ticket=ticket,now=now)
+        with self.assertRaises(ValueError):
+            client_turn.worker_config(json.dumps(DATA))
+        with self.assertRaises(ValueError):
+            client_turn.worker_config(raw,grant=grant,ticket="other",now=now)
+        with self.assertRaises(ValueError):
+            client_turn.worker_config(raw,grant=grant,ticket=ticket,now=expiry)
+        with self.assertRaises(ValueError):
+            client_turn.worker_config("{}",grant=grant,ticket=ticket,now=now)

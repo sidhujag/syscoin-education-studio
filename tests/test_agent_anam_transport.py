@@ -235,7 +235,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         with self.worker.agent.store() as db:
             self.assertEqual([(row["role"],row["body"]) for row in db.execute(
                 "SELECT role,body FROM agent_private_captions ORDER BY rowid")],
-                [("user","Can you hear me?"),("draft","I hear you.")])
+                [("user_complete","Can you hear me?"),("draft","I hear you.")])
 
     @unittest.skipUnless(os.environ.get("STUDIO_TEST_RTC")=="1", "Requires local WebRTC")
     async def test_private_peer_survives_the_signalling_reply(self):
@@ -357,6 +357,11 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             await chunk("conflict",0,"Larch original prefix")
             await chunk("conflict",0,"Larch changed prefix")
             await chunk("conflict",1," fabricated ending",True)
+            await chunk("discard",0,"Larch explicitly discarded partial")
+            await until(lambda:observed("Larch explicitly discarded partial","fragment"))
+            discarded=observed("Larch explicitly discarded partial","fragment")
+            self.worker.agent.consume_observations([discarded],retain=False)
+            await chunk("discard",1," later captured words",True,interrupted=True)
             await chunk("loss",0,"Larch receipt lost partial")
             await until(lambda:observed("Larch receipt lost partial","fragment"))
             self.assertEqual(len(self.requests),baseline+1)
@@ -372,7 +377,8 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             call=db.execute("SELECT seconds,final FROM agent_live_calls WHERE ticket=?",(self.grant.ticket,)).fetchone()
             self.assertEqual(tuple(call),(None,0))
             self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(self.grant.ticket,)).fetchone()[0],"unknown")
-            rows=db.execute("SELECT role,body FROM agent_private_captions WHERE ticket=? ORDER BY rowid",(self.grant.ticket,)).fetchall()
+            self.assertFalse(self.worker.agent.open_observations([discarded])["items"])
+            rows=db.execute("SELECT role,body FROM agent_private_captions WHERE ticket=? AND body!='' ORDER BY rowid",(self.grant.ticket,)).fetchall()
             self.assertEqual([tuple(row) for row in rows],[("user_complete",actual),("user_partial","Larch gapped prefix"),
                 ("user_partial","Larch interrupted fragment"),("user_partial","Larch original prefix"),
                 ("user_partial","Larch receipt lost partial")])

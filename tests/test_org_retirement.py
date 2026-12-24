@@ -1,6 +1,7 @@
 """Prior stored receipt attribution never transfers to an unrelated new actor."""
 from unittest import TestCase
-from studio import org_brain, org_chat, org_growth, org_sessions, org_store as store
+from tests import historical_brain_fixture as org_brain
+from studio import org_chat, org_growth, org_sessions, org_store as store
 from tests import historical_workspace_fixture as historical
 
 

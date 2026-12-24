@@ -5,7 +5,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_brain as brain, org_knowledge as knowledge
+from tests import historical_brain_fixture as brain
+from studio import org_knowledge as knowledge
 from studio import org_store as store
 from tests import seeded_roster
 

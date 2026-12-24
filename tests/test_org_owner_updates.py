@@ -2,7 +2,8 @@
 import json
 from unittest import TestCase
 
-from studio import cloud_view, org_brain, org_chat, org_decisions, org_dialogue, org_store, org_work
+from tests import historical_brain_fixture as org_brain
+from studio import cloud_view, org_chat, org_decisions, org_dialogue, org_store, org_work
 from tests import historical_workspace_fixture as runtime
 
 NEWS="We reproduced the missing Spanish caption on two phones."

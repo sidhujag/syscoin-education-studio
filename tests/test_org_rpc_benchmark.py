@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from scripts import benchmark_zksys
-from studio import cloud_agents, cloud_readings, operations, org_compute, org_evidence, org_fleet
+from studio import cloud_readings, operations, org_compute, org_evidence, org_fleet
 from studio import org_growth, org_knowledge, org_observations, org_quality, org_rpc_benchmark as rpc
 from studio import org_sessions, org_store as store
 from tests import test_org_compute as jobs, test_org_evidence as receipts, test_org_quality as quality
@@ -189,8 +189,6 @@ class GenesisFixture(TestCase):
             for r in trials:
                 for k in ("fixture","metric","unit","value","target","outcome","failed_cases"):
                     self.assertEqual(r[k],owner[0][k])
-            plan=cloud_agents.plan(dict(row,**assignment,history="",memory=""))
-            self.assertIn("synthetic",plan["agent"]["instructions"])
             finding="Offline reader matched 10/16 synthetic cases on execution IDs 1 and 3."
             lab.fixture.finish(db,job,"[1 yes] "+finding,helpers=0)
             review,=lab.fixture.offer(db,lab.boss)[0]["quality_inbox"]

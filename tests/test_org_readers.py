@@ -7,7 +7,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import model, org_brain, org_readers as readers, org_work
+from tests import historical_brain_fixture as org_brain
+from studio import model, org_readers as readers, org_work
 from studio import org_delivery, org_projects, org_store
 from tests import seeded_roster
 

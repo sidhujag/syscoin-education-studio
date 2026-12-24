@@ -40,12 +40,17 @@ class Assignments(TestCase):
         with store.database(self.team.path) as db:
             for shared in (True,False):
                 for name in (actor,"auxpow"):
-                    profile=cloud_voice.setup(db,store.member(db,name),self.team.now+60,"offline",shared=shared)
+                    who=store.member(db,name)
+                    historical=cloud_memory.identity(db,who,self.team.now+60,private=not shared,meeting=shared)
+                    self.assertEqual(habit in str(historical),name==actor)
+                    self.assertEqual(thought in str(historical),name==actor and not shared)
+                    self.assertNotIn(incident,str(historical))
+                    profile=cloud_voice.setup(db,who,self.team.now+60,"offline",shared=shared)
                     text=profile["instructions"]
                     self.assertIn(client_dialogue.JUDGMENT,text)
-                    self.assertEqual(habit in text, name==actor)
+                    self.assertNotIn(habit,text)
                     self.assertEqual(GUIDANCE in text, name==actor)
-                    self.assertEqual(thought in str(profile), name==actor and not shared)
+                    self.assertNotIn(thought,str(profile))
                     self.assertNotIn(incident,str(profile))
         self.assertEqual(self.team.usage()["calls"],0)
 

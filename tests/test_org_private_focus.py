@@ -1,7 +1,8 @@
 """Read historical personal steps without giving Studio new private work."""
 from unittest import TestCase
 
-from studio import cloud_memory, cloud_voice, org_brain, org_knowledge, org_lineage, org_perspective, org_spoken
+from tests import historical_brain_fixture as org_brain
+from studio import cloud_memory, cloud_voice, org_knowledge, org_lineage, org_perspective, org_spoken
 from studio import org_store as store
 from tests import test_org_review_memory as review
 
@@ -40,7 +41,7 @@ class PrivateFocus(TestCase):
             org_spoken.install(db)
             who=store.member(db,actor)
             self.assertEqual(cloud_memory.identity(db,who,self.f.now+2,private=True).get("focus"),expected)
-            self.assertEqual(cloud_voice._status(db,who,self.f.now+2)["member"].get("focus"),expected)
+            self.assertNotIn("focus",cloud_voice._status(db,who,self.f.now+2)["member"])
 
     def test_historical_team_contact_does_not_expose_private_focus(self):
         self.attributed()

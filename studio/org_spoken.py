@@ -100,7 +100,7 @@ def usage(db, call, now, payload):
             (call["id"],r["id"],*data))
 
 
-def _with_quotes(db, actor, now, items, *, replaced_events=(), live_results=()):
+def _with_quotes(db, actor, now, items, *, replaced_events=()):
     """Resolve explicit private replies in their actual thread, as in the chat UI."""
     who=store.member(db,actor)
     quoted=org_chat._quotes(db,now,"dm:"+actor,{i["reply_to"] for i in items
@@ -110,9 +110,9 @@ def _with_quotes(db, actor, now, items, *, replaced_events=(), live_results=()):
         ids=list(quoted)+[item["id"] for item in items]
         allowed={r[0] for r in db.execute(f"""SELECT e.id FROM org_events e
             WHERE e.id IN (SELECT value FROM json_each(?)) {exclude}""",(store.compact(ids),))}
-        # Only this private call may hear the original worker's verified
-        # resource or reminder-backed answer. No isolated quotes are forwarded.
-        items=[item for item in items if item["id"] in allowed or item["id"] in live_results]
+        # A private worker retains its own isolated context. Only currently
+        # visible shared DM text is eligible to re-enter the call.
+        items=[item for item in items if item["id"] in allowed]
         quoted={key:value for key,value in quoted.items() if key in allowed}
     for item in items:
         text=item["body"]
@@ -137,25 +137,7 @@ def acknowledge_dm(db,call,through):
     return dict(call,dm_cursor=through)
 
 
-def _amendment(db,actor,now,item):
-    """A live reply may quote an old value that predates this call's history."""
-    from . import org_continuity
-    if not item["reply_to"] or item["member_id"]!="owner":
-        return
-    rows,_=org_continuity.lookup(db,actor,now,f"@dialogue:dm:{item['reply_to']}",
-                                  before=item["id"],direct=True)
-    if len(rows)==2 and rows[1]["kind"]=="historical":
-        latest=rows[0]
-        head=(f"History for quoted {rows[1]['ref']}. Later {latest['speaker']} update "
-              f"[{latest['at']}] {latest['ref']}. ")
-        # A clipped value or negation is worse than an exact reference.
-        words=latest["text"]
-        if len((head+words).encode())>490:
-            words="Read @dialogue:"+latest["ref"]+" for the full change."
-        return head+words
-
-
-def incoming(db, call, now, acknowledged=None, *, private_transcript=False):
+def incoming(db, call, now, acknowledged=None):
     """Offer the next private batch. A replay leaves the cursor unchanged."""
     if call["room"]:
         return [],None
@@ -174,15 +156,11 @@ def incoming(db, call, now, acknowledged=None, *, private_transcript=False):
     sent={r[0] for r in db.execute("""SELECT json_extract(result,'$.message_id')
         FROM org_voice_tools WHERE call=? AND json_extract(result,'$.sent')=1""",(call["id"],))}
     updates=[]
-    from . import org_voice_followup
-    live=() if private_transcript else org_voice_followup.live_results(db,call,who,now,items)
-    for item,text in _with_quotes(db,call["actor"],now,items,live_results=live):
+    for item,text in _with_quotes(db,call["actor"],now,items):
         if item["id"] in sent:
             continue
         if item["id"] in held or not item["body"].strip() or not org_readers.visible(who,item["title"],item["body"]):
             continue
-        if not private_transcript and text!=item["body"] and (change:=_amendment(db,call["actor"],now,item)):
-            updates.append(dict(type="session.thinking.append",delegation_id=None,content=change))
         speaker="Owner" if item["member_id"]=="owner" else "You"
         # The Live append limit is in bytes. Split only at character
         # boundaries. The browser confirms the cursor after the entire batch.

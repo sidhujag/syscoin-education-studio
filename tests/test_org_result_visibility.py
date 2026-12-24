@@ -42,8 +42,10 @@ class Results(TestCase):
                     ctx=dict(messages=[dict(kind="message",sender="owner",body=query)])
                     org_sessions.recall(db,who,self.now,ctx,inputs)
                     self.assertEqual(job in {r["id"] for r in ctx.get(field,[])},expected)
-                    voice=cloud_voice._memory(db,who,query,self.now,None,False)
-                    self.assertEqual(job in {r["id"] for r in voice.get("tasks",[])},expected)
+                    retired=org_sessions.for_call(db,who,self.now,query)
+                    self.assertEqual(job in {r["id"] for r in retired},expected)
+                    voice=cloud_voice._shared_search(db,who,query,self.now,None)
+                    self.assertNotIn("tasks",voice)
                 self.assertEqual(bool(org_sessions.for_call(db,author,self.now,turns=[turn])),expected)
                 self.assertEqual(org_sessions.current(db,[(job,"completed")]),expected)
                 return inputs

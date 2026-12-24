@@ -1,8 +1,9 @@
 """Historical skill offer selection and audience filters, no hosted dispatch."""
 from unittest import TestCase
 
-from studio import org_brain, org_coordination, org_lineage, org_skills as skills, org_store as store
-from studio import cloud_tools
+from tests import historical_brain_fixture as org_brain
+from studio import org_coordination, org_lineage, org_skills as skills, org_store as store
+from studio import org_guides
 from tests import historical_workspace_fixture as historical, test_org_skills as examples, test_org_shared_skills as shared
 
 
@@ -76,8 +77,7 @@ class Discovery(TestCase):
             self.assertIn("passed",examples.apply(db,"engineering-team",**dict(shared.CHECK,id=2)))
             self.assertIn("approved",shared.release(db,**dict(shared.APPROVE,id=2)))
             inputs=org_lineage.Inputs()
-            output=cloud_tools.search(db,store.member(db,"marketing"),"@guides:word counts",None,
-                                      inputs,[],self.f.now)
+            output=org_guides.discover(db,store.member(db,"marketing"),"@guides:word counts",inputs,self.f.now)
             card,=output["approved_skills"]
             self.assertEqual(card["id"],2)
             self.assertNotIn(shared.SHARE["name"],str(output))
@@ -86,8 +86,8 @@ class Discovery(TestCase):
             skills.adopt(db,"operations",self.f.now,2,1,"withdraw_studio","Scope changed.")
             # Redacted cross-team labels are not source pins; the actual
             # typed operation must recheck current permission instead.
-            self.assertFalse(cloud_tools.search(db,store.member(db,"marketing"),"@guides:word counts",
-                                                None,org_lineage.Inputs(),[],self.f.now).get("approved_skills"))
+            self.assertFalse(org_guides.discover(db,store.member(db,"marketing"),"@guides:word counts",
+                                                org_lineage.Inputs(),self.f.now).get("approved_skills"))
             with self.assertRaises(ValueError):
                 skills.call(db,"marketing",self.f.now,2,1,examples.PUBLIC)
 

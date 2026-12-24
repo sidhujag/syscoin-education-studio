@@ -23,11 +23,11 @@ class VoiceLanguage(TestCase):
                 profile=cloud_voice.setup(db,store.member(db,actor),now,"offline")
                 opener,=profile["input"]
                 self.assertEqual(opener["role"],"developer")
-                self.assertIn("first known private exchange",opener["content"][0]["text"])
+                self.assertIn("Don't presume this is a first exchange",opener["content"][0]["text"])
                 self.assertNotIn("Pick up from your latest conversation",profile["instructions"])
                 self.assertNotIn("Use recent dialogue to continue",profile["instructions"])
-                self.assertIn("No prior dialogue is attached",profile["instructions"])
-                self.assertIn("search_studio",profile["instructions"])
+                self.assertIn("No previous Studio dialogue is attached",profile["instructions"])
+                self.assertIn("send_studio_message",profile["instructions"])
 
     def archive(self,db,actor,now,ticket,channel,role,words):
         org_spoken.install(db)
@@ -56,7 +56,7 @@ class VoiceLanguage(TestCase):
             self.assertIn("Meet",str(archived))
             self.assertIn("I suggested the launch theme.",str(archived))
             self.assertFalse(org_spoken.history(db,"marketing",now+86400))
-            profile=cloud_voice.setup(db,who,now+86400,"offline",private_transcript=True)
+            profile=cloud_voice.setup(db,who,now+86400,"offline")
             self.assertEqual([x["role"] for x in profile["input"]],["developer"])
             self.assertIn("No previous Studio dialogue",profile["instructions"])
             for secret in ("launch theme","green logo","review the guide"):
@@ -83,7 +83,7 @@ class VoiceLanguage(TestCase):
             self.assertEqual(org_voice_recall.rows(db,actor,now+60),[])
             who=store.member(db,actor)
             for shared in (False,True):
-                private=cloud_voice.setup(db,who,now+60,"offline",shared=shared,private_transcript=True)
+                private=cloud_voice.setup(db,who,now+60,"offline",shared=shared)
                 self.assertNotIn("All set.",str(private))
 
     def test_live_speaker_controls_language_across_members_and_channels(self):
@@ -98,7 +98,7 @@ class VoiceLanguage(TestCase):
                     "La última conversación fue en español.",peer=actor)
             for actor in actors:
                 for shared in (False,True):
-                    profile=cloud_voice.setup(db,store.member(db,actor),now+1,"offline",shared=shared,private_transcript=True)
+                    profile=cloud_voice.setup(db,store.member(db,actor),now+1,"offline",shared=shared)
                     guide=profile["instructions"]
                     self.assertIn("ask the speaker to repeat just that part", " ".join(guide.split()))
                     self.assertNotIn("Spanish by default",guide)

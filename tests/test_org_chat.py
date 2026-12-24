@@ -2,7 +2,8 @@
 import json
 from unittest import TestCase
 
-from studio import model as contract, org_brain, org_chat, org_store, organization
+from tests import historical_brain_fixture as org_brain
+from studio import model as contract, org_chat, org_store, organization
 from tests import test_org_readers, historical_workspace_fixture as scripted
 
 

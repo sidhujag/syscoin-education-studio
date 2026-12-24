@@ -6,7 +6,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import model, org_agenda as agenda, org_brain, org_store as store
+from tests import historical_brain_fixture as org_brain
+from studio import model, org_agenda as agenda, org_store as store
 from tests import seeded_roster
 
 
@@ -181,8 +182,7 @@ class AgendaTests(TestCase):
             for key, title in plans.items():
                 agenda.apply(db, {"id": key}, NOW, decision(title=title, minutes=60))
             for key, title in plans.items():
-                context, spec, instructions = org_brain.prepare(db, store.member(db, key), {}, NOW)
-                self.assertIn(agenda.INSTRUCTIONS, instructions)
+                context, spec, _ = org_brain.prepare(db, store.member(db, key), {}, NOW)
                 self.assertEqual(spec["properties"]["revisit_minutes"], agenda.schema())
                 self.assertEqual([row["title"] for row in context["agenda"]], [title])
                 for other in set(plans.values()) - {title}:

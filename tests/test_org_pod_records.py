@@ -2,7 +2,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_tools, org_private_records as private, org_store as store
+from studio import org_private_notes, org_private_records as private, org_store as store
 from tests import test_org_private_notes as fixture
 from tests.test_org_private_notes import A, B, LABEL, LOGIN, NOW, OPAQUE, TEXT
 
@@ -64,7 +64,7 @@ class PodRecords(TestCase):
         proof=fixture.proof()
         proof.personal_scope=(f.who,f.context)
         proof.private_records=self.notes
-        result=cloud_tools.search(self.db,f.who,"@private:label:WEEKEND PLAN",None,proof,[],NOW,context=f.context)
+        result=org_private_notes.lookup(self.db,f.who,"@private:label:WEEKEND PLAN",proof,NOW,f.context,records=self.notes)
         item,=result["private_notes"]
         self.assertEqual(item,dict(slot="note",label=LABEL,revision=1,text=TEXT))
         self.trusted.put_credential(self.db,A,"login",2,"Desk",LOGIN,OPAQUE)

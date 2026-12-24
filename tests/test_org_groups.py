@@ -2,7 +2,8 @@
 import json
 from unittest import TestCase
 
-from studio import org_brain, org_chat, org_chat_cleanup, org_groups, org_replies, org_store as store
+from tests import historical_brain_fixture as org_brain
+from studio import org_chat, org_chat_cleanup, org_groups, org_replies, org_store as store
 from studio import model, organization
 from tests import historical_workspace_fixture as scripted
 

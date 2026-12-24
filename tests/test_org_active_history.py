@@ -1,6 +1,6 @@
 """Prior private source scope and exact dialogue reads, not model prompts."""
 from unittest import TestCase
-from studio import cloud_tools, org_continuity, org_lineage, org_review_links, org_spoken, org_store as store
+from studio import org_continuity, org_lineage, org_review_links, org_spoken, org_store as store
 from tests.historical_workspace_fixture import History
 from tests import seeded_roster
 
@@ -51,17 +51,11 @@ class ActiveHistory(TestCase):
     def test_references_do_not_change_the_audience(self):
         key=self.bury(actor="engineering")
         meet=self.speak(channel="Meet")
-        dm=self.f.ask(ACTOR,QUESTION)
-        private=dict(messages=[dict(id=dm,sender="owner",kind="message",body=QUESTION)])
+        self.f.ask(ACTOR,QUESTION)
         with store.database(self.f.path) as db:
-            def search(query,context):
-                return cloud_tools.search(db,store.member(db,ACTOR),query,None,org_lineage.Inputs(),
-                                          [],self.f.now,context=context)
+            # Exact historical lookups must not retarget an actor or a Meet transcript.
             for query in (f"@dialogue:dm:{key}",f"@dialogue:voice:{meet}","@dialogue:dm:broken"):
-                self.assertEqual(search(query,private).get("dialogue"),[])
-            for context in (None,{},dict(private,simulation=True),dict(private,group_request={"posts":[1]}),
-                            dict(private,voice_request=dict(source="Meet",note=meet))):
-                self.assertEqual(search("@dialogue",context),{"matches":[]})
+                self.assertEqual(org_continuity.lookup(db,ACTOR,self.f.now,query)[0],[])
 
 
     def test_middle_fact_retrieval_excludes_foreign_actor(self):

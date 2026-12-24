@@ -1754,9 +1754,9 @@ test("Member outcomes remain open on refresh, private details never enter a pref
 
 for(const width of [320,1180])test("Meet controls keep Leave apart from Join after a privacy request at "+width,async t=>{
   const {p,user,handlers,posts,open}=await portal(t,{width});
-  user.voice=true;
+  user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
   let meet={reference:"initial",state:"ready",actions:["leave","join"]};
-  handlers.messages=member=>({member,items:[],meet});
+  handlers.messages=member=>({member,voice:true,items:[],meet});
   handlers.voice=()=>({meet:meet={reference:"held",state:"staying out",actions:["join"]}});
   await open();
   await p.click('[data-member="coordinator"]');
@@ -1770,9 +1770,9 @@ for(const width of [320,1180])test("Meet controls keep Leave apart from Join aft
 });
 for(const width of [320,1180])test("Meet controls are scoped to the member, preserve drafts and never retry at "+width,async t=>{
   const {p,user,handlers,posts,open}=await portal(t,{width});
-  user.voice=true;
+  user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
   let meet={reference:"original",state:"connected",actions:["leave","rejoin"]};
-  handlers.messages=member=>({member,items:[],meet:member==="coordinator"?meet:null});
+  handlers.messages=member=>({member,voice:true,items:[],meet:member==="coordinator"?meet:null});
   handlers.voice=body=>{
     assert.equal(body.action,"meet");assert.equal(body.member,"coordinator");
     assert.equal(body.reference,meet.reference);
@@ -1815,13 +1815,14 @@ async function meetChat(t,{width=390,direct=false,enabled=false,meet={}}={}){
   const fixture=await portal(t,{width});
   const {p,handlers,user,open,posts}=fixture;
   user.voice=user.briefing=true;
+  handlers.snapshot().members.forEach(m=>m.independent=true);
   fixture.config.enabled=enabled;
   if(direct)user.direct_model="test-model";
   const current={reference:"a".repeat(20),state:"connected",ends:now+1800,actions:["leave","rejoin"],...meet};
   const rows=[{id:7,member_id:"coordinator",body:"Original words",created_at:now-3}];
-  const page={meet:current,items:rows,before:7};
+  const page={voice:true,meet:current,items:rows,before:7};
   handlers.messages=(member,before)=>member!=="coordinator"?{member,items:[]}:
-    before?{member,meet:current,items:[{id:4,member_id:member,body:"Earlier page",created_at:now-80}]}:{member,...page};
+    before?{member,voice:true,meet:current,items:[{id:4,member_id:member,body:"Earlier page",created_at:now-80}]}:{member,...page};
   handlers.message=()=>({event_id:8});
   await open();await p.click("#ask-aster");
   await p.waitForSelector('#messages [data-message="7"]');
@@ -2020,7 +2021,7 @@ test("Meet DM · a lost save stays unbound after an unrelated member joins",asyn
   handlers.message=()=>receipt.promise;
   await p.fill("#draft","Have a look at the graph.");await p.click("#post");
   p.once("dialog",d=>d.accept());await p.click("#close");
-  handlers.messages=member=>({member,items:[],meet:{reference:"b".repeat(20),state:"connected",ends:now+60,actions:["leave"]}});
+  handlers.messages=member=>({member,voice:true,items:[],meet:{reference:"b".repeat(20),state:"connected",ends:now+60,actions:["leave"]}});
   await p.click("#branches button");await p.waitForSelector('#meet-status:has-text("connected")');
   await p.fill("#draft","New draft");
   receipt.resolve("drop");
@@ -2078,12 +2079,14 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
   fixture??=await portal(t,{width});
   const {p,handlers,user,open}=fixture;
   user.voice=true;
+  handlers.snapshot().members.forEach(m=>m.independent=true);
+  Object.assign(fixture.config,configuration);
   if(independent){
-    Object.assign(fixture.config,configuration);
-    handlers.snapshot().members[0].independent=true;
-    user.direct_model=fixture.config.model;
     handlers.messages=member=>({member,voice:true,private_transcript:configuration.privateTranscript===true,items:[{id:7,member_id:"owner",created_at:now,
       subject:"Voice follow-up",body:"Send me a summary of the last test."}]});
+  }else{
+    const prior=handlers.messages;
+    handlers.messages=async (...args)=>({...await prior(...args),voice:true,private_transcript:true});
   }
   const dialogs=[];
   p.on("dialog",d=>{dialogs.push(d.message());return d.dismiss();});
@@ -2306,7 +2309,7 @@ for(const width of [320,1180])test("One click starts a call and a chat receipt r
     if(!tools.length)return {events:[]};
     sends++;
     assert.equal(tools[0].name,"send_studio_message");
-    handlers.messages=member=>({member,items:[{id:19,member_id:member,body:"From this call",created_at:now}]});
+    handlers.messages=member=>({member,voice:true,items:[{id:19,member_id:member,body:"From this call",created_at:now}]});
     return {message_id:19,events:[]};
   };
   await p.evaluate(()=>{
@@ -2368,8 +2371,10 @@ for(const width of [320,390,1180])test("Voice sources leave the composer usable 
 });
 
 for(const width of [320,390,1180])test("Renewing a call guards drafts and returns to that chat without dialing at "+width,async t=>{
-  const {p,open,user,posts}=await portal(t,{width});
+  const {p,open,user,posts,handlers}=await portal(t,{width});
   user.voice=true;user.expires_at=now+60;
+  handlers.snapshot().members.forEach(m=>m.independent=true);
+  handlers.messages=member=>({member,voice:true,items:[]});
   await open();await p.locator('[data-member="eng"]').first().click();
   await p.fill("#draft","Pending review.");
   await p.click("#call");
@@ -2390,8 +2395,10 @@ for(const width of [320,390,1180])test("Renewing a call guards drafts and return
 });
 
 test("Private voice offers renewal before the owner session runs out",async t=>{
-  const {p,open,user,posts}=await portal(t);
+  const {p,open,user,posts,handlers}=await portal(t);
   user.voice=true;user.expires_at=now+60;
+  handlers.snapshot().members.forEach(m=>m.independent=true);
+  handlers.messages=member=>({member,voice:true,items:[]});
   await open();await p.click("#ask-aster");
   await p.click("#call");
   assert.ok(await p.isVisible("#call-renew"));
@@ -2647,7 +2654,8 @@ async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
     handlers.snapshot().members[0].portrait="p01";
     await p.context().grantPermissions(["camera"],{origin});
   }
-  user.voice=true;
+  user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
+  handlers.messages=member=>({member,voice:true,items:[]});
   await p.addInitScript(mode=>{
     const Peer=window.RTCPeerConnection;
     const probe=window.probe={requests:[],picks:[],tracks:[],sent:[],replaced:[],offers:[],mode};
@@ -2835,8 +2843,8 @@ test("Private call · a short authorized expiry still ends a longer conversation
 
 test("Private screen · absent in Meet and in a group conversation",async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width:320});
-  user.voice=user.briefing=true;
-  handlers.messages=member=>({member,items:[],meet:{reference:"existing",state:"connected",actions:["leave","rejoin"]}});
+  user.voice=user.briefing=true;handlers.snapshot().members[0].independent=true;
+  handlers.messages=member=>({member,voice:true,items:[],meet:{reference:"existing",state:"connected",actions:["leave","rejoin"]}});
   handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:4",title:"Launch",created_at:now}]});
   handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},items:[]});
   await open();
@@ -3026,7 +3034,8 @@ test("Native WebRTC exchanges audio and Live data events with an offline peer",a
   // Simulated offline mode drops even the local RTP packets. No STUN or
   // TURN services are configured and every HTTP request stays intercepted.
   await p.context().setOffline(false);
-  user.voice=true;
+  user.voice=true;handlers.snapshot().members[0].independent=true;
+  handlers.messages=member=>({member,voice:true,items:[]});
   await p.addInitScript(()=>{
     const OriginalAudio=window.Audio;
     window.Audio=class extends OriginalAudio{
@@ -3165,7 +3174,7 @@ for(const [failure,expected] of [
   const request=Promise.withResolvers(),release=Promise.withResolvers();
   handlers.messages=async member=>{
     request.resolve();await release.promise;
-    return {member,items:[{member_id:member,body:"Refresh received",created_at:now}]};
+    return {member,voice:true,items:[{member_id:member,body:"Refresh received",created_at:now}]};
   };
   await p.clock.fastForward(4100);
   await request.promise;
@@ -4468,10 +4477,10 @@ for(const width of [320,1180])test("Quiet group selection is independent of Tras
 for(const width of [320,1180]){
   test("Meet outage locks admission and expires Leave until a current observation "+width,async t=>{
     const {p,user,handlers,posts,open}=await portal(t,{width});
-    user.voice=true;
+    user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
     await p.clock.pauseAt(new Date((now+1)*1000));
     let meet={reference:"old",state:"connected",actions:["leave","rejoin"],ends:now+18};
-    const read=handlers.messages=member=>({member,items:[],meet});
+    const read=handlers.messages=member=>({member,voice:true,items:[],meet});
     await open();await p.click('[data-member="coordinator"]');
     await p.waitForSelector('#meet-status:has-text("connected")');
     await p.fill("#draft","Keep this private.");
@@ -4498,9 +4507,9 @@ for(const width of [320,1180]){
   });
   test("Meet keeps a missing Leave receipt visible without carrying the command forward "+width,async t=>{
     const {p,user,handlers,posts,open}=await portal(t,{width});
-    user.voice=true;
+    user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
     let meet={reference:"first",state:"connected",actions:["leave","rejoin"],ends:now+300};
-    handlers.messages=member=>({member,items:[],meet});
+    handlers.messages=member=>({member,voice:true,items:[],meet});
     handlers.voice=()=>{meet=null;return "drop";};
     await open();await p.click('[data-member="coordinator"]');await p.click("#meet-leave");
     await p.waitForSelector('#detail #meet-warning:has-text("Leave unconfirmed")');
@@ -4520,8 +4529,8 @@ for(const width of [320,1180]){
   });
   test("A retired member loses Meet and composer actions without losing a private draft "+width,async t=>{
     const {p,user,handlers,config,posts,open}=await portal(t,{width});
-    user.voice=true;user.direct_model=config.model;
-    handlers.messages=member=>({member,items:[],meet:{reference:"current",state:"staying out",actions:["join"],ends:now+120}});
+    user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);user.direct_model=config.model;
+    handlers.messages=member=>({member,voice:true,items:[],meet:{reference:"current",state:"staying out",actions:["join"],ends:now+120}});
     await open();await p.click('[data-member="dev-1"]');await p.waitForSelector("#meet-return:enabled");
     await p.fill("#draft","For Alex alone.");
     const snapshot=handlers.snapshot();
@@ -7094,6 +7103,20 @@ test("Independent voice · a viewer never receives private calling information",
   assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
 });
 
+test("Voice admission never falls back to an unplaced roster member or a missing grant",async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width:390});
+  user.voice=true;
+  const candidate=handlers.snapshot().members[0];
+  handlers.messages=member=>({member,voice:true,items:[{id:1,member_id:member,body:"Text works",created_at:now}],
+    meet:{reference:"a".repeat(20),state:"ready",actions:["join"],ends:now+300}});
+  await open();await p.click("#ask-aster");await p.waitForSelector("#messages:has-text('Text works')");
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
+  candidate.independent=true;
+  handlers.messages=member=>({member,items:[]});
+  await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
+  assert.ok(await p.isHidden("#call"));assert.deepEqual(posts,[]);
+});
+
 test("Independent voice · require both current permissions and ignore delayed reads after a switch",async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width:320});
   for(const person of handlers.snapshot().members)person.independent=true;
@@ -7834,6 +7857,7 @@ for(const width of [320,1180])test("Earlier research amendment · check required
   await breakdown.waitFor();
   await reviewActions(p,p.locator(".research-editor"));
   await form.getByRole("button",{name:"Save new version"}).click();
+  await board.getByText(/#12 v2/).waitFor();
   await board.getByText("Amend scope").click();
   await chooseRuns(2,2);
   await criterion.fill("Run two trials of each benchmark locally.");
@@ -10578,9 +10602,9 @@ test("Live chat · an expired handshake falls back to HTTP and a different role 
 
 test("Live chat · mixed hints coalesce without postponing session and Meet renewal",async t=>{
   const {p,user,handlers,open,ready,requests,frames,until}=await streamPortal(t);
-  user.voice=true;
+  user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
   const meet={reference:"a".repeat(20),state:"connected",ends:now+1800,actions:["leave","rejoin"]};
-  handlers.messages=member=>({member,meet,items:[]});
+  handlers.messages=member=>({member,voice:true,meet,items:[]});
   handlers.message=()=>({event_id:9});
   await open();const link=await ready();await p.click("#ask-aster");await p.waitForSelector("#meet-guidance");
   const count=frames.length;

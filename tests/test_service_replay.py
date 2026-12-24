@@ -73,12 +73,11 @@ class ServiceReplay(TestCase):
         f.update("UPDATE org_control SET enabled=0")
         with store.database(f.path) as db:
             who=store.member(db,self.actor)
-            live=cloud_voice.setup(db,who,f.now,cloud_voice.MODEL,private_transcript=True)
+            live=cloud_voice.setup(db,who,f.now,cloud_voice.MODEL)
             # A new private call may receive explicitly addressed updates via
             # its own current channel, not a central transcript reconstruction.
             for text in ("private-result","Blue orchid.","Can I read it?"):
                 self.assertNotIn(text,str(live))
-            for shared in (False,True):
-                lookup=cloud_voice._memory(db,who,"private-result",f.now,None,shared)
-                self.assertNotIn("private-result",str(lookup))
+            lookup=cloud_voice._shared_search(db,who,"private-result",f.now,None)
+            self.assertNotIn("private-result",str(lookup))
         self.assertEqual(f.calls,0)

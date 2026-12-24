@@ -1,7 +1,7 @@
 """Withdrawals follow exact reviewed excerpts without revoking independent tools."""
 from unittest import TestCase
 
-from studio import cloud_tools, cloud_voice, org_guides, org_knowledge, org_lineage, org_skills, org_reference_sources, org_store as store
+from studio import cloud_voice, org_guides, org_knowledge, org_lineage, org_skills, org_reference_sources, org_store as store
 from tests import test_org_review_memory as reviews, test_org_skills as tools
 
 GUIDE=dict(action="share",id=0,revision=0,source_note=0,title="Samples",summary="Compare two public samples.",
@@ -35,8 +35,8 @@ class GuideSources(TestCase):
 
     def lookup(self,actor="rpc",key=1,inputs=None):
         with store.database(self.f.path) as db:
-            return cloud_tools.search(db,store.member(db,actor),f"@guides:{key}",None,
-                inputs or org_lineage.Inputs(),[],self.f.now).get("guides",[])
+            return org_guides.discover(db,store.member(db,actor),f"@guides:{key}",
+                inputs or org_lineage.Inputs(),self.f.now).get("guides",[])
 
     def test_public_example_access_before_and_after_withdrawal(self):
         self.share(example=reviews.FACT)
@@ -48,9 +48,9 @@ class GuideSources(TestCase):
         self.assertNotIn("protocol-research",str(card))
         def voice():
             with store.database(self.f.path) as db:
-                return cloud_voice._memory(db,store.member(db,"marketing"),"@guides:1",
-                                           self.f.now,None,False)
-        self.assertIn(reviews.FACT,str(voice()))
+                return cloud_voice._shared_search(db,store.member(db,"marketing"),"@guides:1",
+                                                  self.f.now,None)
+        self.assertNotIn(reviews.FACT,str(voice()))
         with store.database(self.f.path) as db:
             self.assertTrue(inputs.current(db,self.f.now))
         self.t.withdraw(self.note)

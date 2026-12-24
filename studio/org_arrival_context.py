@@ -236,9 +236,6 @@ def isolate(db, who, msg, lookup, page, sent, *, prior=(), now=None):
         # participant whose own speech was used can receive it as context.
         from . import org_meet_chat
         org_meet_chat.spoken_reply(db, sent, prior[0])
-    elif prior and not lookup:
-        from . import org_voice_followup
-        org_voice_followup.recalled(db, who, msg, sent, prior)
     context = dict(you={"id":who["id"]}, messages=[msg])
     conversations = page.get("links", {"items":[]}) if lookup.get("action") == "worklog" else page
     if lookup.get("action") == "resources":

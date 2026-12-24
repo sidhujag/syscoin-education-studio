@@ -44,7 +44,8 @@ class VoiceWindow(TestCase):
         self.assertEqual(ctx["performance"],saved)
 
     def test_same_second_mood_changes_follow_note_and_turn_order_across_retries(self):
-        from studio import cloud_voice, org_affect
+        from studio import org_affect
+        from tests.historical_workspace_fixture import voice_note
         db,now=self.db,self.now
         self.speak("coordinator","mood",now-5,[])
         call=db.execute("SELECT * FROM org_calls WHERE ticket='mood'").fetchone()
@@ -58,7 +59,7 @@ class VoiceWindow(TestCase):
             return turn
 
         def spoken(key,feeling):
-            return cloud_voice._remember(db,call,who,now,key,"Review draft "+key,feeling)
+            return voice_note(db,call,who,now,key,"Review draft "+key,feeling)
 
         def current():
             context={}
@@ -70,7 +71,11 @@ class VoiceWindow(TestCase):
         typed("concerned",first)
         self.assertEqual(current(),"warm")
         typed("reflective")
-        self.assertEqual(spoken("one","warm"),answer)
+        # A historical receipt can be read again without creating a newer note.
+        import json
+        old=json.loads(db.execute("SELECT result FROM org_voice_tools WHERE call=? AND request='one'",
+                                  (call["id"],)).fetchone()[0])
+        self.assertEqual(old["note"],answer)
         self.assertEqual(current(),"reflective")
         spoken("two","neutral")
         self.assertIsNone(current())

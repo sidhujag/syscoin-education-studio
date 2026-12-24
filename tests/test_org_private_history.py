@@ -23,7 +23,10 @@ class PrivateHistory(TestCase):
 
     def lookup(self,query,actor=MEMBER,shared=False):
         f=self.f
-        return cloud_voice._memory(f.db,store.member(f.db,actor),query,f.now,self.index,shared)
+        if shared:
+            return cloud_voice._shared_search(f.db,store.member(f.db,actor),query,f.now,self.index)
+        rows,_=org_continuity.lookup(f.db,actor,f.now,query,direct=True)
+        return {"matches":[],"dialogue":rows}
 
     def test_quote_alone_selects_its_latest_correction_after_other_updates(self):
         f=self.f

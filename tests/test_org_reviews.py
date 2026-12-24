@@ -3,7 +3,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from studio import org_brain as brain, org_growth as growth, org_reviews as reviews
+from tests import historical_brain_fixture as brain
+from studio import org_growth as growth, org_reviews as reviews
 from studio import org_store as store, org_work
 from tests import seeded_roster
 

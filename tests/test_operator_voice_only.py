@@ -130,6 +130,23 @@ class OperatorOnly(TestCase):
         with self.assertRaises(store.Conflict):
             voice.preflight(self.service,TICKET,admitted=True)
 
+    def test_old_unbound_live_call_cannot_run_current_tools(self):
+        self.pair()
+        self.assertTrue(self.consent()["enabled"])
+        with self.db() as db:
+            org_spoken.install(db)
+            ident=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,deployment,remote)
+                VALUES(?,?,'Studio call','studio',?,?,'live',1,'offline','old')""",
+                (TICKET,ACTOR,self.now,self.now+120)).lastrowid
+            # Historical receipt retained, but never an operator-authorized admission.
+            access.bind(db,ident,access._grant(db,ACTOR,"offline"),operator=False)
+        with self.assertRaises(store.Conflict):
+            voice.process(self.service,TICKET,{"seconds":1,"tools":[{"name":"send_studio_message",
+                          "call_id":"forged","arguments":"{\"body\":\"must not send\"}"}]})
+        with self.db() as db:
+            self.assertEqual(db.execute("SELECT remote FROM org_calls WHERE id=?",(ident,)).fetchone()[0],"old")
+            self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools WHERE call=?",(ident,)).fetchone())
+
     def test_actual_signed_paired_meet_relay_and_final_usage(self):
         self.pair()
         self.assertTrue(self.consent()["enabled"])

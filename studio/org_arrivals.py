@@ -163,6 +163,11 @@ def _apply(db, now, row, fields):
 
 def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment="", vector=None, recruit_key=None):
     state = _state(db, row)
+    if action == "presence":
+        from . import org_presence
+        if state != "placed":
+            raise ValueError(_DENIED)
+        return org_presence.report(db, now, row, data)
     if action == "board" and handler:
         from . import org_peers
         return org_peers.exchange(db,now,row,data,state,signed=signed)
@@ -254,7 +259,7 @@ def application(db, request):
     if not row or (row["identity"] and
                    (row["identity"] != fields["identity"] or row["public_key"] != fields["public_key"])):
         raise ValueError(_DENIED)
-    if fields["action"] not in ("welcome", "join", "status"):
+    if fields["action"] not in ("welcome", "join", "status", "presence"):
         probe = wire.host_probe(fields["action"], fields["data"])
         if fields["serial"] < row["serial"] or not probe and fields["serial"] == row["serial"]:
             raise ValueError("Retry from the original agent with a fresh signature.")
@@ -275,7 +280,7 @@ def exchange(db, now, request, *, handler=None, deployment="", vector=None, orie
         probe = wire.host_probe(action, fields["data"])
         result = _dispatch(db, now, row, action, fields["data"], handler, signed=request,
                            deployment=deployment, vector=vector, recruit_key=recruit_key)
-        if not probe:
+        if not probe and action != "presence":
             db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
     row = db.execute("SELECT * FROM org_arrivals WHERE id=?", (row["id"],)).fetchone()
     state = _state(db, row)

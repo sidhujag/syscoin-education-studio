@@ -43,6 +43,7 @@ class Workers(TestCase):
         self.shared = one_operator
         self.team = self.enterContext(peer_workspace(postgres=False))
         self.packets = []
+        self.presence = []
         self.hosted = pilot._hosted(self.team)
         self.grants = self.authority()
 
@@ -56,7 +57,11 @@ class Workers(TestCase):
         return personal, hosted
 
     def transport(self, packet):
-        self.packets.append(packet)
+        if packet["action"] == "presence":
+            self.assertEqual(set(packet["data"]), {"state","at"})
+            self.presence.append(packet)
+        else:
+            self.packets.append(packet)
         try:
             return self.team.transport(packet)
         except HTTPStatusError as error:
@@ -224,7 +229,8 @@ class Recovery(Workers):
         failed = []
 
         def offline(packet):
-            failed.append(packet["data"])
+            if packet["action"]!="presence":
+                failed.append(packet["data"])
             raise TimeoutError("No Studio connection.")
 
         self.assertEqual(self.tick(1, offline), "check slot")

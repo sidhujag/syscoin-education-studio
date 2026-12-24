@@ -808,6 +808,34 @@ test("Sign-in waits for the account choice, sends the nonce to GIS, handles deni
   assert.deepEqual(posts.slice(4),[{op:"logout",body:{}},{op:"nonce",body:{}}]);
 });
 
+test("Independent activity counts actual reports and observed work, not assignments",async t=>{
+  const {p,open,handlers}=await portal(t,{width:390}),original=handlers.snapshot;
+  let stamp=now;
+  let independent=[
+    {id:"coordinator",independent:true,working:false,assignment:{active:true,title:"Pending work",at:now}},
+    {id:"eng",independent:true,working:false,activity_status:{source:"reported",state:"working",at:now,expires:now+30}},
+    {id:"dev-1",independent:true,working:true,live:[{label:"Running a job"}]}
+  ];
+  handlers.snapshot=()=>{
+    const saved=original();
+    return {...saved,now:stamp,members:saved.members.map((person,i)=>({...person,...independent[i]}))};
+  };
+  await open();
+  const card=id=>p.locator('#people [data-member="'+id+'"] .time');
+  assert.equal(await p.textContent("#working-label"),"Working now");
+  assert.equal(await p.textContent("#working"),"2");
+  assert.match(await p.getAttribute("#working","title"),/1 observed · 1 reported working/);
+  assert.equal(await card("coordinator").textContent(),"Activity unknown");
+  assert.equal(await card("eng").textContent(),"Working (reported)");
+  assert.equal(await card("dev-1").textContent(),"Running a job");
+  stamp=now+31;
+  independent[2]={...independent[2],working:false,live:[],activity_status:{source:"reported",state:"idle",at:stamp,expires:stamp+120}};
+  await p.clock.fastForward(12500);
+  await p.waitForFunction(()=>document.querySelector("#working").textContent==="0");
+  assert.equal(await card("eng").textContent(),"Activity unknown");
+  assert.equal(await card("dev-1").textContent(),"Idle (reported)");
+});
+
 test("Viewer can browse and search at phone width, with no private fetch, Google script or write",async t=>{
   const {p,open,reads,posts,scripts}=await portal(t,{role:"viewer",width:390});
   await open("/#settings");
@@ -14007,7 +14035,7 @@ for(const width of [320,390,1180])test("Work intent · active counts and first d
   gate.team();gate.finish([{category:"Decision",id:11,revision:12,title:"Check the release build",
     question:"Can we release the build?",recommendation:"Wait for review.",lead_id:"eng",updated_at:now,status:"needs_decision"}]);
   await p.waitForSelector("#initiatives .initiative");
-  assert.equal(await p.textContent("#working-label"),"With shared tasks");
+  assert.equal(await p.textContent("#working-label"),"Working now");
   assert.deepEqual(await measure(),before);
 });
 

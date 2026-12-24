@@ -64,10 +64,11 @@ class Team(TestCase):
         self.f.agent.pause()
         with patch.object(agent_models, "complete", side_effect=answer) as requests:
             self.assertEqual(self.sweep(parallel=16), ["completed"] * 16)
-            self.assertFalse(self.f.sent)
+            self.assertTrue(all(m["action"]=="presence" and set(m["data"])=={"state","at"}
+                                for m in self.f.sent))
             self.assertEqual(self.sweep(parallel=4), ["idle"] * 16)
             self.assertEqual(requests.call_count, 16)
-        self.assertEqual([m["action"] for m in self.f.sent], ["poll"] * 16)
+        self.assertEqual([m["action"] for m in self.f.sent if m["action"]!="presence"], ["poll"] * 16)
         for n, agent in enumerate(self.workers):
             self.assertEqual(agent.run(goal=goals[n])["text"], "Specimen-%02d" % n)
             with agent.store() as db:
@@ -111,7 +112,7 @@ class Team(TestCase):
         self.f.sent.clear()
         self.assertEqual(self.sweep(parallel=4, exclude=[self.slots[1], self.slots[1]]),
                          ["paused", "check slot", "left", "idle"])
-        self.assertEqual([m["identity"] for m in self.f.sent], [self.workers[4].identity])
+        self.assertEqual([m["identity"] for m in self.f.sent if m["action"]!="presence"], [self.workers[4].identity])
         self.assertEqual(self.sweep(parallel=1), ["paused", "idle", "check slot", "idle"])
 
     def test_admin_retirement_rejected_at_poll_then_removed(self):
@@ -125,7 +126,8 @@ class Team(TestCase):
             self.assertEqual(self.sweep(), ["left", "idle"])
             self.assertEqual(self.sweep(), ["idle"])
             model.assert_not_called()
-        self.assertEqual([m["action"] for m in self.f.sent if m["identity"] == self.workers[0].identity],
+        self.assertEqual([m["action"] for m in self.f.sent
+                          if m["identity"] == self.workers[0].identity and m["action"]!="presence"],
                          ["poll", "status"])
         self.assertEqual(wire.receipt(self.workers[0])["state"], "left")
 

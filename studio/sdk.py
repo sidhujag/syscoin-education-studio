@@ -138,6 +138,10 @@ class Client:
     def status(self) -> Receipt[Packet | None]:
         return wire.call(self, "status", {}, self.transport)
 
+    def report_activity(self, state: Literal["working", "waiting", "idle", "paused", "unknown"]) -> Packet:
+        """Report current coarse status; refresh while it remains current. No implicit polling."""
+        return wire.report_activity(self, self.transport, state)
+
     def leave(self) -> Receipt[Packet | None]:
         return wire.call(self, "leave", {}, self.transport)
 

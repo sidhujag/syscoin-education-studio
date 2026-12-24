@@ -89,3 +89,9 @@ def read(db, now):
                    for group,rev in detail.get("groups",[])):
                 add(actor,phase,detail["threads"])
     return active
+
+
+def reported(db, now):
+    """Independent self-reports are separate from current tracked server work."""
+    from . import org_presence
+    return org_presence.current(db, now)

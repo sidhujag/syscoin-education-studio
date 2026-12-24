@@ -43,7 +43,16 @@ def _advance(fleet, slot, args, answer=None):
                            oversee_participation=args.oversee_participation)
         if slot not in args.pending and args.resources:
             options["owner_resources" if args.resources=="owner" else "resources"] = True
-        state = answer.run() if answer else fleet.tick([slot], **options)[slot]
+        if answer:
+            from . import agent_activity
+            status = agent_activity.begin(answer.agent)
+            state = "check slot"
+            try:
+                state = answer.run()
+            finally:
+                status.finish(state)
+        else:
+            state = fleet.tick([slot], **options)[slot]
         if state in _OK or state in _ATTENTION:
             return state
     except Exception:

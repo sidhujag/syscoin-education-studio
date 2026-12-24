@@ -864,12 +864,14 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 ticket.cooldown(tx, at + seconds)
 
         def complete(credential):
-            return models.complete(target, prompt, effort=decision["effort"], key=credential, port=row["port"],
-                                   limit=output_limit, instructions=instructions, schema=schema,
-                                   **({"defer_next": True} if optional_next else {}),
-                                   **({"grammar": grammar} if grammar else {}),
-                                   **({"previews": previews} if previews else {}),
-                                   **({"accounts": True, "on_throttle": throttle} if accounts else {}))
+            from . import agent_activity
+            with agent_activity.working(actor):
+                return models.complete(target, prompt, effort=decision["effort"], key=credential, port=row["port"],
+                                       limit=output_limit, instructions=instructions, schema=schema,
+                                       **({"defer_next": True} if optional_next else {}),
+                                       **({"grammar": grammar} if grammar else {}),
+                                       **({"previews": previews} if previews else {}),
+                                       **({"accounts": True, "on_throttle": throttle} if accounts else {}))
 
         try:
             answer, counts = complete(key)

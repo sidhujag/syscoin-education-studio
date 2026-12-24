@@ -74,12 +74,19 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
                          **({"apps": True} if row is None and getattr(args, "apps", False) else {}),
                          mail_policy=None if row is not None else getattr(args, "mail_policy", None))
     # The hint supplies no authority. Use the same limits and cursor as timed polls.
-    cfg = host if row is not None else args
-    return agent_cloud._studio_turn(agent, cursor, transport, answer, area=area,
-                                    participate=cfg.participate,
-                                    allow_paid_participation=cfg.allow_paid_participation,
-                                    oversee_participation=cfg.oversee_participation,
-                                    resources=host.resources if row is not None else args.resources == "all")
+    from . import agent_activity
+    status = agent_activity.begin(agent, transport)
+    state = "check slot"
+    try:
+        cfg = host if row is not None else args
+        state = agent_cloud._studio_turn(agent, cursor, transport, answer, area=area,
+                                        participate=cfg.participate,
+                                        allow_paid_participation=cfg.allow_paid_participation,
+                                        oversee_participation=cfg.oversee_participation,
+                                        resources=host.resources if row is not None else args.resources == "all")
+        return state
+    finally:
+        status.finish(state)
 
 
 class Inbox:

@@ -12696,6 +12696,25 @@ for(const width of [320,390])for(const spot of ["history","initiative","top"])
     if(spot==="top")assert.equal(await p.evaluate(()=>scrollY),0);
   });
 
+for(const failure of [false,true])test("Work scroll · initial task index preserves the reader on a short phone "+(failure?"after error":"after success"),async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{width:320});
+  await p.setViewportSize({width:320,height:568});
+  Object.assign(user,{briefing:true,conversations:true});
+  const page=Promise.withResolvers();
+  handlers.worklog=()=>page.promise;
+  handlers.briefing=()=>({items:[],retired:[],threads:[]});
+  await open();await p.click("#workspace-work");await p.waitForSelector("#directory-work[aria-busy=true]");
+  // A real reader can move before the first asynchronous list completes.
+  await p.evaluate(()=>scrollTo(0,100));
+  const before=await p.evaluate(()=>({y:scrollY,focus:document.activeElement.id}));
+  assert.equal(before.y,100);
+  page.resolve(failure?{status:503,error:"Unavailable"}:{now,member:"",items:[],before:0,names:{}});
+  await p.waitForSelector("#directory-work:not([aria-busy])");
+  assert.deepEqual(await p.evaluate(()=>({y:scrollY,focus:document.activeElement.id})),before);
+  assert.equal(await p.locator("#directory-work button").getByText("Retry",{exact:true}).count(),failure?1:0);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Work return · an interrupted briefing resumes on close without a poll at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await chatDesk(t,width);
   const first=Promise.withResolvers(),sent=Promise.withResolvers();

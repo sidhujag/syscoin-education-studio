@@ -20,6 +20,9 @@ SUMMARY_BYTES = 160
 LEVELS = ("low", "normal", "high")
 # Keep bounded exact source references, not a second archive of original prose.
 OBSERVATION_PAGES = 4
+# Up to seven reminder cards plus twelve recent received observations.
+RECENT_OBSERVATIONS = 12
+ITERATION_CONTEXT_REFERENCES = 7 + RECENT_OBSERVATIONS
 # Private, provisional conclusions. A fact supplied by someone else, a
 # source pointer and a pinned note are never eligible for replacement.
 ASPECTS = ("habit", "view", "question", "interest", "reservation", "identity")
@@ -575,6 +578,8 @@ class Context:
     local_progress: dict | None = None
     source_terms: tuple = ()
     draft_context: bool = False
+    recent_observations: tuple = ()
+    recent_pins: dict | None = None
 
     def perspectives(self):
         return [c["key"] for c in self.cards if c.get("key") and c["view"].get("aspect") in ASPECTS]
@@ -589,6 +594,8 @@ class Context:
             return False
         if self.local_progress is not None and self.local_progress != progress(db, self.scope):
             return False
+        if self.recent_pins and not _valid(db,dict(local_records=self.recent_pins)):
+            return False
         return all(_valid(db, card["origins"]) and (
             not card.get("key") or db.execute(
                 "SELECT 1 FROM agent_insights WHERE id=? AND scope=?", (card["key"],card.get("scope",self.scope))).fetchone()
@@ -598,6 +605,8 @@ class Context:
     def projection(self):
         items = [dict(number=i, **c["view"]) for i,c in enumerate(self.cards, 1)]
         context = dict(profile=self.profile, reminders=items)
+        if self.recent_observations:
+            context["recent_observations"]=list(self.recent_observations)
         if self.recent:
             # A suggestion can explain our position. It supplies no evidence
             # about the actions of the other participants. Keep the two
@@ -679,6 +688,8 @@ class Context:
         # didn't cite it. Keep all private origins, never trusting invented IDs.
         origins = json.loads(self.source)
         _add_origins(origins,self.cards)
+        if self.recent_pins:
+            origins.setdefault("local_records",{}).update(self.recent_pins)
         # Retain the private source links even when the working text rolls
         # out of the notebook. Withdrawing a source retires its dependents.
         # Leave one reference for the next question. The size of one page
@@ -1154,13 +1165,13 @@ def _iteration_context_pin(db, goal, step, actor, request, source):
 
 def _iteration_context_stage(db, goal, request, frame):
     """Save only the exact source pins of reminders actually sent to a loop."""
-    if not goal or not frame.cards or not agent_recall.iteration_current(db,goal):
+    if not goal or not (frame.cards or frame.recent_pins) or not agent_recall.iteration_current(db,goal):
         return
     from . import agent_local
     row = db.execute("SELECT g.step,p.identity,p.actor FROM goals g CROSS JOIN person p WHERE g.id=?", (goal,)).fetchone()
     if request != agent_local.decision_key(row["identity"],goal,row["step"]):
         raise ValueError("The private context belongs to another decision.")
-    parents, notes, observations, local_records = {}, {}, {}, {}
+    parents, notes, observations, local_records = {}, {}, {}, dict(frame.recent_pins or {})
     for card in frame.cards:
         if key:=card.get("key"):
             parents[key] = digest(card["origins"])
@@ -1176,6 +1187,8 @@ def _iteration_context_stage(db, goal, request, frame):
         source["observations"]=observations
     if local_records:
         source["local_records"]=local_records
+    if sum(map(len,source.values()))>ITERATION_CONTEXT_REFERENCES:
+        raise ValueError("Check the bounded private decision context.")
     pin=_iteration_context_pin(db,goal,row["step"],row["actor"],request,source)
     db.execute("INSERT INTO agent_iteration_context VALUES(?,?,?,?)",
                (goal,row["step"],request,encode(source)))
@@ -1207,7 +1220,7 @@ def iteration_context(db, goal, step, *, active=False, memo=None):
                 source=json.loads(raw)
                 if (not {"parents","notes"}<=set(source)<={"parents","notes","observations","local_records"} or
                         not all(isinstance(v,dict) for v in source.values()) or
-                        sum(map(len,source.values()))>7):
+                        sum(map(len,source.values()))>ITERATION_CONTEXT_REFERENCES):
                     return None
                 pin = _iteration_context_pin(db,goal,n,actor,request,source)
                 if n in saved and saved[n]!=pin or n not in saved and (not active or n!=step):
@@ -1228,7 +1241,7 @@ def iteration_context(db, goal, step, *, active=False, memo=None):
             staged=pending(db,agent_local.decision_key(identity,goal,step)) or {}
             if staged.get("iteration_context")!=pins.get(step):
                 return None
-        if len(parents)+len(notes)+len(observations)+len(local_records)>agent_history.MAX_REFERENCES:
+        if len(parents)+len(notes)+len(observations)+len(local_records)>ITERATION_CONTEXT_REFERENCES*agent_iterative._MAX_STEPS:
             return None
         if active and pins and not settings(db):
             return None
@@ -1264,6 +1277,8 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration=""):
         context=dict(scope="personal",revision=frame.revision,draft={},recall=(),check="",
                      context_only=[{k:c[k] for k in ("key","origins") if k in c} for c in frame.cards],
                      perspectives=frame.perspectives())
+        if frame.recent_pins:
+            context["context_only"].append(dict(origins=dict(local_records=frame.recent_pins)))
         db.execute("INSERT OR IGNORE INTO agent_pending_insights(request,data,event) VALUES(?,?,0)",
                    (request,encode(context)))
         return
@@ -1285,6 +1300,8 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration=""):
         return
     context = dict(scope=frame.scope, revision=frame.revision, draft=candidate,
                    recall=frame.recall, check=frame.check)
+    if frame.recent_pins:
+        context["local_records"]=frame.recent_pins
     if pin:
         context["iteration_context"]=pin
     if isinstance(draft, dict) and draft.get("feeling") in client_dialogue.FEELINGS:
@@ -1423,6 +1440,7 @@ def commit(db, request, now, *, accepted=True, iteration=None):
                         data["draft"]={}
     cfg = settings(db)
     if (accepted and cfg and cfg["revision"] == data["revision"]
+            and _valid(db,dict(local_records=data.get("local_records",{})))
             and data["scope"] in ("personal", owner(db))
             and perspectives_current(db, data["scope"], data.get("perspectives"))):
         if delivery := data.get("delivery"):

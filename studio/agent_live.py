@@ -37,6 +37,29 @@ def _install(db):
         inputs INTEGER, outputs INTEGER, cached INTEGER)""")
 
 
+def revoke_captures(db,agent):
+    """A locally received signed voice withdrawal fences existing tickets.
+
+    Accounting and already-captured input remain on their original receipt.
+    A later regrant starts a different ticket, never rearming these calls.
+    """
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_calls'").fetchone():
+        return
+    try:
+        seat=digest(_seat(db,agent))
+    except ValueError:
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_live_revoked(
+        ticket TEXT PRIMARY KEY,binding TEXT NOT NULL)""")
+    db.execute("""INSERT OR IGNORE INTO agent_live_revoked SELECT ticket,binding
+        FROM agent_live_calls WHERE seat=? AND state IN ('ready','unknown','open')""",(seat,))
+
+
+def _revoked(db,call):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_revoked'").fetchone()
+        and db.execute("SELECT 1 FROM agent_live_revoked WHERE ticket=? AND binding=?",(call["ticket"],call["binding"])).fetchone())
+
+
 def _seat(db, agent):
     link = wire._link(db)
     _require(link and link["state"] == "placed" and link["id"] and link["member"])
@@ -224,6 +247,7 @@ class Grant:
             if self._connection is not None:
                 _require(client_stream.snapshot_from_db(db) == self._connection)
             call = _row(db, self.ticket)
+            _require(not _revoked(db,call))
             row, keys, pin, _, account, media = _authorization(db, self._agent, self._cfg, self._record, child,
                 client_live.media_id(self.media) if self.media else "")
             _require(account==self._anam and media==self.media)
@@ -259,8 +283,11 @@ class Grant:
             ai._record(db, actor, request)
             # Read the optional delivery style in the transaction that authorizes this use.
             mood=agent_memory.recent_mood(db, now)
-            if self.media and (style:=agent_memory.performance(db)) is not None:
-                return dict(mood or {},performance=style)
+            if (style:=agent_memory.performance(db)) is not None:
+                # The declared direction is public-safe prose, not a place
+                # for account tokens. Also screen the exact local credentials.
+                if not any(key in encode(style) for key in (*keys, *((account.key,) if account else ()))):
+                    return dict(mood or {},performance=style)
             return mood
 
     async def confirm(self, receive, send, *, background=False):
@@ -364,14 +391,18 @@ class Grant:
         _require(reply["state"]=="placed" and reply["member"]==self._record["member"])
         return reply["result"]
 
-    def remember_captions(self,session,events):
+    def remember_captions(self,session,events,*,admitted=False,observed_times=None):
         """Retain observations from this actor's own authorized local relay."""
         from . import agent_call_memory
         with self._agent.store(write=True) as db:
-            who=_seat(db,self._agent)
-            if (not all(who[k]==self._record[k] for k in _SEAT)
-                    or db.execute("SELECT paused FROM person").fetchone()[0]):
-                return
+            if not admitted:
+                who=_seat(db,self._agent)
+                if (not all(who[k]==self._record[k] for k in _SEAT)
+                        or db.execute("SELECT paused FROM person").fetchone()[0]):
+                    return
+            # The trusted relay checks current authority before queueing each
+            # event. An already admitted original capture can commit after
+            # revocation; its original signing seat never changes.
             # Terminal receipts may precede a queued local caption batch;
             # nothing here grants a new provider/tool call or another audience.
             try:
@@ -381,7 +412,7 @@ class Grant:
             account=agent_anam_account.current(db)
             render_keys=tuple(a.key for a in (self._anam,account) if a)
             agent_call_memory.remember(db,self._record,session,events,now=int(time.time()),
-                                       keys=(*keys,self.api_key,*render_keys))
+                                       keys=(*keys,self.api_key,*render_keys),admitted=admitted,observed_times=observed_times)
 
     def begin_observer(self,session):
         from . import agent_call_memory
@@ -407,9 +438,6 @@ class Grant:
         authorized=(reply["state"]=="placed" and reply["member"]==self._record["member"]
                 and reply["result"].get("authorized") is True
                 and reply["result"]["state"] in (("open","ended") if ended else ("open",)))
-        from . import agent_call_memory
-        with self._agent.store(write=True) as db:
-            agent_call_memory.checked(db,self.ticket,authorized=authorized and not ended,now=int(time.time()))
         return authorized
 
     def settle(self, usage, *, final):

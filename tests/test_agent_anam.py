@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
-from studio import agent_anam, agent_live_sdk, client_live, client_media
+from studio import agent_anam, agent_live_sdk, client_live, client_media, agent_call_memory
 from tests.anam_local import MEDIA, Session, profile, text_client, tool, until
 
 AVAILABLE = all(find_spec(name) for name in ("anam", "av", "aiortc", "openai", "webrtcvad", "PIL"))
@@ -47,7 +47,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.replies.append(["I", " can hear you."])
         await self.hear()
         await self.session.words("first","Is anyone there?")
-        inbound = await self.wait_for("session.input_transcript.delta")
+        inbound = await self.wait_for(agent_call_memory.INPUT_COMPLETE)
         self.assertEqual(inbound.delta, "Is anyone there?")
         self.assertRegex(inbound.event_id, client_live.KEY)
         result = await self.wait_for("response.event")
@@ -457,7 +457,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                     await self.session.data("userSpeechStarted")
                     await self.session.data("userSpeechEnded")
                 await self.session.words(f"correction-{i}", "Go back.")
-                self.assertEqual((await self.live.recv()).type, "session.input_transcript.delta")
+                self.assertEqual((await self.live.recv()).type, agent_call_memory.INPUT_COMPLETE)
                 await self.wait_for("response.event")
                 await self.session.client._handle_talk_stream_interrupted(key)
                 self.assertNotIn("Partly played.", str(self.live.history))
@@ -507,7 +507,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                         await self.session.client._handle_talk_stream_interrupted(key)
                     await self.session.data("userSpeechEnded")
                     await self.session.words(f"correction-{i}", "Stop.")
-                self.assertEqual((await self.live.recv()).type, "session.input_transcript.delta")
+                self.assertEqual((await self.live.recv()).type, agent_call_memory.INPUT_COMPLETE)
                 await self.wait_for("response.event")
                 self.assertFalse(any(r.get("role") == "assistant" for r in self.requests[-1]["input"]))
                 self.assertNotIn("Interrupted.", str(self.live.history))

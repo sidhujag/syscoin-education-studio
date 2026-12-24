@@ -29,6 +29,8 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.anam_key="synthetic-unique-worker-anam-key"
         agent_anam_account.configure(self.worker.agent,"renderer","test-org",value=self.anam_key,media=MEDIA)
         self.peer = Session()
+        self.duration_seconds=7
+        self.current_private=False
         self.requests, self.responses, self.external = [], [[tool()],["I hear you."]], []
         client = await self.enterAsyncContext(text_client(self.responses, self.requests))
 
@@ -38,7 +40,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(account.key,self.anam_key)
             self.assertEqual(account.organization,"test-org")
             self.live = agent_anam.Conversation(client, self.peer.client, media, speaker=speaker,
-                                    duration=lambda sid: 7 if sid==self.peer.session_id else None)
+                                    duration=lambda sid: self.duration_seconds if sid==self.peer.session_id else None)
             try:
                 yield self.live
             finally:
@@ -86,6 +88,12 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                         dict(binding=agent_store.digest(self.grant._record),nonce=data["nonce"]))
                 await self.commands.put(dict(type=data["type"],authorization=proof))
             else:
+                if self.current_private and data["type"]=="private":
+                    self.worker.outside(self.grant.ticket,state="live",seconds=0,remote=self.peer.session_id)
+                    with self.worker.f.db() as db:
+                        db.execute("CREATE TABLE IF NOT EXISTS org_private_voice_calls(call INTEGER PRIMARY KEY REFERENCES org_calls(id))")
+                        db.execute("INSERT INTO org_private_voice_calls SELECT id FROM org_calls WHERE ticket=?",(self.grant.ticket,))
+                        db.execute("UPDATE org_calls SET sector=? WHERE ticket=?",(org_store.member(db,self.member)["sector"],self.grant.ticket))
                 if lost and data["type"]=="session.started":
                     raise ConnectionError("Opening reply lost")
                 self.external.append(data)
@@ -227,7 +235,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         with self.worker.agent.store() as db:
             self.assertEqual([(row["role"],row["body"]) for row in db.execute(
                 "SELECT role,body FROM agent_private_captions ORDER BY rowid")],
-                [("user","Can you hear me?"),("draft","I hear you.")])
+                [("user_complete","Can you hear me?"),("draft","I hear you.")])
 
     @unittest.skipUnless(os.environ.get("STUDIO_TEST_RTC")=="1", "Requires local WebRTC")
     async def test_private_peer_survives_the_signalling_reply(self):
@@ -237,6 +245,20 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("aioice.ice.get_host_addresses",return_value=["127.0.0.1"]))
         from tests.test_client_turn import DATA
         self.enterContext(patch.dict(os.environ, ANAM_TURN=json.dumps(DATA)))
+        # Exercise the actual signed worker-tool receipt, not an old raw
+        # model response sent to the browser.
+        from types import SimpleNamespace as NS
+        from functools import partial
+        from studio import org_arrival_mail
+        self.current_private=True
+        self.assertTrue(agent_arrival.voice(self.worker.agent,self.worker.f.send,enabled=True,worker=True)["worker"])
+        service=NS(config=NS(deployment="test-build"),vault=NS(metadata=lambda:dict(revision=1)))
+        def exchange(packet):
+            with self.worker.f.db() as db:
+                return org_arrivals.exchange(db,self.worker.now,packet,deployment="test-build",
+                  handler=partial(org_arrival_mail.handle,service=service))
+        exchange.studio_origin=self.worker.f.send.studio_origin
+        self.enterContext(patch.object(agent_arrival,"https",return_value=exchange))
         browser = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.addAsyncCleanup(browser.close)
         events, channel = asyncio.Queue(), browser.createDataChannel("oai-events")
@@ -248,15 +270,120 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             result = await self.open(browser.localDescription.sdp)
             self.assertEqual(result["type"],"private")
             await browser.setRemoteDescription(RTCSessionDescription(type="answer",sdp=result["sdp"]))
-            self.assertEqual((await events.get())["session"]["id"],self.peer.session_id)
-            self.assertEqual((await events.get())["event"]["type"],"response.completed")
-            self.assertEqual((await events.get())["event"]["item"]["name"],"present_steps")
+            self.assertEqual(result["id"],self.peer.session_id)
+            self.assertEqual(await events.get(),dict(type="session.started"))
+            self.assertEqual(await events.get(),dict(type="studio.display",agent_camera=True,agent_camera_id="t0"))
+            channel.send(json.dumps(dict(type="studio.display.ack",id="t0")))
+            await until(lambda:self.live.camera)
+            self.assertTrue(self.requests)
+            self.assertNotIn(self.anam_key,str(self.external))
             self.assertFalse(self.pump.done())
             await self.peer.mic.get()
             channel.send(json.dumps(dict(type="session.close")))
-            self.assertEqual((await events.get())["type"],"session.closed")
+            terminal=await events.get()
+            self.assertEqual(terminal,dict(type="session.closed",reason="close_requested",usage=dict(seconds=7)))
             await browser.close()
             await self.ledger()
+
+    @unittest.skipUnless(os.environ.get("STUDIO_TEST_RTC")=="1", "Requires local WebRTC")
+    async def test_authenticated_complete_user_message_is_memory_before_billing(self):
+        from aiortc import AudioStreamTrack, RTCPeerConnection, RTCConfiguration, RTCSessionDescription, VideoStreamTrack
+        from tests.anam_local import local_camera_peer
+        from tests.test_client_turn import DATA
+        from studio.agent import Agent
+        self.current_private=True
+        self.duration_seconds=None
+        self.responses[:]=[["Hello."],["I hear you."]]
+        self.worker.agent.memory(enabled=True)
+        self.enterContext(local_camera_peer(patch))
+        self.enterContext(patch("aioice.ice.get_host_addresses",return_value=["127.0.0.1"]))
+        self.enterContext(patch.dict(os.environ, ANAM_TURN=json.dumps(DATA)))
+        self.enterContext(patch.object(agent_arrival,"https",return_value=self.worker.f.send))
+        browser=RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        self.addAsyncCleanup(browser.close)
+        browser_messages=[]
+        channel=browser.createDataChannel("oai-events")
+        channel.on("message",lambda data:browser_messages.append(json.loads(data)))
+        browser.addTrack(AudioStreamTrack())
+        browser.addTrack(VideoStreamTrack())
+        from studio import agent_recall
+        first="Anam completed spoken larch"
+        actual=first+" observation."
+        def observed(expected=actual,speech="complete"):
+            history=Agent(self.worker.agent.path).history("larch")["personal"]["items"]
+            match=[row for row in history if row["source"]=="studio_calls" and expected in row["text"]]
+            if not match:
+                return None
+            self.assertEqual(len(match),1)
+            item,=self.worker.agent.open_observations([match[0]["id"]])["items"]
+            if item["speech"]!=speech or item["text"]!=expected:
+                return None
+            self.assertEqual(item["timing"],"unobserved")
+            self.assertEqual(item["text"],expected)
+            return match[0]["id"]
+        async with asyncio.timeout(15):
+            await browser.setLocalDescription(await browser.createOffer())
+            result=await self.open(browser.localDescription.sdp)
+            self.assertEqual(result["type"],"private")
+            await browser.setRemoteDescription(RTCSessionDescription(type="answer",sdp=result["sdp"]))
+            await self.peer.mic.get()
+            await until(lambda:len(self.requests)==1)
+            baseline=len(self.requests)
+            # Actual SDK emits id/index stream callbacks before its complete
+            # aggregate. Duplicate fragment must never double the final body.
+            async def chunk(key,index,text,final=False,**flags):
+                await self.peer.data("speechText",message_id=key,role="user",content=text,
+                                     content_index=index,end_of_speech=final,**flags)
+            await chunk("received-user",0,first)
+            await until(lambda:observed(first,"fragment"),duration=6)
+            partial=observed(first,"fragment")
+            with self.worker.agent.store() as db:
+                old_pin=agent_recall.record_pin(db,partial,self.worker.agent)
+            await chunk("received-user",0,first)
+            await chunk("received-user",1," observation.",True)
+            await chunk("received-user",1," observation.",True)
+            await until(observed,duration=6)
+            source=observed()
+            self.assertEqual(source,partial)
+            with self.worker.agent.store() as db:
+                self.assertNotEqual(agent_recall.record_pin(db,source,self.worker.agent),old_pin)
+            self.assertFalse(self.pump.done())
+            await until(lambda:len(self.requests)==baseline+1)
+            # Preserve actual prefixes after gaps, explicit interruption or
+            # a missing terminal receipt; never qualify the SDK aggregate.
+            await chunk("gap",0,"Larch gapped prefix")
+            await chunk("gap",2," fabricated ending",True)
+            await chunk("interrupt",0,"Larch interrupted fragment",True,interrupted=True)
+            await chunk("conflict",0,"Larch original prefix")
+            await chunk("conflict",0,"Larch changed prefix")
+            await chunk("conflict",1," fabricated ending",True)
+            await chunk("discard",0,"Larch explicitly discarded partial")
+            await until(lambda:observed("Larch explicitly discarded partial","fragment"))
+            discarded=observed("Larch explicitly discarded partial","fragment")
+            self.worker.agent.consume_observations([discarded],retain=False)
+            await chunk("discard",1," later captured words",True,interrupted=True)
+            await chunk("loss",0,"Larch receipt lost partial")
+            await until(lambda:observed("Larch receipt lost partial","fragment"))
+            self.assertEqual(len(self.requests),baseline+1)
+            self.assertNotIn(actual,str(browser_messages))
+            self.assertNotIn(actual,str(self.external))
+            self.assertNotIn(actual,str(self.worker.f.sent))
+            channel.send(json.dumps(dict(type="session.close")))
+            await until(lambda:any(e["type"]=="session.closed" for e in browser_messages),duration=5)
+            await browser.close()
+            await self.pump
+        self.assertEqual(observed(),source)
+        with self.worker.agent.store() as db:
+            call=db.execute("SELECT seconds,final FROM agent_live_calls WHERE ticket=?",(self.grant.ticket,)).fetchone()
+            self.assertEqual(tuple(call),(None,0))
+            self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(self.grant.ticket,)).fetchone()[0],"unknown")
+            self.assertFalse(self.worker.agent.open_observations([discarded])["items"])
+            rows=db.execute("SELECT role,body FROM agent_private_captions WHERE ticket=? AND body!='' ORDER BY rowid",(self.grant.ticket,)).fetchall()
+            self.assertEqual([tuple(row) for row in rows],[("user_complete",actual),("user_partial","Larch gapped prefix"),
+                ("user_partial","Larch interrupted fragment"),("user_partial","Larch original prefix"),
+                ("user_partial","Larch receipt lost partial")])
+        self.peer.client.connect_async.assert_awaited_once()
+        self.assertNotIn(actual,str(browser_messages))
 
     async def test_private_rejects_missing_expired_wrong_or_altered_signed_turn_before_provider(self):
         from studio import agent_camera, client_turn
@@ -308,3 +435,20 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             connect.assert_not_called()
         self.peer.client.connect_async.assert_not_awaited()
         self.assertFalse(self.worker.rows("agent_model_runs"))
+
+
+@unittest.skipUnless(AVAILABLE and find_spec("agents") and os.getenv("STUDIO_TEST_PG_URL"),
+                     "Requires installed media dependencies and disposable PostgreSQL")
+class PostgresSignedUtterance(unittest.IsolatedAsyncioTestCase):
+    open,stop=SignedMedia.open,SignedMedia.stop
+    test_authenticated_complete_user_message_is_memory_before_billing=SignedMedia.test_authenticated_complete_user_message_is_memory_before_billing
+
+    async def asyncSetUp(self):
+        from tests.pg_fixture import pg_pool
+        from types import SimpleNamespace
+        pool=self.enterContext(pg_pool())
+        class FixturePool:
+            db=SimpleNamespace(close=lambda:None)
+            connection=pool.connection
+        self.enterContext(patch("tests.test_agent_hiring._Pool",return_value=FixturePool()))
+        await SignedMedia.asyncSetUp(self)

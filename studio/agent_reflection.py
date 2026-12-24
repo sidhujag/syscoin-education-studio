@@ -60,7 +60,40 @@ def _contract(cards, scope=None):
     return guide, dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
 
-def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, preview=False,tentative=False):
+def _recent(db,route):
+    """Same generic signed/local observation timeline, bounded current context."""
+    from types import SimpleNamespace
+    from . import agent_call_memory,agent_observation_turn as attention,agent_recall
+    if not route:
+        return None
+    identity,actor=db.execute("SELECT identity,actor FROM person").fetchone()
+    agent=SimpleNamespace(identity=identity,actor=actor,path=None)
+    approval=agent_call_memory.natural_authority(db,agent,route)
+    if not approval:
+        return None
+    records=[]; pins={}
+    sources=[source for source in approval[1] if source in ("studio_calls","meet_calls")]
+    for item in sorted(attention.observations(db,agent,sources,limit=memory.RECENT_OBSERVATIONS,received_only=True),key=attention._chronological):
+        body=item["body"]
+        if body.get("withheld") or body.get("superseded"):
+            continue
+        ident=item["id"]
+        pin=agent_recall.record_pin(db,ident,agent)
+        if not pin:
+            continue
+        body={k:v for k,v in body.items() if k not in ("reply_allowed","reply_purpose")}
+        if len(encode([body]).encode())>3600:
+            continue
+        if len(encode([*records,body]).encode())>3600:
+            # Keep latest observations if a prior one would consume the page.
+            while records and len(encode([*records,body]).encode())>3600:
+                pins.pop(records.pop(0)["id"],None)
+        records.append(body); pins[ident]=pin
+    if records:
+        return tuple(records),pins
+
+
+def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, preview=False,route=""):
     """Dynamic, like the price forecast. Only new requests can see new memories."""
     if getattr(decision,"local_reply_ids",()) or not memory.settings(db):
         # An offered external reply may see only the exact screened email,
@@ -68,6 +101,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         return prompt, instructions, schema, None
     if not preview:
         memory.compact(db, now)
+    recent=_recent(db,route) if not preview and not getattr(decision,"local_ids",()) else None
     # Eligibility uses the frozen private goal scope, not this turn's menu.
     if frame is None and goal:
         # Local attention receives a private optional lesson in the same paid
@@ -105,6 +139,13 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         if "your_memory" in body:
             # The exact earlier conversation frame was already reopened by
             # the current receipt path. Never replace or duplicate its proof.
+            if recent:
+                inherited=memory.conversation(db,body,now)
+                if inherited:
+                    extra=dict(body["your_memory"],recent_observations=list(recent[0]))
+                    full=encode(dict(body,your_memory=extra))
+                    if len(full.encode())<=64000:
+                        return full,instructions+DISCLOSURE,schema,replace(inherited,cards=(),recent_observations=recent[0],recent_pins=recent[1])
             return prompt,instructions+DISCLOSURE,schema,None
         frame=memory.conversation(db,body,now)
     if frame is None and decision:
@@ -112,6 +153,8 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         frame = memory.profile(db, now, json.loads(prompt).get(field, ()) if field else ())
     if not frame:
         return prompt, instructions, schema, None
+    if recent:
+        frame=replace(frame,recent_observations=recent[0],recent_pins=recent[1])
     if frame.draft_context:
         body=json.loads(prompt)
         # Exact scope-labeled cards are model-only. The message action schema
@@ -124,9 +167,12 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 return prompt,instructions,schema,None
             frame=replace(frame,cards=frame.cards[:-1])
     if not frame.source:
-        if frame.cards:
+        if frame.cards or frame.recent_observations:
             body = json.loads(prompt)
-            body["familiar_topics"] = [card["view"] for card in frame.cards]
+            if frame.cards:
+                body["familiar_topics"] = [card["view"] for card in frame.cards]
+            if frame.recent_observations:
+                body["recent_observations"]=list(frame.recent_observations)
             if len(encode(body).encode()) <= 64000:
                 instructions += (" Familiar topics reflect your own experience. "
                                  "Your inclinations are private, never evidence about someone else's fitness.")
@@ -148,10 +194,6 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         if not frame.cards:
             return prompt, instructions, schema, None
         frame = replace(frame, cards=frame.cards[:-1])
-    if tentative:
-        # Same exact source-pinned memory projection, without the optional
-        # lesson contract or a durable source from unqualified live input.
-        return full,guide+DISCLOSURE,schema,replace(frame,source="")
     fields = dict(schema["properties"]) if schema else dict(text=_TEXT)
     advice, fields["reflection"] = _contract(frame.cards,frame.scope)
     if getattr(decision,"conversation",False):

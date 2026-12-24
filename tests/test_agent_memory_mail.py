@@ -593,6 +593,48 @@ class OwnerMemory(TestCase):
         self.assertEqual(self.model.call_count,2)
         self.assertEqual(len(self.c.requests("deliver")),2)
 
+    def test_empty_lesson_source_pin_survives_staged_reply_and_withdrawal(self):
+        import time
+        from studio import agent_live,agent_call_memory,agent_store,client_live,agent_observation_turn as attention
+        agent=self.c.actor
+        now=int(time.time())
+        with agent.store(write=True) as db:
+            seat=agent_live._seat(db,agent)
+            record=dict(seat,channel="Studio call",ticket="reply-context-ticket")
+            sid="reply-context-session"
+            agent_live._install(db)
+            db.execute("""INSERT INTO agent_live_calls(ticket,request,binding,seat,approval,channel,model,expires,state,session)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",(record["ticket"],"reply-context",agent_store.digest(record),
+                agent_store.digest(seat),"approval","Studio call",client_live.MODEL,now+100,"open",agent_store.digest(sid)))
+            agent_call_memory.begin_direct(db,record,sid)
+            agent_call_memory.remember(db,record,sid,[dict(type="session.input_transcript.delta",event_id="part",
+                start_ms=1,end_ms=2,delta="Current private spoken detail")],now=now,keys=())
+            item,=attention.observations(db,agent,["studio_calls"])
+        # An empty optional lesson doesn't remove provenance from the paid
+        # answer. Simulate an outgoing response lost before transmission.
+        self.ask("What did I say?")
+        self.model.return_value=offer("The spoken detail.",lesson="")
+        def drop(packet):
+            if packet["action"]=="deliver":
+                raise TimeoutError
+            return self.p.exchange(packet)
+        self.wake("check slot",drop)
+        self.assertIn("Current private spoken detail",self.model.call_args.args[1])
+        with agent.store() as db:
+            saved=json.loads(db.execute("SELECT data FROM agent_pending_insights WHERE event>0").fetchone()[0])
+            self.assertIn(item["id"],saved["local_records"])
+            self.assertFalse(saved["draft"].get("origins"))
+        # An unchanged source can still deliver a cached reply without inference.
+        self.wake()
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(len(self.c.requests("deliver")),1)
+        self.ask("What did I say again?")
+        self.wake("check slot",drop)
+        self.c.actor.consume_observations([item["id"]],retain=False)
+        self.wake("held")
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(len(self.c.requests("deliver")),1)
+
     def test_before_delivery_loss_retries_only_the_original_signed_answer(self):
         self.ask()
         self.model.return_value = offer(lesson="Check architecture labels.")

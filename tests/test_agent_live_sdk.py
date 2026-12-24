@@ -76,7 +76,7 @@ class Grant:
     def observer_current(self,*,ended=False):
         return self.active
 
-    def remember_captions(self,sid,events):
+    def remember_captions(self,sid,events,*,admitted=False,observed_times=None):
         self.observations.extend(events)
 
     def cooldown(self,seconds):

@@ -151,12 +151,39 @@ class UnifiedExperience(TestCase):
             config=dict(observation_sources=list(attention.SOURCES))
             return list(attention._pages(db,self.agent,config))
 
+    def test_iteration_many_received_fragments_and_core_note_across_wakes(self):
+        from studio import agent_memory,agent_local,agent_recall
+        call,sid=self.seed_call()
+        note=self.agent.remember("Core private iteration reminder.")
+        self.agent.memory(enabled=True,profile="My private profile.",core=[note])
+        call.remember_captions(sid,[dict(type="session.input_transcript.delta",event_id=f"part-{i}",
+                 start_ms=i+1,end_ms=i+2,delta=f"Fragment {i}") for i in range(10)])
+        goal=self.agent.goal("Consider core private iteration reminder.",
+              loop=dict(route=ROUTE,effort="low",steps=2,budget_micros=0))
+        def decide(route,prompt,**kw):
+            body=json.loads(prompt)["your_memory"]
+            self.assertIn("Core private iteration reminder.",str(body["reminders"]))
+            self.assertGreaterEqual(len(body["recent_observations"]),10)
+            action="reconsider" if model.call_count==1 else "answer"
+            return json.dumps(dict(action=action,text="Review complete.",next="keep",
+                reflection=dict(topic="",insight="",summary="",importance="normal",used=[],parents=[]))),(40,12)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
+            with self.agent.store() as db:
+                sources=json.loads(db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?",(goal,)).fetchone()[0])
+                self.assertGreater(sum(map(len,sources.values())),7)
+                self.assertTrue(agent_memory.iteration_context(db,goal,1))
+            self.assertEqual(Agent(self.slot).run(goal=goal)["state"],"completed")
+            self.assertEqual(model.call_count,2)
+        with self.agent.store() as db:
+            self.assertTrue(agent_recall.iteration_receipt(db,goal))
+
     def test_full_actor_sources(self):
         dm,original,amendment=self.seed_shared()
         self.seed_callback()
         call,sid=self.seed_call()
         self.seed_mail(second_message=False)
-        self.assertNotIn(CAPTION,str(self.memory_page()))
+        self.assertIn(CAPTION,str(self.memory_page()))
         # Provider confirmation arrives after the Studio terminal receipt.
         call.settle({"seconds":3},final=True)
         call.end_observer(sid,closed=True)
@@ -170,7 +197,7 @@ class UnifiedExperience(TestCase):
         self.assertEqual(len({i["id"] for i in seen}),len(seen))
         for text in (DM,CORRECTION,CAPTION,EMAIL,CALLBACK):
             self.assertIn(text,str(seen))
-        self.assertNotIn(UNKNOWN,str(seen))
+        self.assertIn(UNKNOWN,str(seen)) # received input remains despite unknown terminal
         past=next(i["body"] for i in seen if i["source"]=="studio_chat" and i["source_id"]==original)
         self.assertTrue(past.get("superseded"))
         self.assertIn(GROUP,str(past)) # Raw record stays historical; correction marks it amended.
@@ -189,7 +216,7 @@ class UnifiedExperience(TestCase):
             packet=json.loads(prompt)
             rows=packet["local_observations"]
             self.assertIn("reflection",kw["schema"]["properties"])
-            self.assertNotIn(UNKNOWN,prompt)
+            self.assertIn(UNKNOWN,prompt)
             self.assertTrue(all(row.get("source") for row in rows))
             for text in (DM,CORRECTION,CAPTION,EMAIL,CALLBACK):
                 self.assertIn(text,prompt)

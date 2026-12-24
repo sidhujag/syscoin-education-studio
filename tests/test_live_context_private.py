@@ -69,9 +69,9 @@ class Context(TestCase):
             agent_inference.revoke(db,self.agent.actor,self.route)
         self.assertEqual(agent_call_memory.live_context(self.grant,"Cedar"),"")
 
-    def test_active_received_only_exact_current_seat_and_terminal(self):
+    def test_received_only_exact_current_seat_and_stable_history_without_terminal(self):
         import time
-        from studio import agent_store,client_live
+        from studio import agent_store,client_live,agent_observation_turn as attention,agent_recall
         now=int(time.time())
         self.assertFalse(self.agent.continuation()["enabled"])
         with self.agent.store(write=True) as db:
@@ -83,23 +83,54 @@ class Context(TestCase):
                 VALUES(?,?,?,?,?,?,?,?,?,?)""",(record["ticket"],"test-request",agent_store.digest(record),
                   agent_store.digest(seat),"test-approval",record["channel"],client_live.MODEL,now+100,"open",agent_store.digest(session)))
             agent_call_memory.begin_direct(db,record,session)
-            agent_call_memory.checked(db,record["ticket"],authorized=True,now=now)
             def caption(kind,key,start,end,body):
                 return dict(type=kind,event_id=key,start_ms=start,end_ms=end,delta=body)
             agent_call_memory.remember(db,record,session,[
                 caption("session.input_transcript.delta","heard",1,10,"Real received input"),
                 caption(client_live.OUTPUT_DRAFT,"draft",1,10,"Unconfirmed answer"),
                 caption("session.input_transcript.delta","hint",0,0,"Not received speech")],now=now,keys=())
-            view,pin=agent_call_memory.active_context(db,self.agent.actor,self.route,now)
-            self.assertIn("Real received input",view)
-            self.assertIn(client_dialogue.MEMORY_DISCRETION,view)
-            self.assertNotIn("Unconfirmed answer",view)
-            self.assertNotIn("Not received speech",view)
-            agent_call_memory.remember(db,record,session,[caption("session.input_transcript.delta","next",10,20,"New fragment")],now=now,keys=())
-            self.assertEqual(agent_call_memory.active_context(db,self.agent.actor,self.route,now,pin=pin),(view,pin))
-            self.assertEqual(agent_call_memory.active_context(db,self.agent.actor,self.route,now+7),("",()))
+            item,=attention.observations(db,self.agent,["studio_calls"])
+            self.assertEqual(item["body"]["speech"],"fragment")
+            self.assertIn("Real received input",str(item))
+            key=item["id"]
+            pin=agent_recall.record_pin(db,key,self.agent)
+            # Ordinary retention is commentary state, not a new source stamp.
+            agent_call_memory.consider(db,self.agent,"Studio call",item["source_id"],True)
+            self.assertEqual(agent_recall.record_pin(db,key,self.agent),pin)
+            for i in range(20):
+                agent_call_memory.remember(db,record,session,[caption("session.input_transcript.delta",f"event-{i}-{j}",10,20,"New fragment") for j in range(16)],now=now,keys=())
+            self.assertEqual(len(list(attention.iter_observations(db,self.agent,["studio_calls"]))),321)
+            self.assertIn("New fragment",str(attention.observations(db,self.agent,["studio_calls"],limit=1)))
+            self.assertEqual(agent_recall.record_pin(db,key,self.agent),pin)
             agent_call_memory.end_direct(db,record,session,closed=False)
-            self.assertEqual(agent_call_memory.active_context(db,self.agent.actor,self.route,now,pin=pin),("",()))
+            self.assertEqual(agent_recall.record_pin(db,key,self.agent),pin)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE role='draft'").fetchone())
+            agent_call_memory.consider(db,self.agent,"Studio call",item["source_id"],False,discard_retained=True)
+            self.assertIsNone(agent_recall.record_pin(db,key,self.agent))
+
+    def test_auto_context_omits_current_ticket_before_limit_but_recall_keeps_it(self):
+        import time
+        from studio import agent_store,client_live,agent_observation_turn as attention
+        now=int(time.time())
+        with self.agent.store(write=True) as db:
+            seat=agent_live._seat(db,self.agent)
+            agent_live._install(db)
+            for ticket,count in (("prior-ticket",1),("current-ticket",16)):
+                record=dict(seat,channel="Studio call",ticket=ticket)
+                session=ticket+"-session"
+                db.execute("""INSERT INTO agent_live_calls(ticket,request,binding,seat,approval,channel,model,expires,state,session)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)""",(ticket,ticket,agent_store.digest(record),agent_store.digest(seat),
+                    "approval","Studio call",client_live.MODEL,now+100,"open",agent_store.digest(session)))
+                agent_call_memory.begin_direct(db,record,session)
+                agent_call_memory.remember(db,record,session,[dict(type="session.input_transcript.delta",
+                    event_id=f"part-{i}",start_ms=1,end_ms=2,delta=("Past speech" if count==1 else "Current provider speech"))
+                    for i in range(count)],now=now+count,keys=())
+            self.assertIn("Current provider speech",str(attention.observations(db,self.agent,["studio_calls"])))
+        self.grant._record["ticket"]="current-ticket"
+        context=agent_call_memory.live_context(self.grant,seen={})
+        self.assertIn("Past speech",context)
+        self.assertNotIn("Current provider speech",context)
+        self.assertIn("Current provider speech",str(self.agent.history("Current provider speech")))
 
     def test_worker_uses_same_local_memory_query_and_exact_open(self):
         import json

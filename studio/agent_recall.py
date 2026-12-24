@@ -170,6 +170,8 @@ def observation_text(item):
     if body.get("withheld"):
         return ""
     label=body.get("name") or body.get("role") or ""
+    if body.get("speech"):
+        label+=f" [{body['speech']}]"
     line="\n".join(str(v) for v in (label,body.get("title"),body.get("text")) if v)
     if values:=body.get("coordination",{}).get("facts",{}).get("values"):
         line+="\n"+agent_store.encode(values)
@@ -217,6 +219,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             if type(at) is not int:
                 continue
             meta=dict(pending=item["pending"],audience=body.get("audience","private"))
+            meta.update({k:body[k] for k in ("speech","timing") if k in body})
             if body.get("superseded"):
                 meta["superseded"]=True
             yield item["id"],item["source"],at,item["source_id"],(line,),meta
@@ -348,7 +351,7 @@ def record_pin(db,ident,agent=None,memo=None):
     memo[key]=None
     try:
         if record:=exact_record(db,ident,agent,memo):
-            memo[key]=agent_store.digest(record)
+            memo[key]=agent_store.digest({k:v for k,v in record.items() if k!="pending"})
     except (ValueError,RecursionError):
         pass
     return memo[key]

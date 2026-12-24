@@ -101,6 +101,9 @@ def answering(agent, transport, msg, request, prompt):
             if not memory.context_current(db,saved):
                 raise ValueError("Review the changed private context.")
         return prompt
+    with agent.store() as db:
+        if not current(db,request):
+            raise ValueError("Review the changed personal settings.")
     reopened = prepare(agent, transport, msg, private_text="progress_check" in saved)
     if (not reopened or reopened.check != saved["check"] or list(reopened.recall) != saved["recall"]
             or "progress_check" in saved and digest(reopened.local_progress) != saved["progress_check"]
@@ -129,6 +132,7 @@ def current(db, request, *, private_text=True):
         return False
     return bool(cfg and cfg["revision"] == saved["revision"] and memory.owner(db) == saved["scope"]
                 and memory.perspectives_current(db, saved["scope"], saved.get("perspectives"))
+                and memory._valid(db,dict(local_records=saved.get("local_records",{})))
                 and memory._valid(db, draft.get("origins", {})))
 
 

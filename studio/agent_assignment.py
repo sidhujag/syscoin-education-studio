@@ -44,6 +44,8 @@ def offer(db,agent,cfg,row,run):
     spec=dict(route=run["route"],effort=run["effort"],
               steps=base["steps"] if remaining is None else min(base["steps"],remaining),
               budget_micros=base["budget_micros"])
+    if base.get("studio_actions"):
+        spec["studio_actions"]=[a for a in base["studio_actions"] if a!="changes"]
     try:
         config=agent_iterative.resolve(db,agent.actor,cfg["goal"],spec)
     except ValueError:

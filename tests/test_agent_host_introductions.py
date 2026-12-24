@@ -1,5 +1,4 @@
 """Signed invitations and real sealed slots. All providers and storage backends are synthetic."""
-from dataclasses import asdict
 import json
 import os
 from unittest import TestCase
@@ -88,11 +87,19 @@ class Personal(TestCase):
         with self.assertRaises(ValueError):
             self.f.load(team.EMAIL,grants=[team.LOCAL],self_start=True)
         old = self.f.load(grants=[team.LOCAL],memory=True)
-        data = asdict(old)
-        for key in ("self_start","max_agents","voice","live_route","label","audience","voice_socket"):
-            data.pop(key)
-        self.assertEqual(hiring._terms(self.h.cfg),digest(data))
-        self.assertEqual(hiring._terms(old),digest(data))
+        # Exact pre-continuation term payload, not the current dataclass shape.
+        data = {key:getattr(old,key) for key in (
+            "parent","origin","mode","sender","key_env","grants","memory",
+            "resources","owner_resources","participate","allow_paid_participation","oversee_participation")}
+        historical = digest(data)
+        self.assertIsNone(old.continuation)
+        self.assertEqual(hiring._terms(self.h.cfg),historical)
+        self.assertEqual(hiring._terms(old),historical)
+        terms = dict(route=team.LOCAL["route"],effort="low",steps=4,budget_micros=0,
+                     observation_sources=["studio_chat"],observation_wake=True)
+        extended = self.config(continuation=terms)
+        self.assertEqual(hiring._terms(extended),digest(dict(data,continuation=terms)))
+        self.assertNotEqual(hiring._terms(extended),historical)
         self.assertFalse(old.self_start)
         self.h.sweep(cfg=old)
         old_host, = self.h.hosts()

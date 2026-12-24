@@ -289,6 +289,7 @@ def tick(service,clock=time.time):
         return
     with store.database(path) as db:
         approval=org_worker_mail.due(db,service.swarm,now,_INBOX)
+        notification_only = approval and org_worker_mail.receive_only(db,approval["slot"])
     if not approval:
         return
     if not approval["account"]:
@@ -298,4 +299,5 @@ def tick(service,clock=time.time):
             providers={approval["slot"]:approval["revision"]},
             credentials=lambda p:_key(service,p,approval["revision"]),
             stopping=service.swarm.org_shutdown.is_set,
-            authorized=lambda db:org_worker_mail.valid(db,service.swarm,int(clock()),approval))
+            authorized=lambda db:org_worker_mail.valid(db,service.swarm,int(clock()),approval),
+            notification_only=notification_only)

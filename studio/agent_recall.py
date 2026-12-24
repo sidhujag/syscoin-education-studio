@@ -44,7 +44,7 @@ def _iteration(db, goal):
         return
     config = json.loads(saved["config"])
     if (config["identity"] != row["identity"] or config.get("assignment") or config.get("local_attention")
-            or config.get("owned_actions") or config.get("public_actions")
+            or config.get("owned_actions") or config.get("public_actions") or config.get("studio_actions")
             or agent_outcomes.installed(db) and db.execute(
                 "SELECT 1 FROM agent_model_trials WHERE goal=?", (goal,)).fetchone()):
         return

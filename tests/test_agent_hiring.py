@@ -594,3 +594,22 @@ class Hiring(TestCase):
         self.assertEqual(self.sweep(cfg), ["placed"])
         self.assertFalse(wire.voice(child, self.send)["enabled"])
         self.assertFalse([m for m in self.sent if m["action"] == "voice" and m["data"]])
+
+    def test_continuation_profile_installed_once_on_actual_placement(self):
+        terms=dict(route=LOCAL["route"],effort="low",steps=4,budget_micros=0,
+                   observation_sources=["studio_chat","studio_callbacks"],observation_wake=True)
+        cfg=self.load(grants=[LOCAL],memory=True,continuation=terms)
+        child=self.invite(cfg)
+        hiring.activate(self.agent,cfg,"first")
+        self.assertEqual(self.sweep(cfg),["submitted"])
+        self.assertFalse(child.continuation()["enabled"])
+        self.place()
+        self.assertEqual(self.sweep(cfg),["idle"])
+        self.assertTrue(child.continuation()["enabled"])
+        self.assertTrue(child.continuation()["observation_wake"])
+        child.continuation(False)
+        self.assertEqual(self.sweep(cfg),["idle"])
+        self.assertFalse(child.continuation()["enabled"])
+        with self.assertRaises(ValueError):
+            self.load(grants=[LOCAL],continuation=dict(terms,route="llama:unapproved"))
+        self.request.assert_not_called()

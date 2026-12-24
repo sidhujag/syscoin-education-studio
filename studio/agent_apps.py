@@ -154,12 +154,19 @@ class Client:
         hints = dict(inputs=list(inputs)) if inputs else {}
         return self._send("tools", **_app(app), query=query, cursor=cursor, **hints)
 
-    def describe(self, app, tool):
-        return self._send("describe", **_app(app), **_tool(tool))["item"]
+    def describe(self, app, tool, *, source_check=False):
+        extra={"source_check":True} if source_check else {}
+        if type(source_check) is not bool or source_check and (self._question or not app.get("native")):
+            raise ValueError("Choose a signed native read with a checkable source.")
+        return self._send("describe", **_app(app), **_tool(tool), **extra)["item"]
 
-    def call(self, app: dict, tool: Tool, arguments: dict, *, request_id: str) -> dict:
+    def call(self, app: dict, tool: Tool, arguments: dict, *, request_id: str, source_check=False) -> dict:
         """Make one explicit invocation. Recover a missing reply with receipt()."""
         extra = {}
+        if type(source_check) is not bool or source_check and (self._question or not app.get("native") or tool.get("source_check") is not True):
+            raise ValueError("Inspect a current signed native read with a checkable source.")
+        if source_check:
+            extra["source_check"]=True
         if self._question:
             if not tool.get("approval"):
                 raise ValueError("Inspect this operation for the current owner message.")
@@ -173,6 +180,16 @@ class Client:
 
     def receipt(self, app: dict, request_id: str) -> dict:
         return self._send("receipt", **_app(app), request_id=request_id)["item"]
+
+    def check_source(self, app, request_id, source_stamp, *, query=None):
+        """Recheck one native result's original opaque source proof. No data or provider call."""
+        if self._question or not app.get("native"):
+            raise ValueError("Choose the original signed native result.")
+        selector={} if query is None else {"query":query}
+        result=self._send("check_source",**_app(app),request_id=request_id,source_stamp=source_stamp,**selector)
+        if result!={"current":True}:
+            raise ValueError("The original app source changed.")
+        return True
 
     def check_answer(self, evidence):
         """Recheck only the named receipts or update references for this owner DM."""

@@ -52,8 +52,13 @@ def _status(ctx, args, *, selected=0):
                 o.created, o.finished FROM org_worker_mail_drafts d JOIN org_mail_outbox o ON d.mail=o.id
                 WHERE d.actor=? AND d.inbox=? AND (?='' OR d.submission=?) AND (?=0 OR o.id=?)
                 ORDER BY o.id DESC LIMIT 8""", (ctx.actor,row["id"],key,key,selected,selected))]
-    state = "verified" if mail._account(ctx.db, ctx.actor, ctx.now) else "checking"
+    state = "verified" if inbox.verified(ctx.db, ctx.actor, ctx.now) else "checking"
     data = dict(status=state, expires=row["expires"], permissions=sorted(set(_grants(ctx,row))), submissions=rows)
+    if inbox.receive_only(ctx.db, row["slot"]):
+        data["receive_only"] = True
+        data["notifications"] = ctx.db.execute("""SELECT count(*) FROM org_notifications
+            WHERE member_id=? AND channel='email' AND id>? AND at>?""",
+            (ctx.actor,row["floor"],row["opened"])).fetchone()[0]
     if allowed := inbox.reading(ctx, row):
         data.update(read_expires=allowed[0]["expires"], preview=bool(allowed[0]["preview"]))
     # A reviewed draft can still be submitted under the missing request ID.

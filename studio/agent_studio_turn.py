@@ -1,0 +1,430 @@
+"""Existing signed Studio capabilities as optional, bounded personal Turn steps.
+
+The local grant authorizes discovery and use, not a generic URL, provider or
+data release. External provider invocation needs a separately metered payer
+contract and remains outside this adapter. Free native reads may receive
+explicitly supplied goal arguments; change actions need an exact locally
+authorized release and a current signed capability. Only a receipt pin enters
+the transferable checkpoint. A lost effect is reconciled, never dispatched
+again under a new request.
+"""
+import json
+
+from . import agent_store
+from .agent_store import digest, encode
+
+ACTIONS = ("apps", "channels", "changes")
+_MAX_RESULT = 24000
+
+
+def capabilities(spec):
+    values=spec.get("studio_actions", [])
+    if (type(values) is not list or any(type(v) is not str or v not in ACTIONS for v in values)
+            or len(set(values))!=len(values) or "changes" in values and "channels" not in values):
+        raise ValueError("Choose approved signed Studio capabilities.")
+    return values
+
+
+def scope(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_link'").fetchone():
+        return None
+    row=db.execute("SELECT * FROM arrival_link WHERE singleton=1").fetchone()
+    if row and row["state"]=="placed" and row["origin"] and row["member"]:
+        return [row[k] for k in ("origin","workspace","reference","member")]
+
+
+def _scope_matches(db, config):
+    return config.get("studio_scope") is not None and scope(db)==config["studio_scope"]
+
+
+def _typed(row):
+    value=json.loads(row["arguments"])
+    return value if type(value) is dict else {}
+
+
+def _release(row):
+    # Explicitly local signed-intent data. Never turn the model's free text
+    # or a remembered string into a shared write.
+    value=_typed(row).get("studio_release")
+    if type(value) is dict and len(encode(value).encode())<=8192:
+        return value
+    return {}
+
+
+def _inputs(row):
+    value=_typed(row).get("studio_inputs", {})
+    return value if type(value) is dict else {}
+
+
+def _pin(app):
+    return {k:app[k] for k in ("id","revision","native")}
+
+
+def _tools(result):
+    return result.get("items",[]) if isinstance(result,dict) else []
+
+
+def _offer(methods,kind,**data):
+    key=f"studio:{len(methods)+1}"
+    methods[key]=dict(studio=kind,**data)
+
+
+def _safe_tool(tool):
+    # No provider calls or operation-bearing resource/compute methods. A
+    # native read's domain adapter is already signed and validated by Studio.
+    return (tool.get("effect")=="read" and not tool.get("fresh")
+            and not tool.get("protocol",{}).get("operation"))
+
+
+def _allowed_args(row,app,tool):
+    # Goal-local inputs are explicitly selected once before running the
+    # model and may only be passed to the named tool. They never enter the
+    # model prompt; the model sees just the field names.
+    key=digest([app["id"],app["revision"],tool["name"],tool["version"]])
+    supplied=_inputs(row).get(key,{})
+    if not isinstance(supplied,dict):
+        return None
+    props=tool["inputSchema"].get("properties",{})
+    allowed={k:v for k,v in supplied.items() if k in props}
+    if not set(tool["inputSchema"].get("required",[]))<=allowed.keys():
+        return None
+    from . import agent_app_tools
+    try:
+        agent_store._check(allowed)
+        agent_app_tools.arguments(encode(allowed),tool["inputSchema"])
+    except (ValueError,TypeError,KeyError):
+        return None
+    return allowed
+
+
+def menu(db,row,config,records):
+    if not _scope_matches(db,config):
+        return {}
+    caps=capabilities(config)
+    methods={}
+    kinds={record["kind"] for record in records}
+    if "apps" in caps and "catalog" not in kinds:
+        _offer(methods,"catalog")
+    if "channels" in caps and "channels" not in kinds:
+        _offer(methods,"channels")
+    if "channels" in caps and "invitations" not in kinds:
+        _offer(methods,"invitations")
+    if "channels" in caps and "contacts" not in kinds:
+        _offer(methods,"contacts")
+    card=_typed(row).get("studio_read_card")
+    if "channels" in caps and type(card) is int and 0<card<2**53 and "card" not in kinds:
+        _offer(methods,"card",event=card)
+    used={digest(record["plan"]) for record in records}
+    for rec in records:
+        data=rec["value"]
+        if rec["kind"]=="catalog" and "apps" in caps:
+            for app in _tools(data):
+                if not app["native"]:
+                    continue  # Installed third-party invocation has its own provider contract.
+                plan=dict(studio="tools",app=_pin(app),label=app["name"])
+                if digest(plan) not in used:
+                    _offer(methods,"tools",app=plan["app"], label=app["name"])
+        elif rec["kind"]=="tools" and "apps" in caps:
+            app=rec["plan"]["app"]
+            for tool in _tools(data):
+                if _safe_tool(tool):
+                    plan=dict(studio="describe",app=app,tool=tool)
+                    if digest(plan) not in used:
+                        _offer(methods,"describe",app=app,tool=tool)
+        elif rec["kind"]=="describe" and "apps" in caps:
+            app=rec["plan"]["app"]
+            tool=data
+            if _safe_tool(tool) and "inputSchema" in tool and tool.get("source_check") is True:
+                args=_allowed_args(row,app,tool)
+                if args is not None:
+                    plan=dict(studio="call",app=app,tool=tool,arguments=args)
+                    if digest(plan) not in used:
+                        _offer(methods,"call",app=app,tool=tool,arguments=args)
+        elif rec["kind"]=="channels" and "channels" in caps:
+            for channel in _tools(data):
+                plan=dict(studio="channel",group_id=channel["group_id"],label=channel.get("title",""))
+                if digest(plan) not in used:
+                    _offer(methods,"channel",group_id=channel["group_id"],label=channel.get("title",""))
+        elif rec["kind"]=="invitations" and "changes" in caps:
+            release=_release(row)
+            for invitation in _tools(data):
+                channel=invitation["channel"]
+                if release.get("kind") in ("join","decline") and release==dict(kind=release["kind"],
+                        invitation=invitation["id"],group_id=channel["group_id"],
+                        revision=channel["revision"],audience=channel["audience"]):
+                    plan=dict(studio=release["kind"],invitation=invitation)
+                    if digest(plan) not in used:
+                        _offer(methods,release["kind"],invitation=invitation)
+        elif rec["kind"]=="channel" and "changes" in caps:
+            release=_release(row)
+            channel=data
+            if (release.get("group_id")!=channel.get("group_id")
+                    or release.get("audience")!=channel.get("audience")
+                    or release.get("revision")!=channel.get("revision")):
+                continue
+            common={"kind","group_id","audience","revision"}
+            if release.get("kind") in ("post","interactive"):
+                field="body" if release["kind"]=="post" else "attachment"
+                if set(release)==common|{field}:
+                    plan=dict(studio=release["kind"],channel=channel,**{field:release[field]})
+                    if digest(plan) not in used:
+                        _offer(methods,release["kind"],channel=channel,**{field:release[field]})
+            elif release.get("kind")=="invite" and set(release)==common|{"member","seat"}:
+                for contacts in (r["value"] for r in records if r["kind"]=="contacts"):
+                    for contact in _tools(contacts):
+                        if contact["id"]==release["member"] and contact["seat"]==release["seat"]:
+                            plan=dict(studio="invite",channel=channel,contact=contact)
+                            if digest(plan) not in used:
+                                _offer(methods,"invite",channel=channel,contact=contact)
+            elif release.get("kind")=="leave" and set(release)==common:
+                plan=dict(studio="leave",channel=channel)
+                if digest(plan) not in used:
+                    _offer(methods,"leave",channel=channel)
+        elif rec["kind"]=="card" and "changes" in caps:
+            release=_release(row)
+            if (set(release)=={"kind","event","stamp","button","values"} and release["kind"]=="respond"
+                    and release["event"]==data["event"] and release["stamp"]==data["stamp"]
+                    and type(release["values"]) is dict):
+                plan=dict(studio="respond",card=data,button=release["button"],values=release["values"])
+                if digest(plan) not in used:
+                    _offer(methods,"respond",card=data,button=release["button"],values=release["values"])
+    if "changes" in caps and "channels" in caps and _release(row).get("kind")=="create":
+        release=_release(row)
+        if set(release)=={"kind","title"} and digest(dict(studio="create",title=release["title"])) not in used:
+            _offer(methods,"create",title=release["title"])
+    # Keep menus bounded for every installed app and channel. An optional
+    # future pagination adapter can use the signed cursors in the result.
+    return dict(list(methods.items())[:24])
+
+
+def describe(plan):
+    kind=plan["studio"]
+    if kind=="call":
+        tool=plan["tool"]
+        return dict(name=tool["name"],kind="studio_capability",app=plan["app"]["id"],
+                    purpose=tool["description"],contract=tool["inputSchema"],
+                    input_fields=list(plan["arguments"]),effect=tool["effect"])
+    if kind=="describe":
+        return dict(name="inspect_operation",app=plan["app"]["id"],operation=plan["tool"]["name"],
+                    purpose=plan["tool"]["description"])
+    if kind=="tools":
+        return dict(name="inspect_app",app=plan["app"]["id"],purpose="Inspect available native operation contracts.")
+    if kind=="channel":
+        return dict(name="inspect_channel",group_id=plan["group_id"],purpose="Inspect the current shared channel.")
+    if kind in ("catalog","channels","invitations","contacts","card"):
+        return dict(name=kind,purpose="Read current signed Studio capability metadata.")
+    return dict(name=kind,purpose="Submit the exact locally authorized shared change; no model-composed input is released.")
+
+
+def _install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_studio_turn(
+        goal TEXT NOT NULL REFERENCES goals(id), step TEXT PRIMARY KEY,
+        plan TEXT NOT NULL, scope TEXT NOT NULL, route TEXT NOT NULL,
+        state TEXT NOT NULL, value TEXT NOT NULL DEFAULT '')""")
+
+
+def load(db,goal,step):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_studio_turn'").fetchone():
+        return db.execute("SELECT * FROM agent_studio_turn WHERE goal=? AND step=?",(goal,step)).fetchone()
+
+
+def _record(saved):
+    return dict(kind=json.loads(saved["plan"])["studio"],plan=json.loads(saved["plan"]),
+                value=json.loads(saved["value"]))
+
+
+def expected(db,goal,step,config):
+    saved=load(db,goal,step)
+    if (not saved or saved["state"]!="completed" or not _scope_matches(db,config)
+            or json.loads(saved["scope"])!=config["studio_scope"]):
+        raise ValueError("Check the original signed Studio receipt.")
+    record=_record(saved)
+    proof=dict(studio=step,stamp=digest(record))
+    return dict(ok=True,studio=record["kind"],stamp=proof["stamp"]),proof,record
+
+
+def transport(agent):
+    from . import agent_arrival
+    with agent.store() as db:
+        placed=scope(db)
+    if not placed:
+        raise ValueError("Check your placement.")
+    return agent_arrival.https(placed[0])
+
+
+def _compact(plan,result):
+    # Never store a provider credential, raw opaque UI view or a response
+    # too large to handle in the next model step.
+    kind=plan["studio"]
+    if kind=="catalog":
+        result=dict(items=[{k:a[k] for k in ("id","revision","native","name","description")} for a in result["items"]
+             if a.get("enabled") and a.get("permissions",{}).get("invoke")],next=result.get("next"))
+    elif kind=="tools":
+        result=dict(items=[{k:t[k] for k in ("name","title","description","version","inputSchema","effect","fresh","protocol") if k in t}
+                           for t in result["items"] if t.get("native")],next=result.get("next"))
+    elif kind=="describe":
+        result={k:result[k] for k in ("name","title","description","version","inputSchema","effect","fresh","protocol","source_check") if k in result}
+    elif kind=="call":
+        result={k:result[k] for k in ("app","revision","tool","version","request_id","state","summary","data","timestamps","source_stamp") if k in result}
+    elif kind in ("channels","invitations","contacts"):
+        result=dict(items=result["items"],before=result.get("before",0))
+    agent_store._check(result)
+    if len(encode(result).encode())>_MAX_RESULT:
+        raise ValueError("Choose a smaller Studio result.")
+    return result
+
+
+def superseded(records,index):
+    record=records[index]
+    kind=record["kind"]
+    for later in records[index+1:]:
+        plan=later["plan"]
+        if kind=="channel" and plan.get("channel")==record["value"]:
+            # A committed membership or message action is its own historical
+            # receipt. No need to reopen a source that may now be withdrawn.
+            return True
+        if kind=="card" and plan.get("card")==record["value"] and later["kind"]=="respond":
+            return True
+    return False
+
+
+def projection(records):
+    return [dict(kind=r["kind"],result={"state":"historical_source"} if superseded(records,i) else r["value"])
+            for i,r in enumerate(records) if i>=len(records)-2]
+
+
+def recheck(agent,records,*,current):
+    """Current app permission must still cover every private result we use."""
+    from . import agent_apps, agent_chat
+    wire=None
+    for index,record in enumerate(records):
+        if superseded(records,index):
+            continue
+        plan=record["plan"]
+        kind=record["kind"]
+        if kind not in ("call","card","channel"):
+            continue
+        if wire is None:
+            wire=transport(agent)
+        if kind=="call":
+            previous=record["value"]
+            client=agent_apps.Client(agent,wire,before_dispatch=current)
+            reply=client.receipt(plan["app"],previous["request_id"])
+            if (reply.get("state")!="succeeded" or any(reply.get(k)!=previous.get(k)
+                    for k in ("app","revision","tool","version","request_id"))):
+                raise ValueError("The original app result is no longer available.")
+            if "data" in previous:
+                selector=plan["arguments"].get("query") if plan["tool"].get("protocol",{}).get("channel")=="reference-search" else None
+                client.check_source(plan["app"],previous["request_id"],previous["source_stamp"],query=selector)
+        elif kind=="card":
+            reply=agent_chat.Client(agent,wire,before_dispatch=current).card(plan["event"])
+            if reply["stamp"]!=record["value"]["stamp"]:
+                raise ValueError("The original card changed.")
+        else:
+            # Current membership, not possession of an earlier channel view.
+            reply=agent_chat.Client(agent,wire,before_dispatch=current).get(plan["group_id"])
+            if reply["audience"]!=record["value"]["audience"]:
+                raise ValueError("The original channel audience changed.")
+
+
+def execute(agent,goal,step,plan,config,route,*,current):
+    """One local reservation before effect; after loss recover the exact ID."""
+    from . import agent_apps, agent_chat
+    agent_store._check(plan)
+    operation="st-"+step
+    with agent.store(write=True) as db:
+        if not current(db) or not _scope_matches(db,config):
+            raise ValueError("The original Studio action approval changed.")
+        _install(db)
+        row=load(db,goal,step)
+        if row and (json.loads(row["plan"])!=plan or json.loads(row["scope"])!=config["studio_scope"] or row["route"]!=route):
+            raise ValueError("Review the original Studio action.")
+        if row and row["state"]=="completed":
+            return expected(db,goal,step,config)[:2]
+        if not row:
+            db.execute("INSERT INTO agent_studio_turn VALUES(?,?,?,?,?,'prepared','')",
+                       (goal,step,encode(plan),encode(config["studio_scope"]),route))
+    attempted=bool(row and row["state"]=="unknown")
+    def dispatch():
+        with agent.store(write=True) as db:
+            if (not current(db) or not db.execute("""UPDATE agent_studio_turn SET state='unknown'
+                    WHERE goal=? AND step=? AND state='prepared' AND plan=?""",
+                    (goal,step,encode(plan))).rowcount):
+                raise ValueError("The original operation may already have dispatched.")
+    wire=transport(agent)
+    kind=plan["studio"]
+    apps=agent_apps.Client(agent,wire,before_dispatch=current) if kind in ("catalog","tools","describe","call") else None
+    chat=agent_chat.Client(agent,wire,before_dispatch=current) if not apps else None
+    # These are current metadata reads; repeating an interrupted read has no
+    # provider execution. An interrupted action only reads the original
+    # receipt. A native status-only receipt is not a recovered data page.
+    if kind=="catalog":
+        result=apps.catalog(filter="enabled")
+    elif kind=="tools":
+        result=apps.tools(plan["app"])
+    elif kind=="describe":
+        result=apps.describe(plan["app"],plan["tool"],source_check=True)
+        if result["name"]!=plan["tool"]["name"] or result["version"]!=plan["tool"]["version"]:
+            raise ValueError("The approved operation contract changed.")
+    elif kind=="call":
+        app,tool=plan["app"],plan["tool"]
+        if attempted:
+            result=apps.receipt(app,operation)
+        else:
+            actual=apps.describe(app,tool,source_check=True)
+            if any(actual.get(k)!=tool.get(k) for k in ("name","version","effect","fresh","protocol","inputSchema","source_check")):
+                raise ValueError("The approved operation contract changed.")
+            dispatch()
+            result=apps.call(app,tool,plan["arguments"],request_id=operation,source_check=True)
+        if (result.get("app"),result.get("revision"),result.get("tool"),result.get("version"),result.get("request_id"))!=(
+            app["id"],app["revision"],tool["name"],tool["version"],operation):
+            raise ValueError("Review the original app receipt.")
+        if result.get("state")!="succeeded":
+            raise ValueError("The app operation is not confirmed.")
+        if "data" in result and not isinstance(result.get("source_stamp"),str):
+            raise ValueError("The original app result has no checkable source.")
+        if "data" not in result:
+            result=dict(result,state="confirmed_status_only",summary="Original invocation confirmed; its private result was not recovered.")
+    elif kind=="channels":
+        result=chat.list()
+    elif kind=="invitations":
+        result=chat.invitations()
+    elif kind=="channel":
+        result=chat.get(plan["group_id"])
+    elif kind=="contacts":
+        result=chat.contacts()
+    elif kind=="card":
+        result=chat.card(plan["event"])
+    elif attempted:
+        result=chat.receipt(operation)
+    else:
+        dispatch()
+        if kind=="create":
+            result=chat.create(plan["title"],operation=operation)
+        elif kind=="join":
+            result=chat.accept(plan["invitation"],operation=operation)
+        elif kind=="decline":
+            result=chat.decline(plan["invitation"]["id"],operation=operation)
+        elif kind=="post":
+            result=chat.post(plan["channel"],plan["body"],operation=operation)
+        elif kind=="invite":
+            result=chat.invite(plan["channel"],plan["contact"],operation=operation)
+        elif kind=="interactive":
+            result=chat.interactive(plan["channel"],plan["attachment"],operation=operation)
+        elif kind=="respond":
+            result=chat.respond(plan["card"],plan["button"],plan["values"],operation=operation)
+        elif kind=="leave":
+            result=chat.leave(plan["channel"],operation=operation)
+        else:
+            raise ValueError("Check the offered signed Studio operation.")
+    if not isinstance(result,dict):
+        raise ValueError("The original operation is not confirmed.")
+    value=_compact(plan,result)
+    with agent.store(write=True) as db:
+        if not current(db):
+            raise ValueError("The original Studio action permission changed.")
+        if not db.execute("""UPDATE agent_studio_turn SET state='completed',value=?
+                WHERE goal=? AND step=? AND state IN ('prepared','unknown') AND plan=?""",
+                (encode(value),goal,step,encode(plan))).rowcount:
+            raise ValueError("Review the original operation receipt.")
+        return expected(db,goal,step,config)[:2]

@@ -1,4 +1,4 @@
-"""Explicit owner approvals for one AgentMail mailbox on an independent roster.
+"""Explicit owner approvals for one provider mailbox on an independent roster.
 
 The inbox poller and the correspondence worker retain their existing identities,
 leases, submissions and settlement. No inference permission or credential lives here.
@@ -51,13 +51,37 @@ def _account(db, actor):
     return digest(tuple(row)) if row else ""
 
 
-def _slot(db, actor):
-    slot = org_inboxes.options(db, actor).get("agentmail")
-    if slot:
-        old = db.execute("""SELECT provider FROM org_accounts WHERE member_id=? AND channel='email'
-            UNION SELECT provider FROM org_mail_requests WHERE member_id=?""", (actor, actor))
-        if all(row[0] == slot for row in old):
-            return slot
+def _slots(db, actor):
+    # A reconnect-only connection may check its selected mailbox, never create one.
+    linked = db.execute("""SELECT provider,key_ref FROM org_accounts
+        WHERE member_id=? AND channel='email'""", (actor,)).fetchone()
+    if linked:
+        slot, ref = linked
+        if (slot == ref and org_inboxes.provider_name(slot)
+                and (":" not in slot or slot.partition(":")[2] == actor)
+                and db.execute("SELECT 1 FROM org_mail_pool WHERE provider=? AND enabled IN (1,2)",
+                               (slot,)).fetchone()):
+            yield slot
+        return
+    request = db.execute("SELECT provider FROM org_mail_requests WHERE member_id=?", (actor,)).fetchone()
+    for slot in org_inboxes.options(db, actor).values():
+        if not request or request[0] == slot:
+            yield slot
+
+
+def receive_only(db, slot):
+    return (org_inboxes.provider_name(slot) == "botsinbox" or bool(db.execute(
+        "SELECT 1 FROM org_mail_pool WHERE provider=? AND enabled=2", (slot,)).fetchone()))
+
+
+def verified(db, actor, now):
+    row = db.execute("""SELECT a.handle,a.provider FROM org_accounts a JOIN org_mail_pool p ON a.provider=p.provider
+        WHERE a.member_id=? AND a.channel='email' AND a.key_ref=a.provider AND p.enabled IN (1,2)
+          AND a.issue='' AND a.lease IS NULL AND a.checked_at>? AND a.checked_at<=?""",
+        (actor,now-300,now)).fetchone()
+    if (row and not org_inboxes.reconnecting(db,actor,"email",now)
+            and (receive_only(db,row["provider"]) or mail._account(db,actor,now))):
+        return row["handle"]
 
 
 def saved(db, actor):
@@ -68,9 +92,9 @@ def saved(db, actor):
 def current(db, now, actor, deployment, hub):
     row = saved(db, actor)
     if (row and row["closed"] is None and row["opened"] <= now < row["expires"]
-            and row["deployment"] == deployment and row["slot"] == _slot(db, actor)
+            and row["deployment"] == deployment and row["slot"] in _slots(db, actor)
             and row["account"] == _account(db, actor)
-            and db.execute("SELECT 1 FROM org_mail_pool WHERE provider=? AND revision=? AND enabled=1",
+            and db.execute("SELECT 1 FROM org_mail_pool WHERE provider=? AND revision=? AND enabled IN (1,2)",
                            (row["slot"], row["revision"])).fetchone()
             and row["binding"] == _seat(db, now, actor, deployment, hub)):
         return row
@@ -98,17 +122,21 @@ def selections(c):
     for actor, name in db.execute("""SELECT m.id,m.name FROM org_members m JOIN org_arrivals a
             ON a.member=m.id WHERE m.active AND a.state='placed' AND a.sponsor='' ORDER BY m.id"""):
         old = saved(db, actor)
-        slot = _slot(db, actor)
+        slots = list(_slots(db, actor))
         grant = current(db, c.now, actor, c.deployment, c.service.apps)
         if old and old["closed"] is None:
             account = grant and mail._account(db, actor, c.now)
-            state = ("verified" if account else "checking") if grant else "on hold"
+            address = grant and verified(db, actor, c.now)
+            state = ("verified" if address else "checking") if grant else "on hold"
             if c.now >= old["expires"]:
                 state = "expired"
             item = dict(member=name, status=state, expires=old["expires"], stop=old["id"],
                         hours=(old["expires"]-old["opened"]) // 3600)
-            if account:
-                item["mailbox"] = account["handle"]
+            if address:
+                item["mailbox"] = address
+            item["provider"] = org_inboxes.provider_name(old["slot"])
+            if receive_only(db, old["slot"]):
+                item["receive_only"] = True
             read = _read(db, old["id"])
             if read and read["closed"] is None and read["expires"] > c.now:
                 mode = "Read and preview" if read["preview"] else "Read only"
@@ -121,16 +149,17 @@ def selections(c):
         if grant:
             continue
         seat = _seat(db, c.now, actor, c.deployment, c.service.apps)
-        if slot and seat:
+        for slot in slots if seat else ():
             revision = db.execute("SELECT revision FROM org_mail_pool WHERE provider=?", (slot,)).fetchone()[0]
             account = _account(db, actor)
             token = digest([seat, slot, revision, account, tuple(old) if old else None])
             label = "dedicated" if ":" in slot else "team"
-            offer = dict(member=name, connection=label, revision=revision, hours=DEFAULT_HOURS,
+            offer = dict(member=name, connection=label, provider=org_inboxes.provider_name(slot),
+                         revision=revision, receive_only=receive_only(db,slot), hours=DEFAULT_HOURS,
                          max_hours=MAX_HOURS, action="recheck" if account else "provision", selection=token)
             yield actor, offer
-        elif not old or old["closed"] is not None:
-            yield actor, dict(member=name, status="Check AgentMail in Resources" if not slot else
+        if not (slots and seat) and (not old or old["closed"] is not None):
+            yield actor, dict(member=name, status="Check inbox providers in Resources" if not slots else
                               "Check shared work, Mail and service access")
 
 
@@ -175,8 +204,13 @@ def approve(c, selection, *, hours=DEFAULT_HOURS):
         if option.get("selection") != selection:
             continue
         _install(db)
-        slot = _slot(db, actor)
         account = _account(db, actor)
+        seat = _seat(db, c.now, actor, c.deployment, c.service.apps)
+        old = saved(db, actor)
+        slot = next((slot for slot in _slots(db, actor) if digest([seat, slot, option["revision"], account,
+                     tuple(old) if old else None]) == selection), None)
+        if not slot:
+            raise store.Conflict(CHANGED)
         if not account:
             # Same opt-in pool, existing request ID, retry limit and capacity checks.
             org_inboxes.request(db, actor, slot, c.now)

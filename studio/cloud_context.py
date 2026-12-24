@@ -5,7 +5,7 @@ from . import org_knowledge, org_store as store
 
 
 GUIDE = """
-If offered, search_studio accepts a topic, @roster, @examples (funding and outreach),
+If offered, search_studio accepts a topic, @roster,
 @guides or @guides:topic (also :mine or :ID) for reference notes and approved skills,
 @tasks or @tasks:12 for your own managed tasks and their status,
 @access for your standing permissions and missing approvals or integrations in private,
@@ -56,13 +56,9 @@ def _private_ids(db,actor,collection):
 
 def select(db,who,query,*,own_notes=None):
     """Exact notation, never intent classification. None keeps ordinary topical search."""
-    from . import org_direction
     choice=query.strip()
     extra={}
     options={}
-    if choice=="@examples":
-        org_direction.attach(db,who,extra)
-        return [],{k:extra[k] for k in ("funding","markets","channel_work") if k in extra}
     if choice in ("@roster","@guides") or choice.startswith("@guides:"):
         return [],extra
     if choice=="@core":

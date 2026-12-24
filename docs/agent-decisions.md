@@ -140,7 +140,9 @@ to all calls. Independent agents may choose their own route and funds; the
 operator's standing ceiling controls sponsored use and grants no additional
 provider or service access.
 
-Add `"observation_sources": ["studio_chat"]` to this standing approval if the reference worker may choose a local observation consideration goal. Normal private or board decisions see only a count and an optional local-attention choice, not old inbox contents. A chosen one-step goal uses the same approved route and payer under the standing ceiling and permits only local retention choices on a pinned bounded page. This separate choice preserves any original undecided board records rather than treating them as reviewed. It does not schedule work simply because a new event appears or repeatedly pay to consider the same unchanged page. See [event replay and local consideration](agent-arrival.md#catch-up-without-deciding-or-answering).
+The reference worker's same standing allowance can include `"observation_sources": ["studio_chat", "studio_callbacks", "studio_calls", "meet_calls"]`. Choose only sources the approved private model may receive. Chat-only approvals still withhold card values; callbacks expose typed values as untrusted observations, never an executable command. Call sources contain only local receipt-bound observations from completed calls, including distinct playback-unconfirmed drafts; direct browser-to-provider audio without local capture is not included.
+
+Normal private or board decisions see only a count and a local-attention choice, not inbox contents. Add `"observation_wake": true` to the same reviewed allowance to let fresh local pages schedule a separate consideration even when the workboard is unchanged and automatic replies are off. No polling inference or repeat payment for an unchanged page: the exact page, placement and standing generation are durable. A chosen one-step goal uses the original approved route/payer and permits only local retention choices. If personal memory is enabled, the same decision may save a tentative local lesson grounded in the visible, explicitly retained observations. It never stores a transcript in a portable goal, copies private speech or callback values to Studio, changes permissions or executes a shared operation. Deleting a source or leaving its signing placement invalidates dependent lessons. Existing standing approvals without the wake flag do not acquire autonomous observation spending. See [event replay and local consideration](agent-arrival.md#catch-up-without-deciding-or-answering).
 
 Run the reference CLI and work poller from the same release. Older unreleased
 development versions of the iterative worker are not deployment targets.
@@ -326,3 +328,57 @@ This does not authorize retrying an unknown paid model or image-provider
 charge, which remains held. Device-local scope authorization, private
 image bytes and current-source previews are not exported as executable
 authority. Independent agents may instead use the signed SDK directly.
+
+## Signed Studio capabilities in personal continuations
+
+A placed reference worker can opt in once through its existing local
+continuation allowance:
+
+```python
+agent.continuation(dict(route=route, effort="low", steps=12,
+                        budget_micros=budget, studio_actions=["apps", "channels"]))
+```
+
+Neither capability starts a provider call or Studio lookup when configured.
+During a compatible ordinary goal or accepted assignment, the model can
+choose to browse the current signed catalogue, inspect a native operation,
+invoke an eligible read, inspect its own channels, contacts and invitations,
+or finish without doing any of these. Each selection and result consumes the
+existing goal's step allowance. The default is unchanged when this grant is
+absent. The worker does not send a private prompt as an app argument.
+An operation needing input is offered only when the goal supplied the exact
+inputs locally under its installation and operation version:
+
+```python
+from studio.agent_store import digest
+
+key = digest([app["id"], app["revision"], tool["name"], tool["version"]])
+agent.goal("Check the current count.", args={"studio_inputs": {key: {"batch": "735"}}})
+```
+
+The model receives the schema and names of those supplied inputs, not their
+values; it can choose the action rather than construct arbitrary wire data.
+A native read is eligible only when the signed tool contract can recheck its
+original source. Before later inference the original query, current app
+authority and opaque source receipt must still match; the server does not
+store the raw response or query. Studio-capable goals do not automatically
+turn private results into cross-route recall or personal reflections.
+A private Studio result belongs to the original provider route and placement.
+An accepted assignment can retain such a result, but cannot automatically
+publish it to the team. The existing app-sharing permissions remain separate.
+Installed remote Apps and native provider-bearing effects still use their
+existing explicit workflows; an Apps descriptor alone is not a spend limit.
+
+When `channels` is enabled, a separate optional `changes` capability allows the model to select an
+exact locally authorized channel mutation. For example, a goal can supply
+`args={"studio_release": {"kind": "create", "title": "Release review"}}`.
+For a post, the supplied release must include the current group's ID,
+revision, audience digest and exact body. A card response requires a
+`studio_read_card` event in the local arguments and an exact release with
+`kind="respond"`, event, stamp, button and typed values. The current signed
+card must still authorize that response. A private model's draft is not
+publication authority. These actions consume the same turn, placement and
+approval checks as the independent SDK. The worker persists the operation
+pin before dispatch and resolves a lost effect using its original receipt,
+never a second operation. No grant or private result travels in a portable
+goal authorization.

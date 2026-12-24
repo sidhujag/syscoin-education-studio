@@ -5,7 +5,7 @@ export function resourcePanel({api,visible,expires,members}){
   const fresh=()=>expires()>Date.now();
   // Each resource has an independent revision. Never retry a pairing or reveal in the background.
   let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer;
-  const tokenFile=()=>$("provider").value==="botsinbox"&&$("inbox-file").files.length&&$("inbox-token").files[0];
+  const tokenFile=()=>$("inbox-token").files[0];
   const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
   const projects=projectAccounts({api,members,fresh,visible:resourceVisible,
@@ -387,7 +387,7 @@ export function resourcePanel({api,visible,expires,members}){
     for(const id of ["revoke","pair","compute-save","compute-show","compute-remove","compute-check","inbox-file","inbox-token"]){
       $(id).disabled=wait;
     }
-    $("inbox-token-picker").hidden=$("provider").value!=="botsinbox"||!$("inbox-file").files.length;
+    $("inbox-token-picker").hidden=inactive;
     $("compute-key").disabled=wait||inactive||!!tokenFile();
     if(!tokenFile()&&!$("compute-key").value.trim())$("compute-save").disabled=true;
     if(inactive){
@@ -484,7 +484,7 @@ export function resourcePanel({api,visible,expires,members}){
     const previous=provider==="agentmail"&&!$("mail-member").value&&formerRegistrations()[0]?.[1];
     text("provider-help",previous?"New registrations are paused. Select "+(previous.name||previous.actor)+" to review the former member’s registration.":
       linking?"Studio will verify every address and check existing inboxes only. No new inboxes will be created.":
-      p.existing_only?"Studio checks linked inboxes. Saving a key without a file allows members to create inboxes on your plan.":
+      p.existing_only?"Studio checks linked inboxes. Saving a key without a reconnect file allows members to create inboxes on your plan.":
       mail?($("mail-member").value?"Only this member can use this connection. ":"Members can use this shared connection. ")+
         (provider==="agentmail"?"For independent agents, approve an inbox in Apps → Mail. Sending needs separate permission. ":
           "While work runs, Studio creates and checks inboxes on request. ")+"Provider limits and charges apply.":
@@ -514,8 +514,9 @@ export function resourcePanel({api,visible,expires,members}){
     const target=$(server?"server":"provider"), current=()=>server?target.value:serviceSlot(), slot=current();
     const prev=server?inventory?.servers[slot]:selectedProvider();
     const name=target.selectedOptions[0].textContent+(!server&&mailService()?" · "+$("mail-member").selectedOptions[0].textContent.replace(/ · Saved$/,""):"");
-    const file=action==="save"&&target.value==="botsinbox"&&$("inbox-file").files[0];
-    const token=file&&tokenFile();
+    const reconnectFile=()=>target.value==="botsinbox"?$("inbox-file").files[0]:undefined;
+    const file=action==="save"?reconnectFile():undefined;
+    const token=action==="save"?tokenFile():undefined;
     if(prev?.configured&&["save","pair","revoke","remove"].includes(action)&&
         !confirm(({pair:"Replace the pairing code for ",revoke:prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ",save:"Replace the saved key for ",
           remove:"Remove the saved key for "})[action]+name+"?"))return;
@@ -531,9 +532,9 @@ export function resourcePanel({api,visible,expires,members}){
       const payload=action?{action,slot,revision:prev.revision}:null;
       function stillSelected(){
         if(epoch!==resourceEpoch||!resourceVisible())return false;
-        if(fresh()&&!formerMember()&&current()===slot&&file===$("inbox-file").files[0]&&
-           (!token||token===tokenFile()))return true;
-        text("resource-status","Reconnect canceled. Nothing was sent.");
+        if(fresh()&&!formerMember()&&!$("compute").hidden&&current()===slot&&
+           selectedProvider().revision===prev.revision&&file===reconnectFile()&&token===tokenFile())return true;
+        text("resource-status","Key save canceled. Nothing was sent.");
         return false;
       }
       if(file){
@@ -557,15 +558,16 @@ export function resourcePanel({api,visible,expires,members}){
         }
       }
       if(token){
-        // This selection is valid for just this verified reconnect. Never
-        // copy it into a form field or fall back to granting provisioning.
+        // Read the selected credential only for this explicit save. A reconnect
+        // must remain a reconnect; a token alone has normal key-save scope.
+        // Never copy the key into the form or reveal an existing saved key.
         try{
           if(!token.name.endsWith(".token")||token.size>1004)throw Error();
           payload.value=(await token.text()).trim();
           if(!/^[A-Za-z0-9._+/-]{16,1000}={0,2}$/.test(payload.value)||
              /^(-----|ssh-|sr_|sk-|b3BlbnNzaC1rZXkt)/.test(payload.value))throw Error();
         }catch{
-          if(epoch===resourceEpoch)text("resource-status","Choose a BotsInbox .token file containing one provider key.");
+          if(epoch===resourceEpoch)text("resource-status","Choose a .token file containing one provider API key.");
           return;
         }
         if(!stillSelected())return;

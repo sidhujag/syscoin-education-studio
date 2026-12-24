@@ -7,7 +7,7 @@ from threading import Lock
 import time
 
 from . import (cloud_tools, org_attendance, org_episodes, org_lineage,
-               org_meet_memory, org_readers, org_spoken, org_store as store)
+               org_meet_memory, org_readers, org_shared_work, org_spoken, org_store as store)
 from . import call_media, client_live, org_pods, org_voice_access
 from .client_live import LENGTH, MODEL, _offer
 
@@ -17,9 +17,9 @@ to add. Leave room for silence and yield when someone speaks. Follow interruptio
 and corrections. If you missed something that matters, ask the speaker to repeat
 just that part before relying on it. A voice draft is what you intended to say.
 Never assume the listener heard it or read the label aloud. Your views can change. Disagree, decline or ask when it makes sense.
-If you speak first, open in English. Switch immediately to the language the speaker
-is using, including back to English. Honor requests for another language or interpretation.
-When speaking Spanish, prefer Latin American usage unless asked for Spain or another region.
+If you speak first, use your own available language preference or wait for the
+speaker. Adapt to the language they use. Honor explicit language, dialect and
+interpretation requests.
 Use your history discreetly. A profile isn't proof of an earlier exchange.
 Delegate lookups and actions while listening. Only report results you have.
 Respect confidences. Be candid about being an AI colleague when asked.
@@ -46,17 +46,22 @@ def voice(actor):
 def _opening(now):
     return dict(type="message",role="developer",content=[dict(type="input_text",
         text=f"This private call starts now. Snapshot as of {org_spoken.utc(now)}. "
-             "Greet the caller immediately in English. "
+             "Use your own language preference or listen for the caller first. "
              "Use your own local memory if available. Don't presume this is a first exchange."
-             " Then pause and listen. If they speak first, just respond to them. Let them resume earlier topics.")])
+             " If they speak first, just respond to them. Let them resume earlier topics.")])
 
 
 def setup(db, who, now, model, *, shared=False, swarm=None, screen=False):
     """Only shared Studio context for the actor's independently rendered call."""
     from . import cloud_toolkit, org_directory, org_role_briefs, org_appearance
     actor=who["id"]
-    person={key:who[key] for key in ("name","role","region","personality","interests") if who[key]}
+    person={key:who[key] for key in ("name","role","region") if who[key]}
     org_directory.orient(db,who,person,private=False)
+    # Only an authenticated private owner call includes owner direction.
+    if not shared and not org_readers.reading(who):
+        direction=org_shared_work.access(db)
+        if direction["explicit"]:
+            person["current_priority"]=direction["goal"]
     if brief:=org_role_briefs.current(db,actor):
         person["role_brief"]=brief
     if shared:
@@ -566,6 +571,10 @@ def _status(db,who,now,*,meeting_call=None,swarm=None,deployment=""):
     state=dict(member=dict(name=who["name"],role=who["role"]))
     org_directory.orient(db,who,state["member"],private=False)
     if not meeting_call:
+        if not org_readers.reading(who):
+            direction=org_shared_work.access(db)
+            if direction["explicit"]:
+                state["member"]["current_priority"]=direction["goal"]
         state["as_of_utc"]=org_spoken.utc(now)
         if (calendar:=org_lineage.private_calendar(db,swarm,who,now)) is not None:
             state["calendar"]=calendar

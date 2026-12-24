@@ -746,3 +746,66 @@ class WorkerMail(TestCase):
         self.assertEqual(self.worker("mail_status")["data"]["status"],"verified")
         self.assertNotIn("email_reply",[item.get("action") for item in self.call("inboxes")["items"]])
         self.assertFalse(self.posts)
+
+    def test_botsinbox_existing_only_requires_selected_approval_and_stores_only_metadata(self):
+        from studio import org_botsinbox
+        name = next(r["member"] for r in self.call("inboxes")["items"] if r["seat"]=="coordinator")
+        self.configure(2,False)
+        self.slot = "botsinbox:coordinator"
+        address = "receive-only@botsinbox.com"
+        account = "mock-bots-inbox"
+        link = dict(member_id="coordinator",name=name,account_id=account,address=address)
+        cloud_mail.configure(self.f.path,self.slot,1,True,self.f.now,links=[link])
+        mock = dict(account_id=account,handle=address,items=[dict(id="mock-message",at=self.f.now+1,
+                    title="Private subject",text="Private body",sender="private@example.net",redacted=False)])
+        with patch.object(org_botsinbox,"read",return_value=mock) as read, patch.object(org_botsinbox,"provision") as provision:
+            self.f.now += 1
+            cloud_mail.tick(self.s,clock=self.clock)
+            read.assert_not_called()
+            choice = self.option("recheck")
+            self.assertEqual(choice["provider"],"botsinbox")
+            self.assertFalse(any(r.get("action")=="provision" for r in self.call("inboxes")["items"]))
+            self.call("open_inbox",selection=choice["selection"],confirm=True)
+            self.f.now += 1
+            mock["items"][0]["at"]=self.f.now
+            cloud_mail.tick(self.s,clock=self.clock)
+            read.assert_called_once()
+            provision.assert_not_called()
+            self.assertEqual(self.worker("mail_status")["data"]["status"],"verified")
+            self.assertTrue(self.worker("mail_status")["data"]["receive_only"])
+            self.assertEqual(self.worker("mail_status")["data"]["notifications"],1)
+            rows = self.call("inboxes")["items"]
+            self.assertFalse(any("read_selection" in r or r.get("action") in ("email_reply","email_send") for r in rows))
+            with self.f.db() as db:
+                item = db.execute("SELECT sender,title,body,url,redacted FROM org_notifications WHERE member_id='coordinator'").fetchone()
+                self.assertEqual(tuple(item),("","Private notification","","",1))
+            cloud_mail.configure(self.f.path,self.slot,2,False,self.f.now)
+            self.f.now+=121
+            cloud_mail.tick(self.s,clock=self.clock)
+            read.assert_called_once()
+
+    def test_two_provider_choices_pin_selected_botsinbox_without_retrying_creation(self):
+        from studio import org_botsinbox
+        bots_slot = "botsinbox:coordinator"
+        cloud_mail.configure(self.f.path,bots_slot,1,True,self.f.now)
+        choices = {r["provider"]:r for r in self.call("inboxes")["items"] if r.get("action")=="provision"}
+        self.assertEqual(set(choices),{"agentmail","botsinbox"})
+        self.call("open_inbox",selection=choices["botsinbox"]["selection"],confirm=True)
+        self.slot = bots_slot
+        posts = []
+        def create(key,actor,name,client,**options):
+            self.assertEqual((key,actor),(fixture.KEY,"coordinator"))
+            options["check"]()
+            options["before_write"]()
+            posts.append(options["local_part"])
+            raise OSError("lost response")
+        with patch.object(org_botsinbox,"provision",side_effect=create):
+            self.f.now+=1
+            cloud_mail.tick(self.s,clock=self.clock)
+            self.f.now+=3601
+            cloud_mail.tick(self.s,clock=self.clock)
+            self.assertEqual(len(posts),1)
+            self.assertFalse(self.requests)
+        with self.f.db() as db:
+            row = db.execute("SELECT provider,client_id FROM org_mail_requests WHERE member_id='coordinator'").fetchone()
+            self.assertEqual(row["provider"],bots_slot)

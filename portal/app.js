@@ -242,8 +242,11 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
   history(){
     leaveChat();
     if($("detail").open)return;
-    if(view==="activity")$("conversations").scrollIntoView();
-    else $("team-threads").click();
+    // The Work index is the same route as the workspace action, not a
+    // chat-only copy of its commitments, outputs or historical reviews.
+    location.hash="activity";
+    $("workspace-work").focus({preventScroll:true});
+    window.scrollTo(0,0);
   }
 });
 function focusMessage(post,offset,takeFocus=true){
@@ -1071,6 +1074,7 @@ function showWorkspace(user){
   $("profile").hidden=$("workspace").hidden=$("nav").hidden=false;
 }
 function workSections(){
+  $("work-tools").hidden=!owner();
   $("shared-activity").hidden=!!(owner()&&session?.briefing);
   $("briefing").hidden=!$("shared-activity").hidden;
 }
@@ -1078,7 +1082,7 @@ function workSections(){
 // first read. Closing it or leaving Work cancels that intent.
 $("activity").addEventListener("toggle",event=>{
   const box=event.target;
-  if(box.parentNode!==$("activity")||!box.ontoggle)return;
+  if(box.parentNode!==$("work-tools")||!box.hasAttribute("data-work-tool")||!box.ontoggle)return;
   if(!state&&box.open){
     box.setAttribute("aria-busy","true");
     event.stopPropagation();
@@ -1089,7 +1093,7 @@ function adoptRoster(next){
   state=next.founder_pending?{...next,members:[]}:next;
   roster=new Map(state.members.map(p=>[p.id,p]));
   if(view!=="activity"||!owner()||document.hidden)return;
-  for(const box of $("activity").querySelectorAll(":scope > details[aria-busy]")){
+  for(const box of $("work-tools").querySelectorAll(":scope > details[data-work-tool][aria-busy]")){
     box.removeAttribute("aria-busy");
     if(box.open&&!box.hidden)box.ontoggle();
   }
@@ -1144,7 +1148,7 @@ function drawBriefing(next){
   const readingHistory=$("activity").hasAttribute("aria-busy")&&!selected&&!keep&&!revealProjects&&!revealChats&&
     scrollY>0&&!document.querySelector("dialog[open]")&&$("conversations").getBoundingClientRect().bottom<=innerHeight+1;
   const historyTop=readingHistory&&historyPane.getBoundingClientRect().top;
-  text("initiatives-title",projectPage===1?"Initiatives":"Projects · page "+projectPage);
+  text("initiatives-title",projectPage===1?"Shared work items":"Shared work items · page "+projectPage);
   research.draw(next.research,next.benchmarks,next.measurements);
   drawWork(cards.slice(0,maxWork),{
     measurements:next.measurements,memberName, elapsed, available:id=>roster.has(id),
@@ -1217,7 +1221,7 @@ for(const b of $("chat-filter").children)b.onclick=()=>{
 function changeProjectPage(next){
   projectPage=next;maxWork=6;version++;revealProjects=true;
   briefing=null;
-  $("initiatives").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading initiatives…"));
+  $("initiatives").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading work items…"));
   $("project-back").hidden=$("show-more").hidden=true;
   refresh();
 }
@@ -1848,8 +1852,8 @@ function navigate(verified){
   view=target;
   if(view!=="activity")community.clear();
   if(view!=="engineering")focusJob=0;
-  text("heading",{team:"The team",activity:"Work & conversations",channels:"Channels",engineering:"Review",settings:"Settings"}[view]);
-  for(const b of $("nav").querySelectorAll("[data-view]")){
+  text("heading",{team:"The team",activity:"Work",channels:"Channels",engineering:"Review",settings:"Settings"}[view]);
+  for(const b of document.querySelectorAll("[data-view]")){
     $(b.dataset.view).hidden=b.dataset.view!==view;
     if(b.dataset.view===view)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
   }
@@ -1867,7 +1871,7 @@ function readView(verified){
   const active=viewRead=new AbortController();
   refresh(verified,false,active.signal).finally(()=>{if(viewRead===active)viewRead=null;});
 }
-for(const b of $("nav").querySelectorAll("[data-view]"))b.onclick=()=>location.hash=b.dataset.view;
+for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>location.hash=b.dataset.view;
 window.addEventListener("hashchange",navigate);
 $("find").oninput=directory;
 $("work-paused").querySelector("a").onclick=()=>{openSharing=true;};

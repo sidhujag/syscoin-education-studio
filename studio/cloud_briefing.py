@@ -77,7 +77,7 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
                 rec=cloud_engineering._job(db,rows[0],repos)
                 cards.append(dict(id=rec["id"],case_id=rec["case_id"],title=rec["title"],lead_id=rows[0]["engineer_id"],
                     status=rec["status"] if rec["current"] else "historical",category="Patch",
-                    updated_at=rec["updated_at"],review=bool(rec["reviewable"] and rec["current"])))
+                    updated_at=rec["updated_at"],review=False))
         cases=db.execute("""SELECT c.id,c.title,c.lead_id,c.status,c.updated_at,c.revision FROM org_cases c
             WHERE NOT EXISTS(SELECT 1 FROM org_coding j WHERE j.case_id=c.id)
             ORDER BY c.status='answered',c.updated_at DESC,c.id DESC LIMIT 40""")

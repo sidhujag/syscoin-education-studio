@@ -189,7 +189,10 @@ def _actions(items):
         action = item.get("action")
         if action in ("provision", "recheck"):
             title = "Approve inbox" if action == "provision" else "Recheck inbox"
-            target = (f"{item['seat']} · {item['member']} · {item['connection'].title()} AgentMail"
+            provider = {"agentmail": "AgentMail", "botsinbox": "BotsInbox"}[item["provider"]]
+            if item["receive_only"]:
+                provider += " (receive only)"
+            target = (f"{item['seat']} · {item['member']} · {item['connection'].title()} {provider}"
                       f" · Connection {item['revision']}")
             yield Action("open_inbox", title, app_worker_mail.label(target), dict(selection=item["selection"]), row=i)
         elif "stop" in item:
@@ -299,10 +302,10 @@ def _confirmed(name, title, description, handler, inputs, *, confirm=None, **opt
 
 def _inbox_tools():
     yield Tool("inboxes", "Inbox permissions",
-               "Check placed members, verification and grant choices. Choose AgentMail in Resources first.",
+               "Check placed members, verification and grant choices. Choose an inbox provider in Resources first.",
                _list, inputs=dict(cursor=dict(type="integer", title="Start position", minimum=0)))
     yield _confirmed("open_inbox", "Approve a worker inbox",
-        "Provision or recheck one AgentMail inbox and poll it until expiry. Provider fees may apply. No sending.",
+        "Provision or recheck the selected provider mailbox and poll it until expiry. Provider fees may apply. No sending.",
         _enable, dict(selection=_SELECTION),
         hours=dict(_HOURS, title="Inbox access in hours", default=inbox.DEFAULT_HOURS,
                    description=f"Choose 1 to {inbox.MAX_HOURS:,} hours. Blank means 24 hours. No automatic renewal."))
@@ -337,7 +340,7 @@ def offer(ctx):
         yield from app_worker_mail.offer(ctx)
         return
     if inbox.supported(ctx.db) and (ctx.db.execute(
-            "SELECT 1 FROM org_mail_pool WHERE provider LIKE 'agentmail%' AND enabled").fetchone()
+            "SELECT 1 FROM org_mail_pool WHERE enabled IN (1,2)").fetchone()
             or org_peer_access.installed(ctx.db, "org_worker_inboxes")):
         yield from _inbox_tools()
     if not (mail.installed(ctx.db) or ctx.db.execute(

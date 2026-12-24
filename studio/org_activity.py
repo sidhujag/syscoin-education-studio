@@ -187,9 +187,7 @@ def _job(db, now, key, before):
     if decision:
         event = _event(key, "owner", decision["at"], state, decision["note"])
     else:
-        event = _event(key, row["engineer_id"] if item["reviewable"] else None,
-                       item["updated_at"], state,
-                       row["summary"] if item["reviewable"] and row["summary"] else item["detail"])
+        event = _event(key, None, item["updated_at"], state, item["detail"])
     return _result(f"job:{key}", item["title"], state, state in ("accepted", "failed", "cancelled"),
                    item["updated_at"], creator, supervisor, row["engineer_id"], row["description"], [event], before)
 

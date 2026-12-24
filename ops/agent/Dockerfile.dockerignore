@@ -83,6 +83,7 @@
 !studio/agent_social_cli.py
 !studio/agent_store.py
 !studio/agent_stream.py
+!studio/agent_studio_turn.py
 !studio/agent_supervision.py
 !studio/agent_synthesis.py
 !studio/agent_template.py

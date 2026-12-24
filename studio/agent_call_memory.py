@@ -59,6 +59,12 @@ def remember(db,record,session,events,*,now,keys):
         if forwarded:
             event_id="text:"+event_id
         values=(scope(record),"context" if forwarded else _ROLES[kind],start,end,body)
+        if _has_dispositions(db) and (prior:=db.execute(
+                "SELECT stamp,retained FROM agent_caption_dispositions WHERE ticket=? AND event=?",
+                (record["ticket"],event_id)).fetchone()) and not prior["retained"]:
+            if prior["stamp"]!=digest(list(values)):
+                raise ValueError("The original local call observation changed.")
+            continue  # An exact late caption cannot resurrect discarded text.
         db.execute("INSERT OR IGNORE INTO agent_private_captions VALUES(?,?,?,?,?,?,?,?)",
                    (record["ticket"],event_id,*values[:4],now,body))
         old=db.execute("""SELECT scope,role,start,end,body FROM agent_private_captions
@@ -69,6 +75,10 @@ def remember(db,record,session,events,*,now,keys):
     # Only the exact current placement can read its own earlier call history.
     db.execute("""DELETE FROM agent_private_captions WHERE rowid NOT IN
                (SELECT rowid FROM agent_private_captions ORDER BY rowid DESC LIMIT ?)""",(_LIMIT,))
+    if _has_dispositions(db):
+        db.execute("""DELETE FROM agent_caption_dispositions WHERE NOT EXISTS
+            (SELECT 1 FROM agent_private_captions o WHERE o.ticket=agent_caption_dispositions.ticket
+                AND o.event=agent_caption_dispositions.event)""")
 
 
 def context(db,record,*,keys,budget=_CONTEXT_BYTES,source="Studio call"):
@@ -94,7 +104,7 @@ def context(db,record,*,keys,budget=_CONTEXT_BYTES,source="Studio call"):
     items=[]
     for row in db.execute("""SELECT o.role,o.body FROM agent_private_captions o
             JOIN agent_live_calls c ON c.ticket=o.ticket AND c.channel=?
-            WHERE o.scope=? AND o.ticket!=? ORDER BY o.rowid DESC LIMIT 64""",
+            WHERE o.scope=? AND o.ticket!=? AND o.body!='' ORDER BY o.rowid DESC LIMIT 64""",
             (source,scope(record),record["ticket"])):
         if any(key in row["body"] for key in keys):
             continue
@@ -107,3 +117,66 @@ def context(db,record,*,keys,budget=_CONTEXT_BYTES,source="Studio call"):
     if items:
         return prefix+encode(items)
     return ""
+
+
+
+def _has_dispositions(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_caption_dispositions'").fetchone()
+
+
+def _select(db,agent,channel,*,pending_only=False,key=None):
+    """Reopen only ended, receipt-backed captions from the current signing seat."""
+    from . import agent_live, agent_messages
+    placement=agent_messages._scope(db)
+    if (not placement or not agent_messages._active(db,agent,placement)
+            or channel not in _CHANNELS or not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='agent_private_captions'").fetchone()):
+        return ()
+    seat=agent_live._seat(db,agent)
+    disposition=_has_dispositions(db)
+    fields=("d.retained" if disposition else "NULL")+" AS retained"
+    join=(" LEFT JOIN agent_caption_dispositions d ON d.ticket=o.ticket AND d.event=o.event" if disposition else "")
+    conditions=" AND d.retained IS NULL" if disposition and pending_only else ""
+    args=[channel,scope(seat)]
+    if key is not None:
+        conditions+=" AND o.rowid=?"
+        args.append(key)
+    return db.execute("""SELECT o.rowid AS id,o.*,c.channel,c.binding,c.session,"""+fields+
+        """ FROM agent_private_captions o JOIN agent_live_calls c ON c.ticket=o.ticket"""+join+
+        """ WHERE c.channel=? AND c.state='ended' AND o.scope=? AND o.body!=''
+            AND c.session IS NOT NULL AND c.session!=''"""+conditions+" ORDER BY o.rowid LIMIT ?",(*args,_LIMIT))
+
+
+def _original(row):
+    # Include identifiers/digests in the exact source pin, but never in the
+    # model projection. The provider caption and call receipts stay local.
+    return dict(id=row["id"],channel=row["channel"],role=row["role"],start=row["start"],end=row["end"],
+                text=row["body"],ticket=row["ticket"],event=row["event"],scope=row["scope"],
+                binding=row["binding"],session=row["session"])
+
+
+def pending(db,agent,channel):
+    for row in _select(db,agent,channel,pending_only=True):
+        yield row["id"],_original(row)
+
+
+def observation(db,agent,channel,key):
+    row=next(iter(_select(db,agent,channel,key=key)),None)
+    if row:
+        return dict(payload=encode(_original(row)),pending=row["retained"] is None)
+
+
+def consider(db,agent,channel,key,retain):
+    row=next(iter(_select(db,agent,channel,key=key,pending_only=True)),None)
+    if not row:
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_caption_dispositions(
+        ticket TEXT NOT NULL,event TEXT NOT NULL,stamp TEXT NOT NULL,retained INTEGER NOT NULL,
+        PRIMARY KEY(ticket,event))""")
+    stamp=digest([row[k] for k in ("scope","role","start","end","body")])
+    db.execute("INSERT INTO agent_caption_dispositions VALUES(?,?,?,?)",
+               (row["ticket"],row["event"],stamp,int(retain)))
+    if not retain:
+        # Keep the bounded event tombstone for later exact delivery retries,
+        # never the discarded body or a portable memory derived from it.
+        db.execute("UPDATE agent_private_captions SET body='' WHERE rowid=?", (key,))

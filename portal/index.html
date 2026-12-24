@@ -18,9 +18,7 @@
 <nav id="nav" aria-label="Workspace" hidden>
 <button data-view="team" aria-current="page">Team</button>
 <button id="show-chats" type="button" aria-haspopup="dialog" hidden>Chats<span id="chat-count" class="count" aria-hidden="true" hidden></span></button>
-<button data-view="activity">Work<span class="count" id="work-count" aria-hidden="true" hidden></span></button>
 <button data-view="channels" id="human-channels" hidden>Channels</button>
-<button data-view="engineering" id="engineering-tab" hidden>Review</button>
 <button data-view="settings" id="prefs" hidden>Settings</button>
 </nav>
 <div class="actions" id="profile" hidden><span id="account"></span><button id="logout" class="quiet">Sign out</button></div>
@@ -31,7 +29,7 @@
 <div id="workspace" hidden>
 <div class="intro">
 <div><div class="tag"><span id="sync">Connecting</span></div>
-<h1 id="heading">The team</h1></div>
+<div class="row workspace-heading"><h1 id="heading">The team</h1><button class="quiet" id="workspace-work" data-view="activity" type="button">Work<span class="count" id="work-count" aria-hidden="true" hidden></span></button></div></div>
 <div class="stats">
 <div><span>Members</span><strong id="members">–</strong></div>
 <div><span id="working-label">Working now</span><strong id="working">–</strong></div>
@@ -61,15 +59,17 @@
 <section id="activity" hidden>
 <button id="open-knowledge" type="button" aria-haspopup="dialog" hidden><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg>
 <span>Knowledge<small>Guides, shared notes, tools and methods</small></span><span aria-hidden="true">›</span></button>
-<details class="panel learn" id="task-directory" hidden>
+<section class="panel" id="work-tools" aria-labelledby="work-tools-heading" hidden>
+<div class="row"><h2 id="work-tools-heading">Commitments &amp; evidence</h2><button class="quiet" type="button" data-view="engineering" id="engineering-tab" hidden>Review archive</button></div>
+<details class="learn learn-item" id="task-directory" data-work-tool hidden>
 <summary>Tasks &amp; discussions</summary>
 <div id="directory-work"></div>
 </details>
-<details class="panel learn" id="experiments" hidden>
+<details class="learn learn-item" id="experiments" data-work-tool hidden>
 <summary>Experiments &amp; outcomes</summary>
 </details>
-<details class="panel learn" id="peers" hidden>
-<summary>Peer work &amp; methods</summary>
+<details class="learn learn-item" id="peers" data-work-tool hidden>
+<summary>Peer work, methods &amp; receipts</summary>
 <div class="row peer-tools">
 <small id="peer-status" role="status"></small>
 <div class="buttons">
@@ -94,8 +94,9 @@
 </details>
 <div id="peer-records"></div>
 </details>
+</section>
 <div class="columns" id="briefing" hidden>
-<section class="panel"><h2 id="initiatives-title">Initiatives</h2>
+<section class="panel"><h2 id="initiatives-title">Shared work items</h2>
 <button class="quiet" id="project-back" hidden>Previous page</button>
 <details class="trace" id="owner-wait" hidden></details>
 <details class="trace learn" id="research-scopes" hidden></details>
@@ -315,10 +316,10 @@
 <div id="inbox-reconnect" hidden>
 <label for="inbox-file">Existing inboxes (optional Studio JSON file)</label>
 <input id="inbox-file" type="file" accept=".json,application/json">
-<div id="inbox-token-picker" hidden>
-<label for="inbox-token">Use an existing BotsInbox key file instead of typing the key</label>
-<input id="inbox-token" type="file" accept=".token">
 </div>
+<div id="inbox-token-picker">
+<label for="inbox-token">Use an existing provider key file (.token) instead of typing the key</label>
+<input id="inbox-token" type="file" accept=".token">
 </div>
 <label for="compute-key">Provider API key</label>
 <input id="compute-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="1000">
@@ -409,7 +410,7 @@
 <button type="button" id="rail-inbox" title="Inbox"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 13 6 4h12l3 9v6H3zM3 13h5l2 3h4l2-3h5"/></svg><span>Inbox</span><span id="rail-count" class="count" hidden></span></button>
 <button type="button" id="rail-tasks" title="Tasks"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 6-7"/></svg><span>Tasks</span></button>
 <button id="rail-knowledge" type="button" aria-haspopup="dialog" title="Knowledge"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q6 3 2 5v14q5-2 10 1 5-3 10-1V5q-4-2-10 1v14"/></svg><span>Knowledge</span></button>
-<button type="button" id="rail-history" title="Conversation history" aria-label="Conversation history"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v5h5M3 9a9 9 0 1 1 .3 7M12 7v5l3 2"/></svg><span>History</span></button>
+<button type="button" id="rail-history" title="Work and conversation history" aria-label="Work and conversation history"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v5h5M3 9a9 9 0 1 1 .3 7M12 7v5l3 2"/></svg><span>Work</span></button>
 </div>
 </aside>
 <section id="rail-start" hidden>

@@ -22,14 +22,19 @@ def saved(db, actor, request):
         return db.execute("SELECT * FROM org_app_results WHERE actor=? AND request=?", (actor, request)).fetchone()
 
 
-def _bind_sources(db, row, event, answer):
-    """Keep only the minimum return address until this pending DM is settled."""
+def _bind_sources(db, row, event, answer, *, selector=None, authority=None):
+    """Keep only an opaque return address for this exact receipt."""
     db.execute("""CREATE TABLE IF NOT EXISTS org_app_sources(
         event INTEGER NOT NULL, receipt INTEGER NOT NULL, refs TEXT NOT NULL,
         PRIMARY KEY(event,receipt)) WITHOUT ROWID""")
     refs = digest(answer.data) if answer.sources is None else answer.sources
+    if event==0:
+        # Not a guided DM. Bind actual source, original selector and exact
+        # app authority without storing the raw response or query.
+        refs=dict(proof=refs,query=digest(selector),authority=digest(authority))
     db.execute("INSERT INTO org_app_sources(receipt,event,refs) VALUES(?,?,?)",
                (row["id"], event, encode(refs)))
+    return digest([row["checksum"],refs])
 
 
 def check_sources(db, access, row, event, *, query=None):
@@ -42,6 +47,35 @@ def check_sources(db, access, row, event, *, query=None):
                            (row["id"], event)).fetchone()
         selector = {} if query is None else dict(query=query)
         require(proof and verify(adapter.context, json.loads(proof[0]), **selector))
+
+
+def _checked_tool(access, data):
+    require(access.native)
+    tool=access.native.tools.get(data["tool"])
+    require(tool and not tool.write and not tool.fresh and not tool.operation and tool.recheck)
+    return tool
+
+
+def _check_source(db, access, data, session):
+    fields(data, "app revision request_id source_stamp", "query")
+    require(session and session.fields and not session.question and access.native and access.enabled)
+    row=saved(db,access.actor,request_id(data))
+    receipt=_receipt(access,row)
+    require(receipt["state"]=="succeeded" and receipt.get("effect")=="read"
+            and access.permits("invoke",row["tool"]))
+    tool=_checked_tool(access,row)
+    require(seats.installed(db,"org_app_sources"))
+    saved_proof=db.execute("SELECT refs FROM org_app_sources WHERE receipt=? AND event=0",(row["id"],)).fetchone()
+    require(saved_proof)
+    proof=json.loads(saved_proof[0])
+    query=data.get("query")
+    require(isinstance(proof,dict) and set(proof)=={"proof","query","authority"}
+            and proof["authority"]==digest(access.authority) and proof["query"]==digest(query)
+            and data["source_stamp"]==digest([row["checksum"],proof]))
+    require("query" not in data or tool.channel=="reference-search" and isinstance(query,str))
+    selector={} if query is None else dict(query=query)
+    require(tool.recheck(access.native.context,proof["proof"],**selector))
+    return dict(current=True)
 
 
 def _receipt(access, row):
@@ -126,6 +160,8 @@ def prepare(db, access, data, *, session=None):
                                   state="not_recorded", native=True, present=False))
         return dict(item=_receipt(access, row))
     require(access.enabled and access.permits("invoke"), "Enable an authorized app first.")
+    if action == "check_source":
+        return _check_source(db,access,data,session)
     if action == "cancel_pending":
         return _cancel_pending(db, access, data)
     if action == "results":
@@ -146,15 +182,19 @@ def prepare(db, access, data, *, session=None):
             fields(data, "app revision tool reference", "version")
         elif action == "call":
             fields(data, "app revision tool version arguments request_id",
-                   "protocol proof operator" if access.native else "provider_stamp form_ref")
+                   "protocol proof operator source_check" if access.native else "provider_stamp form_ref")
         else:
-            fields(data, "app revision tool version", "" if access.native else "form_ref")
+            fields(data, "app revision tool version", "source_check" if access.native else "form_ref")
         require(isinstance(data["tool"], str) and access.permits("invoke", data["tool"]))
         if action == "resolve":
             from .app_search import _operation_id
             require(data["reference"] == _operation_id(data["app"], data["tool"]))
         if "version" in data or access.native:
             require(isinstance(data.get("version"), str) and 0 < len(data["version"]) <= 128)
+        if "source_check" in data:
+            require(data["source_check"] is True and session and session.fields and not session.question and access.native)
+            if action=="call":
+                _checked_tool(access,data)
         if action == "call":
             if "provider_stamp" in data:
                 org_app_views.check_form(access, data, session)
@@ -165,7 +205,11 @@ def prepare(db, access, data, *, session=None):
             if access.native:
                 return _local(db, access, data, session)
         elif access.native:
-            return _schema(access, data, access.native.selected(data))
+            item=access.native.selected(data)
+            if data.get("source_check"):
+                tool=access.native.tools[data["tool"]]
+                item=dict(item,source_check=bool(tool.recheck and not tool.write and not tool.fresh and not tool.operation))
+            return _schema(access, data,item)
     else:
         raise ValueError("Choose a supported app action.")
     return Remote(access, data)
@@ -196,9 +240,15 @@ def _local(db, access, data, session):
         (access.actor, data["request_id"], _checksum(data), data["app"], data["revision"], access.binding,
          tool.name, data["version"], tool.title, saved_at))
     row = saved(db, access.actor, data["request_id"])
+    stamp=None
     if tool.recheck and getattr(session, "question", None):
         _bind_sources(db, row, session.question["event"], answer)
+    elif data.get("source_check"):
+        selector=data["arguments"].get("query") if tool.channel=="reference-search" else None
+        stamp=_bind_sources(db,row,0,answer,selector=selector,authority=access.authority)
     receipt = _receipt(access, row)
+    if stamp:
+        receipt["source_stamp"]=stamp
     result = dict(item=dict(receipt, **adapter.private_view(answer)))
     if access.actor == "owner":
         result["view_stamp"] = access.view_stamp

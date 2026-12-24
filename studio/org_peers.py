@@ -247,9 +247,8 @@ class Board:
             if scope.direction:
                 # Placement already binds the active chain. Names are context,
                 # never addresses, task recipients or new contact permissions.
-                from . import org_direction
                 seat = scope.seat(scope.actor)
-                chart = dict(purpose=org_direction.PURPOSE,
+                chart = dict(purpose=scope.direction,
                              coordinator=scope._members["coordinator"]["name"])
                 if seat.parent and (lead := scope.seat(seat.parent)):
                     chart["supervisor"] = lead.name

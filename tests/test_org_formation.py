@@ -107,6 +107,7 @@ class Formation(TestCase):
         new = store.member(self.db, status(outsider)["member"])
         self.assertTrue(new["id"].startswith("member-"))
         self.assertNotEqual(new["name"], "Aster Venn")
+        self.assertEqual((new["personality"],new["interests"]),("",""))
         member = store.member(self.db, "engineering")
         self.assertEqual((member["role"], member["sector"], member["parent_id"]),
                          ("Demo writer", "developers", "auxpow"))

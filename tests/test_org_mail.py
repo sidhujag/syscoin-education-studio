@@ -249,3 +249,13 @@ class AgentMailTests(MailFixture):
             with self.assertRaisesRegex(mail.MailError, "simultaneous messages"):
                 mail.read(KEY, "inbox-1", since=AT)
         self.assertEqual(len(self.calls), 6)
+
+    def test_receive_metadata_only_does_not_fetch_message_details(self):
+        row = incoming("metadata-only")
+        self.replies.extend([INBOX, {"messages":[row]}])
+        result = mail.read(KEY,"inbox-1",notification_only=True)
+        self.assertEqual(len(result["items"]),1)
+        self.assertTrue(result["items"][0]["redacted"])
+        self.assertNotIn(row["from"],str(result))
+        self.assertNotIn(row["text"],str(result))
+        self.assertEqual(len(self.calls),2)

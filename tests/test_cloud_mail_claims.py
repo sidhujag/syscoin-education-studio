@@ -206,7 +206,7 @@ class Claims(TestCase):
         self.tick()
         self.verified()
 
-    def test_legacy_botsinbox_unknown_creation_cannot_dispatch_without_supported_signed_inbox(self):
+    def test_legacy_botsinbox_unknown_creation_cannot_dispatch_without_signed_inbox_or_repeat_write(self):
         self.h.configure(2,False)
         with store.database(self.path,write=True) as db:
             # Explicit old unresolved alias and provider pool grant only.
@@ -214,9 +214,23 @@ class Claims(TestCase):
                        (self.actor,"botsinbox","a"*32,"Old alias","",0))
         cloud_mail.configure(self.path,"botsinbox",1,True,self.now())
         choices=self.h.owner(action="catalog")["items"]
-        self.assertFalse(choices)
+        self.assertEqual([r["id"] for r in choices],["studio.mail"])
+        self.assertEqual(self.h.option("provision")["provider"],"botsinbox")
         self.tick(3601)
         self.vault.assert_not_called()
+        self.provider.assert_not_called()
+        self.assertEqual(self.rows("SELECT client_id FROM org_mail_requests"),[("a"*32,)])
+        self.approve()
+        def reconcile(key,actor,name,client,**options):
+            self.assertEqual(client,"a"*32)
+            options["check"]()
+            # An old unknown dispatch never gets a new POST permit.
+            with self.assertRaises(ValueError):
+                options["before_write"]()
+            raise OSError("unresolved")
+        with patch.object(org_botsinbox,"provision",side_effect=reconcile) as lookup:
+            self.tick(1)
+            lookup.assert_called_once()
         self.provider.assert_not_called()
         self.assertEqual(self.rows("SELECT client_id FROM org_mail_requests"),[("a"*32,)])
 

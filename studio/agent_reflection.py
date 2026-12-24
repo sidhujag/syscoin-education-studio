@@ -63,7 +63,17 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         memory.compact(db, now)
     # Eligibility uses the frozen private goal scope, not this turn's menu.
     if frame is None and goal:
-        frame = memory.personal(db, goal, now)
+        # Local attention receives a private optional lesson in the same paid
+        # turn, not another inference or a portable checkpoint field.
+        if getattr(decision,"local_ids",()):
+            from . import agent_observation_turn as attention
+            page=attention.reflection_pin(db,goal,prompt)
+            if page:
+                cfg=memory.settings(db)
+                frame=memory.Context(cfg["revision"],"personal",memory._base(db,cfg),
+                    source=encode(dict(observations={memory.digest(page):page})))
+        else:
+            frame = memory.personal(db, goal, now)
     if frame and frame.source or getattr(decision, "channel", False):
         instructions += memory.delivery_hint(db, now)
     if frame and frame.source and (style:=memory.performance(db)) is not None:
@@ -104,6 +114,13 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         frame = replace(frame, cards=frame.cards[:-1])
     fields = dict(schema["properties"]) if schema else dict(text=_TEXT)
     advice, fields["reflection"] = _contract(frame.cards)
+    if getattr(decision,"local_ids",()):
+        # A local observation may motivate a tentative private lesson only.
+        # No style/mood or identity shift follows from a raw callback/caption.
+        fields["reflection"]["properties"]["aspect"]=dict(type="string",enum=["lesson"])
+        advice += (" Reflect only on visible, explicitly retained local observations; "
+                   "leave topic/insight empty if they offer no durable lesson. "
+                   "Do not repeat transcripts, private data or unsupported facts.")
     wire = dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
     return full, guide + advice, wire, frame
 

@@ -264,6 +264,30 @@ class AgentMailTests(MailFixture):
                 mail.read(KEY, "inbox-1", since=AT)
         self.assertEqual(len(self.calls), 6)
 
+    def test_ascending_prefix_checks_whole_second_across_page_boundary(self):
+        early=[incoming(f"early-{i:02d}",AT+i) for i in range(24)]
+        ties=[incoming(f"tie-{i:02d}",AT+24) for i in range(35)]
+        late=incoming("late",AT+25)
+        all_rows=[*early,*ties,late]
+        # Page 1 ends inside a tie. Page 2 proves it does not fit in
+        # this bounded batch; earlier complete seconds remain deliverable.
+        self.replies.extend([INBOX,{"messages":all_rows[:50],"next_page_token":"two"},
+            {"messages":all_rows[50:],"next_page_token":"three"},*early])
+        result=mail.read(KEY,"inbox-1")["items"]
+        self.assertEqual([item["id"] for item in result],[row["message_id"] for row in early])
+        self.assertEqual(self.query(2)["page_token"],["two"])
+        self.assertFalse(self.replies)
+        # An out-of-order listing cannot prove an early boundary; scan it
+        # completely before selecting the timestamp-safe prefix.
+        unordered=[incoming(f"u-{i}",AT+i) for i in reversed(range(30))]
+        older=incoming("older",AT-1)
+        expected=[older,*reversed(unordered[-24:])]
+        self.replies.extend([INBOX,{"messages":unordered,"next_page_token":"next"},
+                             {"messages":[older]},*expected])
+        result=mail.read(KEY,"inbox-1")["items"]
+        self.assertEqual([item["source"] for item in result],[sha256(row["message_id"].encode()).hexdigest() for row in expected])
+        self.assertFalse(self.replies)
+
     def test_receive_metadata_only_does_not_fetch_message_details(self):
         row = incoming("metadata-only")
         self.replies.extend([INBOX, {"messages":[row]}])

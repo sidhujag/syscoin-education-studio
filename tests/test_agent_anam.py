@@ -42,6 +42,23 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         for n in range(count):
             self.session.sound.put_nowait((bytes(960), pts + n*.02))
 
+    async def test_terminal_drains_full_admitted_queue_without_dropping_input(self):
+        await self.start()
+        await self.session.data("speechText",message_id="admitted",role="user",
+                                content="A real received fragment.",content_index=0,end_of_speech=False)
+        for _ in range(127):
+            await self.live._enqueue(NS(type="session.output_audio.delta",delta="queued"))
+        self.assertEqual(self.live.queue.qsize(),128)
+        await self.live._lost()
+        original=await self.live.recv()
+        self.assertEqual((original.type,original.delta),(agent_call_memory.INPUT_PARTIAL,
+                         "A real received fragment."))
+        for _ in range(127):
+            self.assertEqual((await self.live.recv()).type,"session.output_audio.delta")
+        terminal=await self.live.recv()
+        self.assertEqual((terminal.type,terminal.reason),("session.closed","connection_lost"))
+        self.assertFalse(self.requests)
+
     async def test_text_stream_and_final_words_are_distinct(self):
         await self.start()
         self.replies.append(["I", " can hear you."])

@@ -168,11 +168,13 @@ def _pointer(page, event):
     return {}
 
 
-def sending(db, request, data, page, *, app_pointer=None,local_history=False):
+def sending(db, request, data, page, *, app_pointer=None,local_history=False,related=()):
     """Bind a draft to its exact outgoing receipt, including any private read."""
     saved = memory.pending(db, request)
     if not saved:
         return
+    if related:
+        saved["related_context"]=[item for item in related if memory.pending(db,item)]
     if local_history:
         # The first choice was a preliminary local read, not a delivered
         # conclusion. Keep its provenance for revalidation, no lesson.

@@ -119,3 +119,12 @@ native SDK session, exact private context acknowledgments, terminal and
 rate-limit uncertainty, signed opening/revocation races, no duplicate paid
 start, browser control isolation, and actual loopback two-way actor audio.
 This does not remove ordinary Meet usage, authorization or callback tests.
+
+The former hosted owner-update writer, text-based permission classifier,
+central direct-decision and fixed-track brief creation, and simulated reader
+turn/registration writers are not production paths. Historical read tests seed
+explicit archived receipts in `tests/historical_hosted_receipts.py` and a
+fixture-only reader projection; no hosted model is called. Their old
+creation/coalescing/keyword behavior tests are retired. Current owner history,
+attachment visibility and source withdrawal, signed shared task/brief reads,
+reader provenance and archived decision/brief receipts remain covered.

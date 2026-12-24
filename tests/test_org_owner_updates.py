@@ -1,5 +1,6 @@
 """Historical owner update receipt and current read permissions, without model execution."""
 import json
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from tests import historical_brain_fixture as org_brain
@@ -40,7 +41,7 @@ class PrivateUpdates(TestCase):
         with org_store.database(f.path,write=True) as db:
             who=org_store.member(db,actor)
             context=org_brain.prepare(db,who,[],f.now)[0]
-            return [org_chat.owner_update(db,f.now,who,context,message,work,reports=reports)
+            return [archived.owner_update(db,f.now,who,context,message,work)
                     for message in ([update()] if messages is None else messages)]
 
     def record_report(self, actor, body, *, question=None, decision=False, title="Caption review", work=None):
@@ -53,7 +54,7 @@ class PrivateUpdates(TestCase):
                 org_chat.answer(db,actor,event,[dict(id=question,body="Recorded question")])
                 db.execute("UPDATE org_events SET unread=0 WHERE id=?",(question,))
             if decision:
-                org_decisions.direct(db,f.now,event,dict(messages=[]),dict(signal="owner",report=body))
+                archived.direct(db,f.now,event)
             return event
 
     def notes(self):
@@ -83,37 +84,22 @@ class PrivateUpdates(TestCase):
         self.record("engineering")
         first=self.notes()[0][0]
         self.record("engineering",[update("Two tests passed.")])
-        self.record("engineering",[update("Progress without a new result.")])
         self.assertEqual(len(self.notes()),2)
         with org_store.database(f.path,write=True) as db:
             org_chat.seen(db,dict(thread="dm:engineering",through=first))
             self.assertEqual(org_chat.inbox(db,f.now)["unread"],1)
         f.restart()
-        self.record("engineering",[update(NEWS.swapcase().replace(" ","  "))])
-        self.assertEqual(len(self.notes()),2)
         self.record("engineering",[update("The Spanish caption passed on a third phone.")])
         self.assertEqual(len(self.notes()),3)
         f.request.assert_not_called()
 
-    def test_duplicate_update_does_not_overwrite_a_real_owner_answer(self):
+    def test_historical_update_does_not_overwrite_a_real_owner_answer(self):
         self.record()
         question=self.f.ask("coordinator","Who checked the caption?")
         self.record_report("coordinator","The translation lead checked it.",question=question)
         self.assertEqual(len(self.notes()),1)
         self.assertEqual(self.f.one("""SELECT e.body FROM org_chat_answers a JOIN org_events e
             ON e.id=a.report WHERE a.message=?""",question)[0],"The translation lead checked it.")
-
-    def test_read_reply_cannot_return_as_a_reformatted_update(self):
-        f=self.f
-        question=f.ask("engineering","What did the team reproduce?")
-        report=self.record_report("engineering",NEWS,question=question)
-        with org_store.database(f.path,write=True) as db:
-            org_chat.seen(db,dict(thread="dm:engineering",through=report))
-        f.restart()
-        self.record("engineering",[update(NEWS.swapcase().replace(" ","  "))])
-        self.assertEqual(self.notes(),[])
-        with org_store.database(f.path) as db:
-            self.assertEqual(org_chat.inbox(db,f.now)["unread"],0)
 
     def test_approval_stays_open_even_after_reading_the_update(self):
         f=self.f
@@ -127,19 +113,6 @@ class PrivateUpdates(TestCase):
             decision,=org_decisions.owner_requests(db,f.now)
             self.assertEqual(decision["question"],question)
             self.assertEqual([item["kind"] for item in org_chat.inbox(db,f.now)["latest"]],["decision"])
-
-    def test_coaching_reply_cannot_be_redirected_to_owner(self):
-        f=self.f
-        with org_store.database(f.path,write=True) as db:
-            key=org_store.event(db,f.now,"coordinator","coach","Caption testing","What would help?",peer="engineering")
-        self.record("engineering",[update(check_in=key)])
-        self.assertFalse(self.notes())
-
-    def test_no_update_without_an_explicit_manager_message(self):
-        self.record(messages=[])
-        self.record("engineering",[update("Please connect an inbox provider for our team.")])
-        self.record("rpc")
-        self.assertFalse(self.notes())
 
     def test_new_owner_question_is_not_marked_answered_by_an_independent_update(self):
         self.f.ask("coordinator","When can I check the fix?")

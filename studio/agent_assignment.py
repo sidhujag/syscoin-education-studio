@@ -111,6 +111,9 @@ def _terminal(db,agent,offer,goal):
                     (goal,row["step"]-1)).fetchone()
     if not last:
         return None
+    from . import agent_memory
+    if agent_memory.iteration_context(db,goal,row["step"]) is None:
+        return None
     value,usage=json.loads(last["value"]),json.loads(last["receipt"])
     if value.get("action") not in ("answer","clarify","decline") or not usage.get("usage_ref"):
         return None
@@ -146,6 +149,9 @@ def advance(agent,client,cfg,run,*,current,ready,source_current):
             return done("posted")
     if unknown:
         return dict(state="unknown")
+    with agent.store() as db:
+        if not ready(db):
+            return done("stale")
     if not source_current():
         return done("stale")
     if not goal:

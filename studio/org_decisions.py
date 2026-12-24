@@ -129,22 +129,6 @@ def pending(db, now):
     return next((r for r in _pending(db,now) if r["retry_at"]<=now),None)
 
 
-def direct(db,now,ident,context,result):
-    """Mark only explicit, new questions. Never recover decisions by scanning old chat text."""
-    from . import org_inboxes
-    # The caller has already checked outbound delivery. An independent
-    # handoff or an empty contact slot does not turn this question into a reply.
-    if (result.get("signal")!="owner"
-            or any(context.get(k) for k in ("simulation","decision_request","owner_followups",
-                                           "voice_request","voice_followup","group_request","team_result"))
-            or any(m.get("kind") in ("decision","message","handoff","service") for m in context["messages"])
-            or org_inboxes._access_request(result["report"])):
-        return
-    row=db.execute(_OPEN+" AND e.id=? AND e.kind='owner' AND e.reply_to IS NULL",(ident,)).fetchone()
-    if row and _eligible(db,now,row) and row["body"]==result["report"].strip():
-        db.execute("INSERT INTO org_decision_queue(event_id,queued_at,action) VALUES(?,?,'direct')",(ident,now))
-
-
 def _routed(db,now,ident=None,*,history=False):
     """Each queue row is one owner clock. Coordinator processing time is not owner wait."""
     where=(" AND (e.resolved_at IS NULL OR e.resolved_at>?)" if history else " AND e.resolved_at IS NULL")

@@ -339,12 +339,13 @@ class Connection:
             self._check_placement(seat, paused)
         return seat
 
-    def _exchange(self, channel, request, *, settle=False):
+    def _exchange(self, channel, request, *, settle=False, before_submit=None):
         def check():
             # Recheck the owner's approval after acquiring the serial, even on retry.
             with self.agent.store() as db:
                 self._guard(db, settle=settle)
-                if not settle and self.before_dispatch and not self.before_dispatch(db):
+                if not settle and ((self.before_dispatch and not self.before_dispatch(db))
+                        or before_submit and not before_submit(db)):
                     raise ValueError("This personal approval is no longer active.")
 
         destination = dict(workspace=self.workspace, reference=self.reference)

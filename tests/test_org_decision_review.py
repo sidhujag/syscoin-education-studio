@@ -1,4 +1,5 @@
 """Historical reviewed questions and their recommendations preserve exact source pins."""
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from studio import cloud_briefing, org_chat, org_decisions, org_knowledge, org_store as store
 from tests import test_org_quality as q, test_org_decisions as route
@@ -146,7 +147,7 @@ class DecisionReview(TestCase):
         self.recommend(self.request(),q.vote(job))
         item,=self.work()
         with store.database(self.f.path,write=True) as db:
-            project=org_coordination.create(db,self.f.now,dict(track="engineering",title="Findings",
+            project=archived.brief(db,self.f.now,dict(track="engineering",title="Findings",
                                             body="Check the results."))["project_id"]
             db.execute("INSERT INTO org_brief_links VALUES('note',?,?)",(source,project))
             revision=org_coordination.brief(db,project)["revision"]

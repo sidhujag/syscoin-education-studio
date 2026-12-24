@@ -43,11 +43,15 @@ class Turn:
         self.agent, self.transport, self.msg = agent, transport, msg
         self.current, self.key, self.initial = current, key, "mail-choose:" + key
         self.choice, self.options = choice, options
-        self.client = agent_apps.Client(agent, transport, before_dispatch=current, owner_dm=msg)
+        self.client = agent_apps.Client(agent, transport, before_dispatch=current, owner_dm=msg,
+                                        before_submit=self._fresh_current)
         self.pointer = ()
         self.evidence = []
         with agent.store() as db:
             self.pointers = (memory.pending(db, self.initial) or {}).get("pointers", {})
+
+    def _fresh_current(self, db, destination=None):
+        return self.current(db,destination) and memory.pending_contexts_current(db,requests(self.key))
 
     def _question(self):
         # A request can be superseded while metadata or model arguments were in flight.
@@ -72,6 +76,8 @@ class Turn:
                 raise ValueError("Review the original operation.")
             if row and row[1] > agent_local.now():
                 raise agent_arrival.Superseded("A matching operation is in flight.")
+            if not row and not self._fresh_current(db):
+                raise ValueError("A private memory source changed before this decision.")
             if not row:
                 db.execute("INSERT INTO arrival_app_runs(request,checksum,until) VALUES(?,?,?)",
                            (request, digest(plan), agent_local.now()+60))
@@ -117,7 +123,8 @@ class Turn:
         with agent_store.database(self.agent.path, detached=True) as db:
             outcome = ai.infer(db, self.agent.actor, encode(task), objective=self.options["objective"],
                 request_id=request, now=agent_local.now(), route=self.choice["route"], effort=self.choice["effort"],
-                context="private", personal=offer, before_send=self.current, owner_control=True,
+                context="private", personal=offer, before_send=self._fresh_current, owner_control=True,
+                source_only=step not in ("read","next"),bind_context=step in ("read","next"),
                 output_limit=2048 if step == "form" else 1024)
         if (outcome["state"] == "completed" and
                 (outcome["proposal"] or {}).get("action") not in ("answer", "remember")):

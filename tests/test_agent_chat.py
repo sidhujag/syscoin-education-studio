@@ -46,6 +46,48 @@ class Scenarios:
         invitation=next(x for x in target.chat.invitations()["items"] if x["id"]==result["invitation"])
         return target.chat.accept(invitation,operation=operation+"-accept")
 
+    def test_current_sibling_contacts_can_coordinate_without_manager_relay(self):
+        from tests.independent_fixtures import place
+        def move_dan(to_ada, operation):
+            offer=self.lead.work.placements()
+            plan=test_peer_tasks.chart(offer["packet"])
+            ids={r["name"]:r["application"] for r in offer["packet"]["applications"]}
+            if to_ada:
+                plan["placements"][-1]=place(ids["Dan"],ids["Ada"],"engineering",role="Writer")
+            self.lead.work.place(offer,plan,operation=operation)
+
+        # Existing manager permissions do not make unrelated staff contacts.
+        self.assertNotIn(self.ids["Dan"],{c["id"] for c in self.bob.chat.contacts()["items"]})
+        with self.assertRaises(ValueError):
+            self.bob.post(self.ids["Dan"],"Cross-team message.",operation="unrelated")
+        move_dan(True,"same-team")
+        contact=self.contact(self.bob,self.dan)
+        self.assertEqual(self.contact(self.dan,self.bob)["id"],self.ids["Bob"])
+        self.bob.post(self.ids["Dan"],"Coordinate this team's build.",operation="peer-dm")
+        self.assertIn("Coordinate this team's build.",[r["text"] for r in self.dan.events(after=0)["events"]])
+        self.assertNotIn("Coordinate this team's build.",[r["text"] for r in self.cam.events(after=0)["events"]])
+        room=self.create(self.bob)
+        view=self.bob.chat.get(room)
+        with self.assertRaises(ValueError):
+            self.bob.chat.invite(view,dict(contact,seat="0"*64),operation="forged")
+        invitation=self.bob.chat.invite(view,contact,operation="peer-invite")
+        current=next(i for i in self.dan.chat.invitations()["items"] if i["id"]==invitation["invitation"])
+        with self.assertRaises(ValueError):
+            self.cam.chat.accept(current,operation="wrong-recipient")
+        self.dan.chat.accept(current,operation="peer-accept")
+        self.assertEqual({m["id"] for m in self.bob.chat.get(room)["members"]},{self.ids["Bob"],self.ids["Dan"]})
+        second=self.bob.chat.create("New team discussion",operation="second-room")["group_id"]
+        pending=self.bob.chat.invite(self.bob.chat.get(second),contact,operation="pending-peer")
+        old=next(i for i in self.dan.chat.invitations()["items"] if i["id"]==pending["invitation"])
+        move_dan(False,"other-team")
+        self.assertNotIn(self.ids["Dan"],{c["id"] for c in self.bob.chat.contacts()["items"]})
+        with self.assertRaises(ValueError):
+            self.bob.post(self.ids["Dan"],"After the move.",operation="stale-peer")
+        with self.assertRaises(ValueError):
+            self.dan.chat.accept(old,operation="stale-invitation")
+        # Previously accepted membership is explicit, not implied by rank.
+        self.assertEqual({m["id"] for m in self.bob.chat.get(room)["members"]},{self.ids["Bob"],self.ids["Dan"]})
+
     def texts(self,c):
         return [e["text"] for e in c.events(after=0)["events"] if e["kind"]=="group"]
 

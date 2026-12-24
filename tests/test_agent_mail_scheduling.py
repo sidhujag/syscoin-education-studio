@@ -61,8 +61,12 @@ class Scheduling(TestCase):
         event = self.f.owner(body="What about our private build?")["event_id"]
         self.model.return_value = context.decision("worklog")
         self.assertEqual(self.c.wake(),"ready")
-        self.model.return_value = context.decision("answer","Our private build passed. My private note says cobalt.")
+        def changed_page(*args, **kwargs):
+            self.c.task()  # Change the exact signed worklog after the model sees it.
+            return context.decision("answer","Our private build passed. My private note says cobalt.")
+        self.model.side_effect = changed_page
         self.assertEqual(self.c.wake(cold=True),"held")
+        self.model.side_effect = None
         self.assertEqual(self.decisions(),0)
         self.model.return_value = json.dumps(board.SKIP),(20,4)
         self.assertEqual(self.c.wake(cold=True),"completed")

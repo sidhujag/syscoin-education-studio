@@ -132,6 +132,79 @@ class Context(TestCase):
         self.assertNotIn("Current provider speech",context)
         self.assertIn("Current provider speech",str(self.agent.history("Current provider speech")))
 
+    def test_rotating_recheck_notices_old_discard_after_more_than_sixteen_sources(self):
+        import time
+        from studio import agent_store,client_live,agent_observation_turn as attention
+        now=int(time.time())
+        seen={}
+        with self.agent.store(write=True) as db:
+            seat=agent_live._seat(db,self.agent)
+            record=dict(seat,channel="Studio call",ticket="prior")
+            agent_live._install(db)
+            db.execute("""INSERT INTO agent_live_calls(ticket,request,binding,seat,approval,channel,model,expires,state,session)
+              VALUES(?,?,?,?,?,?,?,?,?,?)""",("prior","req",agent_store.digest(record),agent_store.digest(seat),
+                  "approval","Studio call",client_live.MODEL,now+100,"open",agent_store.digest("old-session")))
+            agent_call_memory.begin_direct(db,record,"old-session")
+        for i in range(18):
+            with self.agent.store(write=True) as db:
+                agent_call_memory.remember(db,record,"old-session",[dict(type="session.input_transcript.delta",
+                    event_id=f"old-{i}",start_ms=1,end_ms=2,delta=f"Observed context number {i}.")],now=now+i,keys=())
+            self.assertIn(f"Observed context number {i}.",agent_call_memory.live_context(self.grant,seen=seen))
+        self.assertEqual(len(seen),18)
+        with self.agent.store() as db:
+            first=next(item for item in attention.iter_observations(db,self.agent,["studio_calls"])
+                       if item["body"]["text"]=="Observed context number 0.")
+        self.agent.consume_observations([first["id"]],retain=False)
+        updates=[agent_call_memory.live_context(self.grant,seen=seen) for _ in range(3)]
+        notices=[value for value in updates if "corrected or withdrawn" in value]
+        self.assertEqual(len(notices),1)
+        self.assertIn(first["id"],notices[0])
+        self.assertNotIn("Observed context number 0.",str(updates))
+        self.assertEqual(seen[first["id"]],"withdrawn")
+        self.assertEqual(agent_call_memory.live_context(self.grant,seen=seen),"")
+
+    def test_old_sparse_group_withdrawal_does_not_block_new_owner_context(self):
+        room=self.f.room()
+        self.f.post(room,"Older group source Rowan.")
+        seen={}
+        self.assertIn("Older group source Rowan.",agent_call_memory.live_context(self.grant,seen=seen))
+        group_key=next(iter(seen))
+        for i in range(24):
+            msg=f"Owner source number {i}."
+            self.f.dm(msg)
+            self.assertIn(msg,agent_call_memory.live_context(self.grant,seen=seen))
+        self.assertGreater(len(seen),16)
+        self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+        self.f.dm("New owner source after removal.")
+        updates=[agent_call_memory.live_context(self.grant,seen=seen) for _ in range(6)]
+        self.assertIn("New owner source after removal.",str(updates))
+        notices=[value for value in updates if group_key in value and "corrected or withdrawn" in value]
+        self.assertEqual(len(notices),1)
+        self.assertEqual(seen[group_key],"withdrawn")
+        self.assertNotIn("Older group source Rowan.",str(updates))
+
+    def test_busy_fresh_context_does_not_starve_old_group_withdrawal(self):
+        room=self.f.room()
+        self.f.post(room,"Older group source Rowan.")
+        seen={}
+        self.assertIn("Older group source Rowan.",agent_call_memory.live_context(self.grant,seen=seen))
+        group_key=next(iter(seen))
+        for i in range(24):
+            self.f.dm(f"Old DM {i}.")
+            agent_call_memory.live_context(self.grant,seen=seen)
+        self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+        notices=[]
+        for i in range(10):
+            for j in range(10):
+                self.f.dm(f"Fresh message {i}-{j}.")
+            update=agent_call_memory.live_context(self.grant,seen=seen)
+            self.assertLessEqual(update.count("Fresh message"),8)
+            self.assertNotIn("Older group source Rowan.",update)
+            if group_key in update and "corrected or withdrawn" in update:
+                notices.append(update)
+        self.assertEqual(seen[group_key],"withdrawn")
+        self.assertEqual(len(notices),1)
+
     def test_worker_uses_same_local_memory_query_and_exact_open(self):
         import json
         room=self.f.room()

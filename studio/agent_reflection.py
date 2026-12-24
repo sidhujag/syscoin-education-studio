@@ -147,10 +147,12 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                     if len(full.encode())<=64000:
                         return full,instructions+DISCLOSURE,schema,replace(inherited,cards=(),recent_observations=recent[0],recent_pins=recent[1])
             return prompt,instructions+DISCLOSURE,schema,None
-        frame=memory.conversation(db,body,now)
+        frame=memory.conversation(db,body,now,opportunities=getattr(decision,"opportunities",""))
     if frame is None and decision:
         field = getattr(decision, "opportunities", "")
         frame = memory.profile(db, now, json.loads(prompt).get(field, ()) if field else ())
+        if frame and goal:
+            frame=replace(frame,cards=frame.cards[:7])
     if not frame:
         return prompt, instructions, schema, None
     if recent:

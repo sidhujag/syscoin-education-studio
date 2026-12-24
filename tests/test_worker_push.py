@@ -248,7 +248,7 @@ class Push(TestCase):
             try:
                 self.assertIs(service, self.f.service)
                 self.assertEqual(link["member"], "coordinator")
-                result = await serve("ticket", {"mode":"test"}, "fake offer")
+                result = await serve("ticket", {"mode":"test"}, "fake offer", worker_turn={"fixture":"relay"})
                 interactions.append(result)
                 done.set()
                 await asyncio.Event().wait()
@@ -256,12 +256,13 @@ class Push(TestCase):
                 stop.set()
 
         async def private(identity, profile, sdp, *, channel, worker_turn=None):
-            self.assertIsNone(worker_turn)  # Ordinary audio does not receive a rendered relay grant.
+            # Audio-only and rendered calls both require an actor relay grant.
+            self.assertEqual(worker_turn,{"fixture":"relay"})
             async with channel as (receive, send):
                 greeting = await receive()
                 self.assertEqual(greeting["type"], "ready")
                 await send(dict(type="open", authorization=identity, packet=dict(type="private",
-                                                                                session=profile, sdp=sdp)))
+                                                                                session=profile, sdp=sdp, turn=worker_turn)))
                 return await receive()
 
         self.enterContext(patch.object(cloud_ring, "listen", listen))
@@ -279,13 +280,15 @@ class Push(TestCase):
             ring = ws.receive_json()
             self.assertEqual(ring["type"], "ring")
             ws.send_json(dict(type="voice", id=ring["id"], frame=dict(type="ready", nonce="a"*64)))
-            self.assertEqual(ws.receive_json()["frame"]["packet"]["sdp"], "fake offer")
+            packet=ws.receive_json()["frame"]["packet"]
+            self.assertEqual(packet["sdp"], "fake offer")
+            self.assertEqual(packet["turn"],{"fixture":"relay"})
             self.s.loop.call_soon_threadsafe(self.s.queue.put_nowait, "chat")
             self.assertIn("Which tests passed?", str(self.read(proof, ws.receive_json())))
             request = wire._request(self.f.agent, "status", {}, "")
             ws.send_json(dict(type="request", id=1, message=request))
             self.assertEqual(ws.receive_json()["status"], 200)
-            reply = dict(type="private", id="test", sdp="answer" * 6000)
+            reply = dict(type="private", id="test", sdp="answer" * 6000, voice_transport="worker_relay")
             ws.send_json(dict(type="voice", id=ring["id"], frame=reply))
             self.assertTrue(done.wait(2))
             self.assertEqual(interactions, [reply])

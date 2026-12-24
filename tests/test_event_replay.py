@@ -104,16 +104,27 @@ class Events(TestCase):
         self.assertNotIn(included,current)
         self.assertNotIn(other,current)
 
-    def test_scope_revoked_denies_replay_and_does_not_cache_body(self):
-        self.dm("Original visible question?")
+    def test_paused_work_keeps_authorized_replay_but_denies_writes(self):
+        key=self.dm("Original visible question?")
         page=self.client.events()
         self.team.share(False)
+        next_key=self.dm("An update while paused.")
+        self.dm("The coordinator alone sees this.",actor="coordinator")
+        self.assertEqual([e["id"] for e in self.client.events(after=0)["events"]],[key,next_key])
+        self.assertEqual([e["id"] for e in self.client.events(cursor=page["cursor"])["events"]],[next_key])
+        with self.assertRaises(ValueError):
+            self.client.post("coordinator","Not while paused.",operation=sdk.request_id())
+        # A passive SDK read still caches no message body.
+        with self.client.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_incoming'").fetchone())
+        self.team.share(True)
+        self.assertEqual(self.client.events(after=0)["events"][:1],page["events"])
+        self.assertEqual(self.client.leave()["state"],"left")
+        # An actual placement withdrawal (not pausing work) denies both reads.
         with self.assertRaises(ValueError):
             self.client.events(after=0)
         with self.assertRaises(ValueError):
             self.client.events(cursor=page["cursor"])
-        self.team.share(True)
-        self.assertEqual(self.client.events(after=0)["events"],page["events"])
 
     def test_delivered_private_question_can_ack_original_page_after_reply(self):
         key=self.dm("Private owner question?")
@@ -122,9 +133,11 @@ class Events(TestCase):
         msg,=self.client.inbox()["result"]["messages"]
         self.assertEqual(msg["id"],key)
         self.client.reply(key,"Checked.",source=msg["source"])
-        # The stricter historical privacy policy remains unchanged.
-        self.assertNotIn(key,[e["id"] for e in self.client.history()["items"]])
-        # The original signed page stays acknowledgeable locally, without
-        # reopening its now-hidden content or sending a second response.
+        # Authored, still-authorized conversation stays auditable after a reply.
+        history=self.client.history()["items"]
+        [original]=[row for row in history if row["id"]==key]
+        self.assertEqual(original["text"],"Private owner question?")
+        # The original signed page stays acknowledgeable locally without
+        # sending a second response or changing the historical conversation.
         self.assertEqual(self.reopen().acknowledge_events(page["cursor"]),key)
         self.assertNotIn(key,[e["id"] for e in self.client.events()["events"]])

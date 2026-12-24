@@ -238,9 +238,6 @@ def hire(db, now, manager, rank, name="", role="", region="", reason="", *, owne
     key = roster.add(db, manager["id"], rank, name, role, region, now)
     db.execute("INSERT INTO org_minds(id) VALUES(?)", (key,))
     new = member(db, key)
-    if db.execute("SELECT 1 FROM org_enrollment_policy WHERE id=1").fetchone():
-        from . import org_inboxes
-        org_inboxes.enroll(db, now, key)
     event(db, now, "owner" if owner else manager["id"], "hire", f"{new['name']} joined as {new['role']}",
           reason or f"Reports to {manager['name']}.", peer=key, notify=True)
     db.execute("UPDATE org_minds SET last_change=? WHERE id=?", (now, manager["id"]))
@@ -320,9 +317,6 @@ def retire(db, now, target, reason, replace, *, owner=False):
                    if org_reviews.installed(db) else None)
             due=cycle[0] if cycle else member(db,key,active=False)["review_at"]
         db.execute("INSERT INTO org_minds(id,review_at) VALUES(?,?)", (replacement,due))
-        if db.execute("SELECT 1 FROM org_enrollment_policy WHERE id=1").fetchone():
-            from . import org_inboxes
-            org_inboxes.enroll(db, now, replacement)
     # Team decisions outlive a manager. A successor never inherits their private memories.
     custody = replacement or manager["id"]
     _transfer_groups(db, target, custody, replacement, reports)

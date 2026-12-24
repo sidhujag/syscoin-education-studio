@@ -1,6 +1,7 @@
 """Synthetic owner history, using the same document and metadata readers as chat."""
 from contextlib import nullcontext
 from types import SimpleNamespace
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from studio import cloud_briefing, cloud_thread_files as library
@@ -43,7 +44,7 @@ class ThreadFiles(TestCase):
             spec = org_work.prepare(dict(runtime.BRIEF, fixture="", revision_of=previous), None)
             work = org_work.save(db, self.f.now, who, spec, [])
             note = dict(to="owner", subject="Review", body=f"Attached guide {work}.", attach_work=-1)
-            event = org_chat.owner_update(db, self.f.now, who, {}, note, work)
+            event = archived.owner_update(db, self.f.now, who, {}, note, work)
             self.assertIsNotNone(event)
             return event, work
 

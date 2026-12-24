@@ -388,7 +388,7 @@ def reconcile(client, body, proposal):
     return dict(appearance_superseded=True)
 
 
-def generate(client,body,proposal,*,operation,objective,current):
+def generate(client,body,proposal,*,operation,objective,current,submit=None):
     """A generated image is a new pending proposal, not a reviewed identity."""
     from . import agent_image, agent_inference
     from .agent_store import text
@@ -405,8 +405,7 @@ def generate(client,body,proposal,*,operation,objective,current):
     source=_source(client,target)
     with client.agent.store() as db:
         existing=agent_inference.receipt(db,client.agent.actor,operation)
-        if not current(db):
-            return dict(appearance_superseded=True)
+        allowed=current(db)
     if view.get("retired") is True:
         if existing and existing["state"]=="completed":
             agent_image.discard(client.agent,existing)
@@ -415,6 +414,12 @@ def generate(client,body,proposal,*,operation,objective,current):
             or chosen["sha256"]!=existing["text"] or chosen["source"]!=source or chosen["revision"]!=1 or chosen["rights"]!="synthetic"):
         if existing and existing["state"]=="completed":
             agent_image.discard(client.agent,existing)
+        return dict(appearance_superseded=True)
+    # A known exact committed candidate is a receipt, not a new submission.
+    if chosen and chosen["state"]!="upload":
+        agent_image.discard(client.agent,existing)
+        return chosen
+    if not allowed:
         return dict(appearance_superseded=True)
     # The existing paid receipt is replayed before any fresh authority check.
     receipt=agent_image.generate(client.agent,prompt,operation=operation,objective=objective,
@@ -443,7 +448,7 @@ def generate(client,body,proposal,*,operation,objective,current):
         return dict(appearance_unavailable=True)
     # Signed begin/part/finish are replayable for just this original revision.
     # If the applicant supplied its own image meanwhile, CAS refuses ours.
-    candidate=client.propose(raw,rights="synthetic",media={},previous=0,application=target)
+    candidate=(submit or client).propose(raw,rights="synthetic",media={},previous=0,application=target)
     if candidate["sha256"]!=receipt["text"] or candidate["source"]!=source or candidate["rights"]!="synthetic" or candidate["state"]=="upload":
         raise ValueError("Check the original candidate receipt.")
     agent_image.discard(client.agent,receipt)

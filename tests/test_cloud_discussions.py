@@ -2,6 +2,7 @@
 from dataclasses import replace
 from importlib.util import find_spec
 from types import SimpleNamespace
+from tests import historical_hosted_receipts as archived
 from unittest import SkipTest, TestCase
 from unittest.mock import Mock, patch
 
@@ -146,7 +147,7 @@ class Discussion(TestCase):
         self.assertEqual(before["root"]["media"][0]["id"],f"media-{root}")
         self.assertEqual(before["items"][0]["reply"]["body"],"Restricted attachment.")
         with store.database(self.path,write=True) as db:
-            key=org_coordination.create(db,self.now,dict(track="engineering",title="Held brief",
+            key=archived.brief(db,self.now,dict(track="engineering",title="Held brief",
                                                    body="Check the release."))["project_id"]
             db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('event',?,?)",(root,key))
             org_coordination.owner_review(db,self.now+1,dict(project_id=key,

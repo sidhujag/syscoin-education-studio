@@ -9,17 +9,19 @@ from threading import Barrier
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_knowledge as knowledge
+from studio import org_knowledge as knowledge, org_store
 
 
 class OrganizationKnowledge(TestCase):
     def setUp(self):
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("Offline only")))
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "memory.db"
+        # Knowledge resolves the active root role at query time. Use the
+        # same empty workspace bootstrap as the runtime, not an orphan shelf.
+        org_store.init(self.path, now=0)
         self.db = self.enterContext(closing(sqlite3.connect(self.path)))
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.executescript(knowledge.SCHEMA)
 
     def note(self, title="AuxPoW", **options):
         fields = dict(sector="engineering", member_id="", kind="note", title=title, body="A test observation.",

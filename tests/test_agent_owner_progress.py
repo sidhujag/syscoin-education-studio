@@ -109,7 +109,7 @@ class Progress(TestCase):
     def test_a_mail_turn_never_becomes_a_personal_goal(self):
         finish(self, self.a)
         self.f.group_question()
-        self.model.return_value = "Only this group answer.", (4, 2)
+        self.model.return_value = decision("answer", "Only this group answer.")
         self.w.wake()
         self.assertNotIn(FIELD, str(self.model.call_args))
         agent_arrival_mail.post(self.w.p.agent, self.f.member, "Is the group free?",

@@ -108,6 +108,76 @@ class StandingRoles(TestCase):
                 self.assertFalse(db.execute("SELECT 1 FROM "+table).fetchone())
         self.assertNotIn("task_work", member(self.preview()["packet"])["evidence"])
 
+    def test_past_public_receipts_survive_promotion_without_current_credit(self):
+        target = self.post("Cal")
+        output = self.post(kind="contribution", target=target)
+        check = self.post("Cal", "evidence", target=output, result="pass", receipt=digest("prior"), sample=digest("case"))
+        use = self.post("Cal", "evidence", target=output, result="used", receipt=digest("reuse"), sample=digest("fresh"),
+                        validation=digest("prior"))
+        review = self.act(target, "approve", "Public review wording stays out of placement history.", name="Ada", person="Bo")
+        private = self.post(audience="team", body="Private team body.")
+        private_output = self.post(kind="contribution", target=private, body="Private contribution.")
+        private_review = self.act(private, "approve", "Private approval.", name="Ada", person="Bo")
+        before = member(self.preview()["packet"])["evidence"]
+        self.assertNotIn("past_public_work", before)
+        self.assertEqual(before["peer_work"]["used"], 1)
+        self.assertEqual(before["task_work"]["approved"], 2)
+        def promote(packet):
+            plan=current(packet)
+            plan["Bo"] = place(plan["Bo"]["application"],rank="manager",role="Release manager")
+            return dict(placements=list(plan.values()))
+        self.assertEqual(self.p.call(self.p.decision("promote",promote))["changed"],1)
+        view=self.preview()
+        facts=member(view["packet"])["evidence"]
+        past=facts["past_public_work"]
+        self.assertTrue(all(row["status"]=="held" for row in past))
+        self.assertEqual({row.get("record") for row in past if "record" in row},{check,use})
+        self.assertEqual([row["event"] for row in past if "event" in row],[review["id"]])
+        self.assertNotIn(private_output,{row.get("record") for row in past})
+        self.assertNotIn(private_review["id"],{row.get("event") for row in past})
+        self.assertNotIn("review wording", encode(past))
+        self.assertNotIn("Private", encode(past))
+        self.assertNotIn("task_work",facts)
+        self.assertNotIn("peer_work",facts)
+        board={r["id"]:r for r in self.by["Bo"].sync()["records"]}
+        self.assertEqual(board[output]["state"],"held")
+        self.assertFalse(board[output]["recommended"])
+        self.assertEqual((board[output]["checks"],board[output]["uses"]),(0,0))
+        with self.assertRaises(ValueError):
+            self.by["Bo"].fetch(output,grant=self.by["Bo"].sync()["grant"])
+        self.assertFalse(view["notices"])
+
+    def test_moved_validator_retains_public_use_receipt_not_current_recommendation(self):
+        target=self.post()
+        output=self.post(kind="contribution",target=target)
+        check=self.post("Cal","evidence",target=output,result="pass",receipt=digest("old check"),sample=digest("case"))
+        use=self.post("Cal","evidence",target=output,result="used",receipt=digest("old use"),sample=digest("use"),
+                      validation=digest("old check"))
+        self.assertEqual(member(self.preview()["packet"])["evidence"]["peer_work"]["used"],1)
+        def move(packet):
+            plan=current(packet)
+            plan["Cal"]["role"]="New assignment"
+            return dict(placements=list(plan.values()))
+        self.p.call(self.p.decision("move-validator",move))
+        facts=member(self.preview()["packet"])["evidence"]
+        self.assertEqual(facts["peer_work"],dict(contributions=1,checked=0,used=0,contested=0))
+        self.assertEqual({r["record"]:r["status"] for r in facts["past_public_work"]},{check:"held",use:"held"})
+        record=self.by["Bo"].fetch(output,grant=self.by["Bo"].sync()["grant"])["record"]
+        self.assertFalse(record["recommended"])
+        self.assertEqual((record["checks"],record["uses"]),(0,0))
+
+    def test_withdrawn_public_approval_is_history_not_current_judgment(self):
+        target=self.post("Cal")
+        output=self.post(kind="contribution",target=target)
+        review=self.act(target,"approve","Original approval.",name="Ada",person="Bo")
+        bo=self.by["Bo"]
+        bo.withdraw(output,grant=bo.sync()["grant"],operation="withdraw-public")
+        facts=member(self.preview()["packet"])["evidence"]
+        self.assertNotIn("task_work",facts)
+        self.assertEqual({r.get("event"):r["status"] for r in facts["past_public_work"] if "event" in r},
+                         {review["id"]:"withdrawn"})
+        self.assertIn(output,{r.get("record") for r in facts["past_public_work"] if r["status"]=="withdrawn"})
+
     def test_only_fresh_requests_and_manager_results_use_the_same_personal_cap(self):
         self.p.approve(review=True, calls=3)
         self.assertEqual(self.wake(), "ready")

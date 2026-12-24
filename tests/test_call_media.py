@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_live_sdk, call_media, cloud_voice as voice, org_portraits, org_store as store
+from studio import agent_arrival, agent_live_sdk, call_media, cloud_voice as voice, org_portraits, org_store as store
 from studio.cloud_meet_stage import Stage
 from tests import test_live_video as private, test_independent_voice as signed
 
@@ -22,7 +22,7 @@ def request(content=DECK, identity="view_1"):
 
 
 def output(data):
-    return json.loads(next(e["item"]["output"] for e in data["events"] if "item" in e))
+    return data["result"] if "result" in data else json.loads(next(e["item"]["output"] for e in data["events"] if "item" in e))
 
 
 class Visuals(TestCase):
@@ -34,13 +34,25 @@ class Visuals(TestCase):
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
         self.service = self.f.service
-        self.ticket = self.f.offer["ticket"]
+        self.ticket = self.f.ticket
+        self.worker = self.f.call
+        self.requests = self.worker.sdk.create
+        from studio import org_arrivals, org_arrival_mail
+        from functools import partial
+        def exchange(packet):
+            with store.database(self.worker.f.path,write=True) as db:
+                return org_arrivals.exchange(db,self.worker.clock,packet,
+                    handler=partial(org_arrival_mail.handle,service=self.service),deployment="test-build")
+        exchange.studio_origin=self.worker.f.send.studio_origin
+        self.exchange=exchange
 
     def start(self):
-        return voice.route(self.service, dict(self.f.offer,demos=True))
+        from tests.test_live_connection import prepared
+        offer,auth=prepared(self.service,self.ticket,"coordinator",self.worker.clock)
+        return voice.route(self.service,dict(offer,demos=True),**auth)
 
-    def step(self, *tools):
-        return voice.route(self.service,dict(action="update",ticket=self.ticket,payload=json.dumps(dict(tools=tools))))
+    def step(self, tool):
+        return agent_arrival.call(self.worker.f.agent,"voice",dict(ticket=self.ticket,tool=tool),self.exchange)["result"]
 
     def options(self, current=None, **edits):
         data=dict(action="visuals",member="coordinator")
@@ -57,10 +69,11 @@ class Visuals(TestCase):
         options = self.options()
         self.assertFalse(options["camera"] or options["present"])
         reply = self.start()
+        self.assertEqual(reply["voice_transport"],"worker_relay")
         self.assertEqual(reply["motion"], {"portrait":"p01"})
         self.assertFalse(reply.get("agent_camera"))
         self.assertNotIn("presentation",reply)
-        self.assertIn("audio-only portrait",self.f.requests[0][2]["session"]["instructions"])
+        self.assertIn("audio-only portrait",self.requests.call_args.kwargs["session"]["instructions"])
 
     def test_clip_opt_out_removes_footage_without_changing_portrait_identity(self):
         with patch.dict(os.environ,{"STUDIO_PRESENTATION_CLIPS":""},clear=True):
@@ -71,32 +84,32 @@ class Visuals(TestCase):
         self.enterContext(patch.object(call_media,"camera_source",return_value=None))
         reply = self.start()
         self.assertNotIn("motion",reply)
-        profile=self.f.requests[0][2]["session"]
+        profile=self.requests.call_args.kwargs["session"]
         self.assertEqual(sum(t.get("name")=="present_steps" for t in profile["delegation"]["responses"]["tools"]),1)
         one=self.step(request())
         self.assertEqual(one["presentation"],DECK)
         self.assertEqual(self.step(request()),one)
-        self.assertEqual(len(self.f.requests),1)
+        self.assertEqual(self.requests.call_count,1)
         with store.database(self.service.swarm.db_path) as db:
             rows = db.execute("select request,digest,result from org_voice_tools").fetchall()
             self.assertEqual(len(rows),1)
             self.assertNotIn("Sorting",str(list(rows[0])))
-        with self.assertRaises(store.Conflict):
+        with self.assertRaises(ValueError):
             self.step(request({}))
         stop=self.step(request({},"stop_it"))
         self.assertIsNone(stop["presentation"])
         self.assertNotIn("presentation",self.step(request()))
         voice.end(self.service,self.ticket)
-        with self.assertRaises(store.Conflict):
+        with self.assertRaises(ValueError):
             self.step(request())
 
     def test_reject_invalid_ambiguous_and_oversized_preserve_session(self):
         self.start()
-        for invalid in ({"url":"example"}, None, "{", "[]", '{"title":"","title":"duplicate","steps":[]}',
+        for i,invalid in enumerate(({"url":"example"}, None, "{", "[]", '{"title":"","title":"duplicate","steps":[]}',
                         dict(DECK,steps=DECK["steps"]*6), dict(DECK,title=" "*4),
                         dict(DECK,steps=[dict(DECK["steps"][0],visual="iframe")]),
-                        dict(DECK,steps=[dict(DECK["steps"][0],items=["x"*37])])):
-            denied=self.step(request(invalid))
+                        dict(DECK,steps=[dict(DECK["steps"][0],items=["x"*37])]))):
+            denied=self.step(request(invalid,f"invalid_{i}"))
             self.assertNotIn("presentation",denied)
             self.assertIn("error",output(denied))
         self.assertEqual(self.step(request())["presentation"],DECK)
@@ -122,7 +135,7 @@ class Visuals(TestCase):
         self.assertFalse(self.options()["camera"])
         with self.assertRaises(store.Conflict):
             self.options(partial,camera=True)
-        self.assertFalse(self.f.requests)
+        self.requests.assert_not_called()
 
     def test_static_portrait_is_the_original_approved_identity(self):
         self.assertEqual(self.start()["motion"],{"portrait":"p01"})
@@ -149,62 +162,84 @@ class Visuals(TestCase):
         self.assertEqual(self.start()["motion"],{"portrait":"p01"})
         on, show = request({"camera":True},"camera_on"), request(DECK,"show")
         off, stop = request({"camera":False},"camera_off"), request({},"stop")
-        first = self.step(on,show)
-        self.assertEqual((first["agent_camera_id"],first["agent_camera"]),("camera_on",True))
-        self.assertEqual((first["presentation_id"],first["presentation"]),("show",DECK))
-        self.assertEqual(self.step(on,show),first)
-        with self.assertRaises(store.Conflict):
+        turned, shown = self.step(on), self.step(show)
+        self.assertEqual((turned["agent_camera_id"],turned["agent_camera"]),("camera_on",True))
+        self.assertEqual((shown["presentation_id"],shown["presentation"]),("show",DECK))
+        self.assertEqual(self.step(on),turned)
+        self.assertEqual(self.step(show),shown)
+        with self.assertRaises(ValueError):
             self.step(request({},"camera_on"))
 
         hidden = self.step(off)
         self.assertFalse(hidden["agent_camera"])
         self.assertNotIn("presentation",hidden)
-        late = self.step(on,show)
-        self.assertNotIn("agent_camera",late)
-        self.assertEqual((late["presentation_id"],late["presentation"]),("show",DECK))
+        self.assertNotIn("agent_camera",self.step(on))
+        self.assertEqual(self.step(show),shown)
         self.assertIsNone(self.step(stop)["presentation"])
-        late = self.step(show,off)
-        self.assertNotIn("presentation",late)
-        self.assertEqual((late["agent_camera_id"],late["agent_camera"]),("camera_off",False))
+        self.assertNotIn("presentation",self.step(show))
+        self.assertEqual(self.step(off),hidden)
         with store.database(self.service.swarm.db_path) as db:
             orders = {k:json.loads(v)["visual_order"] for k,v in db.execute(
                 "SELECT request,result FROM org_voice_tools")}
         self.assertEqual(orders,{"camera_on":1,"show":1,"camera_off":2,"stop":2})
-        self.assertEqual(len(self.f.requests),1)
+        self.assertEqual(self.requests.call_count,1)
 
     def test_camera_unavailable_does_not_block_presenting_or_departure(self):
         self.enterContext(patch.object(call_media,"camera_source",return_value=None))
         self.assertNotIn("motion",self.start())
-        result = self.step(request({"camera":True},"camera_on"),request())
+        result = self.step(request({"camera":True},"camera_on"))
         self.assertIn("error",output(result))
         self.assertNotIn("agent_camera",result)
-        self.assertEqual(result["presentation"],DECK)
+        self.assertEqual(self.step(request())["presentation"],DECK)
         leave = dict(name="leave_call",call_id="depart",arguments="{}")
-        final = self.step(request({"camera":False},"camera_off"),request({},"stop"),leave)
-        self.assertTrue(final["leaving"])
+        self.assertFalse(self.step(request({"camera":False},"camera_off"))["agent_camera"])
+        self.assertIsNone(self.step(request({},"stop"))["presentation"])
+        final = self.step(leave)
+        self.assertTrue(output(final)["leaving"])
         for key in ("agent_camera","agent_camera_id","presentation","presentation_id"):
             self.assertNotIn(key,final)
-        self.assertEqual(len(self.f.requests),1)
+        self.assertEqual(self.requests.call_count,1)
 
     def test_clip_by_approved_name_only_recheck_before_return(self):
         with patch.dict(os.environ, STUDIO_PRESENTATION_CLIPS="studio-tour,demo"):
             self.start()
-            self.assertIn("studio-tour",self.f.requests[0][2]["session"]["instructions"])
+            self.assertIn("studio-tour",self.requests.call_args.kwargs["session"]["instructions"])
             for name in ("", "other", "https://example.invalid/movie", "demo.webm"):
                 self.assertIn("error",output(self.step(request({"clip":name}))))
             item=request({"clip":"demo"})
             self.assertEqual(self.step(item)["presentation"],{"clip":"demo"})
         with patch.dict(os.environ, STUDIO_PRESENTATION_CLIPS=""):
             self.assertNotIn("presentation",self.step(item))
-        self.assertEqual(len(self.f.requests),1)
+        self.assertEqual(self.requests.call_count,1)
 
-    def test_two_tools_one_batch_and_departure(self):
+    def test_distinct_signed_tools_and_departure(self):
         self.start()
-        self.assertIsNone(self.step(request(),request({},"stop"))["presentation"])
+        self.assertEqual(self.step(request())["presentation"],DECK)
+        self.assertIsNone(self.step(request({},"stop"))["presentation"])
         leave=dict(name="leave_call",call_id="depart",arguments="{}")
-        result=self.step(request(DECK,"second"),leave)
-        self.assertTrue(result["leaving"])
+        self.assertEqual(self.step(request(DECK,"second"))["presentation"],DECK)
+        result=self.step(leave)
+        self.assertTrue(output(result)["leaving"])
+        with self.assertRaises(ValueError):
+            self.step(request(DECK,"after"))
         self.assertNotIn("presentation",result)
+
+    def test_browser_cannot_request_visual_or_depart_but_worker_can(self):
+        self.start()
+        for tool in (request(DECK),dict(name="leave_call",call_id="depart",arguments="{}")):
+            with self.assertRaises(ValueError):
+                voice.route(self.service,dict(action="update",ticket=self.ticket,
+                    payload=json.dumps(dict(tools=[tool]))))
+        self.assertEqual(voice.route(self.service,dict(action="update",ticket=self.ticket,
+            payload=json.dumps(dict(tools=[],responses=[]))))["events"],[])
+        self.assertEqual(self.step(request())["presentation"],DECK)
+        item=self.step(request({"screen":True},"screen"))
+        self.assertEqual(item["presentation"],{"screen":True})
+        self.assertEqual(item["presentation_id"],"screen")
+        self.assertTrue(output(item)["screen"])
+        self.assertEqual(self.step(request({"screen":True},"screen")),item)
+        self.assertIsNone(self.step(request({},"stop_live"))["presentation"])
+        self.assertNotIn("presentation",self.step(request({"screen":True},"screen")))
 
 
 class Meeting(TestCase):
@@ -287,7 +322,10 @@ class Meeting(TestCase):
     def test_independent_profile_includes_only_reviewed_functions(self):
         profile=call_media.offer(self.f.private())
         grant=SimpleNamespace(api_key="some-unused-test-text",model="offline",instructions="")
-        packet=dict(type="private",session=profile,sdp=private.AUDIO+private.VIDEO+private.DATA)
+        from studio import agent_store
+        from tests.test_live_connection import audio_sdp, TURN_RELAY
+        packet=dict(type="private",session=profile,sdp=audio_sdp(),turn=TURN_RELAY)
+        grant._record={"content":agent_store.digest(packet)}
         tools=agent_live_sdk._profile(grant,packet,False)[1]
         self.assertIn("present_steps",tools)
         self.assertNotIn("remember_next",tools)

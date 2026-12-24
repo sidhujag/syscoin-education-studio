@@ -587,6 +587,9 @@ class _Relay:
             # request can omit a withdrawn cache without ending media.
             self.live.private_context=lambda _query:context if context and self.grant.context_access(sources) else ""
             return
+        # Keep the independently rechecked key order even when there was
+        # no new provider input. Never commit changed stamps before sending.
+        self.context_seen={ident:self.context_seen[ident] for ident in seen if ident in self.context_seen}
         if not context:
             return
         sources={ident.partition(":")[0] for ident in seen}

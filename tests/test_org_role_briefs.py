@@ -73,11 +73,10 @@ class Assignments(TestCase):
                     packet = cloud_voice.setup(db, person, self.team.now, "offline", shared=shared)
                     self.assertEqual(GUIDANCE in str(packet), person["id"] == actor)
             ctx = dict(you=dict(id=actor))
-            org_direction.attach(db, who, ctx)
-            self.assertTrue(org_direction.current(db, ctx))
+            ctx["role_brief"]=briefs.current(db,actor)
             self.assertEqual(ctx["role_brief"], GUIDANCE)
             self.assertEqual(assign(db, actor, "")["revision"], 2)
-            self.assertFalse(org_direction.current(db, ctx))
+            self.assertNotEqual(briefs.current(db,actor),ctx["role_brief"])
             with self.assertRaises(store.Conflict):
                 briefs.save(db, saved)
         self.assertEqual(self.team.usage()["calls"], 0)

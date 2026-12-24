@@ -1,5 +1,6 @@
 """Offline checks of historical conversations. No inference, services or account data."""
 
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from studio import org_chat as chat, org_coordination, org_dialogue, org_store as store
@@ -112,7 +113,7 @@ class Dialogue(TestCase):
         self.assertNotIn("Private campaign",str(self.rows(reader)))
 
     def test_lineage_held_and_work_material_never_enters_dialogue(self):
-        key = org_coordination.create(self.db,self.now,dict(track="engineering",title="Scope",
+        key = archived.brief(self.db,self.now,dict(track="engineering",title="Scope",
                                                              body="Review a proposal."))["project_id"]
         linked = self.send("protocol","auxpow","Scoped brief.")
         held = self.send("protocol","auxpow","Deferred brief.")

@@ -99,6 +99,28 @@ class AppTurn(TestCase):
             return [r[0] for r in db.execute("SELECT body FROM org_events WHERE member_id=? AND kind='progress'"
                                             " AND reply_to IS NOT NULL ORDER BY id", (self.f.client.member,))]
 
+    def test_report_source_withdrawal_fences_reply_without_repeating_app_call(self):
+        from tests.received_speech_fixture import received,SPEECH
+        self.agent.memory(enabled=True)
+        self.start()
+        self.ready(2)
+        source=received(self.agent)
+        self.ready(1)
+        self.assertNotIn(SPEECH,str(self.prompts[-1]))
+        original=agent_inference.infer
+        def infer(*args,**kwargs):
+            result=original(*args,**kwargs)
+            if kwargs["request_id"].startswith("mail-app-read:"):
+                self.assertIn(SPEECH,str(self.prompts[-1]))
+                self.agent.consume_observations([source],retain=False)
+            return result
+        with patch.object(agent_inference,"infer",side_effect=infer):
+            self.assertEqual(self.wake(),"held")
+        self.assertFalse(self.answers())
+        self.assertEqual((self.actions().count("call"),len(self.prompts)),(1,4))
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0],0)
+
     def test_fresh_private_reply_has_no_catalog_model_or_provider_overhead(self):
         for enabled in (False, True):
             self.ask("What is two plus two?")

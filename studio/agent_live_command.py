@@ -4,11 +4,63 @@ import contextlib
 import os
 import secrets
 import sys
+from threading import Lock
 
 from . import agent_arrival as wire, agent_cloud, agent_hiring
 from .agent import Agent
 from .agent_store import digest
 from .client_live import LABEL, MAX_FRAME, _decode, _encode
+
+
+# Bound retained warm images in a multi-slot worker; surplus calls stay
+# fully functional but cold. No global data cache or provider concurrency gate.
+_CACHE_LOCK=Lock()
+_CACHE_MAX_BYTES=80*1024*1024
+_cache_slots=0
+_cache_reserved=0
+
+
+def _reserve_cache(size):
+    global _cache_slots,_cache_reserved
+    with _CACHE_LOCK:
+        if _cache_slots>=5 or _cache_reserved+size>_CACHE_MAX_BYTES:
+            return False
+        _cache_slots+=1
+        _cache_reserved+=size
+        return True
+
+
+def _release_cache(size):
+    global _cache_slots,_cache_reserved
+    with _CACHE_LOCK:
+        _cache_slots-=1
+        _cache_reserved-=size
+
+
+def _cache_bytes():
+    """Optional local call optimization. Missing/invalid values leave storage cold."""
+    value=os.getenv("AGENT_LIVE_SNAPSHOT_CACHE_MIB","0")
+    if value.isascii() and value.isdecimal() and len(value)<=2 and 0<=int(value)<=64:
+        return int(value)*1024*1024
+    return 0
+
+
+@contextlib.contextmanager
+def _warm_call(grant):
+    from .agent_postgres import Postgres
+    cache=_cache_bytes()
+    store=grant._agent.path
+    if not cache or not isinstance(store,Postgres) or not _reserve_cache(cache):
+        yield
+        return
+    try:
+        store.warm_cache(cache)
+        yield
+    finally:
+        try:
+            store.warm_cache(0)
+        finally:
+            _release_cache(cache)
 
 
 def _authorize(fleet, cfg, packet, nonce, binding=None):
@@ -90,7 +142,8 @@ async def session(fleet,cfg,receive,send,*,binding=None):
                 return data
             return await receive()
         sent = True
-        await agent_live_sdk.run(grant,incoming,send)
+        with _warm_call(grant):
+            await agent_live_sdk.run(grant,incoming,send)
     except Exception:
         # Only a failure before the SDK was handed the grant proves no dispatch.
         with contextlib.suppress(Exception):

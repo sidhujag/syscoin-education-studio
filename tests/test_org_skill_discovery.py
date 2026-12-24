@@ -1,4 +1,5 @@
 """Historical skill offer selection and audience filters, no hosted dispatch."""
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from tests import historical_brain_fixture as org_brain
@@ -41,7 +42,7 @@ class Discovery(TestCase):
 
     def test_withdrawn_focus_and_reminder_never_trigger_an_offer(self):
         with store.database(self.f.path,write=True) as db:
-            project=org_coordination.create(db,self.f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
+            project=archived.brief(db,self.f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
             org_coordination.owner_review(db,self.f.now,dict(project_id=project,decision="archive",
                                         revision=org_coordination.brief(db,project)["revision"]))
             db.execute("UPDATE org_minds SET focus=? WHERE id='coordinator'",(TOPIC,))

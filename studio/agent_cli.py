@@ -159,7 +159,7 @@ def _parser():
     replan.add_argument("--observed", help="Tool usage reference to reconsider before answering")
     commands.add_parser("resume").add_argument("--recover", action="store_true",
         help="Take over an abandoned lease without erasing its receipt")
-    for key in ("pause", "inspect"):
+    for key in ("pause", "inspect", "storage"):
         commands.add_parser(key)
     for key in ("restore", "export"):
         commands.add_parser(key).add_argument("archive", type=Path)

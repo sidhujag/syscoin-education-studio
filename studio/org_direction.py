@@ -3,8 +3,6 @@
 Live direction comes from the workspace goal and current appointment brief.
 """
 
-from . import org_inboxes, org_role_briefs
-
 PURPOSE = "Build public goods that help people and agents work together on Syscoin."
 
 HISTORICAL_GOAL = ("Help members earn through work they choose and put those earnings to use on Syscoin. "
@@ -61,19 +59,3 @@ FIELDWORK = (
 )
 
 SERVICE_SCOPE = "Studio checks configured inboxes on the hosted worker."
-
-
-def attach(db, who, context):
-    """Attach current user-authored appointment context, not a canned charter."""
-    context["role_brief"] = org_role_briefs.current(db, who["id"])
-    if who["rank"] != "staff":
-        context["email_followup"] = org_inboxes.followup(db, who["id"])
-
-
-def current(db, context):
-    """Recheck the appointment brief and the lead's own follow-ups."""
-    if ("role_brief" in context and
-            context["role_brief"] != org_role_briefs.current(db, context["you"]["id"])):
-        return False
-    return ("email_followup" not in context or
-            org_inboxes.followup(db,context["you"]["id"])==context["email_followup"])

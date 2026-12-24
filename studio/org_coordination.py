@@ -198,34 +198,6 @@ def _notify(db, now, key, author, recipient, text, work_id=None):
     db.execute("UPDATE org_projects SET assignment_id=? WHERE id=?", (event,key))
 
 
-def create(db, now, data, direct_marketing=False):
-    if not integrated(db):
-        raise ValueError("Open the full Studio to brief the coordinator.")
-    track = data.get("track")
-    if track not in ("joint", *HEADS):
-        raise ValueError("Choose Engineering, Marketing or both.")
-    title = " ".join(store.clean(data.get("title"), 125, "project title").split())
-    body = store.clean(data.get("body"), 1200, "the outcome you want")
-    if data.get("source_id") is not None or data.get("source_version") is not None:
-        raise store.Conflict(_UNAVAILABLE)
-    if db.execute("""SELECT 1 FROM org_projects WHERE manager_id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator')
-                  AND title=? COLLATE NOCASE""", (title,)).fetchone():
-        raise store.Conflict("The coordinator already has a project with that title. Open it or choose another title.")
-    # The owner has already chosen the destination of a verified PR.
-    # Start that team even when Aster is busy speaking in a meeting.
-    lead = _heads(db).get("marketing") if direct_marketing and track=="marketing" else None
-    key = projects.apply(db, store.member(db,org_roster.coordinator(db)), now,
-                         dict(action="create",id=0,title=title,body=body,
-                              status="active" if lead else "proposed",lead_id=lead or ""))
-    db.execute("""INSERT INTO org_briefs_workflow(project_id,track,phase)
-                  VALUES(?,?,?)""", (key,track,"marketing" if lead else "plan"))
-    if lead:
-        _notify(db,now,key,"owner",lead,"Prepare the requested drafts and return them to the coordinator for review.")
-    else:
-        _notify(db,now,key,"owner",org_roster.coordinator(db),"Choose the first lead for this Studio brief.")
-    return {"project_id":key}
-
-
 def owner_review(db, now, data):
     key = store.integer(data.get("project_id"),1,MAX_ID,"project ID")
     row = brief(db,key)

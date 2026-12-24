@@ -105,8 +105,7 @@ def email(db, actor):
     row=org_inboxes._email_state(db,actor)
     if row["linked"]:
         return {"state":"linked but unverified"}
-    enabled=list(org_inboxes.options(db,actor))
-    return {"state":"no linked inbox","setup":row["state"],"connected_providers":enabled}
+    return {"state":"no linked inbox","setup":row["state"],"connected_providers":[]}
 
 
 def current(db,context):

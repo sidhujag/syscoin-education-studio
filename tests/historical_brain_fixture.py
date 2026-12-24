@@ -163,7 +163,8 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
         context["assigned"] = [{"id":p["id"],"goal":p["body"],"work_id":p.get("work_id")} for p in projects
                                if p["lead_id"]==who["id"] and p["status"] in ("proposed","active","blocked")]
         spec = schema(False,reads)
-        org_readers.prepare(context,spec)
+        from tests import historical_reader_projection
+        historical_reader_projection.prepare(context,spec)
         context["reading_project"]=key
         if key:
             return context,spec,""
@@ -175,7 +176,8 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
         # Hosted staff already receive this goal. Include it before choosing
         # memories on a quiet turn, after the isolated reader path returned.
         context["direction"] = ctl["goal"]
-    org_direction.attach(db,who,context)
+    from studio import org_role_briefs
+    context["role_brief"]=org_role_briefs.current(db,who["id"])
     spec = schema(manager,reads)
     _group_replies(db,who,context,spec,now=now,media=media,include_history=include_history)
     context["projects"] = projects

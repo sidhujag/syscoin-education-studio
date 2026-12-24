@@ -238,6 +238,10 @@ class Socket:
 @skipUnless(all(find_spec(x) for x in ("anam","av","aiortc","openai","webrtcvad","PIL")),
                                    "Install the optional call media dependencies")
 class MeetPair(IsolatedAsyncioTestCase):
+    async def stop_worker(self, worker):
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
     async def test_busy_anam_retains_text_but_not_an_expired_invitation(self):
         from studio.agent_anam import Conversation
         observed = []
@@ -295,6 +299,7 @@ class MeetPair(IsolatedAsyncioTestCase):
         from studio.agent_anam import Conversation
         floor = cloud_meet.Floor()
         sockets, tasks, agents, requests, batches, spoken = [], [], [], [], [], []
+        workers = []
         def record(batch):
             self.assertNotIn("lines",batch)
             batches.append(batch)
@@ -314,14 +319,41 @@ class MeetPair(IsolatedAsyncioTestCase):
             socket = Socket()
             sockets.append(socket)
             agents.append(agent)
-            tasks.append(asyncio.create_task(cloud_meet.relay(socket, agent, "bot_"+actor, actor, floor,
+            # Exercise the real worker wire normalization: private completed
+            # Anam input is captured, then mapped to the existing Meet stream.
+            from studio.cloud_operator_live import _event
+            from tests.test_agent_live_sdk import Grant
+            grant = Grant()
+            grant.context, grant.media = "meet", MEDIA
+            wire = asyncio.Queue()
+            relay = agent_live_sdk._Relay(grant, agent, wire.put, [handoff.NAME], media.session_id)
+            writer = asyncio.create_task(relay._remember())
+            async def outgoing():
+                try:
+                    await relay.outgoing()
+                finally:
+                    await relay.captions.put(None)
+                    await writer
+                    await wire.put(None)
+            worker = asyncio.create_task(outgoing())
+            self.addAsyncCleanup(self.stop_worker, worker)
+            workers.append(worker)
+            async def frames():
+                while (item:=await wire.get()) is not None:
+                    yield _event(item)
+            class Wire:
+                def __aiter__(self):
+                    return frames()
+                async def send(self, data):
+                    return await agent.send(data)
+            tasks.append(asyncio.create_task(cloud_meet.relay(socket, Wire(), "bot_"+actor, actor, floor,
                          record, name=actor.title(), permitted=lambda: True, handoff=lambda: True,
                          observe=spoken.extend)))
-            return media
+            return media, grant
 
         try:
-            left = await join("left", [[question()], []])
-            right = await join("right", [[]])
+            left, left_grant = await join("left", [[question()], []])
+            right, right_grant = await join("right", [[]])
             await until(lambda: len(floor.seats) == 2)
             await left.words("human", "Ask the other reviewer to weigh in.")
             await until(lambda: len(requests[0]) == 2 and len(requests[1]) == 1)
@@ -339,6 +371,12 @@ class MeetPair(IsolatedAsyncioTestCase):
             for socket in sockets:
                 socket.stop.set()
             await asyncio.wait_for(asyncio.gather(*tasks), 6)
+            await asyncio.wait_for(asyncio.gather(*workers), 2)
         self.assertEqual([line["text"] for line in spoken],["Ask the other reviewer to weigh in."])
+        from studio import agent_call_memory
+        self.assertEqual([line["delta"] for line in left_grant.observations
+                          if line["type"]==agent_call_memory.INPUT_COMPLETE],
+                         ["Ask the other reviewer to weigh in."])
+        self.assertFalse(any(line.get("delta")=="Ask the other reviewer to weigh in." for line in right_grant.observations))
         self.assertNotIn("Ask the other reviewer",str(batches))
         self.assertFalse(floor.seats)

@@ -246,6 +246,30 @@ class Placement(TestCase):
         self.assertNotIn("familiar_topics", str(self.sent))
         self.assertNotIn("Bluebell", str(self.sent))
 
+    def test_source_withdrawn_after_private_chart_decision_fences_new_placement(self):
+        from tests.received_speech_fixture import received,SPEECH
+        from studio import agent_memory
+        self.approve()
+        self.submit("Ada")
+        source=received(self.agent)
+        original=ai.infer
+        def infer(*args,**kwargs):
+            result=original(*args,**kwargs)
+            self.assertEqual(result["state"],"completed")
+            with self.agent.store() as db:
+                self.assertIn(source,str(agent_memory.pending(db,kwargs["request_id"])))
+            self.agent.consume_observations([source],retain=False)
+            return result
+        def decide(route,prompt,**kwargs):
+            self.assertIn(SPEECH,prompt)
+            return json.dumps(chart(json.loads(prompt))), (22,31)
+        with patch.object(agent_models,"complete",side_effect=decide) as model,patch.object(ai,"infer",side_effect=infer):
+            self.assertEqual(placement.idle(self.agent,self.exchange),"held")
+            model.assert_called_once()
+        self.assertFalse([p for p in self.sent if p["data"].get("action")=="apply"])
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0],0)
+
     def test_opt_in_idle_then_structured_decision_once_after_lost_confirmation(self):
         self.agent.remember("Keep personal facts private.")
         self.assertEqual(placement.idle(self.agent), "idle")

@@ -1,5 +1,6 @@
 """An owner update links only its original, still-readable work revision."""
 from dataclasses import replace
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from tests import test_cloud_portal_requests as web, test_org_owner_updates as updates
@@ -40,7 +41,11 @@ class UpdateWork(TestCase):
             context,spec,_=org_brain.prepare(db,who,{},t.f.now)
             org_brain.revision_choices(db,actor,context,spec)
             self.assertIn(work,context["my_work"]["revisable_ids"])
-            return org_chat.owner_update(db,t.f.now,who,context,updates.update(text,attach_work=work),None,reports=reports)
+            if reports:
+                self.assertEqual(len(reports),1)
+                archived.link_update(db,reports[0],work)
+                return reports[0]
+            return archived.owner_update(db,t.f.now,who,context,updates.update(text,attach_work=work),None)
 
     def coalesced(self,decision,explicit):
         t=self.fixture(updates.PrivateUpdates)
@@ -52,8 +57,6 @@ class UpdateWork(TestCase):
         report=t.record_report(member,text,question=question,decision=decision,work=work if decision else None)
         if explicit:
             self.attach_saved(t,member,text.upper(),work,[report])
-        else:
-            t.record(member,[updates.update(text.upper())],reports=[report])
         self.assertFalse(t.notes())
         f.restart()
         self.web.service.swarm=f.swarm
@@ -72,7 +75,6 @@ class UpdateWork(TestCase):
             self.assertEqual(updates.org_chat.inbox(db,f.now)["unread"],1)
             updates.org_chat.seen(db,dict(thread="dm:"+member,through=item["id"]))
         f.restart()
-        t.record(member,[updates.update(text.replace(" ","   "))])
         self.assertFalse(t.notes())
 
     def test_explicit_attachment_on_same_answer_is_visible_once(self):
@@ -81,10 +83,10 @@ class UpdateWork(TestCase):
     def test_explicit_attachment_on_same_decision_is_visible_once(self):
         self.coalesced(True,True)
 
-    def test_bare_update_cannot_repeat_an_answer_with_separate_work(self):
+    def test_historical_answer_without_explicit_link_has_no_attachment(self):
         self.coalesced(False,False)
 
-    def test_bare_update_cannot_repeat_a_decision_with_separate_work(self):
+    def test_historical_decision_without_explicit_link_has_no_attachment(self):
         self.coalesced(True,False)
 
     def test_new_owner_request_can_open_the_same_attachment(self):
@@ -144,7 +146,7 @@ class UpdateWork(TestCase):
             org_review_links.bind_work(db,context,work,spec)
             packet,schema,_=org_brain.prepare(db,who,{},t.f.now)
             org_brain.revision_choices(db,t.boss,packet,schema)
-            org_chat.owner_update(db,t.f.now,who,packet,updates.update("Compatibility check attached.",attach_work=work),None)
+            archived.owner_update(db,t.f.now,who,packet,updates.update("Compatibility check attached.",attach_work=work),None)
         key=t.f.one("SELECT id FROM org_events WHERE kind='owner_update'")[0]
         self.web.service.swarm=t.f.swarm
         for item, in self.pages(t.boss):

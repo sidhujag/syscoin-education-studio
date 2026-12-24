@@ -157,22 +157,35 @@ class PortalReads(TestCase):
         # current private/Meet lookups run after that projection, and failure
         # of either route cannot close text or authorize the other route.
         for unavailable in (None, False, True):
-            with self.subTest(unavailable=unavailable):
-                def media(*args, **kwargs):
-                    self.assertFalse(vars(self.pool.local))
-                    if unavailable is kwargs.get("meeting",False):
-                        raise ValueError("Route unavailable.")
-                    return None
-                with patch("studio.org_voice_access.funding",return_value="operator"), \
-                        patch("studio.cloud_voice.media_for",side_effect=media) as lookup:
-                    reply = self.get("messages",member="coordinator")
-                self.assertEqual(reply.status_code,200)
-                self.assertEqual(reply.json()["voice"],unavailable is not False)
-                self.assertEqual(reply.json()["meet_voice"],unavailable is not True)
-                self.assertTrue(reply.json()["private_transcript"])
-                self.assertEqual(lookup.call_args_list, [
-                    call(self.service,"coordinator"),call(self.service,"coordinator",meeting=True)])
-                self.service.vault.metadata.assert_not_called()
+            for relay_available in (True,False):
+                with self.subTest(unavailable=unavailable,relay_available=relay_available):
+                    def media(*args, **kwargs):
+                        self.assertFalse(vars(self.pool.local))
+                        if unavailable is kwargs.get("meeting",False):
+                            raise ValueError("Route unavailable.")
+                        return None
+                    def relay():
+                        self.assertFalse(vars(self.pool.local))
+                        return relay_available
+                    with patch("studio.org_voice_access.funding",return_value="operator"), \
+                            patch("studio.cloud_voice.media_for",side_effect=media) as lookup, \
+                            patch("studio.cloud_ice.available",side_effect=relay):
+                        reply = self.get("messages",member="coordinator")
+                    self.assertEqual(reply.status_code,200)
+                    history=reply.json()
+                    available=unavailable is not False and relay_available
+                    self.assertIn("items",history)
+                    self.assertEqual(history["voice"],available)
+                    self.assertEqual(history["meet_voice"],unavailable is not True)
+                    self.assertTrue(history["private_transcript"])
+                    if available:
+                        self.assertEqual(history["voice_transport"],"worker_relay")
+                    else:
+                        self.assertNotIn("voice_transport",history)
+                        self.assertEqual(history["voice_provider"],"unavailable")
+                    self.assertEqual(lookup.call_args_list, [
+                        call(self.service,"coordinator"),call(self.service,"coordinator",meeting=True)])
+                    self.service.vault.metadata.assert_not_called()
 
     def test_settings_reads_fresh_status_after_releasing_the_workspace(self):
         self.service.config.deployment = "fixture"

@@ -178,14 +178,23 @@ def observation_text(item):
     return line if line and _safe("observation",line) else ""
 
 
-def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None):
-    local = _local_goals(db)
-    lessons, plans = _practice(db, local)
+def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None):
+    from . import agent_observation_turn as attention, agent_memory
+    # A previously selected page names exact local IDs. Reopen only those
+    # records, including any original note dependencies of a work result.
+    native=None if only is None else sorted(key for key in only
+        if key.partition(":")[0] not in {*attention.SOURCES,"reflection"})
+    local = _local_goals(db) if native is None or native else None
+    lessons, plans = _practice(db, local) if local is not None else (set(),{})
     notes = set()
+    note_filter="" if native is None else """ AND (m.id IN (SELECT value FROM json_each(?))
+        OR m.id IN (SELECT j.value FROM goals g,json_each(g.memories) j
+                    WHERE g.id IN (SELECT value FROM json_each(?))))"""
+    args=() if native is None else (agent_store.encode(native),)*2
     for order, key, text, origin, at in db.execute("""
             SELECT rowid,id,text,provenance,created FROM memories m WHERE NOT EXISTS (
             SELECT 1 FROM selected s WHERE s.kind='memory' AND s.ref=m.id
-            AND s.state IN ('withdrawing','withdrawn'))"""):
+            AND s.state IN ('withdrawing','withdrawn'))"""+note_filter,args):
         if not _safe(key, text):
             continue
         if origin == "personal":
@@ -199,19 +208,22 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
         else:
             continue
         notes.add(key)
-        yield key, source, at, order, (text,), {}
+        if only is None or key in only:
+            yield key, source, at, order, (text,), {}
 
     # One source-typed local timeline. The observation adapter rechecks
     # current placement/mailbox ownership and original source projection.
     # This explicit local read does not grant automatic model attention,
     # disposition, external reply or authority to reopen a private resource.
-    from . import agent_observation_turn as attention, agent_memory
     from types import SimpleNamespace
     if agent is None:
         identity,actor=db.execute("SELECT identity,actor FROM person").fetchone()
         agent=SimpleNamespace(identity=identity,actor=actor,path=None)
     if include_observations:
-        for item in attention.iter_observations(db,agent,list(attention.SOURCES),retained=None):
+        ids=[] if only is None else sorted(key for key in only if key.partition(":")[0] in attention.SOURCES)
+        items=(attention.iter_observations(db,agent,list(attention.SOURCES),retained=None) if only is None
+               else attention.open_ids(db,agent,ids) if ids else ())
+        for item in items:
             body=item["body"]
             if not (line:=observation_text(item)):
                 continue
@@ -230,16 +242,23 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
     if include_reflections and agent_memory._present(db):
         views=agent_memory._perspectives(db,"personal")
         memo={} if memo is None else memo
-        for row in db.execute("SELECT rowid,* FROM agent_insights WHERE scope='personal'"):
+        ids=[] if only is None else sorted(key.removeprefix("reflection:") for key in only if key.startswith("reflection:"))
+        where="" if only is None else " AND id IN (SELECT value FROM json_each(?))"
+        for row in db.execute("SELECT rowid,* FROM agent_insights WHERE scope='personal'"+where,
+                              () if only is None else (agent_store.encode(ids),)):
             if record:=agent_memory._reflection_record(db,row,views,memo):
                 id,source,at,line=(record.pop(k) for k in ("id","source","at","text"))
                 yield id,source,at,row["rowid"],(line,),record
 
+    if local is None:
+        return
+    where="" if native is None else " AND g.id IN (SELECT value FROM json_each(?))"
     for order, key, question, brief, result, inputs, phase, at in db.execute(f"""
             SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded
             FROM goals g JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
             WHERE g.id IN ({local}) AND g.state='completed' AND g.phase='done'
-            AND c.phase IN ('answer','decision','summarize','iterate')"""):
+            AND c.phase IN ('answer','decision','summarize','iterate')"""+where,
+            () if native is None else (agent_store.encode(native),)):
         if (phase == "summarize" and not plans.get(key)
                 or phase == "iterate" and not iteration_receipt(db,key,memo)):
             continue
@@ -291,7 +310,7 @@ def open_local_record(db,ident,memo=None):
         return None
     if ident.startswith("reflection:"):
         return agent_memory.open_reflection(db,ident,memo=memo)
-    for key,source,at,_,parts,meta in _sources(db,"",1,include_observations=False,include_reflections=False,memo=memo):
+    for key,source,at,_,parts,meta in _sources(db,"",1,include_observations=False,include_reflections=False,memo=memo,only={ident}):
         if key==ident:
             return _record(key,source,at,parts,meta)
 
@@ -489,7 +508,7 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
         return result
 
     def ranked():
-        for key, source, at, order, fields, meta in _sources(db, query, min(128, limit+1), agent):
+        for key, source, at, order, fields, meta in _sources(db, query, min(128, limit+1), agent,only=only):
             if key == exclude or only is not None and key not in only:
                 continue
             matched = set().union(*(_terms(field) & terms for field in fields)) if query else set()

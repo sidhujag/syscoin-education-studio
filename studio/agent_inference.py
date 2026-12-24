@@ -668,7 +668,7 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
 def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="", context="minimal",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
-          goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False):
+          goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False, source_only=False):
     """Reserve once. Repeating a request, including after a crash, only returns the existing receipt."""
     if (not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 64000 or _unsafe(prompt)
             or kind not in ("ordinary", "helper") or type(now) is not int or now < 0
@@ -767,7 +767,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         frame = None
         if (context == "private" and (personal is not None or goal)
                 and not (check_id or tools or delegate or plan_digest) and kind == "ordinary"
-                and task not in ("summarize", "plan") and allow_external and not release):
+                and task not in ("summarize", "plan") and allow_external and not release and not source_only):
             # An extractive engine can echo any input line as its entire answer.
             # Keep that exact source boundary and the original local ranker.
             preview = choose(db, actor, **options, now=now, task=task)
@@ -1019,7 +1019,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             app_lookup = bool(frame and personal and request_id.startswith("mail-choose:") and
                               proposal and selection.get("action") == "apps")
             agent_memory.stage(db, request_id, frame, reflection, app_lookup=app_lookup,
-                               iteration=goal if task=="decision" else "")
+                               iteration=goal if task=="decision" else "",bind_context=bind_context)
         return _record(db, actor, request_id)
 
 

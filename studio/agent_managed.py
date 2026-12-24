@@ -130,7 +130,7 @@ def live_reservations(db, actor, payer, now):
     return count
 
 
-def _reserve(agent, entry, purpose, args, operation, current, *, owner=False):
+def _reserve(agent, entry, purpose, args, operation, current, *, owner=False,before_submit=None):
     request = _request(operation)
     if (not isinstance(entry,dict) or type(entry.get("public")) is not bool
             or type(owner) is not bool or owner and entry["public"]):
@@ -158,6 +158,8 @@ def _reserve(agent, entry, purpose, args, operation, current, *, owner=False):
             job = _installed(db) and db.execute(_QUERY,(agent.actor,request)).fetchone()
             if job and job["digest"]==check:
                 return job, False
+            return
+        if before_submit and not before_submit(db):
             return
         row = next((r for r in _grants(db,agent.actor) if _offer(r,entry["public"])==entry),None)
         if not row:
@@ -436,15 +438,15 @@ def _view(agent, request, current=None, *, public=False):
         return dict(result,state="succeeded",summary=summary,response=answer)
 
 
-def use(agent,entry,purpose,arguments,operation,*,current,owner=False):
+def use(agent,entry,purpose,arguments,operation,*,current,owner=False,before_submit=None):
     """Select an approved personal route, or collect this exact prior session."""
     try:
-        reservation = _reserve(agent,entry,purpose,arguments,operation,current,owner=owner)
+        reservation = _reserve(agent,entry,purpose,arguments,operation,current,owner=owner,before_submit=before_submit)
         if not reservation:
             return dict(_HELD)
         row, fresh = reservation
         if fresh:
-            _step(agent,row,brief=arguments["brief"],current=current)
+            _step(agent,row,brief=arguments["brief"],current=before_submit or current)
         elif job := _claim(agent,row["request"]):
             _step(agent,job)
         return _view(agent,row["request"],current,public=entry["public"])

@@ -45,6 +45,8 @@ class _Chart(Choices):
             "contested. They can overlap. task_work counts current manager approvals and requests "
             "for changes separately. Pending includes work awaiting review or revision. "
             "A manager's judgment does not establish independent validation. "
+            "past_public_work contains recent past public receipts only; their historical, held, withdrawn "
+            "or superseded labels mean they are not current endorsements, permissions or scores. "
             "Weigh interest in a role and volunteered work alongside outcomes when choosing duties "
             "and reporting lines. Volunteering offers help and implies no request for a promotion. "
             "Missing evidence is neutral. Never infer rank, reasoning ability, cost or permissions "
@@ -201,6 +203,10 @@ def idle(agent, transport=None, *, distinguish_wait=False):
                         (agent.actor, run["route"], run["generation"])).fetchone() is not None)
         return True
 
+    def ready(db):
+        return (current(db) and (not run or agent_memory.revision(db)==run["memory"]
+                and agent_memory.pending_context_current(db,run["key"])))
+
     def finish(result=None):
         result = result or dict(held=True)
         with agent.store(write=True) as db:
@@ -216,6 +222,8 @@ def idle(agent, transport=None, *, distinguish_wait=False):
                     (spent, state, encode(result), operation, row["spent"], row["approval"],
                      encode(run) if run else None)).rowcount:
                 return "held"
+            if run and charged:
+                agent_memory.commit(db,run["key"],agent_local.now(),accepted=False)
             if run and run.get("appearance") and not (result.get("held") or result.get("generation_deferred")):
                 db.execute("INSERT OR IGNORE INTO peer_placement_appearance_seen VALUES(?,?)",(operation,run["stamp"]))
             if run and run.get("notices") and not result.get("held"):
@@ -225,13 +233,15 @@ def idle(agent, transport=None, *, distinguish_wait=False):
         return "ready" if state == "active" else state
 
     client = work._worker(agent, transport, before_dispatch=current)
+    writer = work._worker(agent, transport, before_dispatch=ready)
     def generate_appearance(visual_client,body,proposal):
         from . import agent_appearance
         def allowed(db):
-            return current(db) and agent_memory.revision(db)==run["memory"]
+            return ready(db)
         try:
             result=agent_appearance.generate(visual_client,body,proposal,operation="image-"+run["key"],
-                objective=client_expenses.objective_id("Appearance review for "+cfg["goal"]),current=allowed)
+                objective=client_expenses.objective_id("Appearance review for "+cfg["goal"]),current=allowed,
+                submit=agent_appearance.Client(agent,transport,peer=writer))
         except (OSError,ValueError):
             # Keep the original decision and exact charge on ambiguous signed
             # uploads. Reinspect the same candidate on the next wake.
@@ -245,14 +255,22 @@ def idle(agent, transport=None, *, distinguish_wait=False):
             return finish(dict(appearance_unavailable=True))
         from . import agent_appearance
         with agent.store() as db:
-            valid=current(db) and agent_memory.revision(db)==run["memory"]
-        if not valid:
-            return finish(dict(appearance_superseded=True))
+            valid=ready(db)
         if receipt["proposal"]["action"]=="generate":
             return generate_appearance(agent_appearance.Client(agent,transport,peer=client),
                                        json.loads(run["body"]),receipt["proposal"])
+        if not valid:
+            if receipt["proposal"]["action"]!="defer":
+                try:
+                    known=agent_appearance.reconcile(agent_appearance.Client(agent,transport,peer=client),
+                                                     json.loads(run["body"]),receipt["proposal"])
+                except (ValueError,OSError):
+                    return "held"
+                if known is not None:
+                    return finish(known)
+            return finish(dict(appearance_superseded=True))
         try:
-            result=agent_appearance.apply(agent_appearance.Client(agent,transport,peer=client),
+            result=agent_appearance.apply(agent_appearance.Client(agent,transport,peer=writer),
                                           json.loads(run["body"]),receipt["proposal"])
         except (ValueError,OSError):
             try:
@@ -359,19 +377,19 @@ def idle(agent, transport=None, *, distinguish_wait=False):
             objective=client_expenses.objective_id("Appearance review for "+cfg["goal"])
             receipt=ai.infer(db,agent.actor,prompt,objective=objective,request_id=run["key"],now=now,
                 route=run["route"],effort=run["effort"],context="private",output_limit=1024,
-                personal=offer,before_send=current,public_visuals=visuals)
+                personal=offer,before_send=current,public_visuals=visuals,bind_context=True)
         if receipt["state"] in ("unknown","held"):
             return receipt["state"]
         if receipt["state"]!="completed" or not receipt["proposal"]:
             return finish(dict(appearance_unavailable=True))
         with agent.store() as db:
-            valid=current(db) and agent_memory.revision(db)==run["memory"]
+            valid=ready(db)
         if not valid:
             return finish(dict(appearance_superseded=True))
         if receipt["proposal"]["action"]=="generate":
             return generate_appearance(visual_client,json.loads(prompt),receipt["proposal"])
         try:
-            return finish(agent_appearance.apply(visual_client,json.loads(prompt),receipt["proposal"]))
+            return finish(agent_appearance.apply(agent_appearance.Client(agent,transport,peer=writer),json.loads(prompt),receipt["proposal"]))
         except (ValueError,OSError):
             try:
                 result=agent_appearance.reconcile(visual_client,json.loads(prompt),receipt["proposal"])
@@ -407,15 +425,15 @@ def idle(agent, transport=None, *, distinguish_wait=False):
         with agent_store.database(agent.path, detached=True) as db:
             receipt = ai.infer(db, agent.actor, prompt, objective=cfg["goal"], request_id=run["key"],
                                now=now, route=run["route"], effort=run["effort"], context="private",
-                               output_limit=limit, personal=offer, before_send=current)
+                               output_limit=limit, personal=offer, before_send=current,bind_context=True)
         if receipt["state"] in ("unknown", "held"):
             return receipt["state"]
         if receipt["state"] != "completed":
             return finish()
     # A recovered receipt above survives withdrawal. An unsent plan does not.
     with agent.store() as db:
-        valid = current(db) and agent_memory.revision(db) == run.get("memory")
+        valid = ready(db)
     if not valid:
         return finish()
-    result = client.place(run, receipt["proposal"], operation=run["key"])
+    result = writer.place(run, receipt["proposal"], operation=run["key"])
     return finish(result)

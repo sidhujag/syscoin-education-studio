@@ -76,6 +76,21 @@ class Recall(TestCase):
         self.assertFalse(self.lookup("amber", exclude=goal)["items"])
         self.assertFalse(self.agent.recall("amber"))
 
+    def test_selected_work_exact_restore_checks_unselected_note_dependencies(self):
+        note=self.agent.remember("Earlier private reference about Cedar.")
+        goal=self.complete("The Amber package failed.",memories=[note])
+        selector=dict(query="Amber",cursor="",open=[])
+        with self.agent.store() as db:
+            page,pin=agent_recall.capture_page(db,self.agent,selector)
+            self.assertEqual([r["id"] for r in page["items"]],[goal])
+            self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin),page)
+        # The selected work needs its original eligible note even when the
+        # note was not a result of the original query.
+        with self.agent.store(write=True) as db:
+            db.execute("DELETE FROM memories WHERE id=?",(note,))
+        with self.agent.store() as db, self.assertRaises(ValueError):
+            agent_recall.restore_page(db,self.agent,selector,pin)
+
     def test_long_correction_and_timezone_keep_context_and_page_byte_limit(self):
         for i in range(20):
             self.agent.remember("Présentation. " * 110 +

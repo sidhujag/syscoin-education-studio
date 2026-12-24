@@ -53,6 +53,40 @@ class Paging(TestCase):
         with self.assertRaises(ValueError):
             agent.history("different topic",limit=1,cursor=first["cursor"])
 
+    def test_exact_selected_page_reopens_only_sources_across_history_growth(self):
+        from studio import agent_observation_turn as attention
+        fixture=experiences.UnifiedExperience()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        call,sid=fixture.seed_call()
+        call.settle({"seconds":3},final=True)
+        call.end_observer(sid,closed=True)
+        # Synthetic long-running local history using the exact fixture's
+        # already admitted call, no external data or provider usage.
+        with fixture.agent.store(write=True) as db:
+            scope,=db.execute("SELECT scope FROM agent_private_captions WHERE ticket=?",(call.ticket,)).fetchone()
+            db.executemany("INSERT INTO agent_private_captions VALUES(?,?,?,?,?,?,?,?)",(
+                (call.ticket,f"benchmark-{i}",scope,"user",i,i+1,1800000100+i,
+                 f"Benchmark local report {i}.") for i in range(10000)))
+        selector=dict(query="Benchmark",cursor="",open=[])
+        with fixture.agent.store() as db:
+            page,pin=agent_recall.capture_page(db,fixture.agent,selector)
+        self.assertEqual(len(page["items"]),6)
+        # The new matching record must never replace a selected older page.
+        fixture.agent.remember("Benchmark newer observation.")
+        agent=Agent(fixture.slot)
+        with agent.store() as db, patch.object(attention,"iter_observations",side_effect=AssertionError("Do not rescan history")):
+            self.assertEqual(agent_recall.restore_page(db,agent,selector,pin),page)
+        source=page["items"][-1]["id"]
+        agent.consume_observations([source],retain=True)
+        with agent.store() as db:
+            retained=agent_recall.restore_page(db,agent,selector,pin)
+            self.assertEqual([r["id"] for r in retained["items"]],[r["id"] for r in page["items"]])
+            self.assertFalse(retained["items"][-1]["pending"])
+        agent.consume_observations([source],retain=False)
+        with agent.store() as db, self.assertRaises(ValueError):
+            agent_recall.restore_page(db,agent,selector,pin)
+
     def test_private_reflection_backlinks_after_restart(self):
         f=reflections.Reflections()
         self.addCleanup(f.doCleanups)

@@ -1,5 +1,6 @@
 """On-demand profile projection from real local workers, grants and isolated tools."""
 import json
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -153,7 +154,7 @@ class ReadOnlyProfile(TestCase):
                 1,2,1,'private-deploy','private-receipt')""")
             question = "Should we invite private-party to the next review?"
             key = store.event(db, grants.NOW, "rpc", "owner", "private-subject", question, attention=True)
-            org_decisions.direct(db, grants.NOW, key, {"messages": []}, dict(report=question, signal="owner"))
+            archived.direct(db,grants.NOW,key)
         view = self.read(s, "rpc")
         self.assertIn("Resources", str(view["attention"]))
         self.assertIn("Open Work", str(view["attention"]))

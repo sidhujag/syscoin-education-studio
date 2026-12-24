@@ -54,6 +54,19 @@ def _leave(db, now, applicant):
 
 def _contacts(db, who):
     contacts = org_brain._contacts(db, who)
+    # Current placement already permits ordinary team work messages. Peers
+    # reporting to the same manager in the same team can coordinate directly,
+    # without making that manager a relay. A new group still needs the exact
+    # recipient's acceptance; no private history or resource grant is shared.
+    from . import org_founder
+    if who["parent_id"] and org_founder.independent(db):
+        for row in db.execute("""SELECT m.id,m.name,m.role FROM org_members m
+            WHERE m.active AND m.id!=? AND m.parent_id=? AND m.sector=?
+              AND EXISTS(SELECT 1 FROM org_arrivals a JOIN org_assembly b
+                  ON b.batch=a.batch AND b.state='active'
+                  WHERE a.member=m.id AND a.state='placed' AND a.sponsor='')""",
+            (who["id"],who["parent_id"],who["sector"])):
+            contacts.setdefault(row["id"],dict(row))
     head = org_roster.coordinator(db)
     if who["id"] != head:
         contacts[head] = store.member(db, head)

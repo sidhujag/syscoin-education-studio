@@ -201,6 +201,44 @@ class CallMemory(IsolatedAsyncioTestCase):
             other=dict(grant._record,reference="new-placement",ticket="new-ticket")
             self.assertEqual(agent_call_memory.context(db,other,keys=()),"")
 
+    async def test_provider_output_without_playback_proof_is_always_a_draft(self):
+        grant=self.f.reserve("Meet")
+        grant.dispatch()
+        sid="meeting-output-unconfirmed"
+        grant.settle({"session_id":sid},final=False)
+        output=dict(type="session.output_transcript.delta",event_id="native-output",
+                    start_ms=1,end_ms=30,delta="The provider generated this, not proof anyone heard it.")
+        earlier=dict(output,event_id="original-output",delta="Original unconfirmed output.")
+        grant.remember_captions(sid,[output,earlier])
+        # Existing actor-local rows produced before output was normalized.
+        # No playback evidence exists in this receipt store.
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE agent_private_captions SET role='assistant' WHERE ticket=? AND event=?",
+                       (grant.ticket,earlier["event_id"]))
+            self.assertEqual([r[0] for r in db.execute("SELECT role FROM agent_private_captions ORDER BY rowid")],
+                             ["draft","assistant"])
+        self.assertFalse(self.agent.observations()["items"])
+        grant.settle({"seconds":3},final=True)
+        grant.remember_captions(sid,[earlier])  # Exact retry does not mutate old row.
+        with self.assertRaises(ValueError):
+            grant.remember_captions(sid,[dict(earlier,delta="Different replay")])
+        items=self.agent.observations()["items"]
+        self.assertEqual(len(items),2)
+        self.assertEqual({(x["source"],x["role"],x["speech"]) for x in items},
+                         {("meet_calls","draft","playback_unconfirmed")})
+        self.assertEqual([x["text"] for x in items],[output["delta"],earlier["delta"]])
+        with self.agent.store() as db:
+            context=agent_call_memory.context(db,dict(grant._record,channel="Studio call",ticket="another-call"),
+                                                keys=(),source="Meet")
+            self.assertIn(earlier["delta"],context)
+            self.assertEqual(context.count('"speech":"playback_unconfirmed"'),2)
+            self.assertEqual(db.execute("SELECT role FROM agent_private_captions WHERE event=?",
+                                        (earlier["event_id"],)).fetchone()[0],"assistant")
+        self.agent.consume_observations([items[-1]["id"]],retain=False)
+        grant.remember_captions(sid,[earlier])
+        self.assertEqual(len(self.agent.observations()["items"]),1)
+        self.assertNotIn(earlier["delta"],str(self.f.f.sent))
+
     async def test_meet_rendered_and_audio_relays_keep_only_own_observations(self):
         for rendered in (True,False):
             with self.subTest(rendered=rendered):

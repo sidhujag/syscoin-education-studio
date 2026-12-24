@@ -113,7 +113,10 @@ class Conversation:
         self.runtime = f"Anam SDK {anam.__version__} via {__name__}"
         self.duration = duration
         self.directed = client_dialogue.director_supported(media)
-        self.queue = asyncio.Queue(maxsize=128)
+        # One extra slot is reserved solely for the exact terminal. A
+        # disconnect must never evict previously admitted audio/text events.
+        self.queue = asyncio.Queue(maxsize=129)
+        self.capacity = asyncio.Semaphore(128)
         self.speaker = speaker  # The private WebRTC peer, or None for Meet.
         self.session = self.session_id = self.config = self.reply = self.stream = self.playback = None
         self.heard = self.said = self.cut = None
@@ -167,8 +170,6 @@ class Conversation:
         self.closing = True
         self._cancel()
         self.ready.set()
-        if self.queue.full():
-            self.queue.get_nowait()
         event = SimpleNamespace(type="session.closed", reason=reason, local_terminal=observed)
         if sid := getattr(self,"session_id",None):
             event.session = SimpleNamespace(id=sid)
@@ -226,7 +227,7 @@ class Conversation:
             start, end = self.said
             self.stream = self.said = self.caption = None
             self.history.append([dict(role="assistant", content=client_live.voice_draft(text))])
-            await self.queue.put(_caption(client_live.OUTPUT_DRAFT, key, text, start, end))
+            await self._enqueue(_caption(client_live.OUTPUT_DRAFT, key, text, start, end))
 
     async def _speaking(self, *args):
         self.ended = None
@@ -250,7 +251,7 @@ class Conversation:
         self.heard = self.ended = self.onset = None
         self.history.append([dict(role="user",content=value)])
         from . import agent_call_memory
-        await self.queue.put(_caption(agent_call_memory.INPUT_COMPLETE,key,value,start,end))
+        await self._enqueue(_caption(agent_call_memory.INPUT_COMPLETE,key,value,start,end))
         if turn == self.turn:
             self.answer()
 
@@ -299,7 +300,7 @@ class Conversation:
             # Incremental events have no provider timing. Same message ID
             # updates the one actor-local observation; no new reasoning turn.
             from . import agent_call_memory
-            await self.queue.put(_caption(agent_call_memory.INPUT_PARTIAL,key,text,0,0))
+            await self._enqueue(_caption(agent_call_memory.INPUT_PARTIAL,key,text,0,0))
         if event.interrupted:
             reject()
 
@@ -422,7 +423,7 @@ class Conversation:
         raise RuntimeError("The response ended without a completion event.")
 
     async def _event(self, kind, **data):
-        await self.queue.put(SimpleNamespace(type="response.event", event=dict(type=kind, **data)))
+        await self._enqueue(SimpleNamespace(type="response.event", event=dict(type=kind, **data)))
 
     async def send(self, event):
         kind = event["type"]
@@ -452,7 +453,7 @@ class Conversation:
                 if invite:
                     self.answer()
             if key := event.get("event_id"):
-                await self.queue.put(SimpleNamespace(type="session.thinking.appended", client_event_id=key))
+                await self._enqueue(SimpleNamespace(type="session.thinking.appended", client_event_id=key))
         elif kind == "response.item.create":
             result = event["item"]
             turn, item = self.calls.pop(result["call_id"])
@@ -491,7 +492,7 @@ class Conversation:
         if self.closing or not client_live.KEY.fullmatch(self.session_id or ""):
             raise RuntimeError("The avatar could not join.")
         self.started = time.monotonic()
-        await self.queue.put(SimpleNamespace(type="session.started",
+        await self._enqueue(SimpleNamespace(type="session.started",
             session=SimpleNamespace(id=self.session_id, model="anam")))
         self._task(self._audio())
         self._task(self._video())
@@ -541,7 +542,7 @@ class Conversation:
             if self.speaker:
                 self.speaker.audio(data, start)
             elif self.said or audible:
-                await self.queue.put(SimpleNamespace(type="session.output_audio.delta",
+                await self._enqueue(SimpleNamespace(type="session.output_audio.delta",
                     start_ms=start, end_ms=end, delta=b64encode(data).decode()))
             if self.caption:
                 await self._settle()
@@ -559,10 +560,22 @@ class Conversation:
             else:
                 picture = await asyncio.to_thread(jpeg, frame)
                 if self.camera and picture:
-                    await self.queue.put(SimpleNamespace(type="session.output_video.delta", delta=picture))
+                    await self._enqueue(SimpleNamespace(type="session.output_video.delta", delta=picture))
+
+    async def _enqueue(self,event):
+        if self.closing:
+            return
+        await self.capacity.acquire()
+        if self.closing:
+            self.capacity.release()
+            return
+        self.queue.put_nowait(event)
 
     async def recv(self):
-        return await self.queue.get()
+        event=await self.queue.get()
+        if event.type!="session.closed":
+            self.capacity.release()
+        return event
 
     def __aiter__(self):
         return self

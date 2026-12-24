@@ -255,8 +255,14 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
     initial = "mail-choose:" + key
     request = _memory_request(key,check) if local_check else ("mail-answer:" if check else "mail-choose:")+key
 
+    from . import agent_app_turn,agent_resource_turn
+    substeps=(*agent_app_turn.requests(key),*agent_resource_turn.requests(key,request))
+
+    def substeps_current(db):
+        return memory.pending_contexts_current(db,substeps)
+
     def clear_memory(db,accepted=False):
-        requests=[initial,request]
+        requests=[initial,request,*substeps]
         if local_check:
             try:
                 _,related=_memory_chain(db,agent,key,check,private_text=private_text,validate=False)
@@ -446,8 +452,9 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
         if receipt["state"] != "completed":
             return result(receipt["state"], block=receipt["state"] == "failed")
     with agent.store() as db:
-        if not current(db):
-            return result("held")
+        live=current(db) and substeps_current(db)
+    if not live:
+        return result("held",block=True)
     proposal = receipt["proposal"] or {}
     silent = channel and msg.get("can_acknowledge") and proposal == {"action": "read"}
     body = "" if silent else receipt["text"]
@@ -515,20 +522,31 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
     from . import agent_mail_outbox
     try:
         with agent.store(write=True) as db:
-            if not current(db):
+            if not current(db) or not substeps_current(db):
                 return result("held")
             if not silent:
                 agent_mail_outbox.stage(db, turn["reference"], data)
             if not channel:
                 recall.sending(db, initial, data, observed["page"] if check and not local_check else {},
-                               app_pointer=app_turn.pointer if app_turn else None,local_history=local_check)
+                               app_pointer=app_turn.pointer if app_turn else None,local_history=local_check,related=substeps)
     except agent_mail_outbox.DeliveryConflict:
         # A changed permission or result can change a recovered answer. Leave
         # the original checksum for receipt checks and free the next message.
         return result("held", block=True)
     # The workspace checks the original source and evidence again inside
     # its reply transaction. The transport and model never share a DB lock.
-    sent = agent_arrival.call(agent,"deliver",data,transport)["result"]
+    class DeliveryContextChanged(ValueError):
+        pass
+    def before_delivery():
+        with agent.store() as db:
+            if not current(db) or not substeps_current(db):
+                raise DeliveryContextChanged("Review the changed private context.")
+    with agent.store() as db:
+        destination=dict(agent_arrival._link(db))
+    try:
+        sent = agent_arrival.call(agent,"deliver",data,agent_arrival._bound(transport,destination,before_send=before_delivery))["result"]
+    except DeliveryContextChanged:
+        return result("held",block=True)
     if sent["state"] == "delivered" and type(sent["event"]) is int and sent["event"] > event:
         with agent.store(write=True) as db:
             clear_memory(db,accepted=not channel)

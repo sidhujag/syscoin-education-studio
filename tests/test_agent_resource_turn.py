@@ -70,6 +70,32 @@ class Resources(TestCase):
             return [r[0] for r in db.execute("SELECT body FROM org_events WHERE member_id='coordinator' "
                                              "AND kind='progress' AND reply_to IS NOT NULL ORDER BY id")]
 
+    def test_new_local_source_in_report_not_service_arguments_and_stale_reply_held(self):
+        from tests.received_speech_fixture import received,SPEECH
+        self.h.sweep()
+        self.f.agent.memory(enabled=True)
+        self.ask("How much capacity can we use?")
+        self.assertEqual(self.wake(),"ready")
+        source=received(self.f.agent)
+        self.assertEqual(self.wake(),"waiting")
+        self.assertNotIn(SPEECH,str(self.calls[-1]))
+        self.assertEqual(self.h.sweep(),"completed")
+        original=agent_inference.infer
+        def infer(*args,**kwargs):
+            result=original(*args,**kwargs)
+            if kwargs["request_id"].startswith("mail-result-"):
+                self.assertIn(SPEECH,str(self.calls[-1]))
+                self.f.agent.consume_observations([source],retain=False)
+            return result
+        with patch.object(agent_inference,"infer",side_effect=infer):
+            self.assertEqual(self.wake(),"held")
+        self.assertEqual(self.answers(),[])
+        self.assertEqual(self.model.call_count,3)
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],1)
+        with self.f.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0],0)
+
     def test_current_capacity_reply_across_cold_starts(self):
         self.assertEqual(self.h.sweep(),"idle")
         self.ask("Can we take on a few more people?")

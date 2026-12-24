@@ -1,5 +1,6 @@
 """A correction retires derived answers across cold work, recall, voice and grading."""
 from types import SimpleNamespace
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -140,7 +141,7 @@ class Results(TestCase):
             self.accepted(db,self.lab.runs(db))
             context,_=self.f.offer(db,checks.AUTHOR)
             item,=context["practice"]
-            project=org_coordination.create(db,self.now,dict(title="Separate assignment",
+            project=archived.brief(db,self.now,dict(title="Separate assignment",
                 body="Review the diagram.",track="joint"))["project_id"]
             db.execute("INSERT INTO org_brief_links VALUES('milestone',?,?)",(item["id"],project))
             inputs=org_lineage.Inputs()

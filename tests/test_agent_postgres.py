@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from os import environ, urandom
-from threading import Barrier, Event
+from threading import Barrier, Event, current_thread
 from time import monotonic, sleep
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
@@ -358,6 +358,156 @@ class PersonalStore(TestCase):
                             self.fail("Accepted a damaged agent")
         self.assertEqual(previous,self.state())
         self.assertEqual(self.read(),("sample",2))
+
+    def test_opt_in_cache_reuses_only_a_verified_block_and_detects_stale_metadata(self):
+        self.create(size=storage._BLOCK*8+100)
+        warm=Postgres(self.pool,"sample",self.key,cache_bytes=1024*1024)
+        with patch.object(warm,"_open",wraps=warm._open) as opened:
+            self.assertEqual(self.read(warm),("sample",0))
+            cold=opened.call_count
+            self.assertGreater(cold,8)
+            opened.reset_mock()
+            self.assertEqual(self.read(warm),("sample",0))
+            self.assertEqual(opened.call_count,1)  # Header still authenticated.
+            old_head=self.state()[0][0]
+            with self.worker().transaction(write=True) as db:
+                db.execute("UPDATE person SET edits=2")
+            opened.reset_mock()
+            self.assertEqual(self.read(warm),("sample",2))
+            self.assertGreater(opened.call_count,1)
+            self.assertLess(opened.call_count,cold)
+        prior=self.state()
+        for query,args in [
+            ("UPDATE agent_snapshot_blocks SET payload=set_byte(payload,36,get_byte(payload,36)#1) WHERE ordinal=1",()),
+            ("UPDATE agent_snapshots SET revision=%s,size=%s,seal=%s",old_head[2:]),
+            ("DELETE FROM agent_snapshot_blocks WHERE ordinal=1",()),
+            ("INSERT INTO agent_snapshot_blocks SELECT slot,%s,revision,payload FROM agent_snapshot_blocks WHERE ordinal=0",(len(prior[1]),)),
+        ]:
+            self.assertEqual(self.read(warm),("sample",2))
+            with self.pool.connection() as pg, pg.transaction(force_rollback=True):
+                pg.execute(query,args)
+                with patch.object(storage,"_memory",side_effect=AssertionError("Opened damaged cached snapshot")):
+                    with self.assertRaises(StoreError),warm.transaction(write=True):
+                        self.fail("Opened damaged state")
+                self.assertIsNone(warm._cache)
+            self.assertEqual(self.state(),prior)
+        self.assertEqual(self.read(warm),("sample",2))
+        cold=Postgres(self.pool,"sample",self.key,cache_bytes=4096)
+        self.assertEqual(self.read(cold),("sample",2))
+        self.assertIsNone(cold._cache)
+
+    def test_successful_write_replaces_cached_plaintext_before_idle(self):
+        self.create(size=storage._BLOCK*8)
+        warm=Postgres(self.pool,"sample",self.key,cache_bytes=1024*1024)
+        with warm.transaction(write=True) as db:
+            db.execute("UPDATE person SET edits=73")
+        old=warm._cache[0]
+        with warm.transaction(write=True) as db:
+            db.execute("UPDATE person SET edits=92")
+        self.assertNotEqual(warm._cache[0],old)
+        with storage._memory(warm._cache[0],False) as db:
+            self.assertEqual(db.execute("SELECT edits FROM person").fetchone()[0],92)
+        with patch.object(warm,"_open",wraps=warm._open) as opened:
+            self.assertEqual(self.read(warm),("sample",92))
+            self.assertEqual(opened.call_count,1)
+
+    def test_delayed_same_handle_postcommit_cannot_replace_newer_cache(self):
+        self.create(size=storage._BLOCK*8)
+        warm=Postgres(self.pool,"sample",self.key,cache_bytes=1024*1024)
+        self.read(warm)
+        committed,resume=Event(),Event()
+        actual=warm._postgres
+
+        @contextmanager
+        def post_commit_delay():
+            with actual() as pg:
+                yield pg
+            # PostgreSQL already released the header lock. Let a later writer
+            # publish on the same handle before the old caller can publish.
+            if current_thread().name.startswith("older"):
+                committed.set()
+                if not resume.wait(10):
+                    raise AssertionError("Older writer timed out.")
+
+        def write(value):
+            with warm.transaction(write=True) as db:
+                db.execute("UPDATE person SET edits=?",(value,))
+
+        with patch.object(warm,"_postgres",post_commit_delay):
+            with ThreadPoolExecutor(max_workers=1,thread_name_prefix="older") as executor:
+                older=executor.submit(write,41)
+                try:
+                    self.assertTrue(committed.wait(10))
+                    write(73)
+                    with storage._memory(warm._cache[0],False) as db:
+                        self.assertEqual(db.execute("SELECT edits FROM person").fetchone()[0],73)
+                finally:
+                    resume.set()
+                older.result(timeout=10)
+        with storage._memory(warm._cache[0],False) as db:
+            self.assertEqual(db.execute("SELECT edits FROM person").fetchone()[0],73)
+        with patch.object(warm,"_open",wraps=warm._open) as opened:
+            self.assertEqual(self.read(warm),("sample",73))
+            self.assertEqual(opened.call_count,1)
+
+    def test_independent_warm_writers_serialize_and_cache_never_survives_error(self):
+        self.create(size=storage._BLOCK*8)
+        warm=Postgres(self.pool,"sample",self.key,cache_bytes=1024*1024)
+        other=self.worker()
+        other=Postgres(other._pool,"sample",self.key,cache_bytes=1024*1024)
+        for store in (warm,other):
+            self.assertEqual(self.read(store),("sample",0))
+        gate=Barrier(2,timeout=8)
+        def update(store,receipt):
+            gate.wait()
+            with store.transaction(write=True) as db:
+                db.execute("CREATE TABLE IF NOT EXISTS receipts(id INTEGER PRIMARY KEY, position INTEGER)")
+                db.execute("UPDATE person SET edits=edits+1")
+                position=db.execute("SELECT edits FROM person").fetchone()[0]
+                db.execute("INSERT INTO receipts VALUES(?,?)",(receipt,position))
+        with ThreadPoolExecutor(max_workers=2) as threads:
+            one=threads.submit(update,warm,1)
+            two=threads.submit(update,other,2)
+            one.result(); two.result()
+        for store in (warm,other):
+            self.assertEqual(self.read(store),("sample",2))
+            with store.transaction() as db:
+                self.assertEqual(sorted(r[0] for r in db.execute("SELECT position FROM receipts")),[1,2])
+        with self.assertRaises(RuntimeError),warm.transaction(write=True) as db:
+            db.execute("UPDATE person SET edits=99")
+            raise RuntimeError("Rollback local operation")
+        self.assertIsNone(warm._cache)
+        self.assertEqual(self.read(warm),("sample",2))
+
+    def test_warm_cache_cannot_follow_outer_rollback_or_lost_commit(self):
+        import psycopg
+        self.create(size=storage._BLOCK*8)
+        warm=Postgres(self.pool,"sample",self.key,cache_bytes=1024*1024)
+        self.assertEqual(self.read(warm),("sample",0))
+        with self.pool.connection() as pg, pg.transaction(force_rollback=True):
+            with warm.transaction(write=True) as db:
+                db.execute("UPDATE person SET edits=3")
+            self.assertEqual(self.read(warm),("sample",3))
+        self.assertEqual(self.read(warm),("sample",0))
+
+        real=self.pool
+        class Lost:
+            armed=False
+            @contextmanager
+            def connection(self):
+                with real.connection() as pg:
+                    yield pg
+                if self.armed:
+                    raise psycopg.OperationalError("Synthetic lost acknowledgement")
+        fault=Lost()
+        once=Postgres(fault,"sample",self.key,cache_bytes=1024*1024)
+        self.assertEqual(self.read(once),("sample",0))
+        self.assertIsNotNone(once._cache)
+        fault.armed=True
+        with self.assertRaises(StoreError),once.transaction(write=True) as db:
+            db.execute("UPDATE person SET edits=1")
+        self.assertIsNone(once._cache)
+        self.assertEqual(self.read(warm),("sample",1))
 
     def test_different_slot_cannot_borrow_header_or_blocks(self):
         self.create()

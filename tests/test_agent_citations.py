@@ -1,5 +1,6 @@
 """One signed lookup opens only the current record named in a Studio citation."""
 import json
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -87,7 +88,7 @@ class Citations(TestCase):
             public = self.library.note(db, "Published")
             private = self.library.note(db, "Restricted", member_id=self.library.actor, shared=False)
             project = self.library.note(db, "Work update")
-            job = org_coordination.create(db, self.p.now, dict(track="joint", title="Release", body="Review build"))
+            job = archived.brief(db, self.p.now, dict(track="joint", title="Release", body="Review build"))
             db.execute("INSERT INTO org_brief_links VALUES('note',?,?)", (project, job["project_id"]))
         for key in (private, project, 2**63):
             query = f"knowledge:{key} · Compiler"

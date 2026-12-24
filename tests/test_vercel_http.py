@@ -4,6 +4,7 @@ from dataclasses import replace
 from importlib.util import find_spec
 import os
 import time
+from tests import historical_hosted_receipts as archived
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
 
@@ -203,7 +204,9 @@ class VercelHTTP(TestCase):
             ids = [org_store.event(db,now,"owner","message","Owner direction",f"Private {i}",peer="coordinator")
                    for i in range(81)]
         first = self.client.get(path).json()
-        self.assertEqual(set(first), {"member","items","before","reports","role_brief","voice","meet_voice"})
+        self.assertEqual(set(first), {"member","items","before","reports","role_brief","voice","meet_voice","voice_provider"})
+        self.assertEqual(first["voice_provider"],"unavailable")
+        self.assertFalse(first["voice"])
         self.assertEqual(first["role_brief"]["member"], "coordinator")
         self.assertEqual(first["before"], ids[-40])
         self.assertEqual([r["id"] for r in first["reports"]], reports[::-1][:5])
@@ -287,14 +290,14 @@ class VercelHTTP(TestCase):
         self.assertEqual(page.pop("role_brief"),latest["role_brief"])
         self.assertEqual(page,
                          {"member":"coordinator","items":[],"before":None,"reports":latest["reports"],
-                          "voice":False,"meet_voice":False})
+                          "voice":False,"meet_voice":False,"voice_provider":"unavailable"})
 
     def test_held_report_stays_hidden_even_when_reply_is_on_an_older_page(self):
         self.login()
         path = DM
         with org_store.database(self.service.swarm.db_path,write=True) as db:
             now = int(time.time())
-            key = org_coordination.create(db,now,dict(track="joint",title="Original",body="Review this."))["project_id"]
+            key = archived.brief(db,now,dict(track="joint",title="Original",body="Review this."))["project_id"]
             report = org_store.event(db,now,"coordinator","progress","Withheld title","Withheld body")
             db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,'dm:coordinator')", (report,))
             db.execute("INSERT INTO org_brief_links VALUES('event',?,?)", (report,key))

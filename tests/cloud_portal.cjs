@@ -970,6 +970,46 @@ for(const width of [320,1180])test("Departments · filters and profiles use the 
   assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Team hierarchy · wide and deep reporting without losing activity or focus at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{width});
+  const roster=handlers.snapshot().members;
+  for(const person of roster)person.independent=true;
+  roster[1].working=false;roster[1].activity_status={source:"reported",state:"working",at:now,expires:now+120};
+  for(let i=0;i<5;i++)roster.push({id:"lead-"+i,manager_id:"coordinator",sector:"engineering",name:"Lead "+i,role:"Lead",independent:true});
+  roster.push({id:"deep",manager_id:"dev-1",sector:"engineering",name:"Deep specialist",role:"Developer",independent:true},
+    {id:"deeper",manager_id:"deep",sector:"engineering",name:"Senior individual contributor",role:"Research",independent:true});
+  await open();await p.waitForSelector("#branches > .report-branch:last-child");
+  assert.equal(await p.locator("#branches > .report-branch").count(),6);
+  assert.equal(await p.locator("#branches [data-member=deep]").count(),0);
+  assert.match(await p.locator("#people [data-member=eng] .person-structure").textContent(),/Reports to Aster.*1 direct report/);
+  assert.equal(await p.locator("#people [data-member=eng] .time").textContent(),"Working (reported)");
+  const disclosure=id=>p.locator('#branches [data-report-branch="'+id+'"]');
+  await disclosure("eng").press("Enter");
+  await p.waitForSelector('#branches [data-member="dev-1"]');
+  await disclosure("dev-1").press("Enter");await p.waitForSelector('#branches [data-member="deep"]');
+  await disclosure("deep").press("Enter");await p.waitForSelector('#branches [data-member="deeper"]');
+  assert.equal(await p.locator('#branches [data-member="deeper"]').count(),1);
+  assert.match(await p.locator('#branches [data-member="deeper"] .person-structure').textContent(),/Reports to Deep specialist/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
+    [...document.querySelectorAll("#branches .person,#branches summary")].every(el=>el.scrollWidth<=el.clientWidth+1)));
+  // Signed status and member changes redraw the current tree, preserving the disclosure and keyboard focus.
+  roster[1].activity_status={source:"reported",state:"idle",at:now+2,expires:now+120};
+  await p.clock.fastForward(5100);await p.waitForSelector('#branches [data-member=eng] .time:text-is("Idle (reported)")');
+  assert.equal(await p.locator("#branches details[open]").count(),3);
+  assert.ok(await disclosure("deep").evaluate(el=>document.activeElement===el));
+  await p.locator('#branches [data-member="deeper"]').click();await p.waitForSelector('#person:text-is("Senior individual contributor")');
+  assert.match(await p.textContent("#description"),/Reports to Deep specialist/);
+  await p.click("#close");await p.waitForSelector("#detail",{state:"hidden"});
+  assert.ok(await p.locator('#branches [data-member="deeper"]').evaluate(el=>document.activeElement===el));
+  roster.find(x=>x.id==="deeper").manager_id="lead-0";
+  await p.clock.fastForward(5100);
+  await p.waitForSelector('#branches [data-report-branch="deep"]',{state:"detached"});
+  await disclosure("lead-0").click();await p.waitForSelector('#branches [data-member="deeper"]');
+  assert.equal(await p.locator('#branches [data-member="deeper"]').count(),1);
+  assert.match(await p.locator("#people [data-member=deeper] .person-structure").textContent(),/Reports to Lead 0/);
+  assert.deepEqual(posts,[]);
+});
+
 test("Departments · a planned department can gain and lose members without a placeholder seat",async t=>{
   const {p,open,handlers,posts,reads}=await portal(t,{width:320});
   const snapshot=handlers.snapshot(),name="Water & Habitat";

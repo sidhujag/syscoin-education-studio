@@ -1,7 +1,7 @@
 """Recipient opt-outs on synthetic inbound notifications and a local queued send."""
 from unittest import TestCase
 
-from studio import org_outbound
+from studio import client_mail_send as org_outbound
 
 
 class InboundConsent(TestCase):

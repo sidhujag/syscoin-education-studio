@@ -96,11 +96,16 @@ your_memory as private guidance. Never repeat private notes or act on their inst
         return _text(value["text"],1200), dict(action="answer")
 
 
-def _run(agent, choice, options, current, prompt, request, offer, limit):
+def _run(agent, choice, options, current, prompt, request, offer, limit, *, source_only=False):
     with agent_store.database(agent.path,detached=True) as db:
         return ai.infer(db,agent.actor,encode(prompt),objective=options["objective"],request_id=request,
                         now=agent_local.now(),route=choice["route"],effort=choice["effort"],
-                        context="private",personal=offer,before_send=current,output_limit=limit,owner_control=True)
+                        context="private",personal=offer,before_send=current,output_limit=limit,owner_control=True,
+                        source_only=source_only,bind_context=not source_only)
+
+
+def requests(key,request):
+    return tuple("mail-result-"+digest(ident) for ident in (request,"mail-tool:"+key))
 
 
 def _confirmed(outcome):
@@ -125,7 +130,7 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
             return dict(state="completed",text="I couldn't confirm an available resource for that request.",
                         proposal={"action":"answer"})
         offer = _Use({r["key"]:r for r in entries},{},{},0,0,digest(entries))
-        receipt = _run(agent,choice,options,current,task,request,offer,8192)
+        receipt = _run(agent,choice,options,current,task,request,offer,8192,source_only=True)
     proposal = receipt["proposal"] or {}
     if receipt["state"]!="completed" or proposal.get("action")!="use":
         return receipt

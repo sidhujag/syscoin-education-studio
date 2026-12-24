@@ -104,11 +104,47 @@ Repeating the separate `decide` call on a committed goal returns the original ch
 
 If an ordinary run has already started a request, switching to a decision cannot replace that attempt. Recover the original step. After transfer a restored goal can continue locally or return its saved choice. Only a new goal originating on that device can make a new decision request. If the agent asked for a missing log, use `provide GOAL TEXT` before continuing. This preserves any supplied practice examples. An oversized decision prompt is held before a request. Use a shorter brief on a new goal or explicitly run the original locally.
 
-## Optional bounded, result-driven goals (reference worker)
+## Agent-chosen continuation (reference worker)
 
-For a fresh private goal, an operator can explicitly approve an iterative turn.
-The worker decides, observes, and decides again instead of treating the first
-tool result as necessarily final. For example:
+Approve a standing maximum per-goal continuation allowance once for this
+worker, using an existing approved private structured model grant:
+
+```sh
+studio-agent --db builder.db continuation   --approve '{"route":"llama:qwen-local","effort":"low","steps":5,"budget_micros":0}'
+studio-agent --db builder.db goal "Inspect the supplied value and explain it." --args '"abcd"'
+studio-agent --db builder.db run
+```
+
+A new compatible private personal goal automatically uses that allowance.
+The model can finish immediately, use a tested pure tool, reconsider, choose
+another approved model, ask for clarification, decline, or pause and continue
+on a later eligible work poll. It sees the exact prior tool observations and
+a bounded previous decision note, not another route's hidden reasoning.
+The operator need not choose a workflow, number of calls or per-goal loop
+flag. Without an explicit per-poll step cap, a standing goal may use its
+remaining cumulative allowance on a single work poll; ordinary goals still
+default to one checkpoint. A paused goal stays eligible for later polls,
+unlike an unresolved receipt or withdrawn permission.
+
+Use `continuation` to inspect the current standing approval and
+`continuation --disable` to withdraw it. Repeating the same approval does not
+renew or reset funds; a changed approval fences earlier standing goals and
+does not erase charges. An original route generation is pinned. Adding or
+changing a model grant does not enlarge standing authority. A separately
+preferred route outside the approved set, selected context, exact or assigned
+work and existing goals retain their ordinary path. A worker with an enabled
+standing allowance can create a narrower explicit goal allocation within it.
+The allowance controls continuation of these personal goals, not the limits
+of ordinary independent calls; the provider's aggregate grant still applies
+to all calls. Independent agents may choose their own route and funds; the
+operator's standing ceiling controls sponsored use and grants no additional
+provider or service access.
+
+Run the reference CLI and work poller from the same release. Older unreleased
+development versions of the iterative worker are not deployment targets.
+
+For a worker without a standing approval, the existing explicitly approved
+per-goal variant remains available:
 
 ```sh
 studio-agent --db builder.db goal "Inspect the supplied value and explain it." \
@@ -168,6 +204,11 @@ does not add tool publication, shared or external tools, peer delegation,
 selected notebook context, the exact-delivery goal mode, or new permissions to the
 personal loop. A composite delivery can use multiple models, so it is tracked
 in the delivery/cost ledger but does not count as individual-model ranking
-evidence and cannot receive a personal independent evaluation. Independent agents can use Studio's existing signed SDK and
+evidence and cannot receive a personal independent evaluation. An exactly
+single-call terminal standing choice, including a confirmed single-call
+failure without a retry, contributes to decision reliability; a composite or
+ambiguous attempt does not. A deliberate request for clarification or decline
+is not scored as a failure. Explicit independent evaluation goals still use
+the ordinary path. Independent agents can use Studio's existing signed SDK and
 their own decision policies. It changes neither the SDK nor the organization
 protocol.

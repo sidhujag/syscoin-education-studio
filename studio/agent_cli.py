@@ -96,7 +96,12 @@ def _parser():
                           "Local rankers run normally.")
     run.add_argument("--route", default="", help="Override the next model step only")
     run.add_argument("--effort", default="", help="Override effort for the next model step only")
-    run.add_argument("--steps", type=int, default=1)
+    run.add_argument("--steps", type=int, help="Optional per-run cap; standing goals choose within their allowance.")
+    continuation = commands.add_parser("continuation", help="Review or approve bounded agent-chosen continuation once")
+    terms = continuation.add_mutually_exclusive_group()
+    terms.add_argument("--approve", type=json.loads, metavar="JSON",
+                       help='{"route":"...","effort":"","steps":5,"budget_micros":0}')
+    terms.add_argument("--disable", action="store_true")
     prefer = commands.add_parser("prefer", help="Change the preferred route")
     prefer.add_argument("route")
     prefer.add_argument("--effort", default="")
@@ -226,6 +231,8 @@ def _dispatch(factory, a):
         return agent.reply_policy(a.goal, recover=a.policy == "once")
     if command == "run":
         return agent.run(goal=a.goal, route=a.route, effort=a.effort, steps=a.steps, decide=a.decide)
+    if command == "continuation":
+        return agent.continuation(False if a.disable else a.approve)
     if command == "prefer":
         return {"preference": agent.prefer(a.route, effort=a.effort, policy=a.policy)}
     if command == "undo":

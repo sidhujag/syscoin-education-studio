@@ -92,8 +92,8 @@ def configuration(argv):
                         help="One to 100 distinct slots under one operator")
     parser.add_argument("--onboard", type=Path, metavar="PATH", action="append",
                         help="Create missing named slots and join by email only as approved in this local JSON file")
-    parser.add_argument("--steps", type=int, default=1, choices=range(1, 17), metavar="N",
-                        help="Maximum steps on the first goal, from 1 to 16 (default 1)")
+    parser.add_argument("--steps", type=int, choices=range(1, 17), metavar="N",
+                        help="Optional per-poll step cap. Ordinary work defaults to one; standing goals choose within their allowance.")
     parser.add_argument("--decide", action="store_true",
                         help="Use the selected private model for initial decisions and optional group replies")
     parser.add_argument("--mail", action="store_true",

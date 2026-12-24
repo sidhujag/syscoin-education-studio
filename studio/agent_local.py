@@ -497,7 +497,7 @@ class Personal:
 
 
 def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, assigned=None):
-    if type(steps) is not int or steps < 1:
+    if steps is not None and (type(steps) is not int or steps < 1):
         raise ValueError("Choose a positive number of steps.")
     lease = uuid4().hex
     with agent.store(write=True) as db:
@@ -517,6 +517,15 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             return _completed(db, row)
         from . import agent_iterative
         iterative = agent_iterative.active(row)
+        if steps is None:
+            # Ordinary callers still default to one checkpoint. A standing
+            # agent chooses whether to finish, advance or yield within its
+            # already pinned cumulative allowance on this work poll.
+            steps = 1
+            if iterative and (saved:=agent_iterative.policy(db,row["id"])):
+                config = json.loads(saved["config"])
+                if "standing" in config:
+                    steps = max(1,config["steps"]-row["step"])
         if iterative and (route or effort or answer_note or assigned):
             return dict(state="held", goal=row["id"], reason="Use the iterative goal's originally approved route and allowance.")
         if iterative and row["state"] in ("help", "failed"):
@@ -575,7 +584,14 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             routing(db, row["id"])
         resume_tool = row["phase"] == "tool" and agent_relay.recovering(db, row["id"])
         if iterative and not agent_iterative.arm_claim(db, row["id"], lease):
-            return dict(state="held", goal=row["id"], reason="The original device's loop authorization is unavailable.")
+            key = _step(agent.identity,row).key
+            receipt = agent_inference.receipt(db,agent.actor,key)
+            if receipt and receipt["state"]=="unknown":
+                return dict(state="unknown", goal=row["id"], request_id=key,
+                            reason="Reconcile the original model receipt before continuing.")
+            db.execute("UPDATE goals SET state='held',reason=? WHERE id=?",
+                       ("The original loop approval is unavailable.",row["id"]))
+            return dict(state="held", goal=row["id"], reason="The original loop approval is unavailable.")
         db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?", (lease, now() + 300, row["id"]))
     driver = (agent_iterative.Iterative if iterative else Personal)(agent, row, lease, route, effort, selection, answer_note, assigned)
     turn = Turn(_step(agent.identity, row))

@@ -177,11 +177,18 @@ class Agent:
         with self.store(write=True) as db:
             return agent_inference.withdraw(db, self.actor, check_id)
 
+    def continuation(self, spec=None):
+        """Review, approve once or disable this worker's bounded personal decisions."""
+        from . import agent_iterative
+        with self.store(write=spec is not None) as db:
+            return agent_iterative.standing_settings(db,self.actor,spec)
+
     def goal(self, objective, *, text="", tool="", args=None, memories=(), context="private",
              examples=None, shared=False, contacts=None, exact=False, operation="", evaluation=None, selection=None,
              require_route=False, recover_reply=False, local_only=False, loop=None):
         """Pin selected personal inputs. Unselected memories are never inferred or synchronized."""
         key = uuid4().hex
+        objective = plain(objective,4000)
         phase = "plan" if tool else "answer"
         if type(local_only) is not bool:
             raise ValueError("Choose whether to keep inference on built-in models.")
@@ -202,16 +209,18 @@ class Agent:
             phase = "learn"
         agent_store._check(args)
         selected = list(dict.fromkeys(memories))
-        if loop is not None:
-            if (context != "private" or selected or examples is not None or shared or contacts is not None
-                    or exact or operation or evaluation is not None or selection is not None or local_only
-                    or require_route or recover_reply or tool):
-                raise ValueError("An iterative goal uses a private brief or typed local input and its own scoped allowance.")
-            from . import agent_iterative
-            phase = "iterate"
+        compatible = (context == "private" and not selected and examples is None and shared is False
+                      and contacts is None and exact is False and not operation and evaluation is None
+                      and selection is None and not local_only and not require_route and not recover_reply and not tool)
+        if loop is not None and not compatible:
+            raise ValueError("An iterative goal uses a private brief or typed local input and its own scoped allowance.")
         if context not in ("private", "minimal") or selected and context != "private":
             raise ValueError("Personal memories require a private context.")
         with self.store(write=True) as db:
+            from . import agent_iterative
+            config = agent_iterative.resolve(db,self.actor,client_expenses.objective_id(objective),loop) if compatible else None
+            if config is not None:
+                phase = "iterate"
             if operation:
                 # Device-only. A host can lose the assignment acknowledgment before
                 # it has a goal ID. Never make that a reason to buy a second answer.
@@ -247,8 +256,8 @@ class Agent:
             # Restores can continue a prior step locally. Only newly created
             # goals can acquire a new billable request on another device.
             db.execute("INSERT INTO originated VALUES(?)", (key,))
-            if loop is not None:
-                agent_iterative.configure(db, self.actor, key, loop)
+            if config is not None:
+                agent_iterative.configure(db,key,config)
             if local_only:
                 agent_store.restrict_inference(db, key)
             if operation:
@@ -266,7 +275,7 @@ class Agent:
                 agent_store.reserve_goal(db, key)
                 db.execute("UPDATE goals SET state='route_check',reason=? WHERE id=?",
                            ("Waiting for the selected worker route.", key))
-            elif loop is None and not shared and contacts is None and not selected and evaluation is None:
+            elif config is None and not shared and contacts is None and not selected and evaluation is None:
                 from . import agent_memory
                 agent_memory.bind_progress(db, key)
             if recover_reply:
@@ -415,7 +424,7 @@ class Agent:
                        ("decision_retry" if decision else "ready", goal))
             return dict(goal=goal, state="ready", **agent_local.route_notice(db, self.actor, goal))
 
-    def run(self, *, goal="", route="", effort="", steps=1, decide=False):
+    def run(self, *, goal="", route="", effort="", steps=None, decide=False):
         """Advance one goal. Opt in to a model decision on a new or explicitly replanned goal."""
         if type(decide) is not bool:
             raise ValueError("Choose whether to use a personal decision.")
@@ -496,7 +505,9 @@ class Agent:
             for goal in goals:
                 if goal["state"] == "help" and goal["request_id"] in uncertain:
                     goal.update(state="unknown", reason="Reconcile the outstanding request before replanning.")
-            return dict(person=person, goals=goals, checkpoints=checkpoints,
+            continuation = (dict(continuation=agent_iterative.standing_settings(db,self.actor))
+                            if agent_iterative._standing(db) else {})
+            return dict(person=person, goals=goals, checkpoints=checkpoints, **continuation,
                 memories=[dict(r) for r in db.execute("SELECT * FROM memories ORDER BY rowid")],
                 selected=[dict(r) for r in db.execute("SELECT * FROM selected ORDER BY rowid")],
                 tools=agent_tools.versions(db, self.actor), models=agent_inference.discover(db, self.actor),

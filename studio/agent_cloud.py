@@ -115,7 +115,7 @@ class Fleet:
     def slot(self, name):
         return Postgres(self._pool, name, self._key)
 
-    def tick(self, slots, *, steps=1, decide=False, studios=None, peers=None, mail=False, mail_tools=False,
+    def tick(self, slots, *, steps=None, decide=False, studios=None, peers=None, mail=False, mail_tools=False,
              participate=0, allow_paid_participation=False, oversee_participation=False,
              resources=False, owner_resources=False, apps=False, mail_policy=None, _sponsored=None):
         """Advance personal work, then take one eligible Studio turn when idle."""
@@ -124,7 +124,7 @@ class Fleet:
         names = list(dict.fromkeys(slots))
         if not names or len(names) > 100 or not all(identifier(name) for name in names):
             raise ValueError("Choose one to 100 agent slots.")
-        if type(steps) is not int or not 1 <= steps <= 16:
+        if steps is not None and (type(steps) is not int or not 1 <= steps <= 16):
             raise ValueError("Choose one to 16 steps per agent.")
         if type(decide) is not bool:
             raise ValueError("Choose whether to use personal decisions.")

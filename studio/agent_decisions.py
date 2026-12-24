@@ -309,13 +309,13 @@ def _still_ready(db, row):
 
 def run(agent, *, goal, route, effort, steps):
     """Schedule one optional decision, then use the normal checkpoint driver."""
-    if type(steps) is not int or steps < 1:
+    if steps is not None and (type(steps) is not int or steps < 1):
         raise ValueError("Choose a positive number of steps.")
     first = _decide(agent, goal, route, effort, None, True, scheduled=True)
     if isinstance(first, _Ordinary):
         return agent_local.run(agent, goal=first.goal, route=first.route, effort=first.effort, steps=steps,
                                selection=_still_ready if first.ready_only else None)
-    if first["state"] != "ready" or steps == 1:
+    if first["state"] != "ready" or steps in (None, 1):
         return first
     # The first-step override is spent. Check the current objective preference
     # afresh for any summary, including a switch proposed by this decision.

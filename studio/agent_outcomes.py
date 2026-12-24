@@ -238,10 +238,9 @@ def _worker(db, actor, row, now):
         WHERE c.goal=? AND c.step=? AND s.actor=? AND s.root=?""",
         (goal, result["step"] - 1, actor, root)).fetchone())
     from . import agent_iterative
-    if agent_iterative.iterative_goal(db, result):
-        # This is a composite delivery, potentially mixing several models.
-        # Preserve the delivery/cost ledger without attributing its outcome
-        # to the first model or treating it as comparable grading evidence.
+    if agent_iterative.iterative_goal(db, result) and not agent_iterative.single_terminal(db,actor,result,root):
+        # Composite deliveries remain unranked; an exact single terminal
+        # standing decision is comparable to other individual decisions.
         return attempt
     discarded = any(_discarded(db, actor, result, c["usage_ref"], c["reason"]) for c in charges)
     # A queued question leaves the goal waiting for another participant.
@@ -391,6 +390,10 @@ def attempts(db, actor, objective, now=None):
             task, attempt = "answer", mail
         elif row["goal"]:
             attempt = _worker(db, actor, row, now)
+            if task=="iteration" and attempt.eligible:
+                # The single-terminal proof is checked by _worker; keep the
+                # durable iteration class so old readers cannot misrank it.
+                task = "decision"
         else:
             task = "helper" if row["kind"] == "helper" else "answer"
             delivered = row["state"] == "completed" and not row["proposed"]

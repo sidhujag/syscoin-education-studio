@@ -276,7 +276,7 @@ def _worker_pin(db,target,candidate,media):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_voice_grants'").fetchone():
         return ""
     grant=db.execute("SELECT revision,seat FROM org_voice_grants WHERE applicant=?",(target["id"],)).fetchone()
-    if grant and org_voice_access._mode(grant["seat"]):
+    if grant and org_voice_access._mode(grant["seat"]) in org_voice_access._WORKER_MODES:
         return digest([target["identity"],target["reference"],candidate["revision"],
                        client_live.media_id(media),grant["revision"],grant["seat"]])
     return ""

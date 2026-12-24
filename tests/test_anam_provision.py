@@ -106,6 +106,60 @@ class Provision(TestCase):
         return provision.advance(self.f.aster,candidate,application=self.f.application,
                                  factory=self.wire.factory,**kwargs)
 
+    def test_paired_host_does_not_authorize_shared_renderer_without_explicit_seat(self):
+        from studio import cloud_operator_live as paired
+        s=self.f.team.service
+        s.config.model="synthetic"
+        with patch.dict(os.environ,STUDIO_SHARED_VOICE="1",STUDIO_SHARED_VOICE_PAYER="1",STUDIO_LIVE_OPERATOR="paired",
+                        VERCEL_DEPLOYMENT_ID=s.config.deployment), \
+                patch.object(paired,"route",return_value="existing-operator"), \
+                patch.object(paired,"operator",return_value=agent_arrival.public_key(self.f.team.agent)), \
+                patch("time.time",return_value=self.f.team.now):
+            candidate=self.proposal()
+            offers=lambda:next(r for r in self.f.aster.opportunities() if r["application"]==self.f.application)["render_options"]
+            self.assertEqual(offers(),[])
+            # Signed explicit Studio consent allows only the exact configured shared org.
+            self.assertTrue(agent_arrival.voice(self.f.staff,self.f.team.exchange,enabled=True,studio=True)["enabled"])
+            self.assertEqual(len(offers()),1)
+            with patch.dict(os.environ,STUDIO_ANAM_RENDER_ORG="different-organization"):
+                self.assertEqual(offers(),[])
+            selected=offers()[0]
+            result=self.f.aster.review(candidate,application=self.f.application,decision="accept",renderer=selected)
+            self.assertEqual(result["render"]["state"],"requested")
+            self.assertEqual(self.advance(),"waiting")
+            self.f.team.now+=30
+            self.assertEqual(self.advance(),"ready")
+            self.assertEqual(self.f.aster.activate(self.f.client.status()["candidate"],application=self.f.application)["state"],"active")
+            active=self.f.client.status()["canonical"]
+            self.assertEqual(active["media"]["avatar_id"],ID)
+            with self.f.team.db() as db:
+                self.assertEqual(org_voice_access.funding(db,self.member,s),"studio")
+                self.assertEqual(org_appearance.persona(db,self.member)["avatar_id"],ID)
+            # The shared local renderer uses the approved Studio vault, not
+            # the paired Meet transport's account or the joiner's credentials.
+            s.swarm.model_provider=None
+            s.swarm.org_deployment=s.config.deployment
+            s.swarm.org_index=SimpleNamespace(query=lambda _:None)
+            s.vault=SimpleNamespace(metadata=lambda:dict(configured=True,revision=1),
+                                    for_sector=lambda _: "test-shared-route")
+            s.persistent_voice=True
+            def shared_render(service,ticket,key,media,config,offer):
+                self.assertEqual(key,"test-shared-route")
+                self.assertEqual(media["avatar_id"],ID)
+                self.assertEqual(config["model"],"anam")
+                return SimpleNamespace(session=SimpleNamespace(id="shared-explicit-avatar-session"),
+                                       transport=SimpleNamespace(type="webrtc",sdp="v=0"))
+            data=dict(action="start",ticket="explicit_shared_avatar_call",member=self.member,sdp="v=0",confirm=True)
+            with patch.object(cloud_voice,"_offer",return_value=True), \
+                    patch.object(cloud_avatar,"private",side_effect=shared_render) as render, \
+                    patch.object(paired,"binding",side_effect=AssertionError("No paired payer")):
+                cloud_voice.start(s,data)
+                render.assert_called_once()
+            agent_arrival.voice(self.f.staff,self.f.team.exchange,enabled=False)
+            with self.f.team.db() as db:
+                self.assertFalse(org_appearance.persona(db,self.member))
+                self.assertEqual(org_voice_access.funding(db,self.member,s),"")
+
     def test_model_selects_approved_payer_and_coordinator_provisions_after_allowance(self):
         import openai
         self.proposal()

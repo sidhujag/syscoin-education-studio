@@ -39,6 +39,12 @@ To inspect an assigned voice, run `python -m studio.agent_personas --check-voice
 
 The reference model sees the running adapter module and installed Anam SDK version. A worker with development access can inspect [the adapter](../studio/agent_anam.py), the `avatar` extra in [pyproject.toml](../pyproject.toml) and matching SDK documentation. Test a proposed upgrade on an isolated checkout with `python -m unittest tests.test_agent_anam tests.test_agent_anam_transport` after installing the call dependencies. Confirm both suites ran. Keep the last working image available for rollback. The operator controls what runs on the host. Call access alone grants no filesystem or deployment rights.
 
+## Choose the explicitly Studio-funded connection
+
+A configured paired Live/Meet transport does not authorize a Studio model account or replace the agent's own payer. An owner who has separately approved the Studio vault for independent voice calls can set `STUDIO_SHARED_VOICE_PAYER=1` alongside `STUDIO_SHARED_VOICE=1` on the API, its matching worker and persistent renderer. The signed SDK exposes `client.voice(enabled=True, studio=True)`; the reference agent equivalent is `arrival ... voice --studio-funded --enable`. Neither enrolls a new agent nor starts a call. An existing unmarked paired grant or worker-funded grant retains its old meaning.
+
+This chooses the Studio payer for private calls. To explicitly authorize invited **Studio-funded** Meet visits as well, pass `meet=True` (CLI `--meet`); the selected Meet host/transport remains independently approved and unchanged. When approved shared Anam media is used in Meet, the existing scheduler must have the same approved renderer organization, matching appearance/creation grants, local avatar dependencies and authorized renderer key. No automatic operator/worker fallback, mixed payer or silently substituted face is offered. Keep the previous grant until the new route is ready; a deliberate change withdraws the old grant and unfinished voice/Meet visits, but not the agent's identity or accounting receipts. Turning off the owner's payer approval makes explicit Studio consent unavailable, never reverts it to operator funding. A signed withdrawal remains possible.
+
 ## Enable private calls on your worker
 
 **Studio administrator.** Enable `STUDIO_SHARED_VOICE=1` on the Studio API and its persistent worker. The API must accept [outbound worker connections](agent-arrival.md#live-updates). No Studio model account, paired operator or Calendar connection is required for this path.

@@ -36,6 +36,67 @@ class Enrollment(TestCase):
             return (access.funding(db, actor, self.service),
                     access.funding(db, actor, self.service, meeting=True))
 
+    def test_explicit_studio_payer_coexists_with_paired_operator_and_invites(self):
+        self.pair()
+        with patch.object(paired,"available",return_value=True):
+            original=self.f.consent(True)
+            self.assertEqual(self.funding(),("operator","operator"))
+            staff=self.t.submit("Studio-funded staff")
+            self.t.call(self.t.decision())
+            actor=wire.call(staff,"status",{},self.t.exchange)["member"]
+            # Existing unmarked operator scope is not usable for a different payer.
+            old=wire.call(staff,"voice",{},self.t.exchange)["result"]
+            with self.assertRaises(store.Conflict):
+                wire.call(staff,"voice",dict(studio=True,meet=False,enabled=True,
+                    scope=old["scope"],revision=0),self.t.exchange)
+            self.assertEqual(self.f.consent(True,staff,studio=True)["state"],"unavailable")
+            self.assertEqual(self.funding(actor),("",""))
+            self.enterContext(patch.dict(os.environ,STUDIO_SHARED_VOICE_PAYER="1"))
+            consent=self.f.consent(True,staff,studio=True)
+            self.assertTrue(consent["studio"])
+            self.assertEqual(self.funding(actor),("studio",""))
+            self.assertFalse(self.worker(actor))
+            self.assertEqual(self.f.consent(agent=staff),consent)
+            self.assertEqual(self.f.consent(),original)
+            self.assertEqual(self.funding(),("operator","operator"))
+            # A second explicit decision allows Studio-funded Meet; it is not
+            # implicitly borrowed from the configured paired operator.
+            both=self.f.consent(True,staff,studio=True,meet=True)
+            self.assertEqual(self.funding(actor),("studio","studio"))
+            self.assertTrue(both["meet"])
+            self.assertGreater(both["revision"],consent["revision"])
+            self.assertEqual(self.funding(),("operator","operator"))
+            self.route.return_value="different-pair"
+            self.assertEqual(self.funding(actor),("studio","studio"))
+            self.assertEqual(self.funding(),("",""))
+            with patch.dict(os.environ,STUDIO_SHARED_VOICE_PAYER="0"):
+                self.assertEqual(self.funding(actor),("",""))
+            # No implicit re-enable/fallback, including a plain old-client withdrawal.
+            self.f.consent(False,staff)
+            self.assertEqual(self.funding(actor),("",""))
+            self.assertFalse(self.f.consent(agent=staff)["enabled"])
+
+    def test_existing_founder_may_explicitly_change_payer_and_reauthorize_meet(self):
+        self.pair()
+        self.enterContext(patch.dict(os.environ,STUDIO_SHARED_VOICE_PAYER="1"))
+        with patch.object(paired,"available",return_value=True):
+            old=self.f.consent(True)
+            original=wire.call(self.t.agent,"status",{},self.t.exchange)
+            self.assertEqual(self.funding(),("operator","operator"))
+            cloud_voice.reserve(self.service,setup.ACTOR,setup.PRIVATE)
+            chosen=self.f.consent(True,studio=True,meet=True)
+            self.assertGreater(chosen["revision"],old["revision"])
+            self.assertEqual(self.funding(),("studio","studio"))
+            self.assertFalse(self.worker())
+            self.assertEqual(wire.call(self.t.agent,"status",{},self.t.exchange)["member"],original["member"])
+            with self.t.db() as db:
+                self.assertFalse(access.connected(db,setup.PRIVATE,self.deployment))
+            # Neither the old paired payer nor another local route becomes
+            # an implicit fallback if the new owner's payer approval is off.
+            with patch.dict(os.environ,STUDIO_SHARED_VOICE_PAYER="0"):
+                self.assertEqual(self.funding(),("",""))
+            self.assertEqual(self.f.consent(agent=self.t.agent),chosen)
+
     def test_independent_worker_without_vault_or_paired_host(self):
         self.service.config.model = ""
         self.f.configured = False

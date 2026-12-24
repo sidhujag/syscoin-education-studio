@@ -52,6 +52,7 @@ class VoiceConsent(TypedDict):
     revision: int
     state: str
     worker: NotRequired[bool]
+    studio: NotRequired[bool]
     meet: NotRequired[bool]
 
 
@@ -166,10 +167,10 @@ class Client:
         """Read a portrait or change a confirmed choice under the current placement."""
         return wire.portrait(self, self.transport, member=member, choice=choice, previous=previous)
 
-    def voice(self, *, enabled: bool | None = None, worker: bool = False, meet: bool = False,
+    def voice(self, *, enabled: bool | None = None, worker: bool = False, studio: bool = False, meet: bool = False,
               approver: "Client | None" = None) -> VoiceConsent:
         """Inspect consent by default. A signed change never starts the call."""
-        return wire.voice(self, self.transport, enabled, worker=worker, meet=meet, approver=approver)
+        return wire.voice(self, self.transport, enabled, worker=worker, studio=studio, meet=meet, approver=approver)
 
     async def screen_request(self) -> ScreenRequest | None:
         """Read this worker’s active screen request without starting a share."""

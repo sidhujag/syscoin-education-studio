@@ -108,8 +108,10 @@ def _compatible(db,choice,target,founder=None):
     # A separately paired Live host is not silently assumed to own the same key.
     worker=_worker_mode(db,target["id"])
     if choice["scope"]=="shared":
-        return (not worker and not os.getenv("STUDIO_LIVE_OPERATOR")
-                and choice["organization"]==os.getenv("STUDIO_ANAM_RENDER_ORG")
+        from . import org_voice_access
+        shared=(not worker and not os.getenv("STUDIO_LIVE_OPERATOR") or
+                org_voice_access.explicit_studio(db,target))
+        return (shared and choice["organization"]==os.getenv("STUDIO_ANAM_RENDER_ORG")
                 and (founder is None or choice["operator"]==founder["public_key"]))
     return bool(worker=="worker" and choice["operator"]==target["public_key"])
 

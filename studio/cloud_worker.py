@@ -15,7 +15,7 @@ import secrets
 from . import cloud_calendar_bridge, cloud_operator_live, cloud_vault, org_store
 
 _ACTIONS = ("profile", "invitations", "meet", "probe")
-_FEATURES = ("STUDIO_SHARED_VOICE", "STUDIO_CALENDAR_TAGS", "STUDIO_OPERATOR_MEET")
+_FEATURES = ("STUDIO_SHARED_VOICE", "STUDIO_SHARED_VOICE_PAYER", "STUDIO_CALENDAR_TAGS", "STUDIO_OPERATOR_MEET")
 _MAX = 1024 * 1024
 
 

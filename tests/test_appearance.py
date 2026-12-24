@@ -371,6 +371,32 @@ class Appearance(TestCase):
             model.assert_called_once()
             generator.assert_called_once()
 
+    def test_retired_applicant_after_paid_decision_clears_exact_run(self):
+        from studio import agent_image, agent_inference as ai, agent_models
+        from tests.test_agent_image import PROFILE
+        self.place()
+        founder=self.aster.propose(self.second,rights="synthetic",previous=0)
+        self.aster.review(founder,decision="accept")
+        placement=self.model(calls=4)
+        profile=dict(PROFILE,route="openai:example-fixture",reserve_micros=50000)
+        self.enterContext(patch.dict(os.environ,{"AGENT_IMAGE_GENERATION":json.dumps([profile])}))
+        with self.team.agent.store(write=True) as db:
+            ai.grant(db,self.team.agent.actor,route=profile["route"],private=True,calls=4,
+                     key_env="FAKE_MODEL",budget_micros=100000,input_rate=1000,output_rate=1000,
+                     tools=("public_visuals","image_generation"))
+        def decide(route,prompt,**kw):
+            self.assertEqual(json.loads(prompt)["application"],self.application)
+            agent_arrival.call(self.staff,"leave",{},self.team.exchange)
+            return json.dumps({"action":"generate","text":"A fictional portrait."}),(15,30)
+        with patch.object(agent_models,"complete",side_effect=decide) as model, patch.object(
+                agent_image,"_provider") as generator:
+            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
+            self.assertEqual(placement.status(self.team.agent,"visual")["last"],{"appearance_superseded":True})
+            self.assertEqual(self.aster.status(self.application),dict(retired=True,candidate=None,canonical=None,anchor=None))
+            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
+            model.assert_called_once()
+            generator.assert_not_called()
+
     def test_active_call_pins_the_prior_face_until_end(self):
         member=self.place()
         candidate=self.client.propose(self.first,rights="synthetic",previous=0)

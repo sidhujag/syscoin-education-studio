@@ -286,7 +286,20 @@ def exchange(db, now, caller, data, assets):
     action=data.get("action")
     if action=="queue" and set(data) in ({"action"},{"action","after"}):
         return _queue(db,now,caller,store.integer(data.get("after",0),0,2**53-1,"appearance cursor"))
-    target=_target(db,now,caller,data)
+    try:
+        target=_target(db,now,caller,data)
+    except PermissionError:
+        # A current founder must distinguish a retired/ineligible target
+        # from an interrupted upload. Reveal no bytes or old application
+        # fields, and never convert a lost transport into a tombstone.
+        from . import org_arrivals
+        if (action=="status" and set(data)=={"action","application"} and type(data["application"]) is int
+                and data["application"]!=caller["id"] and org_arrivals._state(db,caller)=="placed"
+                and _seat(db,caller["member"]) and not db.execute(
+                    "SELECT 1 FROM org_reading WHERE member_id=?",(caller["member"],)).fetchone()):
+            _founder(db,now,caller)
+            return dict(candidate=None,canonical=None,anchor=None,retired=True)
+        raise
     latest=_current(db,target["id"])
     old=latest["revision"] if latest else 0
     fields={"action","application"} if "application" in data else {"action"}

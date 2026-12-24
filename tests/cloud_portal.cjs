@@ -12175,7 +12175,15 @@ for(const width of [320,390,860,1320]){
   });
 
   test("Owner return · restore the exact refreshed Team entry after a direct open at "+width,async t=>{
-    const {p,open,posts}=await chatDesk(t,width);
+    const {p,open,posts,handlers}=await chatDesk(t,width);
+    const updating=handlers.snapshot().members.find(m=>m.id==="dev-1");
+    async function unchanged(source){
+      const first=await source.elementHandle(),stamp=await p.textContent("#sync");
+      await p.clock.fastForward(5200);
+      await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,stamp);
+      assert.ok(await first.evaluate(el=>el.isConnected));
+      assert.ok(await source.evaluate((el,prior)=>el===prior&&document.activeElement===el,first));
+    }
     await open();
     for(const selector of ['#people [data-member="eng"]','#branches [data-member="eng"]','#people .task-jump']){
       const source=p.locator(selector);
@@ -12183,11 +12191,16 @@ for(const width of [320,390,860,1320]){
       const top=(await source.boundingBox()).y,old=await source.elementHandle();
       await p.keyboard.press("Enter");
       await p.waitForSelector(selector.endsWith(".task-jump")?"#side-work .task-title":"#messages article");
+      // A visible change still rebuilds the Team while the direct chat is open.
+      updating.working=!updating.working;
       await p.clock.fastForward(5200);
       await p.waitForFunction(el=>!el.isConnected,old);
       assert.ok(!await old.evaluate(el=>el.isConnected));
       await p.click("#close");await p.waitForSelector(selector+":focus");
+      await unchanged(source);
+      assert.ok(Math.abs((await source.boundingBox()).y-top)<2);
       const first=await source.elementHandle();
+      updating.working=!updating.working;
       await p.clock.fastForward(5200);
       await p.waitForFunction(el=>!el.isConnected,first);
       assert.ok(await p.evaluate(s=>document.activeElement.matches(s),selector),selector);
@@ -14359,4 +14372,64 @@ for(const mode of ["audio","screen","display","display mismatch","bad pair","pre
   assert.equal(calls("start").length,1);
   assert.ok(await p.evaluate(()=>audioLocal.sent.every(e=>["session.close","session.input_video","studio.display.ack"].includes(e.type))));
   assert.equal(calls("end").length,1);
+});
+for(const size of [100,301])for(const width of [320,1180])test("Team projection · unchanged "+size+"-member roster retains nodes and focus at "+width,async t=>{
+  const {p,open,handlers,reads}=await portal(t,{width});
+  const roster=handlers.snapshot().members;roster.splice(1);
+  for(let i=0;i<(size-1)/10&&roster.length<size;i++){
+    const id="lead-"+i;
+    roster.push({id,name:"Lead "+i,sector:"engineering",manager_id:"coordinator",role:"Lead",independent:true});
+    for(let j=0;j<9&&roster.length<size;j++)roster.push({id:id+"-"+j,name:"Member "+i+" "+j,sector:"engineering",manager_id:id,role:"Contributor",independent:true});
+  }
+  const child=roster.find(p=>p.id==="lead-0-0");
+  child.activity_status={source:"reported",state:"working",at:now,expires:now+20};
+  const started=performance.now();
+  await open();await p.waitForSelector("#people [data-member="+roster.at(-1).id+"]");
+  const openMs=performance.now()-started;
+  await p.locator('#filters [data-group=""]').focus();
+  await p.evaluate(()=>{
+    const roots=["people","branches","root","filters"];
+    window.probe={added:0,removed:0};window.firstCard=document.querySelector("#people button:last-child");
+    window.observer=new MutationObserver(list=>list.forEach(r=>{probe.added+=r.addedNodes.length;probe.removed+=r.removedNodes.length;}));
+    for(const id of roots)observer.observe(document.getElementById(id),{subtree:true,childList:true});
+  });
+  const prior=reads.length,refresh=performance.now(),stamp=await p.textContent("#sync");
+  await p.clock.fastForward(5200);
+  await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,stamp);
+  const stats=await p.evaluate(()=>({...probe,same:document.querySelector("#people button:last-child")===firstCard,
+    filterFocus:document.activeElement?.matches('#filters [data-group=""]')}));
+  console.log(JSON.stringify({size,width,openMs:Math.round(openMs),refreshDriveMs:Math.round(performance.now()-refresh),
+    reads:reads.slice(prior),...stats}));
+  assert.deepEqual(stats,{added:0,removed:0,same:true,filterFocus:true});
+  assert.deepEqual(reads.slice(prior),["session","snapshot"]);
+  // An actual status change must still paint, preserving filter selection/focus.
+  roster[1].activity_status={source:"reported",state:"working",at:now,expires:now+120};
+  await p.clock.fastForward(5200);
+  await p.waitForSelector("#people [data-member=lead-0] .time:text-is('Working (reported)')");
+  assert.ok(await p.locator('#filters [data-group=""]').evaluate(el=>document.activeElement===el));
+  assert.ok(await p.locator('#filters [data-group=""]').evaluate(el=>el.getAttribute("aria-pressed")==="true"));
+  // Unchanged status despite a fresh heartbeat must remain cheap.
+  await p.evaluate(()=>{probe.added=probe.removed=0;});
+  const previous=await p.textContent("#sync");
+  roster[1].activity_status={...roster[1].activity_status,at:now+15,expires:now+135};
+  child.activity_status={...child.activity_status,at:now+15,expires:now+135};
+  await p.clock.fastForward(5200);
+  await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,previous);
+  assert.deepEqual(await p.evaluate(()=>probe),{added:0,removed:0});
+  // The closed branch was retained. Expanding it must use the newest member
+  // snapshot even after the original heartbeat's expiry.
+  const current=handlers.snapshot;
+  handlers.snapshot=()=>({...current(),now:now+30});
+  const nextStamp=await p.textContent("#sync");
+  await p.clock.fastForward(5200);
+  await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,nextStamp);
+  assert.deepEqual(await p.evaluate(()=>probe),{added:0,removed:0});
+  await p.click('#branches [data-report-branch="lead-0"]');
+  await p.waitForSelector("#branches [data-member=lead-0-0] .time:text-is('Working (reported)')");
+  await p.locator('#filters [data-group=""]').focus();
+  // The timer expiry is part of visible state; it cannot silently retain working.
+  handlers.snapshot=()=>({now:now+140,enabled:false,version:7,usage:{calls:2,budget:0},members:roster,activity:[],cases:[],projects:[]});
+  await p.clock.fastForward(5200);
+  await p.waitForSelector("#people [data-member=lead-0] .time:text-is('Activity unknown')");
+  assert.ok(await p.locator('#filters [data-group=""]').evaluate(el=>document.activeElement===el));
 });

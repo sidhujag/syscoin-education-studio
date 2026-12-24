@@ -220,6 +220,69 @@ class UnifiedExperience(TestCase):
             found=attention.observations(db,self.agent,["studio_chat"],query="Juniper",limit=12)
             self.assertTrue(any(DM in i["body"].get("text","") for i in found))
 
+    def test_bounded_pending_inbox_matches_all_scoped_sources(self):
+        from studio import agent_mailbox,agent_store
+        self.seed_shared()
+        self.seed_callback()
+        self.seed_mail(reply=True,second_message=False)
+        call,sid=self.seed_call()
+        call.settle({"seconds":3},final=True)
+        call.end_observer(sid,closed=True)
+        meeting=self.live.reserve("Meet")
+        meeting.dispatch()
+        meeting.settle({"session_id":"inbox-meeting"},final=False)
+        meeting.remember_captions("inbox-meeting",[dict(type="session.input_transcript.delta",
+            event_id="actual-meeting",start_ms=1,end_ms=20,delta="Actual meeting observation.")])
+        meeting.settle({"seconds":2},final=True)
+        with self.agent.store(write=True) as db:
+            scope=agent_messages._scope(db)
+            original=json.loads(db.execute("SELECT payload FROM arrival_observations WHERE payload IS NOT NULL").fetchone()[0])
+            # A durable history much larger than the display page, with
+            # reverse event/time order and ties to exercise the exact merge.
+            for i in range(400):
+                key=10000+i
+                body=dict(original,id=key,at=1800000010+(400-i)//3,
+                          text="Synthetic ordinary source "+str(i))
+                db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+                    (*scope,key,agent_store.encode(body),1800000200+i%2,i%3!=0))
+            db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,1)",
+                ("other-workspace",*scope[1:],20000,agent_store.encode(dict(original,id=20000)),1800000000))
+            db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,1)",(*scope,20001,None,1800000000))
+            policy=agent_mailbox._policy(db)
+            mailbox=agent_mailbox._mailbox(policy)
+            body=json.loads(db.execute("SELECT payload FROM personal_mail_observations").fetchone()[0])
+            db.execute("INSERT INTO personal_mail_observations(mailbox,source,generation,payload,stamp,pending) VALUES(?,?,?,?,?,1)",
+                (mailbox,"wrong-generation","old",agent_store.encode(body),"old"))
+            db.execute("INSERT INTO personal_mail_observations(mailbox,source,generation,payload,stamp,pending) VALUES(?,?,?,?,?,1)",
+                (mailbox,"discarded",policy["permission"],None,"discarded"))
+        config=dict(observation_sources=list(attention.SOURCES))
+        def compare():
+            with self.agent.store() as db:
+                whole=sorted(attention._items(db,self.agent,config),key=attention._chronological)
+            expected=[]
+            for item in whole[:20]:
+                if len(agent_store.encode([*expected,item["body"]]).encode())>attention._MAX_BYTES:
+                    break
+                expected.append(item["body"])
+            with patch.object(attention,"_item",wraps=attention._item) as project:
+                result=self.agent.observations()
+            self.assertEqual(result,dict(items=expected,pending=len(whole),more=len(expected)<len(whole)))
+            self.assertLessEqual(project.call_count,20+len(attention.SOURCES))
+            return whole
+        whole=compare()
+        self.assertCountEqual({i["source"] for i in whole},attention.SOURCES)
+        self.assertGreater(len(whole),256)
+        with patch.object(attention,"_item",wraps=attention._item) as project:
+            consumed=self.agent.consume_observations([whole[0]["id"]],retain=False)
+        self.assertEqual(consumed,dict(pending=len(whole)-1,retained=False))
+        self.assertEqual(project.call_count,1)  # Exact requested record only.
+        self.assertEqual(len(compare()),consumed["pending"])
+        self.agent.mailbox.stop()
+        remaining=compare()
+        self.assertFalse(any(i["source"]=="personal_mail" for i in remaining))
+        self.agent.pause()
+        self.assertEqual(compare(),[])
+
     def test_iteration_many_received_fragments_and_core_note_across_wakes(self):
         from studio import agent_memory,agent_local,agent_recall
         call,sid=self.seed_call()

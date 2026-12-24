@@ -37,6 +37,7 @@ class Context(TestCase):
         self.grant.media=None
         self.grant.worker_media=True
         self.grant.context_access=MethodType(agent_live.Grant.context_access,self.grant)
+        self.grant.context_fresh=MethodType(agent_live.Grant.context_fresh,self.grant)
         event=self.f.dm("Exact private source for native call.")
         agent_messages.catch_up(self.agent,self.f.team.exchange)
         with self.agent.store() as db:
@@ -81,6 +82,131 @@ class Context(TestCase):
         self.assertIn("corrected or withdrawn",str(sent[previous:]))
         self.assertNotIn("A new exact private source.",str(sent[previous:]))
         self.assertEqual(relay.context_seen[item["id"]],"withdrawn")
+
+    def test_slow_signed_replay_keeps_one_context_read_until_authorized_send(self):
+        import asyncio
+        import time
+        from types import MethodType
+        from unittest.mock import AsyncMock
+        from studio import agent_live_sdk
+        self.f.dm("A live update despite network latency.")
+        self.grant.media=None
+        self.grant.worker_media=True
+        self.grant.context_access=MethodType(agent_live.Grant.context_access,self.grant)
+        self.grant.context_fresh=MethodType(agent_live.Grant.context_fresh,self.grant)
+        calls=[]
+        def observer():
+            calls.append("observer")
+            time.sleep(.08)
+            return True
+        self.grant.observer_current=observer
+        self.grant.live_context=lambda query,seen:agent_call_memory.live_context(self.grant,query,seen)
+        def signed(request):
+            calls.append(request["action"])
+            time.sleep(.08)
+            return self.f.team.exchange(request)
+        async def scenario():
+            provider=SimpleNamespace(send=AsyncMock())
+            relay=agent_live_sdk._Relay(self.grant,provider,None,set(),"fixture",worker=object())
+            # Four ordinary checks take more than either optional wait.
+            for _ in range(2):
+                with self.assertRaises(TimeoutError):
+                    async with asyncio.timeout(.10):
+                        await relay.refresh_context()
+                self.assertFalse(relay.context_seen)
+                provider.send.assert_not_awaited()
+            # The same in-flight scratch read continues, not a third replay.
+            await relay.refresh_context()
+            self.assertEqual(calls,["observer","events","events","observer","events"])
+            frames=[call.args[0] for call in provider.send.await_args_list]
+            self.assertTrue(frames)
+            self.assertTrue(all(frame["type"]=="session.thinking.append" for frame in frames))
+            joined="".join(frame["content"] for frame in frames)
+            self.assertEqual(joined.count("A live update despite network latency."),1)
+            self.assertEqual(len({frame["event_id"] for frame in frames}),len(frames))
+            self.assertIsNone(relay._context_read)
+            self.assertTrue(relay.context_seen)
+            await relay.abort()
+        with patch.object(agent_arrival,"https",return_value=signed):
+            asyncio.run(scenario())
+
+    def test_fresh_signed_group_body_cannot_cross_delayed_final_observer(self):
+        import asyncio
+        from types import MethodType
+        from unittest.mock import AsyncMock
+        from studio import agent_live_sdk
+        room=self.f.room()
+        self.f.post(room,"Workshop source before final observer.")
+        self.grant.media=None
+        self.grant.worker_media=True
+        self.grant.context_access=MethodType(agent_live.Grant.context_access,self.grant)
+        self.grant.context_fresh=MethodType(agent_live.Grant.context_fresh,self.grant)
+        checks=[]
+        def observer():
+            checks.append(1)
+            if len(checks)==2:
+                self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+            return True
+        self.grant.observer_current=observer
+        self.grant.live_context=lambda query,seen:agent_call_memory.live_context(self.grant,query,seen)
+        async def scenario():
+            provider=SimpleNamespace(send=AsyncMock())
+            relay=agent_live_sdk._Relay(self.grant,provider,None,set(),"fixture",worker=object())
+            await relay.refresh_context()
+            self.assertEqual(len(checks),2)
+            provider.send.assert_not_awaited()
+            self.assertEqual(relay.context_seen,{})
+            self.f.dm("A newly authorized owner source.")
+            await relay.refresh_context()
+            output="".join(call.args[0]["content"] for call in provider.send.await_args_list)
+            self.assertIn("A newly authorized owner source.",output)
+            self.assertNotIn("Workshop source before final observer.",output)
+        asyncio.run(scenario())
+
+    def test_reused_signed_group_body_cannot_cross_later_removal(self):
+        import asyncio
+        import threading
+        from types import MethodType
+        from unittest.mock import AsyncMock
+        from studio import agent_live_sdk
+        room=self.f.room()
+        self.f.post(room,"Workshop source before removal.")
+        self.grant.media=None
+        self.grant.worker_media=True
+        self.grant.context_access=MethodType(agent_live.Grant.context_access,self.grant)
+        self.grant.context_fresh=MethodType(agent_live.Grant.context_fresh,self.grant)
+        completed=threading.Event()
+        release=threading.Event()
+        def read(query,seen):
+            result=agent_call_memory.live_context(self.grant,query,seen)
+            self.assertIn("Workshop source before removal.",result)
+            completed.set()
+            release.wait(2)
+            return result
+        self.grant.live_context=read
+        async def scenario():
+            provider=SimpleNamespace(send=AsyncMock())
+            relay=agent_live_sdk._Relay(self.grant,provider,None,set(),"fixture",worker=object())
+            try:
+                with self.assertRaises(TimeoutError):
+                    async with asyncio.timeout(.05):
+                        await relay.refresh_context()
+                self.assertTrue(await asyncio.to_thread(completed.wait,2))
+                self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+                release.set()
+                await relay.refresh_context()
+                provider.send.assert_not_awaited()
+                self.assertEqual(relay.context_seen,{})
+                self.assertIsNone(relay._context_read)
+                self.grant.live_context=lambda query,seen:agent_call_memory.live_context(self.grant,query,seen)
+                self.f.dm("A newly authorized owner source.")
+                await relay.refresh_context()
+                output="".join(call.args[0]["content"] for call in provider.send.await_args_list)
+                self.assertIn("A newly authorized owner source.",output)
+                self.assertNotIn("Workshop source before removal.",output)
+            finally:
+                release.set()
+        asyncio.run(scenario())
 
     def test_signed_current_group_context_and_authority(self):
         room=self.f.room()
@@ -364,6 +490,7 @@ class WorkerLocalTool(IsolatedAsyncioTestCase):
         class Socket:
             async def send(self,event): sent.append(event)
         grant=SimpleNamespace(context="private",current=lambda:True,live_context=context,
+                              context_fresh=lambda pins:True,
                               context_access=lambda sources,*,pins=None:sources=={"studio_chat"})
         relay=agent_live_sdk._Relay(grant,Socket(),None,set(),"s1",worker=object())
         refresh=asyncio.create_task(relay.refresh_context())
@@ -376,7 +503,76 @@ class WorkerLocalTool(IsolatedAsyncioTestCase):
         self.assertEqual(relay.context_seen,{})
         self.assertEqual(sent,[])
         await relay.refresh_context()
+        self.assertEqual(len(calls),1)
         self.assertEqual(relay.context_seen,{source:"stamp"})
         self.assertEqual([item["type"] for item in sent],["session.thinking.append"])
         await relay.refresh_context()
         self.assertEqual(len(sent),1)
+
+    async def test_reused_local_context_needs_no_signed_source_reopen(self):
+        import asyncio
+        import threading
+        from unittest.mock import AsyncMock,Mock
+        from studio import agent_live_sdk
+        entered=threading.Event()
+        release=threading.Event()
+        def read(query,seen):
+            entered.set()
+            release.wait(2)
+            seen["personal_mail:1:opaque"]="stamp"
+            return "Ordinary actor-local mail."
+        grant=SimpleNamespace(context="private",current=lambda:True,live_context=read,
+                              context_fresh=Mock(side_effect=AssertionError("No Studio call for local mail.")),
+                              context_access=lambda sources,*,pins=None:sources=={"personal_mail"})
+        provider=SimpleNamespace(send=AsyncMock())
+        relay=agent_live_sdk._Relay(grant,provider,None,set(),"local",worker=object())
+        try:
+            refresh=asyncio.create_task(relay.refresh_context())
+            self.assertTrue(await asyncio.to_thread(entered.wait,1))
+            with self.assertRaises(TimeoutError):
+                async with asyncio.timeout(0):
+                    await refresh
+            release.set()
+            await relay.refresh_context()
+            grant.context_fresh.assert_not_called()
+            self.assertIn("Ordinary actor-local mail.",str(provider.send.await_args_list))
+        finally:
+            release.set()
+
+    async def test_abandoned_context_read_cannot_send_after_call_closes(self):
+        import asyncio
+        import threading
+        from studio import agent_live_sdk
+        entered=threading.Event()
+        release=threading.Event()
+        completed=threading.Event()
+        calls=[]
+        sent=[]
+        def read(query,seen):
+            calls.append(1)
+            entered.set()
+            release.wait(2)
+            seen["studio_chat:1:opaque"]="stamp"
+            completed.set()
+            return "Never expose this late result."
+        class Socket:
+            async def send(self,event): sent.append(event)
+            async def __aiter__(self):
+                if False:
+                    yield
+        grant=SimpleNamespace(context="private",current=lambda:True,live_context=read,
+                              context_access=lambda sources,*,pins=None:True)
+        relay=agent_live_sdk._Relay(grant,Socket(),None,set(),"close",worker=object())
+        refresh=asyncio.create_task(relay.refresh_context())
+        self.assertTrue(await asyncio.to_thread(entered.wait,1))
+        with self.assertRaises(TimeoutError):
+            async with asyncio.timeout(0):
+                await refresh
+        await relay.abort()
+        self.assertIsNone(relay._context_read)
+        release.set()
+        self.assertTrue(await asyncio.to_thread(completed.wait,1))
+        await relay.refresh_context()
+        self.assertEqual(calls,[1])
+        self.assertFalse(relay.context_seen)
+        self.assertEqual(sent,[dict(type="session.close")])

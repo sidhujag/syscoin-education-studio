@@ -73,6 +73,88 @@ class MixedPrivacy(TestCase):
             self.assertIsNotNone(agent_mailbox.observation(db,self.agent,items["personal_mail"]["source_id"]))
         self.assertFalse(any(x in str(self.f.f.sent) for x in ("Atlas sample Pecan.","Meeting sample Walnut.","Mailbox sample Cedar.")))
 
+    def test_retired_source_of_settled_held_page_does_not_strand_other_observations(self):
+        from studio import agent_iterative
+        from tests.test_agent_hiring import NOW
+        self.populate()
+        route="llama:attention-binding-change"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+            observation_sources=["studio_chat","personal_mail"],observation_wake=True))
+        self.assertEqual(attention.wake(self.agent),"ready")
+        seen=[]
+        def decide(route,prompt,**kw):
+            rows=json.loads(prompt)["local_observations"]
+            seen.append({r["source"] for r in rows})
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=r["id"],retain=True) for r in rows])),(40,12)
+        original=agent_iterative.Iterative._commit
+        def retire(loop,*args,**kwargs):
+            # Genuine local mailbox replacement after the original model has
+            # completed, but before the one-step decision can be committed.
+            self.mail.configure(recipients=[],daily=0,replace=True)
+            return original(loop,*args,**kwargs)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            with patch.object(agent_iterative.Iterative,"_commit",retire):
+                held=self.agent.run()
+            self.assertEqual(held["state"],"held")
+            self.assertEqual(model.call_count,1)
+            self.assertEqual(seen,[{"studio_chat","personal_mail"}])
+            with self.f.f.db() as db:
+                event=org_store.event(db,NOW,"owner","message","New note","Unrelated current chat.",peer="coordinator",notify=True)
+            self.assertEqual(agent_messages.catch_up(self.agent,self.f.f.send),"caught_up")
+            self.assertIn(event,[r["id"] for r in agent_messages.observations(self.agent)["items"]])
+            self.assertEqual(attention.wake(self.agent),"ready")
+            self.assertEqual(attention.wake(self.agent),"idle")
+            self.assertEqual(self.agent.run()["state"],"completed")
+            self.assertEqual(attention.wake(self.agent),"idle")
+            self.assertEqual(model.call_count,2)
+            self.assertEqual(seen,[{"studio_chat","personal_mail"},{"studio_chat"}])
+            self.assertEqual(self.agent.run(goal=held["goal"])["state"],"held")
+            self.assertEqual(model.call_count,2)
+        self.assertFalse(self.sent)
+
+    def test_unknown_receipt_still_blocks_new_attention_after_source_replacement(self):
+        self.populate()
+        route="llama:attention-unknown-binding"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+            observation_sources=["studio_chat","personal_mail"],observation_wake=True))
+        self.assertEqual(attention.wake(self.agent),"ready")
+        with patch.object(agent_models,"complete",side_effect=KeyboardInterrupt) as model:
+            with self.assertRaises(KeyboardInterrupt):
+                self.agent.run()
+            self.mail.configure(recipients=[],daily=0,replace=True)
+            self.assertEqual(attention.wake(self.agent),"idle")
+            self.assertEqual(self.agent.run()["state"],"unknown")
+            self.assertEqual(attention.wake(self.agent),"idle")
+            model.assert_called_once()
+        self.assertEqual(self.agent.inspect()["goals"][0]["state"],"unknown")
+        self.assertFalse(self.sent)
+
+    def test_settled_current_held_page_is_not_bypassed(self):
+        from studio import agent_iterative,agent_local
+        self.populate()
+        route="llama:attention-current-binding"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+            observation_sources=["studio_chat","personal_mail"],observation_wake=True))
+        self.assertEqual(attention.wake(self.agent),"ready")
+        def decide(route,prompt,**kw):
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",consider=[])),(40,12)
+        with patch.object(agent_models,"complete",side_effect=decide) as model, \
+                patch.object(agent_iterative.Iterative,"_commit",side_effect=agent_local._Wait("held","Check the same current scope.")):
+            self.assertEqual(self.agent.run()["state"],"held")
+            self.assertEqual(attention.wake(self.agent),"idle")
+            model.assert_called_once()
+        self.assertFalse(self.sent)
+
     def test_replyable_mail_never_enters_mixed_or_gets_prior_private_context(self):
         event,_=self.populate(replyable=True)
         route="llama:unified-private-test"

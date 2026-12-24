@@ -25,9 +25,7 @@ person = dict(name="Fran", role="Support", region="West", introduction="I can he
 assert agent_arrival.profile(person) == person
 assert client.task_key("peer:27") == ("peer", 27)
 assert client._direct_cursor([dict(source="origin", can_reply=True)])
-msg = dict(sender="owner", kind="message", body="Is anyone checking packaging for our private build?")
-assert client.safe_answer(msg, "I am checking packaging for our private build.")
-assert not client.safe_answer(msg, "I have the private key.")
+assert client.mail_text("See Project #7; ask name@example.test.", 1200)
 """], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=30)
         self.assertEqual(run.returncode, 0, run.stderr)
 
@@ -45,17 +43,10 @@ assert not client.safe_answer(msg, "I have the private key.")
                 (org_peer_dialogue._TECHNICAL, client._TECHNICAL),
                 (org_peer_dialogue.reference_confidential, client.reference_confidential),
                 (org_worklog._KEY, client._KEY), (org_worklog._parse, client.task_key),
-                (org_arrival_context.safe_answer, client.safe_answer),
                 (org_arrival_mail._text, client.mail_text), (org_arrival_mail._direct_cursor, client._direct_cursor)):
             self.assertIs(server, shared)
 
-    def test_an_owner_context_does_not_open_other_scopes(self):
-        msg = dict(sender="owner", kind="message", body="Review token metadata for our private build.")
-        self.assertTrue(client.safe_answer(msg, "I checked the token metadata.", history=True))
-        self.assertFalse(client.safe_answer(msg, "My private notes contain the answer."))
-        self.assertFalse(client.safe_answer(msg, "See Project #6."))
-        self.assertFalse(client.safe_answer(msg, "The verification code is 123456.", history=True))
-        self.assertFalse(client.safe_answer(dict(msg, kind="group"), "I checked the token metadata.", history=True))
+    def test_shared_validators_reject_invalid_authority_and_credential_fields(self):
         self.assertRaises(ValueError, client.task_key, "work:0")
         self.assertRaises(ValueError, client.task_key, "peer:9223372036854775808")
         self.assertRaises(ValueError, client.integer, True, 1, 10, "count")

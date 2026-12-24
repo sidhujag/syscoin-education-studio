@@ -94,7 +94,29 @@ def _private(row):
     return False
 
 
-def _candidate(candidates, ident, at, summary):
+def _local_private(row):
+    """Actor-owned content: withhold verified/explicit secrets, not topics or numbers."""
+    if row.get("extracted_code") or row.get("prompt_injection_suspected"):
+        return True
+    from .agent_recall import _CREDENTIAL
+    for key in ("subject", "snippet", "preview", "from", "from_addr", "text", "extracted_text",
+                "text_body", "body_text", "body_text_clean", "html", "extracted_html", "html_body"):
+        value=row.get(key)
+        if not isinstance(value,str):
+            continue
+        if len(value)>(250_000 if "html" in key else 32768):
+            return True
+        field=_plain(value)
+        if (text_rules.SECRET.search(field) or text_rules.INLINE_SECRET.search(field)
+                or _CREDENTIAL.search(field)
+                or re.search(r"\b(?:am_[a-z0-9_-]{15,}|bi_(?:live|rec)_[a-z0-9_-]{15,})\b",field,re.I)
+                or re.search(r"\b(?:verification|security|login|one[ -]time|recovery|access) code"
+                             r"\s*(?:is|[:=])?\s*[0-9]{4,8}\b",field,re.I)):
+            return True
+    return False
+
+
+def _candidate(candidates, ident, at, summary, *, private=_private):
     """Merge overlapping pages without letting a later copy undo screening."""
     ident = _id(ident)
     if ident in candidates:
@@ -103,7 +125,7 @@ def _candidate(candidates, ident, at, summary):
             raise MailError("Conflicting message times. Try checking this inbox again.")
         if previous is None or previous == summary:
             return
-        if _private(previous) or _private(summary):
+        if private(previous) or private(summary):
             # Conflicting private summaries cannot authorize a calendar link.
             summary = None
     candidates[ident] = (at, summary)
@@ -130,9 +152,9 @@ def _meeting(text):
     return invites.pop() if len(invites) == 1 else ""
 
 
-def _item(ident, at, message, *, sender, text):
+def _item(ident, at, message, *, sender, text, private=_private):
     """Only a short plaintext excerpt. Never interpret HTML or attachments."""
-    if _private(message):
+    if private(message):
         return _hidden(ident, at)
     title = _plain(message.get("subject"))
     text = _plain(text)
@@ -196,9 +218,10 @@ def _received(row, inbox_id):
     return isinstance(armor, dict) and armor.get("status") == "complete" and armor.get("verdict") == "clear"
 
 
-def read(credential, inbox_id, *, since=None, check=None, expected=None, notification_only=False):
+def read(credential, inbox_id, *, since=None, check=None, expected=None, notification_only=False, actor_local=False):
     """Fetch only explicitly received plain text from a verified AgentMail inbox."""
     from . import client_mail_send as org_outbound
+    private=_local_private if actor_local else _private
     since = _since(since)
     owner = identity(credential, inbox_id)
     if expected and owner["handle"].casefold()!=expected.casefold():
@@ -216,7 +239,7 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
             raise MailError("Could not verify the AgentMail message list.")
         for row in data["messages"]:
             if _received(row, inbox_id) and (at := _at(row.get("timestamp"))) >= since:
-                _candidate(candidates, row.get("message_id"), at, row)
+                _candidate(candidates, row.get("message_id"), at, row,private=private)
         token = data.get("next_page_token")
         if token in (None, ""):
             break
@@ -230,7 +253,7 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
         if notification_only:
             items.append(_hidden(ident, at))
             continue
-        if summary is None or _private(summary):
+        if summary is None or private(summary):
             items.append(org_outbound.screen(_hidden(ident, at), summary, owner))
             continue
         if check:
@@ -241,6 +264,6 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
         if message.get("message_id") != ident or _at(message.get("timestamp")) != at:
             raise MailError("The requested AgentMail message could not be confirmed.")
         item = _item(ident, at, message, sender=message.get("from"),
-                     text=message.get("extracted_text") or message.get("text"))
+                     text=message.get("extracted_text") or message.get("text"),private=private)
         items.append(org_outbound.screen(item, message, owner, summary))
     return {**owner, "items": items}

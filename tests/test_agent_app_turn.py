@@ -435,8 +435,7 @@ class AppTurn(TestCase):
     def test_a_status_without_a_native_body_can_answer_an_ordinary_dm(self):
         message = "Please search Knowledge for the agent startup guide. What comes first?"
         for reply in agent_app_turn._OUTCOMES.values():
-            self.assertTrue(client_dialogue.safe_answer(
-                dict(kind="message", sender="owner", body=message), reply, history=True), reply)
+            self.assertEqual(client_dialogue.mail_text(reply,1200),reply)
         self.ask(message)
         self.inputs = [("apps", "search Knowledge"), ("inspect:search", ""),
                        ("call", '{"query":"@guides:startup"}')]

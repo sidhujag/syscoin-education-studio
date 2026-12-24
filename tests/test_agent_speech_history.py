@@ -96,7 +96,7 @@ class Speech(TestCase):
         self.f.group_question()
         agent_arrival_mail.post(self.p.agent, self.f.member, "What about Cypress?", self.p.exchange,
                                 operation="ask", needs_reply=True)
-        self.model.return_value = "I will check.", (3, 2)
+        self.model.return_value = decision("answer", "I will check.")
         for _ in range(2):
             self.worker.wake()
             self.assertNotIn("Rowan Dale", str(self.model.call_args))

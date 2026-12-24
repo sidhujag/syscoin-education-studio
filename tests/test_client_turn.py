@@ -30,6 +30,19 @@ class RelayOnly(TestCase):
             with self.subTest(bad=bad),self.assertRaises(ValueError):
                 client_turn.sanitize(bad,relay,strip=False)
 
+    def test_audio_only_has_exact_audio_and_datachannel(self):
+        relay=client_turn.Relay.read(DATA)
+        start=RAW.index("m=video ")
+        end=RAW.index("m=application ")
+        audio=(RAW[:start]+RAW[end:]).replace("BUNDLE 0 1 2","BUNDLE 0 2")
+        clean,peers=client_turn.sanitize(audio,relay,video=False)
+        self.assertEqual(peers,{("8.8.8.8",50000)})
+        self.assertEqual(client_turn.sanitize(clean,relay,strip=False,video=False),(clean,peers))
+        for bad,expected in ((clean,True),(RAW,False),(clean[:clean.index("m=application ")],False),
+                             (clean.replace("BUNDLE 0 2","BUNDLE 2 0"),False)):
+            with self.assertRaises(ValueError):
+                client_turn.sanitize(bad,relay,video=expected)
+
     def test_missing_or_unsafe_relay_has_no_direct_fallback(self):
         for ip in ("127.0.0.1","10.0.0.1","169.254.0.1","224.0.0.1","relay.example.test","::1"):
             with self.subTest(ip=ip),self.assertRaises(ValueError):

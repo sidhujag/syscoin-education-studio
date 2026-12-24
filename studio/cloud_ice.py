@@ -46,10 +46,10 @@ def _terms(db,service,actor,ticket,relay,session_end,session_scope):
     pin=org_voice_access._grant(db,actor,service.config.deployment)
     funding=org_voice_access.funding(db,actor,service)
     cloud_voice._worker_media(db,actor,service,funding,pin)
-    if not media or not pin or funding!="operator" or not org_voice_access.worker(
+    if not pin or funding!="operator" or not org_voice_access.worker(
             db,actor,service.config.deployment):
         raise ValueError(_ERROR)
-    return digest([service.config.deployment,actor,ticket,pin,client_live.media_id(media),relay.public(),session_end,session_scope])
+    return digest([service.config.deployment,actor,ticket,pin,(client_live.media_id(media) if media else "audio"),relay.public(),session_end,session_scope])
 
 
 def _install(db):
@@ -83,7 +83,7 @@ def _reply(relay,secret,row,workspace):
     # No issuer secret, agent credential or provider data in the reply.
     proof=_proof(secret,row)
     return dict(relay=relay.public(),ice=_ice(relay,secret,row,workspace,"browser"),
-                proof=proof,expires=row["expires"])
+                proof=proof,expires=row["expires"],voice_transport="worker_relay")
 
 
 def _session(session_end,session_scope):

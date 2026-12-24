@@ -1,6 +1,9 @@
 """Official Live SDK over in-memory HTTP and WebSocket transports. No media or network."""
 import asyncio
 from copy import deepcopy
+from contextlib import asynccontextmanager
+from base64 import b64encode
+import time
 from importlib.util import find_spec
 import json
 import os
@@ -9,7 +12,9 @@ from tempfile import TemporaryDirectory
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
 
-from studio import agent_live_sdk as sdk, cloud_live_screen, cloud_voice, org_arrival_mail, org_store as store
+from studio import agent_live_sdk as sdk, cloud_live_screen, cloud_voice, org_arrival_mail, org_store as store,agent_camera
+from studio.agent_store import digest
+from tests.test_live_connection import audio_sdp,TURN_RELAY
 from tests import seeded_roster
 
 if not all(find_spec(m) for m in ("agents","openai","httpx2","websockets")):
@@ -29,7 +34,7 @@ MODEL = "gpt-fixture"
 class Grant:
     api_key = KEY
     model = MODEL
-    ticket = "ticket-local-operator"
+    ticket = "ticket-local-operator-fixture"
     active = True
     context = "private"
     instructions = NOTE
@@ -98,7 +103,7 @@ class Live(TestCase):
                     cls.config[shared] = profile
 
     def setUp(self):
-        self.enterContext(patch.dict(os.environ,{},clear=True))
+        self.enterContext(patch.dict(os.environ,{"ANAM_TURN":json.dumps(TURN_RELAY)},clear=True))
         self.enterContext(patch("socket.socket.connect",side_effect=AssertionError("No real provider.")))
         self.enterContext(patch("socket.getaddrinfo",side_effect=AssertionError("No DNS.")))
         self.enterContext(patch.object(openai,"DefaultHttpxClient",side_effect=lambda **kw:
@@ -106,6 +111,8 @@ class Live(TestCase):
         self.enterContext(patch("openai.lib._websocket._WebSocketConnect", self.connect))
         self.grant = Grant()
         self.posts, self.commands, self.urls, self.out, self.errors = [], [], [], [], []
+        self.browser=[]
+        self.browser_pcm=[]
         self.addCleanup(self.assertEqual,self.errors,[])
         self.fail_open = self.decline = self.reject_hint = False
         self.sid = SESSION
@@ -114,6 +121,18 @@ class Live(TestCase):
         self.profile = {"id":SESSION,"model":cloud_voice.MODEL,"instructions":"Never send echoed config"}
         self.server_event = event("session.started",session=self.profile)
         self.terminal = event("session.closed",reason="remote_hangup",session=self.profile,usage={"seconds":9})
+        @asynccontextmanager
+        async def peer(offer,*,transport,camera=False):
+            self.assertIsNotNone(transport)
+            self.assertFalse(camera)
+            class Peer:
+                async def send(peer,event): self.browser.append(event)
+                async def output_pcm(peer,pcm,*,start_ms=None): self.browser_pcm.append(pcm)
+                async def run(peer,live,relay):
+                    await relay.pump(lambda: asyncio.sleep(3600))
+            yield Peer(),audio_sdp(screen="m=video " in offer,answer=True)
+        self.enterContext(patch.object(agent_camera,"answer",peer))
+        self.enterContext(patch.object(sdk.client_live,"sdk",side_effect=AssertionError("No browser-provider create")))
 
     def http(self,request):
         try:
@@ -140,8 +159,8 @@ class Live(TestCase):
             headers = {k.lower():v for k,v in kwargs["additional_headers"].items()}
             self.assertEqual(headers["authorization"],"Bearer "+self.grant.api_key)
             if self.grant.context=="private":
-                self.assertEqual(self.grant.receipts,[({"session_id":SESSION},False)])
-                self.assertIn("/"+SESSION+"/attach",url)
+                self.assertEqual(getattr(self.grant,"receipts",[]),[])
+                self.assertNotIn("/attach",url)
         except Exception as exc:
             self.errors.append(repr(exc))
             raise
@@ -162,6 +181,8 @@ class Live(TestCase):
         command = json.loads(data)
         self.commands.append(command)
         if command["type"]=="session.start":
+            if self.fail_open:
+                raise TimeoutError("Lost primary session.start")
             self.ws.put_nowait(self.server_event)
         elif command["type"]=="session.close":
             self.ws.put_nowait(self.terminal)
@@ -177,7 +198,13 @@ class Live(TestCase):
         config = deepcopy(self.config[meet])
         if meet:
             return dict(type="session.start",session=config)
-        return dict(type="private",session=config,sdp=AUDIO+VIDEO+DATA)
+        expiry=int(time.time())+120
+        turn=dict(ticket=self.grant.ticket,relay=TURN_RELAY,expires=expiry,
+                  ice=dict(urls=TURN_RELAY["urls"],username=f"{expiry}:studio:"+"a"*32,
+                           credential=b64encode(bytes(20)).decode()))
+        packet=dict(type="private",session=config,sdp=audio_sdp(screen=True),turn=turn)
+        self.grant._record=dict(content=digest(packet))
+        return packet
 
     def exercise(self,first,*,emit=None,worker=None):
         self.inbox.put_nowait(first)
@@ -200,22 +227,25 @@ class Live(TestCase):
         self.assertNotIn(NOTE,str(self.out))
         self.assertNotIn("Never send echoed config",str(self.out))
 
-    def test_direct_observer_local_captions_without_media_or_shared_transcript(self):
+    def test_primary_pcm_local_captions_and_usage_without_private_browser_payload(self):
         async def forward(data):
             await self.studio(data)
             if data["type"]=="private":
                 self.ws.put_nowait(event("session.input_transcript.delta",start_ms=1,end_ms=30,delta="local spoken input"))
                 self.ws.put_nowait(event("session.input_transcript.delta",start_ms=0,end_ms=0,delta="context only"))
                 self.ws.put_nowait(event("session.output_transcript.delta",start_ms=40,end_ms=80,delta="local output"))
+                self.ws.put_nowait(event("session.output_audio.delta",delta="AQI="))
                 self.ws.put_nowait(self.terminal)
         self.exercise(self.packet(),emit=forward)
         self.assertEqual(self.grant.observer,(SESSION,"closed"))
         self.assertEqual([r["delta"] for r in self.grant.observations],["local spoken input","local output"])
         self.assertEqual(self.grant.observations[1]["type"],sdk.client_live.OUTPUT_DRAFT)
+        self.assertEqual(self.browser_pcm,[bytes((1,2))])
+        self.assertFalse(any("delta" in r for r in self.browser))
         self.assertEqual([r["type"] for r in self.out],["private"])
-        self.assertEqual((len(self.posts),len(self.urls)),(1,1))
+        self.assertEqual((len(self.posts),len(self.urls)),(0,1))
 
-    def test_direct_observer_terminal_after_revocation_withholds(self):
+    def test_primary_terminal_after_revocation_withholds(self):
         async def forward(data):
             await self.studio(data)
             if data["type"]=="private":
@@ -225,114 +255,56 @@ class Live(TestCase):
         self.assertEqual(self.grant.observer,(SESSION,"unknown"))
         self.assertEqual(self.grant.receipts[-1],({"seconds":9},True))
 
-    def test_private_uses_one_official_post_and_hidden_sideband(self):
+    def test_private_uses_one_official_worker_pcm_stream(self):
         self.exercise(self.packet())
         self.assertEqual(self.grant.charges,1)
-        body, = self.posts
-        profile = body["session"]
+        start,*rest=self.commands
+        self.assertEqual(start["type"],"session.start")
+        profile=start["session"]
         self.assertNotIn(NOTE,str(profile))
-        self.assertNotIn(KEY,str(body))
+        self.assertNotIn(KEY,str(start))
         self.assertEqual(profile["model"],cloud_voice.MODEL)
         self.assertEqual(profile["delegation"]["responses"]["model"],MODEL)
-        self.assertEqual(profile["store"],False)
-        self.assertEqual(body["transport"],dict(type="webrtc",sdp=AUDIO+VIDEO+DATA))
-        selector = profile["client"]["data_channel"]["allowed_server_events"]
-        names = {e["type"] for e in selector}
-        self.assertTrue({"session.started","session.closed","session.thinking.appended"}<=names)
-        self.assertNotIn("error",names)
-        self.assertEqual(set(ThinkingAppendedEvent.model_fields),
-                         {"type","event_id","client_event_id","start_ms","end_ms"})
+        self.assertFalse(profile["store"])
+        self.assertEqual(profile["audio"]["format"],dict(type="audio/pcm",rate=24000))
+        self.assertNotIn("client",profile)
+        self.assertEqual(set(ThinkingAppendedEvent.model_fields),{"type","event_id","client_event_id","start_ms","end_ms"})
         self.assertEqual(len(self.urls),1)
-        hint, = self.commands
-        self.assertEqual(hint["type"],"session.thinking.append")
-        self.assertTrue(hint["event_id"].startswith("hint-"))
-        self.assertTrue(self.ws.empty())
-        self.assertIn(NOTE,hint["content"])
-        self.assertEqual(self.out,[dict(type="private",id=SESSION,sdp=AUDIO+VIDEO.replace("sendonly","recvonly")+DATA)])
+        hints=[c for c in rest if c["type"]=="session.thinking.append"]
+        self.assertEqual(len(hints),1)
+        self.assertIn(NOTE,hints[0]["content"])
+        self.assertNotIn(NOTE,str(self.browser)+str(self.out))
+        self.assertEqual(self.out,[dict(type="private",id=SESSION,sdp=audio_sdp(screen=True,answer=True),voice_transport="worker_relay")])
 
-    def test_failed_required_sideband_never_recreates_or_returns_private_content(self):
-        self.reject_hint = True
-        self.exercise(self.packet())
-        self.assertEqual((len(self.posts),len(self.urls),len(self.commands)),(1,1,0))
-        self.assertEqual(self.out[0],dict(type="error",status="unknown"))
-        self.assertEqual(self.grant.observer,(SESSION,"unknown"))
-
-    def test_cold_owner_worker_reaches_sdk_sideband_after_signed_echo_check(self):
-        from tests.test_agent_live_recall import LESSON, Recall
-        personalize, sideband = sdk._append_context, sdk._sideband
-        bridge = Recall()
-        self.addCleanup(bridge.doCleanups)
-        bridge.setUp()
-        bridge.call.ctx.side_effect = personalize
-        self.enterContext(patch.object(sdk,"_sideband",sideband))
-        bridge.call.on_answer=lambda data:self.ws.put_nowait(event("session.closed",reason="remote_hangup",
-            session=dict(id=data["id"],model=cloud_voice.MODEL),usage={"seconds":2}))
-        async def connect(url,**options):
-            self.urls.append(url)
-            return self
-        with patch("openai.lib._websocket._WebSocketConnect",connect):
-            event_id = bridge.teach()
-            bridge.ask("What next for the compiler?")
-            bridge.start()
-        self.assertEqual(bridge.requests(),[])
-        self.assertEqual(bridge.f.agent.reflections("compiler")[0]["events"],[event_id])
-        url, = self.urls
-        self.assertIn("/session_7/attach",url)
-        self.assertEqual({item["type"] for item in self.commands},{"session.thinking.append"})
-        hints="".join(item["content"] for item in self.commands)
-        self.assertIn(bridge.call.secret,hints)
-        self.assertNotIn(LESSON,hints)
-        self.assertTrue(self.ws.empty())
-
-    def test_sideband_waits_for_all_exact_acks_and_ignores_unrelated_and_duplicate(self):
-        self.grant.instructions = "Olivine." * 80
+    def test_private_context_ack_order_and_duplicate_on_primary_stream(self):
+        self.grant.instructions="Olivine."+("Cherry. "*90)
         async def send(data):
-            command = json.loads(data)
+            command=json.loads(data)
             self.commands.append(command)
-            if len(self.commands)==2:
-                first, second = [cmd["event_id"] for cmd in self.commands]
+            if command["type"]=="session.start":
+                self.ws.put_nowait(self.server_event)
+            hints=[c for c in self.commands if c["type"]=="session.thinking.append"]
+            if len(hints)==2 and command["type"]=="session.thinking.append":
+                first,second=[c["event_id"] for c in hints]
                 for key in ("different-command",second,second,first):
-                    self.ws.put_nowait(event("session.thinking.appended",client_event_id=key,
-                                             start_ms=1,end_ms=1))
+                    self.ws.put_nowait(event("session.thinking.appended",client_event_id=key,start_ms=1,end_ms=1))
         with patch.object(self,"send",send):
             self.exercise(self.packet())
-        self.assertEqual(len({c["event_id"] for c in self.commands}),2)
-        self.assertTrue(self.ws.empty())
+        self.assertEqual(len({c["event_id"] for c in self.commands if c["type"]=="session.thinking.append"}),2)
         self.assertEqual(self.out[0]["type"],"private")
 
-    def test_sideband_error_echo_is_neither_retried_nor_exposed(self):
-        self.ws.put_nowait(event("error",error=dict(message=NOTE, type="invalid_request_error")))
+    def test_lost_primary_paid_start_is_not_retried_or_released(self):
+        self.fail_open=True
         self.exercise(self.packet())
-        self.assertEqual((len(self.posts),len(self.urls),len(self.commands)),(1,1,1))
-        self.assertEqual(self.out[0]["type"],"private")
-
-    def test_missing_ack_does_not_trigger_resend_or_lose_the_audio_answer(self):
-        async def send(data):
-            self.commands.append(json.loads(data))
-        with patch.object(self,"send",send):
-            self.exercise(self.packet())
-        self.assertEqual((len(self.posts),len(self.urls),len(self.commands)),(1,1,1))
-        self.assertEqual(self.out[0]["type"],"private")
-
-    def test_lost_paid_post_is_not_retried_or_released(self):
-        self.fail_open = True
-        self.exercise(self.packet())
-        self.assertEqual((len(self.posts),len(self.urls),len(self.grant.receipts)),(1,0,0))
+        self.assertEqual((len(self.posts),len(self.urls),len(self.grant.receipts)),(0,1,0))
         self.assertEqual(self.out,[dict(type="error",status="unknown")])
 
-    def test_malformed_non_string_id_keeps_one_unknown_dispatch(self):
-        self.sid = 9
+    def test_primary_rate_limit_error_has_no_second_account_or_false_refusal(self):
+        self.ws.put_nowait(event("error",error=dict(code="rate_limit_exceeded",message=KEY)))
         self.exercise(self.packet())
-        self.assertEqual((len(self.posts),len(self.urls),len(self.grant.receipts)),(1,0,0))
+        self.assertEqual((len(self.posts),len(self.urls)),(0,1))
+        self.assertEqual(getattr(self.grant,"receipts",[]),[])
         self.assertEqual(self.out,[dict(type="error",status="unknown")])
-
-    def test_confirmed_rate_limit_has_no_second_account(self):
-        self.decline = httpx2.Response(429,json={"error":{"code":"rate_limit_exceeded","message":KEY}},
-                                       headers={"Retry-After":"55"})
-        self.exercise(self.packet())
-        self.assertEqual((len(self.posts),len(self.urls),self.grant.pauses),(1,0,[55]))
-        self.assertEqual(self.grant.receipts,[({"refused":True},True)])
-        self.assertEqual(self.out,[dict(type="error",status="refused")])
 
     def test_meet_start_audio_and_terminal_receipt(self):
         async def emit(msg):
@@ -371,6 +343,7 @@ class Live(TestCase):
             with self.subTest(vector=i):
                 packet = self.packet()
                 change(packet)
+                self.grant._record=dict(content=digest(packet))
                 self.exercise(packet)
                 self.assertEqual(self.out[-1],dict(type="error",status="refused"))
         with patch.dict(os.environ,OPENAI_CUSTOM_HEADERS="not allowed"):
@@ -383,7 +356,8 @@ class Live(TestCase):
             raise ValueError(KEY)
         self.grant.dispatch = stop
         self.exercise(self.packet())
-        self.assertFalse(self.posts or self.urls)
+        self.assertFalse(self.posts)
+        self.assertFalse(any(c["type"]=="session.start" for c in self.commands))
         self.assertEqual(self.out,[dict(type="error",status="refused")])
 
     def test_private_after_post_withdrawal_drops_hint_and_answer_only(self):
@@ -395,7 +369,7 @@ class Live(TestCase):
         # The paid provider session already exists. Its own sideband can close
         # it without transmitting any private hints or returning browser SDP.
         self.assertEqual(len(self.urls),1)
-        self.assertEqual([cmd["type"] for cmd in self.commands],["session.close"])
+        self.assertEqual([cmd["type"] for cmd in self.commands],["session.start","session.close"])
         self.assertEqual(self.grant.receipts,[({"session_id":SESSION},False),({"seconds":9},True)])
         self.assertEqual(self.grant.observer,(SESSION,"unknown"))
         self.assertEqual(self.out,[dict(type="error",status="unknown")])
@@ -404,16 +378,8 @@ class Live(TestCase):
         self.grant.instructions = ""
         self.exercise(self.packet())
         self.assertEqual(self.out[0]["type"],"private")
-        self.assertEqual((len(self.posts),len(self.urls)),(1,1))
+        self.assertEqual((len(self.posts),len(self.urls)),(0,1))
         self.assertEqual(self.grant.observer,(SESSION,"closed"))
-
-    def test_rate_limit_with_usage_does_not_clear_the_hold(self):
-        self.decline = httpx2.Response(429,json={"error":{"message":KEY},"usage":{"input_tokens":1}},
-                                       headers={"Retry-After":"55"})
-        self.exercise(self.packet())
-        self.assertEqual((len(self.posts),len(self.urls),self.grant.pauses),(1,0,[55]))
-        self.assertEqual(self.grant.receipts,[])
-        self.assertEqual(self.out,[dict(type="error",status="unknown")])
 
     def test_meet_rejects_initial_history_and_private_channel_tools(self):
         for i,change in enumerate((
@@ -433,7 +399,7 @@ class Live(TestCase):
         self.server_event = OSError(KEY)
         self.exercise(self.packet(True))
         self.assertEqual((len(self.commands),len(self.urls),self.grant.charges),(1,1,1))
-        self.assertEqual(self.grant.receipts,[])
+        self.assertEqual(getattr(self.grant,"receipts",[]),[])
         self.assertEqual(self.out,[dict(type="error",status="unknown")])
 
     def test_meet_early_rate_limit_is_unknown_without_receipt(self):
@@ -526,25 +492,6 @@ class Live(TestCase):
         self.exercise(self.packet(True),emit=emit)
         self.assertEqual([d["type"] for d in self.commands],["session.start","session.close"])
         self.assertEqual(self.grant.receipts[-1],({"seconds":9},True))
-
-    def test_rate_limit_headers_before_a_lost_body_preserve_cooldown_and_uncertainty(self):
-        class Lost(httpx2.SyncByteStream):
-            def __iter__(inner):
-                self.assertEqual(self.grant.pauses,[55])
-                yield b'{"error":'
-                raise httpx2.ReadTimeout("Interrupted response")
-        self.decline = httpx2.Response(429,headers={"Retry-After":"55"},stream=Lost())
-        self.exercise(self.packet())
-        self.assertEqual((len(self.posts),len(self.urls),self.grant.pauses),(1,0,[55]))
-        self.assertEqual(self.grant.receipts,[])
-        self.assertEqual(self.out,[dict(type="error",status="unknown")])
-
-    def test_rate_limit_headers_without_a_body_do_not_imply_no_charge(self):
-        self.decline = httpx2.Response(429,headers={"Retry-After":"55"},content=b"")
-        self.exercise(self.packet())
-        self.assertEqual((len(self.posts),len(self.urls),self.grant.pauses),(1,0,[55]))
-        self.assertEqual(self.grant.receipts,[])
-        self.assertEqual(self.out,[dict(type="error",status="unknown")])
 
     def test_meet_withdrawal_while_paid_handshake_settles_without_admission(self):
         def stop(usage,*,final):
@@ -650,8 +597,9 @@ class Live(TestCase):
         worker = Placements()
         self.addCleanup(worker.doCleanups)
         worker.setUp()
+        self.enterContext(patch.dict(os.environ,ANAM_TURN=json.dumps(TURN_RELAY)))
         start = self.packet()
-        self.grant = worker.reserve(content=agent_store.digest(start))
+        self.grant = worker.reserve(ticket=start["turn"]["ticket"],content=agent_store.digest(start))
         self.fail_open = True
         for _ in range(2):
             self.exercise(start,worker=worker)
@@ -659,4 +607,4 @@ class Live(TestCase):
             run, = worker.rows("agent_model_runs")
             self.assertEqual(call["state"],"unknown")
             self.assertEqual((run["state"],run["cost"],run["dispatches"]),("unknown",None,1))
-        self.assertEqual(len(self.posts),1)
+        self.assertEqual(len([c for c in self.commands if c["type"]=="session.start"]),1)

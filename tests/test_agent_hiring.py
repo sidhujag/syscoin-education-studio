@@ -181,7 +181,7 @@ class Hiring(TestCase):
         agent_arrival_mail.post(self.agent, member, "Which build passed?", self.send, operation="chat",
                                 needs_reply=True)
         self.agent.pause()
-        with patch.object(agent_models, "complete", return_value=("Build 17 passed.", (8, 2))) as model:
+        with patch.object(agent_models, "complete", return_value=(json.dumps(dict(action="answer", text="Build 17 passed.")), (8, 2))) as model:
             self.assertEqual(self.sweep(cfg), ["completed"])
             self.assertEqual(self.sweep(cfg), ["idle"])
             model.assert_called_once()

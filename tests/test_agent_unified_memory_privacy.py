@@ -1,0 +1,120 @@
+"""Independent, offline mixed-source authority regressions using real adapters."""
+import json
+from unittest import TestCase
+from unittest.mock import patch
+from studio import agent_messages,agent_observation_turn as attention,agent_store,agent_call_memory,agent_inference,agent_models
+from studio import org_store,agent_mailbox,client_agentmail
+from tests import test_agent_mailbox as fixture
+
+
+class MixedPrivacy(TestCase):
+    def setUp(self):
+        self.mail=fixture.Mailbox()
+        self.mail.setUp()
+        self.addCleanup(self.mail.doCleanups)
+        self.f,self.agent,self.sent=self.mail.f,self.mail.agent,self.mail.sent
+
+    def populate(self,replyable=False):
+        # Mail's native rowid=1, as is the first call caption rowid. Their
+        # source-attributed identities must not be conflated across adapters.
+        self.mail.configure(recipients=[],daily=1 if replyable else 0,reply_inbound=replyable)
+        self.f.now+=1
+        self.mail.native=dict(inbox_id=fixture.INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
+                         labels=["received"],to=[fixture.INBOX],subject="Build question",text="Mailbox sample Cedar.",
+                         authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":fixture.CONTACT})
+        self.assertEqual(self.agent.mailbox.poll(),"observed")
+        call_texts=[("Studio call","Atlas sample Pecan."),("Meet","Meeting sample Walnut.")]
+        grants=[]
+        for n,(channel,body) in enumerate(call_texts):
+            self.f.now+=1
+            grant=self.f.reserve(channel)
+            sid=f"local-caption-{n}"
+            grant.dispatch()
+            grant.settle({"session_id":sid},final=False)
+            if channel=="Studio call":
+                grant.begin_observer(sid)
+            grant.remember_captions(sid,[dict(type="session.input_transcript.delta",event_id="same",
+                start_ms=0,end_ms=1,delta=body)])
+            grant.settle({"seconds":1},final=True)
+            if channel=="Studio call":
+                grant.end_observer(sid,closed=True)
+            grants.append(grant)
+        # In-process signed Studio source received later but created earlier.
+        with self.f.f.db() as db:
+            event=org_store.event(db,self.f.now-3,"owner","message","Chat note","Studio chat Spruce.",peer="coordinator",notify=True)
+        self.assertEqual(agent_messages.catch_up(self.agent,self.f.f.send),"caught_up")
+        return event,grants
+
+    def test_mixed_pin_colliding_ids_and_source_specific_revocation(self):
+        event,grants=self.populate()
+        config=dict(observation_sources=["personal_mail","meet_calls","studio_chat","studio_calls"])
+        with self.agent.store(write=True) as db:
+            pages=list(attention._pages(db,self.agent,config))
+            mixed=next(p for p in pages if p["source"]=="mixed")
+            items={i["source"]:i for i in mixed["items"]}
+            self.assertEqual(set(items),set(config["observation_sources"]))
+            self.assertEqual(items["personal_mail"]["source_id"],items["studio_calls"]["source_id"])
+            self.assertEqual(len({i["id"] for i in mixed["items"]}),4)
+            self.assertTrue(all(i["body"]["id"]==i["id"] and i["body"]["source"]==i["source"] and "audience" in i["body"] for i in mixed["items"]))
+            ats=[i["body"]["at"] for i in mixed["items"]]
+            self.assertEqual(ats,sorted(ats))
+            pin=attention.pin(mixed)
+            restored=attention.restore(db,self.agent,pin)
+            self.assertEqual(restored,mixed)
+            attention.apply(db,self.agent,pin,[dict(id=i["id"],retain=True) for i in mixed["items"]])
+            original={agent_store.digest(pin):pin}
+            self.assertTrue(attention.origins_current(db,original,retained=True))
+            # Changed physical source cannot remain valid by collision with
+            # identically numbered mail or any other adapter.
+            db.execute("UPDATE agent_private_captions SET body='' WHERE ticket=?",(grants[0].ticket,))
+            self.assertFalse(attention.origins_current(db,original,retained=True))
+            with self.assertRaises(ValueError):
+                attention.restore(db,self.agent,pin)
+            self.assertIsNotNone(agent_mailbox.observation(db,self.agent,items["personal_mail"]["source_id"]))
+        self.assertFalse(any(x in str(self.f.f.sent) for x in ("Atlas sample Pecan.","Meeting sample Walnut.","Mailbox sample Cedar.")))
+
+    def test_replyable_mail_never_enters_mixed_or_gets_prior_private_context(self):
+        event,_=self.populate(replyable=True)
+        route="llama:unified-private-test"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.memory(enabled=True,profile="Sensitive private personality marker.")
+        config=dict(route=route,effort="low",steps=2,budget_micros=0,observation_sources=["studio_chat","personal_mail","studio_calls","meet_calls"],observation_wake=True)
+        self.agent.continuation(config)
+        with self.agent.store() as db:
+            pages=list(attention._pages(db,self.agent,config))
+            mail=next(p for p in pages if p["source"]=="personal_mail")
+            self.assertEqual(len(mail["items"]),1)
+            self.assertTrue(mail["items"][0]["body"]["reply_allowed"])
+            self.assertFalse(any(i["source"]=="personal_mail" for p in pages if p["source"]=="mixed" for i in p["items"]))
+        # Run each pending page in its exact staged context. A reply attempt
+        # is available only on the isolated one-message email page.
+        saw=[]
+        def decide(route,prompt,**kw):
+            data=json.loads(prompt)
+            rows=data["local_observations"]
+            reply=any(r.get("reply_allowed") for r in rows)
+            fields=kw["schema"]["properties"]
+            out=dict(action="answer",text="Local consideration complete.",next="keep",consider=[dict(id=r["id"],retain=True) for r in rows])
+            if reply:
+                self.assertEqual(len(rows),1)
+                for private in ("Studio chat Spruce.","Atlas sample Pecan.","Meeting sample Walnut.","Sensitive private personality marker."):
+                    self.assertNotIn(private,prompt)
+                self.assertIn("mail_reply",fields)
+                out["mail_reply"]=dict(id=rows[0]["id"],text="Approved response only.")
+                saw.append("mail")
+            else:
+                self.assertNotIn("Mailbox sample Cedar.",prompt)
+                self.assertNotIn("mail_reply",fields)
+                saw.append("mixed")
+            return json.dumps(out),(40,12)
+        with patch.object(agent_models,"complete",side_effect=decide):
+            for _ in range(3):
+                if attention.wake(self.agent)!="ready":
+                    break
+                self.assertEqual(self.agent.run()["state"],"completed")
+        self.assertEqual(set(saw),{"mail","mixed"})
+        self.assertFalse(self.sent)
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"accepted")
+        self.assertEqual(self.sent[0]["text"],"Approved response only.")

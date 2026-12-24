@@ -278,6 +278,53 @@ def _pending(db,scope):
         AND member=? AND pending=1""",scope).fetchone()[0] if scope and _has_observations(db) else 0
 
 
+def _amend_observation(db, scope, item):
+    """Keep only authenticated correction receipts, even after local discard."""
+    key=item["id"]
+    forward=item.get("supersedes")
+    backward=item.get("superseded_by")
+    if ((forward is not None and (type(forward) is not int or not 0<forward<key))
+            or (backward is not None and (type(backward) is not int or not key<backward<=_MAX_EVENT))):
+        raise ValueError("Check the exact local correction reference.")
+    installed=db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_amendments'").fetchone()
+    if forward is not None or backward is not None:
+        db.execute("""CREATE TABLE IF NOT EXISTS arrival_observation_amendments(
+            workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL,
+            target INTEGER NOT NULL, replacement INTEGER NOT NULL,
+            sender TEXT NOT NULL, thread TEXT NOT NULL,
+            PRIMARY KEY(workspace,reference,member,target))""")
+        installed=True
+        for target,replacement in ((forward,key),(key,backward)):
+            if target is None or replacement is None:
+                continue
+            signature=(replacement,item["sender"],item["thread"])
+            db.execute("INSERT OR IGNORE INTO arrival_observation_amendments VALUES(?,?,?,?,?,?,?)",
+                       (*scope,target,*signature))
+            old=db.execute("""SELECT replacement,sender,thread FROM arrival_observation_amendments
+                WHERE workspace=? AND reference=? AND member=? AND target=?""",(*scope,target)).fetchone()
+            if tuple(old)!=signature:
+                raise ValueError("The original local correction changed.")
+            row=db.execute("""SELECT payload FROM arrival_observations WHERE workspace=? AND reference=?
+                AND member=? AND event=?""",(*scope,target)).fetchone()
+            if row and row[0] is not None:
+                payload=json.loads(row[0])
+                if (payload.get("sender"),payload.get("thread"))!=signature[1:]:
+                    raise ValueError("The original local correction audience changed.")
+                if not payload.get("superseded"):
+                    payload["superseded_by"]=replacement
+                db.execute("""UPDATE arrival_observations SET payload=? WHERE workspace=? AND reference=?
+                    AND member=? AND event=?""",(agent_store.encode(payload),*scope,target))
+    if installed:
+        row=db.execute("""SELECT replacement,sender,thread FROM arrival_observation_amendments
+            WHERE workspace=? AND reference=? AND member=? AND target=?""",(*scope,key)).fetchone()
+        if row:
+            if (item.get("sender"),item.get("thread"))!=tuple(row)[1:]:
+                raise ValueError("The original local correction audience changed.")
+            if not item.get("superseded"):
+                item=dict(item,superseded_by=row[0])
+    return item
+
+
 def _store_observations(db,scope,items,*,replay=False):
     if not items:
         return
@@ -295,6 +342,7 @@ def _store_observations(db,scope,items,*,replay=False):
             raise ValueError("Check the local event observation.")
         agent_store._check(item)
         coordination(item)
+        item=_amend_observation(db,scope,item)
         prior=db.execute("""SELECT payload,pending FROM arrival_observations WHERE workspace=? AND reference=?
                             AND member=? AND event=?""",(*scope,key)).fetchone()
         if prior:
@@ -314,6 +362,10 @@ def _store_observations(db,scope,items,*,replay=False):
                 merged=dict(old,**item)
                 if "at" in old:
                     merged.update({k:old[k] for k in ("at","name","title")})
+            # A signed opaque marker means the replacement is no longer
+            # visible. Never let an older cached page disclose its identifier.
+            if merged.get("superseded"):
+                merged.pop("superseded_by",None)
             if merged!=old:
                 db.execute("""UPDATE arrival_observations SET payload=? WHERE workspace=? AND reference=?
                     AND member=? AND event=?""",(agent_store.encode(merged),*scope,key))

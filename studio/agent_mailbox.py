@@ -75,7 +75,7 @@ def _mailbox(p):
     return store.digest([p["inbox"],p["address"]])
 
 
-def _observations(db,agent,*,pending=False,event=None):
+def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=False):
     """Exact current local allowance; no Studio connection or model request."""
     try:
         p,_,_=_current(db,agent)
@@ -85,11 +85,14 @@ def _observations(db,agent,*,pending=False,event=None):
     where="mailbox=? AND generation=? AND payload IS NOT NULL"
     if pending:
         where+=" AND pending=1"
+    elif retained:
+        where+=" AND pending=0"
     if event is not None:
         where+=" AND id=?"
         args.append(event)
-    return db.execute("SELECT id,payload,pending FROM personal_mail_observations WHERE "+where+
-                      " ORDER BY id LIMIT 257",args).fetchall()
+    rows=db.execute("SELECT id,payload,pending FROM personal_mail_observations WHERE "+where+
+                      " ORDER BY id"+("" if all_rows else " LIMIT 257"),args)
+    return rows if all_rows else rows.fetchall()
 
 
 def pending(db,agent):
@@ -101,11 +104,13 @@ def observation(db,agent,event):
         return dict(payload=store.encode(dict(json.loads(row["payload"]),id=row["id"])),pending=row["pending"])
 
 
-def consider(db,agent,event,retain):
+def consider(db,agent,event,retain,*,discard_retained=False):
     if row:=observation(db,agent,event):
-        if row["pending"]:
+        if row["pending"] or discard_retained and not retain:
             db.execute("UPDATE personal_mail_observations SET pending=0"+
-                       ("" if retain else ",payload=NULL")+" WHERE id=? AND pending=1",(event,))
+                       ("" if retain else ",payload=NULL")+" WHERE id=?",(event,))
+            if not retain:
+                db.execute("UPDATE personal_mail_replies SET state='held',body=NULL WHERE observation=? AND state IN ('draft','ready')",(event,))
 
 
 def _reply_current(db,agent,reply,*,state):
@@ -139,18 +144,21 @@ def stage_reply(db,actor,request_id,goal,selected):
     _require(config.get("local_attention") and page and page["source"]=="personal_mail"
              and attention.current(db,agent,page,pending=True)
              and len(page["items"])==1 and page["items"][0]["id"]==selected["id"])
-    old=observation(db,agent,selected["id"])
+    item=page["items"][0]
+    _require(item["source"]=="personal_mail" and type(item["source_id"]) is int)
+    native_id=item["source_id"]
+    old=observation(db,agent,native_id)
     _require(old and old["pending"] and store.digest(json.loads(old["payload"]))==page["items"][0]["stamp"])
     p,_,_=_current(db,agent)
     body=store.text(selected["text"],6000)
     operation="mail-reply-"+store.digest([agent.identity,goal,request_id])
-    row=dict(operation=operation,goal=goal,decision=request_id,observation=selected["id"],
+    row=dict(operation=operation,goal=goal,decision=request_id,observation=native_id,
              stamp=page["items"][0]["stamp"],permission=p["permission"],standing=config["standing"],
              body=body,state="draft")
     _reply_current(db,agent,row,state="draft")
     db.execute("""INSERT INTO personal_mail_replies(operation,goal,decision,observation,stamp,permission,standing,body,state)
         VALUES(?,?,?,?,?,?,?,?,?)""",tuple(row.values()))
-    return dict(operation=operation,id=selected["id"],stamp=store.digest(row))
+    return dict(operation=operation,id=native_id,stamp=store.digest(row))
 
 
 def approve_reply(db,agent,goal,request_id,pin):
@@ -285,7 +293,7 @@ class Tools:
             with self.agent.store() as db:
                 self._guard(db,p,key,epoch)
         check()
-        response=org_mail.read(key,p["inbox"],since=since,expected=p["address"],check=check)
+        response=org_mail.read(key,p["inbox"],since=since,expected=p["address"],check=check,actor_local=True)
         _require(response["account_id"]==p["inbox"] and response["handle"].lower()==p["address"])
         return response["items"]
 
@@ -366,7 +374,7 @@ class Tools:
                     # _suppress has already invalidated changed projections.
                     # A source tombstone is permanent; never expose it anew.
                     continue
-                fresh.append((mailbox,source,p["permission"],store.encode(body),stamp))
+                fresh.append((mailbox,source,p["permission"],store.encode(dict(body,observed=now)),stamp))
             if len(_observations(db,self.agent,pending=True))+len(fresh)>256:
                 return "full"
             db.executemany("""INSERT INTO personal_mail_observations(mailbox,source,generation,payload,stamp,pending)

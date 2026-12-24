@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from studio import agent_messages
 from studio import agent_arrival, agent_mail_archive as archive, agent_mail_outbox, agent_store, org_team_plan
 from studio.agent import Agent
 from tests import test_agent_mail_context as mail, test_agent_memory_mail as memory
@@ -60,7 +61,7 @@ class Archive(TestCase):
             # Paid draft and checkpoint text are still compacted. The
             # local received-chat store intentionally retains the canonical
             # question and answer, not a second unreconciled model draft.
-            items = c.actor.observations(pending=False)["items"]
+            items = agent_messages.observations(c.actor, pending=False)["items"]
             self.assertEqual([(item["id"],item["text"]) for item in items],
                              [(event,QUESTION),(reply,ANSWER)])
         with TemporaryDirectory() as folder:

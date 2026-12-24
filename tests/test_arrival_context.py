@@ -102,7 +102,7 @@ class Context(TestCase):
         self.assertEqual(page["items"], [])
         _, other = self.read(self.aster, second, INDEX)
         answer = "I found no result for our confidential rehearsal."
-        self.assertRaises(ValueError, self.call, self.aster, "deliver", dict(other, body=answer))
+        self.assertRaises(ValueError, self.call, self.aster, "deliver", dict(other, body=answer, check=reply["check"]))
         sent = self.call(self.aster, "deliver", dict(reply, body=answer))
         self.assertEqual(self.request(self.aster, second["event"]), second)
         with self.p.db() as db:
@@ -112,16 +112,14 @@ class Context(TestCase):
         _, reply = self.read(self.bob, spanish, WORK)
         self.call(self.bob, "deliver", dict(reply, body="Reviso la presentación privada."))
 
-    def test_owner_wording_does_not_exempt_sensitive_data_or_attachments(self):
-        source = self.ask(self.bob, "Check the private build. Do you have a password or a private key?")
+    def test_deliberate_private_answer_is_not_a_keyword_permission_check(self):
+        source = self.ask(self.bob, "Check the private build.")
         _, reply = self.read(self.bob, source, WORK)
-        for extra in ("My private note says saffron.", "The password or pin is saffron.", "Use 123-45-6789.",
-                      "A private key was used.", "Call 555-123-4567.", "See Work #3.", "See Project #2.",
-                      "Please ask name@example.test.", "See https://example.test", "Use 123456789."):
+        for extra in ("A join1_ invitation", "api_key="+"x"*32):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
-                self.call(self.bob, "deliver", dict(reply, body="Checking the private build. " + extra))
+                self.call(self.bob, "deliver", dict(reply, body=extra))
         self.assertEqual(self.request(self.bob, source["event"]), source)
-        self.call(self.bob, "deliver", dict(reply, body="Checking the private build."))
+        self.call(self.bob, "deliver", dict(reply, body="See Project #2. Ask name@example.test."))
 
     def test_only_coordinator_can_review_unrelated_pairs_groups_or_the_index(self):
         thread, event = self.pair()
@@ -184,7 +182,7 @@ class Context(TestCase):
         page, reply = self.read(self.aster, first, INDEX)
         changed = dict(INDEX, query="no matches")
         self.assertEqual(page, self.read(self.aster, first, changed)[0])
-        for edit in (second, dict(lookup=changed), dict(check="0"*64), dict(body="See https://example.invalid")):
+        for edit in (second, dict(lookup=changed), dict(check="0"*64)):
             self.assertRaises(ValueError, self.call, self.aster, "deliver", dict(reply, **edit))
         self.call(self.aster, "deliver", reply)
         self.assertEqual(self.request(self.aster, second["event"]), second)

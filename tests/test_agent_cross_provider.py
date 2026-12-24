@@ -28,24 +28,19 @@ LOCAL_LESSON = "Check Azalea first on compiler builds."
 
 class CrossProvider(TestCase):
     # The Live SDK sees actual WebSocket frames and correlates private append acknowledgements.
-    send, recv, close = sdk.Live.send, sdk.Live.recv, sdk.Live.close
+    recv, close = sdk.Live.recv, sdk.Live.close
 
     def setUp(self):
-        factory, personalize, sideband = client_live.sdk, agent_live_sdk._append_context, agent_live_sdk._sideband
+        factory, personalize = client_live.meeting_sdk, agent_live_sdk._append_context
         c = self.call = live.Connection()
         self.addCleanup(c.doCleanups)
         c.setUp()
         self.f = c.f
-        self.enterContext(patch.object(client_live, "sdk", factory))
+        self.enterContext(patch.object(client_live, "meeting_sdk", factory))
         self.enterContext(patch.object(agent_live_sdk, "_append_context", personalize))
-        self.enterContext(patch.object(agent_live_sdk, "_sideband", sideband))
-        c.on_answer=lambda data:self.ws.put_nowait(sdk.event("session.closed",reason="remote_hangup",
-            session=dict(id=data["id"],model=cloud_voice.MODEL),usage={"seconds":2}))
         self.enterContext(patch.dict(os.environ, TEST_PERSONAL_CLAUDE=KEY))
         self.claude = self.enterContext(patch.object(agent_models, "HTTPSConnection")).return_value
         self.local = self.enterContext(patch.object(agent_models, "HTTPConnection")).return_value
-        self.enterContext(patch.object(sdk.openai, "DefaultHttpxClient", side_effect=lambda **kw:
-            sdk.httpx2.Client(transport=sdk.httpx2.MockTransport(self.http), **kw)))
         self.enterContext(patch("openai.lib._websocket._WebSocketConnect", self.connect))
         self.new_peer("session_7")
         self.f.agent.memory(profile=PROFILE)
@@ -58,19 +53,26 @@ class CrossProvider(TestCase):
         self.grant = SimpleNamespace(context="private")
         self.ws = asyncio.Queue()
 
+    async def send(self,data):
+        command=json.loads(data)
+        self.commands.append(command)
+        kind=command["type"]
+        if kind=="session.start":
+            if self.grant.context=="private":
+                self.posts.append(command["session"])
+            self.ws.put_nowait(sdk.event("session.started",session=dict(id=self.sid,model=cloud_voice.MODEL)))
+        elif kind=="session.thinking.append":
+            self.ws.put_nowait(sdk.event("session.thinking.appended",client_event_id=command["event_id"],start_ms=1,end_ms=1))
+        elif kind=="session.close":
+            self.ws.put_nowait(sdk.event("session.closed",reason="remote_hangup",
+                session=dict(id=self.sid,model=cloud_voice.MODEL),usage={"seconds":2 if self.grant.context=="private" else 9}))
+
     def approve(self, agent):
         with agent.store(write=True) as db:
             agent_inference.grant(db, agent.actor, route=CLAUDE, payer="claude",
                 private=True, calls=8, efforts=["low"], provider_managed=True,
                 input_rate=2, output_rate=4, key_env="TEST_PERSONAL_CLAUDE")
         agent.prefer(CLAUDE, effort="low")
-
-    def http(self, request):
-        self.assertEqual((request.method, str(request.url)), ("POST", "https://api.openai.com/v1/live/sessions"))
-        self.live_keys.append(request.headers["authorization"])
-        self.posts.append(json.loads(request.content)["session"])
-        return sdk.httpx2.Response(201, json=dict(session=dict(id=self.sid, model=cloud_voice.MODEL),
-            transport=dict(type="webrtc", sdp="v=0\r\nm=audio 8")))
 
     async def connect(self, url, **options):
         self.assertTrue(url.startswith("wss://api.openai.com/v1/live"))
@@ -136,9 +138,9 @@ class CrossProvider(TestCase):
         for line in (QUESTION, ANSWER):
             self.assertNotIn(line, str(profile))
         url, = self.urls
-        self.assertIn("/session_7/attach", url)
+        self.assertNotIn("/attach",url)
         self.assertIn(self.live_keys[0], ["Bearer "+key for key in pool.VALUES])
-        self.assertEqual(self.live_keys, [self.live_keys[0]]*2)
+        self.assertEqual(self.live_keys, [self.live_keys[0]])
         # Without a typed startup query there is no authority to select a
         # source-linked reflection or send a central history query on open.
         self.assertFalse([p for p in self.call.wire if p["type"]=="recall"])
@@ -363,7 +365,7 @@ class CrossProvider(TestCase):
             child = self.f.invite(self.call.cfg)
             self.f.place()
             self.f.sweep(self.call.cfg)
-        self.assertTrue(agent_arrival.voice(child, self.f.send)["enabled"])
+        self.assertTrue(agent_arrival.voice(child, self.f.send,enabled=True,worker=True,meet=True)["enabled"])
         slot, = agent_hiring.summary(self.f.agent, self.call.cfg)["slots"]
         own = "Prefer concise notes on Granite."
         child.memory(enabled=True, core=[child.remember(own)])
@@ -373,8 +375,7 @@ class CrossProvider(TestCase):
         packet = self.reply("I have no record of an agreement.", slot=slot["slot"])
         self.assertIn(own, str(packet))
         self.new_peer("session_child")
-        cloud_voice.start(self.call.service, dict(action="start", ticket="second_private_call_07",
-            member=member, sdp="v=0\r\nm=audio 9", confirm=True))
+        self.call.start_ticket("second_private_call_07",member)
         self.assertIn(own, str(self.commands))
         self.assertNotIn(own, str((self.call.wire, self.posts)))
         for word in ("Juniper", "Magnolia", self.call.secret, PROFILE, recall.LESSON):

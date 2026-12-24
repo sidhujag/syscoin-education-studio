@@ -58,7 +58,7 @@ class ActorLocalCalls(TestCase):
     def relay_config(self):
         return dict(urls="turn:8.8.8.8:3478?transport=udp",ip="8.8.8.8",first=50000,last=50015,secret="a"*64)
 
-    def sdp(self):
+    def sdp(self,*,camera=True,answer=False):
         config=self.relay_config()
         relay=client_turn.Relay.read({k:v for k,v in config.items() if k!="secret"})
         raw=("v=0\r\no=- 123 1 IN IP4 10.0.0.1\r\ns=-\r\nt=0 0\r\n"
@@ -67,14 +67,21 @@ class ActorLocalCalls(TestCase):
              "a=mid:0\r\na=end-of-candidates\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
              "c=IN IP4 0.0.0.0\r\na=mid:1\r\na=recvonly\r\na=rtpmap:96 H264/90000\r\n"
              "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:2\r\n")
-        return client_turn.sanitize(raw,relay)[0]
+        raw=raw.replace("a=mid:0","a=sendrecv\r\na=mid:0")
+        if not camera:
+            raw=(raw[:raw.index("m=video ")]+raw[raw.index("m=application "):]).replace("BUNDLE 0 1 2","BUNDLE 0 2")
+        elif answer:
+            raw=raw.replace("a=recvonly","a=sendonly")
+        if answer:
+            raw=raw.replace("50000 typ relay","50001 typ relay")
+        return client_turn.sanitize(raw,relay,video=camera)[0]
 
-    def prepared(self,i,*,suffix=""):
+    def prepared(self,i,*,suffix="",camera=True):
         data=self.data(i,suffix=suffix)
         session=int(self.team.now)+3600
         auth=dict(session_end=session,session_scope="b"*64)
         prep=cloud_ice.prepare(self.service,dict(action="prepare",ticket=data["ticket"],member=data["member"]),**auth)
-        return dict(data,sdp=self.sdp(),relay=prep["proof"]),auth,prep
+        return dict(data,sdp=self.sdp(camera=camera),relay=prep["proof"]),auth,prep
 
     def consent(self,i,**options):
         return agent_arrival.voice(self.agents[i],self.team.exchange,enabled=True,**options)
@@ -155,7 +162,7 @@ class ActorLocalCalls(TestCase):
         agent_arrival.voice(self.agents[0],self.team.exchange,enabled=False)
         self.assertEqual(self.consent(0)["state"],"unavailable")
         with patch.object(cloud_voice.client_live,"sdk") as direct,patch.object(paired,"private") as relay:
-            with self.assertRaises(org_store.Conflict):
+            with self.assertRaises(ValueError):
                 cloud_voice.start(self.service,self.data(0))
             with self.assertRaises(ValueError):
                 cloud_voice.reserve(self.service,self.members[0],self.data(0)["ticket"])
@@ -190,9 +197,8 @@ class ActorLocalCalls(TestCase):
             opened.append((key.actor,worker_turn["ice"]["username"],worker_turn["ice"]["credential"]))
             barrier.wait()
             return SimpleNamespace(session=SimpleNamespace(id=f"session-{i}"),
-                                   transport=SimpleNamespace(type="webrtc",sdp=self.sdp()))
+                                   transport=SimpleNamespace(type="webrtc",sdp=self.sdp(answer=True)))
         with patch.dict(os.environ,STUDIO_TURN=json.dumps(self.relay_config())), \
-                patch.object(cloud_voice,"_offer",return_value=True), \
                 patch.object(paired,"private",side_effect=ring),patch.object(cloud_voice.client_live,"sdk") as direct:
             inputs=[self.prepared(i) for i in range(5)]
             with ThreadPoolExecutor(5) as pool:
@@ -332,56 +338,86 @@ class ActorLocalCalls(TestCase):
             self.assertNotIn(second_workspace,second["ice"]["username"])
 
     def test_private_worker_admission_never_loads_studio_history_or_writes_captions(self):
-        ticket=self.data(0)["ticket"]
         actor=self.members[0]
-        # A legacy shared conversation remains in storage; the new worker
-        # call cannot request it through startup or hidden private lookup.
+        # Retained earlier shared history is not provider startup context.
         with self.team.db() as db:
             org_store.event(db,self.team.now,"owner","message","Old shared chat","old-shared-fixture",peer=actor)
-        with patch.object(org_spoken,"history",side_effect=AssertionError("Do not load old shared history")):
-            config,_=cloud_voice.reserve(self.service,actor,ticket)
-        self.assertNotIn("old-shared-fixture",str(config))
-        self.assertNotIn("studio_work",{t.get("name") for t in config["delegation"]["responses"]["tools"]})
-        cloud_voice.preflight(self.service,ticket,admitted=True)
-        cloud_voice.mark_live(self.service,ticket,"own-session")
+        def ring(key,profile,offer,*,worker_turn):
+            self.assertEqual(key.route,paired.WORKER)
+            self.assertEqual(worker_turn["ticket"],key.ticket)
+            self.assertNotIn("old-shared-fixture",str(profile))
+            self.assertNotIn("studio_work",{t.get("name") for t in profile["delegation"]["responses"]["tools"]})
+            return SimpleNamespace(session=SimpleNamespace(id="own-session"),
+                                   transport=SimpleNamespace(type="webrtc",sdp=self.sdp(answer=True)))
+        with patch.dict(os.environ,STUDIO_TURN=json.dumps(self.relay_config())), \
+                patch.object(paired,"private",side_effect=ring), \
+                patch.object(org_spoken,"history",side_effect=AssertionError("Do not load old shared history")):
+            data,auth,prep=self.prepared(0)
+            self.assertEqual(cloud_voice.start(self.service,data,**auth)["voice_transport"],"worker_relay")
+        ticket=data["ticket"]
         forged=dict(id="private",role="user",text="private-spoken-fixture",**{"from":0,"to":500})
+        def browser(payload):
+            return cloud_voice.route(self.service,dict(action="update",ticket=ticket,payload=json.dumps(payload)))
+        def tool(name,args,call_id):
+            return agent_arrival.call(self.agents[0],"voice",dict(ticket=ticket,tool=dict(name=name,call_id=call_id,
+                                      arguments=json.dumps(args))),self.team.exchange)["result"]["result"]
         with patch.object(org_spoken,"write",side_effect=AssertionError("No private transcript write")), \
                 patch.object(org_spoken,"history",side_effect=AssertionError("No old history lookup")):
-            report=cloud_voice.process(self.service,ticket,{"lines":[forged],"seconds":4,
-                "responses":[{"id":"receipt","inputs":8,"outputs":2}],
-                "tools":[{"name":"studio_work","call_id":"forged-work","arguments":json.dumps({"request":forged["text"]})}]})
-            self.assertEqual(report["saved"],0)
-            self.assertIn("own worker",str(report["events"]))
-            sent=cloud_voice.process(self.service,ticket,{"tools":[{"name":"send_studio_message","call_id":"explicit",
-                                      "arguments":json.dumps({"body":"deliberately shared message"})}]})
+            with self.assertRaises(ValueError):
+                browser({"lines":[forged],"seconds":4,"responses":[{"id":"receipt","inputs":8,"outputs":2}],
+                         "tools":[{"name":"studio_work","call_id":"forged-work","arguments":json.dumps({"request":forged["text"]})}]})
+            self.assertIn("own worker",str(tool("studio_work",{"request":forged["text"]},"private-work")))
+            sent=tool("send_studio_message",{"body":"deliberately shared message"},"explicit")
             self.assertTrue(sent["message_id"])
+            self.assertEqual(browser({"speaking":True})["events"],[])
         with self.team.db() as db:
             call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone()
             self.assertTrue(org_voice_access.private_transcript(db,call))
-            self.assertEqual(call["live_seconds"],4)
+            self.assertIsNone(call["live_seconds"])
             self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body LIKE '%private-spoken-fixture%'").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body LIKE '%private-spoken-fixture%'").fetchone())
             self.assertTrue(db.execute("SELECT 1 FROM org_events WHERE body='deliberately shared message'").fetchone())
             self.assertTrue(db.execute("SELECT 1 FROM org_events WHERE body='old-shared-fixture'").fetchone())
-        # The original ticket's policy cannot become shared when the actor
-        # later changes or withdraws its route, even for receipt settlement.
         agent_arrival.voice(self.agents[0],self.team.exchange,enabled=False)
         self.assertEqual(self.consent(0)["state"],"unavailable")
         with self.team.db() as db:
             call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone()
             self.assertTrue(org_voice_access.private_transcript(db,call))
-        self.assertEqual(cloud_voice.process(self.service,ticket,{"lines":[forged]}),
-                         dict(saved=0,events=[],leaving=True))
+        with self.assertRaises(ValueError):
+            tool("send_studio_message",{"body":"Never after revocation"},"retired")
+        with self.assertRaises(ValueError):
+            browser({"lines":[forged]})
+        self.assertTrue(browser({})["leaving"])
         with self.team.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
 
-    def test_stale_public_environment_never_selects_renderer(self):
-        with patch.dict(os.environ,STUDIO_CANONICAL_APPEARANCE="0"):
+    def test_audio_worker_without_renderer_still_requires_exact_relay(self):
+        with patch.dict(os.environ,STUDIO_CANONICAL_APPEARANCE="0",STUDIO_TURN=json.dumps(self.relay_config())):
             with self.team.db() as db:
                 self.assertIsNone(org_appearance.persona(db,self.members[0]))
-            config,_=cloud_voice.reserve(self.service,self.members[0],self.data(0)["ticket"])
-            self.assertNotEqual(config["model"],"anam")
+            data,auth,prep=self.prepared(0,camera=False)
+            def ring(key,profile,offer,*,worker_turn):
+                self.assertEqual(key.route,paired.WORKER)
+                self.assertNotEqual(profile["model"],"anam")
+                self.assertNotIn("m=video",offer)
+                self.assertEqual(worker_turn["ticket"],data["ticket"])
+                self.assertNotEqual(worker_turn["ice"]["credential"],prep["ice"]["credential"])
+                return SimpleNamespace(session=SimpleNamespace(id="audio-session"),
+                    transport=SimpleNamespace(type="webrtc",sdp=self.sdp(camera=False,answer=True)))
+            with patch.object(paired,"private",side_effect=ring) as provider,patch.object(cloud_voice.client_live,"sdk") as direct:
+                for bad in ({k:v for k,v in data.items() if k!="relay"},dict(data,sdp=self.sdp())):
+                    with self.assertRaises(ValueError):
+                        cloud_voice.start(self.service,bad,**auth)
+                with patch.dict(os.environ,STUDIO_TURN=""):
+                    with self.assertRaises(ValueError):
+                        cloud_voice.start(self.service,data,**auth)
+                self.assertEqual(provider.call_count,0)
+                reply=cloud_voice.start(self.service,data,**auth)
+                self.assertEqual(reply["voice_transport"],"worker_relay")
+                self.assertNotIn("m=video",reply["sdp"])
+                self.assertEqual(provider.call_count,1)
+                direct.assert_not_called()
 
     def test_worker_turn_requires_consumed_current_exact_opening_without_new_authority(self):
         with patch.dict(os.environ,STUDIO_TURN=json.dumps(self.relay_config())), \

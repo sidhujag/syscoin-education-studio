@@ -85,12 +85,13 @@ def _parser():
     history = commands.add_parser("history", help="Search your private notes, received chat and finished work offline")
     history.add_argument("query", nargs="?", default="")
     history.add_argument("--limit", type=int, default=10)
-    observations = commands.add_parser("observations", help="Read this agent's local received Studio chat")
+    history.add_argument("--cursor", default="", help="Continue the same local memory search")
+    observations = commands.add_parser("observations", help="Read this agent's pending local observations")
     observations.add_argument("--limit",type=int,default=20)
-    observations.add_argument("--after",type=int,default=0)
-    observations.add_argument("--all",action="store_true",help="Include considered observations")
+    opening = commands.add_parser("open-observations",help="Open exact local source references")
+    opening.add_argument("ids",nargs="+")
     consume = commands.add_parser("consume-observations",help="Mark local event observations considered")
-    consume.add_argument("ids",type=int,nargs="+")
+    consume.add_argument("ids",nargs="+")
     consume.add_argument("--discard",action="store_true",help="Discard these local copies instead of retaining them")
     goal = commands.add_parser("goal", help="Add an objective with optional local tool")
     goal.add_argument("objective")
@@ -230,9 +231,11 @@ def _dispatch(factory, a):
     if command == "forget-reflection":
         return {"retired": agent.forget_reflection(a.id)}
     if command == "history":
-        return agent.history(a.query, limit=a.limit)
+        return agent.history(a.query, limit=a.limit, cursor=a.cursor)
     if command == "observations":
-        return agent.observations(after=a.after,limit=a.limit,pending=not a.all)
+        return agent.observations(limit=a.limit)
+    if command == "open-observations":
+        return agent.open_observations(a.ids)
     if command == "consume-observations":
         return agent.consume_observations(a.ids,retain=not a.discard)
     if command == "goal":

@@ -7,13 +7,35 @@ from types import SimpleNamespace as Item
 from unittest import TestCase
 from unittest.mock import AsyncMock, Mock, patch
 
-from studio import client_live
+from studio import client_live,client_turn,cloud_ice,agent_camera
 from studio import agent_arrival as wire, agent_inference, agent_live, agent_live_command as command
 from studio import agent_live_sdk, client_stream, cloud_operator_live as gateway, cloud_ring, cloud_voice, org_store
 from tests import test_agent_hiring as hire, test_agent_model_pool as pool
+from tests.test_client_turn import RAW as TURN_SDP, DATA as TURN_RELAY
 
 
 TICKET = "webrtc_over_operator_channel"
+
+def audio_sdp(*,screen=False,answer=False):
+    start=TURN_SDP.index("m=video ")
+    end=TURN_SDP.index("m=application ")
+    raw=(TURN_SDP if screen else (TURN_SDP[:start]+TURN_SDP[end:]).replace("BUNDLE 0 1 2","BUNDLE 0 2"))
+    if screen:
+        raw=raw.replace("a=recvonly","a=recvonly" if answer else "a=sendonly")
+    if answer:
+        raw=raw.replace("50000","50001")
+    return client_turn.sanitize(raw,client_turn.Relay.read(TURN_RELAY))[0]
+
+
+def prepared(service,ticket,member,now,*,sdp=None,screen=False):
+    auth=dict(session_end=now+3600,session_scope="b"*64)
+    result=cloud_ice.prepare(service,dict(action="prepare",ticket=ticket,member=member),**auth)
+    data=dict(action="start",ticket=ticket,member=member,confirm=True,relay=result["proof"],
+              sdp=sdp or audio_sdp(screen=screen))
+    if screen:
+        data["screen"]=True
+    return data,auth
+
 
 
 class Frames(TestCase):
@@ -62,7 +84,8 @@ class Connection(TestCase):
         self.enterContext(patch("time.time",side_effect=lambda:self.clock))
         self.settings = self.settings_for(f.agent)
         self.enterContext(patch.dict(os.environ,STUDIO_SHARED_VOICE="1",
-                                     STUDIO_LIVE_OPERATOR=json.dumps(self.settings)))
+                                     STUDIO_LIVE_OPERATOR=json.dumps(self.settings),
+                                     STUDIO_TURN=json.dumps(dict(TURN_RELAY,secret="a"*64)),ANAM_TURN=json.dumps(TURN_RELAY)))
         grant = dict(hire.PAID,provider_managed=True)
         del grant["budget_micros"]
         self.cfg = f.load(voice=True,voice_socket=True,live_route=pool.MODEL,grants=[grant],memory=True)
@@ -79,21 +102,72 @@ class Connection(TestCase):
         self.assertTrue(wire.voice(f.agent,f.send,enabled=True,worker=True,meet=True)["enabled"])
         self.addCleanup(self.service.vault.for_sector.assert_not_called)
         self.ctx = self.enterContext(patch.object(agent_live_sdk,"_append_context",new_callable=AsyncMock))
-        @asynccontextmanager
-        async def sideband(grant,session):
-            class Socket:
-                async def send(self, packet):
-                    self.hint=packet.get("event_id")
-                async def recv(self):
-                    return Item(type="session.thinking.appended", client_event_id=self.hint)
-                async def __aiter__(self):
-                    yield Item(type="session.closed",session=Item(id=session),reason="remote_hangup",usage=Item(seconds=12))
-            yield Socket()
-        self.enterContext(patch.object(agent_live_sdk,"_sideband",sideband))
+        # The former direct HTTP create and hidden attach are no longer a
+        # production path. Keep the mock name only for dependent historical
+        # fixtures: it records the primary worker WebSocket session.start.
         self.sdk = Mock()
-        self.sdk.create.return_value=Item(transport=Item(type="webrtc",sdp="v=0\r\nm=audio 8"),
-                                          session=Item(model=cloud_voice.MODEL,id="session_7"))
-        self.api = self.enterContext(patch.object(client_live,"sdk",return_value=nullcontext(self.sdk)))
+        self.sdk.create.return_value=Item(session=Item(model=cloud_voice.MODEL,id="session_7"))
+        self.provider_events=[]
+        self.provider_commands=[]
+        self.native_events=[]
+        self.on_provider_send=self.on_provider_ack=lambda event:None
+        @asynccontextmanager
+        async def connection(key):
+            queue=asyncio.Queue()
+            self.provider_queue=queue
+            class Socket:
+                async def send(sock,packet):
+                    self.provider_commands.append(packet)
+                    self.on_provider_send(packet)
+                    if packet["type"]=="session.start":
+                        result=await asyncio.to_thread(self.sdk.create,session=packet["session"])
+                        await queue.put(Item(type="session.started",session=result.session))
+                    elif packet["type"]=="session.thinking.append":
+                        await queue.put(Item(type="session.thinking.appended",client_event_id=packet["event_id"]))
+                    elif packet["type"]=="session.close":
+                        await queue.put(Item(type="session.closed",session=Item(id="session_7"),reason="remote_hangup",usage=Item(seconds=12)))
+                async def recv(sock):
+                    event=await queue.get()
+                    self.on_provider_ack(event)
+                    return event
+                def __aiter__(sock): return sock
+                async def __anext__(sock): return await sock.recv()
+            yield Socket()
+        self.connection=connection
+        self.api=self.enterContext(patch.object(client_live,"meeting_sdk",side_effect=connection))
+        self.enterContext(patch.object(client_live,"sdk",side_effect=AssertionError("No direct provider startup")))
+
+        @asynccontextmanager
+        async def peer(offer,*,transport,camera=False):
+            self.assertIsNotNone(transport)
+            self.assertFalse(camera)
+            class Peer:
+                async def send(peer,data): self.provider_events.append(data)
+                async def output_pcm(peer,pcm,*,start_ms=None): pass
+                async def run(peer,live,relay):
+                    # No actual RTC media in the signed pipe fixture. The
+                    # actual loopback PCM tests independently exercise it.
+                    for event in self.native_events:
+                        self.provider_queue.put_nowait(event)
+                    await live.send(dict(type="session.close"))
+                    await relay.pump(lambda: asyncio.sleep(3600))
+            yield Peer(),audio_sdp(screen="m=video " in offer,answer=True)
+        self.enterContext(patch.object(agent_camera,"answer",peer))
+        # Worker-local natural memory now reuses the ordinary signed Studio
+        # event/observer exchange even without autonomous continuation.
+        # Preserve actual signed receipt checks; do not dial a network fixture.
+        from studio import org_arrivals,org_arrival_mail
+        def signed_exchange(packet):
+            f.sent.append(packet)
+            with f.db() as db:
+                return org_arrivals.exchange(db,self.clock,packet,handler=org_arrival_mail.handle,
+                                             deployment="test-build")
+        signed_exchange.studio_origin=f.send.studio_origin
+        real_https=wire.https
+        def local_https(origin):
+            transport=real_https(origin)
+            return signed_exchange if transport.studio_origin==signed_exchange.studio_origin else transport
+        self.enterContext(patch.object(wire,"https",side_effect=local_https))
         self.wire = []
         self.change = self.on_answer = lambda d: None
         self.enterContext(patch.object(gateway,"_channel",self.channel))
@@ -149,15 +223,18 @@ class Connection(TestCase):
             await asyncio.gather(runner,return_exceptions=True)
 
     def start(self):
-        return cloud_voice.start(self.service,dict(action="start",ticket=TICKET,member="coordinator",
-                                                  sdp="v=0\r\nm=audio 9",confirm=True))
+        return self.start_ticket(TICKET)
+
+    def start_ticket(self,ticket,member="coordinator",*,sdp=None,screen=False):
+        data,auth=prepared(self.service,ticket,member,self.clock,sdp=sdp,screen=screen)
+        return cloud_voice.start(self.service,data,**auth)
 
     def status(self):
         with self.f.db() as db:
             return tuple(db.execute("SELECT status,remote FROM org_calls WHERE ticket=?",(TICKET,)).fetchone())
 
     def test_encrypted_slot_creates_live_without_sending_studio_any_model_key(self):
-        self.assertEqual(self.start()["sdp"],"v=0\r\nm=audio 8")
+        self.assertEqual(self.start()["sdp"],audio_sdp(answer=True))
         self.assertEqual(self.status(),("live","session_7"))
         self.assertEqual(self.sdk.create.call_count,1)
         self.assertIn(self.api.call_args.args[0],pool.VALUES)
@@ -178,15 +255,12 @@ class Connection(TestCase):
             self.start()
         self.assertEqual(self.sdk.create.call_count,1)
 
-    def test_large_screen_offer_crosses_current_worker_frame(self):
-        from tests.test_live_video import AUDIO, DATA, VIDEO
-        sdp=AUDIO+VIDEO+DATA+("a=x-fixture:"+"x"*160+"\r\n")*500
+    def test_large_screen_offer_rejected_before_worker_provider_start(self):
+        sdp=audio_sdp(screen=True)+("a=x-fixture:"+"x"*160+"\r\n")*500
         self.assertGreater(len(sdp.encode()),65536)
-        self.sdk.create.return_value.transport.sdp=sdp.replace("sendonly","recvonly")
-        result=cloud_voice.start(self.service,dict(action="start",ticket=TICKET,member="coordinator",
-                                                  sdp=sdp,confirm=True,screen=True))
-        self.assertEqual(result["sdp"],sdp.replace("sendonly","recvonly"))
-        self.assertEqual(self.sdk.create.call_count,1)
+        with self.assertRaises(ValueError):
+            self.start_ticket(TICKET,sdp=sdp,screen=True)
+        self.sdk.create.assert_not_called()
 
     def test_hang_up_during_handshake_prevents_session(self):
         def edit(data):

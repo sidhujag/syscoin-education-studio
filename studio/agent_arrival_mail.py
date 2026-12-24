@@ -170,7 +170,12 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False)
         listen = decide and group and msg.get("can_acknowledge") and not msg.get("media")
         tools = mail_tools and msg["sender"] == "owner" and (
             msg["kind"] == "message" or group and msg.get("media"))
-        eligible = listen or tools
+        # An approved structured actor-owned model may consult its own
+        # history in ordinary messages too. This is not an offer of owner
+        # resource actions to a peer or a group.
+        local_memory=bool((decide or mail_tools) and agent_memory.settings(db)
+                          and not msg.get("media"))
+        eligible = listen or tools or local_memory
         if prior and (not eligible or prior["blocked"]):
             skipped = hold(msg["id"], prior["blocked"] and _settled(db, prior["stamp"]))
             continue
@@ -423,7 +428,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         if price:
             from . import agent_memory_mail
             try:
-                frame = None if msg["kind"] == "group" else agent_memory_mail.prepare(
+                frame = None if msg["kind"] != "message" or msg.get("sender")!="owner" else agent_memory_mail.prepare(
                     agent, transport, msg, private_text=private_text,
                     **({"snapshot": pushed.context} if pushed else {}))
             except agent_arrival.Superseded:

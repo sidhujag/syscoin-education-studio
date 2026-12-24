@@ -98,19 +98,17 @@ class Rotation(IsolatedAsyncioTestCase):
         opening=invite.ticket
         voice.reserve(self.service,actor,opening,room=invite.room,invitation=invite)
         self.revision+=1
-        with self.assertRaises(store.Conflict):
-            voice.route(self.service,dict(action="update",ticket=self.invite.ticket,payload='{"seconds":7}'))
-        # The same private ticket may still drain cumulative usage, without
-        # refreshing its heartbeat or accepting actions, at unchanged receipt
-        # revision. That is not a path to finalize any Meet receipt.
+        # Browser presence conveys no provider usage or actions, regardless
+        # of ticket, receipt revision or the state of its provider connection.
         with patch.object(voice,"_tool") as tool:
-            result=voice.route(self.service,dict(action="update",ticket=private,
-                payload=json.dumps(dict(seconds=3,tools=[dict(name="studio_status")]))))
-            self.assertEqual(result,dict(saved=0,events=[],leaving=True))
+            for ticket in (self.invite.ticket,private):
+                for payload in (dict(seconds=7),dict(tools=[dict(name="studio_status")])):
+                    with self.assertRaisesRegex(ValueError,"presence only"):
+                        voice.route(self.service,dict(action="update",ticket=ticket,payload=json.dumps(payload)))
             tool.assert_not_called()
         with patch.object(self.service.vault,"metadata",return_value=dict(configured=False,revision=2)):
             with self.assertRaises(store.Conflict):
-                voice.route(self.service,dict(action="update",ticket=private,payload='{"seconds":7}'))
+                voice.route(self.service,dict(action="update",ticket=private,payload='{"speaking":false}'))
         for ticket in (self.invite.ticket,private):
             for field in ("terminal","meeting"):
                 with self.assertRaisesRegex(ValueError,"Invalid call update"):
@@ -127,7 +125,7 @@ class Rotation(IsolatedAsyncioTestCase):
         with store.database(self.path) as db:
             self.assertEqual([tuple(row) for row in db.execute(
                 "SELECT ticket,live_seconds,usage_final FROM org_calls WHERE live_seconds IS NOT NULL")],
-                [(private,3,None)])
+                [])
 
     def test_invalid_receipts_and_expired_grace_still_fail(self):
         self.revision+=1

@@ -96,6 +96,11 @@ def answering(agent, transport, msg, request, prompt):
         saved = memory.pending(db, request)
     if not saved:
         return prompt
+    if "context_only" in saved:
+        with agent.store() as db:
+            if not memory.context_current(db,saved):
+                raise ValueError("Review the changed private context.")
+        return prompt
     reopened = prepare(agent, transport, msg, private_text="progress_check" in saved)
     if (not reopened or reopened.check != saved["check"] or list(reopened.recall) != saved["recall"]
             or "progress_check" in saved and digest(reopened.local_progress) != saved["progress_check"]
@@ -115,6 +120,8 @@ def current(db, request, *, private_text=True):
     saved = memory.pending(db, request)
     if not saved:
         return True
+    if "context_only" in saved:
+        return memory.context_current(db,saved)
     cfg = memory.settings(db)
     draft = saved["draft"]
     if "progress_check" in saved and (not private_text or
@@ -133,19 +140,12 @@ def recheck(agent, transport, msg, request, *, snapshot=None, reply=None):
             return {}
         if not current(db, request):
             raise ValueError("Review the changed personal settings.")
+    if "context_only" in saved:
+        return {}
     ids = saved["recall"]
     items, check = _read(agent, transport, msg, ids, snapshot=snapshot)
     if check != saved["check"] or msg["id"] not in {item["id"] for item in items}:
         raise ValueError("A source changed. Review this reply.")
-    # Studio checks this again under the delivery lock. If a draft that
-    # used separate evidence already fails that check, leave this DM for
-    # review before signing anything. Retrying the same draft indefinitely
-    # would keep the next conversation from reaching the worker.
-    if reply is not None:
-        from .client_dialogue import safe_answer
-        if (any(i["id"] != msg["id"] or i.get("speech") for i in items)
-                and not safe_answer(msg, reply, history=True)):
-            raise ValueError("Review the private response before sending.")
     return dict(recall=ids, recall_check=check)
 
 
@@ -164,11 +164,15 @@ def _pointer(page, event):
     return {}
 
 
-def sending(db, request, data, page, *, app_pointer=None):
+def sending(db, request, data, page, *, app_pointer=None,local_history=False):
     """Bind a draft to its exact outgoing receipt, including any private read."""
     saved = memory.pending(db, request)
     if not saved:
         return
+    if local_history:
+        # The first choice was a preliminary local read, not a delivered
+        # conclusion. Keep its provenance for revalidation, no lesson.
+        saved["draft"]=dict(origins=saved.get("draft",{}).get("origins",{}))
     if "lookup" in data:
         saved["draft"] = (_pointer(page, data["event"]) if data["lookup"]["action"] == "history" else {})
     if app_pointer is not None:

@@ -2,7 +2,6 @@
 from . import org_personal
 from . import org_peer_dialogue as dialogue, org_peer_resources, org_project_sources, org_review_links
 from . import org_store as store, org_worklog
-from .client_dialogue import safe_answer
 from .agent_store import digest, encode
 
 
@@ -30,7 +29,10 @@ def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, chec
     """Read a signed participant's actual conversations, never a global oversight search."""
     from . import agent_history, org_agent_history, org_agent_library
     args = agent_history.filters(lookup)
-    page = org_agent_history.page(db, now, actor, exclude=exclude, **args)
+    # A standalone signed participant search can retrieve the same deliberate
+    # communications as event replay. Scoped answer context retains its
+    # narrower evidence filters; a read receipt never widens its audience.
+    page = org_agent_history.page(db, now, actor, exclude=exclude, wire=not exclude, **args)
     if not agent_history.focused(args):
         speech = org_agent_history.speech(db, now, actor, args["query"], limit=min(3, args["limit"]))
         if speech:
@@ -83,8 +85,7 @@ def check_recall(db, now, who, applicant, msg, data, body, *, media=None):
     items, check = agent_history.reopen(data["recall"], read)
     prior = [item for item in items
              if item["id"] != msg["id"] or item.get("speech") or item.get("earlier")]
-    if (data["recall_check"] != check
-            or _separate(msg, prior) and not safe_answer(msg, body, history=True)):
+    if data["recall_check"] != check:
         raise store.Conflict("Review the current evidence before answering privately.")
     return prior
 

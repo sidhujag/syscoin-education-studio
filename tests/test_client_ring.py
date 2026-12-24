@@ -9,8 +9,8 @@ from studio import client_live, client_ring as ring, client_stream as mail, clou
 
 READY = dict(type="ready", nonce="a"*64)
 DECLINE = dict(type="error", status="refused")
-OFFER = dict(type="private", session={}, sdp="v=0")
-ANSWER = dict(type="private", id="test", sdp="v=0", sources=[4])
+OFFER = dict(type="private", session={}, sdp="v=0",turn={"ticket":"fixture"})
+ANSWER = dict(type="private", id="test", sdp="v=0", sources=[4],voice_transport="worker_relay")
 
 
 class Signalling(IsolatedAsyncioTestCase):
@@ -71,7 +71,7 @@ class Signalling(IsolatedAsyncioTestCase):
                 responses = dict(tools=[],instructions="normal")
                 profile = dict(instructions="normal",delegation=dict(responses=responses),
                                _display=dict(camera=True))
-                result = await live._private(identity, profile, "v=0", channel=server.open())
+                result = await live._private(identity, profile, "v=0", channel=server.open(),worker_turn=OFFER["turn"])
                 self.assertEqual(result.session.id, "test")
         self.assertEqual(len(received),2)
         for session in received:
@@ -121,9 +121,9 @@ class Signalling(IsolatedAsyncioTestCase):
         identity = SimpleNamespace(route=live.WORKER)
         with patch.object(live, "_signed", return_value={"signed":True}):
             with self.assertRaises(live.Refused):
-                await live._private(identity, {}, "v=0", channel=server.open())
+                await live._private(identity, {}, "v=0", channel=server.open(),worker_turn=OFFER["turn"])
             with self.assertRaises(RuntimeError) as error:
-                await live._private(identity, {}, "v=0", channel=server.open())
+                await live._private(identity, {}, "v=0", channel=server.open(),worker_turn=OFFER["turn"])
             self.assertNotIsInstance(error.exception, live.Refused)
         self.assertEqual(calls, ["refused", "open", "dispatch"])
 
@@ -191,12 +191,15 @@ class Signalling(IsolatedAsyncioTestCase):
         async def blocked(read, write):
             await asyncio.Event().wait()
         server, client = await self.pair(blocked)
+        with self.assertRaises(ValueError):
+            ring._check({k:v for k,v in ANSWER.items() if k!="voice_transport"},True)
         for bad in (dict(type="ring", id="A"*32), dict(type="ring", id="d"*32, extra=True),
                     dict(type="voice", id=2, frame=READY)):
             with self.assertRaises(ValueError):
                 client.message(bad)
         async with server.open() as (read, write):
             for bad in (READY, dict(type="open", authorization={}, packet={"type":"session.start"}),
+                        dict(type="open",authorization={},packet={k:v for k,v in OFFER.items() if k!="turn"}),
                         dict(type="session.input_audio.append", audio="data")):
                 with self.assertRaises(ValueError):
                     await write(bad)

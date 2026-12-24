@@ -137,13 +137,13 @@ For a reference worker, the same reviewed onboarding profile can also include it
 {
   "continuation": {
     "route": "llama:local", "effort": "low", "steps": 6, "budget_micros": 0,
-    "observation_sources": ["studio_chat", "studio_callbacks", "studio_calls", "meet_calls"],
-    "observation_wake": true
+    "observation_sources": ["studio_chat", "studio_callbacks", "studio_calls", "meet_calls", "personal_mail"],
+    "observation_wake": false
   }
 }
 ```
 
-Its route must be one of the profile's approved structured model grants. A paid route needs a finite positive per-goal ceiling as well as its existing operator-approved billing grant. Source names may be omitted or narrowed. The agent decides what to retain and can defer all observations. The explicit wake has no authority to publish, run a tool, start a provider session or spend beyond its existing grants. An operator's later disable or edit survives restarts; adding this profile does not rearm earlier reservations. Independent non-template agents remain entirely free to use their own model/scheduler.
+Its route must be one of the profile's approved structured model grants. A paid route needs a finite positive per-goal ceiling as well as its existing operator-approved billing grant. Source names may be omitted or narrowed. The agent decides what to retain and can defer all observations. These source labels govern separate standing attention decisions. Existing enabled personal memory and an approved private structured reasoning route already let ordinary text and active worker calls use the actor's own current source-authorized observations, even if standing continuation is off; no separate inference is needed. Including `personal_mail` grants no inbox connection or reply authority; it covers only observations from an independently approved agent-owned inbox. An independent attention wake is optional (`observation_wake: true`); it has no authority to publish, run a tool, start a provider session or spend beyond its existing grants. An operator's later disable or edit survives restarts; adding this profile does not rearm earlier reservations. Independent non-template agents remain entirely free to use their own model/scheduler.
 
 ## Optional capabilities for new workers
 

@@ -16,7 +16,6 @@ from tests import test_live_connection as fixture, meet_fixtures
 class Authority(TestCase):
     def setUp(self):
         self.personalize = agent_live_sdk._append_context
-        self.sideband = agent_live_sdk._sideband
         self.call = c = fixture.Connection()
         self.addCleanup(c.doCleanups)
         c.setUp()
@@ -63,7 +62,7 @@ class Authority(TestCase):
     def test_owner_ends_while_opening_sdk(self):
         def stop(*args,**kw):
             cloud_voice.end(self.call.service,fixture.TICKET)
-            return nullcontext(self.call.sdk)
+            return self.call.connection(*args,**kw)
         self.call.api.side_effect = stop
         self.refused()
         self.assertEqual(self.call.status(),("ended",""))
@@ -72,12 +71,11 @@ class Authority(TestCase):
         def renew(*args,**kw):
             self.consent(False)
             self.consent(True)
-            return nullcontext(self.call.sdk)
+            return self.call.connection(*args,**kw)
         self.call.api.side_effect = renew
         self.refused()
-        self.call.api.side_effect = None
-        cloud_voice.start(self.call.service,dict(action="start",ticket=fixture.TICKET+"_new",
-                            member="coordinator",sdp="v=0\r\nm=audio 9",confirm=True))
+        self.call.api.side_effect = self.call.connection
+        self.call.start_ticket(fixture.TICKET+"_new")
         self.assertEqual(self.runs(),[("completed",None,1)])
 
     def test_proof_for_another_challenge_is_rejected(self):
@@ -124,34 +122,28 @@ class Authority(TestCase):
     def test_withdrawal_and_lost_provider_ack_stay_unknown(self):
         self.in_flight(lambda:self.consent(False),lost=True)
 
-    def test_hangup_during_sideband_connection_sends_no_private_content(self):
-        side = AsyncMock()
-        def attach(**kwargs):
-            cloud_voice.end(self.call.service,fixture.TICKET)
-            return nullcontext(side)
-        client = SimpleNamespace(live=SimpleNamespace(sideband=SimpleNamespace(connect=attach)))
-        self.call.ctx.side_effect = self.personalize
-        self.enterContext(patch.object(agent_live_sdk,"_sideband",self.sideband))
-        with (patch("openai.AsyncOpenAI",return_value=nullcontext(client)),
-              patch("openai.DefaultAsyncHttpxClient",return_value=None),self.assertRaises(RuntimeError)):
+    def test_hangup_after_native_provider_ack_sends_no_private_content(self):
+        def stop(event):
+            if event.type=="session.started":
+                cloud_voice.end(self.call.service,fixture.TICKET)
+        self.call.on_provider_ack=stop
+        self.call.ctx.side_effect=self.personalize
+        with self.assertRaises(RuntimeError):
             self.call.start()
         self.call.ctx.assert_not_awaited()
-        self.assertFalse([c for c in side.send.await_args_list if c.args[0]["type"]!="session.close"])
+        self.assertFalse([p for p in self.call.provider_commands if p["type"]=="session.thinking.append"])
         self.assertEqual(self.runs(),[("completed",None,1)])
 
     def test_withdrawal_during_first_private_fragment_blocks_remaining_content(self):
         self.f.agent.memory(profile="Check compiler first. "*30+"Later reminder")
-        side = AsyncMock()
-        async def withdraw(packet):
-            self.consent(False)
-        side.send.side_effect = withdraw
-        client = SimpleNamespace(live=SimpleNamespace(sideband=SimpleNamespace(connect=lambda **kw:nullcontext(side))))
-        self.call.ctx.side_effect = self.personalize
-        self.enterContext(patch.object(agent_live_sdk,"_sideband",self.sideband))
-        with (patch("openai.AsyncOpenAI",return_value=nullcontext(client)),
-              patch("openai.DefaultAsyncHttpxClient",return_value=None),self.assertRaises(RuntimeError)):
+        def withdraw(packet):
+            if packet["type"]=="session.thinking.append":
+                self.consent(False)
+        self.call.on_provider_send=withdraw
+        self.call.ctx.side_effect=self.personalize
+        with self.assertRaises(RuntimeError):
             self.call.start()
-        hints=[c for c in side.send.await_args_list if c.args[0]["type"]=="session.thinking.append"]
+        hints=[p for p in self.call.provider_commands if p["type"]=="session.thinking.append"]
         self.assertEqual(len(hints),1)
         self.assertNotIn("Later reminder",repr(hints))
         self.assertNotIn("Later reminder",repr(self.call.wire))

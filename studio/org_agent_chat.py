@@ -163,13 +163,17 @@ def membership(db, now, room, actor, action, people):
 
 
 def event_visible(db, now, applicant, key, payload, pin, *, scope=None):
-    scope = scope or org_peer_access.Scope(db,now,applicant["member"])
+    scope = scope or org_peer_access.Scope(db,now,applicant["member"],read_only=True)
     actor = applicant["member"]
-    placed = _placed(db,actor,scope)
+    # Existing channel membership facts are communication history, even if
+    # work is paused. Invitations and mention actions remain grant-bound.
+    placed = _placed(db,actor,scope,capture=True)
     if not placed or placed["id"]!=applicant["id"]:
         return False
     room = int(payload["object"].removeprefix("group:"))
     if payload["type"]=="channel.invited":
+        if not scope.enabled:
+            return False
         row = db.execute("SELECT * FROM org_channel_invites WHERE event=?",(key,)).fetchone() if _invitations(db) else None
         return bool(row and row["target"]==applicant["id"] and pin=="invited"
                     and _valid_invite(db,now,scope,row))
@@ -181,6 +185,8 @@ def event_visible(db, now, applicant, key, payload, pin, *, scope=None):
         return bool(row and row["room"]==room and row["state"]==facts["state"]
                     and applicant["id"] in (row["issuer"],row["target"]) and pin=="invite-result")
     if payload["type"]=="channel.mention":
+        if not scope.enabled:
+            return False
         from . import org_chat_cleanup
         stay=_stay(db,room,actor)
         if (not stay or room in org_chat_cleanup.rooms(db)

@@ -173,7 +173,7 @@ class Worker(TestCase):
         self.w.files.add(event,worker._JPEG)
         return event
 
-    def test_one_answer_in_group_has_no_private_memory_actions_or_originals(self):
+    def test_one_answer_in_group_uses_private_mind_without_private_actions_or_original_upload(self):
         w, f = self.w, self.f
         agent_arrival.call(f.a,"status",{},f.p.exchange)
         note = f.a.remember("The compiler uses the private core Violet.")
@@ -191,11 +191,14 @@ class Worker(TestCase):
         self.assertIn("silent video stills",request)
         self.assertIn("Everyone in this channel",request)
         self.assertNotIn("Cinnamon",request)
-        self.assertNotIn("Violet",request)
+        self.assertIn("Violet",request)
+        self.assertIn("agent_private",request)
+        self.assertNotIn("Violet",str(w.requests("deliver")))
         fields = packet["text"]["format"]["schema"]["properties"]
         self.assertEqual(set(fields),{"action","text"})
-        # read acknowledges this post silently. It cannot fetch private data.
-        self.assertEqual(fields["action"]["enum"],["answer","read"])
+        # A history action can open only its local memory. No shared tool or
+        # original media access was granted; read still acknowledges silently.
+        self.assertEqual(fields["action"]["enum"],["answer","history","read"])
         sent, = w.requests("deliver")
         self.assertEqual(set(sent),{"event","source","body"})
         self.assertEqual(sent["event"],event)

@@ -80,7 +80,7 @@ class Seat:
 
 class Scope:
     """One transaction's view. Do not persist this object between requests."""
-    def __init__(self, db, now, actor, *, owner=False):
+    def __init__(self, db, now, actor, *, owner=False, read_only=False):
         self.db, self.now, self.actor, self.owner = db, now, actor, owner
         ctl = org_shared_work.access(db)
         self.goal = org_expenses.objective_id(ctl["goal"])
@@ -101,10 +101,15 @@ class Scope:
         self._members = {r["id"]:r for r in db.execute(
             "SELECT id,name,rank,role,parent_id,sector,created_at FROM org_members WHERE active")}
         if not owner:
-            who = self.eligible_seat(actor)
-            if not who:
+            # A paused collaboration grant stops work and chat mutations, not
+            # passive replay of authored conversations for a current member.
+            # Read-only callers receive no executable grant; eligible_seat()
+            # still reflects actual shared-work permission.
+            who = self.seat(actor) if read_only else self.eligible_seat(actor)
+            if not who or who.reader:
                 raise store.Conflict("Recheck the current team, assignment and shared work access.")
-            self.grant = who.grant
+            if not read_only:
+                self.grant = who.grant
 
     def seat(self, actor):
         if actor in self._seats:

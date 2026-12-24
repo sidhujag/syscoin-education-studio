@@ -1783,7 +1783,7 @@ for(const width of [320,1180])test("Meet controls keep Leave apart from Join aft
   const {p,user,handlers,posts,open}=await portal(t,{width});
   user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
   let meet={reference:"initial",state:"ready",actions:["leave","join"]};
-  handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
   handlers.voice=()=>({meet:meet={reference:"held",state:"staying out",actions:["join"]}});
   await open();
   await p.click('[data-member="coordinator"]');
@@ -1799,7 +1799,7 @@ for(const width of [320,1180])test("Meet controls are scoped to the member, pres
   const {p,user,handlers,posts,open}=await portal(t,{width});
   user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
   let meet={reference:"original",state:"connected",actions:["leave","rejoin"]};
-  handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet:member==="coordinator"?meet:null});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:member==="coordinator"?meet:null});
   handlers.voice=body=>{
     assert.equal(body.action,"meet");assert.equal(body.member,"coordinator");
     assert.equal(body.reference,meet.reference);
@@ -1847,9 +1847,9 @@ async function meetChat(t,{width=390,direct=false,enabled=false,meet={}}={}){
   if(direct)user.direct_model="test-model";
   const current={reference:"a".repeat(20),state:"connected",ends:now+1800,actions:["leave","rejoin"],...meet};
   const rows=[{id:7,member_id:"coordinator",body:"Original words",created_at:now-3}];
-  const page={voice:true,meet_voice:true,meet:current,items:rows,before:7};
+  const page={voice:true,voice_transport:"worker_relay",meet_voice:true,meet:current,items:rows,before:7};
   handlers.messages=(member,before)=>member!=="coordinator"?{member,items:[]}:
-    before?{member,voice:true,meet_voice:true,meet:current,items:[{id:4,member_id:member,body:"Earlier page",created_at:now-80}]}:{member,...page};
+    before?{member,voice:true,voice_transport:"worker_relay",meet_voice:true,meet:current,items:[{id:4,member_id:member,body:"Earlier page",created_at:now-80}]}:{member,...page};
   handlers.message=()=>({event_id:8});
   await open();await p.click("#ask-aster");
   await p.waitForSelector('#messages [data-message="7"]');
@@ -2048,7 +2048,7 @@ test("Meet DM · a lost save stays unbound after an unrelated member joins",asyn
   handlers.message=()=>receipt.promise;
   await p.fill("#draft","Have a look at the graph.");await p.click("#post");
   p.once("dialog",d=>d.accept());await p.click("#close");
-  handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet:{reference:"b".repeat(20),state:"connected",ends:now+60,actions:["leave"]}});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:{reference:"b".repeat(20),state:"connected",ends:now+60,actions:["leave"]}});
   await p.click("#branches button");await p.waitForSelector('#meet-status:has-text("connected")');
   await p.fill("#draft","New draft");
   receipt.resolve("drop");
@@ -2102,6 +2102,13 @@ test("Meet DM · a caption on an actor-approved photo stays in chat",async t=>{
   assert.equal(image.analyze,undefined);
 });
 
+const mockRelay={ip:"8.8.8.8",first:50000,last:50015,urls:["turn:8.8.8.8:3478?transport=udp","turn:8.8.8.8:3478?transport=tcp"]};
+const mockPrepare=()=>({relay:mockRelay,ice:{urls:mockRelay.urls,username:"synthetic",credential:"synthetic"},proof:"a".repeat(64),expires:now+60,voice_transport:"worker_relay"});
+const mockAudioSDP=["v=0","o=- 123 1 IN IP4 0.0.0.0","s=-","t=0 0","a=group:BUNDLE 0 1",
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111","c=IN IP4 0.0.0.0","a=candidate:1 1 udp 100 8.8.8.8 50000 typ relay",
+  "a=mid:0","a=end-of-candidates","m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+  "c=IN IP4 0.0.0.0","a=mid:1","a=end-of-candidates",""].join("\r\n");
+
 async function liveCall(t,width=390,pending=false,independent=false,configuration={},fixture){
   fixture??=await portal(t,{width});
   const {p,handlers,user,open}=fixture;
@@ -2109,16 +2116,16 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
   handlers.snapshot().members.forEach(m=>m.independent=true);
   Object.assign(fixture.config,configuration);
   if(independent){
-    handlers.messages=member=>({member,voice:true,private_transcript:configuration.privateTranscript===true,items:[{id:7,member_id:"owner",created_at:now,
+    handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",private_transcript:configuration.privateTranscript===true,items:[{id:7,member_id:"owner",created_at:now,
       subject:"Voice follow-up",body:"Send me a summary of the last test."}]});
   }else{
     const prior=handlers.messages;
-    handlers.messages=async (...args)=>({...await prior(...args),voice:true,private_transcript:true});
+    handlers.messages=async (...args)=>({...await prior(...args),voice:true,voice_transport:"worker_relay",private_transcript:true});
   }
   const dialogs=[];
   p.on("dialog",d=>{dialogs.push(d.message());return d.dismiss();});
   t.after(()=>assert.deepEqual(dialogs,[]));
-  await p.addInitScript(paused=>{
+  await p.addInitScript(({paused,sdp})=>{
     window.audioTrace={stops:0,sent:[],peers:0};
     const track={enabled:true,stop(){audioTrace.stops++;}};
     const mic={getTracks:()=>[track],getAudioTracks:()=>[track]};
@@ -2128,21 +2135,27 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
     const channel={readyState:"open",send(data){audioTrace.sent.push(JSON.parse(data));}};
     window.emitLive=data=>channel.onmessage({data:JSON.stringify(data)});
     window.RTCPeerConnection=class {
-      constructor(){audioTrace.peers++;}
+      constructor(){audioTrace.peers++;this.iceGatheringState="complete";this.connectionState=this.iceConnectionState="new";}
       addTrack(){}
       createDataChannel(label){audioTrace.channel=label;return channel;}
-      async createOffer(){return {type:"offer",sdp:"v=0\r\nm=audio 9"};}
+      async createOffer(){return {type:"offer",sdp};}
       async setLocalDescription(d){this.localDescription=d;}
-      async setRemoteDescription(d){audioTrace.answer=d;emitLive({type:"session.started"});}
+      async setRemoteDescription(d){audioTrace.answer=d;emitLive({type:"session.started"});
+        this.connectionState=this.iceConnectionState="connected";
+        this.oniceconnectionstatechange();this.onconnectionstatechange();}
+      async getStats(){return new Map([
+        ["t",{type:"transport",selectedCandidatePairId:"p"}],["p",{state:"succeeded",localCandidateId:"l",remoteCandidateId:"r"}],
+        ["l",{candidateType:"relay",address:"8.8.8.8",port:50000}],["r",{candidateType:"relay",address:"8.8.8.8",port:50001}]
+      ]);}
       close(){audioTrace.closed=true;}
     };
-  },pending);
-  handlers.voice=body=>{
-    if(body.action==="start")return {sdp:"v=0\r\nm=audio 88",expires:now+1800,private_transcript:configuration.responsePrivateTranscript??(configuration.privateTranscript===true)};
+  },{paused:pending,sdp:mockAudioSDP});
+  handlers.voice=async body=>{
+    if(body.action==="prepare")return {...mockPrepare(),expires:Math.floor(await p.evaluate(()=>Date.now())/1000)+60};
+    if(body.action==="start")return {sdp:mockAudioSDP.replace("50000","50001"),expires:now+1800,voice_transport:"worker_relay"};
     if(body.action==="end")return {ended:true};
-    const {lines=[],tools}=JSON.parse(body.payload);
-    return {saved:lines.length,events:tools.length?[{type:"response.item.create",item:{call_id:tools[0].call_id}},
-      {type:"response.create"}]:[]};
+    assert.deepEqual(JSON.parse(body.payload).tools,[]);
+    return {events:[]};
   };
   await open();
   await p.click('[data-member="coordinator"]');
@@ -2161,7 +2174,7 @@ for(const mode of ["settle","bad pair","stale generation","hangup"])test("Render
   const {p,user,handlers,open,posts}=await portal(t,{width:390});
   user.voice=true;
   handlers.snapshot().members[0].independent=true;
-  handlers.messages=member=>({member,voice:true,voice_provider:"anam",private_transcript:true,items:[]});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",voice_provider:"anam",private_transcript:true,items:[]});
   const relay={ip:"8.8.8.8",first:50000,last:50015,urls:["turn:8.8.8.8:3478?transport=udp","turn:8.8.8.8:3478?transport=tcp"]};
   const sdp=["v=0","o=- 123 1 IN IP4 0.0.0.0","s=-","t=0 0","a=group:BUNDLE 0 1 2",
     "m=audio 9 UDP/TLS/RTP/SAVPF 111","c=IN IP4 0.0.0.0","a=candidate:1 1 udp 100 8.8.8.8 50000 typ relay",
@@ -2226,8 +2239,8 @@ for(const mode of ["settle","bad pair","stale generation","hangup"])test("Render
     };
   },{mode,sdp,relay});
   handlers.voice=body=>{
-    if(body.action==="prepare")return {relay,ice:{urls:relay.urls,username:"synthetic",credential:"synthetic"},proof:"a".repeat(64),expires:now+60};
-    if(body.action==="start")return {sdp:sdp.replaceAll("50000","50001").replace("a=recvonly","a=sendonly"),expires:now+1800,private_transcript:true};
+    if(body.action==="prepare")return {relay,ice:{urls:relay.urls,username:"synthetic",credential:"synthetic"},proof:"a".repeat(64),expires:now+60,voice_transport:"worker_relay"};
+    if(body.action==="start")return {sdp:sdp.replaceAll("50000","50001").replace("a=recvonly","a=sendonly"),expires:now+1800,voice_transport:"worker_relay"};
     if(body.action==="end")return {ended:true};
     return {events:[]};
   };
@@ -2272,11 +2285,7 @@ for(const mode of ["settle","bad pair","stale generation","hangup"])test("Render
       await p.clock.runFor(110);
       await p.waitForSelector("#mute");
       assert.deepEqual(await p.evaluate(()=>[relayProbe.track.enabled,relayProbe.frame.enabled,relayProbe.incoming.enabled]),[true,true,true]);
-      await p.evaluate(()=>{
-        relayProbe.emit({type:"session.input_transcript.delta",event_id:"first-rendered-speech",delta:"private-rendered-user",start_ms:1,end_ms:200});
-        relayProbe.emit({type:"session.output_draft.delta",event_id:"private-rendered-draft",delta:"private-rendered-draft",start_ms:200,end_ms:300});
-        relayProbe.emit({type:"response.event",event:{type:"response.completed",response:{id:"rendered-usage",usage:{input_tokens:5,output_tokens:1}}}});
-      });
+      await p.evaluate(()=>relayProbe.emit({type:"session.usage.updated",usage:{seconds:5}}));
       await p.waitForSelector("#hangup");
       assert.ok(await p.evaluate(()=>relayProbe.frame.enabled&&relayProbe.frame.readyState==="live"&&!relayProbe.closed));
       if(mode==="settle"){
@@ -2317,7 +2326,7 @@ for(const mode of ["settle","bad pair","stale generation","hangup"])test("Render
     for(let i=0;i<100&&!posts.some(x=>x.body.action==="end");i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(posts.some(x=>x.body.action==="end"&&x.body.confirmed===true));
     const updates=posts.filter(x=>x.body.action==="update").map(x=>JSON.parse(x.body.payload));
-    assert.ok(updates.some(x=>x.seconds===15));
+    assert.ok(updates.every(x=>!("seconds" in x)&&!("through" in x)&&!x.tools.length&&!x.responses.length));
     assert.ok(updates.every(x=>!("lines" in x)&&!JSON.stringify(x).includes("private-rendered-")));
   }
   assert.equal(posts.filter(x=>x.op==="voice"&&x.body.action==="start").length,1);
@@ -2329,22 +2338,11 @@ for(const width of [320,1180])test("One click starts a call and a chat receipt r
   await p.waitForSelector("#mute");
   assert.equal(posts.filter(x=>x.op==="voice"&&x.body.action==="start").length,1);
   await p.fill("#draft","Still writing");
-  let sends=0;
-  handlers.voice=body=>{
-    if(body.action!=="update")return {};
-    const {tools}=JSON.parse(body.payload);
-    if(!tools.length)return {events:[]};
-    sends++;
-    assert.equal(tools[0].name,"send_studio_message");
-    handlers.messages=member=>({member,voice:true,items:[{id:19,member_id:member,body:"From this call",created_at:now}]});
-    return {message_id:19,events:[]};
-  };
-  await p.evaluate(()=>{
-    for(let i=0;i<2;i++)emitLive({type:"response.event",event:{type:"response.output_item.done",
-      item:{type:"function_call",call_id:"c_owner",name:"send_studio_message",arguments:'{"body":"From this call"}'}}});
-  });
+  // The actor signs its own message; the normal thread refresh observes it.
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",items:[{id:19,member_id:member,body:"From this call",created_at:now}]});
+  await p.clock.fastForward(4100);
   await p.waitForSelector("#messages :text('From this call')");
-  assert.equal(sends,1);
+  assert.deepEqual(await p.evaluate(()=>audioTrace.sent),[]);
   assert.equal(await p.inputValue("#draft"),"Still writing");
   assert.equal(await p.locator("#hangup").isVisible(),true);
 });
@@ -2367,19 +2365,16 @@ for(const width of [390,1240])test("Private calls can cross the five-minute sett
   await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:1}}));
 });
 
-for(const width of [320,390,1180])test("Voice sources leave the composer usable and redial waits for closure at "+width,async t=>{
+for(const width of [320,390,1180])test("Actor display leaves the composer usable and redial waits for closure at "+width,async t=>{
   const {p,handlers,posts}=await liveCall(t,width);
   await p.waitForSelector("#mute");
   const voice=handlers.voice;
   let release;
   handlers.voice=data=>data.action==="end"?new Promise(resolve=>{release=()=>resolve({ended:true});}):voice(data);
   await p.fill("#draft","Question for after the call");
-  await p.evaluate(()=>{
-    const annotations=Array.from({length:24},(_,i)=>({type:"url_citation",url:"https://guide.example/"+i,title:"A".repeat(65)}));
-    emitLive({type:"response.event",event:{type:"response.output_item.done",
-      item:{type:"message",role:"assistant",content:[{type:"output_text",annotations}]}}});
-  });
-  assert.equal(await p.locator("#call-sources a").count(),24);
+  await p.evaluate(()=>emitLive({type:"studio.display",presentation_id:"display",presentation:{
+    title:"Call source",steps:[{title:"Guide",text:"An actor-chosen display."}]}}));
+  await p.waitForSelector("#call-presentation:visible");
   const hit=()=>p.locator("#post").evaluate(button=>{
     const r=button.getBoundingClientRect();
     return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
@@ -2393,7 +2388,7 @@ for(const width of [320,390,1180])test("Voice sources leave the composer usable 
   assert.ok(await p.isDisabled("#call"));
   release();
   await p.waitForSelector("#call:enabled");
-  assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["start","end"]);
+  assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["prepare","start","end"]);
   assert.equal(await p.inputValue("#draft"),"Question for after the call");
 });
 
@@ -2401,7 +2396,7 @@ for(const width of [320,390,1180])test("Renewing a call guards drafts and return
   const {p,open,user,posts,handlers}=await portal(t,{width});
   user.voice=true;user.expires_at=now+60;
   handlers.snapshot().members.forEach(m=>m.independent=true);
-  handlers.messages=member=>({member,voice:true,items:[]});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",items:[]});
   await open();await p.locator('[data-member="eng"]').first().click();
   await p.fill("#draft","Pending review.");
   await p.click("#call");
@@ -2425,7 +2420,7 @@ test("Private voice offers renewal before the owner session runs out",async t=>{
   const {p,open,user,posts,handlers}=await portal(t);
   user.voice=true;user.expires_at=now+60;
   handlers.snapshot().members.forEach(m=>m.independent=true);
-  handlers.messages=member=>({member,voice:true,items:[]});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",items:[]});
   await open();await p.click("#ask-aster");
   await p.click("#call");
   assert.ok(await p.isVisible("#call-renew"));
@@ -2433,144 +2428,8 @@ test("Private voice offers renewal before the owner session runs out",async t=>{
   assert.deepEqual(posts,[]);
 });
 
-for(const width of [390,1240])test("Voice keeps both speakers across interruption and sends one result at "+width,async t=>{
-  const {p,posts}=await liveCall(t,width);
-  await p.waitForSelector("#mute");
-  await p.click("#mute");
-  assert.equal(await p.textContent("#mute"),"Unmute");
-  await p.evaluate(()=>{
-    const annotations=[{type:"url_citation",url:"https://guide.example/voice",title:"Speech guide"},
-      {type:"url_citation",url:"javascript:void(0)",title:"Not a source"}];
-    for(let i=0;i<2;i++)emitLive({type:"response.event",event:{type:"response.output_item.done",
-      item:{type:"message",role:"assistant",content:[{type:"output_text",annotations}]}}});
-    for(const [side,text,id,at] of [["input","Can we",1,10],["output","Sure.",2,15],["input"," start later?",3,30]]){
-      emitLive({type:"session."+side+"_transcript.delta",event_id:"e"+id,delta:text,start_ms:at,end_ms:at+7});
-    }
-    for(let i=0;i<2;i++)emitLive({type:"response.event",event:{type:"response.output_item.done",
-      item:{type:"function_call",call_id:"c_1",name:"search_studio",arguments:'{"query":"start"}'}}});
-  });
-  await p.waitForFunction(()=>audioTrace.sent.length===2);
-  assert.equal(await p.locator("#call-sources a").count(),1);
-  assert.equal(await p.locator("#call-sources a").getAttribute("href"),"https://guide.example/voice");
-  await p.click("#hangup");
-  await p.waitForFunction(()=>audioTrace.closed);
-  const state=await p.evaluate(()=>audioTrace);
-  assert.equal(state.channel,"oai-events");
-  assert.equal(state.peers,1);
-  assert.equal(state.stops,1);
-  assert.equal(state.sent.at(-1).type,"session.close");
-  assert.equal(state.answer.type,"answer");
-  const posted=posts.filter(m=>m.op==="voice").map(m=>m.body);
-  assert.equal(posted[0].member,"coordinator");
-  assert.equal(new Set(posted.map(x=>x.ticket)).size,1);
-  const batch=posted.find(m=>m.action==="update");
-  assert.ok(!("lines" in JSON.parse(batch.payload)));
-  assert.doesNotMatch(batch.payload,/Can we|Sure\.|start later/);
-  assert.equal(JSON.parse(batch.payload).tools.length,1);
-  assert.equal(await p.locator("#messages").getByText("Can we start later?").count(),0);
-});
-
-test("Live confirms ordered private context before the cursor advances, even across a rejected update",async t=>{
-  const {p,handlers}=await liveCall(t);
-  await p.waitForSelector("#mute");
-  const observed=[];
-  const original=handlers.voice;
-  handlers.voice=body=>{
-    if(body.action!=="update")return original(body);
-    const {through}=JSON.parse(body.payload);
-    observed.push(through);
-    return through===12?{events:[]}:{through:12,events:["first","second"].map(content=>
-      ({type:"session.thinking.append",delegation_id:null,content}))};
-  };
-  const update=async id=>p.evaluate(id=>emitLive({type:"response.event",
-    event:{type:"response.completed",response:{id}}}),id);
-  const ack=async id=>p.evaluate(client_event_id=>emitLive({type:"session.thinking.appended",client_event_id}),id);
-  await update("r1");
-  await p.waitForFunction(()=>audioTrace.sent.length===1);
-  const first=await p.evaluate(()=>audioTrace.sent[0]);
-  assert.equal(first.content,"first");
-  assert.ok(first.event_id);
-  await ack("unrelated_ack");
-  await update("r2");
-  await observedUntil(()=>observed.length===2);
-  assert.equal(await p.evaluate(()=>audioTrace.sent.length),1);
-  await p.evaluate(client_event_id=>emitLive({type:"error",error:{type:"invalid_request_error",client_event_id}}),first.event_id);
-  assert.match(await p.textContent("#call-status"),/saved in chat/);
-  await update("r3");
-  await p.waitForFunction(()=>audioTrace.sent.length===2);
-  const retry=await p.evaluate(()=>audioTrace.sent[1]);
-  assert.equal(retry.content,"first");
-  assert.notEqual(retry.event_id,first.event_id);
-  await ack(first.event_id);
-  assert.match(await p.textContent("#call-status"),/saved in chat/);
-  await ack(retry.event_id);
-  assert.match(await p.textContent("#call-status"),/On the call/);
-  const last=await p.evaluate(()=>audioTrace.sent[2]);
-  assert.equal(last.content,"second");
-  await update("r4");
-  await observedUntil(()=>observed.length===4);
-  await ack(last.event_id);
-  await update("r5");
-  await observedUntil(()=>observed.length===5);
-  assert.deepEqual(observed,[undefined,undefined,undefined,undefined,12]);
-  assert.equal(await p.evaluate(()=>audioTrace.sent.length),3);
-  await p.click("#hangup");
-  async function observedUntil(ready){
-    for(let i=0;i<100&&!ready();i++)await new Promise(r=>setTimeout(r,10));
-    assert.ok(ready());
-  }
-});
-
-for(const [privateTranscript,responsePrivateTranscript] of [[true,true],[true,false],[false,false]])test("Private captions never enter Studio update payloads ("+privateTranscript+","+responsePrivateTranscript+")",async t=>{
-  const {p,posts}=await liveCall(t,390,false,true,{privateTranscript,responsePrivateTranscript});
-  await p.waitForSelector("#mute");
-  assert.match(await p.getAttribute("#call","title"),/Studio does not save call transcripts/i);
-  await p.evaluate(()=>{
-    const kinds=["session.input_transcript.delta","session.output_transcript.delta","session.output_draft.delta"];
-    kinds.forEach((type,i)=>emitLive({type,event_id:"private-"+i,delta:"private-captions-"+i,start_ms:100*i,end_ms:100*i+80}));
-    emitLive({type:"response.event",event:{type:"response.completed",response:{id:"usage-private",usage:{input_tokens:8,output_tokens:2}}}});
-  });
-  await p.waitForFunction(()=>audioTrace.peers===1);
-  await p.click("#hangup");
-  await p.evaluate(()=>emitLive({type:"session.closed",reason:"close_requested",usage:{seconds:4}}));
-  await p.waitForFunction(()=>audioTrace.closed);
-  for(let i=0;i<100&&!posts.some(row=>row.body.action==="end");i++)await new Promise(r=>setTimeout(r,10));
-  assert.ok(posts.some(row=>row.body.action==="end"));
-  const updates=posts.filter(row=>row.body.action==="update").map(row=>JSON.parse(row.body.payload));
-  assert.ok(updates.length);
-  assert.ok(updates.every(row=>!("lines" in row)&&!JSON.stringify(row).includes("private-captions-")));
-  assert.ok(updates.some(row=>row.responses.some(response=>response.id==="usage-private")));
-  assert.ok(updates.some(row=>row.seconds===4));
-});
-
-test("Private speech cannot change the confirmed DM acknowledgement cursor",async t=>{
-  const {p,handlers}=await liveCall(t);
-  await p.waitForSelector("#mute");
-  const updates=[],original=handlers.voice;
-  handlers.voice=body=>{
-    if(body.action!=="update")return original(body);
-    const req=JSON.parse(body.payload);
-    updates.push(req);
-    assert.ok(!("lines" in req));
-    return req.through===11?{events:[]}:{through:11,events:[{type:"session.thinking.append",content:"A DM."}]};
-  };
-  await p.evaluate(()=>emitLive({type:"response.event",event:{type:"response.completed",response:{id:"r1"}}}));
-  await p.waitForFunction(()=>audioTrace.sent.length===1);
-  await p.evaluate(()=>{
-    const say=(delta,start_ms)=>emitLive({type:"session.input_transcript.delta",event_id:"s-"+start_ms,
-       delta,start_ms,end_ms:start_ms+90});
-    say("Earlier",810);
-    emitLive({type:"session.thinking.appended",client_event_id:audioTrace.sent[0].event_id});
-    say("Later",940);
-    emitLive({type:"response.event",event:{type:"response.completed",response:{id:"r2"}}});
-  });
-  for(let i=0;i<100&&updates.length<2;i++)await new Promise(r=>setTimeout(r,10));
-  assert.deepEqual(updates.map(r=>r.through),[undefined,11]);
-  assert.doesNotMatch(JSON.stringify(updates),/Earlier|Later/);
-  assert.ok(await p.isVisible("#hangup"));
-  await p.click("#hangup");
-});
-
+// Provider transcript, tool-call and private cursor handling now belongs to
+// actor-local integration tests; browser acceptance rejects raw provider events.
 for(const width of [320,1180])test("Independent voice · a live call survives a failed read and closes on withdrawal at "+width,async t=>{
   const {p,handlers,posts}=await liveCall(t,width,false,true);
   await p.waitForSelector("#mute");
@@ -2584,12 +2443,12 @@ for(const width of [320,1180])test("Independent voice · a live call survives a 
     assert.ok(await p.isHidden(id),id);
   assert.ok(await p.locator(".chat-head").evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.ok(await p.locator("#person-more").evaluate(el=>el.scrollWidth<=el.clientWidth));
-  assert.equal(posts.length,1);
-  assert.equal(posts[0].body.member,"coordinator");
+  assert.equal(posts.filter(x=>x.body.action==="start").length,1);
+  assert.equal(posts.find(x=>x.body.action==="start").body.member,"coordinator");
   handlers.messages=()=>"drop";
   await p.clock.fastForward(4100);await p.waitForSelector("#alert:has-text('interrupted')");
   assert.ok(await p.isVisible("#hangup"));assert.equal(await p.evaluate(()=>audioTrace.stops),0);
-  handlers.messages=member=>({member,voice:true,items:[]});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",items:[]});
   await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Studio voice')");
   assert.equal(await p.evaluate(()=>audioTrace.peers),1);
   handlers.messages=member=>({member,voice:false,items:[]});
@@ -2600,7 +2459,7 @@ for(const width of [320,1180])test("Independent voice · a live call survives a 
   await p.waitForFunction(()=>audioTrace.closed);
   await p.clock.fastForward(4100);await p.waitForSelector("#member-voice-note:has-text('unavailable')");
   assert.equal(await p.inputValue("#draft"),"Keep this private");
-  assert.deepEqual(posts.filter(r=>r.body.action!=="update").map(r=>r.body.action),["start","end"]);
+  assert.deepEqual(posts.filter(r=>r.body.action!=="update").map(r=>r.body.action),["prepare","start","end"]);
 });
 
 test("Independent voice · operator funding works without a hosted model or key",async t=>{
@@ -2615,10 +2474,10 @@ test("Independent voice · operator funding works without a hosted model or key"
   await p.waitForSelector("#call:enabled");await p.click("#close");
   await p.click("#prefs");await p.waitForSelector('#settings[data-ready="true"]');
   assert.ok(await p.isHidden("#agent-host"));
-  handlers.voice=body=>body.action==="start"?{error:"Voice unavailable",status:503}:{ended:true};
+  handlers.voice=body=>body.action==="prepare"?mockPrepare():body.action==="start"?{error:"Voice unavailable",status:503}:{ended:true};
   await p.click("#remote-chat");await p.click("#call");
   const status=p.locator("#call-status");
-  await status.filter({hasText:/voice service/}).waitFor();
+  await status.filter({hasText:/call service/}).waitFor();
   assert.doesNotMatch(await status.innerText(),/key|hosted|model/i);
   assert.deepEqual(posts.filter(r=>r.body.action==="start").map(r=>r.body.member),["coordinator","coordinator"]);
   assert.ok(posts.every(r=>r.op==="voice"));
@@ -2628,7 +2487,7 @@ test("Private call status · an invalid media setup leaves text available",async
   const {p,posts,handlers}=await liveCall(t,320,true,true);
   await p.waitForFunction(()=>window.allowMic!==undefined);
   await p.fill("#draft","Keep the text");
-  handlers.messages=member=>({member,voice:true,voice_provider:"unavailable",items:[]});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",voice_provider:"unavailable",items:[]});
   await p.clock.fastForward(4100);
   await p.waitForSelector("#sector:has-text('Text only')");
   await p.evaluate(()=>window.allowMic());await p.waitForFunction(()=>audioTrace.stops===1);
@@ -2682,7 +2541,7 @@ async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
     await p.context().grantPermissions(["camera"],{origin});
   }
   user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
-  handlers.messages=member=>({member,voice:true,items:[]});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",items:[]});
   await p.addInitScript(mode=>{
     const Peer=window.RTCPeerConnection;
     const probe=window.probe={requests:[],picks:[],tracks:[],sent:[],replaced:[],offers:[],mode};
@@ -2730,6 +2589,23 @@ async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
       return stream;
     };
     Object.defineProperty(navigator,"mediaDevices",{value:devices});
+    const nativeCaps=RTCRtpSender.getCapabilities.bind(RTCRtpSender);
+    const realH264=nativeCaps("video").codecs.some(c=>/^video\/H264$/i.test(c.mimeType));
+    // UX only: ARM Chromium builds without native H264 still exercise the
+    // browser controls and native media senders with synthetic relay/codec SDP.
+    // The separate decoder loopback test below never substitutes a codec.
+    probe.syntheticCodec=!realH264&&mode!=="loopback"&&mode!=="no H264";
+    if(probe.syntheticCodec){
+      RTCRtpSender.getCapabilities=kind=>{
+        const caps=nativeCaps(kind);
+        if(kind==="video")caps.codecs.push({...caps.codecs.find(c=>c.mimeType==="video/VP8"),mimeType:"video/H264"});
+        return caps;
+      };
+      const preferences=RTCRtpTransceiver.prototype.setCodecPreferences;
+      RTCRtpTransceiver.prototype.setCodecPreferences=function(codecs){
+        return preferences.call(this,codecs.map(c=>/^video\/H264$/i.test(c.mimeType)?nativeCaps("video").codecs.find(v=>v.mimeType==="video/VP8"):c));
+      };
+    }
     if(mode==="no H264"){
       const caps=RTCRtpSender.getCapabilities.bind(RTCRtpSender);
       RTCRtpSender.getCapabilities=kind=>{
@@ -2746,8 +2622,24 @@ async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
     };
     const video=peer=>peer.getTransceivers().find(t=>t.receiver.track.kind==="video");
     const vp8=()=>RTCRtpSender.getCapabilities("video").codecs.filter(c=>c.mimeType==="video/VP8");
+    const relay={ip:"8.8.8.8",first:50000,last:50015};
+    const relaySDP=(sdp,port)=>sdp.replace(/^a=candidate:.*(?:\r?\n)/gm,"")
+      .replace(/(a=mid:[^\r\n]+\r?\n)/,`$1a=candidate:1 1 udp 100 ${relay.ip} ${port} typ relay\r\n`);
     window.RTCPeerConnection=class extends Peer {
       constructor(){super({iceServers:[]});probe.peer=this;}
+      get iceGatheringState(){return mode==="loopback"?super.iceGatheringState:"complete";}
+      get localDescription(){
+        const d=super.localDescription;
+        if(!d)return d;
+        probe.nativeOffer=d.sdp;
+        return {type:d.type,sdp:relaySDP(probe.syntheticCodec&&mode!=="VP8 offer"?d.sdp.replace(/VP8\/90000/g,"H264/90000"):d.sdp,50000)};
+      }
+      async getStats(){
+        return new Map([["t",{type:"transport",selectedCandidatePairId:"p"}],
+          ["p",{state:"succeeded",localCandidateId:"l",remoteCandidateId:"r"}],
+          ["l",{candidateType:"relay",address:relay.ip,port:50000}],
+          ["r",{candidateType:"relay",address:relay.ip,port:50001}]]);
+      }
       createDataChannel(name){
         const channel=super.createDataChannel(name);
         if(mode==="loopback")return channel;
@@ -2761,7 +2653,10 @@ async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
         return super.createOffer();
       }
       async setRemoteDescription(answer){
-        await super.setRemoteDescription(answer);
+        // UI fixture uses synthetic relay evidence. The separate native codec
+        // loopback case uses real local SDP for packet/decoder qualification.
+        await super.setRemoteDescription({type:"answer",sdp:probe.nativeAnswer});
+        if(mode!=="loopback")probe.connection("connected");
         probe.ready=true;
       }
     };
@@ -2771,7 +2666,7 @@ async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
         probe.remote=peer;
         peer.ondatachannel=e=>{probe.live=e.channel;};
       }
-      await peer.setRemoteDescription({type:"offer",sdp});
+      await peer.setRemoteDescription({type:"offer",sdp:probe.nativeOffer});
       if(mode==="VP8 answer")video(peer).setCodecPreferences(vp8());
       const answer=await peer.createAnswer();
       if(mode==="loopback"){
@@ -2779,31 +2674,39 @@ async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
         if(peer.iceGatheringState!=="complete")await new Promise(resolve=>{
           peer.onicegatheringstatechange=()=>{if(peer.iceGatheringState==="complete")resolve();};
         });
-        return peer.localDescription.sdp;
+        probe.nativeAnswer=peer.localDescription.sdp;
       }
-      peer.close();
+      if(mode!=="loopback")probe.nativeAnswer=answer.sdp;
+      const raw=probe.syntheticCodec&&mode!=="VP8 answer"?probe.nativeAnswer.replace(/VP8\/90000/g,"H264/90000"):probe.nativeAnswer;
+      if(mode!=="loopback")peer.close();
       if(mode==="malformed")return "not an SDP answer";
-      if(mode==="inactive")return answer.sdp.replace(/(m=video [\s\S]*?)a=recvonly/,"$1a=inactive");
-      if(mode==="rejected")return answer.sdp.replace("m=video 9 ","m=video 0 ");
-      return answer.sdp;
+      const {sanitize}=await import("/turn.js");
+      let clean=sanitize(relaySDP(raw,50001),relay,true,raw.includes("m=video "));
+      if(mode==="inactive")return clean.replace(/(m=video [\s\S]*?)a=recvonly/,"$1a=inactive");
+      if(mode==="rejected")return clean.replace("m=video 9 ","m=video 0 ");
+      return clean;
     };
     probe.emit=type=>probe.channel.onmessage({data:JSON.stringify({type})});
     probe.connection=state=>{
       Object.defineProperty(probe.peer,"connectionState",{value:state,configurable:true});
+      Object.defineProperty(probe.peer,"iceConnectionState",{value:state,configurable:true});
       probe.peer.dispatchEvent(new Event("connectionstatechange"));
     };
     probe.video=()=>video(probe.peer)?.sender.track;
     probe.audio=()=>probe.mic.getAudioTracks()[0];
   },mode);
-  handlers.voice=async body=>body.action==="start"?
-    mode==="lost answer"?"drop":{sdp:await p.evaluate(sdp=>probe.answer(sdp),body.sdp),expires:now+duration,motion,private_transcript:false}:
+  handlers.voice=async body=>body.action==="prepare"?{
+    relay:{ip:"8.8.8.8",first:50000,last:50015,urls:["turn:8.8.8.8:3478?transport=udp","turn:8.8.8.8:3478?transport=tcp"]},
+    ice:{urls:["turn:8.8.8.8:3478?transport=udp","turn:8.8.8.8:3478?transport=tcp"],username:"synthetic",credential:"synthetic"},
+    proof:"a".repeat(64),expires:now+60,voice_transport:"worker_relay"}:
+    body.action==="start"?mode==="lost answer"?"drop":{sdp:await p.evaluate(sdp=>probe.answer(sdp),body.sdp),expires:now+duration,motion,private_transcript:true,voice_transport:"worker_relay"}:
     body.action==="end"?{ended:true}:{events:[]};
   await open();
   await p.click('[data-member="coordinator"]');
   const share=p.locator("#share-screen");
   assert.ok(await share.isHidden());
   await p.click("#call");
-  const failed=mode==="malformed"||mode==="lost answer";
+  const failed=["malformed","lost answer","rejected"].includes(mode);
   if(failed)await p.waitForFunction(()=>probe.mic&&probe.audio().readyState==="ended");
   else await p.waitForFunction(()=>probe.ready);
   assert.ok(await share.isHidden());
@@ -2871,7 +2774,7 @@ test("Private call · a short authorized expiry still ends a longer conversation
 test("Private screen · absent in Meet and in a group conversation",async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width:320});
   user.voice=user.briefing=true;handlers.snapshot().members[0].independent=true;
-  handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet:{reference:"existing",state:"connected",actions:["leave","rejoin"]}});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:{reference:"existing",state:"connected",actions:["leave","rejoin"]}});
   handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:4",title:"Launch",created_at:now}]});
   handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},items:[]});
   await open();
@@ -2916,14 +2819,10 @@ for(const width of [320,1180])test("Private screen · explicit sharing, mute, st
   const notices=await p.evaluate(()=>probe.sent.map(raw=>JSON.parse(raw)));
   assert.equal(notices.length,4);
   for(const [i,event] of notices.entries()){
-    assert.deepEqual(Object.keys(event).sort(),["content","delegation_id","event_id","type"]);
-    assert.equal(event.type,"session.thinking.append");
-    assert.match(event.event_id,/^screen-/);
-    assert.match(event.content,i%2?/sharing stopped/i:/being shared/i);
-    assert.ok(event.content.length<200&&!/base64|data:|blob:/i.test(event.content));
+    assert.deepEqual(event,{type:"session.input_video",active:i%2===0});
   }
   assert.equal(posts.filter(m=>m.op==="voice"&&m.body.action==="start").length,1);
-  for(const item of posts.slice(1)){
+  for(const item of posts.filter(r=>r.body.action==="update")){
     assert.equal(item.op,"voice");
     assert.equal(item.body.action,"update");
     const payload=JSON.parse(item.body.payload);
@@ -2946,14 +2845,14 @@ test("Private screen · a paused view and a resumed session reflect the current 
     Object.defineProperty(track,"muted",{value:muted,configurable:true});
     track.dispatchEvent(new Event(muted?"mute":"unmute"));
     probe.emit("session.resumed");
-    return JSON.parse(probe.sent.at(-1)).content;
+    return JSON.parse(probe.sent.at(-1)).active;
   },muted);
-  assert.match(await pause(true),/no live view/);
+  assert.equal(await pause(true),false);
   assert.match(await p.innerText("#screen-status"),/paused/);
-  assert.match(await pause(false),/being shared/);
+  assert.equal(await pause(false),true);
   await share.click();
   await p.evaluate(()=>probe.emit("session.resumed"));
-  assert.match(await p.evaluate(()=>JSON.parse(probe.sent.at(-1)).content),/no live view/);
+  assert.equal(await p.evaluate(()=>JSON.parse(probe.sent.at(-1)).active),false);
   await p.waitForFunction(()=>probe.video()===null&&probe.tracks[0].readyState==="ended");
   assert.deepEqual(await p.evaluate(()=>[probe.picks.length,probe.video(),probe.audio().readyState]),[1,null,"live"]);
 });
@@ -2966,7 +2865,7 @@ test("Private screen · stays off with "+mode,async t=>{
   assert.deepEqual(await p.evaluate(()=>[probe.offers.length,probe.requests.length,probe.picks.length,probe.audio().readyState]),
     [mode==="VP8 offer"?2:1,1,0,failed?"ended":"live"]);
   if(!failed)assert.deepEqual(await checkCallBar(p),["Mute","End call"]);
-  if(["VP8 answer","inactive","rejected"].includes(mode))
+  if(["VP8 answer","inactive"].includes(mode))
     assert.match(await p.innerText("#screen-status"),/unavailable.*audio only/);
   assert.equal(posts.filter(item=>item.body.action==="start").length,1);
 });
@@ -2981,7 +2880,7 @@ for(const mode of ["deny","lost sender"])test("Private screen · manual retry af
   await share.click();
   await share.filter({hasText:/Stop sharing/i}).waitFor();
   assert.equal(await p.evaluate(()=>probe.picks.length),2);
-  assert.equal(posts.length,1);
+  assert.equal(posts.filter(r=>r.body.action==="start").length,1);
   await p.click("#close");
   await p.click('[data-member="eng"]');
   await p.waitForSelector('#call[aria-label="Call Sam"]');
@@ -3031,7 +2930,11 @@ test("Private screen · reconnecting leaves sharing off until the next click",as
   assert.equal(await p.evaluate(()=>probe.picks.length),2);
 });
 
-test("Private screen · a local peer decodes H264 only after sharing and still receives audio after stop",async t=>{
+test("Native local codec transport only · H264 decodes after sharing and audio survives stop (not TURN)",async t=>{
+  const capability=await browser.newPage();
+  const available=await capability.evaluate(()=>RTCRtpSender.getCapabilities("video").codecs.some(c=>/^video\/H264$/i.test(c.mimeType)));
+  await capability.close();
+  if(!available){t.skip("This Chromium build has no native H264 decoder; actor RTC qualification is separate.");return;}
   const {p,share}=await screenCall(t,{mode:"loopback"});
   await p.waitForFunction(async()=>[...await probe.remote.getStats()].some(([,m])=>
     m.type==="inbound-rtp"&&m.kind==="audio"&&m.packetsReceived>3));
@@ -3053,95 +2956,7 @@ test("Private screen · a local peer decodes H264 only after sharing and still r
   await p.evaluate(()=>probe.remote.close());
 });
 
-test("Native WebRTC exchanges audio and Live data events with an offline peer",async t=>{
-  const {p,user,handlers,open,posts}=await portal(t);
-  // Chrome only advertises mDNS candidates without a permission grant. This
-  // ephemeral browser uses synthetic hardware and a reserved test origin.
-  await p.context().grantPermissions(["microphone"],{origin});
-  // Simulated offline mode drops even the local RTP packets. No STUN or
-  // TURN services are configured and every HTTP request stays intercepted.
-  await p.context().setOffline(false);
-  user.voice=true;handlers.snapshot().members[0].independent=true;
-  handlers.messages=member=>({member,voice:true,items:[]});
-  await p.addInitScript(()=>{
-    const OriginalAudio=window.Audio;
-    window.Audio=class extends OriginalAudio{
-      constructor(){super();this.muted=true;}
-    };
-    const Peer=window.RTCPeerConnection;
-    window.RTCPeerConnection=class extends Peer {
-      constructor(){super({iceServers:[]});window.caller=this;}
-    };
-    const tone=async frequency=>{
-      const context=window.wave??=new AudioContext();
-      await context.resume();
-      const dest=context.createMediaStreamDestination(),source=context.createOscillator();
-      source.frequency.value=frequency;
-      source.connect(dest);source.start();
-      return dest.stream;
-    };
-    Object.defineProperty(navigator,"mediaDevices",{value:{getUserMedia:async()=>{
-      window.synthetic=await tone(440);return synthetic;
-    }}});
-    window.answer=async sdp=>{
-      const peer=window.responder=new Peer({iceServers:[]});
-      peer.ondatachannel=e=>{
-        const channel=window.remote=e.channel;
-        const begin=()=>{
-          channel.send(JSON.stringify({type:"session.started"}));
-          channel.send(JSON.stringify({type:"session.output_transcript.delta",delta:"Listo.",
-              event_id:"part1",start_ms:30,end_ms:450}));
-          channel.send(JSON.stringify({type:"session.usage.updated",usage:{seconds:2}}));
-          channel.send(JSON.stringify({type:"response.event",event:{type:"response.completed",
-            response:{id:"resp1",usage:{input_tokens:40,output_tokens:7,input_tokens_details:{cached_tokens:5}}}}}));
-        };
-        if(channel.readyState==="open")begin();
-        else channel.onopen=begin;
-      };
-      await peer.setRemoteDescription({type:"offer",sdp});
-      const stream=await tone(770);
-      peer.addTrack(stream.getAudioTracks()[0],stream);
-      const ready=new Promise(resolve=>{peer.onicegatheringstatechange=()=>{
-        if(peer.iceGatheringState==="complete")resolve();
-      };});
-      await peer.setLocalDescription(await peer.createAnswer());
-      if(peer.iceGatheringState!=="complete")await ready;
-      return peer.localDescription.sdp;
-    };
-  });
-  handlers.voice=async body=>{
-    if(body.action==="start"){
-      assert.match(body.sdp,/m=audio /);
-      assert.doesNotMatch(body.sdp,/m=video /);
-      return {sdp:await p.evaluate(sdp=>window.answer(sdp),body.sdp),expires:now+1800,private_transcript:false};
-    }
-    if(body.action==="end")return {ended:true};
-    return {events:[]};
-  };
-  await open();
-  await p.click('[data-member="coordinator"]');
-  await p.click("#call");
-  await p.waitForSelector("#mute",{timeout:8000});
-  await p.waitForFunction(async()=>{
-    for(const pc of [window.caller,window.responder]){
-      const stats=[...(await pc.getStats()).values()];
-      if(!stats.some(m=>m.type==="inbound-rtp"&&m.kind==="audio"&&m.packetsReceived>3&&m.totalAudioEnergy>0))
-        return false;
-    }
-    return true;
-  });
-  assert.equal(await p.evaluate(()=>remote.label),"oai-events");
-  await p.click("#hangup");
-  await p.waitForFunction(()=>synthetic.getAudioTracks()[0].readyState==="ended");
-  await p.evaluate(()=>{responder.close();return wave.close();});
-  const batches=posts.filter(m=>m.op==="voice"&&m.body.action==="update").map(m=>JSON.parse(m.body.payload));
-  assert.ok(batches.every(b=>!("lines" in b)));
-  assert.doesNotMatch(JSON.stringify(batches),/Listo\./);
-  assert.deepEqual(batches.flatMap(b=>b.responses),[{id:"resp1",inputs:40,outputs:7,cached:5}]);
-  assert.equal(batches[0].seconds,2);
-});
-
-
+// Real actor audio/TURN negotiation is exercised by the worker media integration.
 test("A legacy task direction cannot turn ordinary DMs into central steering",async t=>{
   const {p,handlers,config,posts,open}=await portal(t,{width:390});
   config.enabled=true;
@@ -3164,35 +2979,22 @@ test("A legacy task direction cannot turn ordinary DMs into central steering",as
   assert.equal(posts[0].body.member_id,"coordinator");
 });
 
-test("The private phone button mutes immediately and accepts only final events on hang-up",async t=>{
+test("The private phone button mutes immediately and waits for the worker close",async t=>{
   const {p,posts}=await liveCall(t,390);
   await p.waitForSelector("#mute");
-  assert.equal(await p.locator("#call svg").count(),1);
   await p.evaluate(()=>emitLive({type:"session.usage.updated",usage:{seconds:8}}));
   await p.click("#hangup");
   assert.equal(await p.evaluate(()=>audioTrace.stops),1);
   assert.equal(!!await p.evaluate(()=>audioTrace.closed),false);
-  await p.evaluate(()=>{
-    emitLive({type:"response.event",event:{type:"response.output_item.done",
-      item:{type:"function_call",call_id:"after",name:"search_studio",arguments:"{}"}}});
-    emitLive({type:"session.input_transcript.delta",event_id:"final",delta:"Lo confirmo.",start_ms:360,end_ms:725});
-    emitLive({type:"session.closed",usage:{seconds:13}});
-  });
-  await p.waitForFunction(()=>audioTrace.closed);
-  await p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON().action==="end",
-    {timeout:600}).catch(()=>{});
+  await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:13}}));
+  await p.waitForSelector("#call:enabled");
   const commands=posts.filter(r=>r.op==="voice").map(r=>r.body);
-  assert.deepEqual(commands.map(r=>r.action),["start","update","end"]);
-  const last=JSON.parse(commands[1].payload);
-  assert.ok(!("lines" in last));assert.doesNotMatch(JSON.stringify(last),/Lo confirmo/);
-  assert.deepEqual(last.tools,[]);
-  assert.equal(last.seconds,13);
-  assert.equal(commands[2].confirmed,true);
+  assert.deepEqual(commands.map(r=>r.action),["prepare","start","end"]);
+  assert.equal(commands.at(-1).confirmed,true);
 });
 
 for(const [failure,expected] of [
   ["duration","Call ended. Final usage unconfirmed."],
-  ["update","Call ended. Final update unconfirmed."],
   ["end","Call ended. Studio could not confirm the final update."],
   ["none","Call ended."]
 ])test("Private call status survives a message refresh during hang-up · "+failure,async t=>{
@@ -3201,29 +3003,23 @@ for(const [failure,expected] of [
   const request=Promise.withResolvers(),release=Promise.withResolvers();
   handlers.messages=async member=>{
     request.resolve();await release.promise;
-    return {member,voice:true,items:[{member_id:member,body:"Refresh received",created_at:now}]};
+    return {member,voice:true,voice_transport:"worker_relay",items:[{id:30,member_id:member,body:"Refresh received",created_at:now}]};
   };
   await p.clock.fastForward(4100);
   await request.promise;
-  await p.click("#hangup");
-  release.resolve();
+  await p.click("#hangup");release.resolve();
   await p.waitForSelector('#messages :text("Refresh received")');
   const reply=handlers.voice;
   handlers.voice=body=>body.action===failure?{status:409,error:"Could not save"}:reply(body);
   if(failure==="duration")await p.clock.fastForward(1600);
-  else await p.evaluate(()=>{
-    emitLive({type:"session.input_transcript.delta",event_id:"last",delta:"Last detail.",start_ms:250,end_ms:690});
-    emitLive({type:"session.closed",usage:{seconds:8}});
-  });
+  else await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:8}}));
   await p.waitForSelector("#call:enabled");
   assert.equal(await p.textContent("#call-status"),expected);
   const calls=posts.filter(r=>r.op==="voice").map(r=>r.body);
   assert.equal(calls.filter(c=>c.action==="end").length,1);
-  assert.equal(calls.at(-1).ticket,calls[0].ticket);
-  assert.equal(calls.at(-1).confirmed,["none","end"].includes(failure));
-  assert.equal(await p.evaluate(()=>audioTrace.stops),1);
+  assert.equal(calls.at(-1).ticket,calls.find(c=>c.action==="start").ticket);
+  assert.equal(calls.at(-1).confirmed,failure!=="duration");
 });
-
 test("The previous call's receipt cannot overwrite another conversation",async t=>{
   const {p,posts}=await liveCall(t);
   await p.waitForSelector("#mute");
@@ -3237,24 +3033,16 @@ test("The previous call's receipt cannot overwrite another conversation",async t
   assert.equal(posts.filter(r=>r.op==="voice"&&r.body.action==="start").length,1);
 });
 
-test("A recoverable Live command error keeps the call and unconfirmed final duration distinct",async t=>{
+test("A generic actor interruption closes the call without fabricating usage",async t=>{
   const {p,posts}=await liveCall(t);
   await p.waitForSelector("#mute");
-  await p.evaluate(()=>emitLive({type:"error",error:{type:"invalid_request_error",code:"responses_validation_failed"}}));
-  assert.equal(await p.isVisible("#hangup"),true);
-  assert.match(await p.textContent("#call-status"),/update failed/);
-  await p.evaluate(()=>emitLive({type:"session.usage.updated",usage:{seconds:8}}));
-  await p.click("#hangup");
+  await p.evaluate(()=>emitLive({type:"error",status:"interrupted"}));
   await p.clock.fastForward(2000);
-  await p.waitForFunction(()=>audioTrace.closed);
-  await p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON().action==="end",
-    {timeout:600}).catch(()=>{});
+  await p.waitForSelector("#call:enabled");
   const commands=posts.filter(r=>r.op==="voice").map(r=>r.body);
-  assert.equal(JSON.parse(commands.at(-2).payload).seconds,8);
   assert.equal(commands.at(-1).confirmed,false);
-  assert.match(await p.textContent("#call-status"),/unconfirmed/);
+  assert.ok(commands.every(r=>!r.payload||!("seconds" in JSON.parse(r.payload))));
 });
-
 
 test("Remote work reuses the existing conversation with Aster without starting work",async t=>{
   const {p,open,posts}=await portal(t,{width:390});
@@ -4379,7 +4167,7 @@ for(const width of [320,1180]){
     user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
     await p.clock.pauseAt(new Date((now+1)*1000));
     let meet={reference:"old",state:"connected",actions:["leave","rejoin"],ends:now+18};
-    const read=handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet});
+    const read=handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
     await open();await p.click('[data-member="coordinator"]');
     await p.waitForSelector('#meet-status:has-text("connected")');
     await p.fill("#draft","Keep this private.");
@@ -4408,7 +4196,7 @@ for(const width of [320,1180]){
     const {p,user,handlers,posts,open}=await portal(t,{width});
     user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
     let meet={reference:"first",state:"connected",actions:["leave","rejoin"],ends:now+300};
-    handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet});
+    handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
     handlers.voice=()=>{meet=null;return "drop";};
     await open();await p.click('[data-member="coordinator"]');await p.click("#meet-leave");
     await p.waitForSelector('#detail #meet-warning:has-text("Leave unconfirmed")');
@@ -4429,7 +4217,7 @@ for(const width of [320,1180]){
   test("A retired member loses Meet and composer actions without losing a private draft "+width,async t=>{
     const {p,user,handlers,config,posts,open}=await portal(t,{width});
     user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);user.direct_model=config.model;
-    handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet:{reference:"current",state:"staying out",actions:["join"],ends:now+120}});
+    handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:{reference:"current",state:"staying out",actions:["join"],ends:now+120}});
     await open();await p.click('[data-member="dev-1"]');await p.waitForSelector("#meet-return:enabled");
     await p.fill("#draft","For Alex alone.");
     const snapshot=handlers.snapshot();
@@ -6485,7 +6273,7 @@ for(const width of [320,1180])test("Calendar tag · copy the current private tag
   user.voice=true;handlers.snapshot().members[1].independent=true;
   const tag="[Studio:国際環境研究グループ共同調査委員-1679f0929e36d47df34c]";
   let voice=false;
-  handlers.messages=(member,before)=>({member,items:[],before:before?null:5,voice,calendar_tag:tag});
+  handlers.messages=(member,before)=>({member,items:[],before:before?null:5,voice,voice_transport:"worker_relay",calendar_tag:tag});
   await p.addInitScript(()=>{
     window.copies=[];
     Object.defineProperty(navigator,"clipboard",{value:{writeText:async v=>{copies.push(v);}}});
@@ -6519,7 +6307,7 @@ test("Calendar tag · reject stale confirmations and preserve verified addresses
   user.voice=true;handlers.snapshot().members[1].independent=true;
   const first="[Studio:Sam-1679f0929e36d47df34c]",second="[Studio:Sam-56dcf14544c10af8732a]";
   let tag=first;
-  const read=handlers.messages=member=>member==="eng"?{member,items:[],voice:true,calendar_tag:tag}:
+  const read=handlers.messages=member=>member==="eng"?{member,items:[],voice:true,voice_transport:"worker_relay",calendar_tag:tag}:
     {member,items:[],email:"aster@example.invalid",preferences:memberChoices(member,1,"ash",3)};
   await p.addInitScript(()=>{
     window.copies=[];
@@ -6556,7 +6344,7 @@ for(const width of [320,1180])test("Independent voice · a Calendar match alone 
   handlers.snapshot().members[1].independent=true;
   const calendar={state:"checked",meet_connector:"unknown",invitations:[calendarItem("Parks review",-60)]};
   let voice=false,meet;
-  handlers.messages=member=>({member,items:[],calendar,voice,meet_voice:voice,meet});
+  handlers.messages=member=>({member,items:[],calendar,voice,voice_transport:"worker_relay",meet_voice:voice,meet});
   handlers.voice=body=>{
     assert.equal(body.intent,"leave");
     meet=null;return {meet};
@@ -6594,7 +6382,7 @@ test("Independent voice · only a fresh admitted visit receives DM text and a la
   user.voice=true;handlers.snapshot().members[0].independent=true;
   const active={state:"connected",reference:"a".repeat(20),ends:now+300,actions:["leave","rejoin"]};
   let voice=true,meet={state:"staying out",reference:"b".repeat(20),ends:now+300,actions:["join"]},release;
-  handlers.messages=member=>({member,items:[],voice,meet_voice:voice,meet});
+  handlers.messages=member=>({member,items:[],voice,voice_transport:"worker_relay",meet_voice:voice,meet});
   handlers.voice=body=>{
     if(body.intent==="rejoin")return new Promise(resolve=>{release=()=>resolve({meet:active});});
     meet=body.intent==="join"?active:null;
@@ -6652,7 +6440,7 @@ for(const width of [320,1180])test("Independent Meet · private relay loss canno
 test("Independent voice · returning from a hidden tab rechecks access and retirement removes call controls",async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width:320});
   user.voice=true;handlers.snapshot().members[0].independent=true;
-  const read=handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],
+  const read=handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],
     meet:{reference:"e".repeat(20),state:"staying out",actions:["join"],ends:now+300}});
   await open();await p.click("#ask-aster");await p.waitForSelector("#call:enabled");
   assert.ok(await p.isEnabled("#meet-return"));
@@ -6690,7 +6478,7 @@ test("Voice admission never falls back to an unplaced roster member or a missing
   const {p,user,handlers,open,posts}=await portal(t,{width:390});
   user.voice=true;
   const candidate=handlers.snapshot().members[0];
-  handlers.messages=member=>({member,voice:true,meet_voice:true,items:[{id:1,member_id:member,body:"Text works",created_at:now}],
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[{id:1,member_id:member,body:"Text works",created_at:now}],
     meet:{reference:"a".repeat(20),state:"ready",actions:["join"],ends:now+300}});
   await open();await p.click("#ask-aster");await p.waitForSelector("#messages:has-text('Text works')");
   assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
@@ -6704,7 +6492,7 @@ test("Independent voice · require both current permissions and ignore delayed r
   const {p,user,handlers,open,posts}=await portal(t,{width:320});
   for(const person of handlers.snapshot().members)person.independent=true;
   let permission=true;
-  handlers.messages=member=>({member,items:[],voice:permission});
+  handlers.messages=member=>({member,items:[],voice:permission,voice_transport:"worker_relay"});
   await open();await p.click("#ask-aster");await p.waitForSelector("#sector:has-text('Text only')");
   assert.ok(await p.isHidden("#call"));
   user.voice=true;permission="true";
@@ -6715,7 +6503,7 @@ test("Independent voice · require both current permissions and ignore delayed r
   assert.ok(await p.isHidden("#call"));
   let resume;
   handlers.messages=member=>member==="coordinator"?new Promise(resolve=>{
-    resume=()=>resolve({member,items:[],voice:true,calendar:{state:"checked",invitations:[calendarItem("Old event",300)]}});
+    resume=()=>resolve({member,items:[],voice:true,voice_transport:"worker_relay",calendar:{state:"checked",invitations:[calendarItem("Old event",300)]}});
   }):{member,items:[],voice:false};
   await p.clock.fastForward(4100);
   for(let i=0;i<40&&!resume;i++)await p.waitForTimeout(10);
@@ -6763,7 +6551,7 @@ for(const width of [320,1180])test("Calendar invitations · private connector he
   user.voice=true;handlers.snapshot().members[1].independent=true;
   const calendar={state:"checked",meet_connector:"unknown",invitations:[calendarItem("Release",1800)]};
   let meet;
-  handlers.messages=member=>({member,items:[],voice:true,meet_voice:true,calendar,meet});
+  handlers.messages=member=>({member,items:[],voice:true,voice_transport:"worker_relay",meet_voice:true,calendar,meet});
   await open();await p.click("#branches button");await p.click("#profile-toggle");
   const line=p.locator("#member-meet");
   await line.filter({hasText:/Meet unavailable.*never checked in/}).waitFor();
@@ -10261,7 +10049,7 @@ test("Live chat · mixed hints coalesce without postponing session and Meet rene
   const {p,user,handlers,open,ready,requests,frames,until}=await streamPortal(t);
   user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
   const meet={reference:"a".repeat(20),state:"connected",ends:now+1800,actions:["leave","rejoin"]};
-  handlers.messages=member=>({member,voice:true,meet_voice:true,meet,items:[]});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,meet,items:[]});
   handlers.message=()=>({event_id:9});
   await open();const link=await ready();await p.click("#ask-aster");await p.waitForSelector("#meet-guidance");
   const count=frames.length;
@@ -10342,159 +10130,75 @@ async function callOrder(t,socket=false){
   const {p,ready,handlers}=fixture;
   await p.waitForSelector("#mute");
   const link=socket&&await ready();
-  const calls=[],messages=[],trace=[],original=handlers.voice;
-  const append=(content,through)=>({through,events:[{type:"session.thinking.append",delegation_id:null,content}]});
+  const calls=[],messages=[],original=handlers.voice;
   const update=fn=>handlers.voice=body=>{
     if(body.action!=="update")return original(body);
     const row=JSON.parse(body.payload);
-    assert.ok(!("lines" in row));calls.push(row);trace.push("check");
-    return fn(row);
+    assert.deepEqual(row.tools,[]);assert.deepEqual(row.responses,[]);
+    assert.ok(!("seconds" in row)&&!("through" in row)&&!("lines" in row));
+    calls.push(row);return fn(row);
   };
-  handlers.message=body=>{messages.push(body);trace.push("DM");return {event_id:12};};
-  const say=(delta,start_ms)=>p.evaluate(({delta,start_ms})=>{
-    emitLive({type:"session.input_transcript.delta",event_id:"text-"+start_ms,delta,start_ms,end_ms:start_ms+70});
-  },{delta,start_ms});
-  const ack=client_event_id=>p.evaluate(client_event_id=>emitLive({type:"session.thinking.appended",client_event_id}),client_event_id);
+  handlers.message=body=>{messages.push(body);return {event_id:12};};
   const send=async()=>{await p.fill("#draft","Use those numbers");await p.click("#post");};
-  return {...fixture,link,calls,messages,trace,append,update,say,ack,send};
+  return {...fixture,link,calls,messages,update,send};
 }
-
-for(const socket of [false,true])test("Live order · private speech stays local and filtered DM reaches Live over "+(socket?"WS":"HTTP"),async t=>{
-  const {p,update,append,say,send,until,calls,messages,trace,posts,requests}=await callOrder(t,socket);
-  const receipt=Promise.withResolvers();
-  update(()=>receipt.promise);
-  await say("One hundred",10);await say("and two",220);
-  await p.clock.fastForward(400);
-  assert.deepEqual(calls,[]);
-  await send();await until(()=>messages.length===1&&calls.length===1);
-  assert.deepEqual(trace,["DM","check"]);
-  assert.equal(messages[0].body,"Use those numbers");
-  await p.fill("#draft","Keep this next draft");
-  receipt.resolve(append("Studio-approved context",12));
-  await p.waitForFunction(()=>audioTrace.sent.length===1);
-  assert.equal(await p.inputValue("#draft"),"Keep this next draft");
-  assert.equal(posts.filter(x=>x.op==="message").length,socket?0:1);
-  assert.equal(requests("message").length,socket?1:0);
-  assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.content)),["Studio-approved context"]);
-  assert.doesNotMatch(JSON.stringify(calls),/One hundred|and two/);
-  assert.equal(new Set(posts.filter(x=>x.op==="voice").map(x=>x.body.ticket)).size,1);
-});
-
-test("Live order · an uncertain usage update retries exact IDs without blocking the DM",async t=>{
-  const {p,update,append,say,send,until,calls,messages}=await callOrder(t);
+for(const socket of [false,true])test("Actor call · status retry never blocks signed DM over "+(socket?"WS":"HTTP"),async t=>{
+  const {p,update,send,until,calls,messages,posts,requests}=await callOrder(t,socket);
   const receipt=Promise.withResolvers();
   update(()=>calls.length===1?"drop":receipt.promise);
-  await say("Right now",20);
-  await p.evaluate(()=>emitLive({type:"response.event",event:{type:"response.completed",response:{id:"before",usage:{input_tokens:3,output_tokens:2}}}}));
-  await until(()=>calls.length===2);
+  await p.clock.fastForward(12500);await until(()=>calls.length===2);
   await send();await until(()=>messages.length===1);
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  await p.fill("#draft","Keep next draft");
   assert.deepEqual(calls[0],calls[1]);
-  assert.doesNotMatch(JSON.stringify(calls),/Right now/);
-  receipt.resolve(append("Current",12));
-  await p.waitForFunction(()=>audioTrace.sent.length===1);
-  assert.equal(messages[0].body,"Use those numbers");
-});
-
-test("Live order · an earlier append receipt releases the new DM without waiting for a poll",async t=>{
-  const {p,update,append,send,ack,calls}=await callOrder(t,true);
-  update(row=>row.through===11?append("Second",12):append("First",11));
-  await p.evaluate(()=>emitLive({type:"response.event",event:{type:"response.completed",response:{id:"before"}}}));
-  await p.waitForFunction(()=>audioTrace.sent.length===1);
-  const first=await p.evaluate(()=>audioTrace.sent[0].event_id);
-  await send();await p.waitForFunction(()=>!document.querySelector("#draft").value);
-  await ack("wrong");assert.equal(await p.evaluate(()=>audioTrace.sent.length),1);
-  await ack(first);await p.waitForFunction(()=>audioTrace.sent.length===2);
-  await ack(first);
-  assert.deepEqual(calls.map(x=>x.through),[undefined,11]);
-  assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.content)),["First","Second"]);
-});
-
-test("Live order · a held worker reply stays private and the next available reply wakes Live",async t=>{
-  const {p,handlers,link,update,append,until,calls}=await callOrder(t,true);
-  let id=8;
-  handlers.messages=member=>({member,voice:true,items:[{id,member_id:member,body:"Local only",created_at:now}]});
-  update(()=>id===8?{through:8,events:[]}:append("Allowed",9));
-  link.changed();await until(()=>calls.length===1);
-  await p.waitForSelector("#messages:has-text('Local only')");
+  receipt.resolve({events:[]});
+  await p.waitForTimeout(80);
   assert.deepEqual(await p.evaluate(()=>audioTrace.sent),[]);
-  id=9;link.changed();await p.waitForFunction(()=>audioTrace.sent.length===1);
-  assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.content)),["Allowed"]);
-  assert.deepEqual(calls.map(x=>x.through),[undefined,8]);
+  assert.equal(await p.inputValue("#draft"),"Keep next draft");
+  assert.equal(posts.filter(x=>x.op==="message").length,socket?0:1);
+  assert.equal(requests("message").length,socket?1:0);
 });
-
-test("Live order · a stalled usage update cannot block text",async t=>{
-  const {p,update,append,say,send,until,calls,messages}=await callOrder(t,true);
-  const usage=Promise.withResolvers();
-  update(()=>usage.promise);
-  await say("Budget",200);
-  await p.evaluate(()=>emitLive({type:"response.event",event:{type:"response.completed",response:{id:"before"}}}));
-  await until(()=>calls.length===1);
-  await send();await until(()=>messages.length===1);
-  await p.waitForFunction(()=>!document.querySelector("#draft").value);
-  assert.deepEqual(await p.evaluate(()=>audioTrace.sent),[]);
-  usage.resolve(append("Synced",12));
-  await p.waitForFunction(()=>audioTrace.sent.length===1);
-  assert.match(await p.innerText("#call-status"),/On the call/);
-  assert.equal(messages.length,1);assert.doesNotMatch(JSON.stringify(calls),/Budget/);
-});
-
-test("Live order · a refused update ends only the call and keeps the DM",async t=>{
-  const {p,update,say,send,messages,calls,until}=await callOrder(t);
+test("Actor call · refused status ends only call and keeps DM",async t=>{
+  const {p,update,send,messages,calls,until}=await callOrder(t);
   update(()=>({error:"Voice permission changed",status:409}));
-  await say("Do not forward",100);await send();
-  await p.waitForSelector("#call-status:has-text('Connection lost')");
+  await send();await until(()=>messages.length===1);
+  await p.clock.fastForward(12500);
+  await p.waitForFunction(()=>audioTrace.stops===1);
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
-  await until(()=>messages.length===1&&calls.length===1);
-  assert.doesNotMatch(JSON.stringify(calls),/Do not forward/);
+  assert.equal(calls.length,1);
   assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.type)),["session.close"]);
 });
-
-test("Live order · leaving the chat during an update cannot target the next member",async t=>{
-  const {p,update,append,say,until,calls,messages}=await callOrder(t,true);
-  const usage=Promise.withResolvers();
-  update(()=>usage.promise);
-  await say("For Aster",300);
-  await p.evaluate(()=>emitLive({type:"response.event",event:{type:"response.completed",response:{id:"before"}}}));
-  await until(()=>calls.length===1);
-  p.removeAllListeners("dialog");p.once("dialog",d=>d.accept());
+test("Actor call · stale status cannot affect the next conversation",async t=>{
+  const {p,update,until,calls,messages}=await callOrder(t,true);
+  const receipt=Promise.withResolvers();update(()=>receipt.promise);
+  await p.clock.fastForward(12500);await until(()=>calls.length===1);
   await p.click("#close");await p.click("#branches button");await p.waitForSelector("#person:has-text('Sam')");
   await p.fill("#draft","For Sam");
-  usage.resolve(append("Do not pass to Sam",11));
+  receipt.resolve({events:[]});
   await p.clock.fastForward(2100);await p.waitForTimeout(60);
   assert.deepEqual(messages,[]);
-  assert.doesNotMatch(JSON.stringify(calls),/For Aster/);
   assert.equal(await p.inputValue("#draft"),"For Sam");
   assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.type)),["session.close"]);
 });
-
-test("Live order · a lost DM acknowledgement and manual retry feed Live only once",async t=>{
-  const {p,update,append,handlers,messages,send,ack,calls}=await callOrder(t,true);
+test("Actor call · lost DM receipt keeps exact request without provider echo",async t=>{
+  const {p,handlers,messages,send}=await callOrder(t,true);
   const page=handlers.messages;
-  handlers.messages=member=>messages.length?{member,voice:true,items:[
+  handlers.messages=member=>messages.length?{member,voice:true,voice_transport:"worker_relay",items:[
     {id:12,member_id:"owner",body:"Use those numbers",created_at:now}]}:page(member);
   handlers.message=body=>{messages.push(body);return messages.length===1?"drop":{event_id:12};};
-  update(()=>append("One filtered delivery",12));
   await send();await p.waitForSelector("#receipt:has-text('No confirmation')");
-  await p.waitForFunction(()=>audioTrace.sent.length===1);
-  await ack(await p.evaluate(()=>audioTrace.sent[0].event_id));
   await p.click("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
   await p.waitForSelector("#messages [data-message='12']");
   assert.equal(messages.length,2);assert.deepEqual(messages[1],messages[0]);
-  assert.equal(calls.length,1);
-  assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.content)),["One filtered delivery"]);
+  assert.deepEqual(await p.evaluate(()=>audioTrace.sent),[]);
 });
-
-test("Live order · final private speech is discarded while DM and usage settle",async t=>{
-  const {p,update,say,send,until,calls,trace}=await callOrder(t);
-  update(()=>({events:[]}));
-  await say("Before leaving",100);
+test("Actor call · final lifecycle settles independently of normal DM",async t=>{
+  const {p,send,until,messages,posts}=await callOrder(t);
   await p.click("#hangup");await send();
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
-  await say("Final point",340);
   await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:6}}));
-  await until(()=>calls.some(r=>r.seconds===6));
-  assert.equal(trace.filter(x=>x==="DM").length,1);
-  assert.doesNotMatch(JSON.stringify(calls),/Before leaving|Final point/);
+  await until(()=>posts.some(r=>r.body.action==="end"));
+  assert.equal(messages.length,1);
   assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.type)),["session.close"]);
 });
 
@@ -11170,7 +10874,7 @@ test("Owner chats · a paused mailbox does not replace private call or Meet deli
   await p.click("#hangup");await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:4}}));
   await p.waitForSelector("#call:enabled");
   const reference="b".repeat(20);
-  handlers.messages=member=>({member,voice:true,meet_voice:true,items:[],meet:{reference,state:"connected",ends:now+600,actions:["leave"]}});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:{reference,state:"connected",ends:now+600,actions:["leave"]}});
   await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
   await p.fill("#draft","Please address this in the meeting");await p.click("#post");
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
@@ -13619,13 +13323,17 @@ async function checkCallBar(p){
 }
 
 // Wait through dispatch and rendering even for receipts expected to be ignored.
-async function callUpdate(p,responseId){
-  const reply=p.waitForResponse(r=>r.url().endsWith("op=voice")&&r.request().postDataJSON().action==="update");
-  if(responseId)await p.evaluate(id=>probe.channel.onmessage({data:JSON.stringify({
-    type:"response.event",event:{type:"response.completed",response:{id}}
-  })}),responseId);
-  else await p.clock.fastForward(12500);
-  await (await reply).finished();
+async function callUpdate(p,display){
+  if(display){
+    const frames=[];
+    if(Object.hasOwn(display,"agent_camera"))frames.push({type:"studio.display",agent_camera:display.agent_camera,agent_camera_id:display.agent_camera_id});
+    if(Object.hasOwn(display,"presentation"))frames.push({type:"studio.display",presentation:display.presentation,presentation_id:display.presentation_id});
+    await p.evaluate(frames=>frames.forEach(e=>probe.channel.onmessage({data:JSON.stringify(e)})),frames);
+  }else{
+    const reply=p.waitForResponse(r=>r.url().endsWith("op=voice")&&r.request().postDataJSON().action==="update");
+    await p.clock.fastForward(12500);
+    await (await reply).finished();
+  }
   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
 }
 
@@ -13671,7 +13379,7 @@ for(const width of [320,1180])test("Private video · human camera and screen sha
   assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.picks.length]),[null,3,1]);
   assert.equal(await p.inputValue("#draft"),"Message for later");
   assert.equal(posts.filter(item=>item.body.action==="start").length,1);
-  for(const {op,body} of posts.slice(1)){
+  for(const {op,body} of posts.filter(r=>r.body.action==="update")){
     assert.equal(op,"voice");
     assert.doesNotMatch(body.payload,/screen|camera|video|image|base64/i);
   }
@@ -13693,7 +13401,7 @@ test("Private video · camera without display picker, denial, manual retry and b
   await p.waitForFunction(()=>probe.video()===null);
   assert.equal(await camera.getAttribute("aria-pressed"),"false");
   assert.ok(await camera.isEnabled());
-  assert.equal(posts.length,1);
+  assert.equal(posts.filter(r=>r.body.action==="start").length,1);
 });
 
 test("Private video · a late camera permission cannot cross hangup into a new call",async t=>{
@@ -13722,10 +13430,10 @@ for(const width of [320,1180])test("Private video · follow once, stop and reope
   const deck={title:"Planting herbs",steps:[{title:"Prepare the pot",text:"Leave space for drainage.",items:["Soil","Basil"]},
     {title:"Water",text:"Water the soil lightly."}]};
   let offer={presentation:deck,presentation_id:"deck-1"};
-  handlers.voice=body=>body.action==="update"?{events:[],...offer}:{};
+
   await p.fill("#draft","Still writing.");
   await p.keyboard.press("ArrowLeft");
-  await callUpdate(p);
+  await callUpdate(p,offer);
   await p.waitForSelector(".stage-player");
   assert.deepEqual(await p.evaluate(()=>[document.activeElement.id,document.activeElement.selectionStart]),["draft",13]);
   await p.keyboard.type(" here");
@@ -13744,10 +13452,10 @@ for(const width of [320,1180])test("Private video · follow once, stop and reope
   await activate(p.getByRole("button",{name:/Hide Aster.s screen/}));
   assert.ok(await p.isHidden("#call-presentation"));
   assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
-  await callUpdate(p,"repeat");
+  await callUpdate(p,offer);
   assert.ok(await p.isHidden("#call-presentation"));
   offer={presentation:{...deck,title:"More herbs"},presentation_id:"deck-2"};
-  await callUpdate(p,"replacement");
+  await callUpdate(p,offer);
   assert.ok(await p.isHidden("#call-presentation"));
   await activate(more);
   await callShot(p,"reopen-"+width);
@@ -13755,7 +13463,7 @@ for(const width of [320,1180])test("Private video · follow once, stop and reope
   assert.ok(await p.isVisible(".stage-player")&&await p.isHidden("#call-controls"));
   assert.match(await p.getAttribute(".stage-player canvas","aria-label"),/More herbs/);
   assert.equal(await p.inputValue("#draft"),"Still writing here.");
-  assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.picks.length,probe.sent.length]),[null,1,0,0]);
+  assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.picks.length,probe.sent.filter(raw=>JSON.parse(raw).type!=="studio.display.ack").length]),[null,1,0,0]);
   assert.equal(posts.filter(item=>item.body.action==="start").length,1);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await p.click("#hangup");
@@ -13779,10 +13487,10 @@ test("Private video · a changing screen fits without taking the draft or hiding
     assert.ok(state.height>=20&&state.visible,label+" "+target+" "+JSON.stringify(state));
   };
   let offer,version=0;
-  handlers.voice=body=>body.action==="update"?{events:[],...offer}:{};
+
   const update=async data=>{
     offer=data;
-    await callUpdate(p,"v"+(++version));
+    await callUpdate(p,offer);
   };
   await update({agent_camera_id:"camera1",agent_camera:true});
   await p.locator(".call-room canvas").waitFor();
@@ -13854,13 +13562,13 @@ for(const [width,height] of [[320,760],[390,844],[844,390],[1180,760]]){
       route.fulfill({contentType:"image/png",path:path.join(__dirname,"../portal/p01.png")}));
     const deck={title:"Studio",steps:[{title:"Camera",text:"Look at the preview."}]};
     const signal={agent_camera_id:"start",agent_camera:true,presentation_id:"lesson",presentation:deck};
-    handlers.voice=body=>body.action==="update"?{events:[],...signal}:{};
+
     await p.fill("#draft","Keep this question");
-    await callUpdate(p,"first");
+    await callUpdate(p,signal);
     await p.waitForSelector("#retry-video");
     assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
     assert.match(await p.innerText(".call-feedback"),/portrait is unavailable/);
-    await callUpdate(p,"same");
+    await callUpdate(p,signal);
     assert.equal(reads,1);
     await p.click("#retry-video");
     await p.waitForSelector(".call-room canvas");
@@ -13891,10 +13599,10 @@ test("Private video · static portrait is audio-only and cannot be reopened by s
   const oldRequests=[];
   await p.route(origin+"/motion/*",route=>{oldRequests.push(route.request().url());return route.abort();});
   let signal;
-  handlers.voice=body=>body.action==="update"?{events:[],...signal}:{};
+
   async function camera(id,on){
     signal={agent_camera_id:id,agent_camera:on};
-    await callUpdate(p,"turn-"+posts.length);
+    await callUpdate(p,signal);
   }
   await p.fill("#draft","One more question");
   await camera("cam1",true);
@@ -13925,7 +13633,7 @@ test("Private video · static portrait is audio-only and cannot be reopened by s
   assert.equal(await view.count(),0);
   assert.deepEqual(oldRequests,[]);
   assert.equal(await p.inputValue("#draft"),"One more question");
-  assert.deepEqual(await p.evaluate(()=>[probe.requests.length,probe.picks.length,probe.video(),probe.sent.length]),[1,0,null,0]);
+  assert.deepEqual(await p.evaluate(()=>[probe.requests.length,probe.picks.length,probe.video(),probe.sent.filter(raw=>JSON.parse(raw).type!=="studio.display.ack").length]),[1,0,null,0]);
 });
 
 for(const [width,height] of [[320,432],[390,844],[1180,540]])test("Private video · call controls while sharing and typing at "+width+"×"+height,async t=>{
@@ -13942,12 +13650,16 @@ for(const [width,height] of [[320,432],[390,844],[1180,540]])test("Private video
   await p.fill("#draft","I have another question");
   const deck={title:"Fundamentals",steps:[{title:"Get started",text:"Pick a topic.",items:["Open the first chapter."]}]};
   let attempts=0;
-  handlers.voice=body=>body.action!=="update"?{}:
-    ++attempts===1?"drop":{events:[],presentation:deck,presentation_id:"intro"};
+  const originalVoice=handlers.voice;
+  handlers.voice=body=>body.action!=="update"?originalVoice(body):
+    ++attempts===1?"drop":{events:[]};
   await callUpdate(p);
+  await p.waitForFunction(()=>probe.ready);
+  await callUpdate(p,{presentation:deck,presentation_id:"intro"});
   await p.waitForSelector(".stage-player");
   assert.equal(attempts,2);
-  assert.deepEqual(posts[2],posts[1]);
+  const updates=posts.filter(r=>r.body.action==="update");
+  assert.deepEqual(updates[1],updates[0]);
   await callShot(p,"typing-"+width+"x"+height);
   assert.deepEqual(await checkCallBar(p),["Mute","Share camera","Stop sharing","More call options","End call"]);
   if(width<=390){
@@ -13990,10 +13702,10 @@ test("Private video · presentation receipts do not replay a stopped demonstrati
   const {p,handlers,posts}=await screenCall(t,{width:320,mode:"camera"});
   const deck={title:"Shelving",steps:[{title:"Books",text:"Arrange alphabetically."}]};
   let response;
-  handlers.voice=body=>body.action==="update"?{events:[],...response}:{};
+
   async function receipt(id,value){
     response={presentation_id:id,presentation:value};
-    await callUpdate(p,"turn-"+posts.length);
+    await callUpdate(p,response);
   }
   await receipt("deck-1",deck);
   await p.waitForSelector(".stage-player");
@@ -14016,7 +13728,7 @@ test("Private video · presentation receipts do not replay a stopped demonstrati
   await p.getByRole("button",{name:/Hide Aster.s screen/}).tap();
   assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
   assert.equal(await p.evaluate(()=>probe.video()),null);
-  assert.ok(posts.slice(1).every(({op,body})=>op==="voice"&&body.action==="update"&&!JSON.parse(body.payload).tools.length));
+  assert.ok(posts.filter(r=>r.body.action==="update").every(({op,body})=>op==="voice"&&body.action==="update"&&!JSON.parse(body.payload).tools.length));
 });
 
 async function meetProfile(t,{width=390,independent=true,meetVoice=true}={}){
@@ -14025,7 +13737,7 @@ async function meetProfile(t,{width=390,independent=true,meetVoice=true}={}){
   const lead=handlers.snapshot().members.find(m=>m.id==="eng");
   Object.assign(lead,{portrait:"p02",independent});
   handlers.snapshot().members.find(m=>m.id==="dev-1").independent=independent;
-  handlers.messages=member=>({member,items:[],...(independent?{voice:true,meet_voice:meetVoice}:{preferences:memberChoices(member)})});
+  handlers.messages=member=>({member,items:[],...(independent?{voice:true,voice_transport:"worker_relay",meet_voice:meetVoice}:{preferences:memberChoices(member)})});
   const settings={revision:0,binding:"a".repeat(64),portrait:"p02",camera:false,present:false};
   handlers.voice=data=>{
     assert.equal(data.action,"visuals");
@@ -14361,4 +14073,152 @@ for(const width of [320,1180])test("Correction ACL · retained task discussion s
   assert.equal(await p.locator("#directory-work .task-conversation").count(),1);
   assert.ok(await row.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   assert.deepEqual(posts,[]);
+});
+
+for(const mode of ["audio","screen","display","display mismatch","bad pair","prepare mismatch","answer mismatch","forbidden control","status leak"])test("Actor-local audio · "+mode+" uses only qualified media and safe control",async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width:390});
+  user.voice=true;
+  handlers.snapshot().members[0].independent=true;
+  const messages=[];
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",voice_provider:"openai",items:messages});
+  handlers.message=body=>{
+    messages.push({id:9,member_id:"owner",body:body.body,created_at:now});
+    return {event_id:9};
+  };
+  const relay={ip:"8.8.8.8",first:50000,last:50015,urls:["turn:8.8.8.8:3478?transport=udp","turn:8.8.8.8:3478?transport=tcp"]};
+  const screen=mode==="screen";
+  const sdp=["v=0","o=- 123 1 IN IP4 0.0.0.0","s=-","t=0 0","a=group:BUNDLE 0 1"+(screen?" 2":""),
+    "m=audio 9 UDP/TLS/RTP/SAVPF 111","c=IN IP4 0.0.0.0","a=candidate:1 1 udp 100 8.8.8.8 50000 typ relay",
+    "a=mid:0","a=end-of-candidates",...(screen?["m=video 9 UDP/TLS/RTP/SAVPF 96","c=IN IP4 0.0.0.0","a=mid:1",
+    "a=sendonly","a=rtpmap:96 H264/90000","a=end-of-candidates"]:[]),"m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+    "c=IN IP4 0.0.0.0","a=mid:"+(screen?2:1),"a=end-of-candidates", ""].join("\r\n");
+  await p.addInitScript(({mode,sdp,relay,screen})=>{
+    const probe=window.audioLocal={reads:0,state:"in-progress",stops:0,peers:0,sent:[],plays:0};
+    HTMLMediaElement.prototype.play=function(){probe.plays++;return Promise.resolve();};
+    const track=probe.track={enabled:true,stop(){probe.stops++;}};
+    const mic={getTracks:()=>[track],getAudioTracks:()=>[track]};
+    const devices={getUserMedia:async()=>mic};
+    if(screen){
+      devices.getDisplayMedia=async()=>{const canvas=document.createElement("canvas");const stream=canvas.captureStream(1);
+        probe.share=stream.getVideoTracks()[0];return stream;};
+      Object.defineProperty(window,"RTCRtpSender",{value:{getCapabilities:()=>({codecs:[{mimeType:"video/H264"}]})}});
+    }
+    Object.defineProperty(navigator,"mediaDevices",{value:devices});
+    const channel={readyState:"open",send(raw){probe.sent.push(JSON.parse(raw));}};
+    probe.emit=event=>channel.onmessage({data:JSON.stringify(event)});
+    window.RTCPeerConnection=class{
+      constructor(config){probe.peer=this;probe.peers++;probe.config=config;
+        this.connectionState=this.iceConnectionState="new";this.iceGatheringState="complete";}
+      addTrack(){}
+      addTransceiver(kind,opts){
+        probe.video=opts.direction;
+        return {sender:probe.sender={track:null,async replaceTrack(track){this.track=track;}},setCodecPreferences(){}};
+      }
+      createDataChannel(){return channel;}
+      async createOffer(){return {type:"offer",sdp};}
+      async setLocalDescription(value){this.localDescription=value;}
+      async setRemoteDescription(){
+        const audioContext=new AudioContext(),incoming=audioContext.createMediaStreamDestination();
+        probe.incoming=incoming.stream.getAudioTracks()[0];
+        this.ontrack({track:probe.incoming,streams:[incoming.stream]});
+        probe.emit({type:"session.started"});
+        this.connectionState=this.iceConnectionState="connected";
+        this.oniceconnectionstatechange();this.onconnectionstatechange();probe.ready=true;
+      }
+      async getStats(){
+        probe.reads++;
+        return new Map([
+          ["t",{type:"transport",selectedCandidatePairId:"p"}],
+          ["p",{state:probe.state,localCandidateId:"l",remoteCandidateId:"r"}],
+          ["l",{candidateType:"relay",address:relay.ip,port:50000}],
+          ["r",{candidateType:"relay",address:mode==="bad pair"?"1.1.1.1":relay.ip,port:50001}]
+        ]);
+      }
+      close(){this.connectionState=this.iceConnectionState="closed";probe.closed=true;probe.incoming?.stop();}
+    };
+  },{mode,sdp,relay,screen});
+  handlers.voice=body=>{
+    if(body.action==="prepare")return {relay,ice:{urls:relay.urls,username:"synthetic",credential:"synthetic"},proof:"a".repeat(64),expires:now+60,
+      voice_transport:mode==="prepare mismatch"?"other":"worker_relay"};
+    if(body.action==="start")return {sdp:sdp.replaceAll("50000","50001").replace("a=sendonly","a=recvonly"),expires:now+1800,
+      voice_transport:mode==="answer mismatch"?"other":"worker_relay",private_transcript:true};
+    if(body.action==="end")return {ended:true};
+    assert.equal(body.action,"update");
+    const payload=JSON.parse(body.payload);
+    assert.deepEqual(payload.tools,[]);assert.deepEqual(payload.responses,[]);
+    assert.ok(!("seconds" in payload)&&!("through" in payload));
+    return mode==="status leak"?{events:[{type:"session.thinking.append",content:"Forbidden payload"}]}:{events:[]};
+  };
+  await open();await p.click('[data-member="coordinator"]');
+  await p.waitForSelector("#call:visible");await p.click("#call");
+  const calls=action=>posts.filter(x=>x.op==="voice"&&x.body.action===action);
+  if(mode==="prepare mismatch"||mode==="answer mismatch"){
+    await p.waitForFunction(()=>audioLocal.stops===1);
+    assert.equal(calls("prepare").length,1);
+    assert.equal(calls("start").length,mode==="prepare mismatch"?0:1);
+    assert.equal(await p.evaluate(()=>audioLocal.peers),mode==="prepare mismatch"?0:1);
+    return;
+  }
+  await p.waitForFunction(()=>audioLocal.ready&&audioLocal.reads>0);
+  assert.equal(await p.evaluate(()=>audioLocal.config.iceTransportPolicy),"relay");
+  assert.equal(calls("prepare").length,1);
+  assert.equal(calls("start").length,1);assert.equal(calls("start")[0].body.relay,"a".repeat(64));
+  assert.equal(await p.evaluate(()=>audioLocal.video),screen?"sendonly":undefined);
+  if(mode==="bad pair"){
+    await p.waitForFunction(()=>audioLocal.stops===1);
+    assert.ok(await p.isHidden("#mute"));return;
+  }
+  assert.deepEqual(await p.evaluate(()=>[audioLocal.track.enabled,audioLocal.incoming.enabled,audioLocal.plays]),[false,false,0]);
+  assert.ok(await p.isHidden("#mute"));
+  await p.evaluate(()=>{audioLocal.state="succeeded";});
+  await p.clock.runFor(110);await p.waitForSelector("#mute");
+  assert.deepEqual(await p.evaluate(()=>[audioLocal.track.enabled,audioLocal.incoming.enabled]),[true,true]);
+  await p.click("#mute");assert.equal(await p.evaluate(()=>audioLocal.track.enabled),false);
+  await p.click("#mute");assert.equal(await p.evaluate(()=>audioLocal.track.enabled),true);
+  if(screen){
+    await p.click("#share-screen");await p.waitForFunction(()=>audioLocal.sender.track===audioLocal.share);
+    assert.deepEqual(await p.evaluate(()=>audioLocal.sent),[{type:"session.input_video",active:true}]);
+    await p.click("#share-screen");await p.waitForFunction(()=>audioLocal.sender.track===null);
+    assert.deepEqual(await p.evaluate(()=>audioLocal.sent),[{type:"session.input_video",active:true},{type:"session.input_video",active:false}]);
+  }else assert.ok(await p.isHidden("#share-screen"));
+  if(mode==="audio"){
+    await p.fill("#draft","Private DM to the agent");
+    await p.click("#post");await p.waitForSelector("#messages:has-text('Private DM to the agent')");
+    assert.equal(posts.filter(x=>x.op==="message").length,1);
+    assert.deepEqual(await p.evaluate(()=>audioLocal.sent),[]);
+  }
+  if(["display","display mismatch"].includes(mode)){
+    const deck={type:"studio.display",presentation_id:"one",presentation:{title:"Exact display",steps:[{title:"Example",text:"Deliberately selected content"}]}};
+    await p.evaluate(deck=>audioLocal.emit(deck),deck);
+    await p.waitForSelector("#call-presentation:visible");
+    assert.match(await p.locator("#call-presentation").innerText(),/Deliberately selected content/);
+    assert.deepEqual(await p.evaluate(()=>audioLocal.sent),[{type:"studio.display.ack",id:"one"}]);
+    await p.evaluate(deck=>audioLocal.emit(deck),deck);
+    assert.deepEqual(await p.evaluate(()=>audioLocal.sent),[{type:"studio.display.ack",id:"one"},{type:"studio.display.ack",id:"one"}]);
+    if(mode==="display mismatch"){
+      deck.presentation.steps[0].text="Unexpected replacement";
+      await p.evaluate(deck=>audioLocal.emit(deck),deck);
+      await p.waitForFunction(()=>audioLocal.stops===1);
+    }else{
+      await p.evaluate(()=>audioLocal.emit({type:"studio.display",presentation_id:"stop",presentation:null}));
+      assert.ok(await p.isHidden("#call-presentation"));
+      assert.deepEqual(await p.evaluate(()=>audioLocal.sent.at(-1)),{type:"studio.display.ack",id:"stop"});
+    }
+  }
+  if(mode==="display mismatch"){
+    // The conflicting ID already closed the call.
+  }else if(mode==="forbidden control"){
+    await p.evaluate(()=>audioLocal.emit({type:"response.event",event:{type:"response.output_item.done",item:{type:"function_call",arguments:"secret"}}}));
+    await p.waitForFunction(()=>audioLocal.stops===1);
+  }else if(mode==="status leak"){
+    await p.clock.runFor(12500);await p.waitForFunction(()=>audioLocal.stops===1);
+  }else{
+    await p.clock.runFor(12500);
+    await p.click("#hangup");await p.evaluate(()=>audioLocal.emit({type:"session.closed",usage:{seconds:15}}));
+  }
+  await p.clock.runFor(1700);await p.waitForFunction(()=>audioLocal.closed);
+  await p.waitForSelector("#call:visible");
+  assert.equal(calls("start").length,1);
+  assert.ok(await p.evaluate(()=>audioLocal.sent.every(e=>["session.close","session.input_video","studio.display.ack"].includes(e.type))));
+  assert.equal(calls("end").length,1);
 });

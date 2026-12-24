@@ -1,0 +1,368 @@
+"""Offline actual local RTC audio stream and signed agent memory/authority.
+
+No provider calls, public media relay, key or network access. Loopback ICE is
+explicitly injected only for the fixture; production still requires TURN.
+"""
+import asyncio
+from base64 import b64decode,b64encode
+from contextlib import asynccontextmanager
+import json
+from secrets import token_hex
+import os
+import time
+from types import SimpleNamespace as NS
+from unittest import IsolatedAsyncioTestCase,skipUnless
+from unittest.mock import patch
+
+from studio import agent_arrival,agent_live,agent_live_sdk,agent_messages,agent_models,agent_inference,client_live
+from studio import org_arrivals,org_arrival_mail,org_store,organization,cloud_voice
+from studio.agent import Agent
+from studio.agent_store import digest
+from tests.anam_local import local_camera_peer,until
+from tests import test_agent_live as live_fixture
+from tests.test_agent_anam import AVAILABLE
+
+USER="Birch streamed caller observation."
+USER_NEXT="Birch second spoken fragment."
+CONTEXT_ECHO="Maple context echo, not actual speech."
+NOTE="Maple original local note."
+UPDATE="Maple revised review direction."
+HEARD="Synthetic spoken response."
+SID="actor-audio-pcm-fixture"
+
+
+class PCM:
+    """Synthetic worker-owned provider connection, with independently scheduled events."""
+    def __init__(self):
+        self.incoming=asyncio.Queue()
+        self.commands=[]
+        self.mic=asyncio.Event()
+        self.started=asyncio.Event()
+        self.close_count=0
+        self.lost=False
+        self.fail_start=False
+
+    async def send(self,event):
+        self.commands.append(event)
+        kind=event["type"]
+        if kind=="session.start":
+            if self.fail_start:
+                raise TimeoutError("Synthetic lost start")
+            self.started.set()
+            await self.incoming.put(NS(type="session.started",session=NS(id=SID,model=client_live.MODEL)))
+        elif kind=="session.input_audio.append":
+            raw=b64decode(event["audio"],validate=True)
+            assert raw and len(raw)%2==0
+            if any(raw):
+                self.mic.set()
+        elif kind=="session.thinking.append":
+            key=event.get("event_id")
+            if key:
+                await self.incoming.put(NS(type="session.thinking.appended",client_event_id=key))
+        elif kind=="session.close":
+            self.close_count+=1
+            if self.lost:
+                await self.incoming.put(NS(type="session.closed",session=NS(id=SID),reason="connection_lost"))
+            else:
+                await self.incoming.put(NS(type="session.closed",session=NS(id=SID),reason="close_requested",usage=NS(seconds=3)))
+
+    async def recv(self):
+        return await self.incoming.get()
+
+    def __aiter__(self): return self
+    async def __anext__(self): return await self.recv()
+
+    async def transcript(self,event_id,text,start=10,end=50):
+        await self.incoming.put(NS(type="session.input_transcript.delta",event_id=event_id,
+                                  start_ms=start,end_ms=end,delta=text))
+
+    async def spoken(self):
+        # PCM audio streamed in 20ms packets. No provider-side speech decoder
+        # is needed to verify the worker transport and exact actor receipts.
+        import numpy as np
+        for i in range(12):
+            raw=(np.sin(np.arange(i*480,(i+1)*480)*.08)*12000).astype("<i2").tobytes()
+            await self.incoming.put(NS(type="session.output_audio.delta",delta=b64encode(raw).decode()))
+            await asyncio.sleep(.01)
+
+    async def draft(self):
+        await self.incoming.put(NS(type="session.output_transcript.delta",event_id="spoken-output",
+                                  start_ms=100,end_ms=340,delta=HEARD))
+
+
+@skipUnless(AVAILABLE,"Requires installed RTC/media test dependencies")
+class ActorAudio(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from aiortc import AudioStreamTrack,RTCPeerConnection,RTCConfiguration
+        import numpy as np
+        self.prepare_store()
+        self.live_fixture=live_fixture.Live()
+        self.addCleanup(self.live_fixture.doCleanups)
+        self.live_fixture.setUp()
+        self.hiring=self.live_fixture.f
+        self.enterContext(patch("studio.agent_local.now",side_effect=lambda:self.live_fixture.now))
+        self.enterContext(patch.object(agent_inference,"time",NS(time=lambda:self.live_fixture.now,
+                   sleep=time.sleep,monotonic_ns=time.monotonic_ns)))
+        self.agent=self.live_fixture.agent
+        note=self.agent.remember(NOTE)
+        self.agent.memory(enabled=True,profile="I check sources before giving conclusions.",core=[note])
+        # A normal private call/DM needs only existing memory and private
+        # provider consent, not autonomous standing work or attention wake.
+        self.assertFalse(self.agent.continuation()["enabled"])
+        self.enterContext(local_camera_peer(patch))
+        self.enterContext(patch("aioice.ice.get_host_addresses",return_value=["127.0.0.1"]))
+        self.browser=RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        self.addAsyncCleanup(self.browser.close)
+        self.events=self.browser.createDataChannel("oai-events")
+        self.received=[]
+        self.tracks={}
+        self.events.on("message",lambda raw:self.received.append(json.loads(raw)))
+        self.browser.on("track",lambda track:self.tracks.update({track.kind:track}))
+        class Mic(AudioStreamTrack):
+            active=True
+            async def recv(track):
+                frame=await super().recv()
+                if track.active:
+                    for p in frame.planes:
+                        tone=(np.sin(np.arange(frame.samples)*.08)*10000).astype("<i2").tobytes()
+                        p.update(tone+bytes(p.buffer_size-len(tone)))
+                return frame
+        self.mic=Mic()
+        self.browser.addTrack(self.mic)
+        self.provider=PCM()
+        self.wire=[]
+        self.requests=asyncio.Queue()
+        self.answer=asyncio.Future()
+        self.calls=0
+
+    def prepare_store(self):
+        pass
+
+    def owner(self,body):
+        with self.hiring.db() as db:
+            version=org_store.settings(db)["version"]
+        self.live_fixture.now+=1
+        return organization.act(NS(db_path=self.hiring.path,model_provider="local"),
+            dict(action="message",version=version,request_id=token_hex(16),member_id="coordinator",body=body),
+            now=self.live_fixture.now)["event_id"]
+
+    def exchange(self,packet):
+        self.hiring.sent.append(packet)
+        with self.hiring.db() as db:
+            return org_arrivals.exchange(db,self.live_fixture.now,packet,handler=org_arrival_mail.handle,
+                                         deployment="test-build")
+
+    def catch(self):
+        def transport(packet): return self.exchange(packet)
+        transport.studio_origin=self.hiring.send.studio_origin
+        for _ in range(20):
+            try:
+                return agent_messages.catch_up(self.agent,transport)
+            except agent_arrival.Superseded:
+                time.sleep(.02) # Concurrent signed observer may win the receipt sequence.
+        self.fail("Local event replay did not regain its signed sequence.")
+
+    async def cancel(self,task):
+        task.cancel()
+        await asyncio.gather(task,return_exceptions=True)
+
+    async def open(self):
+        from aiortc import RTCSessionDescription
+        self.owner("Maple previous review direction.")
+        self.catch()
+        await self.browser.setLocalDescription(await self.browser.createOffer())
+        with self.hiring.db() as db:
+            config=cloud_voice.setup(db,org_store.member(db,"coordinator"),self.live_fixture.now,"fixture-route")
+        # Exact signed transport admission is independent of the fixture's
+        # explicit loopback nominated-pair validation.
+        ticket=token_hex(18)
+        relay=dict(urls="turn:8.8.8.8:3478?transport=udp",ip="8.8.8.8",first=50000,last=50015)
+        expires=int(time.time())+120
+        turn=dict(ticket=ticket,relay=relay,expires=expires,
+                  ice=dict(urls=relay["urls"],username=f"{expires}:studio:"+token_hex(16),
+                           credential=b64encode(bytes(20)).decode()))
+        self.enterContext(patch.dict(os.environ,ANAM_TURN=json.dumps(relay)))
+        self.packet=packet=dict(type="private",session=config,sdp=self.browser.localDescription.sdp,turn=turn)
+        self.record=record=self.live_fixture.record(ticket=ticket,content=digest(packet))
+        self.grant=agent_live.reserve(self.hiring.fleet,self.live_fixture.cfg,record,packet=packet)
+        await self.requests.put(packet)
+        async def send(data):
+            self.wire.append(data)
+            kind=data["type"]
+            if kind in ("dispatch","background"):
+                purpose=client_live.DISPATCH if kind=="dispatch" else client_live.BACKGROUND
+                proof=dict(binding=digest(self.grant._record),nonce=data["nonce"])
+                with self.hiring.db() as db:
+                    signed=agent_arrival._signed(org_arrivals._signer(db),purpose,proof)
+                await self.requests.put(dict(type=kind,authorization=signed))
+            elif kind=="private":
+                self.live_fixture.outside(self.grant.ticket,state="live",seconds=0,remote=SID)
+                self.answer.set_result(data)
+            elif kind=="error":
+                self.answer.set_exception(RuntimeError(data["status"]))
+        @asynccontextmanager
+        async def provider(key):
+            self.assertEqual(key,self.grant.api_key)
+            self.calls+=1
+            yield self.provider
+        self.enterContext(patch.object(client_live,"meeting_sdk",provider))
+        self.enterContext(patch.object(client_live,"sdk",side_effect=AssertionError("No browser-to-provider startup.")))
+        self.assertFalse(hasattr(agent_live_sdk,"_sideband"))
+        def transport(packet): return self.exchange(packet)
+        transport.studio_origin=self.hiring.send.studio_origin
+        self.enterContext(patch.object(agent_arrival,"https",return_value=transport))
+        self.runner=asyncio.create_task(agent_live_sdk.run(self.grant,self.requests.get,send))
+        self.addAsyncCleanup(self.cancel,self.runner)
+        data=await asyncio.wait_for(self.answer,5)
+        await self.browser.setRemoteDescription(RTCSessionDescription(type="answer",sdp=data["sdp"]))
+        await asyncio.wait_for(self.provider.mic.wait(),6)
+        self.assertEqual(self.calls,1)
+        self.assertNotIn("video",self.tracks)
+        return self.grant
+
+    async def close(self):
+        self.events.send(json.dumps(dict(type="session.close")))
+        async with asyncio.timeout(5):
+            while not any(e["type"]=="session.closed" for e in self.received):
+                await asyncio.sleep(.02)
+        await self.browser.close()
+        await asyncio.wait_for(self.runner,4)
+
+    async def test_pcm_two_way_and_private_context_never_browser(self):
+        await self.open()
+        # The owner writes after call startup. The worker's signed inbox
+        # receives it independently, never via browser datachannel injection.
+        self.owner(UPDATE)
+        self.catch()
+        await self.provider.transcript("caller-final",USER)
+        await self.provider.transcript("caller-final",USER) # exact replay
+        await self.provider.transcript("caller-next",USER_NEXT,start=50,end=80)
+        await self.provider.transcript("context-echo",CONTEXT_ECHO,start=80,end=80)
+        count=sum(e["type"]=="session.input_audio.append" for e in self.provider.commands)
+        await self.provider.spoken()
+        await self.provider.draft()
+        self.assertGreater(sum(e["type"]=="session.input_audio.append" for e in self.provider.commands),count)
+        async with asyncio.timeout(6):
+            while True:
+                frame=await self.tracks["audio"].recv()
+                if any(bytes(frame.planes[0])):
+                    break
+        # Provider-own reasoning receives current context, but browser and
+        # Studio never get the actor's memory/transcript payloads.
+        await until(lambda: UPDATE in str(self.provider.commands),duration=8)
+        self.assertEqual(self.calls,1)
+        # The next actual text decision while the call is still open must
+        # access current speech from the same private agent store. It is
+        # tentative until the native terminal receipt, never public context.
+        self.owner("What did you hear about Birch just now and how does Maple relate?")
+        self.catch()
+        from studio import agent_arrival_mail
+        from tests.test_agent_memory_mail import offer
+        route=self.live_fixture.cfg.live_route
+        self.agent.prefer(route)
+        def transport(packet): return self.exchange(packet)
+        transport.studio_origin=self.hiring.send.studio_origin
+        def decide(route,prompt,**kw):
+            visible=prompt+" "+str(kw.get("instructions",""))
+            self.assertIn(USER,visible)
+            self.assertIn(USER_NEXT,visible)
+            self.assertIn("I check sources before giving conclusions.",visible)
+            self.assertIn(NOTE,visible)
+            self.assertIn("Maple previous review direction.",visible)
+            self.assertNotIn(CONTEXT_ECHO,visible)
+            self.assertIn("source",visible)
+            fields=(kw.get("schema") or {}).get("properties",{})
+            self.assertNotIn("reflection",fields) # incomplete speech cannot be a durable lesson
+            if fields:
+                return json.dumps(dict(action="answer",text="I'm following the current conversation.")),(20,15)
+            return "I'm following the current conversation.",(20,15)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            result=agent_arrival_mail.run_one(self.agent,transport,route=route,automatic=True,mail_tools=True)
+            self.assertEqual(result["state"],"delivered")
+            model.assert_called_once()
+        self.assertFalse(any(USER in str(p) for p in self.hiring.sent))
+        for secret in (NOTE,UPDATE,USER,USER_NEXT,HEARD,CONTEXT_ECHO):
+            self.assertNotIn(secret,str(self.received))
+        for secret in (NOTE,USER,USER_NEXT,HEARD,CONTEXT_ECHO):
+            self.assertNotIn(secret,str(self.wire))
+            self.assertNotIn(secret,str(self.hiring.sent))
+        await self.close()
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions WHERE event='caller-final'").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions WHERE event='caller-next'").fetchone()[0],1)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE event='context-echo'").fetchone())
+        self.assertIn(USER,str(Agent(self.agent.path).history("Birch")))
+
+    async def test_unknown_provider_start_never_automatically_reopens(self):
+        self.provider.fail_start=True
+        with self.assertRaisesRegex(RuntimeError,"unknown"):
+            await self.open()
+        await asyncio.wait_for(self.runner,4)
+        self.assertEqual(self.calls,1)
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM agent_live_calls WHERE ticket=?",(self.grant.ticket,)).fetchone()[0],"unknown")
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs WHERE kind='live'").fetchone()[0],1)
+        with self.assertRaises(ValueError):
+            agent_live.reserve(self.hiring.fleet,self.live_fixture.cfg,self.record,packet=self.packet)
+        self.assertEqual(self.calls,1)
+
+    async def test_provider_loss_disposes_unqualified_memory_and_stays_single_session(self):
+        await self.open()
+        await self.provider.transcript("unqualified-line",USER)
+        self.provider.lost=True
+        await self.close()
+        with self.agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE ticket=?",(self.grant.ticket,)).fetchone())
+            self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(self.grant.ticket,)).fetchone()[0],"unknown")
+        self.assertNotIn(USER,str(self.agent.history("Birch")))
+        with self.assertRaises(ValueError):
+            agent_live.reserve(self.hiring.fleet,self.live_fixture.cfg,self.record,packet=self.packet)
+        self.assertEqual(self.calls,1)
+
+    async def test_current_authority_revoked_during_pcm_disposes_unqualified_source(self):
+        await self.open()
+        await self.provider.transcript("before-revoke",USER)
+        for attempt in range(3):
+            try:
+                decision=agent_arrival.voice(self.agent,self.hiring.send,enabled=False)
+                break
+            except agent_arrival.Superseded:
+                if attempt==2: raise
+                await asyncio.sleep(.05)
+        self.assertFalse(decision["enabled"])
+        await self.provider.transcript("after-revoke","Alder late unqualified speech.")
+        async with asyncio.timeout(8):
+            while self.provider.close_count==0:
+                await asyncio.sleep(.02)
+        await self.browser.close()
+        await asyncio.wait_for(self.runner,4)
+        with self.agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE ticket=?",(self.grant.ticket,)).fetchone())
+        self.assertNotIn(USER,str(self.agent.history("Birch")))
+        self.assertEqual(self.calls,1)
+
+    async def test_browser_cannot_inject_context_or_dispatch_a_model(self):
+        await self.open()
+        forged="Browser injected context must not reach native Live."
+        self.events.send(json.dumps(dict(type="session.thinking.append",content=forged,
+                                        delegation_id=None,event_id="browser-forgery")))
+        self.events.send(json.dumps(dict(type="response.create")))
+        async with asyncio.timeout(6):
+            while not self.runner.done() and self.provider.close_count==0:
+                await asyncio.sleep(.02)
+        await self.browser.close()
+        await asyncio.wait_for(self.runner,4)
+        self.assertNotIn(forged,str(self.provider.commands))
+        self.assertFalse(any(e["type"]=="response.create" for e in self.provider.commands))
+        self.assertEqual(self.calls,1)
+
+
+@skipUnless(os.environ.get("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
+class PostgresActorAudio(ActorAudio):
+    def prepare_store(self):
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        class FixturePool:
+            db=NS(close=lambda:None)
+            connection=pool.connection
+        self.enterContext(patch("tests.test_agent_hiring._Pool",return_value=FixturePool()))

@@ -40,7 +40,6 @@
   font-weight:500;font-size:11px;border-radius:5px;content:"You"}
 .call-room:not([hidden])+.call-preview{flex:0 0 24%}
 #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){flex:0 0 22%;max-width:185px}
-#detail:has(#call-bar.live) #call-sources{max-height:8dvh}
 /* Give playback its own scroll area. Following a long lesson or a clip
    should not move a participant's camera off the screen. */
 #call-visual:has(#call-presentation:not([hidden])){

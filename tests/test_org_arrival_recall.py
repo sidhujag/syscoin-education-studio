@@ -181,18 +181,20 @@ class Recall(TestCase):
             self.assertIn(answer, org_review_links.hidden(db, [answer]))
             self.assertNotIn(reply["body"], str(org_chat.history(db, self.p.now, "dm:"+self.f.b, owner=True)))
 
-    def test_stale_source_and_unsafe_text_never_close_a_different_question(self):
+    def test_stale_source_and_actual_credentials_never_close_a_different_question(self):
         _, event = self.f.pair()
         source, other = self.ask(), self.ask()
         _, reply = self.recall(source, [event])
         self.assertRaises(ValueError, self.deliver, dict(reply, **other))
-        for text in ("See Work #3.", "Try bob@example.test.", "Call 555-123-4567.", "A private note says amber."):
+        for text in ("api_key="+"x"*32,"A join1_ invitation"):
             self.assertRaises(ValueError, self.deliver, dict(reply, body=text))
         self.assertEqual(self.f.request(self.bob, source["event"]), source)
         self.f.owner("message", member_id=self.f.b, reply_to=source["event"],supersedes=source["event"],
                      body="Correction: Check the Lime release instead.")
         self.assertRaises(ValueError, self.deliver, reply)
         self.assertEqual(self.f.request(self.bob, other["event"]), other)
+        _, fresh=self.recall(other,[event])
+        self.deliver(dict(fresh,body="See Work #3. Try bob@example.test."))
 
     def test_group_title_withdrawal_reaches_the_reply_even_with_a_separate_worklog_lookup(self):
         f = self.f

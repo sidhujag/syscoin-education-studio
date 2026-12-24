@@ -120,7 +120,7 @@ class History(TestCase):
             self.ctx.actor.history(direction="sent")
         self.assertEqual(len(self.p.sent),before)
 
-    def test_technical_vocabulary_is_searchable_but_a_mixed_private_record_is_omitted(self):
+    def test_authored_technical_text_is_searchable_without_widening_library_scope(self):
         from studio import org_peer_dialogue
         c = self.ctx
         intended = ("Syscoin token metadata", "Syscoin tokens metadata", "Asset verification")
@@ -135,7 +135,7 @@ class History(TestCase):
                 org_knowledge.remember(db, now=self.p.now, sector="engineering", kind="note",
                     title="Explorer", body=text, source="Release notes", shared=True)
             page = c.actor.history("explorer",transport=self.p.exchange)["studio"]
-            self.assertEqual(text in [i["text"] for i in page["items"]],phrase in intended,phrase)
+            self.assertIn(text, [i["text"] for i in page["items"]], phrase)
             self.assertEqual(text in [i["body"] for i in page["library"]["notes"]],phrase in intended,phrase)
 
     def test_cold_worker_can_answer_from_an_ordinary_technical_reference(self):
@@ -160,14 +160,20 @@ class History(TestCase):
         c.model.return_value = mail.decision("history",fields(person="owner",direction="received",
                                                                query="token metadata"))
         self.assertEqual(c.wake(cold=True),"ready")
-        self.f.owner(body="Use revision 118 instead.",reply_to=original)
+        correction = self.f.owner(body="Use revision 118 instead.",reply_to=original,supersedes=original)["event_id"]
         c.model.return_value = mail.decision("answer","We are using revision 117.")
         self.assertEqual(c.wake(cold=True),"held")
         self.assertEqual(c.model.call_count,2)
         self.assertEqual(len(c.requests("deliver")),1)
         current = c.actor.history("token metadata",person="owner",transport=self.p.exchange)["studio"]
-        self.assertEqual([r["text"] for r in current["items"]],["Use revision 118 instead."])
-        self.assertEqual(current["items"][0]["topic"],"token metadata")
+        # Original text remains auditable but cannot supply current evidence.
+        [prior] = current["items"]
+        self.assertEqual(prior["text"],"Use token metadata revision 117.")
+        self.assertEqual(prior["superseded_by"],correction)
+        replacement = c.actor.history("revision 118",person="owner",transport=self.p.exchange)["studio"]
+        [fixed] = replacement["items"]
+        self.assertEqual(fixed["text"],"Use revision 118 instead.")
+        self.assertEqual(fixed["supersedes"],original)
 
     def test_sent_only_lookup_loses_the_earlier_answer_when_the_owner_corrects_its_source(self):
         c = self.ctx
@@ -177,9 +183,11 @@ class History(TestCase):
         self.f.owner(body="What did you check?")
         c.model.return_value = mail.decision("history",fields(person="owner",direction="sent"))
         self.assertEqual(c.wake(cold=True),"ready")
-        self.f.owner(body="Correction, asset verification covers 14 fields.",reply_to=original)
+        self.f.owner(body="Correction, asset verification covers 14 fields.",reply_to=original,supersedes=original)
         self.assertEqual(c.wake(cold=True),"held")
         self.assertEqual(c.model.call_count,2)
         self.assertEqual(len(c.requests("deliver")),1)
         page = c.actor.history(person="owner",direction="sent",transport=self.p.exchange)["studio"]
-        self.assertEqual(page["items"],[])
+        [past] = page["items"]
+        self.assertEqual(past["text"],"I checked 12 fields.")
+        self.assertEqual(past["superseded_sources"],[original])

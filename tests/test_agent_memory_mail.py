@@ -431,7 +431,7 @@ class OwnerMemory(TestCase):
         self.assertEqual([c["thought"] for c in cards if c.get("aspect")], [active["insight"]])
         self.assertNotIn(active["insight"], str(self.f.history()))
         self.f.group_question()
-        self.model.return_value = "Let's check the results.", (4,2)
+        self.model.return_value = mail.decision("answer","Let's check the results.")
         self.wake()
         self.assertNotIn(active["insight"], str(self.model.call_args))
 
@@ -518,14 +518,14 @@ class OwnerMemory(TestCase):
         self.f.group_question()
         inbox.post(self.p.agent,self.f.member,"Can we compare notes?",self.p.exchange,
                    operation="compare",needs_reply=True)
-        self.model.return_value = "Yes.", (4,2)
+        self.model.return_value = mail.decision("answer","Yes.")
         for _ in range(2):
             self.wake()
             request = str(self.model.call_args)
             self.assertIn("curious",request)
             self.assertIn(self.profile,request)
-            self.assertNotIn(self.secret,request)
-            self.assertNotIn("your_memory",request)
+            self.assertIn("your_memory",request)
+        self.assertNotIn(self.secret,str(self.c.requests("deliver")))
         self.ask("What do you think?")
         self.model.return_value = offer(feeling="neutral")
         self.wake()
@@ -551,23 +551,21 @@ class OwnerMemory(TestCase):
         self.assertEqual(len([p for p in self.c.requests("poll") if "receipt" in p]),1)
         self.assertEqual(self.model.call_count,1)
 
-    def test_draft_ineligible_for_history_is_held_locally_without_starving_later_messages(self):
+    def test_private_answer_with_history_uses_current_source_not_keyword_filter(self):
         self.teach()
         delivered = self.c.requests("deliver")
         self.ask("Is Magnolia still the compiler target?")
-        self.model.return_value = offer("Call the private number.", lesson="Never learn this draft.", used=[2])
-        self.wake("held")
+        self.model.return_value = offer("Call the private number. See Project #7.", used=[2])
+        self.wake()
         self.assertTrue(self.packet()["your_memory"]["reminders"])
-        self.assertEqual(self.c.requests("deliver"), delivered)
-        self.assertNotIn("Never learn this draft", str(self.c.actor.reflections()))
+        self.assertEqual(len(self.c.requests("deliver")),len(delivered)+1)
+        self.assertEqual(self.c.requests("deliver")[-1]["body"], "Call the private number. See Project #7.")
         self.ask("Tell me about the new layout.")
         self.model.return_value = offer("The layout is ready for review.")
         self.wake()
-        self.assertEqual(len(self.c.requests("deliver")), len(delivered)+1)
+        self.assertEqual(len(self.c.requests("deliver")), len(delivered)+2)
         self.assertEqual(self.c.requests("deliver")[-1]["body"], "The layout is ready for review.")
-        self.wake("held")  # The first draft still awaits manual review.
         self.assertEqual(self.model.call_count,3)
-        self.assertEqual(len(self.c.requests("deliver")),len(delivered)+1)
 
     def test_missing_first_receipt_does_not_starve_a_later_lesson(self):
         from studio import agent_memory_mail
@@ -621,17 +619,20 @@ class OwnerMemory(TestCase):
         self.assertEqual(self.f.runs()[0]["outputs"],15)
         self.assertFalse(self.c.requests("deliver"))
 
-    def test_group_and_peer_get_neither_reminder_nor_memory_write(self):
+    def test_group_and_peer_use_local_context_without_automatic_disclosure_or_memory_write(self):
         self.teach()
         self.f.group_question()
         inbox.post(self.p.agent,self.f.member,"Can you check the compiler?",self.p.exchange,
                    operation="check",needs_reply=True)
-        self.model.return_value = "Yes.", (4,2)
+        self.model.return_value = mail.decision("answer","Yes.")
         for _ in range(2):
             self.wake()
             request = str(self.model.call_args)
-            for text in (self.secret, "Olivine", "your_memory", "reflection"):
-                self.assertNotIn(text,request)
+            self.assertIn("your_memory",request)
+            self.assertNotIn("Olivine",request)  # Owner-specific unverified live recall is not silently reopened.
+            self.assertIn("history",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
+        for text in (self.secret,"Olivine"):
+            self.assertNotIn(text,str(self.c.requests("deliver")))
         self.assertEqual(len(self.c.actor.reflections()),1)
 
     def test_a_history_search_leaves_a_reopenable_reference_without_a_transcript(self):

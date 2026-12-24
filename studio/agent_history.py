@@ -113,10 +113,12 @@ def shared(client, request):
     return presentation(page)
 
 
-def search(agent, query="", *, transport=None, **options):
+def search(agent, query="", *, transport=None, cursor="", **options):
     """Combine private results on this worker. A personal-only search needs no Studio."""
     from . import agent_recall
     request = selector(query, **options)
+    if cursor and focused(request):
+        raise ValueError("A local memory cursor cannot select a signed Studio page.")
     result = {}
     if transport is not None:
         from . import agent_arrival as wire
@@ -126,7 +128,7 @@ def search(agent, query="", *, transport=None, **options):
         with agent.store() as db:
             if transport is not None:
                 client._guard(db)
-            result["personal"] = agent_recall.page(db, request["query"], limit=request["limit"])
+            result["personal"] = agent_recall.page(db, request["query"], limit=request["limit"], agent=agent, cursor=cursor)
     elif transport is None:
         raise ValueError("Choose a Studio connection for message filters.")
     return result

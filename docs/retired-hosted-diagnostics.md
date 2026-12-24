@@ -110,3 +110,12 @@ The old `org_continuity` and `org_dialogue_index` prototype derived a mutable fa
 Retired central-fact diagnostics: `test_org_continuity`, `test_org_dialogue_index`, `test_org_active_history`, `test_org_private_history`, `test_org_pod_recall`; semantic-only cases in `test_org_agent_history`, `test_arrival_earlier`, `test_org_episodes`, `test_org_private_clock`, and `test_agent_speech_history` tested guessed correction rules rather than explicit authority. Current raw conversation, correction/quote distinction, same-author/audience validation, stale signed delivery, exact source metadata, and raw audit retention are tested in `test_chat_corrections`, `test_agent_chat`, and the updated signed history/recall suites. No schema migration or legacy correction mode is introduced.
 
 The unused keyword-driven central inbox setup, survey dispatch and account registration model workflows are also removed. The historical fixture no longer creates central email-related model inputs. Tests of the old inbox survey audience parser were retired with that parser; signed group/DM authorization and historical mailbox receipt/cleanup tests remain. Setup status tests now deny a fresh mailbox offer even when old provider grants exist.
+
+Private browser/provider direct HTTP creation, reflected sideband attach and
+their old HTTP response-body/header-specific test cases are retired with
+that transport. Actor-owned private audio now uses one primary worker
+PCM WebSocket and the signed TURN relay. Current tests cover the official
+native SDK session, exact private context acknowledgments, terminal and
+rate-limit uncertainty, signed opening/revocation races, no duplicate paid
+start, browser control isolation, and actual loopback two-way actor audio.
+This does not remove ordinary Meet usage, authorization or callback tests.

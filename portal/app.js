@@ -170,10 +170,7 @@ const voice=voicePanel(api,(id,ended)=>{
   chat.speaker(id);
   if(ended)rail.recheck();
   if(selected)chat.presence(roster,selected,thread);
-},()=>session?.expires_at,()=>{
-  if(messageCursor)text("latest","New message · Back to latest");
-  else refresh();
-},id=>roster.get(id)?.portrait);
+},()=>session?.expires_at,id=>roster.get(id)?.portrait);
 let inboxTarget=null;
 // A history read can finish after the owner has returned to a draft or
 // another control. Still reveal the source, but leave that newer focus alone.
@@ -1568,15 +1565,15 @@ function drawMessages(list,auth=session){
   if(!thread){
     // Independent agents have no hosted preference record. Their own permission
     // comes from this private read, separately from any Calendar invitation.
-    const voiceUnavailable=list.voice_provider==="unavailable";
+    const voiceUnavailable=list.voice_provider==="unavailable"||
+      list.voice===true&&list.voice_transport!=="worker_relay";
     const sharedVoice=!voiceUnavailable&&person?.independent&&auth.voice===true&&list.voice===true;
     memberDetails=person?.independent?{
       member:selected,calendar:messageCursor?null:list.calendar,calendarTag:list.calendar_tag,hasMeet:!!list.meet,
       sharedVoice,sharedMeet:auth.voice===true&&list.meet_voice===true,avatar:list.voice_provider==="anam",voiceUnavailable
     }:null;
     if(person&&auth.voice&&(!voiceAllowed()||!voice.active()))
-      voice.select(voiceAllowed()?{...person,avatar:list.voice_provider==="anam"}:null);
-    if(!messageCursor&&person&&auth.voice&&voiceAllowed())voice.observed(selected,list.items.at(-1)?.id);
+      voice.select(voiceAllowed()?{...person,avatar:list.voice_provider==="anam",voiceTransport:list.voice_transport}:null);
     memberStatus();
   }
   const people=paused.length>2?paused.length+" members":paused.map(memberName).join(" and ");
@@ -1945,7 +1942,7 @@ $("send").onsubmit=e=>{
     return true;
   });
   change(async()=>{
-    let saved,notifyCall;
+    let saved;
     draft.sending();
     try{
       for(let attempt=0;;attempt++){
@@ -1960,10 +1957,6 @@ $("send").onsubmit=e=>{
             return;
           }
           showProgress($("receipt"),"Sending…","Still sending…");
-          if(op==="message"){
-            notifyCall=await voice.beforeMessage(member);
-            if(!valid())return;
-          }
           request.dispatched=true;
           saved=await api(op,request.payload);
           break;
@@ -2003,11 +1996,10 @@ $("send").onsubmit=e=>{
     }
     if(!valid())return;
     pendingPost=null;draft.saved();
-    notifyCall?.(saved.event_id);
     if(messageCursor)openPage(null);
     const queued=saved.responders?.map(memberName).join(", ");
     // A paused mailbox delays signed workers, not people or a current Live session.
-    if(sharedPaused()&&!notifyCall&&!voice.active()&&!request.payload.meet_reference&&
+    if(sharedPaused()&&!voice.active()&&!request.payload.meet_reference&&
        (thread?saved.responders||[]:[member]).some(id=>roster.get(id)?.independent)){
       workReceipt("shared");
       return;

@@ -765,6 +765,18 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             instructions += agent_memory.reply_instructions(db, now)
         plain = prompt, instructions, schema
         frame = None
+        active_context=""
+        active_pin=()
+        if (context=="private" and route and not release and kind=="ordinary" and allow_external
+                and not (check_id or tools or delegate or plan_digest or previews or public_visuals)
+                and task not in ("summarize","plan") and (personal is not None or goal)
+                and not getattr(personal,"local_input",False)):
+            # Active input is tentative local experience, not a qualified lesson.
+            # Keep exact dedicated email/outbound authorization isolated.
+            attention_page=getattr(personal,"local_ids",())
+            if not attention_page:
+                from . import agent_call_memory
+                active_context,active_pin=agent_call_memory.active_context(db,actor,route,int(time.time()))
         if (context == "private" and (personal is not None or goal)
                 and not (check_id or tools or delegate or plan_digest) and kind == "ordinary"
                 and task not in ("summarize", "plan") and allow_external and not release):
@@ -774,7 +786,11 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             if preview["available"] and preview["structured"]:
                 prompt, instructions, schema, frame = agent_reflection.augment(
                     db, now, prompt, instructions, schema, goal=goal, frame=memory,
-                    decision=personal)
+                    decision=personal,tentative=bool(active_context))
+        if active_context:
+            # Keep the same personality and earlier source-pinned memory. The
+            # unqualified current speech cannot support a new durable lesson.
+            instructions+=active_context
         selection = options
         # Dynamic statistics are attached only to a new send, after matching
         # the stable request identity. A replay never needs yesterday's balance.
@@ -858,6 +874,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 return False
             if frame and not frame.current(tx):
                 return False
+            if active_context:
+                from . import agent_call_memory
+                if (target!=route or (active_context,active_pin)!=agent_call_memory.active_context(tx,actor,route,int(time.time()),pin=active_pin)):
+                    return False
             if before_send is not None:
                 current = before_send(tx, target) if personal is not None else before_send(tx)
                 if current is False:
@@ -865,7 +885,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             return _ready(tx, row) and row == tx.execute(
                 "SELECT * FROM agent_model_grants WHERE actor=? AND route=?", (actor, target)).fetchone()
 
-        if (sponsored is not None or before_send is not None or frame) and not authorized(db):
+        if (sponsored is not None or before_send is not None or frame or active_context) and not authorized(db):
             return _hold(target, "Authorization changed before dispatch.")
         ref = "personal:" + _digest([actor, request_id])
         accounts = pools.separate(pin)

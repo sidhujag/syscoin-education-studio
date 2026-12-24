@@ -79,7 +79,7 @@ def _modify(db, ctl, data, now, *, validate_previews=None,directory_text=None):
         recipient=target["id"]
         if "direct" in data or "analyze" in data:
             raise ValueError("Send an ordinary message with supported previews to the agent.")
-        from . import org_arrival_mail, org_delivery
+        from . import org_arrival_mail
         independent = recipient in org_arrival_mail.external(db)
         if independent:
             if "media" in data:
@@ -94,8 +94,6 @@ def _modify(db, ctl, data, now, *, validate_previews=None,directory_text=None):
                 if not call or not org_voice_access.current(db,call,call["deployment"]):
                     raise Conflict("Check this member's current Meet visit or send plain text.")
             org_arrival_mail._text(body,1200)
-            if org_delivery._references(dict(sender="owner",body=body)):
-                raise Conflict("Describe the item without a Studio reference.")
         title = "Owner direction"
         ident = event(db,now,"owner",action,title,body,peer=recipient,notify=True,
                       reply_to=org_chat.reply_target(db,now,"dm:"+recipient,data))

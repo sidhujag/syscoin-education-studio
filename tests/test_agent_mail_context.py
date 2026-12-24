@@ -159,14 +159,16 @@ class Context(TestCase):
         self.assertIn("I explain one small experiment.", str(self.model.call_args))
         self.assertEqual([r["id"] for r in self.f.history(thread)], [event])
 
-    def test_group_decision_uses_style_without_private_memories(self):
+    def test_group_decision_can_use_private_mind_without_publishing_it(self):
         note = self.actor.remember("Retain private Westport plans.")
         self.actor.memory(enabled=True, profile="I compare alternatives.", core=[note])
         thread, event = self.f.group_question()
         self.model.return_value = decision("read")
         self.assertEqual(self.f.wake(decide=True), "completed")
         self.assertIn("I compare alternatives.", str(self.model.call_args))
-        self.assertNotIn("Westport", str(self.model.call_args))
+        self.assertIn("Westport", str(self.model.call_args))
+        self.assertIn("agent_private", str(self.model.call_args))
+        self.assertNotIn("Westport", str(self.f.history(thread)))
         self.assertEqual(self.f.wake(decide=True), "idle")
         self.model.assert_called_once()
         self.assertEqual([r["id"] for r in self.f.history(thread)], [event])
@@ -216,16 +218,17 @@ class Context(TestCase):
         self.assertEqual(self.wake(cold=True),"idle")
         self.assertEqual(self.model.call_count,3)
 
-    def test_same_owner_phrase_does_not_authorize_an_extra_disclosure(self):
-        self.f.owner(body="What about our private build?")
-        self.model.side_effect = [decision("worklog"),
-                                  decision("answer","Our private build passed. My private note says cobalt.")]
+    def test_owner_reply_uses_current_evidence_not_phrase_matching(self):
+        event = self.f.owner(body="What about our private build?")["event_id"]
+        answer = "Our private build passed. My private note says cobalt."
+        self.model.side_effect = [decision("worklog"), decision("answer",answer)]
         self.assertEqual(self.wake(),"ready")
-        self.assertEqual(self.wake(cold=True),"held")
-        self.assertEqual(self.wake(cold=True),"held")
-        self.assertFalse(self.requests("deliver"))
+        self.assertEqual(self.wake(cold=True),"completed")
+        self.assertEqual(self.wake(cold=True),"idle")
+        delivered, = self.requests("deliver")
+        self.assertEqual((delivered["event"],delivered["body"]),(event,answer))
         self.assertEqual(self.model.call_count,2)
-        self.assertEqual(len(self.f.history()),1)
+        self.assertEqual(self.f.history()[-1]["body"],answer)
 
     def test_private_page_bound_across_restart_and_flag_change(self):
         self.task()

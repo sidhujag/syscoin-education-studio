@@ -315,6 +315,55 @@ class Grant:
                 WHERE actor=? AND request_id=?""", (int(time.time()) + seconds + 1, self._agent.actor,
                                                     call["request"])).rowcount)
 
+    @property
+    def worker_media(self):
+        return self.context=="private"
+
+    def live_context(self, query="",seen=None):
+        """Fresh actor-owned context for an actual worker-owned reasoning turn."""
+        from . import agent_call_memory
+        return agent_call_memory.live_context(self,query,seen)
+
+    def context_access(self,sources=()):
+        from . import agent_call_memory
+        if self.context!="private":
+            return False
+        with self._agent.store() as db:
+            authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
+            return bool(authority and set(sources)<=set(authority[1]))
+
+    def local_recall_allowed(self):
+        return self.context_access()
+
+    def local_recall(self,arguments):
+        from . import agent_call_memory,agent_observation_turn as attention,agent_recall
+        if not self.current() or not self.observer_current() or not self.local_recall_allowed():
+            return {"result":"Local memory is not available under the current grant."}
+        with self._agent.store() as db:
+            authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
+            if not authority:
+                return {"result":"Local memory is not available under the current grant."}
+            try:
+                selector=agent_recall.selection(json.loads(arguments))
+                result=agent_recall.model_page(db,self._agent,selector)
+            except (KeyError,TypeError,ValueError,RecursionError):
+                return {"result":"Choose a bounded local query or exact source reference."}
+            approved=authority[1]
+            result["items"]=[item for item in result["items"] if item.get("source") not in attention.SOURCES or item["source"] in approved]
+            _,keys=_source(db,self._agent,self._cfg)
+            _require(not any(key in encode(result) for key in (*keys,*((self._anam.key,) if self._anam else ()))))
+        return {"result":result}
+
+    def live_tool(self,name,call_id,arguments):
+        if name=="local_recall":
+            return self.local_recall(arguments)
+        if not self.current():
+            raise ValueError("Check the current call authority.")
+        reply=wire.call(self._agent,"voice",dict(ticket=self.ticket,tool=dict(
+            name=name,call_id=call_id,arguments=arguments)),wire.https(self._cfg.origin))
+        _require(reply["state"]=="placed" and reply["member"]==self._record["member"])
+        return reply["result"]
+
     def remember_captions(self,session,events):
         """Retain observations from this actor's own authorized local relay."""
         from . import agent_call_memory
@@ -355,9 +404,13 @@ class Grant:
             return False
         transport=wire.https(self._cfg.origin)
         reply=wire.call(self._agent,"voice",dict(ticket=self.ticket,observer=True),transport)
-        return (reply["state"]=="placed" and reply["member"]==self._record["member"]
+        authorized=(reply["state"]=="placed" and reply["member"]==self._record["member"]
                 and reply["result"].get("authorized") is True
                 and reply["result"]["state"] in (("open","ended") if ended else ("open",)))
+        from . import agent_call_memory
+        with self._agent.store(write=True) as db:
+            agent_call_memory.checked(db,self.ticket,authorized=authorized and not ended,now=int(time.time()))
+        return authorized
 
     def settle(self, usage, *, final):
         """The original provider may settle after revocation, without re-arming the grant."""

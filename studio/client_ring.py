@@ -46,7 +46,7 @@ def _check(frame, worker):
             return
         if kind == "recall" and set(frame) == {"type", "ids"}:
             return
-        if kind == "private" and set(frame)-{"sources"} == {"type", "id", "sdp"}:
+        if kind == "private" and set(frame)-{"sources"} == {"type", "id", "sdp", "voice_transport"} and frame["voice_transport"]=="worker_relay":
             return
         if (kind == "error" and set(frame) == {"type", "status"}
                 and frame["status"] in ("refused", "unknown")):
@@ -54,7 +54,7 @@ def _check(frame, worker):
     elif kind == "open":
         packet = frame.get("packet")
         if (set(frame) == {"type", "authorization", "packet"} and isinstance(packet, dict)
-                and packet.get("type") == "private" and set(packet) == {"type", "session", "sdp"}):
+                and packet.get("type") == "private" and set(packet) == {"type", "session", "sdp", "turn"}):
             return
     elif kind in ("dispatch", "recall", "background") and set(frame) == {"type", "authorization"}:
         return

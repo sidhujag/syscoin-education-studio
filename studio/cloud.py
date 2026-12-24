@@ -306,10 +306,9 @@ class Service:
             try:
                 from . import cloud_voice
                 provider = "anam" if cloud_voice.media_for(self,member) else None
-                if provider=="anam":
-                    from . import cloud_ice
-                    if not cloud_ice.available():
-                        provider="unavailable"
+                from . import cloud_ice
+                if not cloud_ice.available():
+                    provider="unavailable"
             except ValueError:
                 provider = "unavailable"
             available=provider!="unavailable" and shared_voice=="operator"
@@ -326,6 +325,7 @@ class Service:
                                                        for item in items],
                              "before":history["before"], "reports":reports,**history["owner"],
                              "voice":available, "meet_voice":meet_voice,
+                             **({"voice_transport":"worker_relay"} if available else {}),
                              **({"voice_provider":provider} if provider else {}),
                              **({"private_transcript":True} if private_transcript else {}),
                              **({"media_previews":True} if previews else {}),

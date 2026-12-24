@@ -7,14 +7,14 @@ from . import org_store as store, org_task_threads
 from .agent_store import digest, encode
 
 
-def _placement(db, now, actor):
+def _placement(db, now, actor, *, communication=False):
     if org_peer_access.installed(db, "org_arrivals"):
         row = db.execute("""SELECT placed FROM org_arrivals WHERE member=? AND sponsor=''
             AND state='placed' ORDER BY id DESC LIMIT 1""", (actor,)).fetchone()
         if row:
             # Scope checks the active seat, blind reading and effective sharing
             # switch, including legacy workspaces where this still follows Start.
-            org_peer_access.Scope(db, now, actor)
+            org_peer_access.Scope(db, now, actor, read_only=communication)
             return row["placed"]
     raise store.Conflict("A current independent placement is required.")
 
@@ -363,7 +363,7 @@ def anchors(db, now, actor, event, ids):
 
 
 def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit=10,
-         direction="both", person="", group=""):
+         direction="both", person="", group="", wire=False):
     """Newest eligible matches first. A cursor excludes the last returned event.
 
     A person selects a DM pair, or the author within a selected group.
@@ -396,7 +396,7 @@ def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit
     elif target:
         thread = org_chat.pair(actor, target)
     params = dict(placed=placed, now=now, search=bool(terms), actor=actor, direct=direct, thread=thread,
-                  direction=direction, author=target if room else "", before=before or 2**63-1, exclude=exclude)
+                  direction=direction, author=target if room else "", before=before or 2**63-1, exclude=exclude, wire=wire)
     items = []
     for item in _items(db, now, params, names, terms):
         if len(items) == limit or len(encode(dict(items=[*items, item], before=item["id"])).encode()) > 54000:
@@ -420,7 +420,7 @@ def events(db, now, applicant, data):
         after = agent_messages.event_cursor(data["cursor"], workspace, applicant["reference"], actor)["through"]
     else:
         after = store.integer(data["after"], 0, 2**63-1, "event position")
-    params = dict(placed=_placement(db, now, actor), now=now, search=False,
+    params = dict(placed=_placement(db, now, actor, communication=True), now=now, search=False,
                   actor=actor, direct="dm:"+actor, thread="", direction="both",
                   author="", before=2**63-1, exclude=0, after=after, wire=True)
     # Current inbox delivery can include an addressed private message whose
@@ -443,7 +443,8 @@ def events(db, now, applicant, data):
     from . import org_coord_events
     visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit+1))
     from . import org_interactive
-    org_interactive.pointers(db,now,actor,visible.values())
+    if org_shared_work.access(db)["enabled"]:
+        org_interactive.pointers(db,now,actor,visible.values())
     items, more = [], False
     for _,item in sorted(visible.items()):
         if len(items) == limit or len(encode([*items, item]).encode()) > 54000:

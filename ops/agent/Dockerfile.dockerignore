@@ -52,6 +52,7 @@
 !studio/agent_onboarding.py
 !studio/agent_online.py
 !studio/agent_outcomes.py
+!studio/agent_owned_actions.py
 !studio/agent_parallel.py
 !studio/agent_peer_choice.py
 !studio/agent_peer_compute.py

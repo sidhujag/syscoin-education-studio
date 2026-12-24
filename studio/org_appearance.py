@@ -336,6 +336,14 @@ def exchange(db, now, caller, data, assets):
     """Caller verified by the signed arrival. Only the original founder reviews others."""
     if not enabled():
         raise store.Conflict("Canonical appearance is not enabled.")
+    from . import agent_arrival, org_arrivals
+    observed=agent_arrival.host_probe("appearance",data)
+    if observed:
+        if org_arrivals._state(db,caller)!="placed":
+            raise PermissionError()
+        # The existing signed read-only probe is only for the caller's
+        # current active canonical asset. No founder cross-target review.
+        data={k:v for k,v in data.items() if k!="observe"}
     action=data.get("action")
     if action=="queue" and set(data) in ({"action"},{"action","after"}):
         return _queue(db,now,caller,store.integer(data.get("after",0),0,2**53-1,"appearance cursor"))
@@ -357,7 +365,10 @@ def exchange(db, now, caller, data, assets):
     old=latest["revision"] if latest else 0
     fields={"action","application"} if "application" in data else {"action"}
     if action=="status" and set(data)==fields:
-        return dict(candidate=_view(db,latest,now),canonical=_view(db,_current(db,target["id"],active=True),now),anchor=_anchor(db,target["id"]))
+        canonical=_view(db,_current(db,target["id"],active=True),now)
+        if observed:
+            return dict(canonical=canonical)
+        return dict(candidate=_view(db,latest,now),canonical=canonical,anchor=_anchor(db,target["id"]))
     if action=="performance" and set(data)==fields:
         return performance_offer(db,target)
     if action=="performance" and set(data)==fields|{"style","previous"}:
@@ -413,7 +424,8 @@ def exchange(db, now, caller, data, assets):
     if action=="read" and set(data)==fields|{"revision","part"} and type(data["revision"]) is int:
         chosen=db.execute("SELECT * FROM org_arrival_appearance WHERE applicant=? AND revision=?",
                           (target["id"],data["revision"])).fetchone() if latest else None
-        if not chosen or chosen["state"]=="upload":
+        if (not chosen or chosen["state"]=="upload" or observed and
+                (chosen["state"]!="active" or chosen!=_current(db,target["id"],active=True))):
             raise store.Conflict("Choose the exact current or pending image.")
         part=store.integer(data["part"],0,(chosen["size"]-1)//image.CHUNK,"image part")
         raw=assets.part(chosen["asset"],part)

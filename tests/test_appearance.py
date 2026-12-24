@@ -76,6 +76,85 @@ class Appearance(TestCase):
         self.assertEqual(self.aster.read(candidate,application=self.application),self.assets.read(candidate["asset"]))
         return self.aster.review(candidate,application=self.application,decision="accept")
 
+    def test_own_canonical_probe_never_supersedes_a_signed_mutation(self):
+        self.place()
+        original=self.client.propose(self.first,rights="synthetic",previous=0)
+        self.approve(original)
+        probes=[]
+        def local_serial():
+            with self.staff.store() as db:
+                return agent_arrival._link(db)["serial"]
+        def remote_serial():
+            with self.team.db() as db:
+                return db.execute("SELECT serial FROM org_arrivals WHERE id=?",(self.application,)).fetchone()[0]
+        def check_probe():
+            local,remote=local_serial(),remote_serial()
+            status=self.client.status(observe=True)
+            self.assertEqual(status,{"canonical":self.client.status(observe=True)["canonical"]})
+            self.assertEqual(status["canonical"]["sha256"],original["sha256"])
+            self.assertEqual(self.client.read(status["canonical"],observe=True),self.first)
+            self.assertEqual((local_serial(),remote_serial()),(local,remote))
+            probes.append(True)
+        def exchange(packet):
+            if packet["action"]=="appearance" and packet["data"].get("action")=="begin":
+                # One observation before the older mutation reaches Studio,
+                # another after it commits but before its reply is checked.
+                check_probe()
+                reply=self.team.exchange(packet)
+                check_probe()
+                return reply
+            return self.team.exchange(packet)
+        proposed=agent_appearance.Client(self.staff,exchange).propose(self.second,rights="synthetic",previous=original["revision"])
+        self.assertEqual(probes,[True,True])
+        self.assertEqual(proposed["state"],"pending")
+        self.assertEqual(self.client.status()["candidate"]["sha256"],proposed["sha256"])
+        self.assertEqual(self.client.status(observe=True)["canonical"]["sha256"],original["sha256"])
+        with self.assertRaises(ValueError):
+            self.client.read(proposed,observe=True)
+        with self.assertRaises((ValueError,PermissionError)):
+            agent_arrival.call(self.staff,"appearance",dict(action="read",observe=True,revision=proposed["revision"],part=0),self.team.exchange)
+        self.assertEqual(self.client.status()["candidate"]["sha256"],proposed["sha256"])
+
+    def test_canonical_probe_requires_own_current_placed_identity(self):
+        # Ordinary submitted status still works; the signed observation does not.
+        self.assertIsNone(self.client.status()["candidate"])
+        with self.assertRaises(ValueError):
+            self.client.status(observe=True)
+        with self.assertRaises((ValueError,PermissionError)):
+            agent_arrival.call(self.staff,"appearance",dict(action="status",observe=True),self.team.exchange)
+        self.place()
+        candidate=self.client.propose(self.first,rights="synthetic",previous=0)
+        self.approve(candidate)
+        with self.assertRaises(ValueError):
+            self.aster.status(self.application,observe=True)
+        with self.assertRaises((ValueError,PermissionError)):
+            agent_arrival.call(self.team.agent,"appearance",dict(action="status",observe=True,application=self.application),self.team.exchange)
+        agent_arrival.call(self.staff,"leave",{},self.team.exchange)
+        with self.assertRaises((ValueError,PermissionError)):
+            agent_arrival.call(self.staff,"appearance",dict(action="status",observe=True),self.team.exchange)
+        with self.assertRaises(ValueError):
+            self.client.status(observe=True)
+
+    def test_delayed_canonical_probe_cannot_restore_old_application_after_rejoin(self):
+        from studio import org_arrivals
+        from tests.test_agent_arrival import PROFILE
+        self.place()
+        original=self.client.propose(self.first,rights="synthetic",previous=0)
+        self.approve(original)
+        def replaced(packet):
+            reply=self.team.exchange(packet)
+            agent_arrival.call(self.staff,"leave",{},self.team.exchange)
+            with self.team.db() as db:
+                token=org_arrivals.invite(db,self.team.now,batch=self.team.batch)
+            replacement=agent_arrival.join(self.staff,token,dict(PROFILE,name="Uma"),self.team.exchange)
+            self.assertEqual(replacement["state"],"submitted")
+            self.assertNotEqual(replacement["id"],self.application)
+            return reply
+        with self.assertRaises(ValueError):
+            agent_appearance.Client(self.staff,replaced).status(observe=True)
+        self.assertEqual(agent_arrival.receipt(self.staff)["state"],"submitted")
+        self.assertIsNone(self.client.status()["canonical"])
+
     def test_pending_and_review_before_placement(self):
         missing=next(r for r in self.aster.candidates()["candidates"] if r["application"]==self.application)
         self.assertIsNone(missing["candidate"])

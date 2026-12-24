@@ -120,8 +120,14 @@ def receipt(agent):
 
 
 def host_probe(action, data):
-    """Only this exact resource observation can reuse the current serial."""
-    return (action == "resource" and isinstance(data, dict) and set(data) == {"action", "host"}
+    """Only an exact read-only observation can reuse the current serial."""
+    if not isinstance(data,dict):
+        return False
+    if action=="appearance" and data.get("observe") is True:
+        return (set(data)=={"action","observe"} and data["action"]=="status"
+                or set(data)=={"action","observe","revision","part"} and data["action"]=="read"
+                and type(data["revision"]) is int and type(data["part"]) is int)
+    return (action == "resource" and set(data) == {"action", "host"}
             and data["action"] == "host_idle" and bool(_hex(data["host"], 64)))
 
 

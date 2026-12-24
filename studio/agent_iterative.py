@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import json
 from uuid import uuid4
 
-from . import agent_decisions, agent_discovery, agent_inference as ai, agent_local, agent_tools, agent_wasm, source_ref
+from . import agent_decisions, agent_discovery, agent_inference as ai, agent_local, agent_owned_actions, agent_tools, agent_wasm, source_ref
 from .agent_store import database, digest, encode, text
 
 PHASES = ("iterate", "iterate_tool")
@@ -78,7 +78,8 @@ def arm_claim(db, goal, lease):
 
 
 def _config(db, actor, spec):
-    if (type(spec) is not dict or set(spec) != {"route", "effort", "steps", "budget_micros"}
+    required={"route", "effort", "steps", "budget_micros"}
+    if (type(spec) is not dict or not required<=set(spec)<=required|{"owned_actions"}
             or type(spec["steps"]) is not int or not 1 <= spec["steps"] <= _MAX_STEPS
             or type(spec["budget_micros"]) is not int or not 0 <= spec["budget_micros"] <= _MAX_MONEY
             or not isinstance(spec["route"], str) or not spec["route"]
@@ -100,6 +101,10 @@ def _config(db, actor, spec):
         and (anchor["input_rate"] or not option["input_rate"])
         and ai._within_limits(option, anchor)
     }
+    owned=spec.get("owned_actions",[])
+    if (type(owned) is not list or any(type(a) is not str or a not in agent_owned_actions.ACTIONS for a in owned)
+            or len(owned)!=len(set(owned))):
+        raise ValueError("Choose approved owned-action capabilities.")
     return dict(spec, effort=effort, payer=anchor["payer"], routes=allowed,
                 identity=db.execute("SELECT identity FROM person").fetchone()[0])
 
@@ -140,7 +145,8 @@ def standing_settings(db, actor, spec=None):
     config = json.loads(saved["config"])
     routes = _routes(db,actor,config)
     return dict(enabled=True, available=config["route"] in routes, route=config["route"], effort=config["effort"],
-                steps=config["steps"], budget_micros=config["budget_micros"], routes=sorted(routes))
+                steps=config["steps"], budget_micros=config["budget_micros"], routes=sorted(routes),
+                **({"owned_actions":config["owned_actions"]} if "owned_actions" in config else {}))
 
 
 def _standing_current(db, actor, config):
@@ -160,6 +166,8 @@ def resolve(db, actor, objective, spec):
     """
     saved = _standing(db)
     if saved is None:
+        if spec is not None and type(spec) is dict and spec.get("owned_actions"):
+            raise ValueError("Approve owned actions in the standing worker allowance first.")
         return None if spec is None else _config(db,actor,spec)
     if saved["config"]=="null":
         if spec is not None:
@@ -181,10 +189,13 @@ def resolve(db, actor, objective, spec):
         if route not in routes or base["route"] not in routes:
             return dict(base,route=route,effort=effort,standing=saved["generation"])
         spec = dict(route=route,effort=effort,steps=base["steps"],budget_micros=base["budget_micros"])
+        if "owned_actions" in base:
+            spec["owned_actions"]=base["owned_actions"]
     config = _config(db,actor,spec)
     if (config["route"] not in routes or base["route"] not in routes
             or config["payer"]!=base["payer"] or config["steps"]>base["steps"]
-            or config["budget_micros"]>base["budget_micros"]):
+            or config["budget_micros"]>base["budget_micros"]
+            or not set(config.get("owned_actions",[]))<=set(base.get("owned_actions",[]))):
         raise ValueError("Choose a goal allocation within the original standing continuation approval.")
     config["routes"] = {r:g for r,g in config["routes"].items() if base["routes"].get(r)==g}
     return dict(config,standing=saved["generation"])
@@ -287,6 +298,10 @@ class Choice(agent_decisions.Choices):
                  "without running a tool. Choose next only for a later step, within the offered "
                  "model and effort options. Keep means keep the current route. No action changes "
                  "permissions or preferences. Respect the remaining step and spend allowance.")
+        if any(k.startswith("act:") for k in self.methods):
+            guide += (" An act option is a separately approved owned capability. Its listed input is fixed. "
+                      "Use text as the capability's listed argument. The result is private and does not authorize "
+                      "publication or other effects. Never claim evidence you did not observe.")
         if self.pause:
             guide += " Pause saves your decision and resumes on a later eligible work poll."
         if self.standing:
@@ -306,10 +321,23 @@ def _current_tools(db, actor):
 
 
 def _source(db, row, actor, cards):
-    values, observations = {"input": _source_value(row)}, []
+    values, observations, assets = {"input": _source_value(row)}, [], []
     for index, value, usage in db.execute("""SELECT step,value,receipt FROM checkpoints
             WHERE goal=? AND phase='iterate_tool' ORDER BY step""", (row["id"],)):
         value, usage = json.loads(value), json.loads(usage)
+        if "owned" in usage:
+            try:
+                identity=db.execute("SELECT identity FROM person").fetchone()[0]
+                observed, proof, asset=agent_owned_actions.expected(db,actor,row["id"],
+                    digest([identity,row["id"],index]),usage["owned"],no_dispatch=usage.get("no_dispatch",False))
+                if observed!=value or proof!=usage:
+                    raise ValueError
+            except (ValueError,TypeError,KeyError):
+                raise _Wait("held","The original owned asset or receipt changed.") from None
+            if asset:
+                assets.append(asset)
+            observations.append(dict(source=f"result:{index}",tool=usage["owned"],**value))
+            continue
         try:
             tool, receipt = agent_tools._verified_run(db, actor, usage["usage_ref"])
             pin = usage["tool"]
@@ -326,7 +354,7 @@ def _source(db, row, actor, cards):
         if value["ok"]:
             values[label] = value["value"]
         observations.append(dict(source=label, tool=pin["name"], **value))
-    return values, observations
+    return values, observations, assets
 
 
 def _bind(row, card, value):
@@ -393,17 +421,23 @@ class Iterative(agent_local.Personal):
             raise _Wait("held", "The total step allowance is exhausted.")
         return row, saved, config, routes
 
-    def _offer(self, db, step):
+    def _offer(self, db, step, prefetched=None):
         row, saved, config, routes = self._current(db, step)
         cards = _current_tools(db, self.agent.actor)
-        values, observations = _source(db, row, self.agent.actor, cards)
+        values, observations, assets = _source(db, row, self.agent.actor, cards)
         remaining = config["steps"] - row["step"]
         standing = "standing" in config
         previous = None
-        if standing and (last:=db.execute("""SELECT value FROM checkpoints WHERE goal=? AND phase='iterate'
+        if standing and (last:=db.execute("""SELECT value,receipt FROM checkpoints WHERE goal=? AND phase='iterate'
                 ORDER BY step DESC LIMIT 1""",(self.goal,)).fetchone()):
             note = json.loads(last[0])
             prior = note.get("text","").encode()
+            if config.get("owned_actions") and json.loads(last[1]).get("route")!=saved["route"]:
+                # The raw note can contain an owned argument or a paraphrase
+                # of it from a later same-route reconsideration. Keep private
+                # text with the selected provider; other routes receive the
+                # verified observations, not the prior free-form note.
+                prior=b"A prior choice was recorded. Consult the verified observations."
             previous = dict(action=note["action"], note=prior[:1200].decode(errors="ignore"),
                             truncated=len(prior)>1200)
         material = [row["objective"], row["brief"], row["arguments"], row["context"], observations]
@@ -413,6 +447,9 @@ class Iterative(agent_local.Personal):
             offer = json.loads(saved["offer"])
         else:
             methods = _menu(row, cards, values) if remaining >= 3 else {}
+            if remaining>=3 and standing and config.get("owned_actions"):
+                methods.update(agent_owned_actions.menu(db,self.agent.actor,config,prefetched,assets,
+                    max(0,config["budget_micros"]-_spent(db,self.agent.actor,self.goal)),saved["route"]))
             prefs = {f"{name}/{effort}": [name, effort] for name, route in routes.items()
                      for effort in route["efforts"]} if remaining >= 2 else {}
             offer = dict(methods=methods, preferences=prefs, again=remaining >= 2,
@@ -426,7 +463,11 @@ class Iterative(agent_local.Personal):
             raise _Wait("held", "The original decision inputs or permissions changed.")
         try:
             for item in offer["methods"].values():
-                _input(row, cards, values, item)
+                if "owned" in item:
+                    if not agent_owned_actions.verify(db,self.agent.actor,config,item):
+                        raise ValueError
+                else:
+                    _input(row, cards, values, item)
         except (KeyError, TypeError, ValueError):
             raise _Wait("held", "An offered tool or its input changed.") from None
         choices = Choice(offer["methods"], {}, offer["preferences"], 0, 0,
@@ -435,8 +476,9 @@ class Iterative(agent_local.Personal):
         prompt = dict(objective=row["objective"], brief=row["brief"],
                       input_supplied_locally=json.loads(row["arguments"]) is not None,
                       observations=observations, remaining_steps=remaining,
-                      methods={k:dict(name=v["tool"]["name"], source=v["source"],
-                                      purpose=v["purpose"], contract=v["contract"])
+                      methods={k:(agent_owned_actions.describe(v) if "owned" in v else
+                               dict(name=v["tool"]["name"], source=v["source"],
+                                    purpose=v["purpose"], contract=v["contract"]))
                                for k,v in choices.methods.items()})
         if previous is not None:
             prompt["previous_decision"] = previous
@@ -447,10 +489,18 @@ class Iterative(agent_local.Personal):
         return choices, prompt, saved["route"], saved["effort"]
 
     def infer(self, step):
+        with self.agent.store() as db:
+            receipt = ai.receipt(db, self.agent.actor, step.key)
+            row,saved,config,_=self._current(db,step,receipt)
+            fetch=({cap["action"] for cap in agent_owned_actions.capabilities(db,self.agent.actor,config,available=True,selected_route=saved["route"])}
+                   if not receipt and not saved["offer"] and config["steps"]-row["step"]>=3 else set())
+        # No signed network request spans a local database lock. If the
+        # source cannot be proved now, the fresh offer simply omits it.
+        prefetched=agent_owned_actions.prefetch(self.agent,fetch) if fetch else None
         with self.agent.store(write=True) as db:
             receipt = ai.receipt(db, self.agent.actor, step.key)
             self._current(db, step, receipt)
-            choices, prompt, route, effort = self._offer(db, step)
+            choices, prompt, route, effort = self._offer(db, step, prefetched)
         def authorized(db, destination):
             return (destination == route and
                     self._offer(db, step) == (choices, prompt, route, effort))
@@ -475,15 +525,69 @@ class Iterative(agent_local.Personal):
         return result, agent_local.decision_usage(receipt)
 
     def operation(self, step, result):
-        if result["action"].startswith("use:") or result["action"] == "reconsider":
+        if result["action"].startswith(("use:","act:")) or result["action"] == "reconsider":
             return result
 
+    def _owned(self,db,step,*,dispatch=False):
+        # The image primitive refuses a recovered unknown receipt before
+        # calling a dispatch guard. Its in-flight *new* reservation is valid
+        # within this invocation only, not a recovery permission.
+        row,saved,config,_=self._current(db,step,None if dispatch else ai.receipt(db,self.agent.actor,step.key))
+        choice=agent_local.checkpoint(db,self.goal,row["step"]-1)
+        token=choice["tool_plan"]
+        if not token.get("owned"):
+            return None
+        plan=json.loads(saved["offer"])["methods"][choice["action"]]
+        if token!=dict(owned=plan["owned"],pin=digest(plan)) or not agent_owned_actions.verify(db,self.agent.actor,config,plan):
+            raise _Wait("held","The original owned capability or source changed.")
+        return plan,choice["text"],config
+
+    def _observe_owned(self,step,item):
+        plan,prompt,_=item
+        def authorized(db):
+            try:
+                current=self._owned(db,step,dispatch=True)
+                # Before reservation, check the full cumulative ceiling. On
+                # subsequent checks its exact reserve is already counted.
+                spent=_spent(db,self.agent.actor,self.goal)
+                pending=ai.receipt(db,self.agent.actor,step.key)
+                return (current and current[0]==plan and current[1]==prompt and
+                    spent+(0 if pending else plan["capability"]["reserve_micros"])<=current[2]["budget_micros"])
+            except (_Wait,ValueError,KeyError,TypeError):
+                return False
+        def reserve(db,ref):
+            agent_owned_actions.bind(db,self.agent.actor,self.goal,ref)
+        try:
+            result=agent_owned_actions.execute(self.agent,plan,prompt,step.key,self.objective,
+                        before_send=authorized,reserve=reserve)
+        except (ValueError,KeyError,TypeError):
+            # A malformed choice cannot make an outstanding receipt disappear.
+            result={"state":"held","reason":"Check the original owned inputs."}
+        if result["state"] not in ("completed","failed","held"):
+            raise _Wait(result["state"],result["reason"])
+        with self.agent.store() as db:
+            self._current(db,step)
+            prior=ai.receipt(db,self.agent.actor,step.key)
+            if result["state"]=="held" and prior:
+                raise _Wait("unknown" if prior["state"]=="unknown" else "held",
+                            "Reconcile the original owned operation before continuing.")
+            try:
+                value,usage,_=agent_owned_actions.expected(db,self.agent.actor,self.goal,step.key,plan["owned"],
+                                                           no_dispatch=result["state"]=="held")
+            except (ValueError,KeyError,TypeError):
+                raise _Wait("held","The exact owned operation receipt changed.") from None
+        return value,usage
+
     def observe(self, step):
+        with self.agent.store() as db:
+            owned=self._owned(db,step)
+        if owned:
+            return self._observe_owned(step,owned)
         with self.agent.store(write=True) as db, ai.tool_costs(db, self.agent.actor, self.goal):
             row, _, _, _ = self._current(db, step)
             plan = agent_local.checkpoint(db, self.goal, row["step"]-1)["tool_plan"]
             cards = _current_tools(db, self.agent.actor)
-            values, _ = _source(db, row, self.agent.actor, cards)
+            values, _, _ = _source(db, row, self.agent.actor, cards)
             try:
                 value = _input(row, cards, values, plan)
                 pin = plan["tool"]
@@ -507,15 +611,29 @@ class Iterative(agent_local.Personal):
                         raise _Wait("held", "The selected tool no longer matches the durable offer.")
                 if state == "ready" and value["next"] != "keep":
                     route, effort = choices.preferences[value["next"]]
-                db.execute("UPDATE agent_goal_loops SET route=?,effort=?,offer='' WHERE goal=?",
-                           (route, effort, self.goal))
+                # The exact owned offer stays device-local until its signed
+                # receipt is checkpointed; archive only the opaque pin.
+                keep_offer=bool(value.get("tool_plan",{}).get("owned"))
+                if keep_offer:
+                    plan=value["tool_plan"]
+                    value=dict(value,tool_plan=dict(owned=plan["owned"],pin=digest(plan)))
+                db.execute("UPDATE agent_goal_loops SET route=?,effort=?,offer=? WHERE goal=?",
+                           (route, effort, saved["offer"] if keep_offer else "",self.goal))
             elif phase == "iterate":
                 # A local pure execution receipt is committed before the
                 # next decision. Recheck it before making it an observation.
-                pin = usage["tool"]
-                cards = _current_tools(db, self.agent.actor)
-                if pin["id"] not in cards or not agent_discovery.same_operation(cards[pin["id"]], pin):
-                    raise _Wait("held", "The observed pure tool was withdrawn.")
+                if "owned" in usage:
+                    self._owned(db,step)
+                    actual, proof, _=agent_owned_actions.expected(db,self.agent.actor,self.goal,step.key,usage["owned"],
+                                                                    no_dispatch=usage.get("no_dispatch",False))
+                    if actual!=value or proof!=usage:
+                        raise _Wait("held","The owned operation receipt changed.")
+                    db.execute("UPDATE agent_goal_loops SET offer='' WHERE goal=?",(self.goal,))
+                else:
+                    pin = usage["tool"]
+                    cards = _current_tools(db, self.agent.actor)
+                    if pin["id"] not in cards or not agent_discovery.same_operation(cards[pin["id"]], pin):
+                        raise _Wait("held", "The observed pure tool was withdrawn.")
             reason = value.get("text", "") if state == "help" else ""
             final = value.get("text", "") if state == "completed" else ""
             db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",

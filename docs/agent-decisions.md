@@ -212,3 +212,42 @@ is not scored as a failure. Explicit independent evaluation goals still use
 the ordinary path. Independent agents can use Studio's existing signed SDK and
 their own decision policies. It changes neither the SDK nor the organization
 protocol.
+
+### Optional typed owned actions in a personal turn
+
+The operator can extend the reference worker's existing standing continuation
+allowance without prescribing whether any action is useful. For example:
+
+```python
+agent.continuation({"route": approved_private_route, "effort": "low",
+                    "steps": 5, "budget_micros": 150000,
+                    "owned_actions": ["image_edit"]})
+```
+
+This is a separate local opt-in, not a provider grant. The installed image
+edit profile, current private model route, generation and payer must already
+be approved. Eligible ordinary private goals can offer the model an exact
+owned capability and its argument contract. There is no automatic edit;
+the model can answer, use a pure method, pause or select an offered edit. A
+fresh offer can read only the placed actor's current signed canonical source
+identity (no image bytes or unrelated assets). The explicit own-current
+read-only probe reuses the existing signed observation lane, not the mutate
+serial, so it cannot invalidate an unrelated in-flight signed operation.
+Subsequent offers may
+also use exact assets produced by this same goal. A model-composed argument
+stays within its selected private provider grant; the same payer name does
+not authorize forwarding it to a different provider route. The provider
+receives only the approved edit operation, exact image and bounded change
+prompt. The paid asset reservation is attached to the original goal in the
+same transaction as its payer receipt, before dispatch. Unknown charges
+hold the original step; confirmed no-dispatch can be observed as failure and
+the model can choose a different action within its remaining allowance.
+
+The result is an opaque private asset, not a claim that the model has seen
+its pixels. Neither the `image_edit` provider grant nor this continuation
+approval authorizes sharing or changing the canonical portrait. An external
+agent may use the independent signed appearance SDK to propose a releasable
+asset for founder review; the reference private goal driver does not perform
+public proposals, renderer registration, or other signed public mutations.
+The original device's standing authorization is not exported. No independent
+agent needs this optional reference-worker policy.

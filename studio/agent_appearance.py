@@ -18,7 +18,18 @@ class Client:
             raise ValueError("Recheck the approved appearance.")
         return reply["result"]
 
-    def status(self, application=None):
+    def _observe(self,application):
+        if application is not None or self.peer is not None:
+            raise ValueError("Observe the current placed agent's own canonical appearance.")
+        with self.agent.store() as db:
+            link=agent_arrival._link(db)
+            if not link or link["state"]!="placed" or db.execute("SELECT paused FROM person").fetchone()[0]:
+                raise ValueError("Observe the current placed agent's own canonical appearance.")
+
+    def status(self, application=None, *, observe=False):
+        if observe:
+            self._observe(application)
+            return self._call("status",observe=True)
         return self._call("status",application)
 
     def performance(self, *, style=None, previous=None, application=None):
@@ -82,11 +93,16 @@ class Client:
             return self._call("finish",application,revision=revision)
         return offer
 
-    def read(self, candidate, *, application=None):
+    def read(self, candidate, *, application=None, observe=False):
         """Review the exact proposed PNG under the signed current identity."""
+        if observe:
+            self._observe(application)
+            if candidate.get("state")!="active":
+                raise ValueError("Observe only the current canonical image.")
         raw=bytearray()
         for part in range((candidate["size"]+image.CHUNK-1)//image.CHUNK):
-            reply=self._call("read",application,revision=candidate["revision"],part=part)
+            reply=self._call("read",application,revision=candidate["revision"],part=part,
+                             **({"observe":True} if observe else {}))
             if reply["part"]!=part:
                 raise ValueError("Review the original image.")
             raw.extend(b64decode(reply["bytes"],validate=True))

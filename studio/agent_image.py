@@ -211,7 +211,7 @@ def _derivative_rights(candidate):
 def _canonical(client):
     # Bound the signed source before its potentially multipart read. A
     # malformed server reply is not usable authority even with a signature.
-    candidate=client.status().get("canonical")
+    candidate=client.status(observe=True).get("canonical")
     if (type(candidate) is not dict or candidate.get("state")!="active"
             or not isinstance(candidate.get("sha256"),str) or not re.fullmatch(r"[0-9a-f]{64}",candidate["sha256"])
             or type(candidate.get("revision")) is not int or not 0<candidate["revision"]<=client_expenses.MAX
@@ -240,7 +240,7 @@ def _source_bytes(agent, source, transport):
     candidate=_canonical(client)
     if any(candidate[k]!=source[k] for k in ("sha256","revision","rights","source")):
         raise ValueError("The current own appearance changed.")
-    raw=client.read(candidate)
+    raw=client.read(candidate,observe=True)
     with agent.store() as db:
         _appearance_link(db,source)
     if sha256(raw).hexdigest()!=source["sha256"]:
@@ -273,7 +273,7 @@ def generate(agent, prompt, *, operation, objective, capability, before_send=Non
     return _perform(agent,prompt,operation=operation,objective=objective,capability=capability,before_send=before_send)
 
 
-def edit(agent, prompt, *, operation, objective, capability, source, transport=None, before_send=None):
+def edit(agent, prompt, *, operation, objective, capability, source, transport=None, before_send=None, _reservation=None):
     """Edit one exact own local asset or current signed own canonical image."""
     # Pin caller-owned values before hashing or invoking any transport or
     # authorization callback. Those callbacks must not change the source
@@ -291,10 +291,10 @@ def edit(agent, prompt, *, operation, objective, capability, source, transport=N
             or source.get("kind") not in ("asset","appearance")):
         raise ValueError("Choose one exact owned image source.")
     return _perform(agent,prompt,operation=operation,objective=objective,capability=capability,
-                    source=source,transport=transport,before_send=before_send)
+                    source=source,transport=transport,before_send=before_send,_reservation=_reservation)
 
 
-def _perform(agent, prompt, *, operation, objective, capability, before_send=None, source=None, transport=None):
+def _perform(agent, prompt, *, operation, objective, capability, before_send=None, source=None, transport=None, _reservation=None):
     """A stable receipt in the same payer ledger as model inference.
 
     Hosts must explicitly grant the selected image action and configure its fixed cost
@@ -367,6 +367,8 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
             VALUES(?,?,?,?,'asset',?,?,'','private',?,0,?, ?,?,'unknown',?,?)""",
             (agent.actor,operation,stamp,objective,grant["payer"],route,agent_store.encode([action]),capability["model"],
              ref,start,"Awaiting image receipt.",capability["reserve_micros"]))
+        if _reservation:
+            _reservation(db,ref)
         ai._record(db,agent.actor,operation)
     # Do not call offer() a second time here; this operation itself is now
     # unresolved and must block competing paid work. No changed authorization.

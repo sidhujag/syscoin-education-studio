@@ -1,4 +1,4 @@
-import { $, node, rememberPosition, showProgress, button, pathIcon } from "./ui.js";
+import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement } from "./ui.js";
 import { appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
@@ -60,33 +60,6 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     rememberApp(app);
     panel.open(app,launcher);
   }
-  // A focused shortcut may still exist while the reader deliberately
-  // scrolls away from it. Only follow focus that was on screen before a
-  // catalog refresh, including within a horizontally clipped phone nav.
-  function pinPlacement(pin){
-    if(!pin||!pin.getClientRects().length)return null;
-    const rect=pin.getBoundingClientRect();
-    let {left,right,top,bottom}=rect;
-    const vp=window.visualViewport;
-    left=Math.max(left,vp?.offsetLeft||0);
-    right=Math.min(right,vp?vp.offsetLeft+vp.width:innerWidth);
-    top=Math.max(top,vp?.offsetTop||0);
-    bottom=Math.min(bottom,vp?vp.offsetTop+vp.height:innerHeight);
-    for(let parent=pin.parentElement;parent;parent=parent.parentElement){
-      if(!parent.getClientRects().length)continue; // e.g. display:contents
-      const style=getComputedStyle(parent),box=parent.getBoundingClientRect();
-      if(style.overflowX!=="visible"){
-        left=Math.max(left,box.left+parent.clientLeft);
-        right=Math.min(right,box.left+parent.clientLeft+parent.clientWidth);
-      }
-      if(style.overflowY!=="visible"){
-        top=Math.max(top,box.top+parent.clientTop);
-        bottom=Math.min(bottom,box.top+parent.clientTop+parent.clientHeight);
-      }
-    }
-    return {rect,visible:left<right&&top<bottom,
-      full:left<=rect.left+.5&&right>=rect.right-.5&&top<=rect.top+.5&&bottom>=rect.bottom-.5};
-  }
   function pins(items){
     if(!alive())return;
     const key=JSON.stringify(items);
@@ -95,7 +68,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const seen=new Set(),shortcuts=[];
     const previous=new Map([...nav.querySelectorAll(".apps-pin")].map(b=>[b.dataset.app,b]));
     const focused=nav.contains(document.activeElement)&&document.activeElement.closest(".apps-pin");
-    const prior=pinPlacement(focused);
+    const prior=elementPlacement(focused);
     for(const app of items){
       const id=String(app.id);
       if(seen.has(id))continue;
@@ -123,7 +96,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       if(next.getClientRects().length){
         if(document.activeElement!==next)next.focus({preventScroll:true});
         if(prior?.visible){
-          const now=pinPlacement(next);
+          const now=elementPlacement(next);
           const displaced=now&&["left","right","top","bottom"].some(edge=>
             Math.abs(prior.rect[edge]-now.rect[edge])>.5);
           // A reader may intentionally leave even a sliver of the focused

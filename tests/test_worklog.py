@@ -211,6 +211,89 @@ class Worklog(TestCase):
             self.assertGreater(len(view.board.records),12000)
             self.assertEqual(view.detail(self.key),ordinary)
 
+    def test_explicit_task_links_seek_current_cursor(self):
+        self._explicit_task_links(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_explicit_task_links_seek_current_cursor_postgres(self):
+        self._explicit_task_links(postgres=True)
+
+    def _explicit_task_links(self, *, postgres):
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool = self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
+                self.p.path = self.p.service.swarm.db_path = pg_workspace.Workspace(pool,None)
+        from studio import org_task_threads as threads
+        from contextlib import contextmanager
+        key=self.key;card=self.owner(item=key)['card']
+        def link(event,thread=self.thread,link=True,operation=None):
+            return self.owner(op='task-link',key=key,event=event,thread=thread,stamp=card['stamp'],
+                operation=operation or 'link-'+str(event),link=link)
+        old=[]
+        for i in range(25):
+            event=self.send(f'Original observation {i}.');old.append(event);self.assertTrue(link(event)['linked'])
+        ada=self.ada.sync()['actor']
+        with self.p.db() as db:
+            private=store.event(db,self.p.now,'owner','message','Question','Dan separate observation.',peer=self.other)
+            room=org_chat.change(db,self.p.now,dict(action='create_group',members=[self.person,ada],title='Task branch group'))['group_id']
+            group=org_chat.post(db,self.p.now,dict(group_id=room,revision=1,body='Visible group fixture.'))['event_id']
+        group_thread='group:'+str(room)
+        self.assertTrue(link(private,'dm:'+self.other)['linked']);self.assertTrue(link(group,group_thread)['linked'])
+        def measured(read):
+            work=[];database=store.database
+            @contextmanager
+            def count(path,write=False):
+                with database(path,write=write) as db:
+                    db.set_progress_handler(lambda:work.append(1) or 0,100)
+                    try:yield db
+                    finally:db.set_progress_handler(None,0)
+            with patch.object(store,'database',count):
+                value=read()
+            return value,len(work)
+        def bob(before=0):return self.bob.worklog(item=key,linked_before=before)
+        def owner(before=0):return self.owner(item=key,linked_before=before)
+        first,small_first=measured(bob);cursor=first['links']['before'];self.assertTrue(cursor)
+        older,small_older=measured(lambda:bob(cursor))
+        self.assertEqual([r['id'] for r in first['links']['items']+older['links']['items']],[group,*old[::-1]])
+        owner_older=owner(cursor)
+        with self.p.db() as db:
+            sample=dict(db.execute('SELECT * FROM org_events WHERE id=?',(old[-1],)).fetchone())
+            row=dict(db.execute('SELECT * FROM org_task_threads WHERE task=? AND event=?',(key,old[-1])).fetchone())
+            base=db.execute('SELECT max(id) FROM org_events').fetchone()[0]
+            db.executemany('INSERT INTO org_events('+','.join(sample)+') VALUES('+','.join(':'+k for k in sample)+')',
+                           (dict(sample,id=base+i+1) for i in range(12000)))
+            db.executemany('INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(?,?,0)',
+                           ((base+i+1,self.thread) for i in range(12000)))
+            db.executemany('INSERT INTO org_task_threads('+','.join(row)+') VALUES('+','.join(':'+k for k in row)+')',
+                           (dict(row,event=base+i+1) for i in range(12000)))
+            db.execute('UPDATE org_chat_log SET inferred=1 WHERE event_id=?',(base+12000,))
+        current,large_first=measured(bob);same,large_older=measured(lambda:bob(cursor))
+        self.assertEqual(same,older);self.assertEqual(owner(cursor),owner_older)
+        self.assertEqual([r['id'] for r in current['links']['items']],list(range(base+11999,base+11979,-1)))
+        self.assertLessEqual(large_first,small_first+100)
+        self.assertLessEqual(large_older,small_older+100)
+        self.assertEqual([r['id'] for r in self.dan.worklog(item=key)['links']['items']],[private])
+        self.assertEqual(bob(base+1),first)
+        with self.p.db() as db:
+            org_chat.change(db,self.p.now,dict(action='remove_group',group_id=room,revision=1,members=[self.person]))
+        self.assertNotIn(group,{r['id'] for r in bob(base+1)['links']['items']})
+        self.assertIn(group,{r['id'] for r in owner(base+1)['links']['items']})
+        self.assertFalse(link(old[0],link=False,operation='unlink-original')['linked'])
+        current_older=bob(cursor)['links']
+        self.assertNotIn(old[0],{r['id'] for r in current_older['items']})
+        with self.p.db() as db:
+            db.execute('DROP INDEX org_message_tasks')
+            schema=db.execute('PRAGMA schema_version').fetchone()[0]
+            self.assertEqual(threads.linked(db,self.p.now,self.person,key,cursor),current_older)
+            self.assertEqual(db.execute('PRAGMA schema_version').fetchone()[0],schema)
+            case='case:123'
+            threads.bind(db,self.p.now,'owner',case,self.thread,old[1])
+            threads.bind(db,self.p.now,'owner',case,group_thread,group)
+            self.assertEqual([r['id'] for r in threads.linked(db,self.p.now,self.person,case)['items']],[old[1]])
+            self.assertEqual([r['id'] for r in threads.linked(db,self.p.now,'owner',case)['items']],[group,old[1]])
+
     def test_long_multilingual_discussions_remain_pageable_on_signed_channel(self):
         # Simulate a full page of long messages on the storage boundary.
         # Exercise both the actual signed exchange and the next cursor.

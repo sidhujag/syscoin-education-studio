@@ -1,6 +1,7 @@
 """Two synthetic personal stores, an in-process signed board, and no providers."""
 import json
-from unittest import TestCase
+import os
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, agent_history, agent_peer_tools, agent_peer_work, agent_peers
@@ -16,9 +17,13 @@ from tests.test_peer_records import evidence, need, recipe
 
 class Knowledge(TestCase):
     def setUp(self):
-        for method in ("socket.socket.connect", "socket.getaddrinfo"):
-            self.enterContext(patch(method, side_effect=AssertionError("Offline only")))
-        self.w = self.enterContext(peer_workspace(postgres=False))
+        self.start(postgres=False)
+
+    def start(self, *, postgres):
+        if not postgres:
+            for method in ("socket.socket.connect", "socket.getaddrinfo"):
+                self.enterContext(patch(method, side_effect=AssertionError("Offline only")))
+        self.w = self.enterContext(peer_workspace(postgres=postgres))
         self.sharing(True)
         self.a, self.b = [agent_peers.Client(agent, self.w.transport) for agent in self.w.agents]
         self.grants = [client.sync()["grant"] for client in (self.a, self.b)]
@@ -331,6 +336,104 @@ class Knowledge(TestCase):
                              ("succeeded", "pending", "succeeded"))
             self.assertEqual(self.count("org_peer_entries"), before + 2)
 
+    def test_exact_native_reservations(self):
+        self._exact_native_reservations()
+
+    def _exact_native_reservations(self):
+        from contextlib import contextmanager
+        # Actual independent signed peer operations and full native Apps ingress.
+        w=self.w
+        def root(title,exclusive=True):
+            return self.a.publish(dict(need(exclusive=exclusive),title=title),grant=self.grants[0],operation="request-"+title)["id"]
+        keys=[root(f"reserve-{i}") for i in range(6)]
+        archive=root("archive",False)
+        output=self.a.publish(recipe(archive),grant=self.grants[0],operation="archive-output")["id"]
+        self.a.close(archive,grant=self.grants[0],operation="archive-close")
+        def bounded(fn):
+            database=store.database;steps=[]
+            @contextmanager
+            def measured(path,write=False):
+                with database(path,write=write) as db:
+                    db.set_progress_handler(lambda:steps.append(1),100)
+                    try:yield db
+                    finally:db.set_progress_handler(None,0)
+            with patch.object(store,"database",measured):result=fn()
+            return result,len(steps)
+        def counters():
+            return self.count("org_peer_writes"),self.count("org_coord_events"),self.count("org_coord_audience")
+        def claim(index,*,recovered=False):
+            target=keys[index];request=f"native-reservation-{index:04}"
+            args=dict(target=target,grant=self.grants[1],seconds=45)
+            if recovered:
+                original=self.b.claim(operation=request,**args)
+                counts=counters()
+            result,cost=bounded(lambda:self.invoke(1,"claim",request,**args))
+            live=result["data"]
+            self.assertEqual(live,self.b.claim(operation=request,**args))
+            if recovered:
+                self.assertEqual(live,original)
+                self.assertEqual(counters(),counts)
+            return live,cost
+        def release(index,live):
+            return bounded(lambda:self.invoke(1,"release",f"native-release-{index:04}",target=keys[index],grant=self.grants[1],lease=live["lease"]))
+        first,small_claim=claim(0)
+        recovered,small_recover=claim(1,recovered=True)
+        ended,small_release=release(0,first)
+        self.assertEqual(ended["data"],dict(id=keys[0],state="open"))
+        with w.db(write=True) as db:
+            # A genuine neighboring closed root and output, not a new worker run.
+            entry=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?",(archive,)).fetchone())
+            contribution=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?",(output,)).fetchone())
+            base=db.execute("SELECT max(id) FROM org_peer_entries").fetchone()[0]
+            n=6000
+            fields=",".join(entry);values=",".join(":"+k for k in entry)
+            sql="INSERT INTO org_peer_entries("+fields+") VALUES("+values+")"
+            db.executemany(sql,(dict(entry,id=base+i) for i in range(1,n+1)))
+            db.executemany(sql,(dict(contribution,id=base+n+i,target=base+i) for i in range(1,n+1)))
+            db.execute("ANALYZE")
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+        fresh,cost=claim(2)
+        self.assertLess(cost,small_claim+500)
+        native,cost=claim(3,recovered=True)
+        self.assertLess(cost,small_recover+500)
+        ended,cost=release(2,fresh)
+        self.assertEqual(ended["data"],dict(id=keys[2],state="open"))
+        self.assertLess(cost,small_release+500)
+        counts=counters()
+        args=dict(target=keys[2],grant=self.grants[1],seconds=45)
+        request="native-reservation-0002"
+        op=dict(action="claim",operation=request,**args)
+        proof=dict(operation=request,checksum=digest(op))
+        self.assertEqual(self.b._send(op),dict(id=keys[2],state="claimed",until=fresh["until"]))
+        self.assertEqual(self.invoke(1,"method_receipt",**proof)["data"]["result"],dict(id=keys[2],state="ended"))
+        self.assertEqual(counters(),counts)
+        self.assertEqual(self.call(1,"claim",request,**args),dict(id=keys[2],state="ended"))
+        self.assertEqual(counters(),counts)
+        # Rollback is not a receipt or a coordination event. Lost app response
+        # after real commit recovers the same exact current domain lease.
+        args=dict(target=keys[4],grant=self.grants[1],seconds=45)
+        request="native-reservation-0004"
+        self.assertRaises(InterruptedError,self.call,1,"claim",request,rollback=True,**args)
+        self.assertEqual(counters(),counts)
+        self.assertRaises(TimeoutError,self.invoke,1,"claim",request,lose=True,**args)
+        current=self.invoke(1,"claim",request,**args)
+        self.assertNotIn("data",current)
+        proof=dict(operation=request,checksum=digest(dict(action="claim",operation=request,**args)))
+        live=self.invoke(1,"method_receipt",**proof)["data"]["result"]
+        self.assertEqual(live,self.b.claim(operation=request,**args))
+        self.assertFalse(self.invoke(0,"method_receipt",**proof)["data"]["committed"])
+        self.assertEqual(counters(),(counts[0]+1,counts[1]+1,counts[2]+2))
+        w.now=live["until"]+1
+        replacement=self.a.claim(keys[4],grant=self.grants[0],operation="replacement",seconds=300)
+        self.assertNotEqual(replacement["lease"],live["lease"])
+        stale=self.call(1,"method_receipt",**proof)["result"]
+        self.assertEqual(stale,dict(id=keys[4],state="ended"))
+        self.assertEqual(self.b.reconcile(request),{k:v for k,v in live.items() if k!="lease"})
+        with w.db() as db:
+            saved=db.execute("SELECT result FROM org_peer_writes WHERE operation=?",(request,)).fetchone()[0]
+            self.assertEqual(json.loads(saved),live)
+            self.assertEqual(db.execute("SELECT lease FROM org_peer_claims WHERE entry=?",(keys[4],)).fetchone()[0],replacement["lease"])
+
     def test_lost_apps_reply_recovers_only_the_exact_live_reservation(self):
         target = self.a.publish(need(exclusive=True), grant=self.grants[0], operation="exclusive")["id"]
         grant = self.invoke(1, "opportunities")["data"]["grant"]
@@ -501,3 +604,12 @@ class Knowledge(TestCase):
         with patch.object(org_peers.org_peer_tasks, "attach", side_effect=AssertionError("No task scan")):
             self.assertEqual(self.call(1, "search", query=key)["tools"][0]["id"], target)
             self.assertEqual(self.acquire(target)["artifact"], echo())
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL.")
+class PostgresNativeReservations(TestCase):
+    def test_exact_native_reservations_postgres(self):
+        fixture = Knowledge()
+        self.addCleanup(fixture.doCleanups)
+        fixture.start(postgres=True)
+        fixture._exact_native_reservations()

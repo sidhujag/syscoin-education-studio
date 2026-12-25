@@ -571,8 +571,13 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #photo-full{display:block;max-width:96vw;max-height:88dvh}
 #group-picker h2{margin:0;font-size:28px}
 #group-form{display:flex;flex-direction:column;gap:12px;max-height:77dvh}
+#group-picker:not(:has(#people-form:not([hidden]))) #group-form{max-height:none}
+#group-picker:not(:has(#people-form:not([hidden]))) #group-people{max-height:45dvh}
 #group-label{margin:0}
 #group-form .segments{margin:0}
+#group-form>.row:has(>#group-save){flex-wrap:wrap}
+#group-save{flex:none;max-width:100%}
+@media(any-pointer:coarse){#group-close{width:44px;height:44px}}
 #group-people{overflow:auto;overscroll-behavior:contain;min-height:84px;flex:1 1 45dvh;container:group-members / inline-size}
 .contact,.contact label{display:flex;align-items:center;gap:9px;margin:0;cursor:pointer}
 .contact{border-bottom:1px solid var(--hair);padding:10px 4px}
@@ -880,6 +885,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:16px 0;font-size:13px;container:task-facts / inline-size}
 .task-facts dt{color:var(--muted)}
 .task-facts dd{margin:0}
+.task-facts dt:has(+dd .task-contact){align-self:center}
+.task-facts .task-contact{display:inline;vertical-align:middle;min-height:24px;max-width:100%;padding:0;color:var(--mint);
+ font:inherit;text-decoration:underline;text-underline-offset:.14em;white-space:normal;overflow-wrap:anywhere}
+@media(any-pointer:coarse){.task-facts .task-contact{min-height:44px;min-width:44px}}
+.task-contact-status{display:block;color:#ffd4a5}.task-contact-status:empty{display:none}
 /* Task facts are also read in docked panes. Use their own text-relative
    width so ordinary names need not break just to keep two columns. */
 @container task-facts (max-width:18em){

@@ -116,8 +116,11 @@ def headlines(db, now):
                                      (view._scope.goal,))]
     if not roots:
         return {}
-    board = org_peers.Board(view._scope, opportunities=roots)
-    result = {}
+    board = org_peers.Board(view._scope, opportunities=roots, task_order=True)
+    # Task-log and contribution IDs each order their own receipts within a
+    # second, but do not order one another or a legacy reservation. Keep the
+    # existing deterministic root fallback across streams.
+    result, ordered = {}, {}
     for entry in board.records.values():
         card = view._peer(entry,board)
         if not card:
@@ -129,9 +132,17 @@ def headlines(db, now):
             active = not card["closed"] and state in ("working","changes","submitted","claimed")
             item = dict(key=card["key"],title=card["title"],state=state,active=active,
                         at=personal.get("at",card["updated"]))
-            if actor not in result or (active,item["at"]) >= (result[actor]["active"],result[actor]["at"]):
-                result[actor] = item
-    return result
+            rank = active,item["at"]
+            stream,receipt = board.task_receipts.get((entry["id"],actor),("",0))
+            if actor not in result or rank >= result[actor][0]:
+                result[actor] = rank,stream,item
+            if stream:
+                key = actor,stream
+                order = (*rank,receipt)
+                if key not in ordered or order >= ordered[key][0]:
+                    ordered[key] = order,item
+    return {actor:ordered[(actor,stream)][1] if stream else item
+            for actor, (_,stream,item) in result.items()}
 
 
 class View:

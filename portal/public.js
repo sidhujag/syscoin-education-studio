@@ -1,7 +1,6 @@
-import { $, node, text, citation, showProgress } from "./ui.js";
+import { $, node, text, citation, showProgress, button as baseButton, countLabel as count } from "./ui.js";
 import { video } from "./storyboard.js";
 
-const count=(n,item)=>n+" "+item+(n===1?"":"s");
 const editOriginal="Edit the original reply only. Do not post another.";
 async function hash(file){
   const bytes=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
@@ -82,9 +81,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     }
   }
   function button(label,fn){
-    const b=node("button","",label);
-    b.type="button";b.onclick=()=>{if(!blocked())fn();};
-    return b;
+    return baseButton(label,()=>{if(!blocked())fn();});
   }
   async function download(p,box,format){
     const m=p.media,start=epoch,base={post_id:p.id,digest:p.digest,approved:true};

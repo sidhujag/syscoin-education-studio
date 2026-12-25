@@ -1,6 +1,5 @@
-import { $, node } from "./ui.js";
+import { $, node, localTimestamp as stamp } from "./ui.js";
 
-const stamp=t=>new Date(t*1000).toLocaleString();
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 const states=["queued","running","completed","failed","unknown","cancelled"];
 function field(label,control){

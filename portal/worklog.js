@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon } from "./ui.js";
+import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, countLabel as count } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { messageSize, mentionPicker } from "./chat.js";
 import { mediaViewer } from "./media.js";
@@ -563,7 +563,6 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
     const row=node("div"),detail=node("small");
     detail.append(...items);row.append(detail);box.append(row);
   };
-  const count=(n,word)=>n+" "+word+(n===1?"":"s");
   if(work){
     const reviewed=[work.approved&&work.approved+" approved",work.changes&&work.changes+" changes requested",
       work.awaiting&&work.awaiting+" awaiting review"].filter(Boolean);

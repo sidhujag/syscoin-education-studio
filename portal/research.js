@@ -1,4 +1,4 @@
-import { $, node } from "./ui.js";
+import { $, node, button } from "./ui.js";
 
 const checks={observe:"Observe results",equal_output:"Match outputs",target:"Numeric target",
   meet_target:"Meet benchmark",miss_target:"Miss benchmark"};
@@ -185,7 +185,7 @@ function evidenceEditor(fields,item,amend,benchmarks,registry){
 // Ask the same calculator that freezes the rule on approval. Only a
 // deliberate request sends the draft. Never send private review notes,
 // subjects, or the idempotency key for a real save.
-function runPreview({api,button,form,fields,evidence,item,decision,registry,current,changed}){
+function runPreview({api,form,fields,evidence,item,decision,registry,current,changed}){
   const result=node("div");
   result.hidden=true;
   result.setAttribute("role","status");
@@ -265,10 +265,6 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     panel.hidden=true;
     panel.replaceChildren();
   }
-  function button(label,fn,cls=""){
-    const b=node("button",cls,label);b.type="button";b.onclick=fn;
-    return b;
-  }
   function edit(items,decision,item){
     // A dialog closes synchronously, but the browser can fire its close
     // event after the next activation of the button on the board.
@@ -334,7 +330,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     modal.oncancel=e=>{if(waiting)e.preventDefault();};
     const at=version();
     if(amend){
-      const clear=runPreview({api,button,form,fields,evidence,item,decision,registry,
+      const clear=runPreview({api,form,fields,evidence,item,decision,registry,
         changed(){
           // The owner can still read and copy the draft. Never put it on a
           // different revision or reopen a version the server just rejected.

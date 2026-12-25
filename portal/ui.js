@@ -79,6 +79,8 @@ export function pathIcon(d){
   path.setAttribute("d",d);svg.append(path);return svg;
 }
 export const line=(...items)=>items.filter(Boolean).join(" · ");
+export const countLabel=(n,noun)=>n+" "+noun+(n===1?"":"s");
+export const localTimestamp=seconds=>new Date(seconds*1000).toLocaleString();
 export const labelPair=(title,subtitle)=>[node("strong","",title),node("small","",subtitle)];
 export function facts(rows,cls="learn-facts"){
   const list=node("dl",cls);

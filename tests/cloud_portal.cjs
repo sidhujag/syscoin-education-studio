@@ -4772,11 +4772,11 @@ function peerPage(){
 }
 
 for(const width of [320,1180])test("Peer work · owner can inspect and page through shared work at "+width,async t=>{
-  const {p,open,reads,posts,handlers}=await portal(t,{width});
+  const {p,open,reads,posts,handlers}=await portal(t,{width,timezoneId:width<500?"America/Edmonton":"Asia/Kolkata"});
   const query=[],data=peerPage();
   handlers.peers=(_member,before)=>{
     query.push(before);
-    return before?{...data,before:0,records:[
+    return before?{...data,counts:{...data.counts,uses:0},before:0,records:[
       {...data.records[3],id:3,target:1,title:"Old recipe",format:"recipe",state:"withdrawn",recommended:false},
       {...data.records[2],id:2,target:3,title:"The check failed",result:"fail",cost_micros:0}]}:data;
   };
@@ -4785,6 +4785,9 @@ for(const width of [320,1180])test("Peer work · owner can inspect and page thro
   assert.ok(!reads.includes("peers"));
   await click("#peers > summary");
   await p.getByText("Check the release",{exact:true}).waitFor();
+  const stamp=await p.evaluate(seconds=>new Date(seconds*1000).toLocaleString(),data.now);
+  assert.equal(await p.textContent("#peer-status"),"Stopped · As of "+stamp);
+  assert.match(await p.textContent("#peer-counts"),/1 use(?:\s|$)/);
   for(const name of data.records.map(row=>row.title))await p.locator("#peer-records summary").filter({hasText:name}).click();
   const panel=p.locator("#peers"),copy=await panel.innerText();
   for(const phrase of ["Stopped","Sam","Update","Rejected","Not independent","Used","Independent",
@@ -4797,6 +4800,7 @@ for(const width of [320,1180])test("Peer work · owner can inspect and page thro
   assert.deepEqual(query,[null]);
   await click("#peer-older");
   await p.getByText("Old recipe").waitFor();
+  assert.match(await p.textContent("#peer-counts"),/0 uses(?:\s|$)/);
   await p.locator("#peer-records summary").filter({hasText:"The check failed"}).click();
   assert.match(await panel.innerText(),/Withdrawn/);
   assert.match(await panel.innerText(),/\$0\.00/);
@@ -7352,6 +7356,8 @@ for(const width of [320,1180])test("Earlier research amendment · check required
   await form.getByLabel("Compute evidence").selectOption("meet_target");
   await chooseRuns(3,1);
   const check=form.getByRole("button",{name:"Check required runs"});
+  assert.equal(await check.getAttribute("type"),"button");
+  assert.equal(await form.getByRole("button",{name:"Cancel"}).getAttribute("type"),"button");
   const breakdown=form.getByText(/Required runs by benchmark/);
   assert.equal(posts.length,0);
   await check.click();
@@ -13737,8 +13743,12 @@ for(const width of [320,1180])test("Member standing · older repairs and explici
   assert.match(await review.innerText(),/mentions returning 0/);
   assert.doesNotMatch(await review.innerText(),/expects null/);
   assert.equal(await review.locator("input").count(),0);
-  await review.getByText("Revise examples").click();
+  const revise=review.getByRole("button",{name:"Revise examples"});
+  assert.equal(await revise.getAttribute("type"),"button");
+  assert.equal(await review.getByRole("button",{name:"Close"}).getAttribute("type"),"button");
+  await revise.press("Enter");
   await review.getByText(/mismatch removes repair credit/).waitFor();
+  assert.ok(await review.getByLabel("Expected result for work #8").evaluate(el=>el===document.activeElement));
   await fill();assert.equal(posts.length,0);
   handlers["calculation-check"]=()=>{
     Object.assign(repair,{status:"mismatch",can_check:true,can_recheck:false,revision:5,method:"owner"});

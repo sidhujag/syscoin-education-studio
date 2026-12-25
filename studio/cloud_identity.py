@@ -278,7 +278,7 @@ class Identity:
                     return None
         return None if fresh and int(self._clock()) >= user.fresh_until else user
 
-    def confirm_owner_commit(self, token, expected, pg):
+    def confirm_owner_commit(self, token, expected, pg, *, fresh=True):
         """Recheck one owner session inside the transaction committing its edit."""
         # The workspace and controls locks are already held. The auth lock
         # must belong to that same transaction, not a short-lived checkout.
@@ -288,7 +288,7 @@ class Identity:
         with self._db(write=True) as db:
             row = self._session(db, _key(token))
             return bool(row and row[0] in self._names and self._principal(row) == expected
-                        and int(self._clock()) < expected.fresh_until)
+                        and (not fresh or int(self._clock()) < expected.fresh_until))
 
     def logout(self, token, *, all_sessions=False):
         key = _key(token)

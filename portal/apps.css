@@ -395,6 +395,10 @@
 }
 @container app (max-height:260px){
   .ap-panel .ap-bar:not(:empty){max-height:62px}
+  /* Keep a wrapped educational handoff readable without taking over the reader. */
+  .ap-panel:has(>.ap-scroll>.ap-content>.ap-reading)>.ap-bar:not(:empty){
+    max-height:max(62px,50cqh);grid-auto-rows:max-content
+  }
 }
 @container app (max-height:260px) and (max-width:459px){
   /* A private provider review can wrap the actions, not the whole enlarged

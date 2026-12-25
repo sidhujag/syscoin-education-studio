@@ -1429,3 +1429,61 @@ test("Native Open terminal failure · passive revision preserves newer exact doc
  assert.ok(await draft.evaluate(el=>el===document.activeElement));await p.keyboard.type(" Still here.");assert.equal(await draft.inputValue(),"A newer private message. Still here.");
  assert.ok(!calls.some(d=>["call","describe","preferences"].includes(d.action)));
 });
+
+for(const [width,height,scale] of [[320,220,2],[320,240,2],[320,260,2],[320,261,2],[320,220,1],[568,220,2],[1180,340,2]])test("Find lesson · keyboard reads the body and whole Knowledge action at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,panel,directory,find,pick,button,state,calls}=await mount(t,width,height);
+  const body="Read the source and compare its public evidence.\n".repeat(8)+"Checkpoint.";
+  state.knowledgeDetails={"report:7":{body}};
+  await directory();await find();const row=pick("The first release");await row.waitFor();await row.focus();await p.keyboard.press("Enter");
+  const reading=panel.locator(".ap-reading"),pane=panel.locator(".ap-scroll"),open=button("Open in Knowledge");
+  await reading.waitFor();
+  if(scale===2)await panel.evaluate(forceWrap=>{
+    const selectors=[".ap-panel",".ap-panel .ap-heading",".ap-panel .ap-title",".ap-panel .ap-kind",".ap-panel .ap-reading",".ap-panel .ap-btn.ap-primary"];
+    const sizes=selectors.map(s=>[s,parseFloat(getComputedStyle(document.querySelector(s)).fontSize)]);
+    const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/apps.css"));
+    for(const [s,size] of sizes)sheet.insertRule(s+"{font-size:"+2*size+"px!important}",sheet.cssRules.length);
+    // System font metrics vary by platform; force the compact enlarged action
+    // to genuinely wrap rather than relying on its default font near the boundary.
+    if(forceWrap)sheet.insertRule(".ap-panel .ap-btn.ap-primary{font-family:monospace!important;letter-spacing:.12em!important}",sheet.cssRules.length);
+  },width===320);
+  for(let i=0;i<10&&!await pane.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
+  assert.ok(await pane.evaluate(el=>el===document.activeElement&&el.scrollHeight>el.clientHeight));
+  const settleScroll=async()=>assert.ok(await pane.evaluate(async el=>{
+    let last=el.scrollTop,stable=0;
+    for(let i=0;i<90&&stable<4;i++){await new Promise(requestAnimationFrame);const y=el.scrollTop;stable=y===last?stable+1:0;last=y;}
+    return stable===4;
+  }),"Native scroll settles");
+  await p.keyboard.press("End");
+  await p.waitForFunction(()=>{const el=document.querySelector(".apps-host .ap-scroll");return el.scrollTop>0&&Math.abs(el.scrollHeight-el.clientHeight-el.scrollTop)<=1;});
+  // Reaching the end tolerance can precede completion of native smooth scroll.
+  // Finish that gesture before measuring or sending an opposite ArrowUp.
+  await settleScroll();
+  const lineState=()=>reading.evaluate(el=>{
+    const text=el.firstChild,r=document.createRange();r.setStart(text,text.length-"Checkpoint.".length);r.setEnd(text,text.length);
+    const pane=el.closest(".ap-scroll"),b=pane.getBoundingClientRect(),top=b.top+pane.clientTop,bottom=top+pane.clientHeight;
+    const lines=[...r.getClientRects()].map(g=>({top:g.top,bottom:g.bottom,hit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))}));
+    return {top,bottom,scroll:pane.scrollTop,lines,visible:lines.length>0&&lines.every(g=>g.top>=top-.5&&g.bottom<=bottom+.5&&g.hit)};
+  });
+  const atEnd=await lineState();let checkpoint=atEnd;
+  if(!checkpoint.visible){
+    // The fixture still has a topic after the last paragraph. At the shortest
+    // viewport, End reaches the topic rather than the preceding body line.
+    await p.keyboard.press("ArrowUp");
+    await p.waitForFunction(y=>document.querySelector(".apps-host .ap-scroll").scrollTop<y,checkpoint.scroll);
+    await settleScroll();
+    checkpoint=await lineState();
+  }
+  assert.ok(checkpoint.visible,"The reading pane retains a reachable final line: "+JSON.stringify({atEnd,checkpoint}));
+  await p.keyboard.press("Tab");
+  const geometry=await open.evaluate(el=>{
+    const bar=el.closest(".ap-bar"),b=bar.getBoundingClientRect(),top=b.top+bar.clientTop,bottom=Math.min(innerHeight,top+bar.clientHeight);
+    const range=document.createRange();range.selectNodeContents(el);
+    const lines=[...range.getClientRects()].map(r=>({top:r.top,bottom:r.bottom,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}));
+    return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),top,bottom,lines,overflow:bar.scrollWidth-bar.clientWidth};
+  });
+  assert.ok(geometry.focus&&geometry.keyboard&&geometry.overflow<=1&&geometry.lines.length&&geometry.lines.every(g=>g.hit&&g.top>=geometry.top-.5&&g.bottom<=geometry.bottom+.5),JSON.stringify(geometry));
+  if(width===320&&scale===2)assert.ok(geometry.lines.length>1,"Exercise the wrapped label");
+  await p.keyboard.press("Enter");await p.locator("#knowledge-detail").getByText("The first release",{exact:true}).waitFor();
+  assert.deepEqual(calls.filter(c=>c.action==="knowledge").map(c=>c.key),["report:7","report:7","report:7"]);
+  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});

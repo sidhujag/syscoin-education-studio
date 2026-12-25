@@ -154,6 +154,7 @@ function brief(item,load,memberName,storyboard,ask,available){
           parts.push(node("small","needed",notice));
           if(actor&&draft&&available(actor)){
             const request=node("button","",stage==="submit"?"Draft resubmission request":"Draft review request");
+            identifyAction(request,"reconfirmation");
             request.onclick=()=>ask(actor,"project #"+item.id,item.title,draft);
             parts.push(request);
           }
@@ -283,7 +284,11 @@ export function drawWork(items,actions,previous=expandedWork()){
     const matches=cards.filter(item=>item.dataset.key===prior.dataset.key),card=matches[0];
     const equivalent=uniqueAction&&matches.length===1?[...card.querySelectorAll(":scope > .buttons > button")]
       .filter(button=>initiativeActions.get(button)===initiativeActions.get(action)):[];
-    const current=action?(equivalent.length===1?equivalent[0]:null):card?.querySelector(":scope > details > summary");
+    let current=action?(equivalent.length===1?equivalent[0]:null):card?.querySelector(":scope > details > summary");
+    // An expanded, unchanged brief retains its exact authorized controls.
+    // A changed brief returns to its summary rather than a new draft action.
+    if(action?.closest("details"))current=uniqueAction&&matches.length===1?
+      (card.contains(action)?action:card.querySelector(":scope > details > summary")):null;
     const target=current||$("initiatives-title");
     if(!current)target.tabIndex=-1;
     if(document.activeElement!==target)focusWorkRead(target,reveal);

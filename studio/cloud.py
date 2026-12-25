@@ -510,11 +510,20 @@ class Service:
             return error(403, "Owner permission required.")
         if op=="role-brief":
             from . import org_role_briefs
-            with org_store.database(self.swarm.db_path,write=True) as db:
-                # The edit may have waited for another workspace writer.
-                if auth.validate(session)!=user:
-                    return error(401, "Sign in to Studio.")
-                return response({"role_brief":org_role_briefs.save(db,data)})
+            try:
+                with controls(self.pool) if isinstance(self.swarm.db_path,Workspace) else nullcontext() as pg:
+                    with org_store.database(self.swarm.db_path,write=True) as db:
+                        # Keep the ordinary owner session current throughout the edit.
+                        if auth.validate(session)!=user:
+                            raise cloud_identity.Denied()
+                        result=org_role_briefs.save(db,data)
+                        if auth.validate(session)!=user:
+                            raise cloud_identity.Denied()
+                    if pg is not None and not auth.confirm_owner_commit(session,user,pg,fresh=False):
+                        raise cloud_identity.Denied()
+                return response({"role_brief":result})
+            except cloud_identity.Denied:
+                return error(401, "Sign in to Studio.")
         if op=="assembly":
             from . import cloud_assembly
             if not data:

@@ -18,6 +18,13 @@ _CONTRIBUTION = ("id", "actor", "name", "target", "format", "title", "body", "so
                  "version", "checks", "uses", "local_checks", "local_uses", "recommended", "contested")
 _QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’", "«": "»"}
 BOARD_KINDS = {"recipe": "method", "tool": "tool", "note": "note"}
+
+def board_formats(kinds=None, grants=None):
+    """Select public formats from requested categories and existing grants."""
+    return tuple(fmt for fmt, category in BOARD_KINDS.items()
+                 if (kinds is None or category in kinds)
+                 and (grants is None or grants["tools" if fmt=="tool" else "knowledge"]))
+
 KEY = re.compile(r"(?:method|tool|note|report|knowledge):[1-9][0-9]{0,18}|"
                  r"guide:[1-9][0-9]{0,18}:[1-9][0-9]{0,9}|starter:[a-f0-9]{24}")
 
@@ -324,15 +331,17 @@ def _notes(db, actor, query, vector, limit, *, ids=None, search=None):
         yield projected(extra)
 
 
-def _board(scope, grants, query, *, reference=None, author=None, adopters=None, search=None):
+def _board(scope, grants, query, *, reference=None, author=None, adopters=None, search=None, kinds=None):
     terms = set(islice(dict.fromkeys(knowledge._terms(query)), knowledge.MAX_TERMS))
     topic = title_key(query)
     found = {"tools": [], "contributions": []}
-    if not any(grants.values()):
+    formats = board_formats(kinds, grants)
+    if not formats:
         return found
     # Project today's audience, parent, author, version and validation history.
     # fetch() would read the executable artifact.
-    formats = None if grants["knowledge"] and grants["tools"] else ("tool",) if grants["tools"] else ("note","recipe")
+    if len(formats)==len(BOARD_KINDS):
+        formats = None
     board = org_peers.Board(scope, references=True, reference=reference, author=author,formats=formats)
     for row in board.records.values():
         if (row["kind"] != "contribution" or row["state"] != "active"

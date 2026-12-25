@@ -1562,6 +1562,51 @@ test("Sign-in waits for the account choice, sends the nonce to GIS, handles deni
   assert.deepEqual(posts.slice(4),[{op:"logout",body:{}},{op:"nonce",body:{}}]);
 });
 
+
+for(const view of ["team","activity"])for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const scale of [1,2])test("Pass21 passive workspace statistics · readable labels "+view+" at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,open,handlers,reads,posts,scripts}=await portal(t,{role:"viewer",width});
+  await p.setViewportSize({width,height});
+  const snapshot=handlers.snapshot();
+  snapshot.members=Array.from({length:8},(_,i)=>({id:i?"member-"+i:"coordinator",rank:i?undefined:"coordinator",
+    manager_id:i?"coordinator":undefined,name:"Reader "+i,role:"Public reviewer",sector:"engineering",working:i<5}));
+  handlers.snapshot=()=>snapshot;
+  await open("/#"+view);await p.waitForFunction(()=>document.getElementById("members").textContent==="8"&&document.getElementById("working").textContent==="5");
+  const stats=p.locator(".intro .stats");
+  const measure=()=>stats.evaluate(el=>{
+    const box=el.getBoundingClientRect();
+    const groups=Array.from(el.children).map(group=>{
+      const label=group.querySelector("span"),count=group.querySelector("strong"),l=label.getBoundingClientRect(),c=count.getBoundingClientRect(),g=group.getBoundingClientRect();
+      const first=label.firstChild,range=document.createRange();
+      range.setStart(first,0);range.setEnd(first,first.data.split(" ")[0].length);
+      const rects=Array.from(range.getClientRects()).filter(r=>r.width&&r.height);
+      const numberRange=document.createRange();numberRange.selectNodeContents(count);
+      const visible=Array.from(numberRange.getClientRects()).filter(r=>r.width&&r.height).every(r=>r.left>=g.left-.5&&r.right<=g.right+.5&&r.left>=0&&r.right<=innerWidth);
+      return {label:label.textContent,count:count.textContent,labelLeft:l.left,labelWidth:l.width,labelRight:l.right,labelTop:l.top-box.top,labelBottom:l.bottom-box.top,
+        countLeft:c.left,countTop:c.top-box.top,countRight:c.right,groupWidth:g.width,wordRects:rects.length,visible};
+    });
+    return {width:box.width,height:box.height,doc:document.documentElement.scrollWidth,groups};
+  });
+  const normal=await measure();
+  assert.deepEqual(normal.groups.map(g=>[g.label,g.count]),[["Members","8"],["Working now","5"]]);
+  assert.ok(normal.groups.every(g=>g.wordRects===1&&g.visible));
+  if(scale===2)await stats.evaluate(el=>{
+    const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]);
+    for(const [node,size] of sizes)node.style.setProperty("font-size",size*2+"px","important");
+  });
+  const actual=await measure();
+  assert.deepEqual(actual.groups.map(g=>[g.label,g.count]),[["Members","8"],["Working now","5"]]);
+  assert.ok(actual.doc<=width&&actual.groups.every(g=>g.wordRects===1&&g.visible),JSON.stringify(actual));
+  if(width===320&&scale===1)assert.ok(actual.groups.every(g=>g.countLeft>=g.labelRight),JSON.stringify(actual));
+  else assert.ok(actual.groups.every(g=>g.countTop>=g.labelBottom&&Math.abs(g.countLeft-g.labelLeft)<=1),JSON.stringify(actual));
+  if(width===320&&scale===2){
+    // Keep both labels at the same top and both values on the same line.
+    assert.ok(Math.abs(actual.groups[0].labelTop-actual.groups[1].labelTop)<=1&&
+      Math.abs(actual.groups[0].countTop-actual.groups[1].countTop)<=1,JSON.stringify(actual));
+  }
+  if(scale===1)assert.deepEqual(actual,normal);
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
+});
+
 test("Independent activity counts actual reports and observed work, not assignments",async t=>{
   const {p,open,handlers}=await portal(t,{width:390}),original=handlers.snapshot;
   let stamp=now;

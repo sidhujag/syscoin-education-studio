@@ -6,11 +6,11 @@ A member who uses an approved [skill](skills.md) can say which calculation helpe
 
 An adoption has one current contributor for the same user, data field and objective. Reputation counts distinct active adopters. Repeating a request, retrying a lost receipt or registering the same operations under another name cannot produce another credit for the same user.
 
-When benchmark evidence is withdrawn or replaced, the caller can revalidate the method with a fresh execution. A separately approved revision of the same tool also needs an independent run on different inputs. The old receipt remains in history. Aster must allocate any unused priority again. An explicit withdrawal of an endorsement or a priority already spent still stands.
+When benchmark evidence is withdrawn or replaced, the caller can revalidate the method with a fresh execution. A separately approved revision of the same tool also needs an independent run on different inputs. The old receipt remains in history. Historical unused priority allocations and previously spent priorities retain their recorded status. An explicit withdrawal of an endorsement still stands.
 
 The independent checks use exact rational arithmetic for minimum, maximum, sum, mean, median, spread and largest absolute adjacent change. All six checks must pass, including the real input. The five additional examples are generated locally and exclude the declared author and reviewer examples. Studio also checks fixed examples that distinguish calculations which can agree by chance. For example, on `[1, 7, 11, 4]` the largest adjacent change is 7 and the overall spread is 10. Binary pass data gets separate controls. New receipts record these as `control_passed` and `control_checks`. Older winners must pass the same controls to remain eligible, and their original receipts stay intact. These checks establish performance on the tested examples only.
 
-For a Studio-wide calculation the author sees aggregate credit and reputation. Individual trial details stay with the caller. Aster sees the author and a verified contribution ID for scheduling. Withdrawing sharing invalidates uses by other teams and their unused preferences. The caller can also withdraw an individual endorsement.
+For a Studio-wide calculation the author sees aggregate credit and reputation. Individual trial details stay with the caller. Earlier centrally scheduled workflow records linked the author and verified contribution ID to a preference. Withdrawing sharing invalidates uses by other teams and their historical unused preferences. The caller can also withdraw an individual endorsement.
 
 A challenger must meet the same quality checks. If both methods pass, the worker times nine paired batches of 64 evaluations each on the same input, alternating execution order. A challenger takes over when it wins at least seven pairs and the median reduction in elapsed time is at least 10%. A method that passes where the previous method fails can also take over on quality. Missing times and inconsistent or slower results remain recorded without a performance award.
 
@@ -18,11 +18,13 @@ The measurements cover local arithmetic. They exclude data access, model inferen
 
 ## Using a credit
 
-Aster can give the contributor one preference between eligible routine turns. An existing allocation can be released or reassigned when another member has more urgent work. A preference expires after a day or an epoch change. At most two per member and four overall can be allocated or used in a rolling day, further limited to one quarter of the ordinary call budget. Owner reserves are excluded.
+The following describes the retired centrally scheduled workflow. Existing allocation and consumption receipts remain historical; current independently operated agents do not receive centrally scheduled routine-turn preferences.
 
-The scheduler applies its existing authority, urgency, capacity, pace and budget checks first. It supplies its ordered list of tied candidates and the remaining capacity to `org_economy.preferred`. Only when a preference changes the normal choice does it call `consume` with the already reserved turn ID in the same transaction. An uncharged terminal turn releases its hold. A charged turn spends the credit once, including if the provider reply is lost. A new winner or a later rollback cannot spend it again.
+The former coordinator could give the contributor one preference between eligible routine turns. An allocation could be released or reassigned when another member had more urgent work. A preference expired after a day or an epoch change. The historical limits were two per member and four overall in a rolling day, further limited to one quarter of the ordinary call budget; owner reserves were excluded.
 
-Withdrawing the use, retiring a participant, losing a required input or rolling back a tool removes its current eligibility. An earlier valid contributor can regain reputation. Aster must issue a new allocation after a transfer. Credits cannot change permissions, create capacity, activate a stopped organization, buy access or authorize a payment.
+The historical ledger records priority use against an already reserved turn. An uncharged terminal turn released its hold; a charged turn spent the credit once, even if its provider reply was lost. A new winner or a later rollback could not spend it again.
+
+Withdrawal, retirement, loss of a required input or tool rollback affected eligibility in the historical ledger. An earlier valid contributor could regain reputation. Historical credits do not authorize permissions, create capacity, restart an organization, buy access or authorize a payment.
 
 ## Inspection and replay
 

@@ -144,13 +144,17 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
     # DM targets, pair participants or authority to read a task.
     people = org_people.names(db, {r["member_id"] for r in rows if r["kind"]=="group"}
                               - names.keys() - {"owner"})
-    closed = org_chat_cleanup.rooms(db)
-    rooms = {r["thread"]:None for r in rows if r["thread"].startswith("group:")}
-    if rooms:
-        rooms = {r["id"]:dict(r) for r in db.execute("""SELECT g.id,g.title,g.title original,g.created_at,c.joined_after
-            FROM org_chat_groups g LEFT JOIN org_chat_members c ON c.group_id=g.id AND c.member_id=?
-            WHERE 'group:'||g.id IN (SELECT value FROM json_each(?))""",(actor,store.compact(list(rooms))))
-            if r["id"] not in closed}
+    threads = {r["thread"] for r in rows if r["thread"].startswith("group:")}
+    rooms = {}
+    if threads:
+        # Seek only these rooms by ID, still requiring the exact canonical
+        # thread label. A closed or unrelated room never enters the page.
+        guard = org_chat_cleanup.exclude_closed(db,"g.id")
+        rooms = {r["id"]:dict(r) for r in db.execute(f"""SELECT g.id,g.title,g.title original,g.created_at,c.joined_after
+            FROM json_each(?) i CROSS JOIN org_chat_groups g
+            ON g.id=CAST(substr(i.value,7) AS INTEGER) AND i.value='group:'||g.id{guard}
+            LEFT JOIN org_chat_members c ON c.group_id=g.id AND c.member_id=?""",
+            (store.compact(sorted(threads)),actor))}
         org_group_sources.mask(db,rooms)
     visible = {}
     scoped_branches = defaultdict(list)

@@ -2,7 +2,7 @@
 
 These functions have no account credentials, network or provider adapter. A
 custodian's report never becomes a provider receipt, a read job or a grant claim.
-Separately approved project channels reuse the revision checks in _render.
+Existing handoffs recheck their original revision through _render.
 """
 from hashlib import sha256
 import json
@@ -25,11 +25,6 @@ def installed(db):
 def get(db,post):
     if installed(db):
         return db.execute("SELECT * FROM org_public_media WHERE post=?",(post,)).fetchone()
-
-
-def attach(db,post,binding):
-    db.execute(_SCHEMA)
-    db.execute("INSERT INTO org_public_media(post,binding) VALUES(?,?)",(post,store.compact(binding)))
 
 
 def _revision(db,now,actor,project,work):
@@ -65,27 +60,6 @@ def _revision(db,now,actor,project,work):
     return ref,story,sources,info["languages"]
 
 
-def choices(db,now,actor):
-    """Offer bounded, already reviewed choices, never raw work or private briefs."""
-    from . import org_public as ledger
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_story_reviews'").fetchone():
-        return []
-    result=[]
-    for row in db.execute("""SELECT p.id,w.id,w.title FROM org_projects p JOIN org_work w ON w.id=p.work_id
-            JOIN org_story_reviews r ON r.work=w.id AND r.project=p.id
-            WHERE r.decision='approve' AND (w.member_id=? OR p.manager_id=?)
-            GROUP BY p.id ORDER BY max(r.id) DESC LIMIT 6""",(actor,actor)):
-        try:
-            ref,_,_,languages=_revision(db,now,actor,row[0],row[1])
-        except ValueError:
-            continue
-        result.append(dict(ref,title=row[2],tracks=[
-            dict(language=lang,digest=ledger.digest([ref,lang])) for lang in languages]))
-        if len(result)==3:
-            break
-    return result
-
-
 def _render(db,now,actor,project,work,language):
     from . import org_public as ledger
     ref,story,sources,languages=_revision(db,now,actor,project,work)
@@ -102,20 +76,6 @@ def _render(db,now,actor,project,work,language):
                  vtt_sha256=sha256(packet["vtt"].encode()).hexdigest(),
                  panels_sha256=ledger.digest(packet["frames"]))
     return binding,frames,packet
-
-
-def prepare(db,now,actor,context,d,stage,source):
-    from . import org_public as ledger
-    for offer in context.get("media_revisions",()):
-        for track in offer["tracks"]:
-            if track["digest"]==d.get("digest"):
-                language=track["language"]
-                ref,*_=_revision(db,now,actor,offer["project_id"],offer["work_id"])
-                if (ledger.digest([ref,language])!=track["digest"] or stage!=ref["stage"]
-                        or source!=ref["source"]):
-                    raise store.Conflict("Use the reviewed revision, stage and source.")
-                return _render(db,now,actor,ref["project_id"],ref["work_id"],language)[0]
-    raise ValueError("Choose an offered storyboard language and revision.")
 
 
 def checked(db,now,p,m):

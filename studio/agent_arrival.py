@@ -22,6 +22,14 @@ class Superseded(ValueError):
     """Another local request started before this acknowledgment was verified."""
 
 
+class ResponseRejected(OSError):
+    """A definitive protocol rejection, not temporary transport loss."""
+
+
+def _temporary_status(status):
+    return type(status) is int and (status in (408,429) or 500<=status<600)
+
+
 def _packet(value, limit=_REQUEST):
     try:
         raw = agent_store.encode(value).encode()
@@ -123,6 +131,11 @@ def host_probe(action, data):
     """Only an exact read-only observation can reuse the current serial."""
     if not isinstance(data,dict):
         return False
+    # The call watchdog only reads current exact authority. Consuming a
+    # serial here can supersede a concurrently committed worker tool reply.
+    if action=="voice" and set(data)=={"ticket","observer"}:
+        return (data["observer"] is True and isinstance(data["ticket"],str)
+                and bool(re.fullmatch(r"[a-zA-Z0-9_-]{20,96}",data["ticket"])))
     if action=="appearance" and data.get("observe") is True:
         return (set(data)=={"action","observe"} and data["action"]=="status"
                 or set(data)=={"action","observe","revision","part"} and data["action"]=="read"
@@ -180,6 +193,8 @@ def _request(agent, action, data, invitation, origin="", *, observe=False, intro
         message = _signed(key, b"request", fields)
         raw = _packet(message)
         if not observe:
+            if requested:=getattr(agent,"_requested",None):
+                requested(db,message)
             db.execute("UPDATE arrival_link SET serial=serial+1")
     return json.loads(raw)
 
@@ -493,13 +508,21 @@ def https(origin):
             connection.request("POST", "/api/studio?op=arrival", body=_packet(message),
                                headers={"Content-Type": "application/json", "Accept": "application/json"})
             response = connection.getresponse()
-            if response.status != 200 or response.headers.get_content_type() != "application/json":
-                raise ValueError()
+            if response.status != 200:
+                if _temporary_status(response.status):
+                    raise OSError(_BAD)
+                raise ResponseRejected(_BAD)
+            if response.headers.get_content_type() != "application/json":
+                raise ResponseRejected(_BAD)
             body = response.read(_RESPONSE + 1)
             if len(body) > _RESPONSE:
-                raise ValueError()
+                raise ResponseRejected(_BAD)
             return json.loads(body)
-        except (HTTPException, OSError, ValueError, RecursionError):
+        except ResponseRejected:
+            raise
+        except (ValueError, RecursionError):
+            raise ResponseRejected(_BAD) from None
+        except (HTTPException, OSError):
             raise OSError(_BAD) from None
         finally:
             connection.close()

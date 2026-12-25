@@ -169,6 +169,13 @@ class Live(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_notes WHERE body LIKE '%blue diagram%'").fetchone())
 
+    def test_current_call_marker_skips_retired_history(self):
+        from tests.test_independent_voice import marker_history
+        self.enterContext(patch("time.time",side_effect=lambda:self.f.now))
+        self.start()
+        self.commands(speaking=True)
+        marker_history(self,self.path,self.f.now,lambda value:self.commands(speaking=value),self.end)
+
     def test_new_dm_only_in_signed_sdk_replay_no_browser_forwarding(self):
         old=self.dm("Use the original title.")
         a=self.f.agents["coordinator"]

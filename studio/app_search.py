@@ -56,14 +56,26 @@ def _operation_id(app, name):
     return "op@" + agent_store.digest([app, name])[:32]
 
 
-def _directory(ctx, listings, kinds):
+def _directory(ctx, listings, kinds, *, scope=None):
     if "person" in kinds:
         people = (org_arrival_mail._contacts(ctx.db, store.member(ctx.db, ctx.actor)) if ctx.agent
                   else org_people_view._members(ctx.db))
+        eligible = {}
+        if ctx.agent and scope:
+            # Match signed Chat contacts, including its exact current
+            # placement and visible-manager mask. Reuse the existing
+            # library scope; no independent authority or private preference.
+            from . import org_coord_events
+            placed = org_coord_events.placements(ctx.db, people, scope, capture=True)
+            eligible = {item["id"]:item for item in org_arrival_mail._eligible_contacts(
+                people, {key:scope.seat(key).grant for key in placed}, ctx.actor)}
         for person in people.values():
             row=dict(kind="person", id=person["id"], title=person["name"], description=person["role"])
             if ctx.agent and "joined_at" in person:
                 row["joined_at"]=person["joined_at"]
+            if current := eligible.get(person["id"]):
+                row.update({key:current[key] for key in
+                            ("rank", "sector", "relation", "manager") if key in current})
             yield row
     if not kinds.intersection(("app", "operation")):
         return
@@ -119,7 +131,7 @@ def _worker_card(group, row, scope):
                                owner.method_status(row)), row)
 
 
-def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adopters=None):
+def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adopters=None, access=None):
     """Use current library projections. Do not open history, speech or a tool artifact."""
     db, now, actor = ctx.db, ctx.now, ctx.actor
     key = library.citation(query)
@@ -132,7 +144,7 @@ def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adop
                 if card["kind"] in kinds:
                     yield _contribution(card, row), None, row
     elif ctx.agent:
-        scope, grants = library._access(db, now, actor)
+        scope, grants = access if access is not None else library._access(db, now, actor)
         if key:
             groups = library.cited(db, now, actor, scope, grants, key)
         else:
@@ -157,18 +169,19 @@ def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adop
 def _sources(ctx, listings, kinds, query, author, vector=None):
     """Use only eligible public rows; author is a filter, not a new grant."""
     key = library.citation(query)
-    rows = [] if key or author else list(_directory(ctx, listings, kinds))
+    find_people = "person" in kinds and not key and not author and not ctx.human
+    refs = kinds & (_BOARD if author else _REFERENCES)
+    access = library._access(ctx.db, ctx.now, ctx.actor) if ctx.agent and (refs or find_people) else None
+    rows = [] if key or author else list(_directory(ctx, listings, kinds, scope=access[0] if access else None))
     receipts, fallback = {}, []
     counts = {"guides": 0, "lessons": 0, "notes": 0}
     people = {r["id"]:r for r in rows if r["kind"] == "person"}
     evidence = {}
     adopters,groups_by_author={},{}
-    find_people = "person" in kinds and not key and not author and not ctx.human
-    refs = kinds & (_BOARD if author else _REFERENCES)
     if refs or find_people:
         for card, group, raw in _published(ctx, query, refs | (_BOARD if find_people else set()),
                                           vector, board_only=not refs or bool(author), author=author,
-                                          adopters=adopters if ctx.agent and find_people else None):
+                                          adopters=adopters if ctx.agent and find_people else None, access=access):
             if author and card.get("author") != author:
                 continue
             if group:

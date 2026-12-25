@@ -120,6 +120,46 @@ class ProjectSources(TestCase):
         self.assertEqual(self.card()["body"],PLAN)
         self.assertFalse(self.f.rows("SELECT 1 FROM org_events WHERE kind='project' AND unread=0"))
 
+    def test_current_member_source_reassignment_and_legacy_part(self):
+        first=self.project(create(title='Original title',body='Creation details.'))
+        self.review(update(QUOTE,title=FACT));source=self.source;ctx=self.context
+        self.project(update('Independent heading revision.',title='Original title'))
+        first_text=QUOTE+' First project observation.';second_text=QUOTE+' Second project observation.'
+        self.project(update(first_text,status='blocked'),context=ctx)
+        second=self.project(create(title='Second project',body='Independent second creation.'))
+        self.project(update(second_text,id=second),context=ctx)
+        p=self.f
+        with store.database(p.path,write=True) as db:
+            self.assertTrue(store.retire(db,p.now+1,store.member(db,self.boss),'Synthetic manager succession.',True,owner=True))
+            job=db.execute('SELECT id FROM org_sessions WHERE note=?',(source,)).fetchone()[0]
+            second_member=db.execute("SELECT max(id) FROM org_project_updates WHERE project_id=? AND kind!='reassign'",(second,)).fetchone()[0]
+            earlier_title=db.execute('SELECT max(id) FROM org_project_updates WHERE project_id=? AND title=?',(first,FACT)).fetchone()[0]
+            # Existing schema admits non-null legacy part strings. Preserve exact current-title fallback.
+            db.execute("INSERT INTO org_project_sources VALUES(?,'legacy',?,?)",(second_member,job,source))
+            db.execute("INSERT INTO org_project_sources VALUES(?,'legacy',?,?)",(earlier_title,job,source))
+        p.now+=2;p.restart()
+        def capture():
+            with store.database(p.path) as db:
+                cards=org_projects.context(db,store.member(db,LEAD))
+                watch=set();items=org_project_sources.visible(db,cards,watch)
+                relayed=tuple(org_project_sources.relayed(db,dict(projects=items)))
+            owner=[cloud_briefing.details(p.swarm,'project:'+str(k),p.now) for k in (first,second)]
+            return items,watch,relayed,owner
+        initial=capture();items,watch,relayed,owner=initial
+        self.assertEqual({x['id']:x['last_update'] for x in items},{first:first_text,second:second_text})
+        self.assertEqual(tuple(relayed),((job,first_text),(job,second_text)))
+        self.assertIn((second_member,'legacy',job),watch);self.assertNotIn((earlier_title,'legacy',job),watch)
+        self.assertTrue(all('took over' in x['latest'] for x in owner))
+        self.assertEqual([x['title'] for x in owner],['Original title','Second project'])
+        with store.database(p.path,write=True) as db:db.execute('ANALYZE')
+        self.assertEqual(capture(),initial)
+        self.t.withdraw(source)
+        items,_,relayed,owner=capture()
+        self.assertTrue(all(x['last_update']=='' for x in items))
+        self.assertFalse(relayed)
+        self.assertTrue(all('took over' in x['latest'] for x in owner))
+        self.assertEqual([x['title'] for x in owner],['Original title','Second project'])
+
     def test_title_source_follows_current_title_not_unrelated_later_update(self):
         self.review(create(title=FACT))
         self.project(update(PLAN,title="Independent agenda"))

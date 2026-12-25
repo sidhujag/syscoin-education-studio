@@ -403,16 +403,26 @@ def ranked(db, actor, row, value, agent=None, *, choosing=False, scope=None):
 
 
 def _compatible(cards, row, value):
+    # Every eligible card of a given input kind checks the same local value.
+    # Reuse only that validation result during this discovery, not authority.
+    accepted = {}
     for card in cards:
         if row["tool"] not in ("", "auto", card["name"], card["id"]):
             continue
         if row["phase"] == "learn" and card["contract"] != dict(input="string", output="string"):
             continue
-        try:
-            agent_wasm.encode(value if value is not None else "", card["contract"]["input"])
-        except ValueError:
+        kind = card["contract"]["input"]
+        if kind not in agent_wasm.TYPES:
             continue
-        yield card
+        if kind not in accepted:
+            try:
+                agent_wasm.encode(value if value is not None else "", kind)
+            except ValueError:
+                accepted[kind] = False
+            else:
+                accepted[kind] = True
+        if accepted[kind]:
+            yield card
 
 
 def _accepts(card, brief, value, scoped):

@@ -1,4 +1,4 @@
-import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate } from "./ui.js";
+import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
@@ -369,7 +369,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   async function load(append=false,saved=null,retryFrom=null){
     if(!valid())return;
     const active=document.activeElement;
-    let pagingFocus=append&&(active===more||active===retryFrom);
+    const firstRetry=!append&&active===retryFrom;
+    let pagingFocus=active===retryFrom||append&&active===more;
     const releasePaging=()=>{pagingFocus=false;};
     if(!append){reset();scroll.scrollTop=0;}
     const request=read=new AbortController(),params={};
@@ -380,8 +381,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(initial)params.before=initial;
     const oldKey=key;
     more.hidden=true;showProgress(status,"Searching…","Still searching…");
-    // Paging removes its launcher while loading. Park only that focus on
-    // the status, so a deliberate move elsewhere supersedes the handoff.
+    // Paging or an explicit Retry removes its launcher while loading. Park
+    // only that focus so a deliberate move elsewhere supersedes the handoff.
     if(pagingFocus){
       status.tabIndex=-1;status.focus({preventScroll:true});
       // Once the reader leaves the temporary focus, returning to read the
@@ -389,6 +390,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       status.addEventListener("blur",releasePaging,{once:true,signal:request.signal});
     }
     const ownsFocus=()=>pagingFocus&&oldKey===key&&document.activeElement===status;
+    // The standalone compact browser has two nested reading scrollports.
+    // Confirm actual input before applying a first-page Retry's new layout.
+    const browser=scroll.parentElement;
+    const retryReader=firstRetry?watchReaderScroll({events:box,focused:()=>request===read&&valid()&&
+      document.activeElement===status?status:null,position:()=>browser.scrollTop+scroll.scrollTop,
+      limit:()=>browser.scrollHeight-browser.clientHeight+scroll.scrollHeight-scroll.clientHeight}):null;
     try{
       const known=new Set([...list.querySelectorAll("[data-item]")].map(b=>b.dataset.item)),rows=[];
       let data;
@@ -404,24 +411,31 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(!before||known.has(saved?.key))break;
         params.before=before;
       }
+      const preservePosition=retryReader?.snapshot()===status;
+      const revealStatus=firstRetry&&!pagingFocus&&document.activeElement===status&&
+        elementPlacement(status)?.full&&!preservePosition;
       first.hidden=!cursors[0];
       list.append(...rows);
       const cards=rows.map(row=>row.querySelector("[data-item]"));
       more.hidden=!before;
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);
       const handoff=ownsFocus();
-      const readingStatus=append&&!handoff&&document.activeElement===status;
+      const readingStatus=(append||retryFrom)&&!handoff&&document.activeElement===status;
       const empty=({method:"No methods found.",tool:"No tools found.",note:"No notes found.",
         guide:"No guides found.",contested:"No disputed methods or tools."})[kind]||"Nothing shared here yet.";
-      status.textContent=list.childElementCount?(readingStatus?(rows.length?"More results loaded.":"No additional results on this page."):""):
+      status.textContent=list.childElementCount?(readingStatus?(append?
+        (rows.length?"More results loaded.":"No additional results on this page."):"Results loaded."):""):
         data.total>0&&(initial||before)?"No results on this page.":term?"No matches. Try a shorter search.":empty;
-      if(handoff)(cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search).focus();
+      if(handoff)(cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search).focus({preventScroll:preservePosition});
+      else if(revealStatus&&readingStatus&&!elementPlacement(status)?.full)
+        status.scrollIntoView({block:"nearest",behavior:"instant"});
       if(saved){
         scroll.scrollTop=saved.offset;
         if(saved.key)inspect(saved.key,cards.find(b=>b.dataset.item===saved.key),saved.anchor);
       }
     }catch(e){
       if(!valid()||request!==read||request.signal.aborted)return;
+      const preservePosition=retryReader?.snapshot()===status;
       const handoff=ownsFocus();
       if([403,409].includes(e.status)){
         // A changed library removes the results, details and their controls,
@@ -430,13 +444,13 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         const losesFocus=[first,more,back,issues].includes(focused)||
           list.contains(focused)||detail.contains(focused)||(focused!==status&&status.contains(focused));
         reset();status.textContent="The library changed. Refresh to see current results.";
-        if(handoff||losesFocus)$("knowledge-refresh").focus();
+        if(handoff||losesFocus)$("knowledge-refresh").focus({preventScroll:preservePosition});
       }else{
         const retry=button("Try again",()=>load(append,saved,retry));
         status.textContent="Couldn’t load results. ";status.append(retry);
-        if(handoff)retry.focus();
+        if(handoff)retry.focus({preventScroll:preservePosition});
       }
-    }finally{status.removeEventListener("blur",releasePaging);}
+    }finally{retryReader?.close();status.removeEventListener("blur",releasePaging);}
   }
   function filter(value){
     kind=value;

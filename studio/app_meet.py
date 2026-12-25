@@ -123,7 +123,15 @@ def _attendance_stamp(ctx):
     # the same physical-visit fence as org_attendance._another_visit.
     stamp = sha256()
     if org_attendance.installed(ctx.db):
-        for row in ctx.db.execute("""SELECT a.actor,m.name,a.ticket,a.revision,a.expires,a.state,
+        # Consent can change entry actions without changing the visit.
+        # Seek only possible Meet grants of current visits; validate actual
+        # authority below, not the rest of the voice roster.
+        consent = "0"
+        if org_voice_access._offered(ctx.deployment) and org_peer_access.installed(ctx.db, "org_voice_grants"):
+            consent = """EXISTS (SELECT 1 FROM org_arrivals r JOIN org_voice_grants g ON g.applicant=r.id
+                WHERE r.member=a.actor AND r.state='placed' AND r.sponsor='' AND g.seat<>''
+                    AND g.seat NOT LIKE 'worker:%')"""
+        for row in ctx.db.execute(f"""SELECT a.actor,m.name,a.ticket,a.revision,a.expires,a.state,
                 c.status,c.status='live' AND c.last_ping>=?,a.state='held' AND a.bot<>'',
                 CASE WHEN (a.state='ready' AND NOT (a.bot='?' AND coalesce(c.status,'')='interrupted'))
                     OR (a.state='return' AND (a.bot='' OR coalesce(c.status,'') NOT IN ('ended','interrupted')))
@@ -131,13 +139,19 @@ def _attendance_stamp(ctx):
                 THEN EXISTS (SELECT 1 FROM org_attendance prior WHERE prior.actor=a.actor AND prior.room<>a.room
                     AND prior.bot<>'' AND (prior.binding=a.binding OR (prior.physical=a.physical
                     AND prior.physical<>'' AND prior.begins<a.expires AND prior.cleanup_until>a.begins+?)))
-                ELSE 0 END
+                ELSE 0 END AS prior_departure,
+                a.attempt,CASE WHEN a.bot='?' THEN '?' ELSE '' END AS bot,{consent} AS consent
             FROM org_attendance a JOIN org_members m ON m.id=a.actor
             LEFT JOIN org_calls c ON c.ticket=a.ticket
             WHERE m.active AND a.expires>? AND a.checked>?
             GROUP BY a.actor HAVING count(*)=1 ORDER BY a.actor""",
             (ctx.now - 40, org_attendance.FRESH, ctx.now, ctx.now - org_attendance.FRESH)):
-            stamp.update(store.compact(tuple(row)).encode())
+            # Use the same entry choices as the visible row, without
+            # reprojecting it. A prior unconfirmed departure suppresses entry.
+            consented = (row["consent"] and not row["prior_departure"]
+                         and any(action != "leave" for action in org_attendance._choices(row, True))
+                         and org_voice_access._active(ctx.db, row["actor"], ctx.deployment, meeting=True))
+            stamp.update(store.compact(tuple(row)[:-3] + ((True,) if consented else ())).encode())
     return stamp.hexdigest()
 
 

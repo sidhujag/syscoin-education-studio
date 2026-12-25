@@ -58,15 +58,19 @@ def _links(db, ids):
     # The owner sees the most recent entry. The member sees the most recent
     # authored update, even after an administrative reassignment. Both keep
     # the immutable creation text. Title and blocker can survive later edits.
-    rows=db.execute(f"""SELECT u.project_id,r.entry,u.kind,r.part,r.job,r.source,
+    rows=db.execute(f"""WITH selected AS MATERIALIZED (
+        SELECT id,title,blocker,last_update,(SELECT max(u.id) FROM org_project_updates u
+            WHERE u.project_id=q.id AND u.kind!='reassign') AS member_entry
+        FROM org_projects q WHERE q.id IN (SELECT value FROM json_each(?)))
+        SELECT u.project_id,r.entry,u.kind,r.part,r.job,r.source,
         {_visible(db)} AS usable,p.last_update,
-        u.id=(SELECT max(id) FROM org_project_updates
-              WHERE project_id=p.id AND kind!='reassign') AS member_update,
+        u.id=p.member_entry AS member_update,
         u.body=p.blocker AND u.member_id=u.manager_id AND u.status='blocked' AS blocker
-        FROM org_projects p JOIN org_project_updates u ON u.project_id=p.id
+        FROM selected p JOIN org_project_updates u ON u.project_id=p.id
         JOIN org_project_sources r ON r.entry=u.id
-        WHERE p.id IN (SELECT value FROM json_each(?)) AND (r.part='body' OR
-        (u.title=p.title AND NOT EXISTS (SELECT 1 FROM org_project_updates changed
+        WHERE ((r.part='body' AND (u.kind='create' OR u.id=p.last_update OR u.id=p.member_entry
+            OR (u.body=p.blocker AND u.member_id=u.manager_id AND u.status='blocked')))
+        OR (r.part!='body' AND u.title=p.title AND NOT EXISTS (SELECT 1 FROM org_project_updates changed
           WHERE changed.project_id=p.id AND changed.id>u.id AND changed.title!=u.title)))""",
         (store.compact(sorted(ids)),))
     for row in rows:

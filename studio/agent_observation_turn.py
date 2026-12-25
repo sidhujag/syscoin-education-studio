@@ -285,6 +285,12 @@ def _item(source,scope,key,original,observed):
     # Direction is derived entirely from the authenticated original and scope
     # above, not additional evidence. Keep valid older content/source pins.
     body["direction"]=_direction(original,source,scope)
+    if source=="personal_mail" and body["direction"]=="incoming" and not body.get("withheld"):
+        # The screened From address is a claim, never an authenticated person
+        # or reply authorization. The original immutable mail stamp already
+        # binds it; this is additive presentation metadata like direction.
+        sender=original.get("sender")
+        body["claimed_sender"]=sender if isinstance(sender,str) and _safe_prose([sender]) else "Unknown sender"
     return item
 
 
@@ -592,7 +598,7 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only
         body=item["body"]
         values=body.get("coordination",{}).get("facts",{}).get("values",{})
         # Typed callback fields have already passed the projection's prose gate.
-        text=" ".join([*(str(body.get(k,"")) for k in ("title","name","text")),
+        text=" ".join([*(str(body.get(k,"")) for k in ("title","name","text","claimed_sender")),
                        *(str(v) for v in values.values() if type(v) in (str,int,float,bool))])
         words=terms_of(text)
         return len(terms & words)

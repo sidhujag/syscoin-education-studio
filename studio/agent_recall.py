@@ -198,9 +198,10 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
     # For a history search, load the withdrawn memory IDs once rather than
     # scanning the selection ledger for every note. The stored refs are
     # non-null. Keep exact opens on their short-circuiting receipt lookup.
-    withdrawn = "SELECT ref FROM selected WHERE kind='memory' AND state IN ('withdrawing','withdrawn')"
-    current = (f"m.id NOT IN ({withdrawn})" if native is None else
-               f"NOT EXISTS ({withdrawn} AND ref=m.id)")
+    withdrawn = "s.state IN ('withdrawing','withdrawn')"
+    current = (f"m.id NOT IN (SELECT s.ref FROM selected s WHERE s.kind='memory' AND {withdrawn})"
+               if native is None else
+               f"NOT EXISTS (SELECT 1 FROM selected s WHERE s.kind='memory' AND s.ref=m.id AND {withdrawn})")
     for order, key, text, origin, at in db.execute("""
             SELECT rowid,id,text,provenance,created FROM memories m WHERE """+current+note_filter,args):
         if not _safe(key, text):

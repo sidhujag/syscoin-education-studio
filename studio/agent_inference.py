@@ -555,6 +555,12 @@ def _record(db, actor, request_id):
     return _receipt(row)
 
 
+def _retire_settled_assignment(db, actor, usage_ref):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_initiative'").fetchone():
+        from . import agent_assignment
+        agent_assignment.recover_settled(db,actor,usage_ref)
+
+
 @contextmanager
 def _write(db):
     if not isinstance(db, sqlite3.Connection):
@@ -1006,7 +1012,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if exc.unspent and not counts:
             unspent = True
             counts = (0, 0)
-            if accounts and isinstance(exc, pools.Refused):
+            if isinstance(exc, pools.Refused):
                 reason = str(exc)
     except (ValueError, TypeError, KeyError, RecursionError):
         state, reason = ("failed" if counts else "unknown"), "No usable model answer. Check the receipt."
@@ -1048,7 +1054,13 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                               proposal and selection.get("action") == "apps")
             agent_memory.stage(db, request_id, frame, reflection, app_lookup=app_lookup,
                                iteration=goal if task=="decision" else "",bind_context=bind_context)
-        return _record(db, actor, request_id)
+        receipt = _record(db, actor, request_id)
+        # An operator can stop and explicitly recover a lease while this
+        # original provider call is in flight. Settle its retired assignment
+        # atomically with the first terminal receipt, not a later checkpoint.
+        if goal and getattr(personal,"task_delivery",()) and updated.rowcount and state in ("completed","failed"):
+            _retire_settled_assignment(db,actor,ref)
+        return receipt
 
 
 def reconcile(db, actor, request_id, *, now, evidence, spent_micros, text="", inputs=None, outputs=None):
@@ -1080,7 +1092,10 @@ def reconcile(db, actor, request_id, *, now, evidence, spent_micros, text="", in
                WHERE actor=? AND request_id=?""",
                (spent_micros, state, reason, text or row["text"],
                 now, inputs, outputs, ref, actor, request_id))
-    return _record(db, actor, request_id)
+    receipt = _record(db, actor, request_id)
+    if row["state"]=="unknown":
+        _retire_settled_assignment(db,actor,row["usage_ref"])
+    return receipt
 
 
 _PORTABLE = ("agent_model_preferences", "agent_model_checks", "agent_model_runs")

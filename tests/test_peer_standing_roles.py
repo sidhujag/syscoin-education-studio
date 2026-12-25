@@ -86,7 +86,7 @@ class StandingRoles(TestCase):
                 approved=1, changes_requested=1, pending=1, interest="Quisiera trabajar en documentación.",
                 review=dict(manager=people["Ada"]["application"], step="changes",
                             body="Explain the missing second example.")))
-            self.assertEqual(facts["peer_work"], dict(contributions=2, checked=0, contested=0, used=0))
+            self.assertEqual(facts["peer_work"], dict(contributions=2, checked=0, contested=0, used=0, adopters=0))
             self.assertEqual(facts["reputation"], 0)
             for value in ("No post contents", "Unrelated subject", "Both samples", *self.ids.values()):
                 if value != "coordinator":
@@ -160,7 +160,7 @@ class StandingRoles(TestCase):
             return dict(placements=list(plan.values()))
         self.p.call(self.p.decision("move-validator",move))
         facts=member(self.preview()["packet"])["evidence"]
-        self.assertEqual(facts["peer_work"],dict(contributions=1,checked=0,used=0,contested=0))
+        self.assertEqual(facts["peer_work"],dict(contributions=1,checked=0,used=0,contested=0,adopters=0))
         self.assertEqual({r["record"]:r["status"] for r in facts["past_public_work"]},{check:"held",use:"held"})
         record=self.by["Bo"].fetch(output,grant=self.by["Bo"].sync()["grant"])["record"]
         self.assertFalse(record["recommended"])
@@ -361,7 +361,7 @@ class StandingRoles(TestCase):
         self.assertEqual(self.wake(), "idle")
         facts = member(self.preview()["packet"])["evidence"]
         self.assertNotIn("approved", facts["task_work"])
-        self.assertEqual(facts["peer_work"], dict(contributions=2, checked=1, contested=1, used=0))
+        self.assertEqual(facts["peer_work"], dict(contributions=2, checked=1, contested=1, used=0, adopters=0))
         self.act(target, "changes", "Check the second case.", name="Ada", person="Bo")
         self.assertEqual(self.wake(), "completed")
         self.assertEqual(member(self.packets[-1])["evidence"]["task_work"]["changes_requested"], 1)

@@ -85,7 +85,7 @@ async function mount(t,width=390,height=844,guest=false){
       const op=url.searchParams.get("op");
       assert.equal(req.method(),op==="apps"?"POST":"GET");
       const json=await respond(op,url.searchParams,req.postDataJSON());
-      await route.fulfill({json});
+      await route.fulfill(json.syntheticReadFailure?{status:503,json:{error:"Synthetic read unavailable."}}:{json});
     }catch(e){errors.push(e.message);await route.abort().catch(()=>{});}
   });
   await p.goto(origin,{waitUntil:"domcontentloaded"});
@@ -128,6 +128,23 @@ for(const pending of ["warming","partial"]){
   });
 }
 
+for(const width of [320,1180])test("Find · lesson topic is unverified text, guide source stays distinct at "+width,async t=>{
+  const {panel,directory,find,pick,button,rows,calls}=await mount(t,width);
+  const url="https://example.invalid/lesson-topic";
+  rows.find(row=>row.id==="report:7").source=url;
+  rows.find(row=>row.id==="guide:5:2").source=url;
+  await directory();await find();
+  await pick("The first release").click();
+  await panel.getByText("Topic · "+url,{exact:true}).waitFor();
+  assert.match(await panel.innerText(),/Unverified/);
+  assert.equal(await panel.locator("a").count(),0);
+  await button("Back").click();
+  await pick("Starting a release").click();
+  await panel.getByText(url,{exact:true}).waitFor();
+  assert.equal(await panel.getByText("Topic · "+url,{exact:true}).count(),0);
+  assert.deepEqual(calls.filter(d=>d.action==="knowledge").map(d=>d.key),["report:7","guide:5:2"]);
+  assert.equal(calls.some(d=>["describe","resolve","tools","call"].includes(d.action)),false);
+});
 for(const [w,h] of [[320,568],[390,844],[568,320],[880,760],[1320,856]]){
   test("One Find outside chat, all source types and exact Back at "+w,async t=>{
     const {p,panel,directory,find,pick,button,search,calls,shot}=await mount(t,w,h);
@@ -167,7 +184,7 @@ for(const width of [320,1180])test("Find · Team and profile reuse the same auth
   assert.ok(await panel.getByLabel("Find in Studio",{exact:true}).evaluate(el=>el===document.activeElement));
   await find();await pick("Sam Ray").click();
   await panel.getByText("Verified shared work").waitFor();
-  assert.match(await pick("Release helper").innerText(),/2 independent checks.*1 independent uses/);
+  assert.match(await pick("Release helper").innerText(),/Other operator groups: 2 checked · 1 used/);
   await pick("Release helper").click();
   await panel.getByText("Current text for tool:1").waitFor();
   await button("Back").click();await button("Published methods & tools").click();
@@ -328,6 +345,66 @@ for(const change of ["revision","version","name","scope"])test("Operation blocke
   if(["revision","scope"].includes(change))assert.equal(calls.filter(d=>d.action==="tools").length,0);
 });
 
+
+for(const width of [320,1180])test("Pass17 passive app catalog · empty personal filters name their scope at "+width,async t=>{
+  const {p,panel,search,find,pick,state,calls,directory}=await mount(t,width);
+  const {app}=state;
+  app.enabled=false;
+  state.hook=data=>data.action==="catalog"?{items:data.filter==="all"?[app]:[],next:null,pins:[],discover:true}:null;
+  await directory();await pick(app.name).waitFor();
+  const filter=panel.getByLabel("Filter results");
+  const notice=panel.locator(".ap-content [role=status]").first();
+  for(const [value,copy] of [["pinned","No pinned apps."],["subscribed","No subscribed apps."],["enabled","No enabled apps."]]){
+    await filter.selectOption(value);
+    await p.waitForFunction(()=>document.querySelector(".apps-host .ap-content [role=status]")?.textContent.startsWith("No "));
+    assert.equal(await notice.innerText(),copy);
+    assert.equal(await pick(app.name).count(),0);
+    assert.equal((await filter.inputValue()),value);
+  }
+  await find("nonmatching");
+  await panel.getByText("No matches. Try a different search.",{exact:true}).waitFor();
+  assert.equal(calls.filter(d=>d.action==="catalog").at(-1).query,"nonmatching");
+  await find("   ");
+  await p.waitForFunction(()=>document.querySelector(".apps-host .ap-content [role=status]")?.textContent.startsWith("No "));
+  assert.equal(await notice.innerText(),"No enabled apps.");
+  assert.equal(await search.inputValue(),"   ");
+  assert.equal(calls.filter(d=>d.action==="catalog").at(-1).query,"");
+  await filter.selectOption("all");await pick(app.name).waitFor();
+  assert.equal(await search.inputValue(),"   ");
+  assert.ok(!calls.some(d=>["call","resolve","describe","tools","preferences"].includes(d.action)));
+});
+
+for(const width of [320,1180])test("Pass17 passive app labels · available catalog and Find disclose off & enabled state at "+width,async t=>{
+  const {p,panel,find,pick,state,calls,directory,button}=await mount(t,width);
+  const {app}=state;
+  const off={...app,id:"south",name:"Release reference",enabled:false};
+  const unknown={...app,id:"west",name:"Release glossary"};delete unknown.enabled;
+  state.rows.push(...[off,unknown].map(a=>({...a,app:a.id,kind:"app",title:a.name,native:false})));
+  state.hook=data=>data.action==="catalog"?{items:[app,off,unknown],next:null,pins:[],discover:true}:null;
+  await directory();await pick(off.name).waitFor();
+  assert.match(await pick(off.name).innerText(),/Off for you/);
+  assert.match(await pick(app.name).innerText(),/Enabled for you/);
+  assert.match(await pick(unknown.name).innerText(),/Enabled state unknown/);
+  await find();await pick(off.name).waitFor();
+  assert.match(await pick(off.name).innerText(),/Off for you/);
+  assert.match(await pick(app.name).innerText(),/Enabled for you/);
+  assert.match(await pick(unknown.name).innerText(),/Enabled state unknown/);
+  assert.doesNotMatch(await pick(unknown.name).innerText(),/Off for you/);
+  await pick(off.name).click();
+  await panel.getByRole("heading",{name:off.name,exact:true}).waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Off for you/);
+  assert.equal(await button("Open app").count(),1);
+  await button("Back").click();await pick(app.name).waitFor();
+  await pick(app.name).click();
+  await panel.getByRole("heading",{name:app.name,exact:true}).waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Enabled for you/);
+  await button("Back").click();await pick(unknown.name).waitFor();
+  await pick(unknown.name).click();
+  await panel.getByRole("heading",{name:unknown.name,exact:true}).waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Enabled state unknown/);
+  assert.ok(!calls.some(d=>["call","resolve","describe","tools","preferences"].includes(d.action)));
+});
+
 test("Recent Find selection affects only the next authorized picker order",async t=>{
   const {p,directory,find,pick,state,button,calls}=await mount(t);
   const alternate={...state.app,id:"east",name:"Other app"};
@@ -437,4 +514,73 @@ test("Same provider and operation keep the installation visible before and after
   assert.equal(calls.filter(c=>c.action==="call").length,0);
   assert.deepEqual(calls.filter(c=>c.action==="resolve").map(c=>c.app),["south"]);
   await shot("same-provider-form");
+});
+for(const width of [320,1180])test("Independent passive Find error retry retains keyboard context at "+width,async t=>{
+ const {p,panel,directory,find,pick,button,search,calls,state}=await mount(t,width);
+ let failed=true;state.hook=data=>data.action==="discover"&&failed?{syntheticReadFailure:true}:null;
+ await directory();await find();const retry=button("Try again");await retry.waitFor();
+ await retry.focus();assert.ok(await retry.evaluate(e=>e===document.activeElement));
+ failed=false;await retry.press("Enter");await pick("Verify release files").waitFor();
+ const after=await p.evaluate(()=>({tag:document.activeElement.tagName,cls:document.activeElement.className,inside:!!document.activeElement.closest('.apps-host'),visible:document.activeElement.getClientRects().length>0}));
+ assert.ok(after.tag!=="BODY"&&after.inside&&after.visible,JSON.stringify(after));
+ assert.equal(await search.inputValue(),"release");assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>d.query),["release","release"]);
+ assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
+});
+for(const width of [320,1180])test("Independent passive Find retry preserves newer search focus during a pending read at "+width,async t=>{
+ const {p,directory,find,pick,button,search,calls,state}=await mount(t,width);
+ let phase="failed",started=Promise.withResolvers(),held=Promise.withResolvers();
+ state.hook=data=>data.action==="discover"?(phase==="failed"?{syntheticReadFailure:true}:phase==="pending"?(started.resolve(),held.promise):null):null;
+ await directory();await find();const retry=button("Try again");await retry.waitFor();
+ phase="pending";
+ try{
+   await retry.press("Enter");await started.promise;
+   await search.focus();phase="ready";await search.fill("new query");await search.press("Enter");
+   await p.getByText("No matches. Try a different search.").waitFor();
+   held.resolve({items:state.rows,next:null,truncated:false});
+   await p.waitForFunction(()=>document.querySelector('.ap-search input').value==="new query");
+   assert.ok(await search.evaluate(e=>e===document.activeElement));assert.equal(await pick("Verify release files").count(),0);
+   assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>d.query),["release","release","new query"]);
+ }finally{held.resolve({items:[],next:null});}
+ assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
+});
+for(const width of [320,1180])test("Independent passive Find repeated failure restores current Retry then recovers at "+width,async t=>{
+ const {p,directory,find,pick,button,search,calls,state}=await mount(t,width);
+ let count=0;state.hook=data=>data.action==="discover"&&++count<3?{syntheticReadFailure:true}:null;
+ await directory();await find();const retry=button("Try again");await retry.waitFor();await retry.press("Enter");
+ await retry.waitFor();assert.ok(await retry.evaluate(e=>e===document.activeElement));
+ await p.keyboard.press("Enter");await pick("Verify release files").waitFor();
+ assert.ok(await p.locator('.apps-host .ap-list button:focus').count());
+ assert.equal(await search.inputValue(),"release");assert.equal(count,3);
+ assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
+});
+for(const width of [320,1180])test("Independent passive Find appended Retry preserves deliberately offscreen scroll at "+width,async t=>{
+ const {p,directory,find,pick,button,calls,state}=await mount(t,width,340);
+ let failed=true;
+ const many=Array.from({length:12},(_,i)=>({...state.rows[1],id:"method:"+(100+i),title:"Earlier reference "+i,description:"Read-only release summary ".repeat(10)}));
+ state.hook=data=>data.action==="discover"?(!data.cursor?{items:many,next:1}:failed?{syntheticReadFailure:true}:{items:[state.rows[1]],next:null}):null;
+ await directory();await find();await button("Show more").press("Enter");const retry=button("Try again");await retry.waitFor();await retry.focus();
+ const before=await retry.evaluate(e=>{const pane=e.closest('.ap-scroll');pane.scrollTop=0;const r=e.getBoundingClientRect(),b=pane.getBoundingClientRect();return {y:pane.scrollTop,top:r.top,bottom:b.bottom,focused:e===document.activeElement};});
+ assert.ok(before.focused&&before.top>=before.bottom,JSON.stringify(before));failed=false;await p.keyboard.press("Enter");await pick("Verify release files").waitFor();
+ const after=await p.evaluate(()=>({y:document.querySelector('.apps-host .ap-scroll').scrollTop,focus:document.activeElement.className}));
+ assert.ok(after.y===before.y&&after.focus.includes('ap-row'),JSON.stringify({before,after}));
+ assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
+});
+for(const width of [320,1180])test("Independent passive Find delayed appended Retry respects a newer wheel scroll at "+width,async t=>{
+ const {p,directory,find,pick,button,calls,state}=await mount(t,width,340);
+ let phase="failed",started=Promise.withResolvers(),held=Promise.withResolvers();
+ const many=Array.from({length:12},(_,i)=>({...state.rows[1],id:"method:"+(100+i),title:"Earlier reference "+i,description:"Read-only release summary ".repeat(10)}));
+ state.hook=data=>data.action==="discover"?(!data.cursor?{items:many,next:1}:phase==="failed"?{syntheticReadFailure:true}:(started.resolve(),held.promise)):null;
+ await directory();await find();await button("Show more").press("Enter");const retry=button("Try again");await retry.waitFor();
+ await retry.focus();await retry.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const before=await retry.evaluate(e=>{const pane=e.closest('.ap-scroll'),r=e.getBoundingClientRect(),b=pane.getBoundingClientRect();return {y:pane.scrollTop,top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom};});
+ assert.ok(before.y>50&&before.top>=before.paneTop&&before.bottom<=before.paneBottom,JSON.stringify(before));phase="pending";
+ try{
+   await p.keyboard.press("Enter");await started.promise;
+   const pane=p.locator('.apps-host .ap-scroll');const box=await pane.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,-10000);
+   await p.waitForFunction(()=>document.querySelector('.apps-host .ap-scroll').scrollTop===0);
+   held.resolve({items:[state.rows[1]],next:null});await pick("Verify release files").waitFor();
+   const after=await p.evaluate(()=>({y:document.querySelector('.apps-host .ap-scroll').scrollTop,focus:document.activeElement.className}));
+   assert.ok(after.y===0&&after.focus.includes('ap-row'),JSON.stringify(after));
+ }finally{held.resolve({items:[],next:null});}
+ assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
 });

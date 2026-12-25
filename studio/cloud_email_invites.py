@@ -122,7 +122,7 @@ def exchange(service,db,now,batch,request,*,handler,vector=None):
     if not invites.is_email(db,request):
         return org_arrivals.exchange(db,now,request,handler=handler,deployment=service.config.deployment,
                                      recruit_key=lambda: _key(service) if _sender() else None,
-                                     vector=vector,orientation=invites.orientation(db,now,batch,lambda:_key(service)))
+                                     vector=vector,orientation=invites.orientation(db,batch,lambda:_key(service)))
     if not store.settings(db)["staffing"] or not _sender():
         raise ValueError("Email invitations are unavailable.")
     return invites.exchange(db,now,request,batch=batch,key=_key(service),handler=handler)

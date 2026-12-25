@@ -247,7 +247,7 @@ class Board:
         elif record["uses"]:
             record["reason"] = "Checked and used by a different operator."
         elif uses:
-            record["reason"] = "Checked and used within one operator group."
+            record["reason"] = "Checked and used; independent operator evidence is unconfirmed."
         elif checks:
             record["reason"] = "Checked. No fresh use reported yet."
 
@@ -270,16 +270,7 @@ class Board:
                     records=page,counts=counts,before=page[-1]["id"] if len(eligible)>limit else 0)
         if not scope.owner:
             data["grant"] = scope.grant
-            if scope.direction:
-                # Placement already binds the active chain. Names are context,
-                # never addresses, task recipients or new contact permissions.
-                seat = scope.seat(scope.actor)
-                chart = dict(purpose=scope.direction,
-                             coordinator=scope._members[org_roster.coordinator(scope.db)]["name"])
-                if seat.parent and (lead := scope.seat(seat.parent)):
-                    chart["supervisor"] = lead.name
-                data.update(direction=scope.direction, role=scope._members[scope.actor]["role"],
-                            rank=seat.rank, organization=chart)
+            data.update(scope.organization_context())
             # Saving this appointment's brief is a distinct owner decision.
             # It never opts a worker into a shared goal or a check-in.
             from . import org_role_briefs

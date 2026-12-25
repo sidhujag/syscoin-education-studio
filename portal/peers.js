@@ -1,4 +1,4 @@
-import { $, node, showProgress, evidenceLabels, button, countLabel as count, localTimestamp as stamp } from "./ui.js";
+import { $, node, showProgress, evidenceLabels, button, operatorGroupEvidence, countLabel as count, localTimestamp as stamp } from "./ui.js";
 import { dollars } from "./learning.js";
 
 const results={pass:"Check passed",fail:"Check failed",used:"Used",rejected:"Rejected",stopped:"Stopped using"};
@@ -18,9 +18,9 @@ function record(item,library){
   if(item.review){
     line.push(count(item.review.reviews_left,"approval")+" left");
   }else if(method&&item.published!==false)line.push((item.local_checks>item.checks||item.local_uses>item.uses)?
-    count(item.local_checks,"check")+" · "+count(item.local_uses,"reuse")+" including team":
-    count(item.checks,"validator")+" · "+count(item.uses,"user"));
-  if(evidence)line.push(item.independent?"Independent":"Not independent");
+    "All member reports: "+count(item.local_checks,"check")+" · "+count(item.local_uses,"reuse"):
+    operatorGroupEvidence(item.checks,item.uses));
+  if(evidence)line.push(item.independent?"Other operator":"Operator independence unconfirmed");
   head.append(node("small","",line.filter(Boolean).join(" · ")));
   if(method&&item.state==="active"&&item.contested)head.classList.add("peer-flag");
   entry.append(head,node("p","peer-text",item.body));
@@ -43,7 +43,7 @@ function record(item,library){
   if(method){
     fact("Source",item.source);
     if(item.local_checks>item.checks||item.local_uses>item.uses)
-      fact("Independent operators",count(item.checks,"validator")+" · "+count(item.uses,"user"));
+      fact("Other operator groups",item.checks+" checked · "+item.uses+" used");
     fact("Assessment",item.reason);
     if(library&&item.state==="active"&&item.audience==="studio"&&methods[item.format]){
       entry.append(button("View evidence",()=>library((item.format==="recipe"?"method":item.format)+":"+item.id),"quiet"));
@@ -165,6 +165,7 @@ function resourceReceipts({api,owner,same,visible,clear}){
 export function peerPanel({api,owner,library}){
   const box=$("peers"),status=$("peer-status"),body=$("peer-records"),totals=$("peer-counts");
   const reload=$("peer-refresh"),older=$("peer-older"),newer=$("peer-newer");
+  const attentionControl=()=>totals.querySelector("[data-peer-attention]");
   let serial=0,goal="",pages=[],next=0,seen,expiry,attentionOnly=false;
   const same=user=>user?.role==="owner"&&user.email===seen?.email&&user.expires_at===seen.expires_at;
   const receipts=resourceReceipts({api,owner,same,clear,visible:()=>box.open&&!box.hidden&&!document.hidden});
@@ -189,13 +190,46 @@ export function peerPanel({api,owner,library}){
     if(!user||box.hidden||!box.open||document.hidden||reload.disabled)return;
     const key=++serial,before=path.at(-1);
     const current=()=>key===serial&&box.open&&!box.hidden&&!document.hidden&&same(owner());
+    const origin=document.activeElement;
+    const source=origin===reload?"refresh":origin===older?"older":origin===newer?"newer":
+      origin&&origin===attentionControl()?"attention":null;
+    const fullyVisible=control=>{const r=control.getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight;};
+    const wasVisible=!!source&&fullyVisible(origin);
+    let follow=!!source,settled=false,reveal=false,parkedScroll=0,preserveScroll=null;
+    const moved=e=>{if(e.target!==status)follow=false;};
+    function rememberPosition(){
+      settled=true;
+      reveal=wasVisible&&document.activeElement===status&&(scrollY===parkedScroll||fullyVisible(status));
+      preserveScroll=!reveal&&follow&&document.activeElement===status?scrollY:null;
+    }
+    function restoreFocus(){
+      const who=owner();
+      if(!settled||!follow||document.activeElement!==status||!box.open||box.hidden||document.hidden||
+         who?.role!=="owner"||who.email!==user.email||who.expires_at!==user.expires_at)return;
+      const control=source==="refresh"?reload:source==="older"?older:source==="newer"?newer:attentionControl();
+      const valid=control&&!control.disabled&&control.getClientRects().length;
+      const target=valid?control:reload;
+      if(target.disabled||!target.getClientRects().length)return;
+      target.focus({preventScroll:true});
+      if(reveal&&!fullyVisible(target))target.scrollIntoView({block:"nearest",behavior:"instant"});
+      // Replacing the snapshot can shift the document's automatic scroll
+      // anchor. Keep the reader's chosen position, not the newly focused row.
+      else if(preserveScroll!==null&&scrollY!==preserveScroll)scrollBy({top:preserveScroll-scrollY,behavior:"instant"});
+    }
     receipts.hide();
     seen=user;
     clearTimeout(expiry);
     expiry=setTimeout(clear,user.expires_at*1000-Date.now());
     showProgress(status,"Loading peer work…","Still loading peer work…");
+    // Keep the actual read-only keyboard launcher while records and paging
+    // controls are replaced or disabled. Other focus is never taken over.
+    if(source){status.tabIndex=-1;status.focus({preventScroll:true});}
     totals.textContent="";body.replaceChildren();
     reload.disabled=older.disabled=newer.disabled=true;
+    if(source){
+      if(wasVisible&&!fullyVisible(status))status.scrollIntoView({block:"nearest",behavior:"instant"});
+      parkedScroll=scrollY;document.addEventListener("focusin",moved);
+    }
     try{
       const data=await api("peers",null,(flagged?"&resource=attention":"")+(before?"&before="+before:""));
       if(!current())return;
@@ -204,23 +238,24 @@ export function peerPanel({api,owner,library}){
       if(!current())return;
       if(!same(auth)){clear();return;}
       if(data.available===false){
-        reset();status.textContent="Peer work will appear here once the team is formed.";return;
+        rememberPosition();reset();status.textContent="Peer work will appear here once the team is formed.";return;
       }
       if(before&&data.goal!==goal){
-        reset();status.textContent="The goal changed. Refresh to see the current work.";return;
+        rememberPosition();reset();status.textContent="The goal changed. Refresh to see the current work.";return;
       }
       if(!Array.isArray(data.records)||!Number.isSafeInteger(data.before)||data.before<0||
          data.before&&(!data.records.length||data.before!==data.records.at(-1).id||before&&data.before>=before))
         throw Error();
       const {open,active,checked,uses,attention}=data.counts;
       const cards=data.records.map(item=>record(item,data.enabled?library?.():null));
-      attentionOnly=flagged;
+      rememberPosition();attentionOnly=flagged;
       goal=data.goal;pages=path;next=data.before;
       status.textContent=(data.enabled?"":"Stopped · ")+"As of "+stamp(data.now);
       totals.textContent=[open+" open",active+" active",checked+" checked by peers",count(uses,"use")].join(" · ");
       if(attention||flagged){
         const label=attention+(attention===1?" needs":" need")+" attention";
         const toggle=button(flagged?"Show all records":label,()=>read([],!flagged),flagged?"quiet":"peer-flag");
+        toggle.dataset.peerAttention="true";
         if(flagged)totals.append(" · "+label);
         totals.append(" ",toggle);
       }
@@ -230,9 +265,11 @@ export function peerPanel({api,owner,library}){
       older.hidden=!next;newer.hidden=!pages.length;
     }catch{
       if(!current())return;
-      reset();status.textContent="Couldn’t load peer work. Refresh to try again.";
+      rememberPosition();reset();status.textContent="Couldn’t load peer work. Refresh to try again.";
     }finally{
+      if(source)document.removeEventListener("focusin",moved);
       if(current())reload.disabled=older.disabled=newer.disabled=false;
+      restoreFocus();
     }
   }
   box.ontoggle=()=>box.open?read([]):reset();

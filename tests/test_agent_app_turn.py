@@ -396,6 +396,65 @@ class AppTurn(TestCase):
         self.assertEqual(len(self.f.calls), 1)
         self.check_delivery(6, 1, 1)
 
+    def test_targeted_discovery_keeps_later_usable_match_after_private_only_first_page(self):
+        # A private-only operation may be discoverable but cannot supply an
+        # owner's answer. Do not replace a still-paginated exact search with
+        # an unrelated directory (whose four-page budget cannot reach Forge).
+        settings = json.loads(self.f.config.read_text())
+        forge = settings["installations"][0]
+        private = [dict(forge, id=f"private{i:02}", name=f"Private build checker {i}",
+                        access={self.f.access: dict(invoke=["build_status"])}) for i in range(12)]
+        unrelated = [dict(forge, id=f"manual{i:02}", name=f"Documentation {i}",
+                          access={self.f.access: dict(invoke=["read_manual"], present=["read_manual"])})
+                     for i in range(36)]
+        self.f.config.write_text(json.dumps(dict(installations=[*private, *unrelated, forge])))
+        for item in (*private, *unrelated):
+            profile = self.f.client.catalog(item["id"])["items"][0]
+            self.assertEqual(profile["id"], item["id"])
+            self.f.client.preferences(profile, enabled=True)
+        event = self.ask()
+        messages = agent_arrival.call(self.agent, "poll", {}, self.f.exchange)["result"]["messages"]
+        question = next(m for m in messages if m["id"] == event)
+        client = agent_apps.Client(self.agent, self.f.exchange, owner_dm=question)
+        app_mcp.discovery.reset_mock()
+        first = client.discover("build_status", kinds=["operation", "app"])
+        self.assertEqual(len(first["items"]), 12)
+        self.assertTrue(all(r["kind"] == "operation" and not r["usable"] for r in first["items"]))
+        self.assertIsNotNone(first["next"])
+        second = client.discover("build_status", kinds=["operation", "app"], cursor=first["next"])
+        self.assertTrue(any(r.get("usable") and r["app"] == "forge" for r in second["items"]))
+        cursor = 0
+        for _ in range(4):
+            page = client.catalog(filter="enabled", cursor=cursor)
+            self.assertFalse(any(r["id"] == "forge" for r in page["items"]))
+            cursor = page["next"]
+        self.assertIsNotNone(cursor)
+        app_mcp.discovery.assert_not_called()
+        self.assertFalse(self.f.calls)
+        self.f.sent.clear()
+        self.inputs = [("apps", "build_status"), ("more", ""), ("inspect:build_status", ""),
+                       ("call", '{"build":"735"}'), ("answer", "The check passed.")]
+        self.ready(2)
+        self.assertEqual(self.actions(), ["discover"])
+        self.assertEqual(self.prompts[-1]["choices"], {})
+        self.assertTrue(self.prompts[-1]["more"])
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.actions(), ["discover", "discover"])
+        self.assertFalse(self.f.calls)
+        self.ready(1)
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.answers(), ["The check passed."])
+        self.assertEqual(self.f.calls, [("build_status", self.tool["version"], {"build": "735"})])
+
+    def test_empty_exhausted_targeted_search_still_offers_the_enabled_directory(self):
+        self.ask("Do you have an app for quartzunlistedfixture?")
+        self.inputs = [("apps", "quartzunlistedfixture"), ("answer", "I couldn't find that app.")]
+        self.ready(1)
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.actions(), ["discover", "catalog"])
+        self.assertEqual(self.answers(), ["I couldn't find that app."])
+        self.assertFalse(self.f.calls)
+
     def test_lost_service_result_reopens_exact_receipt_and_lost_delivery_does_not_repeat_it(self):
         self.start()
         self.ready(3)

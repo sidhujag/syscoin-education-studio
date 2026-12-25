@@ -1,9 +1,8 @@
-import { $, node, text, citation, showProgress, evidenceLabels, button, line, pathIcon } from "./ui.js";
+import { $, node, text, citation, showProgress, evidenceLabels, button, line, pathIcon, calendarDate } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
-const date=(t,guide)=>t?new Date(t*1000).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric",timeZone:guide?"UTC":undefined}):"";
 
 const icons={
   check:"m5 12 4 4 10-10",question:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4 2.8c-.9.4-1 1-1 2.2m0 3h.01",
@@ -44,7 +43,7 @@ function badge(item){
 }
 function facts(item){
   const official=item.scope==="Public guide";
-  const box=node("span","kb-meta",line(item.byline,date(item.timestamp,official)));
+  const box=node("span","kb-meta",line(item.byline,calendarDate(item.timestamp,official)));
   if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
   return box;
 }
@@ -52,13 +51,13 @@ function evidence(item){
   const panel=node("section","kb-evidence");
   panel.append(node("h4","","Evidence"));
   if(item.published)panel.append(node("p","kb-meta","Release tests passed. The coordinator approved this revision."));
-  const tally=(name,a,b)=>{
+  const tally=(name,summary)=>{
     const row=node("div","kb-tally");
-    row.append(node("span","",name),node("strong","",a+" check"+(a===1?"":"s")+" · "+b+" reuse"+(b===1?"":"s")));
+    row.append(node("span","",name),node("strong","",summary));
     panel.append(row);
   };
-  tally("Other operators",item.checks,item.uses);
-  if(item.local_checks||item.local_uses)tally("Same or unverified operator",item.local_checks,item.local_uses);
+  tally("Other operator groups",item.checks+" checked · "+item.uses+" used");
+  if(item.local_checks||item.local_uses)tally("Same or unverified operator (members)",item.local_checks+" check"+(item.local_checks===1?"":"s")+" · "+item.local_uses+" reuse"+(item.local_uses===1?"":"s"));
   if(!item.evidence.length){
     panel.append(node("p","kb-meta","No public reports for this revision."));
   }
@@ -88,6 +87,37 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor;
+  let sourceFocus;
+  function sourcePosition(){
+    const link=document.activeElement;
+    if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
+    const r=link.getBoundingClientRect(),bounds=detail.getBoundingClientRect();
+    return {link,width:innerWidth,height:innerHeight,top:Math.max(bounds.top,0),bottom:Math.min(bounds.bottom,innerHeight),
+      start:r.top,end:r.bottom};
+  }
+  function rememberSourceFocus(){sourceFocus=sourcePosition();}
+  detail.addEventListener("focusin",rememberSourceFocus);
+  detail.addEventListener("focusout",()=>{sourceFocus=null;});
+  detail.addEventListener("scroll",()=>{
+    // A resize can fire a scroll through browser anchoring. Do not replace
+    // the previous viewport's visibility with that intermediate geometry.
+    if(!sourceFocus||sourceFocus.width===innerWidth&&sourceFocus.height===innerHeight)rememberSourceFocus();
+  },{passive:true});
+  window.addEventListener("resize",()=>{
+    const previous=sourceFocus,current=sourcePosition();
+    if(previous&&current&&previous.link===current.link&&
+       (previous.width!==current.width||previous.height!==current.height)&&
+       previous.start>=previous.top&&previous.end<=previous.bottom){
+      // Reveal the same, formerly wholly visible source within this reader,
+      // never the page/draft behind the modal or a deliberately clipped link.
+      const {start,end,top,bottom}=current;
+      if(end-start<=bottom-top){
+        const delta=start<top?Math.floor(start-top):end>bottom?Math.ceil(end-bottom):0;
+        if(delta)detail.scrollTop+=delta;
+      }else if(end<=top||start>=bottom)detail.scrollTop+=Math.floor(start-top);
+    }
+    rememberSourceFocus();
+  });
   function summary(size,flagged){
     total=Math.max(0,size);
     disputes=Math.min(total,Math.max(0,flagged));
@@ -143,6 +173,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     activeRow=null;
   }
   function resetDetail(){
+    sourceFocus=null;
     resetInline();pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
     list.querySelector("[aria-current]")?.removeAttribute("aria-current");
@@ -201,7 +232,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const reference=item=>item.citation||line(item.key,item.title,revision(item)).replaceAll("@","＠");
   function source(item){
     const box=node("div","kb-source");
-    if(item.source)box.append(citation(item.source,"Open source")||node("span","","Source · "+item.source));
+    if(item.source)box.append(item.scope==="Field report"?node("span","","Topic · "+item.source):
+      citation(item.source,"Open source")||node("span","","Source · "+item.source));
     if(item.checked)box.append(node("span","kb-meta","Checked "+item.checked));
     return box;
   }
@@ -321,7 +353,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       control.prepend(icon(symbol));row.append(control);
     }
     if(item.status!=="reference")action("Evidence","down","evidence");
-    action(item.task_key||item.source?"Source":"Details","source","source");
+    action(item.scope==="Field report"?(item.source?"Topic":"Details"):
+      item.task_key||item.source?"Source":"Details","source","source");
     action(session?"Cite":"Copy","cite",session?"cite":"copy");
     return entry;
   }

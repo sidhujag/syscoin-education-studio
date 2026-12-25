@@ -269,6 +269,7 @@ def serve(argv, interval, stop, *, mail_policy=None):
     """Keep the timed poll independent of push traffic, even when a socket is unavailable."""
     inbox = Inbox(mail_policy=mail_policy)
     due = 0
+    started = unavailable = False
     try:
         args, _, _, host = agent_worker.configuration(argv)
     except (ValueError, OSError):
@@ -280,10 +281,22 @@ def serve(argv, interval, stop, *, mail_policy=None):
     with agent_stream.Connections(inbox.wake, **options) as inbox.links:
         while not stop.is_set():
             if time.monotonic() >= due:
-                if agent_worker.main(argv, online=inbox, mail_policy=mail_policy) == 2:
+                result=agent_worker.main(argv,online=inbox,mail_policy=mail_policy,retry_deployment=started)
+                if result==2:
                     return 2
-                due = time.monotonic() + interval
+                due=time.monotonic()+interval
+                unavailable=result==agent_worker._RETRY_DEPLOYMENT
+                if unavailable:
+                    # Keep the signed connection manager alive. A failed
+                    # personal-store sweep isn't a successful heartbeat.
+                    continue
+                started=True
             else:
+                if unavailable:
+                    # Coalesce hints until the next ordinary recovery sweep,
+                    # rather than spinning on a set event against an outage.
+                    stop.wait(max(0,due-time.monotonic()))
+                    continue
                 if not inbox.event.wait(min(1, due - time.monotonic())):
                     continue
                 if stop.is_set():

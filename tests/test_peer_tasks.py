@@ -55,6 +55,20 @@ class Tasks(TestCase):
         actor = client.sync()["actor"]
         return next(c for c in self.view(client)["commitments"] if c["member"]==actor)
 
+    def test_unattributed_cross_team_reports_are_not_claimed_as_one_operator(self):
+        ref=self.post(self.dan,recipe(self.key))
+        check=evidence(ref,"pass","unattributed check")
+        self.post(self.bob,check)
+        self.post(self.bob,evidence(ref,"used","unattributed fresh use",validation=check["receipt"]))
+        page=self.dan.sync()
+        record=records(page)[ref]
+        self.assertEqual((record["checks"],record["uses"],record["local_checks"],record["local_uses"]),(0,0,1,1))
+        self.assertTrue(record["recommended"])
+        self.assertEqual(record["reason"],"Checked and used; independent operator evidence is unconfirmed.")
+        with self.p.db() as db:
+            view=org_peer_access.Scope(db,self.p.now,page["actor"])
+            self.assertEqual(view.seat(page["actor"]).operator,"unattributed")
+
     def test_creator_questions_and_voluntary_assignment_are_distinct_from_paid_work(self):
         def baseline():
             with self.p.db() as db:

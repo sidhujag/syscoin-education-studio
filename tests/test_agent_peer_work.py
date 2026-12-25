@@ -1,5 +1,6 @@
 """Operator agreements and cold worker recovery over the real signed board."""
 import json
+import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
@@ -29,9 +30,10 @@ class Interrupted(BaseException):
 
 
 class Workers(TestCase):
-    def start(self, *, third=False, one_operator=False):
-        for target in ("socket.socket.connect", "socket.getaddrinfo"):
-            self.enterContext(patch(target, side_effect=AssertionError("Stay offline.")))
+    def start(self, *, third=False, one_operator=False, postgres=False):
+        if not postgres:
+            for target in ("socket.socket.connect", "socket.getaddrinfo"):
+                self.enterContext(patch(target, side_effect=AssertionError("Stay offline.")))
         if third:
             self.enterContext(patch.object(PeerWorkspace, "names", PeerWorkspace.names + ("Kira Sun",)))
             self.enterContext(patch.object(PeerWorkspace, "actors", PeerWorkspace.actors + ("alternate",)))
@@ -41,7 +43,7 @@ class Workers(TestCase):
                 return team.fleet(0).slot(team.actors[index])
             self.enterContext(patch.object(PeerWorkspace, "_slot", sibling))
         self.shared = one_operator
-        self.team = self.enterContext(peer_workspace(postgres=False))
+        self.team = self.enterContext(peer_workspace(postgres=postgres))
         self.packets = []
         self.presence = []
         self.hosted = pilot._hosted(self.team)
@@ -273,6 +275,135 @@ class Recovery(Workers):
 
 @skipUnless(agent_wasm.engine_path(), "Requires the tools extra.")
 class Collaboration(Workers):
+    def _tested_own_method(self, *, postgres, cases=None):
+        self.start(postgres=postgres)
+        cases=cases or [diagnostic("offlineCase")]
+        self.approve(0,"offline-own",cases,examples=TRAIN,batches=len(cases)+1)
+        self.assertEqual([self.tick(0),self.tick(0)],["ready","ready"])
+        before=self.report(0,"offline-own")
+        self.assertEqual(kinds(before),["model","create"])
+        self.assertEqual((before["passed"],before["model_calls"],before["tool_calls"]),(0,1,1))
+        self.assertFalse(self.published())
+        return self.team.reopen(0)
+
+    def _offline_own(self, *, postgres):
+        self._tested_own_method(postgres=postgres)
+        attempts=[]
+        def offline(packet):
+            if packet["action"]!="presence":
+                attempts.append(packet["data"]["action"])
+            raise TimeoutError("No Studio connection.")
+        with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as sandbox:
+            self.assertEqual(self.tick(0,offline),"ready")
+            mid=self.report(0,"offline-own")
+            self.assertEqual(mid["answers"],{"0":"offlineCase"})
+            self.assertEqual((mid["model_calls"],mid["tool_calls"],sandbox.call_count),(1,2,1))
+            self.assertFalse(attempts)
+            # The local result is durable. A new outbound publication still
+            # needs the exact current board grant, even during another poll.
+            self.assertEqual(self.tick(0,offline),"check slot")
+            self.assertEqual(self.report(0,"offline-own")["answers"],mid["answers"])
+            self.assertEqual(attempts,["sync"])
+            final=self.finish(0,"offline-own")
+            self.assertEqual(kinds(final),["model","create","own"])
+            self.assertGreater(final["posted"],0)
+            self.assertEqual(sandbox.call_count,1)
+        self.assertEqual([r["kind"] for r in self.published()],["opportunity","contribution"])
+        self.assertEqual(self.report(0,"offline-own"),final)
+        self.assertEqual(self.tick(0),"idle")
+        self.assertEqual(self.authority(),self.grants)
+        self.assertEqual(pilot._hosted(self.team),self.hosted)
+        pilot._reconcile(self.team,0,final["attempts"])
+
+    def test_own_tested_method_continues_offline_then_shares_once(self):
+        self._offline_own(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_own_tested_method_continues_offline_then_shares_once_postgres(self):
+        self._offline_own(postgres=True)
+
+    def _remaining_offline_cases(self, *, postgres):
+        names=("firstCase","offlineCase","thirdCase")
+        self._tested_own_method(postgres=postgres,cases=[diagnostic(n) for n in names])
+        def offline(packet):
+            if packet["action"]!="presence":
+                self.fail("An already-authorized private case needs no board request.")
+            raise TimeoutError("No Studio connection.")
+        before=len(self.packets)
+        with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as sandbox:
+            self.assertEqual([self.tick(0),self.tick(0,offline),self.tick(0)],["ready"]*3)
+            mid=self.report(0,"offline-own")
+            self.assertEqual(mid["answers"],{str(i):name for i,name in enumerate(names)})
+            self.assertEqual((mid["model_calls"],mid["tool_calls"],sandbox.call_count),(1,4,3))
+            self.assertEqual(len(self.packets),before)
+            final=self.finish(0,"offline-own")
+            self.assertEqual(kinds(final),["model","create","own","own","own"])
+            self.assertEqual(sandbox.call_count,3)
+            self.assertGreater(final["posted"],0)
+        self.assertEqual([r["kind"] for r in self.published()],["opportunity","contribution"])
+        self.assertEqual(self.tick(0),"idle")
+        pilot._reconcile(self.team,0,final["attempts"])
+
+    def test_remaining_private_cases_precede_optional_publication(self):
+        self._remaining_offline_cases(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_remaining_private_cases_precede_optional_publication_postgres(self):
+        self._remaining_offline_cases(postgres=True)
+
+    def test_later_private_case_failure_does_not_publish_a_disproved_method(self):
+        cases=[diagnostic("firstCase"),dict(diagnostic("secondCase"),output="Different result")]
+        self._tested_own_method(postgres=False,cases=cases)
+        result=self.finish(0,"offline-own")
+        self.assertEqual(kinds(result),["model","create","own","own"])
+        self.assertEqual(result["answers"],{"0":"firstCase"})
+        self.assertFalse(result["attempts"][-1]["ok"])
+        self.assertEqual((result["model_calls"],result["tool_calls"],result["posted"]),(1,3,0))
+        self.assertFalse(self.published())
+
+    def _offline_own_rollback(self, *, postgres):
+        author=self._tested_own_method(postgres=postgres)
+        with author.store() as db:
+            method,=agent_tools.discover(db,author.actor)
+        author.rollback_tool(method["id"],method["version"],reason="Wrong source.")
+        def unavailable(packet):
+            if packet["action"]=="presence":
+                raise TimeoutError("No Studio connection.")
+            self.fail("A rolled-back private method needs no board request.")
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("Revoked method cannot run.")) as sandbox:
+            self.assertEqual(self.tick(0,unavailable),"check slot")
+            sandbox.assert_not_called()
+        result=self.report(0,"offline-own")
+        self.assertEqual((kinds(result),result["passed"],result["tool_calls"]),(["model","create"],0,1))
+        self.assertFalse(self.published())
+
+    def test_offline_own_method_rollback_still_blocks_execution(self):
+        self._offline_own_rollback(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_offline_own_method_rollback_still_blocks_execution_postgres(self):
+        self._offline_own_rollback(postgres=True)
+
+    def _local_own_after_shared_pause(self, *, postgres):
+        self._tested_own_method(postgres=postgres)
+        self.team.share(False)
+        self.assertEqual(self.tick(0),"ready")
+        result=self.report(0,"offline-own")
+        self.assertEqual(result["answers"],{"0":"offlineCase"})
+        self.assertEqual((result["model_calls"],result["tool_calls"]),(1,2))
+        self.assertEqual(self.tick(0),"check slot")
+        self.team.share(True)
+        self.assertEqual(self.tick(0),"check slot")
+        self.assertFalse(self.published())  # A new grant cannot renew the original sharing approval.
+        self.assertEqual(self.report(0,"offline-own"),result)
+
+    def test_shared_pause_does_not_revoke_private_work_or_renew_publication(self):
+        self._local_own_after_shared_pause(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_shared_pause_does_not_revoke_private_work_or_renew_publication_postgres(self):
+        self._local_own_after_shared_pause(postgres=True)
+
     def test_cold_peer_waits_for_help_with_private_operator_data(self):
         self.start()
         author, reader = self.team.agents

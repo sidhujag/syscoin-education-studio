@@ -1,10 +1,10 @@
 """Current Studio references for a placed independent member. No tool or artifact access."""
-from heapq import nlargest
+from heapq import heappush, heappushpop
 from itertools import islice, zip_longest
 import re
 import unicodedata
 
-from . import org_agent_history, org_arrivals, org_delivery, org_guides
+from . import client_terms, org_agent_history, org_arrivals, org_delivery, org_guides
 from . import org_knowledge as knowledge, org_meet_history, org_meet_memory
 from . import org_peer_dialogue, org_peer_resources as resources, org_peers, org_store as store
 from .agent_history import PURPOSE
@@ -146,33 +146,166 @@ def matching_guides(db, now, actor, scope, grants, query, limit, vector):
                                  project=lambda rows: _guides(scope, rows))
 
 
-def _notes(db, actor, query, vector, limit):
-    sector = store.member(db, actor)["sector"]
+def _search_field(text):
+    # The renderer's omitted-link label is not authored searchable content.
+    # A separator also prevents concepts on opposite sides of a redaction
+    # from joining into a new phrase that was never present in the source.
+    def link(match):
+        public = _public(match)
+        return "\0" if public == "[link omitted]" else public
+    return _LINK.sub(link, text)
 
-    def search(ids=None):
-        return knowledge.search(db, query, only_scope="shared", member_id=actor, sector=sector,
-                                limit=knowledge.MAX_RESULTS, vector=vector, ids=ids, rank_titles=True)
 
-    rows = search()
-    for row in rows:
-        if item := _item(row, _NOTE):
-            yield item
-    if len(rows) < knowledge.MAX_RESULTS:
+def _projected_terms(text, *, index=False):
+    for part in text.split("\0"):
+        yield from knowledge._terms(part, index=index)
+
+
+def _query_words(terms):
+    # Every indexed concept has at least one literal word from the authored
+    # field: its normalized word, or the first word of one of its aliases.
+    # Include concepts that can contribute a related-concept weight as well.
+    concepts = terms | {term for term, related in knowledge._RELATED.items()
+                        if terms.intersection(related)}
+    # Ordinary terms are already normalized by the tokenizer. Don't fold
+    # them a second time: compatibility decomposition can introduce a new
+    # uppercase token (℉ -> F) *after* casefolding the original field.
+    words = set(concepts)
+    words.update(phrase[0] for phrase, term in client_terms._ALIASES.items() if term in concepts)
+    return words
+
+
+def _visible_score(fields, terms, words):
+    """Equivalent to summing _weights for queried terms, without indexing unused terms."""
+    missing, related, score = set(terms), set(), 0
+    for field, weight in zip(fields, (12, 8, 4)):
+        if not missing:
+            break
+        normalized = client_terms._normalized(field)
+        # This is an overinclusive literal test on the screened projection,
+        # not term-index membership. Token/alias matching still decides score.
+        if not any(word in normalized for word in words):
+            continue
+        for term in _projected_terms(field, index=True):
+            if term in missing:
+                missing.remove(term)
+                score += weight
+                if not missing:
+                    return score
+            related.update(knowledge._RELATED.get(term, ()))
+    return score + 2 * len(missing.intersection(related))
+
+
+def _notes(db, actor, query, vector, limit, *, ids=None):
+    # The private owner's term index contains original (possibly omitted)
+    # links. Even using it only for ordering lets hidden words change which
+    # public record appears first. Rank the screened projection instead.
+    scope, args = public_notes(db, actor=actor)
+    active = f"n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND {scope}"
+    if ids is not None:
+        active += " AND n.id IN (SELECT value FROM json_each(?))"
+        args = (*args, encode(ids))
+    columns = ",".join("n." + key for key in _NOTE)
+    rows = db.execute(f"SELECT {columns} FROM org_notes n WHERE {active} ORDER BY n.created_at DESC,n.id DESC", args)
+    if not query.strip():
+        # Browsing does not require a ranking pass or an embedding lookup.
+        for row in rows:
+            if item := _item(row, _NOTE):
+                yield item
         return
-    # The first shortlist can consist entirely of ineligible text. Only on
-    # exhausting it, rank the remaining shared IDs under the same search rules.
-    seen = {r["id"] for r in rows}
-    remaining = (key for key, in db.execute("""SELECT id FROM org_notes WHERE shared=1
-        AND withdrawn_at IS NULL AND superseded_by IS NULL""") if key not in seen)
-    topic = title_key(query)
 
-    def extra():
-        while batch := list(islice(remaining, knowledge.MAX_RESULTS)):
-            for row in search(batch):
-                if item := _item(row, _NOTE):
-                    yield bool(topic and title_key(item["title"]) == topic), row["score"], row["created_at"], row["id"], item
-    for entry in nlargest(limit + 1, extra()):
-        yield entry[-1]
+    topic = title_key(query[:knowledge.MAX_QUERY])
+    terms = set(islice(dict.fromkeys(knowledge._terms(query[:knowledge.MAX_QUERY])), knowledge.MAX_TERMS))
+    if len(terms) > 1:
+        terms.discard("Syscoin")
+    words = _query_words(terms)
+    count = limit + 1
+    by_title, by_score = [], []
+    hybrid = False
+
+    def keep(heap, entry):
+        if len(heap) < count:
+            heappush(heap, entry)
+        else:
+            heappushpop(heap, entry)
+
+    def ranks(row, exact, score, semantic=None):
+        if score or semantic:
+            score += 2 if row["kind"] == "core" else int(row["kind"] == "lesson")
+        if semantic:
+            score += round(26 * semantic[0])
+        created, ident = row["created_at"], row["id"]
+        return (exact, score, created, ident), (score, created, ident, exact)
+
+    def retain(item, exact, score, semantic=None):
+        title_rank, score_rank = ranks(item, exact, score, semantic)
+        keep(by_title, (*title_rank, item))
+        if vector:
+            keep(by_score, (*score_rank, item))
+
+    def improves(heap, rank):
+        return len(heap) < count or rank > heap[0][:-1]
+
+    from . import org_semantic
+    by_ids = "n.id IN (SELECT value FROM json_each(?))"
+    while batch := list(islice(rows, knowledge.MAX_RESULTS)):
+        projected = [(row, [_search_field(row[k]) for k in ("title", "body", "source")])
+                     for row in batch]
+        # A threshold check is only a prefilter, never a semantic ranking.
+        # A redacted title/body is already ineligible for its original vector.
+        # Enumerate *all* possible hits, then do the same full public screen
+        # before the original exact ranking. Hidden vectors cannot exhaust a
+        # shortlist, and a failed prefilter cannot lose an eligible match.
+        possible = set()
+        if vector:
+            meaning_ids = [row["id"] for row, fields in projected
+                           if fields[:2] == [row["title"], row["body"]]]
+            if meaning_ids:
+                candidates = org_semantic.possible_notes(db, by_ids, (encode(meaning_ids),), vector, by_refs=True)
+                possible = set(meaning_ids) if candidates is None else candidates
+        eligible = []
+        for row, fields in projected:
+            # A title with an omitted link has a gap, not a new exact name.
+            exact = bool(topic and "\0" not in fields[0] and title_key(fields[0]) == topic)
+            score = _visible_score(fields, terms, words)
+            meaning = row["id"] in possible
+            if not (exact or score or meaning):
+                continue
+            if not meaning:
+                title_rank, score_rank = ranks(row, exact, score)
+                # Cutoffs are established only by screened public cards. A
+                # lexical-only candidate below both cutoffs cannot affect any
+                # result, regardless of whether its remaining text is safe.
+                if not improves(by_title, title_rank) and not (vector and improves(by_score, score_rank)):
+                    continue
+            if not (item := _item(row, _NOTE)):
+                continue
+            if meaning and all(item[k] == row[k] for k in ("title", "body")):
+                eligible.append((item, exact, score))
+            elif exact or score:
+                retain(item, exact, score)
+        if eligible:
+            # A 2,500-character note advances at least 190 characters per
+            # embedding window, plus its title. Reserve up to twenty windows
+            # per eligible note so dense high matches cannot displace another
+            # eligible document before the global public rank is calculated.
+            similar = org_semantic.notes(db, by_ids, (encode([item["id"] for item, _, _ in eligible]),),
+                                         vector, len(eligible) * 2, by_refs=True)
+            hybrid |= bool(similar)
+            for item, exact, score in eligible:
+                semantic = similar.get(item["id"])
+                if exact or score or semantic:
+                    retain(item, exact, score, semantic)
+    if not hybrid:
+        yield from (entry[-1] for entry in sorted(by_title, reverse=True))
+        return
+    # Preserve the ordinary hybrid contract: the best exact title is first,
+    # with all remaining hits ranked by visible concept/semantic score.
+    ordered = [entry[-1] for entry in sorted(by_score, reverse=True)]
+    if by_title and (best := max(by_title))[0]:
+        exact = best[-1]
+        ordered = [exact] + [item for item in ordered if item["id"] != exact["id"]]
+    yield from ordered[:count]
 
 
 def _board(scope, grants, query, *, reference=None, author=None):

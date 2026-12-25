@@ -59,23 +59,79 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     rememberApp(app);
     panel.open(app,launcher);
   }
+  // A focused shortcut may still exist while the reader deliberately
+  // scrolls away from it. Only follow focus that was on screen before a
+  // catalog refresh, including within a horizontally clipped phone nav.
+  function pinPlacement(pin){
+    if(!pin||!pin.getClientRects().length)return null;
+    const rect=pin.getBoundingClientRect();
+    let {left,right,top,bottom}=rect;
+    const vp=window.visualViewport;
+    left=Math.max(left,vp?.offsetLeft||0);
+    right=Math.min(right,vp?vp.offsetLeft+vp.width:innerWidth);
+    top=Math.max(top,vp?.offsetTop||0);
+    bottom=Math.min(bottom,vp?vp.offsetTop+vp.height:innerHeight);
+    for(let parent=pin.parentElement;parent;parent=parent.parentElement){
+      if(!parent.getClientRects().length)continue; // e.g. display:contents
+      const style=getComputedStyle(parent),box=parent.getBoundingClientRect();
+      if(style.overflowX!=="visible"){
+        left=Math.max(left,box.left+parent.clientLeft);
+        right=Math.min(right,box.left+parent.clientLeft+parent.clientWidth);
+      }
+      if(style.overflowY!=="visible"){
+        top=Math.max(top,box.top+parent.clientTop);
+        bottom=Math.min(bottom,box.top+parent.clientTop+parent.clientHeight);
+      }
+    }
+    return {rect,visible:left<right&&top<bottom,
+      full:left<=rect.left+.5&&right>=rect.right-.5&&top<=rect.top+.5&&bottom>=rect.bottom-.5};
+  }
   function pins(items){
     if(!alive())return;
     const key=JSON.stringify(items);
     if(key===titleKey)return;
     titleKey=key;
     const seen=new Set(),shortcuts=[];
+    const previous=new Map([...nav.querySelectorAll(".apps-pin")].map(b=>[b.dataset.app,b]));
+    const focused=nav.contains(document.activeElement)&&document.activeElement.closest(".apps-pin");
+    const prior=pinPlacement(focused);
     for(const app of items){
-      if(seen.has(app.id))continue;
-      seen.add(app.id);
-      const b=button("",()=>launch(app,b),"apps-pin");
+      const id=String(app.id);
+      if(seen.has(id))continue;
+      seen.add(id);
+      const b=previous.get(id)||button("",null,"apps-pin");
+      b.dataset.app=id;
+      // Keep the same button (also the return target of an open panel),
+      // but never keep an outdated catalog item in its click handler.
+      b.onclick=()=>launch(app,b);
       const duplicate=items.some(a=>a.id!==app.id&&a.name===app.name);
       const title=duplicate?app.name+" · "+app.id:app.name;
-      b.append(glyph("pin"),node("span","",title));b.title=app.name+" · "+appSource(app);
+      if(!b.firstChild)b.append(glyph("pin"),node("span","",title));
+      else if(b.lastElementChild.textContent!==title)b.lastElementChild.textContent=title;
+      b.title=app.name+" · "+appSource(app);
       shortcuts.push(b);
     }
-    for(const pin of nav.querySelectorAll(".apps-pin"))pin.remove();
-    nav.append(...shortcuts);
+    for(const [id,pin] of previous)if(!seen.has(id))pin.remove();
+    let before=directory.nextElementSibling;
+    for(const pin of shortcuts){
+      if(pin!==before)nav.insertBefore(pin,before);
+      before=pin.nextElementSibling;
+    }
+    if(focused){
+      const next=focused.isConnected?focused:directory;
+      if(next.getClientRects().length){
+        if(document.activeElement!==next)next.focus({preventScroll:true});
+        if(prior?.visible){
+          const now=pinPlacement(next);
+          const displaced=now&&["left","right","top","bottom"].some(edge=>
+            Math.abs(prior.rect[edge]-now.rect[edge])>.5);
+          // A reader may intentionally leave even a sliver of the focused
+          // shortcut in view. Unrelated refreshes must not realign it.
+          if(now&&!now.full&&(next!==focused||prior.full||displaced))
+            next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        }
+      }
+    }
   }
   function placeNav(){
     if(!alive())return;
@@ -185,10 +241,30 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     }
     if(!picker)return;
     const box=picker.plus.getBoundingClientRect();
-    const bottom=Math.min(box.top-6,vp?vp.offsetTop+vp.height-8:innerHeight-8);
-    menu.style.left=Math.max(8,Math.min(innerWidth-menu.offsetWidth-8,box.left-6))+"px";
-    menu.style.bottom=(innerHeight-bottom)+"px";
-    menu.style.maxHeight=Math.max(120,bottom-(vp?.offsetTop||0)-8)+"px";
+    const top=(vp?.offsetTop||0)+8,bottom=(vp?vp.offsetTop+vp.height:innerHeight)-8;
+    const left=(vp?.offsetLeft||0)+8,right=(vp?vp.offsetLeft+vp.width:innerWidth)-8;
+    menu.style.maxWidth=Math.max(0,right-left)+"px";
+    menu.style.left=Math.max(left,Math.min(right-menu.offsetWidth,box.left-6))+"px";
+    const above=Math.min(bottom,box.top-6),below=Math.max(top,box.bottom+6);
+    // Prefer above the composer, but use the other side or the visible
+    // viewport itself if the keyboard or a pan leaves too little room.
+    if(above-top>=120&&above-top>=bottom-below){
+      menu.style.top="auto";menu.style.bottom=(innerHeight-above)+"px";
+      menu.style.maxHeight=(above-top)+"px";
+    }else{
+      const start=bottom-below>=120?below:top;
+      menu.style.top=start+"px";menu.style.bottom="auto";
+      menu.style.maxHeight=Math.max(0,bottom-start)+"px";
+    }
+    // The focused input can be clipped after a keyboard/zoom pan even
+    // when the picker itself fits. Reveal it by scrolling only the menu,
+    // without refocusing or moving the conversation underneath.
+    if(menu.open&&field!==menu&&menu.contains(field)&&field.getClientRects().length){
+      const r=field.getBoundingClientRect(),bounds=menu.getBoundingClientRect();
+      const top=bounds.top+menu.clientTop,bottom=top+menu.clientHeight;
+      if(r.top<top&&r.bottom<=bottom)menu.scrollTop+=Math.floor(r.top-top);
+      else if(r.bottom>bottom&&r.top>=top)menu.scrollTop+=Math.ceil(r.bottom-bottom);
+    }
   }
   menu.oncancel=e=>{e.preventDefault();dismiss();};
   menu.onclick=e=>{

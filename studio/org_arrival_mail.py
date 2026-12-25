@@ -52,19 +52,40 @@ def _leave(db, now, applicant):
     return {"state": "left"}
 
 
-def _contact_roster(db):
-    """Same current signed directory facts, without private workload data."""
+def _contact_roster(db, who=None):
+    """Current signed directory facts; narrow an ordinary actor read before projection."""
     from . import org_founder
+    head=org_roster.coordinator(db)
+    where=""
+    args=()
+    if who is not None:
+        # The common view can only select the actor, their manager/root,
+        # siblings, and (for a manager) direct reports and sector leads.
+        # Probe indexed member IDs and parent edges instead of reading all
+        # current or historical seats for a single staff member's directory.
+        parents=[who["parent_id"]] if who["parent_id"] else []
+        if who["rank"]!="staff":
+            parents.extend((head,who["id"]))
+        where=""" AND m.id IN (SELECT value FROM json_each(?)
+            UNION SELECT id FROM org_members WHERE active=1
+              AND parent_id IN (SELECT value FROM json_each(?)))"""
+        args=(store.compact([who["id"],who["parent_id"],head]),store.compact(parents))
     roster={r["id"]:dict(r) for r in db.execute("""SELECT m.id,m.name,m.role,m.rank,m.sector,m.parent_id,
         EXISTS(SELECT 1 FROM org_minds b WHERE b.id=m.id) AS mind
-        FROM org_members m WHERE m.active ORDER BY m.rowid""")}
-    readers={r[0] for r in db.execute("SELECT member_id FROM org_reading")}
+        FROM org_members m WHERE m.active=1"""+where+" ORDER BY m.rowid",args)}
+    # A full snapshot is still needed for comparing old/new directory
+    # visibility inside an organizational edit, including retiring readers.
+    narrowed=" IN (SELECT value FROM json_each(?))" if who is not None else ""
+    args=(store.compact(list(roster)),) if narrowed else ()
+    readers={r[0] for r in db.execute("SELECT member_id FROM org_reading"+
+        (" WHERE member_id"+narrowed if narrowed else ""),args)}
     siblings=set()
     if org_founder.independent(db):
         siblings={r[0] for r in db.execute("""SELECT DISTINCT a.member FROM org_arrivals a
             JOIN org_assembly b ON b.batch=a.batch AND b.state='active'
-            WHERE a.state='placed' AND a.sponsor=''""")}
-    return roster,readers,siblings,org_roster.coordinator(db)
+            WHERE a.state='placed' AND a.sponsor=''"""+
+            (" AND a.member"+narrowed if narrowed else ""),args)}
+    return roster,readers,siblings,head
 
 
 def _contact_view(snapshot, actor):
@@ -105,7 +126,7 @@ def _contact_view(snapshot, actor):
 
 
 def _contacts(db, who):
-    return _contact_view(_contact_roster(db),who["id"])
+    return _contact_view(_contact_roster(db,who),who["id"])
 
 
 def _eligible_contacts(contacts, grants, actor):

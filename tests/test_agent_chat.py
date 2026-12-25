@@ -30,6 +30,40 @@ class Scenarios:
         self.lead,self.ada,self.bob,self.cam,self.dan=[self.clients[n] for n in ("lead","Ada","Bob","Cam","Dan")]
         self.ids={n:c.status()["member"] for n,c in self.clients.items()}
 
+    def test_contact_projection_is_exact_and_bounded_by_current_edges(self):
+        from studio import org_arrival_mail as mail
+        def snapshot(db):
+            broad=mail._contact_roster(db)
+            for actor in self.ids.values():
+                who=store.member(db,actor)
+                narrow=mail._contacts(db,who)
+                self.assertEqual(list(narrow.items()),list(mail._contact_view(broad,actor).items()))
+            who=store.member(db,self.ids["Dan"])
+            ticks=[]
+            db.set_progress_handler(lambda: ticks.append(1) or 0,100)
+            try:
+                result=mail._contacts(db,who)
+            finally:
+                db.set_progress_handler(None,0)
+            return result,len(ticks)
+        with self.team.db() as db:
+            initial,baseline=snapshot(db)
+            # A retired member can retain an old placed applicant and reading
+            # history. Neither may grow a current staff contact projection.
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at,retired_at)
+                VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                ((f"archive-{i}",self.ids["Ada"],f"Archived member {i}") for i in range(4000)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,'placed',?,?,?,1)""",
+                ((self.team.batch,f"archive-{i}",f"archive-ref-{i}","old") for i in range(4000)))
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",
+                ((f"archive-{i}",) for i in range(4000)))
+            current,work=snapshot(db)
+            self.assertEqual(current,initial)
+            self.assertLessEqual(work,baseline+10)
+        self.assertEqual({c["id"] for c in self.dan.chat.contacts()["items"]},set(initial))
+
     def test_resource_pages_keep_exact_original_and_current_supervision(self):
         from studio import org_peer_resources, org_peer_access
         from studio.agent_store import encode

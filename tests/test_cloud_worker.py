@@ -47,6 +47,9 @@ class Pairing(TestCase):
         from studio import cloud, pg_tls
         from tests.pg_fixture import pg_pool
         self.key = secrets.token_urlsafe(32)
+        # Select and pin the disposable endpoint with the original libpq
+        # defaults before isolating the simulated service environment.
+        self.pool = self.enterContext(pg_pool())
         self.enterContext(patch.dict(os.environ, clear=True, STUDIO_WORKER_PAIR=bundle(self.key),
                     VERCEL_DEPLOYMENT_ID=BUILD, VERCEL_GIT_COMMIT_SHA="a"*40,
                     STUDIO_REMOTE_WORKER="1", STUDIO_PGVECTOR="1",
@@ -54,7 +57,6 @@ class Pairing(TestCase):
                     STUDIO_PORTAL_ORIGIN=ORIGIN, STUDIO_PORTAL_ALIAS=ALIAS,
                     CLOUD_OWNER_EMAIL="owner@example.org", VERCEL_ENV="production",
                     CLOUD_GOOGLE_CLIENT_ID="fixture.apps.googleusercontent.com"))
-        self.pool = self.enterContext(pg_pool())
         with self.pool.connection() as pg:
             self.schema, = pg.execute("SELECT current_schema()").fetchone()
         self.enterContext(patch.object(pg_tls, "settings", return_value="synthetic"))

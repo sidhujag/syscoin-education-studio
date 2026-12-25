@@ -30,13 +30,19 @@ def _resolve(selector, labels):
     return matches[0] if len(matches) == 1 else None
 
 
-def _room(db, actor, group):
+def _room(db, actor, group, *, wire=False):
     closed = org_chat_cleanup.rooms(db)
     rooms = {row["id"]: dict(row) for row in db.execute("""SELECT g.id,g.title FROM org_chat_groups g
         JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=?""", (actor,))
         if row["id"] not in closed}
     org_group_sources.mask(db, rooms)
-    return _resolve(group, {str(k): r["title"] for k, r in rooms.items() if dialogue.reference_safe(r["title"])})
+    # Explicit participant history uses the current communication text
+    # boundary, just as unfiltered wire replay does. The exact per-event
+    # authoring, placement and branch checks still run in _items; scoped
+    # model-context history keeps its stricter reference-safe selector.
+    return _resolve(group, {str(k): r["title"] for k, r in rooms.items()
+                            if dialogue.reference_safe(r["title"])
+                            or wire and org_task_threads._communication_text(r["title"])})
 
 
 def _matches(terms, *fields):
@@ -382,7 +388,7 @@ def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit
     person = store.clean(person, 100, "person", optional=True)
     group = store.clean(group, 72, "group", optional=True)
     names = _names(db)
-    room = _room(db, actor, group) if group else ""
+    room = _room(db, actor, group, wire=wire) if group else ""
     if person and room:
         # Participant names are meaningful within this channel, never as
         # selectable peers for DMs or evidence of membership elsewhere.

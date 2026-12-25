@@ -674,6 +674,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .review-editor .review-body{padding:var(--inset);overflow:auto;overscroll-behavior:contain;scroll-padding:8px}
 .review-editor form>.buttons{flex:none;margin:0;border-top:1px solid var(--hair);padding:12px var(--inset)}
 .review-editor .learn-message{flex:none;margin:0;padding:8px var(--inset);font-size:14px}
+.repair-review .learn-message:focus-visible{outline-offset:-2px}
 .review-editor h2{margin:0 0 8px}
 .review-editor :is(input,select,button){min-height:44px}
 .review-body>p,.review-body>small{display:block;margin:8px 0}

@@ -4,13 +4,14 @@ from contextlib import redirect_stdout
 from importlib.util import find_spec
 from io import StringIO
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio.agent import Agent, main
-from studio import agent_inference, agent_local, agent_models, agent_wasm, source_ref
+from studio import agent_inference, agent_local, agent_models, agent_synthesis, agent_wasm, source_ref
 from studio.model import StepError
 from tests.test_agent_runtime import QUESTION, EXAMPLES
 from tests.test_agent_tools import copy_tool, module
@@ -20,6 +21,110 @@ LOG = "Build start\nBuild failed on source[helper] crate[stdio]\nDone"
 # matching fields needs a choice before the rollback can interrupt it.
 BROADER = [dict(input="a field[zip] @first", output="zip"),
            dict(input="b source[second]!next", output="second")]
+
+
+class UnavailablePracticeCases:
+    def setUp(self):
+        from tests.test_agent_runtime import LOG as practice_log
+        self.home=Path(self.enterContext(TemporaryDirectory()))
+        self.log=practice_log
+        if self.postgres:
+            from secrets import token_bytes
+            from studio.agent_postgres import Postgres
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            key=token_bytes(32)
+            path=Postgres(pool,"practice",key)
+            self.restore_path=Postgres(pool,"restored-practice",key)
+        else:
+            for target in ("socket.socket.connect","socket.getaddrinfo"):
+                self.enterContext(patch(target,side_effect=AssertionError("Stay offline.")))
+            path=self.home/"practice"
+            self.restore_path=self.home/"restored"
+        self.a=Agent.create(path,"Builder")
+
+    def goal(self):
+        return self.a.goal(QUESTION,text=self.log,selection=source_ref.records(self.log,by_format=True),
+                           examples=EXAMPLES,exact=True)
+
+    def authored(self,agent=None):
+        with (agent or self.a).store() as db:
+            return [(ref,json.loads(result)) for ref,result in db.execute(
+                "SELECT ref,result FROM agent_tool_runs WHERE phase='author' ORDER BY rowid")]
+
+    def unavailable(self):
+        goal=self.goal()
+        with patch.object(agent_wasm,"engine_path",return_value=None):
+            first=self.a.run(goal=goal,steps=1)
+            self.assertEqual((first["state"],first["reason"]),("help",agent_wasm.UNAVAILABLE))
+            with patch.object(agent_wasm,"run",side_effect=AssertionError("No installed runner.")):
+                self.assertEqual(Agent(self.a.path).run(goal=goal,steps=1),first)
+        original,=self.authored()
+        return goal,original
+
+    def complete_recovered(self,agent,goal,original):
+        with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as sandbox:
+            self.assertEqual(agent.run()["state"],"idle")
+            learned=agent.run(goal=goal,steps=1)
+            self.assertEqual((learned["state"],learned["method"]["version"]),("ready",2))
+            self.assertTrue(learned["method"]["ok"])
+            self.assertEqual(sandbox.call_count,1)
+        before,after=self.authored(agent)
+        self.assertEqual(before,original)
+        self.assertEqual(after[0],learned["method"]["usage_ref"])
+        self.assertNotEqual(before[0],after[0])
+        with patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+            final=agent.run(goal=goal,steps=3)
+            self.assertEqual((final["state"],final["text"]),("completed","stdio"))
+            self.assertEqual(agent.run(goal=goal),final)
+            self.assertTrue(all(call.args[0] in agent_models.LOCAL for call in model.call_args_list))
+        self.assertEqual(len(self.authored(agent)),2)
+
+    def test_named_practice_retries_only_known_unavailable_runner(self):
+        goal,original=self.unavailable()
+        self.complete_recovered(Agent(self.a.path),goal,original)
+
+    def test_portable_practice_retry_keeps_original_receipt_and_remains_local(self):
+        goal,original=self.unavailable()
+        archive=self.home/"archive"
+        self.a.export(archive)
+        restored=Agent.restore(self.restore_path,archive)
+        self.complete_recovered(restored,goal,original)
+
+    def test_real_failed_practice_validation_is_not_retested(self):
+        goal=self.goal()
+        def wrong_method(name,examples,*,purpose=None):
+            return dict(copy_tool(),name=name,purpose=purpose,tests=examples)
+        with patch.object(agent_synthesis,"proposal",side_effect=wrong_method):
+            first=self.a.run(goal=goal,steps=1)
+            self.assertEqual((first["state"],first["reason"]),("help","Unexpected result."))
+            original=self.authored()
+            with patch.object(agent_wasm,"run",side_effect=AssertionError("No revalidation of a real failure.")):
+                self.assertEqual(Agent(self.a.path).run(goal=goal,steps=1),first)
+        self.assertEqual(self.authored(),original)
+
+    def test_cold_unavailable_practice_does_not_reactivate_reverted_version(self):
+        goal,original=self.unavailable()
+        name=original[1]["name"]
+        newer=self.a.synthesize(name,EXAMPLES,purpose=QUESTION,objective=QUESTION,request_id="newer-method")
+        self.assertTrue(newer["ok"])
+        self.assertEqual(newer["version"],2)
+        self.a.rollback_tool(newer["id"],2,reason="Disable the revision.")
+        before=self.authored()
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("Do not undo rollback.")):
+            self.assertEqual(Agent(self.a.path).run(goal=goal,steps=1)["state"],"help")
+        self.assertEqual(self.authored(),before)
+        self.assertFalse(any(t["personal"] for t in self.a.inspect()["tools"]))
+
+
+@skipUnless(find_spec("wasmtime"),"Install the tools extra")
+class LocalUnavailablePractice(UnavailablePracticeCases,TestCase):
+    postgres=False
+
+
+@skipUnless(find_spec("wasmtime") and os.getenv("STUDIO_TEST_PG_URL"),"Use tools and isolated loopback PostgreSQL")
+class PostgresUnavailablePractice(UnavailablePracticeCases,TestCase):
+    postgres=True
 
 
 @skipUnless(find_spec("wasmtime"), "Install the tools extra")

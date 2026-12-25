@@ -795,14 +795,19 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       if(follow){reveal(message);message.addEventListener("blur",moved);}
     }
     const park=document.activeElement,limit=()=>Math.max(0,document.documentElement.scrollHeight-innerHeight);
-    const viewport=()=>innerWidth+":"+innerHeight;
-    let scroll=scrollY,layout=viewport();
+    const visual=window.visualViewport;
+    // Pinch and software-keyboard changes can resize the visual viewport
+    // without changing the layout viewport. A same-size pan is still motion.
+    const viewport=()=>[innerWidth,innerHeight,visual?.width,visual?.height].join(":");
+    const position=()=>[scrollX,scrollY,visual?.offsetLeft,visual?.offsetTop].join(":");
+    let scroll=position(),layout=viewport();
     const reader=watchReaderScroll({events:document,scrollEvents:window,
       focused:()=>document.activeElement===park?park:null,position:()=>scrollY,limit});
     const rawScroll=()=>{
       // Record a chosen same-size offset before responsive layout can
       // anchor or clamp it away. Actual trusted motion also counts.
-      if(viewport()===layout&&scrollY!==scroll){show=false;scroll=scrollY;}
+      const at=position();
+      if(viewport()===layout&&at!==scroll){show=false;scroll=at;}
     };
     const resized=()=>{
       const next=viewport();
@@ -812,15 +817,18 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       // A viewport transition may move an otherwise still-owned status.
       // Keep it readable while the request is pending, not just at receipt.
       if(show&&here()&&!elementPlacement(message)?.full){reveal(message);reader.reset();}
-      scroll=scrollY;
+      scroll=position();
     };
     window.addEventListener("resize",resized);
     window.addEventListener("scroll",rawScroll,{passive:true});
+    visual?.addEventListener("resize",resized);
+    visual?.addEventListener("scroll",rawScroll,{passive:true});
     return {
       placeholder:message.firstChild,
-      beforeApply(){resized();show=show&&document.activeElement===park&&scrollY===scroll&&!reader.snapshot();},
+      beforeApply(){resized();show=show&&document.activeElement===park&&position()===scroll&&!reader.snapshot();},
       finish(target=message){
         window.removeEventListener("resize",resized);window.removeEventListener("scroll",rawScroll);reader.close();
+        visual?.removeEventListener("resize",resized);visual?.removeEventListener("scroll",rawScroll);
         const current=follow&&document.activeElement===message;
         message.removeEventListener("blur",moved);
         if(!target||!here())return;

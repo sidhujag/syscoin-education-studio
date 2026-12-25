@@ -91,6 +91,78 @@ class UnavailablePracticeCases:
         restored=Agent.restore(self.restore_path,archive)
         self.complete_recovered(restored,goal,original)
 
+    def existing_practice(self):
+        goal=self.goal()
+        initial=self.a.run(goal=goal,steps=1)
+        self.assertEqual((initial["state"],initial["method"]["decision"],initial["method"]["version"]),
+                         ("ready","author",1))
+        self.assertEqual(self.a.run(goal=goal,steps=3)["text"],"stdio")
+        return initial["method"]
+
+    def test_unavailable_candidate_recovers_existing_method_and_prior_result(self):
+        from studio import agent_tools
+        method=self.existing_practice()
+        authored=self.authored()
+        original_runs=self.tool_runs()
+        (original_ref,_),=original_runs
+        goal=self.goal()
+        # The engine can return between two checks. Don't start a different
+        # artifact because the selected candidate never got a guest.
+        path=agent_wasm.engine_path()
+        with patch.object(agent_wasm,"engine_path",side_effect=[None,path]) as engine,patch.object(
+                agent_wasm.subprocess,"run",side_effect=AssertionError("No guest for an unavailable candidate.")):
+            first=Agent(self.a.path).run(goal=goal,steps=1)
+            self.assertEqual((first["state"],first["reason"]),("help",agent_wasm.UNAVAILABLE))
+            engine.assert_called_once()
+        with patch.object(agent_wasm,"engine_path",return_value=None):
+            self.assertEqual(Agent(self.a.path).run(goal=goal,steps=1),first)
+        held=self.authored()
+        self.assertEqual(held[0],authored[0])
+        self.assertEqual([(r["version"],r["ok"]) for _,r in held],[(1,True),(2,False)])
+        self.assertEqual(self.tool_runs(),original_runs)
+        self.assertEqual(Agent(self.a.path).run()["state"],"idle")
+        archive=self.home/"existing-practice"
+        self.a.export(archive)
+        for a in (Agent(self.a.path),Agent.restore(self.restore_path,archive)):
+            with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as sandbox:
+                learned=a.run(goal=goal,steps=1)
+                self.assertEqual((learned["state"],learned["method"]["decision"],learned["method"]["id"],
+                                  learned["method"]["version"]),("ready","reuse",method["id"],1))
+                self.assertEqual(sandbox.call_count,len(EXAMPLES))
+            self.assertEqual(self.authored(a),held)
+            with a.store() as db:
+                self.assertTrue(agent_tools.result(db,a.actor,original_ref)["ok"])
+            self.assertEqual(a.run(goal=goal,steps=3)["text"],"stdio")
+
+    def test_unavailable_candidate_does_not_reactivate_rolled_back_method(self):
+        method=self.existing_practice()
+        goal=self.goal()
+        with patch.object(agent_wasm,"engine_path",return_value=None):
+            self.assertEqual(Agent(self.a.path).run(goal=goal,steps=1)["state"],"help")
+        self.a.rollback_tool(method["id"],method["version"],reason="Retire the original method.")
+        before=self.authored()
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("Do not reauthor a rolled-back method.")):
+            self.assertEqual(Agent(self.a.path).run(goal=goal,steps=1)["state"],"help")
+        self.assertEqual(self.authored(),before)
+        self.assertFalse(any(t["personal"] for t in self.a.inspect()["tools"]))
+
+    def test_attempted_candidate_failure_remains_a_recorded_guest_attempt(self):
+        self.existing_practice()
+        goal=self.goal()
+        prior=self.tool_runs()
+        with patch.object(agent_wasm.subprocess,"run",side_effect=OSError("Synthetic ambiguous child failure.")) as child:
+            first=Agent(self.a.path).run(goal=goal,steps=1)
+            self.assertEqual((first["state"],first["reason"]),("help",agent_wasm.UNAVAILABLE))
+            self.assertEqual(child.call_count,2)  # Existing candidate and failed author validation.
+        attempts=self.tool_runs()
+        self.assertEqual(attempts[:len(prior)],prior)
+        self.assertEqual(len(attempts),len(prior)+1)
+        self.assertFalse(json.loads(attempts[-1][1])["ok"])
+        self.assertEqual(Agent(self.a.path).run()["state"],"idle")
+        learned=Agent(self.a.path).run(goal=goal,steps=1)
+        self.assertEqual((learned["state"],learned["method"]["decision"]),("ready","author"))
+        self.assertEqual(self.tool_runs(),attempts)  # Never redispatch the ambiguous candidate request.
+
     def test_real_failed_practice_validation_is_not_retested(self):
         goal=self.goal()
         def wrong_method(name,examples,*,purpose=None):

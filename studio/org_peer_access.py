@@ -1,5 +1,6 @@
 """Board membership and scope. A receipt never gives its holder a service permission."""
 from dataclasses import dataclass
+from functools import cached_property
 
 from . import org_expenses, org_grants, org_shared_work, org_store as store, org_roster
 from .agent_store import digest
@@ -135,6 +136,11 @@ class Scope:
             if not read_only and not narrow:
                 self.grant = who.grant
 
+    @cached_property
+    def _coordinator(self):
+        # The validated reporting root belongs to this transaction's roster.
+        return org_roster.coordinator(self.db)
+
     def seat(self, actor):
         if actor in self._seats:
             return self._seats[actor]
@@ -149,7 +155,7 @@ class Scope:
             if p["rank"]=="coordinator":
                 break
             p = self._members.get(p["parent_id"])
-        if not chain or chain[-1][0]!=org_roster.coordinator(self.db):
+        if not chain or chain[-1][0]!=self._coordinator:
             return None
         key = digest([self.goal,chain,arrival])
         grant = digest(["peer-v1",key,self.epoch])
@@ -185,7 +191,7 @@ class Scope:
         if self.owner or not self.direction or not (seat := self.eligible_seat(self.actor)):
             return {}
         chart = dict(purpose=self.direction,
-                     coordinator=self._members[org_roster.coordinator(self.db)]["name"])
+                     coordinator=self._members[self._coordinator]["name"])
         if seat.parent and (lead := self.seat(seat.parent)):
             chart["supervisor"] = lead.name
         return dict(direction=self.direction, role=self._members[self.actor]["role"],

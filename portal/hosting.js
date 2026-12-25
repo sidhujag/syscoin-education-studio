@@ -534,6 +534,19 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     }
     if(kind==="assembly"&&panel.contains(prior)&&(body?.founder||["invite","succession_invite"].includes(body?.action)))
       return captureFocus(()=>!team||!recent()?focusSetup():focusOn(secret?reveal:heading,secret?invitation:assembly));
+    if(kind==="pulse"&&[suggestion,send].includes(prior)){
+      // Locking a pending read can blur an unchanged invitation draft action.
+      const stamp=()=>{
+        const proposal=mail()?.proposals?.find(item=>String(item.id)===suggestion.value);
+        return JSON.stringify([team?.batch,team?.founder_pending,team?.founder_revision,suggestion.value,
+          proposal?.role,proposal?.reason,proposal?.created,address.value,message.value]);
+      };
+      const before=stamp();
+      return captureFocus(()=>{
+        if(ready()&&newEmail()&&document.activeElement===document.body&&!prior.disabled&&
+           prior.getClientRects().length&&stamp()===before)prior.focus({preventScroll:true});
+      });
+    }
     if(kind==="pulse"&&action)return captureFocus(()=>{
       if(!recent()||!settings()||document.activeElement!==document.body)return;
       const target=[...invitations.querySelectorAll("button:not(:disabled)")].find(b=>{

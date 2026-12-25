@@ -2,7 +2,7 @@
 
 import time
 
-from . import org_founder, org_portraits, org_store
+from . import org_founder, org_portraits, org_roster, org_store
 
 
 # Reports can double as private chat replies. Use the same visibility rule
@@ -35,7 +35,7 @@ def _members(db, now):
             (SELECT e.created_at FROM org_events e
                 WHERE e.member_id=m.id AND {_SHARED_EVENT}
                 ORDER BY e.id DESC LIMIT 1) AS last_at
-        FROM org_members m WHERE m.active=1 ORDER BY m.rowid""", (now,))
+        FROM {org_roster.active_source(db,"m")} WHERE m.active=1 ORDER BY m.rowid""", (now,))
     from . import org_sessions, org_compute
     working = set()
     if org_sessions.policy(db):
@@ -69,8 +69,9 @@ def snapshot(swarm, now=None, *, owner=False):
         if owner:
             owner_portrait = org_portraits.current(db, "owner")
             from . import cloud_presence, org_chat, org_arrival_mail, org_worklog, org_shared_work
-            outside=org_arrival_mail.external(db)
-            if outside:
+            outside=org_arrival_mail.external(db,[m["id"] for m in members])
+            has_outside=bool(outside) or org_arrival_mail.any_external(db)
+            if has_outside:
                 shared = org_shared_work.summary(db, org_store.settings(db))
                 sharing = {key:shared[key] for key in ("enabled","goal","revision")}
             tasks=org_worklog.headlines(db,now)
@@ -87,11 +88,11 @@ def snapshot(swarm, now=None, *, owner=False):
                     app_revision = org_apps.owner_preferences_stamp(db)
             signals = cloud_presence.read(db,now)
             reports = cloud_presence.reported(db,now)
-            recent = dict(db.execute("""SELECT m.id,
+            recent = dict(db.execute(f"""SELECT m.id,
                     (SELECT t.finished_at FROM org_turns t
                         WHERE t.member_id=m.id AND t.status IN ('completed','answered')
                         AND t.finished_at IS NOT NULL ORDER BY t.finished_at DESC LIMIT 1)
-                    FROM org_members m WHERE m.active=1"""))
+                    FROM {org_roster.active_source(db,"m")} WHERE m.active=1"""))
             for person in members:
                 if person["id"] in tasks:
                     person["assignment"]=tasks[person["id"]]
@@ -126,7 +127,7 @@ def snapshot(swarm, now=None, *, owner=False):
     return dict(now=now, enabled=bool(control["enabled"]), version=control["version"],
                 **({"inbox":inbox, "owner_portrait":owner_portrait} if owner else {}),
                 **({"app_revision":app_revision} if app_revision is not None else {}),
-                **({"shared_work":sharing} if owner and outside else {}),
+                **({"shared_work":sharing} if owner and has_outside else {}),
                 **({"departments":departments} if departments else {}),
                 **({"founder_pending":True} if owner and pending else {}),
                 usage=dict(calls=calls, budget=control["budget"], reserve=control["reserve"]),

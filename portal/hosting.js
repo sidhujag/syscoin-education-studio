@@ -305,12 +305,17 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     goal.disabled=false;
     const stale=latest?.revision>a.revision;
     const writable=recent()&&settings()&&!checking&&!stale&&a.can_change===true&&typeof a.preview==="string"&&a.preview;
-    const changed=goal.value.trim()!==a.goal;
+    const draft=goal.value.trim(), changed=draft!==a.goal;
+    // Count the server's trimmed Unicode characters, not UTF-16 units.
+    // Keep an oversized draft readable instead of truncating its direction.
+    const limit=1200, tooLong=draft.length>2*limit||[...draft].length>limit;
+    const lengthHint=tooLong?"Use up to "+limit+" characters for the shared goal.":"";
+    goal.setCustomValidity(lengthHint);
     const conflict=changed&&edited!==null&&edited!==a.revision;
     goal.readOnly=!writable||!a.can_edit_goal||inFlight;
     save.hidden=a.enabled&&a.explicit&&!a.can_edit_goal;
     save.textContent=!a.enabled?"Open shared work":a.explicit?"Save goal":"Keep open independently";
-    save.disabled=!writable||inFlight||conflict||!goal.value.trim()||
+    save.disabled=!writable||inFlight||conflict||!draft||tooLong||
       (changed?!a.can_edit_goal:a.enabled&&a.explicit);
     pause.hidden=!a.enabled;
     pause.disabled=!writable||inFlight||!a.goal;
@@ -321,6 +326,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
        conflict?"Your draft is here. Check the saved goal above before editing again.":
        !a.can_change?"Changes are currently unavailable.":
        !a.can_edit_goal?"The saved goal is currently read-only.":
+       tooLong?lengthHint:
        !a.enabled?"Set a goal and select Open shared work when you’re ready.":
 
        !a.explicit?"Opening or pausing here makes shared work independent of the host.":

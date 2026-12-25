@@ -280,6 +280,35 @@ class SharedWork(TestCase):
         self.assertNotEqual(self.board.sync()["grant"],grant)
         self.no_hosted()
 
+    def _check_goal_character_count(self, postgres):
+        with peer_workspace(GOAL, postgres=postgres) as team:
+            intro = "Review the exhibit captions for all readers, including the Japanese names 𠮷 and 𠮷野 and the reference symbols 🧭🔍. "
+            tail = "Keep the final annotated caption distinct."
+            goal = intro * 8 + "A" * (1200 - len(intro * 8 + tail)) + tail
+            self.assertEqual(len(goal), 1200)
+            self.assertGreater(len(goal.encode("utf-16-le")) // 2, 1200)
+            saved = team.share(True, "  " + goal + "  ")["access"]
+            self.assertEqual(saved["goal"], goal)
+            self.assertEqual(assembly.status(team.service)["access"], saved)
+            for invalid in (goal + "Z", "A" * 1201):
+                with self.assertRaises(store.TextLengthError):
+                    team.share(True, invalid)
+                self.assertEqual(assembly.status(team.service)["access"], saved)
+            still_saved = team.share(False, goal)["access"]
+            self.assertFalse(still_saved["enabled"])
+            self.assertEqual(still_saved["goal"], goal)
+            with team.db() as db:
+                self.assertEqual(store.settings(db)["goal"], goal)
+                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            ascii_goal = "A" * 1200
+            self.assertEqual(team.share(True, ascii_goal)["access"]["goal"], ascii_goal)
+
+    def test_owner_goal_character_count_local(self):
+        self._check_goal_character_count(False)
+
+    def test_owner_goal_character_count_postgres(self):
+        self._check_goal_character_count(True)
+
     def test_owner_switches_goals_without_reusing_peer_permissions(self):
         self.placed()
         grant=self.board.sync()["grant"]

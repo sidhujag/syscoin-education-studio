@@ -5,19 +5,20 @@ const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("n
 const {chromium}=require("playwright-core");
 const css=["style","apps"].map(name=>fs.readFileSync(path.resolve(__dirname,"../portal/"+name+".css"),"utf8")).join("\n");
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
-const html='<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><section class="ap-panel"><div class="ap-result"><div class="ap-series"><div class="ap-plot" aria-hidden="true"><div class="ap-range"><span>98</span><span>12</span></div><svg viewBox="0 0 300 100" preserveAspectRatio="none"><polyline stroke="currentColor" vector-effect="non-scaling-stroke" points="4,50 150,50 296,50" stroke-width="2"/><path stroke="currentColor" vector-effect="non-scaling-stroke" d="M296,50h0.01" stroke-width="6"/></svg></div><ol role="list" aria-label="3 values in order"><li>12</li><li>55</li><li>98</li></ol></div></div></section>';
+const documentFor=host=>'<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style>'+ (host==="panel"?'<section class="ap-panel">':'<section id="participant-home"><article class="ap-card">') +'<div class="ap-result"><div class="ap-series"><div class="ap-plot" aria-hidden="true"><div class="ap-range"><span>98</span><span>12</span></div><svg viewBox="0 0 300 100" preserveAspectRatio="none"><polyline stroke="currentColor" vector-effect="non-scaling-stroke" points="4,50 150,50 296,50" stroke-width="2"/><path stroke="currentColor" vector-effect="non-scaling-stroke" d="M296,50h0.01" stroke-width="6"/></svg></div><ol role="list" aria-label="3 values in order"><li>12</li><li>55</li><li>98</li></ol></div></div>'+(host==="panel"?'':'</article>')+'</section>';
 const cases=[["none","dark"],["active","light"],["active","dark"]];
-for(const width of [320,1180])for(const scale of [1,2])for(const [forced,scheme] of cases)test("Passive plot contrast "+width+" "+scale+"× "+forced+" "+scheme,async t=>{
+for(const host of ["panel","participant"])for(const width of [320,1180])for(const scale of [1,2])for(const [forced,scheme] of cases)test("Passive plot contrast "+host+" "+width+" "+scale+"× "+forced+" "+scheme,async t=>{
   const p=await browser.newPage({viewport:{width,height:340},offline:true,serviceWorkers:"block"});t.after(()=>p.close());
   const requests=[];await p.route("**/*",route=>{requests.push(route.request().url());return route.abort();});
   await p.emulateMedia({forcedColors:forced,colorScheme:scheme,reducedMotion:"reduce"});
-  await p.setContent(html);
+  await p.setContent(documentFor(host));
   await p.evaluate(scale=>{
     window.clicks=0;document.addEventListener("click",()=>clicks++);
     const nodes=[...document.querySelectorAll(".ap-range span,.ap-series li")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
     nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
   },scale);
   const svg=p.locator(".ap-plot svg");
+  assert.deepEqual(await svg.evaluate(e=>[!!e.closest(".ap-panel"),!!e.closest("#participant-home")]),[host==="panel",host==="participant"]);
   const source=await svg.evaluate(e=>({color:getComputedStyle(e).color,stroke:getComputedStyle(e.querySelector("polyline")).stroke,marker:getComputedStyle(e.querySelector("path")).stroke,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}));
   assert.ok(source.width>0&&source.height>0);
   assert.equal(source.stroke,source.color);assert.equal(source.marker,source.color);

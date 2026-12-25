@@ -746,8 +746,15 @@ function directory(){
   if(hierarchy){
     directoryRendered=null;
     $("people").replaceChildren();
-    $("root").replaceChildren(personCard(first,"leader"));
-    $("branches").replaceChildren(...directReports(first.id).map(p=>reportBranch(p,new Set([first.id]),true)));
+    const replace=(id,rows)=>{
+      const target=$(id);
+      // Keep equivalent visible viewer hierarchy controls attached. A
+      // collapsed branch reads its current reports when it is opened.
+      if(owner()||hasRail()||rows.length!==target.childNodes.length||
+         rows.some((row,i)=>!row.isEqualNode(target.childNodes[i])))target.replaceChildren(...rows);
+    };
+    replace("root",[personCard(first,"leader")]);
+    replace("branches",directReports(first.id).map(p=>reportBranch(p,new Set([first.id]),true)));
     return;
   }
   $("root").replaceChildren();
@@ -2112,6 +2119,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
   if(retired||document.hidden)return;
   let pending=true;
   const seq=++refreshNumber, v=version, member=selected;
+  const archiveReader=owner()&&view==="engineering"?issues.watchReading():null;
   // An overview hint must not postpone the periodic session and Meet checks.
   if(!overview){clearTimeout(tick);tick=null;}
   try{
@@ -2152,6 +2160,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
         (historyOpen()&&chatPage>1?"&page="+chatPage:"")+(projectPage>1||historyOpen()&&chatPage>1?"&project_page="+projectPage:"")):null,early]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(!currentSession(user))return;
+    const archiveFocus=archiveReader?.focused();
     stream.start();
     if(!early)adoptRoster(next);
     if(owner()&&apps?.changed(next.app_revision)&&overview&&selected)requestHistory();
@@ -2193,7 +2202,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       if(owner()&&session.voice&&view==="team"&&!selected&&roster.has(id))inspect(id);
     }
     if(view==="engineering"&&owner()){
-      issues.show(engineering,focusJob);
+      issues.show(engineering,focusJob,archiveFocus);
       if(engineering)focusJob=0;
     }
   }catch(e){

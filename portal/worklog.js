@@ -265,6 +265,8 @@ function browser({root,api,name,openChat,current,changed,contact}){
   }
   function refreshContacts(){
     if(!contact||!current())return;
+    const focused=document.activeElement;
+    const reading=root.contains(focused)&&focused.matches(".task-contact")&&readingFocus(focused);
     for(const entry of root.querySelectorAll("[data-work-contact-member]")){
       const b=entry.querySelector("button");if(!b)continue;
       const {workContactMember:id,workContactName:expected}=entry.dataset,label=contact.label(id,expected);
@@ -273,6 +275,10 @@ function browser({root,api,name,openChat,current,changed,contact}){
       entry.textContent=expected;signature="";
       if(at)position(root,at,false);
     }
+    // A label above the exact focused contact can reflow it too. Capture
+    // visibility before any label changes, then reveal only the owned action.
+    if(reading?.fullyVisible&&document.activeElement===focused&&!fullyVisible(focused))
+      focusReading(focused,reading);
   }
   function detail(box,data){
     const {card,names,now,links}=data;

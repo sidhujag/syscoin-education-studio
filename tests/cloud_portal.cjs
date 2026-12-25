@@ -27419,3 +27419,27 @@ for(const width of [320,1180])test("Paused permission CTA · temporary hosting r
  assert.ok(await same.evaluate(el=>el.isConnected&&el===document.activeElement&&!el.hidden&&!el.disabled));
  assert.equal(await draft.inputValue(),"Keep the exact permission draft");assert.equal(reads.filter(r=>r==="learning").length,count);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["visible","clipped","newer"])test("Work contact · passive collision label preserves reader at "+width+" "+mode,async t=>{
+  const {p,posts,reads,roles,scope,handlers}=await workContactFixture(t,width);
+  const target=roles.locator('[data-work-control="detail:contact:responsible:dev-1"]');
+  await p.setViewportSize({width,height:340});
+  await roles.locator(".task-contact").evaluateAll(nodes=>nodes.forEach(n=>n.style.setProperty("font-size","32px","important")));
+  await target.evaluate((el,mode)=>{el.focus({preventScroll:true});scrollBy(0,el.getBoundingClientRect().bottom-innerHeight+(mode==="clipped"?-12:1));},mode);
+  if(mode==="newer")await scope.locator(".task-refresh").focus();
+  const geometry=()=>target.evaluate(el=>{const r=el.getBoundingClientRect(),range=new Range();range.selectNodeContents(el);
+    return {y:scrollY,top:r.top,bottom:r.bottom,focus:el===document.activeElement,viewport:innerHeight,glyphs:[...range.getClientRects()].map(g=>({top:g.top,bottom:g.bottom,hit:el.contains(document.elementFromPoint((g.left+g.right)/2,(g.top+g.bottom)/2))}))};});
+  const before=await geometry(),node=await target.elementHandle();
+  assert.equal(before.focus,mode!=="newer");
+  if(mode==="visible")assert.ok(before.top>=0&&before.bottom<=before.viewport,JSON.stringify(before));
+  if(mode==="clipped")assert.ok(before.bottom>before.viewport,JSON.stringify(before));
+  const members=handlers.snapshot().members;members.push({...members.find(m=>m.id==="dev-1"),id:"dev-2"});
+  const count=reads.filter(op=>op==="messages").length;
+  await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelector('[data-work-control="detail:contact:responsible:dev-1"]').textContent.includes("dev-1"));
+  const after=await geometry();console.log("WORK_CONTACT_PASSIVE",JSON.stringify({width,mode,before,after}));
+  assert.ok(await node.evaluate(el=>el.isConnected));assert.equal(after.focus,mode!=="newer");
+  if(mode==="visible")assert.ok(after.top>=0&&after.bottom<=after.viewport&&after.glyphs.every(g=>g.hit&&g.top>=0&&g.bottom<=after.viewport),JSON.stringify(after));
+  if(mode==="newer")assert.ok(await scope.locator(".task-refresh").evaluate(el=>el===document.activeElement));
+  if(mode!=="visible")assert.equal(after.y,before.y);
+  assert.equal(reads.filter(op=>op==="messages").length,count);assert.deepEqual(posts,[]);
+});

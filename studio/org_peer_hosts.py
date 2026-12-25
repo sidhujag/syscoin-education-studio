@@ -78,17 +78,20 @@ _PROVIDERS = """SELECT h.*,a.member FROM org_peer_hosts h JOIN org_arrivals a ON
     WHERE a.state='placed' AND a.sponsor=''"""
 
 
-def _authorized(db, now, host):
+def _authorized(db, now, host, *, scope=None):
     """The offer revision and service grant outlive its availability heartbeat."""
     if not seats.installed(db,"org_peer_hosts"):
         return
     offer = db.execute(_PROVIDERS + " AND h.host=?", (host,)).fetchone()
-    if offer and _binding(db,uses._scope(db,now,offer["member"]))==offer["binding"]:
-        return offer
+    if offer:
+        if not scope or scope.db is not db or scope.now!=now or scope.actor!=offer["member"]:
+            scope=uses._scope(db,now,offer["member"])
+        if _binding(db,scope)==offer["binding"]:
+            return offer
 
 
-def _live(db, now, host):
-    offer=_authorized(db,now,host)
+def _live(db, now, host, *, scope=None):
+    offer=_authorized(db,now,host,scope=scope)
     if offer and offer["expires"]>now:
         return offer
 
@@ -294,8 +297,9 @@ def exchange(db, now, row, data, signed):
     _check(data)
     if "id" in data:
         store.integer(data["id"],1,2**53-1,"request")
+    scope=None if action in ("host_finish","host_check") else uses._scope(db,now,row["member"])
     lookup=_authorized if action in ("host_finish","host_request","host_result") else _live
-    offer=lookup(db,now,data["host"]) if "host" in data else None
+    offer=lookup(db,now,data["host"],scope=scope) if "host" in data else None
     if action=="host_finish":
         return _finish(db,now,row,data,offer)
     if action=="host_check":
@@ -305,7 +309,6 @@ def exchange(db, now, row, data, signed):
             return dict(current=False)
         db.execute("UPDATE org_peer_host_jobs SET checked=1 WHERE id=? AND checked=0",(data["id"],))
         return dict(current=True)
-    scope=uses._scope(db,now,row["member"])
     if not (binding:=_binding(db,scope)):
         raise store.Conflict(_CHANGED)
     if action=="host_offer":

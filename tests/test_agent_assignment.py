@@ -418,6 +418,35 @@ class Assigned(TestCase):
         self.retire_during_checkpoint(goal,retire)
         self.held_assignment(goal,"The original assigned work is no longer active.")
 
+    def lose_process_after_release(self,goal,retire):
+        original=agent_local.run
+        def crash(*args,**kw):
+            result=original(*args,**kw)
+            if kw.get("goal")!=goal:
+                return result
+            with self.agent.store() as db:
+                self.assertEqual(db.execute("SELECT lease FROM goals WHERE id=?",(goal,)).fetchone()[0],"")
+            raise RuntimeError("Lost process after lease release.")
+        with patch.object(agent_local,"run",crash), self.assertRaisesRegex(RuntimeError,"after lease release"):
+            self.retire_during_checkpoint(goal,retire)
+
+    def test_stop_survives_process_loss_after_checkpoint_lease_release(self):
+        self.prepare();self.tools();goal=self.start()
+        self.lose_process_after_release(goal,lambda: self.assertEqual(self.status(stop=True)["state"],"stopped"))
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.status()["work"]["state"],"held")
+        self.held_assignment(goal,"The initiative approval was stopped.")
+
+    def test_stale_settlement_survives_process_loss_after_lease_release(self):
+        self.prepare();self.tools();goal=self.start()
+        def retire():
+            self.manage(1,"duplicate")
+            self.assertEqual(self.wake(),"ready")
+            self.assertEqual(self.status()["last"],"stale")
+        self.lose_process_after_release(goal,retire)
+        self.assertEqual(self.wake(),"waiting")
+        self.held_assignment(goal,"The original assigned work is no longer active.")
+
     def test_stop_preserves_completed_goal_and_lost_submission_receipt(self):
         self.prepare();self.tools();goal=self.start()
         self.model.side_effect=lambda *a,**k: (json.dumps(dict(action="answer",text="Checked.",

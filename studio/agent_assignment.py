@@ -115,6 +115,15 @@ def hold(db,agent,run,reason):
                   WHERE id=? AND state=? AND lease=''""",(reason,goal,agent_iterative.READY)).rowcount)
 
 
+def hold_retired(db,agent,operation,run):
+    """The exact initiative retirement is durable even before a worker returns."""
+    active=db.execute("SELECT state,run FROM peer_initiative WHERE operation=?",(operation,)).fetchone()
+    if active and (active["state"]!="active" or active["run"]!=encode(run)):
+        reason=("The initiative approval was stopped." if active["state"]=="stopped"
+                else "The original assigned work is no longer active.")
+        return hold(db,agent,run,reason)
+
+
 def _terminal(db,agent,offer,goal):
     """Only a committed, terminal model choice can authorize its exact text."""
     if not _bound(db,offer,goal):
@@ -139,7 +148,7 @@ def _terminal(db,agent,offer,goal):
     return value
 
 
-def advance(agent,client,cfg,run,*,current,ready,source_current):
+def advance(agent,client,cfg,run,*,current,ready,source_current,initiative):
     """Advance exactly one reserved checkpoint, or deliver the chosen result.
 
     source_current() reads the signed assigned view outside the personal DB.
@@ -188,7 +197,14 @@ def advance(agent,client,cfg,run,*,current,ready,source_current):
     if terminal is None:
         if pending:
             return done("work-held")  # A sent result cannot reopen local work.
-        result=agent_local.run(agent,goal=goal,route="",effort="",steps=1,selection=selected)
+        retired=False
+        def after_release(db):
+            nonlocal retired
+            retired=hold_retired(db,agent,initiative,run) or retired
+        result=agent_local.run(agent,goal=goal,route="",effort="",steps=1,selection=selected,
+                               after_release=after_release)
+        if retired:
+            return dict(state="held")
         if result["state"] in ("ready","busy","unknown","interrupted"):
             return dict(state=result["state"])
         with agent.store() as db:

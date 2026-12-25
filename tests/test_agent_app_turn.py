@@ -590,7 +590,8 @@ class AppTurn(TestCase):
             hub = self.f.service.apps.read()
             for enabled in (False, True):
                 hub.preferences(db, int(time.time()), self.f.client.member, dict(action="preferences",
-                    app=self.app["id"], revision=self.app["revision"], enabled=enabled))
+                    app=self.app["id"], revision=self.app["revision"], enabled=enabled,
+                    preference_stamp=self.app["preference_stamp"]))
 
     def test_off_on_between_inspection_and_invocation_is_not_the_same_grant(self):
         self.start()

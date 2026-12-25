@@ -1734,7 +1734,8 @@ export function createApps(host){
     reveal();
     try{
       const guard=fromCard&&values.enabled?{from_event:fromCard.event}:{};
-      const {item}=await host.api({action:"preferences",...identity(app),...values,...guard});
+      const preference=app.preference_stamp?{preference_stamp:app.preference_stamp}:{};
+      const {item}=await host.api({action:"preferences",...identity(app),...values,...guard,...preference});
       if(entry!==session)return;
       settingsChange++;
       if("enabled" in values)host.changed?.(null);
@@ -1768,6 +1769,13 @@ export function createApps(host){
       // may have lost its grant. Read both again without repeating the save.
       if(fromCard&&values.enabled&&e?.status===409&&live(token)){
         return push({kind:"app",app:app.id,title:app.name,fromCard,conflict:message(e)},true);
+      }
+      if(!app.native&&e?.status===409){
+        // The previously reviewed grant no longer matches. Read the current
+        // settings before a new deliberate choice, never resend this one.
+        if(live(token)){info.textContent=message(e);reveal();}
+        if(current()?.app?.id===app.id)await currentAccess(token,true);
+        else catalog().catch(()=>{});
       }
       // A missing response can mean the preference is already saved. Read
       // the current state, including disabled apps, without a second write.

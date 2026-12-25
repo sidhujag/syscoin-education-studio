@@ -10724,6 +10724,43 @@ for(const [width,height] of [[320,240],[568,300],[1180,240]])test("Learning obse
  assert.deepEqual(posts,[posts[0],posts[0]]);assert.equal(reads.filter(x=>x==="learning").length,count);
 });
 
+
+for(const [width,height,nextWidth,nextHeight,scale,mode="stationary"] of [[320,340,568,300,2],[568,300,320,240,2],
+ [1180,340,320,340,1],[320,340,1180,240,1],
+ ...["wheel before","wheel after","raw after","resize return","newer"].map(mode=>[320,340,1180,240,1,mode])])test("Learning observation keyboard · rotation "+mode+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight+" "+scale,async t=>{
+ const {p,handlers,inspect,posts}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message");
+ if(scale===2)await p.locator("#experiments").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const geometry=()=>message.evaluate(el=>{const r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+  const glyphs=[...range.getClientRects()].filter(r=>r.width&&r.height);return {focus:el===document.activeElement,y:scrollY,max:document.documentElement.scrollHeight-innerHeight,top:r.top,bottom:r.bottom,
+   glyphTop:Math.min(...glyphs.map(r=>r.top)),glyphBottom:Math.max(...glyphs.map(r=>r.bottom)),hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=0&&r.bottom<=innerHeight};});
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const first=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return first.promise;};
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");await started.promise;
+ const before=await geometry();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ const wheel=async()=>{const from=await p.evaluate(()=>scrollY);await p.mouse.move(100,100);await p.mouse.wheel(0,-120);await p.waitForFunction(y=>scrollY<y,from);await p.waitForTimeout(120);};
+ if(mode==="wheel before")await wheel();
+ await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
+ const rotated=await geometry();assert.ok(rotated.focus,JSON.stringify(rotated));
+ if(mode==="wheel after")await wheel();
+ if(mode==="raw after")await p.evaluate(()=>scrollBy({top:-120,behavior:"instant"}));
+ if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);}
+ const summary=p.locator("#experiments > summary");if(mode==="newer")await summary.focus();
+ const chosen=await geometry();await message.evaluate(el=>{window.studyRotateReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this===el)studyRotateReveals.push(args);return native.apply(this,args);};});
+ first.resolve("drop");await message.getByText(/No confirmation/).waitFor();const after=await geometry(),reveals=await p.evaluate(()=>studyRotateReveals);
+ console.log("LEARNING_OBSERVATION_ROTATION",JSON.stringify({width,nextWidth,scale,mode,before,rotated,chosen,after,reveals}));
+ if(mode==="stationary"||mode==="resize return"){
+   assert.ok(after.focus&&after.hit&&after.glyphTop>=0&&after.glyphBottom<=(mode==="resize return"?height:nextHeight),JSON.stringify(after));
+ }else{
+   if(mode==="newer")assert.ok(await summary.evaluate(el=>el===document.activeElement));
+   else assert.ok(after.focus);
+   assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));assert.deepEqual(reveals,[]);
+ }
+ assert.equal(posts.length,1);
+});
+
 test("Learning · stale observation waits for a new review",async t=>{
   const {p,inspect,handlers,posts,click}=await learningPage(t,1180,"activity");
   await inspect("Faster first transfer");await inspect("Add observation");

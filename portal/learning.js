@@ -785,15 +785,27 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       follow=document.activeElement===message;
       if(follow){reveal(message);message.addEventListener("blur",moved);}
     }
-    const scroll=scrollY,park=document.activeElement;
+    const park=document.activeElement,limit=()=>Math.max(0,document.documentElement.scrollHeight-innerHeight);
+    const viewport=()=>innerWidth+":"+innerHeight;
+    let scroll=scrollY,layout=viewport(),top=message.getBoundingClientRect().top;
     const reader=watchReaderScroll({events:document,scrollEvents:window,
-      focused:()=>document.activeElement===park?park:null,
-      position:()=>scrollY,limit:()=>Math.max(0,document.documentElement.scrollHeight-innerHeight)});
+      focused:()=>document.activeElement===park?park:null,position:()=>scrollY,limit});
+    const resized=()=>{
+      const next=viewport();
+      if(next===layout||!follow||document.activeElement!==message)return;
+      const y=scrollY,anchor=message.getBoundingClientRect().top;
+      // A responsive layout can retain the exact on-screen anchor or
+      // clamp at its new end. Neither is a reader's actual scroll.
+      const anchored=Math.abs(anchor-top)<=1,clamped=scroll>limit()&&Math.abs(y-limit())<=1;
+      show=show&&!reader.snapshot()&&(y===scroll||anchored||clamped);
+      scroll=y;top=anchor;layout=next;
+    };
+    window.addEventListener("resize",resized);
     return {
       placeholder:message.firstChild,
-      beforeApply(){show=show&&document.activeElement===park&&scrollY===scroll&&!reader.snapshot();},
+      beforeApply(){resized();show=show&&document.activeElement===park&&scrollY===scroll&&!reader.snapshot();},
       finish(target=message){
-        reader.close();
+        window.removeEventListener("resize",resized);reader.close();
         const current=follow&&document.activeElement===message;
         message.removeEventListener("blur",moved);
         if(!target||!here())return;

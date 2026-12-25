@@ -19168,6 +19168,59 @@ test("Delivery notices · overlapping late failures keep both names and clear in
   assert.deepEqual(posts.map(r=>r.body.member_id),["coordinator","eng"]);
 });
 
+for(const width of [320,1180])for(const path of ["manager","rail","history","inbox"])test("Conversation navigation · a dispatched cleared draft keeps its original late receipt via "+path+" at "+width,async t=>{
+  const {p,start,handlers,posts,rail,aster}=await chatDesk(t,width);
+  const manager=path==="manager",source=manager?"eng":"coordinator",target=manager?"coordinator":"eng";
+  const destination=target==="eng"?"Sam":"Aster";
+  const gate=Promise.withResolvers(),sent=Promise.withResolvers();t.after(()=>gate.resolve({status:409,error:"Refused."}));
+  handlers.message=()=>{sent.resolve();return gate.promise;};
+  handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"dm:eng",preview:"Earlier",created_at:now-1}]});
+  handlers.inbox=()=>({unread:1,latest:[{thread:"dm:eng",id:78,kind:"dm",sender:"eng",count:1}]});
+  handlers.seen=body=>body;
+  await start();await p.click(manager?'#rail-dms [data-thread="dm:eng"]':aster);
+  await p.waitForSelector("#messages:has-text('Hello from "+source+"')");
+  await p.fill("#draft","Question for "+source);await p.press("#draft","Enter");await sent.promise;
+  if(path==="manager"){
+    await p.click("#profile-toggle");
+    const link=p.locator('#description [data-manager="'+target+'"]');
+    await link.click();
+    assert.equal(await p.textContent("#person"),"Sam");  // unsent edit is not silently lost
+    assert.equal(await p.inputValue("#draft"),"Question for "+source);
+    await p.fill("#draft","");await link.click();
+  }else if(path==="rail"){
+    await rail();
+    const link=p.locator('#rail-dms [data-thread="dm:eng"]');
+    await link.click();
+    assert.equal(await p.textContent("#person"),"Aster");
+    assert.equal(await p.inputValue("#draft"),"Question for "+source);
+    if(width===320)await p.click("#rail-close");
+    await p.fill("#draft","");await rail();
+    await p.click("#rail-new");
+    assert.ok(await p.isHidden("#group-picker"));
+    assert.match(await p.textContent("#rail-notice"),/Finish the current operation/);
+    await link.click();
+  }else{
+    await p.fill("#draft","");await rail();
+    if(path==="history"){
+      await p.click("#rail-history");await p.click('#conversations [data-thread="dm:eng"]');
+    }else{
+      await p.click("#rail-inbox");await p.click('#inbox-items [data-thread="dm:eng"]');
+    }
+  }
+  await p.waitForSelector("#messages:has-text('Hello from "+target+"')");
+  assert.equal(await p.textContent("#person"),destination);
+  await p.fill("#draft","New question for "+target);
+  await p.press("#draft","Enter");assert.equal(posts.filter(row=>row.op==="message").length,1,JSON.stringify(posts)); // no second send while the original is in flight
+  gate.resolve({status:409,error:"Refused."});
+  await p.waitForSelector("#post:enabled");
+  assert.equal(await p.inputValue("#draft"),"New question for "+target);
+  assert.equal(await p.textContent("#receipt"),"");
+  const messages=posts.filter(row=>row.op==="message");
+  assert.equal(messages.length,1,JSON.stringify(posts));assert.equal(messages[0].body.member_id,source);
+  await p.fill("#draft","");await p.click("#close");
+  assert.match(await p.textContent("#alert"),new RegExp("message to "+(source==="eng"?"Sam":"Aster")+" was not sent","i"));
+});
+
 test("Delivery notices · keyboard dismissal reveals the next warning on a short phone",async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width:320});
   await pauseBeforeOpen(p,2);

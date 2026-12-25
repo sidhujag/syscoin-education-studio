@@ -65,6 +65,10 @@ def _parts(raw):
 def _public(raw):
     """Return a discussion key, exact source key and normalized, displayable link."""
     u = _parts(raw)
+    # GitHub owner/repository paths are ASCII. Unicode lowercasing can
+    # otherwise turn a different raw path into a valid ID.
+    if u.hostname=="github.com" and not u.path.isascii():
+        raise ValueError("Use an ASCII GitHub issue or pull request path.")
     path = u.path.lower()
     issue = ISSUE.fullmatch(path)
     if u.hostname=="github.com" and issue and (not u.fragment or COMMENT.fullmatch(u.fragment)):

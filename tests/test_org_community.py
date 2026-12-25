@@ -88,11 +88,14 @@ class Community(TestCase):
         self.invite(self.c,project)
         self.submit(self.b,"join",consent=True)
         self.submit(self.c,"join",consent=True)
-        source="https://github.com/Other-Team/Project/pull/123#discussion_r42"
+        source="https://github.com/Kteam/Krepo/pull/123#discussion_r42"
         for invalid in ("https://user@github.com/other/project/issues/123",
                         "https://github.com/other/project/issues/123#private",
                         "https://github.com.evil.invalid/other/project/issues/123",
-                        "https://github.com/../project/issues/123"):
+                        "https://github.com/../project/issues/123",
+                        source.replace("Kteam","Kteam"),source.replace("Krepo","Krepo"),
+                        source.replace("Kteam","%4Bteam"),source.replace("Krepo","%E2%84%AArepo"),
+                        source.replace("Kteam","Kteam%2Fother")):
             with self.assertRaises(ValueError):
                 self.submit(self.b,"question",body="Private report",source=invalid)
         self.submit(self.b,"question",body="Private report",source=source)

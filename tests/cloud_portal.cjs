@@ -605,10 +605,41 @@ for(const kind of ["general","es-zksys"])test("Community contributions · source
   const source=p.locator("#community-panel [name=source]");
   await source.waitFor();
   const label=await source.evaluate(el=>el.parentElement.innerText);
-  assert.match(label,/Syscoin.*GitHub|GitHub.*Syscoin/i);
+  assert.match(label,/GitHub/);assert.doesNotMatch(label,/Syscoin/i);
   assert.match(label,/pull request/);
   assert.match(label,/X/);assert.match(label,/Reddit/);
   assert.deepEqual(posts,[]);
+  const valid="https://github.com/Kteam/Krepo/pull/123#discussion_r42";
+  const malformed=valid.replace("Kteam","Kteam");
+  const person={id:2,state:"active",revision:1,credit:"",posts:[]};
+  const project={id:"one",kind,label:"Feedback",brief:"Example",start:now-300,
+    initial_end:now+604800,end:now+1209600,members:[person]};
+  const fresh=()=>({owner:false,can_invite:false,now,projects:[project]});
+  handlers.community=fresh;
+  handlers.contribute=body=>{
+    if(body.source===malformed)return {status:400,error:"Invalid source"};
+    assert.equal(body.source,valid);assert.equal(body.body,"My private question.");
+    person.posts.push({id:1,kind:"question",body:body.body,source:valid.toLowerCase(),state:"pending",ticket:1});
+    person.revision++;return fresh();
+  };
+  const panel=p.locator("#community-panel"),form=panel.locator('[data-key="post-2"]');
+  await form.locator("[name=body]").fill("My private question.");
+  await source.fill(malformed);
+  const button=form.getByRole("button",{name:kind==="general"?"Share with the owner":"Enviar al responsable"});
+  let reply=p.waitForResponse(r=>r.url().endsWith("op=contribute"));
+  await button.click();assert.equal((await reply).status(),400);
+  await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+  const feedback=panel.locator('[role="status"]').filter({hasText:"GitHub"});
+  await feedback.waitFor();
+  assert.match(await feedback.innerText(),kind==="general"?/public GitHub issue/:/incidencia o pull request de GitHub/);
+  assert.doesNotMatch(await feedback.innerText(),/Syscoin/i);
+  assert.equal(await form.locator("[name=body]").inputValue(),"My private question.");
+  await source.fill(valid);
+  reply=p.waitForResponse(r=>r.url().endsWith("op=contribute"));
+  await button.click();assert.equal((await reply).status(),200);
+  await panel.getByText(valid.toLowerCase(),{exact:true}).waitFor();
+  assert.equal(posts.length,2);assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);
+
 });
 
 test("Public answer citation prompt identifies currently supported sources without sending",async t=>{

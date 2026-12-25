@@ -97,6 +97,28 @@ class DailyQueue(TestCase):
             self.assertEqual(db.execute("SELECT status FROM org_cases WHERE id=1").fetchone()[0],"answered")
             self.assertEqual(db.execute("SELECT status FROM org_cases WHERE id=2").fetchone()[0],"unanswered")
 
+    def test_github_raw_path_does_not_alias_ascii_namespace(self):
+        valid="https://github.com/Kteam/Krepo/issues/123"
+        bad=(
+            valid.replace("Kteam","Kteam"),valid.replace("Krepo","Krepo"),
+            valid.replace("Kteam","%4Bteam"),valid.replace("Krepo","%E2%84%AArepo"),
+            valid.replace("Kteam","Kteam%2Fother"),valid.replace("Krepo",".."),
+        )
+        for raw in bad:
+            with self.subTest(raw=raw),self.assertRaises(ValueError):
+                self.create(raw)
+        self.create(valid)
+        self.change("draft",draft=ANSWER,evidence=EVIDENCE)
+        for raw in bad:
+            with self.subTest(raw=raw),self.assertRaises(ValueError):
+                self.change("verify",url=valid,reply_url=raw+"#issuecomment-42",approved=True,observed=ANSWER)
+        self.assertEqual(self.card()["status"],"drafted")
+        self.change("verify",url=valid,reply_url=valid+"#issuecomment-42",approved=True,observed=ANSWER)
+        self.assertEqual(self.card()["status"],"answered")
+        with store.database(self.r.path) as db:
+            self.assertEqual(list(map(tuple,db.execute("SELECT thread,url FROM org_case_threads"))),
+                             [("github:kteam/krepo#123",valid.lower())])
+
     def test_handoff_owner_decision_overdue_restart_and_stale_update(self):
         self.create()
         self.change("evidence",note="Reproduced on a clean checkout.",evidence=EVIDENCE)

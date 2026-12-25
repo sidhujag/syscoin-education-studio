@@ -1,9 +1,10 @@
 """Signed, exact Studio sources on private owner mail. All placements are local fixtures."""
-from unittest import TestCase
+import os
+from unittest import TestCase, skipUnless
 from unittest.mock import call, patch
 
 from studio import agent_arrival, agent_arrival_mail as mail, agent_history
-from studio import org_chat, org_knowledge, org_meet_chat, org_personal
+from studio import org_agent_history, org_chat, org_knowledge, org_meet_chat, org_personal
 from studio import org_review_links, org_store as store
 from studio.agent import Agent
 from studio.agent_store import digest
@@ -69,6 +70,54 @@ class Recall(TestCase):
                              {derived, last})
             self.assertIn("We agreed to track Arm.", str(org_chat.history(
                 db, self.p.now, "dm:" + self.f.b, owner=True)))
+
+    def test_exact_signed_recall_seeks_known_messages_not_every_current_peer(self):
+        prior=self.ask("Keep the fixture label.")
+        sent=self.deliver(dict(prior,body="The fixture label is saved."))
+        note=mail.post(self.f.ada.agent,self.f.b,"Packaging is ready.",self.p.exchange,
+                       operation="note",needs_reply=False)["result"]["event"]
+        room=self.f.owner("create_group",title="Fixture discussion",members=[self.f.b,self.f.d])["group_id"]
+        group=self.f.owner("group_message",group_id=room,revision=1,body="Fixture result.")["event_id"]
+        other=self.f.ask(self.f.dan,"Separate private topic.")["event"]
+        current=self.ask("Check the fixture label.")
+        ids=[note,current["event"],group,sent,prior["event"],other]
+        before=self.recall(current,ids)
+        self.assertEqual([item["id"] for item in before[0]],ids[:-1])
+
+        def sample():
+            with store.database(self.p.path) as db:
+                actor=self.f.b
+                params=dict(placed=org_agent_history._placement(db,self.p.now,actor),now=self.p.now,
+                            search=False,actor=actor,direct="dm:"+actor,thread="",direction="both",
+                            author="",before=2**63-1,exclude=0,ids=store.compact(ids))
+                names=org_agent_history._names(db)
+                work=[]
+                db.set_progress_handler(lambda:work.append(1) or 0,100)
+                try:
+                    rows=[dict(row) for row in org_agent_history._candidates(db,params,names)]
+                finally:
+                    db.set_progress_handler(None,0)
+                return rows,len(work)
+        small=sample()
+        with self.p.db() as db:
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                personality,interests,active,created_at,retired_at,reason)
+                SELECT ?,parent_id,sector,rank,?,role,region,personality,interests,active,
+                       created_at,retired_at,reason FROM org_members WHERE id=?""",
+                ((f"recall-peer-{i}",f"Synthetic recall peer {i}",self.f.d) for i in range(12000)))
+        large=sample()
+        self.assertEqual(large[0],small[0])
+        self.assertLessEqual(large[1],small[1]+30)
+        self.assertEqual(self.recall(current,ids),before)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_exact_signed_recall_seeks_known_messages_not_every_current_peer_postgres(self):
+        from studio import pg_workspace
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
+            self.p.path=self.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        self.test_exact_signed_recall_seeks_known_messages_not_every_current_peer()
 
     def test_exact_ids_preserve_order_past_the_first_page_and_reject_invalid_lists(self):
         events = []

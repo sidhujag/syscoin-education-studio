@@ -24851,3 +24851,84 @@ for(const width of [320,1180])test("Photo pending reader · boundary key after u
  assert.ok(await preview.evaluate(e=>e===document.activeElement));
  assert.equal(posts.filter(r=>r.op==="media"&&r.body.part===0).length,1);
 });
+async function sharedDownloadFixture(t,width,height=340,configure=()=>{}){
+ const f=await privatePhotoFixture(t,width,height),{p,page,handlers,data,posts}=f;configure(page);
+ handlers.thread_files=(thread,_prior,_job,q)=>({thread,category:q.get("category"),items:q.get("category")==="media"?page.items.slice().sort((a,b)=>b.id-a.id):[],before:0});
+ await p.click("#open-shared");const save=p.locator("#side-shared .shelf-save");await save.first().waitFor();
+ const count=()=>posts.filter(r=>r.op==="media"&&r.body.part===0).length;
+ const active=()=>save.evaluate(el=>el===document.activeElement);
+ return {...f,save,count,active};
+}
+async function syntheticDownload(download,expected,filename){
+ assert.equal(download.suggestedFilename(),filename);
+ const readable=await download.createReadStream(),chunks=[];for await(const part of readable)chunks.push(part);
+ assert.deepEqual(Buffer.concat(chunks),expected);
+}
+for(const width of [320,1180])test("Shared download · exact keyboard failure and retry at "+width,async t=>{
+ const {p,handlers,data,photo,posts,save,count,active}=await sharedDownloadFixture(t,width);
+ const started=Promise.withResolvers(),hold=Promise.withResolvers();t.after(()=>hold.resolve({data:data.original}));
+ handlers.media=body=>{if(body.part===-1)return {data:data.preview};started.resolve();return hold.promise;};
+ await save.focus();await save.scrollIntoViewIfNeeded();assert.ok(await active());
+ await p.keyboard.press("Enter");await started.promise;
+ assert.ok(await active());assert.equal(await save.getAttribute("aria-disabled"),"true");assert.match(await save.getAttribute("aria-label"),/^Downloading photo/);
+ await p.keyboard.press("Enter");await p.keyboard.press("Space");assert.equal(count(),1);
+ hold.resolve({status:503,error:"Synthetic file read unavailable."});await p.getByRole("button",{name:"Retry download",exact:true}).waitFor();
+ assert.ok(await active());assert.equal(await save.getAttribute("aria-disabled"),null);assert.equal(count(),1);
+ handlers.media=body=>({data:body.part===-1?data.preview:data.original});
+ const downloaded=p.waitForEvent("download");await p.keyboard.press("Enter");await syntheticDownload(await downloaded,Buffer.from(data.original,"base64"),"attachment-81-1.png");
+ await p.waitForFunction(()=>!document.querySelector("#side-shared .shelf-save").hasAttribute("aria-disabled"));
+ assert.ok(await active());assert.match(await save.getAttribute("aria-label"),/^Download photo/);
+ assert.equal(count(),2);assert.ok(posts.every(r=>r.op==="media"));assert.ok(await photo.isHidden());
+ const hit=await save.evaluate(el=>{const r=el.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return h===el||el.contains(h);});assert.ok(hit);
+});
+for(const width of [320,1180])for(const mode of ["newer focus success","newer focus failure","retired category"])test("Shared download · "+mode+" at "+width,async t=>{
+ const {p,data,handlers,posts,save,count,active,photo}=await sharedDownloadFixture(t,width);
+ const started=Promise.withResolvers(),hold=Promise.withResolvers();t.after(()=>hold.resolve({data:data.original}));
+ const downloads=[];p.on("download",d=>downloads.push(d));
+ handlers.media=body=>{if(body.part===-1)return {data:data.preview};started.resolve();return hold.promise;};
+ await save.focus();await p.keyboard.press("Enter");await started.promise;assert.ok(await active());
+ const outside=p.locator("#side-shared [role=tab][data-category=files]");await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+ if(mode==="retired category"){await p.keyboard.press("Enter");await save.waitFor({state:"detached"});}
+ const settle=mode==="retired category"?null:p.waitForResponse(r=>r.url().includes("op=media")&&r.request().postDataJSON().part===0);
+ hold.resolve(mode==="newer focus failure"?{status:503,error:"Synthetic unavailable."}:{data:data.original});
+ if(settle)await settle;
+ if(mode!=="retired category")await p.waitForFunction(()=>!document.querySelector("#side-shared .shelf-save").hasAttribute("aria-disabled"));
+ else {await p.waitForSelector('.shelf-panel[aria-busy="false"]');await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));}
+ if(mode==="newer focus success"){
+   await p.waitForFunction(()=>document.querySelector("#side-shared .shelf-save")?.ariaLabel.startsWith("Download "));
+   if(!downloads.length)await p.waitForEvent("download");
+   assert.equal(downloads.length,1);await syntheticDownload(downloads[0],Buffer.from(data.original,"base64"),"attachment-81-1.png");
+ }else assert.equal(downloads.length,0);
+ assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.ok(await photo.isHidden());assert.equal(count(),1);assert.ok(posts.every(r=>r.op==="media"));
+});
+for(const width of [320,1180])test("Shared download · loaded exact work text remains keyboard-owned at "+width,async t=>{
+ const {p,reads,posts,kept}=await taskChat(t,width);
+ await p.setViewportSize({width,height:340});await p.click("#open-shared");await p.getByRole("tab",{name:"Files",exact:true}).click();
+ await p.click(".shelf-work summary");const save=p.locator(".shelf-work .shelf-save");await save.waitFor();
+ const prior=reads.filter(r=>r==="briefing").length;await save.focus();await save.scrollIntoViewIfNeeded();
+ const download=p.waitForEvent("download");await p.keyboard.press("Enter");await syntheticDownload(await download,Buffer.from("Enable USB debugging on the test device."),"work-12-v3.txt");
+ assert.ok(await save.evaluate(el=>el===document.activeElement));assert.equal(reads.filter(r=>r==="briefing").length,prior);
+ assert.deepEqual(posts,[]);await kept();
+});
+test("Shared download · coarse paired tile controls stay hittable at 320",async t=>{
+ // Four distinct current tiles; the side panel must reflow without hiding
+ // either adjacent target, including the bottom row of a short viewport.
+ const {p,data,posts,save,count}=await sharedDownloadFixture(t,320,340,page=>{
+   page.items.unshift(...[78,79,80].map(id=>({id,member_id:"owner",created_at:now-81+id,media:[{...page.items[0].media[0],id:"photo-"+id}]})));
+ });
+ await p.waitForFunction(()=>document.querySelectorAll("#side-shared .shelf-entry").length===4);
+ const rows=p.locator("#side-shared .shelf-entry");
+ for(const row of await rows.all()){
+   const targets=row.locator(".shelf-meta button");assert.equal(await targets.count(),2);
+   for(const el of await targets.all()){
+     await el.scrollIntoViewIfNeeded();const measure=await el.evaluate(e=>{const r=e.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {width:r.width,height:r.height,hit:h===e||e.contains(h),coarse:matchMedia("(pointer:coarse)").matches};});
+     assert.ok(measure.coarse&&measure.width>=44&&measure.height>=44&&measure.hit,JSON.stringify(measure));
+   }
+   assert.ok(await row.evaluate(el=>el.scrollWidth<=el.clientWidth));
+ }
+ const first=save.first();await first.scrollIntoViewIfNeeded();
+ if(process.env.STUDIO_SHARED_DOWNLOAD_SHOT)await p.screenshot({path:process.env.STUDIO_SHARED_DOWNLOAD_SHOT});
+ const download=p.waitForEvent("download");await first.tap();await syntheticDownload(await download,Buffer.from(data.original,"base64"),"attachment-81-1.png");
+ assert.equal(count(),1);assert.ok(posts.every(r=>r.op==="media"));
+ assert.ok(await p.locator("#side-shared").evaluate(el=>el.scrollWidth<=el.clientWidth));
+});

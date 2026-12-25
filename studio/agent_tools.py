@@ -178,9 +178,13 @@ def _record(db, actor, now, request, phase, inputs, result):
     return response
 
 
-def _measure(manifest, cases):
+def _measure(manifest, cases, *, unavailable=False):
     # Neither the expected answers nor the evaluator run inside the guest.
-    batch = wasm.run(manifest["source"], manifest["contract"], [c["input"] for c in cases])
+    # A matching practice candidate may already have established that the
+    # runner cannot start. Preserve the failed author receipt without trying
+    # another guest or treating a later engine appearance as a new method.
+    batch = (dict(cases=[dict(error=wasm.UNAVAILABLE) for _ in cases],module_sha256="",elapsed_ns=0)
+             if unavailable else wasm.run(manifest["source"], manifest["contract"], [c["input"] for c in cases]))
     results = batch.pop("cases")
     failures = [r.get("error", "Unexpected result.") for r, c in zip(results, cases, strict=True)
                 if "error" in r or r["value"] != c["output"]]
@@ -314,7 +318,8 @@ def author_batches(db, actor, name, contract, now):
     return 1 + (len(cases) + size - 1) // size
 
 
-def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_unavailable=False):
+def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_unavailable=False,
+            unavailable=False):
     _actor(db, actor)
     manifest = _manifest(proposal)
     digest = wasm.digest(manifest)
@@ -323,7 +328,7 @@ def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_un
     install(db)
     interrupted = None
     while old := _cached(db, request):
-        if not retry_unavailable or old.get("error") != wasm.UNAVAILABLE:
+        if unavailable or not retry_unavailable or old.get("error") != wasm.UNAVAILABLE:
             return old
         # Only a new personal command may retry a missing runner. Keep the
         # original failure and give its successor a stable receipt of its own.
@@ -345,7 +350,7 @@ def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_un
     if deferred:
         check = dict(ok=None, total=None, passed=None, draft_for=tool["shared"] if tool else 0)
     else:
-        check = _measure(manifest, manifest["tests"])
+        check = _measure(manifest, manifest["tests"], unavailable=unavailable)
     if check["ok"] and tool and tool["shared"]:
         # Freeze this proposal without making it callable, even by the author.
         # The reviewer owns the replay and sees the independent scores.
@@ -386,10 +391,10 @@ def author(db, actor, proposal, *, objective, request_id, now, retry_unavailable
 
 
 def synthesize(db, actor, name, examples, *, objective, request_id, now, purpose=None,
-               retry_unavailable=False):
+               retry_unavailable=False, unavailable=False):
     proposal = agent_synthesis.proposal(name, examples, purpose=purpose)
     return _author(db, actor, proposal, "examples-v1", objective=objective, request_id=request_id,
-                   now=now, retry_unavailable=retry_unavailable)
+                   now=now, retry_unavailable=retry_unavailable, unavailable=unavailable)
 
 
 def _log(db, row, actor, now, action, reason, *, evidence="", fallback=0):

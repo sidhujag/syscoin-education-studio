@@ -455,6 +455,22 @@ class Queue(TestCase):
                 return len(ticks),calls.call_count
         baseline,calls=measure()
         self.assertLessEqual(calls,5)
+
+        def approval():
+            from studio import org_peer_services
+            with org_store.database(p.path) as db:
+                trace=[]
+                db.set_trace_callback(trace.append)
+                try:
+                    deployment,seats=org_peer_services.approval(db,p.now,"offline")
+                finally:
+                    db.set_trace_callback(None)
+                self.assertEqual(deployment,"offline")
+                self.assertEqual(sum("SELECT id FROM org_members WHERE active=1 AND rank='coordinator'" in q
+                                     for q in trace),1)
+                return dict(seats)
+        small_approval=approval()
+        self.assertEqual(set(small_approval),{provider_id,requester_id})
         # 94 further real signed agents, 96 current members, one host recipient.
         # Leave the original requester in exactly the same role and stay.
         wider=[p.submit(f"Unrelated agent {i:02d}") for i in range(94)]
@@ -472,6 +488,13 @@ class Queue(TestCase):
         self.assertLessEqual(ticks,baseline+500)
         jobs=provider.resource(dict(action="host_pull",host=host["host"]))["jobs"]
         self.assertEqual([j["id"] for j in jobs],[request["id"]])
+
+        # The owner form binds every current recipient in its own snapshot.
+        # Growing the roster should not re-read an unchanged reporting root.
+        wide_approval=approval()
+        self.assertEqual(len(wide_approval),96)
+        self.assertEqual({key:wide_approval[key] for key in small_approval},small_approval)
+        self.assertTrue(all(wide_approval.values()))
 
         # The same real placements can all be recipients of a new offer.
         # Parse its exact audience once, not once per eligible requester.
@@ -504,6 +527,8 @@ class Queue(TestCase):
         with p.db() as db:
             actor=db.execute("SELECT member FROM org_arrivals WHERE public_key=?",(audience[8],)).fetchone()[0]
             db.execute("UPDATE org_members SET role='New assignment' WHERE id=?",(actor,))
+        fresh_approval=approval()
+        self.assertEqual({key for key in wide_approval if fresh_approval[key]!=wide_approval[key]},{actor})
         self.assertFalse(provider.resource(dict(action="host_check",host=shared["host"],id=expected[1]["id"]))["current"])
         self.assertEqual([j["id"] for j in pull()],[expected[0]["id"]])
         self.assertEqual(requester.resource(first),expected[0])

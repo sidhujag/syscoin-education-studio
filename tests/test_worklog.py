@@ -38,6 +38,147 @@ class Worklog(TestCase):
         with self.p.db() as db:
             return store.event(db,self.p.now,"owner","message","Question",text,peer=self.person)
 
+    def _title_search(self, *, postgres):
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
+                self.p.path=self.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        from studio import org_peer_tasks, org_projects
+        query="CAFE\u0301"
+        keys=[]
+        for i in range(21):
+            keys.append(self.t.post(self.t.bob,dict(need(),title=f"Café check {i:02d}")))
+        for i in range(40):
+            self.t.post(self.t.ada,dict(need(),title=f"Café other team {i:02d}"))
+        with self.p.db() as db:
+            # Retained actual project source is in the same owner list.
+            manager=store.member(db,store.member(db,self.person)["parent_id"])
+            project=org_projects.apply(db,manager,self.p.now,dict(action="create",id=0,title="Café project review",
+                body="Keep synthetic results together.",status="active",lead_id=self.person))
+        self.t.post(self.t.bob,dict(need(),title=f"Reference peer:{keys[0]}"))
+        expected={f"peer:{k}" for k in keys}|{f"project:{project}"}
+        def read(before="",member=self.person,search=query):
+            return self.owner(member,search=search,**({"before":before} if before else {}))
+        baseline=read()
+        self.assertEqual(len(baseline["items"]),16)
+        self.assertTrue(baseline["before"])
+        self.t.archive_tasks()  # 12,000 unrelated retained roots and task events
+        with patch.object(org_peer_tasks,"_project",wraps=org_peer_tasks._project) as projected:
+            first=read();second=read(first["before"])
+        self.assertEqual(first,baseline)
+        self.assertEqual(first["search"],query)
+        self.assertEqual({r["key"] for r in first["items"]+second["items"]},expected)
+        self.assertEqual(len(first["items"]+second["items"]),len(expected))
+        self.assertFalse(second["before"])
+        self.assertLess(projected.call_count,130)  # only matching branches; no archive projection
+        self.assertEqual(read(search=f"peer:{keys[0]}")["items"],[self.owner(item=f"peer:{keys[0]}")["card"]])
+        self.assertEqual(read(search="Café check 00")["items"],[self.owner(item=f"peer:{keys[0]}")["card"]])
+        self.assertFalse(read(search="Keep synthetic results together")["items"])  # titles only
+        self.assertEqual(read(search=f"project:{project}")["items"],[self.owner(item=f"project:{project}")["card"]])
+        # Query, goal and member changes cannot reuse a search position.
+        for change in (dict(search="other"),dict(member=self.other)):
+            with self.assertRaises(ValueError):read(first["before"],**change)
+        with self.assertRaises(ValueError):self.owner(member=self.person,before=first["before"])
+        with self.assertRaises(ValueError):self.bob.worklog(search=query)
+        event=self.send("Known current question")
+        card=first["items"][0]
+        linked=dict(op="task-link",key=card["key"],event=event,thread=self.thread,
+                    stamp=card["stamp"],operation="search-link",link=True)
+        self.assertTrue(self.owner(**linked)["linked"])
+        self.assertTrue(self.owner(**linked)["replay"])
+        self.p.share(False)
+        self.p.share(True)
+        with self.assertRaises(ValueError):read(first["before"])
+        new=read()
+        self.assertTrue(new["before"])
+        with self.p.db() as db:
+            db.execute("UPDATE org_control SET goal='Current new goal'")
+        with self.assertRaises(ValueError):read(new["before"])
+
+    def test_title_search_pages_before_limit(self):
+        self._title_search(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_title_search_pages_before_limit_postgres(self):
+        self._title_search(postgres=True)
+
+    def _withheld_title_search(self, *, postgres):
+        from studio import org_project_sources
+        from tests import test_org_project_sources as sources
+        f=sources.ProjectSources();self.addCleanup(f.doCleanups);f.setUp()
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=f.f.path.read_bytes()):
+                f.f.path=f.f.swarm.db_path=pg_workspace.Workspace(pool,None)
+            f.f.restart()
+        job,source=f.t.result()
+        key=f.project(sources.create(title="Retained Café title"))
+        with store.database(f.f.path,write=True) as db:
+            entry=db.execute("SELECT last_update FROM org_projects WHERE id=?",(key,)).fetchone()[0]
+            org_project_sources._pin(db,entry,"title",{job})
+        def search(value):
+            with store.database(f.f.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                return log.View(db,f.f.now,"owner").page(search=value)["items"]
+        self.assertEqual([c["title"] for c in search("Cafe\u0301")],["Retained Café title"])
+        f.t.withdraw(source)
+        self.assertFalse(search("Retained Café title"))
+        safe,=search(f"Project #{key}")
+        self.assertEqual((safe["key"],safe["title"]),(f"project:{key}",f"Project #{key}"))
+        self.assertEqual(search(f"project:{key}"),[safe])
+
+    def test_withheld_project_title_search(self):
+        self._withheld_title_search(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_withheld_project_title_search_postgres(self):
+        self._withheld_title_search(postgres=True)
+
+    def _title_search_http(self, *, postgres):
+        from types import MethodType
+        from unittest.mock import Mock
+        from studio import cloud_identity
+        from tests.peer_workspace import peer_workspace
+        with peer_workspace(postgres=postgres) as w:
+            writer=Client(w.agents[0],w.transport)
+            key=writer.publish(dict(need(audience="team"),title="Known Café task"),
+                               grant=writer.sync()["grant"],operation="known-title")["id"]
+            if not hasattr(w.service,"handle"):
+                w.service.handle=MethodType(cloud.Service.handle,w.service)
+                w.service.owner_action=MethodType(cloud.Service.owner_action,w.service)
+            w.service.identity=Mock()
+            w.service.identity.validate.return_value=cloud_identity.Principal(
+                "owner@example.invalid","owner",w.now+900,w.now+300)
+            headers={"X-Studio-Request":"1","Origin":w.service.config.origin}
+            def get(**params):
+                return w._http.get("/api/studio",params=dict(op="worklog",**params),headers=headers)
+            reply=get(search="Cafe\u0301")
+            self.assertEqual(reply.status_code,200,reply.text)
+            item,=reply.json()["items"]
+            self.assertEqual((item["key"],item["title"]),(f"peer:{key}","Known Café task"))
+            self.assertEqual(get(search=f"peer:{key}").json()["items"],[item])
+            self.assertEqual(get(search="x"*101).status_code,400)
+            self.assertEqual(get(search="Café",item=f"peer:{key}").status_code,400)
+            w.service.identity.validate.return_value=cloud_identity.Principal(
+                "viewer@example.invalid","viewer",w.now+900,w.now+300)
+            self.assertEqual(get(search="Café").status_code,403)
+            # The signed Work list and participant audience are not extended.
+            from tests.test_peer_records import HTTPStatusError
+            with self.assertRaises(HTTPStatusError) as error:
+                w.leads["marketing"].work.worklog(search="Café")
+            self.assertIn(error.exception.response.status_code,(400,403,409))
+
+    def test_title_search_owner_http(self):
+        self._title_search_http(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_title_search_owner_http_postgres(self):
+        self._title_search_http(postgres=True)
+
     def test_cross_team_work_does_not_move_a_member_or_open_their_dms(self):
         before = self.dan.sync()["grant"]
         self.t.act(self.t.dan,"interest",body="I would like to learn more.")

@@ -251,12 +251,19 @@ def detail(db, now, key, before=0):
     raise store.Conflict("This assignment or page is unavailable. Refresh the list.")
 
 
-def _sources(db):
-    # Merge IDs and timestamps only. Read the visible titles and details
-    # lazily, advancing past held entries until the requested page is full.
-    yield """SELECT 'project:'||id AS key,updated_at AS updated FROM org_projects
+def title_matches(card, query):
+    from .org_agent_library import title_key
+    return query in title_key(card["title"])
+
+
+def _sources(db, *, titles=False):
+    # Ordinary pages merge IDs and timestamps only. Search may prefilter
+    # raw titles, but the same visible card projection always decides.
+    def title(column):
+        return f",{column} AS title" if titles else ""
+    yield f"""SELECT 'project:'||id AS key,updated_at AS updated{title('title')} FROM org_projects
         WHERE (:who='' OR :who IN (manager_id,lead_id,proposer_id))"""
-    yield """SELECT 'case:'||id,updated_at FROM org_cases c
+    yield f"""SELECT 'case:'||id,updated_at{title('c.title')} FROM org_cases c
         WHERE (:who='' OR lead_id=:who) AND NOT EXISTS (SELECT 1 FROM org_coding WHERE case_id=c.id)"""
     attachments = "SELECT work_id FROM org_projects WHERE work_id IS NOT NULL"
     if org_coordination.integrated(db):
@@ -264,7 +271,7 @@ def _sources(db):
                            UNION SELECT marketing_work FROM org_briefs_workflow"""
     if _installed(db, "org_chat_update_work"):
         attachments += " UNION SELECT work_id FROM org_chat_update_work"
-    yield f"SELECT 'work:'||id,created_at FROM org_work WHERE id IN ({attachments}) AND (:who='' OR member_id=:who)"
+    yield f"SELECT 'work:'||id,created_at{title('title')} FROM org_work WHERE id IN ({attachments}) AND (:who='' OR member_id=:who)"
     if org_sessions.policy(db):
         involved = ":who='' OR actor=:who"
         if org_quality.installed(db):
@@ -277,7 +284,7 @@ def _sources(db):
                 JOIN org_research_scopes a ON a.id=t.scope
                 JOIN org_research_versions v ON v.scope=t.scope AND v.revision=t.revision
                 WHERE t.job=org_sessions.id AND :who IN (a.origin,v.reviewer))"""
-        yield f"""SELECT 'session:'||id,{_session_updated(db)} FROM org_sessions
+        yield f"""SELECT 'session:'||id,{_session_updated(db)}{title('title')} FROM org_sessions
             WHERE ({involved}) AND {org_sessions.visible_sql(db)}"""
     if _installed(db, "org_cloud_jobs"):
         involved = """:who='' OR :who IN (j.lead,j.engineer_id) OR
@@ -285,34 +292,44 @@ def _sources(db):
         if _installed(db, "org_patch_proposals"):
             involved += """ OR EXISTS (SELECT 1 FROM org_patch_proposals
                 WHERE job=j.id AND :who IN (actor,reviewer))"""
-        yield f"""SELECT 'job:'||id,updated_at FROM org_coding j JOIN org_cloud_jobs ON job_id=id
+        case = "JOIN org_cases c ON c.id=j.case_id" if titles else ""
+        yield f"""SELECT 'job:'||j.id,j.updated_at{title('c.title')} FROM org_coding j
+            JOIN org_cloud_jobs ON job_id=j.id {case}
             WHERE ({involved}) AND j.id=(SELECT max(id) FROM org_coding WHERE case_id=j.case_id)"""
     if org_research.installed(db):
-        yield """SELECT 'research:'||a.id,v.decided FROM org_research_scopes a
+        yield f"""SELECT 'research:'||a.id,v.decided{title('v.title')} FROM org_research_scopes a
             JOIN org_research_versions v ON v.scope=a.id AND v.revision=a.revision
             JOIN org_members m ON a.actor=m.id WHERE a.open
             AND (:who='' OR :who IN (a.actor,a.origin,v.reviewer)
                  OR (v.decision='propose' AND m.parent_id=:who))"""
 
 
-def cards(db, now, member="", *, before=None, limit=20):
+def cards(db, now, member="", *, before=None, limit=20, search=""):
     if member != "":
         _member(db, member)
     if type(limit) is not int or not 1 <= limit <= 200:
         raise store.Conflict("Choose a valid page size.")
-    cursor = ""
+    filters = []
     params = dict(who=member)
     if before is not None:
         if (not isinstance(before, tuple) or len(before) != 2 or type(before[0]) is not int
                 or not 0 <= before[0] <= _MAX or not isinstance(before[1], str) or not 1 <= len(before[1]) <= 120):
             raise store.Conflict("Refresh the assignment list.")
-        cursor = "WHERE (updated,key)<(:at,:key)"
+        filters.append("(updated,key)<(:at,:key)")
         params.update(at=before[0], key=before[1])
-    query = " UNION ALL ".join(_sources(db))
+    if search:
+        from .org_agent_library import title_query
+        params["search"] = title_query(db,search)
+        # A withdrawn project title can be replaced by its visible safe
+        # label. Include both possible labels, then match the actual card.
+        filters.append("""(instr(studio_title_key(title),:search)>0
+            OR (key GLOB 'project:*' AND instr(studio_title_key('Project #'||substr(key,9)),:search)>0))""")
+    cursor = "WHERE " + " AND ".join(filters) if filters else ""
+    query = " UNION ALL ".join(_sources(db,titles=bool(search)))
     result = []
-    for key, _ in db.execute(f"SELECT * FROM ({query}) {cursor} ORDER BY updated DESC,key DESC", params):
+    for key, _ in db.execute(f"SELECT key,updated FROM ({query}) {cursor} ORDER BY updated DESC,key DESC", params):
         item = card(db, now, key)
-        if item and (not member or member in (item["creator"], item["supervisor"], *item["assignees"])):
+        if item and (not member or member in (item["creator"], item["supervisor"], *item["assignees"])) and (not search or title_matches(item,search)):
             result.append(item)
             if len(result) == limit:
                 break

@@ -4751,20 +4751,32 @@ for(const width of [320,1180])for(const mode of ["unchanged","unavailable","ssh 
   assert.equal(reads.filter(op=>op==="resources").length,count+(unchangedPoll?2:1));assert.deepEqual(posts,[]);
 });
 
-// Select a native Home/End chord the actual browser/platform implements, not one that
-// merely emits a trusted key event. Do this away from Help's focus lifetime.
+// The same native chord can scroll differently with another disclosure
+// focused. Probe the open Help itself, then end that focus lifetime before
+// starting the actual moving or stationary test.
 async function nativeReaderEdgeChord(p,key){
-  await p.locator("#resources > summary").focus();
+  const help=p.locator("#report-help > summary"),outside=p.locator("#resources > summary");
+  const center=()=>help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,focused:document.activeElement===el};});
+  const refocus=async()=>{
+    assert.ok(await outside.evaluate(el=>{el.focus({preventScroll:true});return document.activeElement===el;}));
+    const start=await center();assert.ok(start.focused,JSON.stringify(start));return start;
+  };
+  assert.ok((await center()).focused);
+  if(!await help.evaluate(el=>el.parentElement.open))await p.keyboard.press("Enter");
+  await p.waitForSelector("#report-help[open]");
   for(const chord of ["Control+"+key,"Meta+"+key,key]){
-    const before=await p.evaluate(()=>{const max=document.scrollingElement.scrollHeight-innerHeight;scrollTo({top:Math.floor(max/2),behavior:"instant"});return {y:scrollY,max};});
-    const edge=key==="End"?before.max:0;assert.notEqual(before.y,edge,JSON.stringify(before));
+    const before=await refocus(),edge=key==="End"?before.max:0;assert.notEqual(before.y,edge,JSON.stringify(before));
     await p.keyboard.press(chord);
-    try{await p.waitForFunction(edge=>scrollY===edge,edge,{timeout:1200});}
+    try{await p.waitForFunction(edge=>scrollY===edge&&document.activeElement===document.querySelector("#report-help > summary"),edge,{timeout:3000});}
     catch(error){if(error.name!=="TimeoutError")throw error;continue;}
-    const after=await p.evaluate(()=>scrollY);assert.equal(after,edge,JSON.stringify({chord,before,after}));assert.notEqual(after,before.y);
+    const after=await p.evaluate(()=>scrollY);assert.equal(after,edge);assert.notEqual(after,before.y);
+    // Focus loss clears sticky preflight motion. The next gesture starts
+    // from the same actual focused Help context that proved this chord.
+    assert.deepEqual(await refocus(),before);
+    console.log("READER_EDGE_PREFLIGHT",JSON.stringify({key,chord,before,after}));
     return {chord,ctrl:chord.startsWith("Control+"),meta:chord.startsWith("Meta+")};
   }
-  assert.fail("No native "+key+" chord moved the page to its actual scroll boundary.");
+  assert.fail("No native "+key+" chord moved the focused Help to its actual scroll boundary.");
 }
 
 for(const mode of ["moved","unchanged report","boundary"])test("Resources · passive Help native End retains only actual reader motion · "+mode,async t=>{
@@ -4775,7 +4787,6 @@ for(const mode of ["moved","unchanged report","boundary"])test("Resources · pas
   // slow-native test below exercises the actual unpaused keyboard deadline.
   await pauseAfterSetup(p);
   const end=await nativeReaderEdgeChord(p,"End"),help=p.locator("#report-help > summary"),count=reads.filter(op=>op==="resources").length;
-  await help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
   const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,help:a===document.querySelector("#report-help > summary"),y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
   if(mode==="boundary")await p.evaluate(()=>scrollTo({top:document.scrollingElement.scrollHeight,behavior:"instant"}));
   const before=await geometry();assert.ok(before.help&&before.full&&before.hit,JSON.stringify(before));
@@ -4813,7 +4824,7 @@ for(const key of ["End","Home"])test("Shared reader watcher · native "+key+" st
   await pauseAfterSetup(p);
   const end=await nativeReaderEdgeChord(p,key),help=p.locator("#report-help > summary"),count=reads.length;
   const center=()=>help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight};});
-  await center();await p.keyboard.press("Enter");const start=await center();const edge=key==="End"?start.max:0;assert.notEqual(start.y,edge,JSON.stringify(start));
+  const start=await center();const edge=key==="End"?start.max:0;assert.notEqual(start.y,edge,JSON.stringify(start));
   await help.evaluate(async (el,key)=>{
     const {watchReaderScroll}=await import("/ui.js");
     // Keydown precedes native default scrolling. Simulate an earlier capture
@@ -4860,7 +4871,6 @@ test("Shared reader watcher · slow native End still owns actual motion across u
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
   await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
   const end=await nativeReaderEdgeChord(p,"End"),help=p.locator("#report-help > summary"),count=reads.filter(op=>op==="resources").length;
-  await help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
   const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,help:a===document.querySelector("#report-help > summary"),y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
   const before=await geometry();assert.ok(before.help&&before.full&&before.hit&&before.y<before.max,JSON.stringify(before));
   await p.evaluate(()=>{

@@ -469,7 +469,7 @@ class ActorAudio(IsolatedAsyncioTestCase):
             self.assertEqual(self.provider.close_count,1)
             self.assertEqual(self.calls,1)
 
-    def native_fixture(self,*,lost=False):
+    def native_fixture(self,*,lost=False,knowledge=False):
         from threading import Event
         from studio import app_native,cloud_assembly,org_apps,org_chat_sources
         entered,release=Event(),Event()
@@ -484,7 +484,8 @@ class ActorAudio(IsolatedAsyncioTestCase):
             recheck=lambda context,stamp:self.native_source_current and stamp==digest({"count":42})
               and (self.native_source_event is None or not org_chat_sources.replaced(
                   context.db,[self.native_source_event])))] if ctx.agent else [])
-        hub=org_apps.Hub(native=(app,))
+        from studio import app_knowledge
+        hub=org_apps.Hub(native=(app,app_knowledge.APP) if knowledge else (app,))
         service=NS(swarm=NS(db_path=self.hiring.path,model_provider="local",org_apps=hub),
                    config=NS(deployment="test-build"),apps=hub)
         self.enterContext(patch.object(cloud_assembly,"time",NS(time=lambda:self.live_fixture.now)))
@@ -670,6 +671,35 @@ class ActorAudio(IsolatedAsyncioTestCase):
             await asyncio.to_thread(self.native_reader.current_results,{"read"})
         self.assertTrue(changed)
         self.assertEqual(calls,[{}])
+
+    async def test_atomic_native_multibyte_reference_query_keeps_original_proof(self):
+        from studio import agent_apps
+        from studio.agent_studio_turn import read_current
+        entered,release,calls,signed=self.native_fixture(knowledge=True)
+        release.set()
+        await self.open()
+        query="界"*200
+        def choose_read():
+            def transport(packet):return self.exchange(packet)
+            transport.studio_origin=self.hiring.send.studio_origin
+            client=agent_apps.Client(self.agent,transport)
+            app,=[item for item in client.catalog()["items"] if item["id"]=="studio.knowledge"]
+            tool,=[item for item in client.tools(app)["items"] if item["name"]=="search"]
+            tool=client.describe(app,tool,source_check=True)
+            return client.call(app,tool,{"query":query},request_id="multibyte-live-source",source_check=True)
+        result=await asyncio.to_thread(choose_read)
+        proof={key:result[key] for key in ("app","revision","tool","version","request_id","source_stamp")}
+        proof["query"]=query
+        self.assertEqual(read_current(lambda:self.grant.source_snapshot({},[proof]),self.grant.current),
+                         ({},{proof["request_id"]}))
+        wrong=dict(proof,query="文"*200)
+        self.assertEqual(read_current(lambda:self.grant.source_snapshot({},[wrong]),self.grant.current),
+                         ({},set()))
+        with self.assertRaises(ValueError):
+            self.grant.source_snapshot({},[dict(proof,query=query+"界")])
+        self.assertEqual(calls,[])
+        self.assertEqual(len([p for p in signed if p["data"]["action"]=="call"]),1)
+        await self.close()
 
     async def test_atomic_authored_card_receipt_is_exact_digest_only(self):
         from studio import client_cards,agent_observation_turn as attention

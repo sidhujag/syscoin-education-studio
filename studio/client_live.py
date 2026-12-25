@@ -11,7 +11,7 @@ OUTPUT_DRAFT = "session.output_draft.delta"
 
 def source_checks(value):
     """Bound exact identifiers only; no body, arbitrary action or provider request."""
-    from . import agent_messages, agent_store
+    from . import agent_history, agent_messages, agent_store
     if not isinstance(value,dict) or set(value)!={"events","authored","native"}:
         raise ValueError("Choose exact current call sources.")
     events,authored,native=(value[k] for k in ("events","authored","native"))
@@ -47,7 +47,7 @@ def source_checks(value):
                 or not re.fullmatch("[a-f0-9]{64}",item["source_stamp"])):
             raise ValueError("Choose the original native source.")
         if "query" in item:
-            agent_store.text(item["query"],200,empty=True)
+            agent_history.selector(item["query"])  # Preserve the exact original multilingual selector.
         checked.add(item["request_id"])
     return value
 

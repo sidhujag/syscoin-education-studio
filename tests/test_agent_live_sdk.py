@@ -87,6 +87,22 @@ def event(kind,**kwargs):
     return dict(type=kind,event_id="local_event",**kwargs)
 
 
+class SourceChecks(TestCase):
+    def test_native_source_proof_reuses_exact_multilingual_selector(self):
+        from studio import client_live
+        proof=dict(app="studio.knowledge",revision="r",tool="references",version="v",
+                   request_id="exact-native-receipt",source_stamp="a"*64,query="界"*200)
+        value=dict(events=[],authored=[],native=[proof])
+        self.assertEqual(client_live.source_checks(value),value)
+        for bad in (dict(proof,query="界"*201),dict(proof,body="private"),dict(proof,source_stamp="wrong")):
+            with self.assertRaises(ValueError):
+                client_live.source_checks(dict(events=[],authored=[],native=[bad]))
+        for bad in (dict(events=[1,1],authored=[],native=[]),
+                    dict(events=[1],authored=[[2,"chat-post","original"]],native=[]),
+                    dict(events=[],authored=[],native=[proof,proof])):
+            with self.assertRaises(ValueError):client_live.source_checks(bad)
+
+
 class Live(TestCase):
     @classmethod
     def setUpClass(cls):

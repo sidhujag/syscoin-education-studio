@@ -71,10 +71,15 @@ def method_status(row):
             "checked" if row["checks"] else "local" if row["local_checks"] else "untested")
 
 
-def _contributions(scope, kind, detail, ref, *, author=None):
+def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
     # This projection checks the actual author, parent and current objective.
     # It never fetches a tool or materializes unrelated tasks and invitations.
-    formats = {"method":("recipe",),"tool":("tool",),"note":("note",)}.get(kind)
+    formats = library.board_formats(categories if categories is not None else
+                                    (kind,) if kind in library.BOARD_KINDS.values() else None)
+    if not formats:
+        return
+    if len(formats)==len(library.BOARD_KINDS):
+        formats = None
     board = org_peers.Board(scope, references=True, reference=ref, author=author,formats=formats)
     for row in board.records.values():
         if row["kind"]!="contribution" or row["state"]!="active":
@@ -152,7 +157,7 @@ def _guides(db, now, scope, ref):
                          revision=row["revision"], example=row["example"], search=search)
 
 
-def _entries(db, now, scope, kind, detail):
+def _entries(db, now, scope, kind, detail, *, categories=None):
     family = detail.partition(":")[0]
     ref = None
     if detail and family!="starter":
@@ -161,10 +166,18 @@ def _entries(db, now, scope, kind, detail):
             return
     if scope:
         if kind!="guide" and (not detail or family in library.BOARD_KINDS.values()):
-            yield from _contributions(scope, kind, detail, ref)
-        if kind in ("", "note") and (not detail or family in ("knowledge", "report")):
-            yield from _notes(db, family, ref)
-    if kind in ("", "guide") and (not detail or family in ("starter", "guide")):
+            yield from _contributions(scope, kind, detail, ref, categories=categories)
+        if (kind in ("", "note") and (not detail or family in ("knowledge", "report"))
+                and (categories is None or categories.intersection(("note", "solution")))):
+            notes_family = family
+            if not detail and categories is not None:
+                if "note" not in categories:
+                    notes_family = "report"
+                elif "solution" not in categories:
+                    notes_family = "knowledge"
+            yield from _notes(db, notes_family, ref)
+    if (kind in ("", "guide") and (not detail or family in ("starter", "guide"))
+            and (categories is None or "guide" in categories)):
         yield from _guides(db, now, scope if family!="starter" else None, ref)
 
 

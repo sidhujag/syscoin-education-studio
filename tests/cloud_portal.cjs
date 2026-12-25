@@ -30437,6 +30437,75 @@ for(const width of [320,1180])for(const mode of ["link","stale","retry","pages",
   if(mode!=="directory")await kept();
 });
 
+for(const width of [320,1180])for(const scale of [1,2])for(const mode of ["empty","count","error retry","newer draft","first blur","superseded","passive","button"])test("Pass63 Task search current accessible status "+width+" text="+scale+" "+mode,async t=>{
+ const {p,user,handlers,open,reads,posts}=await portal(t,{width});user.briefing=true;
+ handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const card={key:"peer:31",title:"Read synthetic public reference notes",updated:now-123,state:"working",closed:false,creator:"dev-1",supervisor:"coordinator",assignees:["eng"],stamp:"stable",audience:"studio"};
+ const second={...card,key:"peer:32",title:"Check independent public notes"},names={eng:"Sam",coordinator:"Aster","dev-1":"Alex Reed"};
+ const oldQuery="public reference",newQuery="independent notes",queryReads=[];
+ const gate=Promise.withResolvers(),started=Promise.withResolvers();
+ let hold=false,passiveChanged=false;
+ const result=(search,items)=>({member:"",search,items,before:"",names,now});
+ handlers.worklog=(member,cursor,job,q)=>{
+  assert.ok(!q.has("item"));const search=q.get("search")||"";queryReads.push(search);
+  if(!search)return result(search,[card]);
+  if(search===newQuery)return result(search,[second]);
+  if(hold){hold=false;started.resolve();return gate.promise;}
+  return result(search,passiveChanged?[card,second]:[card]);
+ };
+ t.after(()=>gate.resolve(result(oldQuery,[card])));
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.waitForSelector("#work-tools");
+ await p.locator("#task-directory > summary").press("Enter");
+ const scope=p.locator("#directory-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"}),search=scope.getByRole("button",{name:"Search",exact:true});
+ await scope.locator(".task-card").waitFor();
+ const status=scope.locator(".task-search [role=status]"),originalStatus=await status.elementHandles(),originalField=await field.elementHandle();
+ if(scale===2){await p.emulateMedia({forcedColors:"active"});await scope.evaluate(el=>{const nodes=[...el.querySelectorAll(".task-search,.task-search *")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});}
+ const live=()=>scope.evaluate(el=>[...el.querySelectorAll('[role="status"],[aria-live]')].map(n=>n.textContent).filter(Boolean));
+ const idle=()=>p.waitForFunction(()=>!document.getElementById("directory-work").hasAttribute("aria-busy"));
+ const snapshot=async()=>({ax:await scope.ariaSnapshot(),live:await live(),field:await field.evaluate(e=>({focused:e===document.activeElement,value:e.value,range:[e.selectionStart,e.selectionEnd]})),
+   searchFocus:await search.evaluate(e=>e===document.activeElement),overflow:await scope.evaluate(e=>e.scrollWidth>e.clientWidth+1)});
+ hold=true;await field.fill(oldQuery);
+ if(mode==="button"){await p.keyboard.press("Tab");assert.ok(await search.evaluate(e=>e===document.activeElement));await p.keyboard.press("Enter");}
+ else await field.press("Enter");
+ await started.promise;
+ const before=await snapshot();assert.deepEqual(before.live,["Loading…"]);
+ if(mode==="newer draft"){await field.fill("new search draft");await field.evaluate(e=>e.setSelectionRange(4,9));}
+ if(mode==="first blur"){await p.keyboard.press("Tab");assert.ok(await search.evaluate(e=>e===document.activeElement));await p.keyboard.press("Shift+Tab");assert.ok(await field.evaluate(e=>e===document.activeElement));}
+ if(mode==="superseded"){
+  await field.fill(newQuery);await field.press("Enter");await scope.locator(".task-card[data-key='peer:32']").waitFor();await idle();
+  gate.resolve(result(oldQuery,[card]));await p.waitForTimeout(100);
+ }else if(mode==="error retry"){
+  gate.resolve({status:503,error:"Synthetic search unavailable"});await scope.getByRole("button",{name:"Retry",exact:true}).waitFor();await idle();
+  const refused=await snapshot();assert.ok(refused.field.focused&&refused.field.value===oldQuery);assert.deepEqual(refused.live,["Could not search tasks. Use Retry to check the same query."]);
+  assert.match(refused.ax,/status: Could not search tasks/);
+  await field.press("Enter");await scope.locator(".task-card").waitFor();await idle();
+ }else{
+  gate.resolve(result(oldQuery,mode==="empty"?[]:mode==="count"?[card,second]:[card]));
+  if(mode==="empty")await scope.locator(".task-empty").waitFor();else await scope.locator(".task-card").first().waitFor();
+  await idle();
+ }
+ const completed=await snapshot();
+ if(mode==="newer draft")assert.deepEqual(completed.field,{focused:true,value:"new search draft",range:[4,9]});
+ else if(mode==="button")assert.ok(completed.searchFocus&&completed.field.value===oldQuery);
+ else assert.ok(completed.field.focused&&completed.field.value===(mode==="superseded"?newQuery:oldQuery));
+ const expected=mode==="empty"?"No tasks matched this search.":mode==="count"?"2 matching tasks on this page.":
+   ["newer draft","first blur"].includes(mode)?"":"1 matching task on this page.";
+ console.log("PASS63_TASK_STATUS",JSON.stringify({width,scale,mode,before,completed,queryReads}));
+ assert.deepEqual(completed.live,expected?[expected]:[]);if(expected)assert.ok(completed.ax.includes("status: "+expected),completed.ax);
+ assert.ok(!completed.overflow&&await originalField.evaluate(e=>e.isConnected));
+ if(expected){assert.equal(originalStatus.length,1);assert.ok(await originalStatus[0].evaluate(e=>e.isConnected));}
+ if(mode==="passive"){
+  await status.evaluate(el=>{window.p63StatusChanges=[];new MutationObserver(()=>p63StatusChanges.push(el.textContent)).observe(el,{childList:true,characterData:true,subtree:true});});
+  const beforePoll=queryReads.length,response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="worklog");
+  await p.clock.fastForward(15000);await (await response).finished();await idle();assert.ok(queryReads.length>beforePoll);
+  const unchanged=await snapshot();assert.deepEqual(unchanged.live,[expected]);assert.deepEqual(await p.evaluate(()=>p63StatusChanges),[]);
+  passiveChanged=true;await p.clock.fastForward(15000);await scope.locator(".task-card[data-key='peer:32']").waitFor();await idle();
+  const changed=await snapshot();assert.deepEqual(changed.live,[]);assert.ok(changed.field.focused&&changed.field.value===oldQuery);assert.deepEqual(await p.evaluate(()=>p63StatusChanges),[""]);
+ }else assert.deepEqual(queryReads,["",oldQuery,...(mode==="superseded"?[newQuery]:mode==="error retry"?[oldQuery]:[])]);
+ assert.equal(await scope.locator(".task-card[data-key='peer:31']").count(),mode==="superseded"||mode==="empty"?0:1);
+ assert.ok(reads.filter(op=>op==="worklog").length===queryReads.length);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Work task search · pending input and passive reader preserve exact draft at "+width,async t=>{
   const {p,handlers,card,posts}=await taskChat(t,width),base=handlers.worklog;
   p.once("dialog",d=>d.accept());await p.click("#close");await p.click('[data-view="activity"]');await p.click("#task-directory > summary");
@@ -32059,4 +32128,40 @@ for(const width of [320,1180])for(const mode of ["sound enabled","manual failure
    assert.equal(await p.evaluate(()=>audioTrace.track.enabled),!["relay paused","newer paused draft"].includes(mode));
  }
  assert.equal(await p.inputValue("#draft"),"Keep this synthetic draft.");assert.equal(await p.evaluate(()=>audioTrace.requests),1);
+});
+
+for(const width of [320,1180])for(const mode of ["saved goal","founder guidance","unrelated status","failure recovery","changed goal","joined"])
+ test("Independent P63 static shared work overview · "+mode+" at "+width,async t=>{
+  const {p,config,handlers,open,reads,posts}=await portal(t,{width});
+  const founder=mode==="founder guidance"||mode==="joined";
+  Object.assign(config,{independent:true,founder_pending:founder,shared_work:{enabled:false,explicit:true,
+    goal:"ExactAlpha is the saved educational goal.",revision:1}});
+  await p.setViewportSize({width,height:420});await open("/#settings");const overview=p.locator("#shared-overview");
+  const beforeText=founder?"Choose a trusted agent to coordinate your team. Shared work stays paused until you open it.":config.shared_work.goal;
+  await overview.getByText(beforeText,{exact:true}).waitFor();assert.ok(!await p.locator("#hosting").evaluate(e=>e.open));
+  await overview.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});window.p63Text=el.firstChild;window.p63Writes=0;
+    new MutationObserver(records=>p63Writes+=records.length).observe(el,{childList:true,characterData:true,subtree:true});});
+  const target=founder?"trusted":"ExactAlpha",bounds=await overview.evaluate((e,target)=>{const r=document.createRange(),i=e.textContent.indexOf(target);
+    r.setStart(e.firstChild,i);r.setEnd(e.firstChild,i+target.length);return r.getBoundingClientRect().toJSON();},target);
+  assert.ok(bounds.width>0&&bounds.top>=0&&bounds.bottom<=420,JSON.stringify(bounds));await p.mouse.dblclick(bounds.left+bounds.width/2,bounds.top+bounds.height/2);
+  const selected=await overview.evaluate(e=>{const s=getSelection();return {text:s.toString(),owns:e.contains(s.anchorNode)&&e.contains(s.focusNode)};});
+  assert.ok(selected.owns&&selected.text.includes(target),JSON.stringify(selected));const count=reads.filter(n=>n==="settings").length;
+  const measure=()=>overview.evaluate(e=>({text:e.textContent,node:e.firstChild===window.p63Text,writes:p63Writes,selection:getSelection().toString()}));
+  const poll=async()=>{const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="settings");await p.clock.fastForward(5200);await (await response).finished();await p.waitForTimeout(100);};
+  if(mode==="unrelated status")config.last_seen=now+2;
+  if(mode==="failure recovery"){
+    handlers.settings=()=>({status:503,error:"Synthetic settings unavailable"});await poll();
+    await p.getByText(/Connection interrupted/).waitFor();assert.deepEqual(await measure(),{text:beforeText,node:true,writes:0,selection:selected.text});
+    handlers.settings=()=>config;
+  }
+  if(mode==="changed goal")config.shared_work={...config.shared_work,revision:2,goal:"CurrentBeta is the new saved educational goal."};
+  if(mode==="joined")config.founder_pending=false;
+  if(process.env.STUDIO_P63_CAPTURE&&mode==="saved goal")await p.screenshot({path:"/tmp/simplify-p63-overview-"+process.env.STUDIO_P63_CAPTURE+"-"+width+"-before.png"});
+  await poll();await p.waitForSelector('#settings[data-ready="true"]');
+  if(process.env.STUDIO_P63_CAPTURE&&mode==="saved goal")await p.screenshot({path:"/tmp/simplify-p63-overview-"+process.env.STUDIO_P63_CAPTURE+"-"+width+"-after.png"});
+  const after=await measure();console.log("P63_STATIC_OVERVIEW",JSON.stringify({width,mode,after}));
+  if(mode==="changed goal"||mode==="joined")assert.ok(after.text===config.shared_work.goal&&!after.node&&after.writes>0&&after.selection!==selected.text,JSON.stringify(after));
+  else assert.deepEqual(after,{text:beforeText,node:true,writes:0,selection:selected.text});
+  assert.equal(reads.filter(n=>n==="settings").length,count+(mode==="failure recovery"?2:1));
+  assert.ok(!reads.includes("assembly")&&!reads.includes("meet-host")&&!reads.includes("resources")&&!reads.includes("learning")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
 });

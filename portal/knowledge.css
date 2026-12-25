@@ -43,7 +43,9 @@
 }
 #side-knowledge>#knowledge[open]{position:static;flex:1;width:100%;height:100%;border:0;border-radius:0;margin:0}
 #knowledge::backdrop{background:#030c09b0}
-#knowledge .kb-top{display:flex;align-items:center;gap:4px;flex:none;height:64px;padding:0 14px 0 20px;border-bottom:1px solid var(--line)}
+/* The ordinary header keeps its baseline height, but enlarged or wrapped
+   titles and controls determine the content height instead of being clipped. */
+#knowledge .kb-top{display:flex;align-items:center;gap:4px;flex:none;min-height:64px;padding:0 14px 0 20px;border-bottom:1px solid var(--line)}
 #knowledge #knowledge-title{display:flex;align-items:center;gap:10px;font:600 17px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:-.03em;margin:0;flex:1}
 #knowledge .kb-top button{flex:none;display:inline-flex;align-items:center;justify-content:center;min-height:40px;background:transparent;color:var(--sub);border:0}
 #knowledge #knowledge-refresh,#knowledge #knowledge-close{width:38px;line-height:1;font-size:22px;border-radius:9px;padding:0}
@@ -154,7 +156,7 @@
   #knowledge-counts{padding-inline:12px;min-height:42px}
   #knowledge-filters{gap:0;justify-content:space-between}
   #knowledge-search{font-size:16px}
-  #knowledge .kb-top{padding:0 10px;height:54px}
+  #knowledge .kb-top{padding:0 10px;min-height:54px}
   #knowledge.kb-selected #knowledge-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
   #knowledge-refresh{margin-left:auto}
   #knowledge .kb-entry{padding-inline:12px}
@@ -170,7 +172,7 @@
 }
 @media(max-height:460px){
   #knowledge[open]:modal{height:100dvh}
-  #knowledge .kb-top{height:auto;padding-block:1px}
+  #knowledge .kb-top{height:auto;min-height:0;padding-block:1px}
   #knowledge-results{scroll-padding-block:2px}
   #knowledge-filters{margin-top:0}
   #knowledge-counts{min-height:32px}

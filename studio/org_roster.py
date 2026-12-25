@@ -297,12 +297,13 @@ def retire(db, member_id, reason, now, *, replace=False):
             (member_id, member["sector"])).fetchone()):
         raise ValueError("This reporting chain needs review.")
 
-    # One position opens at the parent. Avoid splitting a team across unrelated
-    # regions or overloading the parent if its reports cannot move up together.
+    # One position opens at the parent. An empty department needs no stand-in.
+    # Avoid splitting a team across unrelated regions or overloading the parent
+    # if its reports cannot move up together.
     replacement = None
     destination = parent["id"]
     sector_lead = parent["rank"] == "coordinator" and member["sector"] != "studio"
-    if replace or sector_lead or (reports and _reports(db, destination) - 1 + reports > MAX_REPORTS):
+    if replace or (sector_lead and reports) or (reports and _reports(db, destination) - 1 + reports > MAX_REPORTS):
         replacement = "member-" + uuid4().hex
         alias = _identity(db, "")
         destination = replacement

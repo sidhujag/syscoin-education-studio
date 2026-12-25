@@ -121,6 +121,7 @@ function resultBody(result,choose){
   // Shared objects, provider data and old receipts never create controls.
   const actions=choose&&Array.isArray(result.actions)?result.actions:[];
   const times=new Set(choose&&Array.isArray(result.timestamps)?result.timestamps:[]);
+  const knowledgeReceipt=typeof choose==="function"&&result.native===true&&result.app==="studio.knowledge";
   function addChoices(parent,choices){
     if(!choices.length)return;
     const buttons=div("choices");
@@ -181,6 +182,8 @@ function resultBody(result,choose){
         if(fields.revision===0){details.revision=0;delete fields.revision;}
       }
     }else row.append(node("p","",summary));
+    const fieldReport=knowledgeReceipt&&item.kind==="note"&&item.scope==="Field report"&&
+      typeof item.key==="string"&&/^report:[1-9][0-9]{0,18}$/.test(item.key);
     // Two entries can share a title. Leave their keys visible in that case.
     for(const key of ["key","source","task_key","citation"]){
       if(typeof fields[key]!=="string")continue;
@@ -188,15 +191,19 @@ function resultBody(result,choose){
         if(key==="key"&&duplicate)continue;
         // A field report carries its topic in the reference's source field.
         // Rename only the displayed detail; the original receipt stays intact.
-        details[key==="source"&&item.scope==="Field report"?"topic":key]=fields[key];
+        details[key==="source"&&fieldReport?"topic":key]=fields[key];
       }
       delete fields[key];
     }
-    if(times.has("timestamp")&&Number.isSafeInteger(fields.timestamp)){
-      // Public starter guide dates are UTC-midnight sort keys, not an
-      // observation instant. Keep the recorded calendar day in both views.
-      details.timestamp=item.scope==="Public guide"&&timestamp(fields.timestamp)?
-        calendarDate(fields.timestamp,true):fields.timestamp;
+    // Public starter guide dates are UTC-midnight sort keys, not an
+    // observation instant. Zero means no recorded review date.
+    const starter=knowledgeReceipt&&
+      item.kind==="guide"&&item.scope==="Public guide"&&typeof item.key==="string"&&/^starter:[a-f0-9]{24}$/.test(item.key);
+    if(starter&&(fields.timestamp===0||times.has("timestamp")&&timestamp(fields.timestamp))){
+      details.check_date=fields.timestamp===0?"Unknown":calendarDate(fields.timestamp,true);
+      delete fields.timestamp;
+    }else if(times.has("timestamp")&&Number.isSafeInteger(fields.timestamp)){
+      details.timestamp=fields.timestamp;
       delete fields.timestamp;
     }
     // render() accounts for the remaining fields and the disclosure.
@@ -1069,7 +1076,7 @@ export function createApps(host){
   // Stable search element. A late or reversed page cannot overwrite a
   // newer query. More appends without resetting the conversation or input.
   function list(v,token,{name,read,item,empty,filters,local=false}){
-    const out=div("list"),notice=status(),more=button("Show more",()=>load(true),"ap-more");
+    const out=div("list"),notice=status(),more=button("Show more",event=>retryRead(true,event),"ap-more");
     const search=node("form","ap-search"),input=node("input");
     input.type="search";input.placeholder=input.ariaLabel=name;input.value=v.query||"";
     input.autocomplete="off";input.maxLength=160;input.dataset.returnKey="search";
@@ -1112,6 +1119,7 @@ export function createApps(host){
       const r=event.currentTarget.getBoundingClientRect(),b=body.getBoundingClientRect();
       const park={scroll:body.scrollTop,reveal:r.top>=Math.max(0,b.top+body.clientTop)&&
         r.bottom<=Math.min(innerHeight,b.top+body.clientTop+body.clientHeight),guard:new AbortController()};
+      if(!notice.textContent)notice.textContent="Loading…";
       notice.tabIndex=-1;notice.focus({preventScroll:true});
       if(document.activeElement!==notice)return load(append);
       document.addEventListener("focusin",e=>{if(e.target!==notice&&e.target!==document.body)park.moved=true;},
@@ -1150,14 +1158,19 @@ export function createApps(host){
             if(term)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
             out.append(el);
           }
-          if(!local)notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
-          if(page.warming||page.partial){
-            const retry=button("Search again",()=>{input.focus();reset();},"ap-link");
-            notice.replaceChildren(page.warming?"Text results only while more matches load. ":
-              "Some matches by meaning are still unavailable. ",retry);
-          }
           next=local?(page.more?page.after:null):page.next;
           loaded++;
+          // A focused retry rebuilding several pages must retain its visible
+          // loading status until the terminal page or a newer focus choice.
+          const rebuilding=park&&!park.moved&&document.activeElement===notice&&!append&&next!=null&&loaded<(v.pages||1);
+          if(!rebuilding){
+            if(!local)notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
+            if(page.warming||page.partial){
+              const retry=button("Search again",()=>{input.focus();reset();},"ap-link");
+              notice.replaceChildren(page.warming?"Text results only while more matches load. ":
+                "Some matches by meaning are still unavailable. ",retry);
+            }
+          }
         }while(!append&&next!=null&&loaded<(v.pages||1));
         v.pages=loaded;
         more.hidden=next==null;

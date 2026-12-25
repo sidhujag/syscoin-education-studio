@@ -8,10 +8,11 @@ let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(()=>browser?.close());
 
-async function mount(t,width=390,height=844,guest=false){
+async function mount(t,width=390,height=844,guest=false,controlledClock=false){
   const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(3000);
   const calls=[],errors=[],now=Math.floor(Date.now()/1000);
+  if(controlledClock)await p.clock.install({time:new Date(now*1000)});
   const members=[{id:"coordinator",rank:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"},
     {id:"sam",name:"Sam Ray",role:"Engineering",sector:"engineering",manager_id:"coordinator"}];
   const app={id:"north",name:"Release calendar",description:"Choose a release date.",revision:"r1",provider:"Harbor",
@@ -31,14 +32,15 @@ async function mount(t,width=390,height=844,guest=false){
   if(guest)rows.splice(1);
   rows.push({...hit,id:app.id,kind:"app",title:app.name,description:app.description},
     {...hit,id:"opaque-ID",kind:"operation",operation:tool.name,title:tool.name,description:"Find a release date."});
-  const state={rows,app,tool};
+  const state={rows,app,tool,...(controlledClock?{appRevision:1}:{})};
   const channel={id:3,title:"Releases",latest:2,revision:1,updated_at:now};
   const history=[{id:2,member_id:"sam",created_at:now,body:"Do not ship today."}];
   async function respond(op,u,data){
     switch(op){
     case "session":return {role:guest?"participant":"owner",channels:guest,conversations:true,apps:true,
       email:"person@example.invalid",expires_at:now+3600};
-    case "snapshot":return {now,members,version:1,usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[]};
+    case "snapshot":return {now,members,version:1,usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[],
+      ...(state.appRevision==null?{}:{app_revision:state.appRevision})};
     case "messages":return {member:u.get("member"),items:history};
     case "conversations":return {channels:[channel]};
     case "channel-list":return {id:"human-"+"7".repeat(32),name:"Janet Li",channels:[channel],members,tasks:[]};
@@ -546,6 +548,66 @@ test("Same provider and operation keep the installation visible before and after
   assert.deepEqual(calls.filter(c=>c.action==="resolve").map(c=>c.app),["south"]);
   await shot("same-provider-form");
 });
+for(const width of [320,1180])test("Lesson paging · failed read keeps cursor and keyboard retry at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,search,calls,state,rows}=await mount(t,width);
+  const lesson=rows.find(r=>r.kind==="solution"),extra={...lesson,id:"report:8",reference:"report:8",title:"A second lesson"};
+  state.hook=data=>data.action==="discover"&&data.kinds?.[0]==="solution"?
+    (data.cursor?{items:[extra],next:null}:{items:[lesson],next:7}):null;
+  let fail=true,attempts=0;
+  await p.route("**/api/studio?op=apps",route=>{
+    const data=route.request().postDataJSON();
+    if(data.action==="discover"&&data.kinds?.[0]==="solution"&&data.cursor){
+      attempts++;if(fail)return route.fulfill({status:503,json:{error:"Synthetic unavailable"}});
+    }
+    return route.fallback();
+  });
+  await directory();await panel.getByLabel("Filter results").selectOption("lessons");await find();await pick(lesson.title).waitFor();
+  const more=button("Show more");await more.waitFor();await more.focus();await p.keyboard.press("Enter");
+  const retry=button("Try again");await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));assert.equal(await pick(lesson.title).count(),1);
+  fail=false;await p.keyboard.press("Enter");await pick(extra.title).waitFor();
+  assert.ok(await pick(extra.title).evaluate(el=>el===document.activeElement));assert.equal(attempts,2);
+  assert.equal(await search.inputValue(),"release");assert.ok(calls.every(r=>["catalog","discover"].includes(r.action)));
+});
+
+for(const width of [320,1180])for(const move of [false,true])test("Lesson paging · retry of a rebuilt two-page list keeps focus through delayed second read at "+width+" move="+move,async t=>{
+  const {p,panel,directory,find,pick,button,search,calls,state,rows}=await mount(t,width,844,false,true);
+  const lesson=rows.find(r=>r.kind==="solution"),extra={...lesson,id:"report:8",reference:"report:8",title:"A second lesson"};
+  const started=Promise.withResolvers(),pending=Promise.withResolvers();
+  let phase="initial",pages=[],attempted=[];
+  state.hook=data=>{
+    if(data.action!=="discover"||data.kinds?.[0]!=="solution")return;
+    pages.push(data.cursor);
+    if(!data.cursor)return {items:[lesson],next:7};
+    if(phase==="retry"){started.resolve();return pending.promise;}
+    return {items:[extra],next:null};
+  };
+  await p.route("**/api/studio?op=apps",route=>{
+    const data=route.request().postDataJSON();
+    if(phase!=="initial"&&data.action==="discover"&&data.kinds?.[0]==="solution")attempted.push([phase,data.cursor]);
+    if(phase==="failure"&&data.action==="discover"&&data.kinds?.[0]==="solution"&&data.cursor)
+      return route.fulfill({status:503,json:{error:"Synthetic unavailable"}});
+    return route.fallback();
+  });
+  await directory();await panel.getByLabel("Filter results").selectOption("lessons");await find();
+  await pick(lesson.title).waitFor();await button("Show more").click();await pick(extra.title).waitFor();
+  await search.focus();phase="failure";state.appRevision++;
+  await p.clock.fastForward(6500);
+  const retry=button("Try again");await retry.waitFor();assert.equal(await pick(lesson.title).count(),1);
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  phase="retry";await retry.focus();await p.keyboard.press("Enter");await started.promise;
+  const active=await p.evaluate(()=>({tag:document.activeElement.tagName,role:document.activeElement.getAttribute("role"),text:document.activeElement.textContent?.slice(0,100),visible:document.activeElement.getClientRects().length>0}));
+  assert.ok(active.role==="status"&&active.visible&&/Loading|Still loading/.test(active.text),"intermediate page dropped the owned loading focus: "+JSON.stringify(active));
+  if(move)await search.focus();
+  pending.resolve({items:[extra],next:null});await pick(extra.title).waitFor();
+  assert.ok(await (move?search:pick(lesson.title)).evaluate(el=>el===document.activeElement));
+  assert.equal(await panel.locator(".ap-row").count(),2);assert.equal(await search.inputValue(),"release");
+  assert.equal(await panel.getByLabel("Filter results").inputValue(),"lessons");
+  assert.deepEqual(pages.slice(-3),[0,0,7]);
+  assert.deepEqual(attempted,[["failure",0],["failure",7],["retry",0],["retry",7]]);
+  assert.ok(calls.every(r=>["catalog","discover"].includes(r.action)));
+});
+
 for(const width of [320,1180])test("Independent passive Find error retry retains keyboard context at "+width,async t=>{
  const {p,panel,directory,find,pick,button,search,calls,state}=await mount(t,width);
  let failed=true;state.hook=data=>data.action==="discover"&&failed?{syntheticReadFailure:true}:null;

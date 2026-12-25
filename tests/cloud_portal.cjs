@@ -197,6 +197,51 @@ async function enterNewChannel(p){
   await enterHistory(p);await p.click("#new-group");
 }
 
+for(const [width,height] of [[320,240],[568,300]])test("Workspace startup · narrow connection failure has an accessible retry at "+width+"x"+height,async t=>{
+  const {p,handlers,user,reads,posts}=await portal(t,{role:"viewer",width});
+  await p.setViewportSize({width,height});
+  const first=Promise.withResolvers(),started=Promise.withResolvers();
+  let attempts=0;
+  handlers.session=()=>{if(++attempts===1){started.resolve();return first.promise;}return user;};
+  await p.goto(origin+"/",{waitUntil:"domcontentloaded"});
+  await started.promise;
+  const alert=p.locator("#alert"),retry=alert.getByRole("button",{name:"Retry now",exact:true});
+  await alert.getByText("Checking your workspace…",{exact:true}).waitFor();
+  await p.clock.fastForward(2100);
+  await alert.getByText("Still connecting to Studio…",{exact:true}).waitFor();
+  assert.equal(await retry.count(),0);
+  assert.ok(await p.isHidden("#workspace"));
+  first.resolve({status:503,error:"Temporarily unavailable"});
+  await alert.getByText(/Studio is unavailable/).waitFor();
+  await retry.waitFor();
+  await retry.focus();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight&&el.getBoundingClientRect().left>=0&&el.getBoundingClientRect().right<=innerWidth));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(reads,["session"]);
+  await p.keyboard.press("Enter");
+  await p.waitForSelector("#workspace:visible");
+  assert.ok(await alert.isHidden());
+  assert.deepEqual(reads,["session","session","snapshot"]);
+  assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,240],[568,300],[1180,846]])test("Workspace startup · failed session retains explicit retry across hide and show at "+width+"x"+height,async t=>{
+ const {p,handlers,user,reads,posts}=await portal(t,{role:"viewer",width});await p.setViewportSize({width,height});
+ let attempts=0;handlers.session=()=>++attempts===1?{status:503,error:"Temporarily unavailable"}:user;
+ await p.goto(origin+"/",{waitUntil:"domcontentloaded"});const alert=p.locator("#alert"),retry=alert.getByRole("button",{name:"Retry now",exact:true});
+ await retry.waitFor();await retry.focus();const original=await retry.elementHandle();
+ assert.deepEqual(reads,["session"]);
+ await p.evaluate(()=>{
+   let hidden=true;Object.defineProperty(document,"hidden",{get:()=>hidden,configurable:true});
+   document.dispatchEvent(new Event("visibilitychange"));hidden=false;document.dispatchEvent(new Event("visibilitychange"));
+ });
+ await p.clock.fastForward(16000);
+ assert.deepEqual(reads,["session"],"passive read ran before initial session was established");
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+ assert.match(await alert.innerText(),/Studio is unavailable/);assert.ok(await p.isHidden("#workspace"));
+ assert.equal(attempts,1);assert.deepEqual(posts,[]);
+});
+
 test("Portal fixture · startup has its own budget without extending action waits",async t=>{
   const {p,open,posts}=await portal(t,{role:"viewer"});
   // Demonstrate the isolation with a small synthetic setup delay rather than
@@ -1507,6 +1552,49 @@ test("Sign-in waits for the account choice, sends the nonce to GIS, handles deni
   await p.click("#logout");
   await p.waitForSelector("#google button");
   assert.deepEqual(posts.slice(4),[{op:"logout",body:{}},{op:"nonce",body:{}}]);
+});
+
+for(const width of [320,1180])test("Workspace statistics · unchanged overview keeps passive status DOM at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{width});
+  const snapshot=handlers.snapshot,roster=snapshot().members;
+  Object.assign(roster[0],{independent:true,working:false});
+  Object.assign(roster[1],{independent:true,working:false,activity_status:{source:"reported",state:"working",at:now,expires:now+30}});
+  Object.assign(roster[2],{independent:true,working:true});
+  let serverNow=now;handlers.snapshot=()=>({...snapshot(),now:serverNow});
+  await open();
+  const label=p.locator("#working-label"),working=p.locator("#working"),members=p.locator("#members");
+  assert.equal(await label.textContent(),"Working now");assert.equal(await working.textContent(),"2");
+  assert.equal(await members.textContent(),"3");
+  assert.match(await working.getAttribute("title"),/1 observed · 1 reported working/);
+  await p.evaluate(()=>{
+    window.summaryMutationCount=0;
+    window.summaryNodes=["members","working-label","working"].map(id=>document.getElementById(id).firstChild);
+    new MutationObserver(items=>window.summaryMutationCount+=items.length)
+      .observe(document.querySelector(".stats"),{attributes:true,childList:true,subtree:true});
+  });
+  const before=reads.length,sync=await p.textContent("#sync");
+  await p.clock.fastForward(5200);await p.waitForFunction(s=>document.getElementById("sync").textContent!==s,sync);
+  assert.equal(await p.evaluate(()=>summaryMutationCount),0);
+  assert.ok(await p.evaluate(()=>summaryNodes.every((n,i)=>n===document.getElementById(["members","working-label","working"][i]).firstChild)));
+  assert.deepEqual(reads.slice(before),["session","snapshot"]);
+  const initial="1 observed · 1 reported working · 0 idle · 0 waiting · 0 paused · 1 unknown";
+  assert.equal(await working.getAttribute("title"),initial);assert.equal(await working.getAttribute("aria-label"),initial);
+  // Expiry changes the ordinary reported count without inventing activity.
+  serverNow=now+31;await p.clock.fastForward(5200);
+  await p.waitForFunction(()=>document.querySelector("#working").textContent==="1");
+  const expired="1 observed · 0 reported working · 0 idle · 0 waiting · 0 paused · 2 unknown";
+  assert.equal(await working.getAttribute("title"),expired);assert.equal(await working.getAttribute("aria-label"),expired);
+  assert.equal(await members.textContent(),"3");
+  // A new verified overview updates membership and all report classes.
+  const report=state=>({source:"reported",state,at:serverNow,expires:serverNow+30});
+  roster[0].activity_status=report("waiting");roster[1].activity_status=report("idle");
+  roster[2].activity_status=report("paused"); // actual observed work still wins
+  roster.push({id:"new-member",name:"New member",role:"Reader",sector:"engineering",manager_id:"coordinator",
+    independent:true,working:false,activity_status:report("paused")});
+  await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelector("#members").textContent==="4");
+  const current="1 observed · 0 reported working · 1 idle · 1 waiting · 1 paused · 0 unknown";
+  assert.equal(await working.getAttribute("title"),current);assert.equal(await working.getAttribute("aria-label"),current);
+  assert.equal(await working.textContent(),"1");assert.deepEqual(posts,[]);
 });
 
 test("Independent activity counts actual reports and observed work, not assignments",async t=>{
@@ -15222,6 +15310,44 @@ for(const width of [320,1320])test("Knowledge · invalidated paging while detail
   assert.deepEqual(posts,[]);
 });
 
+
+for(const width of [320,1180])test("Pass19 passive public guide metadata names UTC check date and unknown version at "+width,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width,timezoneId:"America/Los_Angeles"});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const guide={key:"starter:"+"a".repeat(24),kind:"guide",title:"Verified reference date",byline:"Starter library",
+    timestamp:Date.parse("2026-12-24T00:00:00Z")/1000,summary:"Public reading.",scope:"Public guide",status:"reference",
+    version:"2026-12",checked:"2026-12-24",body:"Read the reference.",source:"https://example.invalid/guide",
+    checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  const unknown={...guide,key:"starter:"+"b".repeat(24),title:"Reference with unknown date",timestamp:0,version:"unknown",checked:""};
+  const member={...guide,key:"guide:4:2",title:"Member guide",scope:"Studio",byline:"Sam",revision:2,version:"",checked:""};
+  const rows=[guide,unknown,member];
+  handlers.knowledge=(_member,_before,_job,q)=>q.has("item")?{item:rows.find(r=>r.key===q.get("item"))}:{items:rows,before:"",total:3,disputed:0};
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),card=r=>box.locator('[data-item="'+r.key+'"]');
+  await card(guide).waitFor();
+  assert.match(await card(guide).innerText(),/Checked Dec 24, 2026/);
+  assert.match(await card(unknown).innerText(),/Check date unknown/);
+  assert.doesNotMatch(await card(member).innerText(),/Checked|Check date unknown/);
+  assert.match(await card(member).innerText(),/Dec 23, 2026/);
+  await card(guide).press("Enter");
+  const detail=box.locator("#knowledge-detail");await detail.getByText(guide.title,{exact:true}).waitFor();
+  assert.match(await detail.locator(".kb-intro").innerText(),/Version 2026-12/);
+  assert.match(await detail.locator(".kb-intro").innerText(),/Checked Dec 24, 2026/);
+  assert.equal(await detail.getByRole("link",{name:/Open source/}).getAttribute("href"),guide.source);
+  await p.locator("#knowledge-back").press("Enter");
+  await card(unknown).press("Enter");await detail.getByText(unknown.title,{exact:true}).waitFor();
+  assert.match(await detail.locator(".kb-intro").innerText(),/Version unknown/);
+  assert.match(await detail.locator(".kb-intro").innerText(),/Check date unknown/);
+  await p.locator("#knowledge-back").press("Enter");
+  await card(member).press("Enter");await detail.getByText(member.title,{exact:true}).waitFor();
+  assert.match(await detail.locator(".kb-intro").innerText(),/Revision 2/);
+  assert.match(await detail.locator(".kb-intro").innerText(),/Dec 23, 2026/);
+  assert.doesNotMatch(await detail.locator(".kb-intro").innerText(),/Check date unknown|Version unknown/);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,4);
+});
+
 test("Knowledge · invalidated paging preserves surviving composer focus",async t=>{
   const {p,item,handlers,posts}=await libraryDesk(t,1320);
   const pending=Promise.withResolvers(),started=Promise.withResolvers();
@@ -16394,6 +16520,65 @@ test("Work intent · leaving cancels an open request even on a late roster respo
   await p.waitForSelector("#directory-work .task-page");
   assert.equal(reads.filter(op=>op==="worklog").length,1);
   assert.ok(await p.locator("#task-directory").evaluate(el=>el.open));
+});
+
+
+for(const width of [320,1180])test("Pass19 diagnostic · unchanged historical Work report preserves reader selection at "+width,async t=>{
+ const {p,open,user,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
+ const project={id:7,category:"Project",lead_id:"eng",title:"Earlier public notes",status:"active",updated_at:now};
+ const owner_wait={open:0,oldest_at:null,answered_30d:1,mean_seconds_30d:60,superseded_30d:0,
+   history:[{id:9,status:"answered",route:"direct",title:"Earlier public reference",lead_id:"eng",wait_seconds:60,answered_at:now-60}]};
+ handlers.briefing=()=>({items:[project],threads:[],retired:[],owner_wait});
+ await open("/#activity");const panel=p.locator("#owner-wait"),summary=panel.locator("summary");
+ await summary.press("Enter");const row=panel.locator("small").filter({hasText:"Earlier public reference"});await row.waitFor();
+ const old=await row.elementHandle(),oldSummary=await summary.elementHandle();
+ const selection=await row.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);return getSelection().toString();});
+ assert.match(selection,/Earlier public reference/);
+ await panel.evaluate(el=>{window.historyRemoved=0;new MutationObserver(records=>{for(const record of records)historyRemoved+=record.removedNodes.length;}).observe(el,{childList:true});});
+ const count=reads.filter(op=>op==="briefing").length;project.title="Updated public notes";
+ await p.clock.fastForward(31000);await p.getByText("Updated public notes",{exact:true}).waitFor();
+ const after=await p.evaluate(()=>({removed:historyRemoved,selection:getSelection().toString()}));
+ const retained=await old.evaluate(el=>el.isConnected),focus=await oldSummary.evaluate(el=>el===document.activeElement);
+ console.log(JSON.stringify({width,retained,focus,selection,...after,reads:reads.filter(op=>op==="briefing").length-count}));
+ assert.deepEqual(posts,[]);assert.equal(after.removed,0);assert.ok(retained&&focus);assert.equal(after.selection,selection);
+});
+
+for(const width of [320,1180])test("Pass19 diagnostic · changed historical Work report reflects current names and stats at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width});user.briefing=true;
+ const project={id:7,category:"Project",lead_id:"eng",title:"Earlier public notes",status:"active",updated_at:now};
+ const owner_wait={open:0,oldest_at:null,answered_30d:1,mean_seconds_30d:60,superseded_30d:0,
+   history:[{id:9,status:"answered",route:"direct",title:"Earlier public reference",lead_id:"eng",wait_seconds:60,answered_at:now-60}]};
+ handlers.briefing=()=>({items:[project],threads:[],retired:[],owner_wait});
+ await open("/#activity");const panel=p.locator("#owner-wait"),summary=panel.locator("summary");await summary.press("Enter");
+ const row=panel.locator("small").filter({hasText:"Earlier public reference"});await row.waitFor();
+ const original=await row.elementHandle(),originalSummary=await summary.elementHandle();
+ owner_wait.history[0].title="Updated reference";owner_wait.mean_seconds_30d=120;owner_wait.superseded_30d=1;
+ await p.clock.fastForward(31000);await panel.getByText(/Updated reference/).waitFor();
+ assert.match(await panel.innerText(),/2m average wait · 1 superseded/);
+ assert.ok(!await original.evaluate(el=>el.isConnected));assert.ok(await originalSummary.evaluate(el=>el.isConnected&&el===document.activeElement));
+ const snap=handlers.snapshot;handlers.snapshot=()=>{const v=snap();return {...v,members:v.members.map(m=>m.id==="eng"?{...m,name:"Sam North"}:m)};};
+ // An ordinary read can update roster display without changing the history itself.
+ project.title="Updated public notes";await p.clock.fastForward(31000);await panel.getByText(/Sam North.*Updated reference/).waitFor();
+ assert.ok(await originalSummary.evaluate(el=>el.isConnected&&el===document.activeElement));assert.ok(await panel.evaluate(el=>el.open));
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Pass19 diagnostic · historical Work report clears and recovers while relative label stays current at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width});user.briefing=true;
+ const item={open:1,oldest_at:now-59,answered_30d:1,mean_seconds_30d:60,
+   history:[{id:9,status:"answered",route:"direct",title:"Earlier public reference",lead_id:"eng",wait_seconds:60,answered_at:now-60}]};
+ let owner_wait=item,stamp=now;
+ const snap=handlers.snapshot;handlers.snapshot=()=>({...snap(),now:stamp});
+ handlers.briefing=()=>({items:[],threads:[],retired:[],owner_wait});
+ await open("/#activity");const panel=p.locator("#owner-wait"),summary=panel.locator("summary");
+ await summary.press("Enter");await summary.getByText(/oldest 59s/).waitFor();
+ const row=panel.locator("small").filter({hasText:"Earlier public reference"}),original=await row.elementHandle();
+ stamp=now+2;await p.clock.fastForward(31000);await summary.getByText(/oldest 1m 1s/).waitFor();
+ assert.ok(await original.evaluate(el=>el.isConnected));
+ owner_wait=null;await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
+ assert.equal(await panel.textContent(),"");assert.ok(!await original.evaluate(el=>el.isConnected));
+ owner_wait=item;await p.clock.fastForward(31000);await panel.waitFor();await summary.press("Enter");await row.waitFor();
+ assert.ok(await row.evaluate(el=>el.isConnected));assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,390,1180])test("Work intent · active counts and first decision keep their place at "+width,async t=>{

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import org_store as store
+from studio import org_peer_compute as cpu, org_store as store
 from studio.agent_peer_compute import Client
 from tests import test_peer_compute as fixture, test_peer_resources
 
@@ -74,6 +74,26 @@ class OwnerCPUInventory(TestCase):
                              for q in queries),indexed)
         return packet,len(work)
 
+    def actor_scopes(self, packet, *, fallback=False):
+        with self.i.db() as db:
+            db.execute("PRAGMA query_only=ON")
+            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+            view=cpu._View(db,self.i.now,self.i.service.config.deployment)
+            expected=[view.actor(a) for a in view.members]
+            self.assertEqual(expected,packet["compute"]["actors"])
+            queries=[]
+            db.set_trace_callback(queries.append)
+            try:
+                self.assertEqual(view.actors(),expected)
+            finally:
+                db.set_trace_callback(None)
+            self.assertEqual(len(queries),2)  # One schema check, one current actor lookup.
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+            if fallback:
+                db.commit()
+                self.assertFalse(db.in_transaction)
+                self.assertEqual(view.actors(),expected)
+
     def history(self):
         with self.i.db(True) as db:
             row=dict(db.execute("SELECT * FROM org_peer_cpu_grants WHERE id=?",(self.old,)).fetchone())
@@ -103,6 +123,7 @@ class OwnerCPUInventory(TestCase):
     def exercise(self,postgres):
         self.fixture(postgres)
         initial,small=self.owner(indexed=True)
+        self.actor_scopes(initial,fallback=True)
         initial_ids=[r["id"] for r in initial["compute"]["grants"]]
         self.assertEqual(initial_ids,sorted({self.old,self.active,self.root_active},reverse=True))
         self.assertIn(self.old_job,[r["id"] for r in initial["compute"]["jobs"]])
@@ -119,6 +140,7 @@ class OwnerCPUInventory(TestCase):
             self.assertEqual([r["id"] for r in packet["compute"]["jobs"]],[self.current_job])
 
         current,work=self.owner(indexed=True)
+        self.actor_scopes(current)
         check(current)
         # An older restored store still reads exact receipts, without installing
         # an index from the owner page. Compare the entire owner response.
@@ -126,10 +148,19 @@ class OwnerCPUInventory(TestCase):
             db.execute("DROP INDEX org_peer_cpu_current_permissions")
         legacy,legacy_work=self.owner(indexed=False)
         self.assertEqual(legacy,current)
+        self.actor_scopes(legacy,fallback=True)
         self.assertGreater(legacy_work,small+1000)
         self.assertLess(work,legacy_work//2)
+        # The independent latest-per-actor index may also be absent in a
+        # restored read-only image; keep the earlier index gate unchanged.
+        with self.i.db(True) as db:
+            db.execute("DROP INDEX org_peer_cpu_actor")
+        actor_legacy,_=self.owner(indexed=False)
+        self.assertEqual(actor_legacy,current)
+        self.actor_scopes(actor_legacy,fallback=True)
         with self.i.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_cpu_current_permissions'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_cpu_actor'").fetchone())
 
         # Ordinary existing signed status/overview owns the existing legacy
         # migration. Manager authority and job records are still exact.
@@ -139,6 +170,7 @@ class OwnerCPUInventory(TestCase):
         self.assertEqual([r["id"] for r in manager["jobs"]],[self.current_job])
         with self.i.db(True) as db:
             self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_cpu_current_permissions'").fetchone())
+            db.execute("CREATE INDEX org_peer_cpu_actor ON org_peer_cpu_grants(actor,id)")
             db.execute("ANALYZE")
         final,final_work=self.owner(indexed=True)
         self.assertEqual(final,current)

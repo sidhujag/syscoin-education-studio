@@ -4,7 +4,7 @@ from types import MethodType, SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
-from studio import agent_arrival, cloud, cloud_assembly as assembly, cloud_identity, org_arrivals
+from studio import agent_arrival, cloud, cloud_assembly as assembly, cloud_identity, org_arrivals, org_peer_compute, org_roster
 from studio.agent import Agent
 from tests.independent_fixtures import current, defer, place
 from tests.peer_workspace import peer_workspace
@@ -78,6 +78,21 @@ class AssemblyCount(TestCase):
         live = overview()[0]
         self.assertEqual(counts(live),(96,98,1,1))
         self.assertEqual(len(live["compute"]["actors"]),96)
+        with w.db() as db:
+            with patch.object(org_roster,"coordinator",wraps=org_roster.coordinator) as root:
+                view=org_peer_compute._View(db,w.now,w.service.config.deployment)
+            self.assertEqual(len(view.members),96)
+            root.assert_called_once()
+            queries=[]
+            db.set_trace_callback(queries.append)
+            try:
+                batched=view.actors()
+            finally:
+                db.set_trace_callback(None)
+            self.assertEqual(len(queries),1)  # No grant ledger exists yet.
+            self.assertEqual(batched,[view.actor(a) for a in view.members])
+            self.assertEqual(batched,live["compute"]["actors"])
+
 
         # Older restored snapshots can have an active reader classification.
         with w.db(write=True) as db:

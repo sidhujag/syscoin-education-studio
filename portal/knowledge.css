@@ -65,6 +65,14 @@
 #knowledge-issues{font:500 12px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:none;color:var(--amber);border:0;padding:8px 5px;display:flex;gap:5px;align-items:center}
 #knowledge-results,#knowledge-detail{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
 #knowledge-results{padding:0 18px 20px}
+/* In a short, text-enlarged standalone browser, keep enough space to
+   read a result. The controls may scroll above that nested result pane. */
+#knowledge[open]:modal:not(.kb-selected) .kb-browser{
+  overflow:auto;overscroll-behavior:contain;scrollbar-width:thin
+}
+#knowledge[open]:modal:not(.kb-selected) #knowledge-results{
+  min-height:min(4em,65dvh);overscroll-behavior-y:auto
+}
 #knowledge-list{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
 #knowledge .kb-entry{
   display:flex;flex-direction:column;align-items:stretch;padding:14px 15px 3px;white-space:normal;
@@ -78,7 +86,7 @@
 .kb-kind{color:var(--sub);margin-left:auto;font-weight:400}
 .kb-status{display:flex;align-items:center;gap:6px;color:var(--accent);font-weight:580}
 .kb-status svg,#knowledge-issues svg,.kb-link svg{width:16px;height:16px}
-.kb-status.contested,.kb-status.untested{color:var(--amber)}
+.kb-status.contested,.kb-status.untested,.kb-status.local{color:var(--amber)}
 .kb-status.reference{color:#b4d8cb}
 .peer-flag{color:#ffcf98;background:#463327}
 #peer-records summary.peer-flag{padding:8px 12px;border-radius:8px}

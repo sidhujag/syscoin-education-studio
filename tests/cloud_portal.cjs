@@ -7309,6 +7309,38 @@ for(const width of [320,1180]){
 }
 
 
+for(const width of [320,1180])test("Pass27 passive Learning · rounded rate endpoints remain truthful at "+width,async t=>{
+  const sample=(numerator,denominator,missing=0)=>({numerator,denominator,missing});
+  const {p,posts,reads}=await learningPage(t,width,"activity",board=>{
+    const study=board.studies[1],rare=sample(1,1000000),nearlyAll=sample(999999,1000000);
+    board.actions=[];board.targets=[];board.grants=[];board.outcomes=[];
+    board.studies=[
+      {...study,id:70,title:"Rare and nearly complete",baseline:rare,observed:nearlyAll,
+        comparison:{baseline_study:69,baseline:{attempts:1000000,onboarding_completion:rare,repeat_questions:null,return_7d:sample(0,0,1),cost_micros:0},
+          observed:{attempts:1000000,onboarding_completion:nearlyAll,repeat_questions:null,return_7d:sample(1,3),cost_micros:null},differences:[]}},
+      {...study,id:71,title:"Exact endpoints",baseline:sample(0,100),observed:sample(100,100)},
+      {...study,id:72,title:"Ordinary rates",baseline:sample(1,3),observed:sample(2,3)},
+      {...study,id:73,title:"Display boundaries",baseline:sample(1,10000),observed:sample(9999,10000)},
+      {...study,id:74,title:"No measured sample",baseline:sample(0,0,1),observed:sample(0,8)}
+    ];
+  });
+  const fact=(id,label)=>p.locator('#experiments [data-study-id="'+id+'"]').evaluate((el,label)=>{
+    const dt=[...el.querySelectorAll("dt")].find(x=>x.textContent===label);return dt?.nextElementSibling?.textContent;
+  },label);
+  const expected=[
+    [70,"1 of 1000000 (<0.01%)","999999 of 1000000 (>99.99%)"],
+    [71,"0 of 100 (0%)","100 of 100 (100%)"],
+    [72,"1 of 3 (33.33%)","2 of 3 (66.67%)"],
+    [73,"1 of 10000 (0.01%)","9999 of 10000 (99.99%)"],
+    [74,"No sample","0 of 8 (0%)"]
+  ];
+  for(const [id,baseline,observed] of expected){
+    assert.equal(await fact(id,"Baseline"),baseline);assert.equal(await fact(id,"Observed"),observed);
+  }
+  assert.equal(await fact(70,"Completed setup"),"1 of 1000000 (<0.01%) → 999999 of 1000000 (>99.99%)");
+  assert.equal(await fact(70,"Returned in week two"),"0 of 0 · 1 missing · inconclusive → 1 of 3 (33.33%)");
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,1);
+});
 for(const width of [320,1180])test("Pass16 passive Learning · retain expanded evidence when read-only snapshot refreshes at "+width,async t=>{
   const {p,inspect,posts,data,handlers,reads}=await learningPage(t,width,"activity");
   await inspect("Faster first transfer");await inspect("Saved method");
@@ -15607,6 +15639,51 @@ for(const width of [320,1180])test("Pass19 passive public guide metadata names U
   assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,4);
 });
 
+for(const width of [320,1180])test("Pass27 passive Knowledge evidence cues distinguish unconfirmed independence at "+width,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const base={kind:"method",byline:"Sam",timestamp:now-60,summary:"Read the public comparison.",scope:"Studio",
+    revision:1,body:"Read the public comparison.",checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  const rows=[
+    {...base,key:"method:1",title:"Independence unconfirmed",status:"local",local_checks:2},
+    {...base,key:"method:2",title:"Independent check",status:"checked",checks:2},
+    {...base,key:"method:3",title:"Independent use",status:"proven",checks:2,uses:1},
+    {...base,key:"method:4",title:"No check reports",status:"untested"},
+    {...base,key:"tool:5",title:"Release-tested tool",kind:"tool",status:"untested",published:true},
+    {...base,key:"method:6",title:"Disputed report",status:"contested",checks:1},
+    {...base,key:"starter:"+"a".repeat(24),title:"Public reference",kind:"guide",scope:"Public guide",status:"reference"}
+  ];
+  handlers.knowledge=(_member,_before,_job,q)=>q.has("item")?{item:rows.find(row=>row.key===q.get("item"))}:
+    {items:rows,before:"",total:rows.length,disputed:1};
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const detail=p.locator("#knowledge-detail"),card=row=>p.locator('[data-item="'+row.key+'"]'),cue=box=>box.locator(".kb-status").evaluate(el=>({
+    text:el.textContent,color:getComputedStyle(el).color,path:el.querySelector("path").getAttribute("d"),
+    decorative:el.querySelector("svg").getAttribute("aria-hidden"),fits:el.scrollWidth<=el.clientWidth+1
+  }));
+  await card(rows[0]).waitFor();
+  const list=await Promise.all(rows.map(row=>cue(card(row))));
+  const [local,checked,used,unchecked,published,disputed,reference]=list;
+  assert.deepEqual(list.map(c=>c.text),["Operator independence unconfirmed","Checked by another operator",
+    "Used by another operator","No reported checks","Tests passed","Disputed","Public guide"]);
+  assert.ok(list.every(c=>c.decorative==="true"&&c.fits));
+  for(const passed of [used,published])assert.deepEqual([passed.path,passed.color],[checked.path,checked.color]);
+  assert.deepEqual([disputed.path,disputed.color],[unchecked.path,unchecked.color]);
+  assert.notEqual(checked.path,unchecked.path);assert.notEqual(checked.color,unchecked.color);
+  assert.notEqual(reference.path,checked.path);assert.notEqual(reference.path,unchecked.path);
+  for(const [index,expected] of [[0,local],[1,checked],[4,published]]){
+    await card(rows[index]).press("Enter");await detail.getByText(rows[index].title,{exact:true}).waitFor();
+    assert.deepEqual(await cue(detail),expected);
+    await p.locator("#knowledge-back").press("Enter");
+  }
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,4);
+  // The label carries the full evidence meaning; the redundant visual cue
+  // must not say "verified" for an unconfirmed operator identity.
+  assert.deepEqual([local.path,local.color],[unchecked.path,unchecked.color],
+    "Independence unconfirmed is visually pending, not independently verified");
+});
+
 test("Knowledge · invalidated paging preserves surviving composer focus",async t=>{
   const {p,item,handlers,posts}=await libraryDesk(t,1320);
   const pending=Promise.withResolvers(),started=Promise.withResolvers();
@@ -19867,4 +19944,59 @@ for(const width of [320,1180])test("Member profile · manager changes retire exa
   await p.locator('#description [data-manager="coordinator"]').press("Enter");
   assert.equal(await p.locator("#person").innerText(),"Aster");
   assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],
+  [320,240,1],[320,240,2],[320,220,2],[568,220,2]])test("Knowledge browser · public result text remains readable at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,open,handlers,user,reads,posts,scripts}=await portal(t,{width});
+  await p.setViewportSize({width,height});Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const guide={key:"starter:"+"e".repeat(24),kind:"guide",title:"Reading educational references",byline:"Starter library",timestamp:now-120,
+    summary:"Introductory public reading notes.",scope:"Public guide",status:"reference",version:"2026-12",body:"Read the educational notes.",checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  const note={key:"note:27",kind:"note",title:"Educational measurements",byline:"Reference reviewer",timestamp:now-120,
+    summary:"Earlier public educational notes.",scope:"Studio",status:"contested",version:"1",body:"Compare the public notes.",checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  handlers.knowledge=()=>({items:[guide,note],before:"",total:123,disputed:15});
+  await open("/#activity");const launcher=p.locator("#open-knowledge");await launcher.press("Enter");
+  const box=p.locator("#knowledge"),results=box.locator("#knowledge-results"),card=box.locator('[data-item="'+guide.key+'"]');
+  await card.waitFor();assert.ok(await box.evaluate(el=>el.matches(":modal")&&!el.classList.contains("kb-selected")));
+  if(scale===2)await box.evaluate(root=>{
+    const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
+  });
+  await card.focus();
+  const readable=await card.locator("strong").evaluate(el=>{
+    const pane=el.closest("#knowledge-results"),browser=pane.closest(".kb-browser"),owner=el.closest(".kb-card"),text=el.firstChild,unreadable=[];
+    const bounds=node=>{const r=node.getBoundingClientRect(),top=r.top+node.clientTop;return {top,bottom:top+node.clientHeight};};
+    const visible=()=>{const p=bounds(pane),b=bounds(browser);return {top:Math.max(0,p.top,b.top),bottom:Math.min(innerHeight,p.bottom,b.bottom)};};
+    for(const m of text.data.matchAll(/\S+/g)){
+      const range=document.createRange();range.setStart(text,m.index);range.setEnd(text,m.index+m[0].length);
+      const pieces=()=>[...range.getClientRects()].filter(r=>r.width&&r.height);
+      for(let i=0;i<pieces().length;i++){
+        for(const scroller of [pane,browser]){
+          const r=pieces()[i],b=bounds(scroller),delta=r.top<b.top?Math.floor(r.top-b.top):r.bottom>b.bottom?Math.ceil(r.bottom-b.bottom):0;
+          if(delta)scroller.scrollBy({top:delta,behavior:"instant"});
+        }
+        const r=pieces()[i],b=visible();
+        if(r.top<b.top-.5||r.bottom>b.bottom+.5)unreadable.push({word:m[0],glyphHeight:r.height,visibleHeight:b.bottom-b.top,top:r.top,bottom:r.bottom,clip:b});
+      }
+    }
+    const r=owner.getBoundingClientRect(),b=visible(),top=Math.max(r.top,b.top),bottom=Math.min(r.bottom,b.bottom);
+    return {focused:owner===document.activeElement,hit:bottom>top&&owner.contains(document.elementFromPoint(r.left+r.width/2,(top+bottom)/2)),
+      unreadable,horizontal:pane.scrollWidth<=pane.clientWidth&&browser.scrollWidth<=browser.clientWidth,scroll:pane.scrollTop};
+  });
+  assert.ok(readable.focused&&readable.hit&&readable.unreadable.length===0&&readable.horizontal,JSON.stringify(readable));
+  // A reader can still navigate to a count/filter/search or Close without
+  // changing the result or losing the existing inner list scroll.
+  for(const control of [box.locator("#knowledge-issues"),box.locator('#knowledge-filters button[data-kind=""]'),box.locator("#knowledge-search"),box.locator("#knowledge-close")]){
+    await control.focus();
+    const hit=await control.evaluate(el=>{
+      const r=el.getBoundingClientRect(),browser=el.closest(".kb-browser")?.getBoundingClientRect(),strip=el.closest("#knowledge-filters")?.getBoundingClientRect();
+      return el===document.activeElement&&r.top>=Math.max(0,browser?.top??0)-.5&&r.bottom<=Math.min(innerHeight,browser?.bottom??innerHeight)+.5&&
+        r.left>=Math.max(0,strip?.left??0)-.5&&r.right<=Math.min(innerWidth,strip?.right??innerWidth)+.5&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    });
+    assert.ok(hit,JSON.stringify(await control.boundingBox()));
+  }
+  assert.equal(await results.evaluate(el=>el.scrollTop),readable.scroll);
+  await p.keyboard.press("Escape");await box.waitFor({state:"hidden"});assert.ok(await launcher.evaluate(el=>el===document.activeElement));
+  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
 });

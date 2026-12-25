@@ -373,8 +373,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const {el,type,id,key}=this;
     const person=member(id),item=task(key),group=type==="people"&&main?.room;
     const visible=(overview.tasks||[]).filter(t=>type==="tasks"||t.workers.includes(id));
-    const signature=JSON.stringify([person,item,group,visible,overview.members,overview.owner_portrait,overview.portrait,pages,overview.before,
-      type==="task"&&overview.channels.map(g=>[g.id,g.title])]);
+    // A person's public task pane uses that person and the visible tasks,
+    // including their displayed worker names, not the unrelated roster.
+    const signature=JSON.stringify(type==="person"?
+      [person,visible.map(t=>[t,t.workers.map(id=>member(id)?.name)]),pages,overview.before]:
+      [person,item,group,visible,overview.members,overview.owner_portrait,overview.portrait,pages,overview.before,
+        type==="task"&&overview.channels.map(g=>[g.id,g.title])]);
     if(this.version===signature)return;
     this.version=signature;
     const content=node("div","ph-content"),append=(rows,empty)=>{

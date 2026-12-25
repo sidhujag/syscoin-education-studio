@@ -375,7 +375,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-filter button,#new-group,#manage-group,#pages button{font-size:13px;padding:7px 10px}
 #detail[open]{display:flex;flex-direction:column;width:min(96vw,680px);height:min(88dvh,810px);max-height:96dvh;
  padding:0;overflow:hidden;isolation:isolate;background:#101e1a;box-shadow:0 24px 90px #0006}
-#detail.view-only{height:fit-content}
+#detail.view-only{height:fit-content;overflow-y:auto}
 #detail .icon,.icon{display:inline-grid;place-items:center;flex:none;width:38px;height:38px;border-radius:50%;
  background:transparent;color:var(--muted);padding:0;font-size:24px;line-height:1;border:0}
 .icon:hover:enabled,#detail .icon:hover:enabled{background:#284137;color:var(--fg)}
@@ -553,8 +553,10 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .contact label:first-child{flex:1}
 .contact .expand{font-size:12px;color:var(--muted)}
 #group-notice:empty,#people-status:empty,#people-list:empty{display:none}
-#group-picker[open]:has(#people-form:not([hidden])){max-height:92dvh;display:flex;flex-direction:column;overflow:hidden}
-#group-picker[open]:has(#people-form:not([hidden])) #group-form{flex:none}
+#group-picker[open]:has(#people-form:not([hidden])){max-height:92dvh;display:grid;grid-template-rows:minmax(0,max-content) minmax(min(120px,40dvh),1fr);overflow:hidden}
+/* A wrapped title or enlarged tabs must not cover the people editor on a
+   short screen. Give each its own natural scroll only when necessary. */
+#group-picker[open]:has(#people-form:not([hidden])) #group-form{min-height:0;overflow:auto;overscroll-behavior:contain;padding:5px;margin:-5px -5px 0;scroll-padding:5px}
 #group-picker[open]:has(#people-form:not([hidden])) #group-notice{display:none}
 #people-form{display:grid;min-height:0;gap:14px;overflow:auto;overscroll-behavior:contain;padding:14px 3px 3px;margin:0 -3px}
 #people-form label,#people-note{margin:0}
@@ -656,6 +658,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #peers .buttons button{padding-inline:10px}
 #peers #peer-counts{color:var(--mint);font-size:14px;margin:10px 0;max-width:none}
 #peers .peer-text{white-space:pre-wrap;color:var(--fg);margin:10px 0}
+/* A shared method may alternate languages paragraph by paragraph.
+   Keep each reading step's native punctuation and numbering direction. */
+#peer-records .peer-text{unicode-bidi:plaintext}
 .learn summary{cursor:pointer;line-height:1.45}
 .learn>summary{font-size:17px;font-weight:550}
 .learn .buttons{flex-wrap:wrap;margin-top:12px}
@@ -762,9 +767,14 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #chat-side #side-shared{padding-top:0}
 #chat-side #profile-work{margin:13px 0 8px;padding:8px 12px;font-size:13px;color:var(--mint);width:100%}
 #detail.view-only #chat-main,#detail.view-only .side-head{display:none}
+/* A wrapped public identity may consume much of a short viewport. Scroll
+   the viewer dialog rather than squeezing its readable profile to nothing. */
+#detail.view-only #chat-body{flex-shrink:0}
 #detail.view-only #chat-side{flex:1;border:0}
 #detail.view-only #person-more{max-height:65dvh}
 #detail.view-only #profile-toggle svg{display:none}
+#detail.view-only #person{white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
+#detail.view-only #close{align-self:flex-start}
 #detail[open]:not(.view-only,.maximized):has(#chat-side:not([hidden])){width:min(96vw,1090px)}
 #detail[open].maximized:not(.view-only){position:fixed;inset:0;margin:0;height:100dvh;width:100vw;
  max-width:100vw;max-height:100dvh;border:0;border-radius:0}
@@ -819,9 +829,15 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-caption,.task-empty,.task-warning{margin:12px 0;font-size:13px}
 .task-warning{color:#ffd4a5}
 @media(any-pointer:coarse){.task-error-actions>button{min-height:44px;min-width:44px}}
-.task-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:16px 0;font-size:13px}
+.task-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:16px 0;font-size:13px;container:task-facts / inline-size}
 .task-facts dt{color:var(--muted)}
 .task-facts dd{margin:0}
+/* Task facts are also read in docked panes. Use their own text-relative
+   width so ordinary names need not break just to keep two columns. */
+@container task-facts (max-width:18em){
+  .task-facts>:is(dt,dd){grid-column:1/-1}
+  .task-facts>dd:not(:last-child){margin-bottom:4px}
+}
 .task-copy{white-space:pre-wrap;color:#dcebe3;margin:6px 0 12px;line-height:1.5}
 .task-source{border:1px solid var(--hair);border-radius:10px;background:#0e201b;margin:7px 0}
 .task-conversation{display:block;text-align:left;width:100%;border:0;padding:11px 12px;background:transparent}
@@ -1246,6 +1262,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #chat-history{width:min(95vw,720px);height:min(85dvh,620px);padding:0}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
+#chat-history .chat-heading h2{max-width:100%}
 #briefing{grid-template-columns:1fr}
 
 #rail-board:empty{display:none}

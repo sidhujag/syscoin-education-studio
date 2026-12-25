@@ -395,7 +395,67 @@ function costView(costs,people){
   }
   return box;
 }
-function studies(body,data,people,commit,now,ask){
+// Outcomes have no record IDs. Reuse only their complete rendered values;
+// after any list change, duplicate values cannot establish a row identity.
+const outcomeKeys=new WeakMap();
+function outcomeKey(item){
+  return JSON.stringify([String(item.title??""),label(item.status),label(item.source),item.detail?String(item.detail):null]);
+}
+function outcomePlan(body,items){
+  const prior=[...body.children].filter(row=>outcomeKeys.has(row));
+  const keys=(Array.isArray(items)?items:[]).map(outcomeKey);
+  const same=prior.length===keys.length&&prior.every((row,i)=>outcomeKeys.get(row)===keys[i]);
+  if(same)return {same,rows:prior};
+  const unique=new Map(),counts=new Map();
+  for(const row of prior){const key=outcomeKeys.get(row);unique.set(key,unique.has(key)?null:row);}
+  for(const key of keys)counts.set(key,(counts.get(key)||0)+1);
+  return {same,rows:keys.map(key=>counts.get(key)===1?unique.get(key):null)};
+}
+function staticOutcomes(body,data,plan){
+  return plan?.same&&plan.rows.length&&!data.studies.length&&!data.progress?.studies&&!data.progress?.owner_wait&&
+    !data.objectives?.length&&!(data.costs&&Object.keys(data.costs).length)&&body.childElementCount===plan.rows.length+1&&
+    body.firstElementChild?.tagName==="H3"&&body.firstElementChild.textContent==="Outcomes";
+}
+// Reconcile the report around exact retained outcome nodes. A unique row
+// owning the reader's current text selection stays physically connected,
+// even if another outcome changes or its position moves.
+function reconcileOutcomes(body,plan,next){
+  const fresh=[...next.children],outcomes=fresh.filter(row=>outcomeKeys.has(row));
+  if(outcomes.length!==plan.rows.length)return false;
+  const retained=plan.rows.filter(Boolean);
+  if(retained.some(row=>row.parentElement!==body)||new Set(retained).size!==retained.length||
+     plan.rows.some((row,i)=>row&&outcomeKeys.get(row)!==outcomeKeys.get(outcomes[i])))return false;
+  let index=0;
+  const desired=fresh.map(row=>outcomeKeys.has(row)?plan.rows[index++]||row:row);
+  const selection=document.getSelection();
+  let anchor=null;
+  if(selection?.rangeCount===1&&!selection.isCollapsed){
+    const selected=retained.find(row=>row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
+    if(selected){
+      const key=outcomeKeys.get(selected);
+      const unique=rows=>rows.filter(row=>outcomeKeys.get(row)===key).length===1;
+      if(unique([...body.children])&&unique(outcomes))anchor=selected;
+    }
+  }
+  // A selection is never reconstructed from text or an older snapshot.
+  // Keep the currently focused exact row attached when no selection owns it.
+  anchor||=retained.find(row=>row.contains(document.activeElement));
+  const keep=new Set(desired);
+  for(const row of [...body.children])if(!keep.has(row))row.remove();
+  if(anchor){
+    const at=desired.indexOf(anchor);
+    let cursor=anchor;
+    for(let i=at-1;i>=0;i--){
+      const row=desired[i];if(row.nextSibling!==cursor)body.insertBefore(row,cursor);cursor=row;
+    }
+    cursor=anchor;
+    for(let i=at+1;i<desired.length;i++){
+      const row=desired[i];if(cursor.nextSibling!==row)body.insertBefore(row,cursor.nextSibling);cursor=row;
+    }
+  }else desired.forEach((row,i)=>{if(body.children[i]!==row)body.insertBefore(row,body.children[i]||null);});
+  return true;
+}
+function studies(body,data,people,commit,now,ask,previousOutcomes=[]){
   const current=[],history=[];
   for(const item of data.studies){
     const open=["proposed","running","review"].includes(item.status);
@@ -407,9 +467,14 @@ function studies(body,data,people,commit,now,ask){
   if(data.costs&&Object.keys(data.costs).length)body.append(costView(data.costs,people));
   if(data.outcomes?.length){
     body.append(node("h3","","Outcomes"));
+    let index=0;
     for(const outcome of data.outcomes){
-      const row=detail(outcome.title,[label(outcome.status),label(outcome.source)].filter(Boolean).join(" · "));
-      if(outcome.detail)row.append(node("p","",outcome.detail));
+      let row=previousOutcomes[index++];
+      if(!row){
+        row=detail(outcome.title,[label(outcome.status),label(outcome.source)].filter(Boolean).join(" · "));
+        if(outcome.detail)row.append(node("p","",outcome.detail));
+        outcomeKeys.set(row,outcomeKey(outcome));
+      }
       body.append(row);
     }
   }
@@ -721,7 +786,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
       if(form&&!sharing)form.disabled=true;
     }
   }
-  function show(data,saved=null){
+  function show(data,saved=null,scrollOwner=null){
     if(!valid(data))throw Error();
     // A file picker cannot be restored from text. Keep the existing editor
     // only while the server still offers exactly that independent attempt.
@@ -743,10 +808,38 @@ function section(box,draw,{api,expires,members,owner,ask}){
     const focused=document.activeElement;
     const focusedStudy=reading&&focused?.tagName==="SUMMARY"&&focused.parentElement?.parentElement===body?
       focused.parentElement.dataset.studyId:undefined;
+    const focusedOutcome=reading&&focused?.tagName==="SUMMARY"&&focused.parentElement?.parentElement===body&&
+      outcomeKeys.has(focused.parentElement)?focused.parentElement:null;
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
     const reveal=previous&&previous.top>=0&&previous.bottom<=innerHeight;
-    stale=false;dirty=false;body.replaceChildren();
-    draw(body,data,people,commit,now,ask);
+    const studyViewport=previous&&!reveal?(()=>{
+      const rows=[...body.querySelectorAll(":scope > details[data-study-id]")];
+      const marker=rows.find(row=>{
+        const summary=row.querySelector(":scope > summary"),r=summary?.getBoundingClientRect();
+        return summary!==focused&&r&&r.top>=0&&r.bottom<=innerHeight&&
+          rows.filter(other=>other.dataset.studyId===row.dataset.studyId).length===1;
+      });
+      return {top:scrollY,left:scrollX,height:body.getBoundingClientRect().height,marker:marker?{
+        id:marker.dataset.studyId,text:marker.textContent,open:marker.open,
+        top:marker.querySelector(":scope > summary").getBoundingClientRect().top}:null};
+    })():null;
+    const outcomeRect=focusedOutcome?focused.getBoundingClientRect():null;
+    const revealOutcome=focused!==scrollOwner&&outcomeRect&&outcomeRect.width>0&&outcomeRect.height>0&&outcomeRect.top>=0&&
+      outcomeRect.bottom<=innerHeight&&outcomeRect.left>=0&&outcomeRect.right<=innerWidth;
+    const outcomes=reading?outcomePlan(body,data.outcomes):null;
+    stale=false;dirty=false;
+    let retained=false;
+    if(!staticOutcomes(body,data,outcomes)){
+      if(outcomes?.rows.some(Boolean)){
+        const next=node("div");
+        draw(next,data,people,commit,now,ask);
+        retained=reconcileOutcomes(body,outcomes,next);
+      }
+      if(!retained){
+        body.replaceChildren();
+        draw(body,data,people,commit,now,ask,outcomes?.rows);
+      }
+    }
     if(openStudies){
       let studySummary=null;
       for(const item of body.querySelectorAll(":scope > details[data-study-id]")){
@@ -758,6 +851,33 @@ function section(box,draw,{api,expires,members,owner,ask}){
         target.focus({preventScroll:true});
         if(reveal&&document.activeElement===target){
           target.scrollIntoView({block:"nearest",behavior:"instant"});
+          const r=target.getBoundingClientRect();
+          const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+          if(r.height<=innerHeight&&delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+        }else if(retained&&studyViewport&&document.activeElement===target){
+          // Keeping an unrelated Outcome attached can change the browser's
+          // scroll anchor when the surrounding Study rows are replaced.
+          // An already clipped/offscreen Study never requests auto-reveal.
+          const {top,left,height,marker}=studyViewport;
+          if(Math.abs(body.getBoundingClientRect().height-height)<1){
+            scrollTo({top,left,behavior:"instant"});
+          }else if(marker){
+            const matches=[...body.querySelectorAll(":scope > details[data-study-id]")].filter(row=>row.dataset.studyId===marker.id);
+            if(matches.length===1&&matches[0].textContent===marker.text&&matches[0].open===marker.open){
+              const r=matches[0].querySelector(":scope > summary").getBoundingClientRect();
+              scrollBy({top:r.top-marker.top,behavior:"instant"});
+            }
+          }
+        }
+      }
+    }
+    if(focusedOutcome&&(document.activeElement===document.body||document.activeElement===focused)){
+      const target=focusedOutcome.isConnected?focusedOutcome.querySelector(":scope > summary"):box.querySelector(":scope > summary");
+      if(document.activeElement!==target)target.focus({preventScroll:true});
+      if(revealOutcome&&document.activeElement===target){
+        const prior=target.getBoundingClientRect();
+        if(prior.top<0||prior.bottom>innerHeight||prior.left<0||prior.right>innerWidth){
+          target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
           const r=target.getBoundingClientRect();
           const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
           if(r.height<=innerHeight&&delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
@@ -781,18 +901,68 @@ function section(box,draw,{api,expires,members,owner,ask}){
     if(!here()||loading||saving)return;
     if(manual&&dirty&&!pending&&!confirm("Discard unsaved changes and refresh?"))return;
     const seq=++serial;
+    let scrollOwner=null,readerMotion=null,touchStart=null;
+    const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
+    const outcomeControl=()=>{
+      const active=document.activeElement;
+      return active?.tagName==="SUMMARY"&&active.parentElement?.parentElement===body&&
+        outcomeKeys.has(active.parentElement)?active:null;
+    };
+    const rememberMotion=()=>{
+      if(readerMotion&&outcomeControl()===readerMotion.control&&scrollY!==readerMotion.y)
+        scrollOwner=readerMotion.control;
+    };
+    if(box.id==="experiments"){
+      // Preserve the reader's chosen viewport even while the outcome fits.
+      // Key and touch intent must be accompanied by actual viewport motion.
+      window.addEventListener("focusin",()=>{
+        const control=outcomeControl();
+        if(scrollOwner!==control)scrollOwner=null;
+        if(readerMotion?.control!==control)readerMotion=null;
+        if(touchStart?.control!==control)touchStart=null;
+      },options);
+      window.addEventListener("wheel",event=>{
+        const control=outcomeControl();
+        if(event.isTrusted&&(event.deltaX||event.deltaY)&&control)scrollOwner=control;
+      },options);
+      window.addEventListener("keydown",event=>{
+        const control=outcomeControl();
+        if(event.isTrusted&&control&&["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(event.key))
+          readerMotion={control,y:scrollY};
+      },options);
+      window.addEventListener("touchstart",event=>{
+        const control=outcomeControl();
+        if(event.isTrusted&&control&&event.touches.length===1)
+          touchStart={control,y:scrollY};
+      },options);
+      window.addEventListener("touchmove",event=>{
+        if(event.isTrusted&&touchStart&&outcomeControl()===touchStart.control)
+          readerMotion=touchStart;
+      },options);
+      window.addEventListener("touchend",event=>{
+        if(!event.isTrusted)return;
+        rememberMotion();
+        if(readerMotion===touchStart)readerMotion=null;
+        touchStart=null;
+      },options);
+      // The browser cancels touch delivery when it takes over scrolling;
+      // retain a trusted movement candidate until that viewport motion lands.
+      window.addEventListener("touchcancel",event=>{if(event.isTrusted)touchStart=null;},options);
+      window.addEventListener("scroll",rememberMotion,options);
+    }
     loading=true;controls();showProgress(message,"Loading…","Still loading experiments…");
     try{
       const data=await api("learning");
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
-      show(data);
+      rememberMotion();show(data,null,scrollOwner);
       message.textContent=pending?"Still awaiting confirmation. Check the list before retrying.":"";
     }catch{
       if(seq!==serial)return;
       stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
+      scrollGuard.abort();
       if(seq===serial){loading=false;controls();}
     }
   }

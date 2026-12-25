@@ -1,13 +1,15 @@
 """Bounded result-driven decisions, real isolated tools, offline receipts."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_inference as ai, agent_iterative, agent_models
+from studio import agent_decisions, agent_inference as ai, agent_iterative, agent_models
 from studio.agent import Agent
 from tests.test_agent_tools import module
 from tests.test_agent_authoring import DOUBLE, CASES
@@ -337,6 +339,152 @@ class Loops(TestCase):
             cards = agent_iterative._current_tools(db,self.a.actor)
             offered = agent_iterative._menu(row,cards,{"input":value})
             self.assertEqual([item["tool"]["name"] for item in offered.values()],["echo"])
+
+
+class IterativeHandoffs(TestCase):
+    postgres=False
+    grant=Loops.grant
+    goal=Loops.goal
+    response=Loops.response
+
+    def setUp(self):
+        if self.postgres:
+            from tests.pg_fixture import pg_pool
+            from studio.agent_postgres import Postgres
+            from studio.pg_store import Pool
+            pool=self.enterContext(pg_pool())
+            with pool.connection() as db:
+                schema=db.execute("SELECT current_schema()").fetchone()[0]
+            key=os.urandom(32)
+            path=Postgres(pool,"loop-handoff",key)
+            def cold():
+                other=Pool(pool.fixture_dsn,schema=schema)
+                self.addCleanup(other.close)
+                return Agent(Postgres(other,"loop-handoff",key))
+            self.cold=cold
+        else:
+            for name in ("socket.socket.connect","socket.getaddrinfo"):
+                self.enterContext(patch(name,side_effect=AssertionError("Offline only.")))
+            path=Path(self.enterContext(TemporaryDirectory()))/"worker"
+            self.cold=lambda:Agent(path)
+        self.a=Agent.create(path,"Worker")
+        self.provider=self.enterContext(patch.object(agent_models,"complete"))
+        self.grant(A); self.grant(B)
+        self.provider.return_value=self.response("answer","Ready.")
+
+    def row(self,goal):
+        with self.a.store() as db:
+            # Both selecting the unclaimed marker and adopting it consume
+            # the same existing one-use loop trigger's claim immediately.
+            self.assertEqual(db.execute("SELECT claim FROM agent_goal_loops WHERE goal=?",(goal,)).fetchone()[0],"")
+            return tuple(db.execute("SELECT state,phase,step,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone())
+
+    def _interrupted(self,*,named,pause):
+        goal=self.goal(steps=2)
+        ordinary=agent_decisions.agent_local.run
+        entered,release=Event(),Event()
+        def delay(*args,**kwargs):
+            self.assertTrue(kwargs["preclaim"])
+            self.assertEqual(kwargs["selection"] is None,named)
+            self.assertEqual(self.row(goal)[3:],(kwargs["preclaim"],0))
+            entered.set(); self.assertTrue(release.wait(15))
+            return ordinary(*args,**kwargs)
+        with patch.object(agent_decisions.agent_local,"run",side_effect=delay),ThreadPoolExecutor(1) as pool:
+            stale=pool.submit(self.cold().run,decide=True,**({"goal":goal} if named else {}))
+            try:
+                self.assertTrue(entered.wait(15))
+                if pause:
+                    self.cold().pause()
+                self.cold().resume(recover=True)
+            finally:
+                release.set()
+            self.assertEqual(stale.result(15)["state"],"interrupted")
+        self.provider.assert_not_called()
+        self.assertEqual(self.row(goal),(agent_iterative.READY,"iterate",0,"",0))
+        self.assertEqual(self.cold().run(goal=goal)["text"],"Ready.")
+        self.provider.assert_called_once()
+        self.assertEqual(self.row(goal)[3:],("",0))
+
+    def test_automatic_pause_fences_selected_loop(self):
+        self._interrupted(named=False,pause=True)
+
+    def test_named_pause_fences_selected_loop(self):
+        self._interrupted(named=True,pause=True)
+
+    def test_automatic_recover_fences_selected_loop(self):
+        self._interrupted(named=False,pause=False)
+
+    def test_named_recover_fences_selected_loop(self):
+        self._interrupted(named=True,pause=False)
+
+    def test_newer_named_loop_selection_supersedes_same_unclaimed_step(self):
+        goal=self.goal(steps=2)
+        old=agent_decisions._decide(self.a,"","","",None,True,scheduled=True)
+        before=self.row(goal)
+        newer=agent_decisions._decide(self.cold(),goal,"","",None,True,scheduled=True)
+        live=self.row(goal)
+        self.assertEqual(before[:3],live[:3])
+        self.assertNotEqual(old.preclaim,newer.preclaim)
+        self.assertEqual(live[3:],(newer.preclaim,0))
+        with patch.object(agent_decisions,"_decide",return_value=old):
+            self.assertEqual(self.cold().run(decide=True)["state"],"interrupted")
+        self.assertEqual(self.row(goal),live)
+        self.provider.assert_not_called()
+        with patch.object(agent_decisions,"_decide",return_value=newer):
+            self.assertEqual(self.cold().run(goal=goal,decide=True)["text"],"Ready.")
+        self.provider.assert_called_once()
+
+    def test_abandoned_loop_marker_does_not_block_named_recovery(self):
+        goal=self.goal(steps=2)
+        old=agent_decisions._decide(self.a,"","","",None,True,scheduled=True)
+        self.assertEqual(self.row(goal)[3:],(old.preclaim,0))
+        done=self.cold().run(goal=goal)
+        self.assertEqual(done["text"],"Ready.")
+        with patch.object(agent_decisions,"_decide",return_value=old):
+            self.assertEqual(self.cold().run(decide=True),done)
+        self.provider.assert_called_once()
+        self.assertEqual(self.row(goal)[3:],("",0))
+
+    def test_duplicate_loop_driver_cannot_release_live_adopted_token(self):
+        goal=self.goal(steps=2)
+        handoff=agent_decisions._decide(self.a,"","","",None,True,scheduled=True)
+        entered,release=Event(),Event()
+        def answer(*args,**kwargs):
+            row=self.row(goal)
+            self.assertEqual(row[3],handoff.preclaim)
+            self.assertGreater(row[4],agent_decisions.agent_local.now())
+            entered.set(); self.assertTrue(release.wait(15))
+            return self.response("answer","Ready.")
+        self.provider.side_effect=answer
+        with patch.object(agent_decisions,"_decide",return_value=handoff),ThreadPoolExecutor(1) as pool:
+            running=pool.submit(self.cold().run,decide=True)
+            try:
+                self.assertTrue(entered.wait(15))
+                active=self.row(goal)
+                self.assertEqual(self.cold().run(decide=True)["state"],"busy")
+                self.assertEqual(self.row(goal),active)
+            finally:
+                release.set()
+            self.assertEqual(running.result(15)["text"],"Ready.")
+        self.provider.assert_called_once()
+        self.assertEqual(self.row(goal)[3:],("",0))
+
+    def test_disallowed_named_route_cannot_replace_unclaimed_loop(self):
+        goal=self.goal(steps=2)
+        handoff=agent_decisions._decide(self.a,"","","",None,True,scheduled=True)
+        original=self.row(goal)
+        self.assertEqual(self.cold().run(goal=goal,decide=True,route=B)["state"],"held")
+        self.assertEqual(self.row(goal),original)
+        self.provider.assert_not_called()
+        with patch.object(agent_decisions,"_decide",return_value=handoff):
+            self.assertEqual(self.cold().run(decide=True)["text"],"Ready.")
+        self.provider.assert_called_once()
+        self.assertEqual(self.provider.call_args.args[0],A)
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+class PostgresIterativeHandoffs(IterativeHandoffs):
+    postgres=True
 
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use an isolated loopback PostgreSQL server")

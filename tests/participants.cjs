@@ -14,9 +14,9 @@ before(async()=>{
 // explicitly instead of letting a stuck Chromium shutdown block the gate.
 after(async()=>{if(server)await server.kill();});
 
-async function mount(t,width){
+async function mount(t,width,timezoneId){
   const page=await browser.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,
-    offline:true,serviceWorkers:"block"});
+    offline:true,serviceWorkers:"block",timezoneId});
   const errors=[];
   page.on("pageerror",e=>errors.push(e.message));
   page.setDefaultTimeout(3200);
@@ -1059,6 +1059,54 @@ for(const width of [320,1180])for(const mode of ["tasks","person"])test("Pass116
  assert.ok(await p.evaluate(()=>fixture.calls.every(r=>["channel-list","channel-read"].includes(r.op))));
 });
 
+for(const [width,zone,offset,hours] of [[320,"UTC",0,[12,13]],[1280,"UTC",0,[12,13]],
+  [320,"America/Los_Angeles",-8,[12,23]],[1280,"Asia/Tokyo",9,[1,13]]])test(
+  "Pass34 passive participant history separates same weekday and date in different years at "+width+" "+zone,async t=>{
+  const p=await mount(t,width,zone),at=(year,day,hour)=>Date.UTC(year,0,day,hour-offset)/1000;
+  const samples=[
+    {id:101,member_id:"ana",created_at:at(2018,1,hours[0]),body:"Earlier educational note."},
+    {id:102,member_id:"kai",created_at:at(2018,1,hours[1]),body:"Same earlier date."},
+    {id:103,member_id:"ana",created_at:at(2024,1,hours[0]),body:"A separate later learning note."},
+    {id:104,member_id:"kai",created_at:at(2024,1,hours[1]),body:"Same later date."},
+    {id:105,member_id:"ana",created_at:at(2024,2,hours[0]),body:"The following day."}
+  ];
+  if(offset)assert.notEqual(new Date(samples[0].created_at*1000).getUTCDate(),new Date(samples[1].created_at*1000).getUTCDate());
+  await p.evaluate(async rows=>{
+    fixture.messages[1]=rows.map(row=>({...row,kind:"group"}));
+    const group=fixture.info.channels.find(c=>c.id===1);
+    group.latest=rows.at(-1).id;group.updated_at=rows.at(-1).created_at;
+    fixture.calls.length=0;await home.refresh("chat");
+  },samples);
+  const feed=p.locator(".ph-main .ph-feed");
+  await feed.getByText(samples.at(-1).body,{exact:true}).waitFor();
+  const reading=()=>feed.evaluate(el=>[...el.children].map(row=>row.matches(".ph-day")?
+    {day:row.textContent}:{id:Number(row.dataset.message),time:row.querySelector("time").dateTime}));
+  const report=await reading();
+  const labels=await p.evaluate(rows=>{
+    const format=new Intl.DateTimeFormat([],{weekday:"short",month:"short",day:"numeric",year:"numeric"});
+    return [0,2,4].map(index=>format.format(rows[index].created_at*1000));
+  },samples);
+  const times=samples.map(row=>({id:row.id,time:new Date(row.created_at*1000).toISOString()}));
+  assert.deepEqual(report.filter(row=>row.id),times);
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(r=>r.op)),["channel-list","channel-read"]);
+  await fits(p);
+  const author=feed.locator('[data-message="101"] .ph-author');
+  await author.focus();const retained=await author.elementHandle();
+  assert.ok(await retained.evaluate(el=>el===document.activeElement));
+  await p.evaluate(async()=>{
+    fixture.messages[1].at(-1).body="An updated following-day note.";
+    fixture.info.channels.find(c=>c.id===1).updated_at++;
+    await home.refresh("chat");
+  });
+  await feed.getByText("An updated following-day note.",{exact:true}).waitFor();
+  assert.ok(await retained.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.deepEqual(await reading(),report);
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(r=>r.op)),["channel-list","channel-read","channel-list","channel-read"]);
+  // Same local calendar dates share a heading even across a UTC date boundary.
+  // Equal weekday/month/day strings in different years must stay distinct.
+  assert.deepEqual(report,[{day:labels[0]},times[0],times[1],{day:labels[1]},times[2],times[3],{day:labels[2]},times[4]]);
+});
+
 test("Refreshing a 200-post feed retains unchanged rows and refreshes the changed discussion",async t=>{
   const p=await mount(t,1280);
   await p.evaluate(async()=>{
@@ -1352,6 +1400,23 @@ test("A slow guest preview clears on dismissal without losing the draft",async t
   await toggle.click();await p.evaluate(()=>fixture.finishPreview());await fits(p);
   assert.equal(await p.locator(".ph-frame .still-loading,.ph-frame img").count(),0);
   assert.equal(await urls(p),0);assert.equal(await draft.inputValue(),"An unsent idea");
+});
+
+for(const width of [320,1180])test("Public task detail never renders private commitment attribution at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{
+   fixture.info.tasks[0].commitments=[{member:"ana",state:"changes",reviewer:"kai",at:1800000040,
+     body:"Nonpublic reviewer note"}];
+   await home.refresh();
+ });
+ await menu(p,width);await p.locator(".ph-list .ph-nav").filter({hasText:"Tasks"}).click();
+ await p.locator(".ph-main .ph-task").first().click();
+ const detail=p.locator(".ph-side");
+ await detail.getByText("Working on this",{exact:true}).waitFor();
+ assert.match(await detail.innerText(),/Ana Cruz/);
+ assert.doesNotMatch(await detail.innerText(),/Reviewed by|Handoff from|Nonpublic reviewer note|Participation/);
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list"||c.op==="channel-read")));
+ await fits(p);
 });
 
 for(const width of [320,1180])test("Participant workspace · filtered directory Older read retains keyboard context at "+width,async t=>{

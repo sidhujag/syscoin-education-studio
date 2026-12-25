@@ -940,6 +940,40 @@ test("Viewer can browse and search at phone width, with no private fetch, Google
   assert.deepEqual([...posts,...scripts],[]);
 });
 
+for(const width of [320,1180])test("Shared work · stable keyboard selection and safe focus return at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});
+  const snapshot=handlers.snapshot();
+  snapshot.activity=[{id:1,member_id:"dev-1",kind:"work",at:now-60}];
+  snapshot.cases=[{id:5,lead_id:"eng",title:"Case #5",status:"in_review",updated_at:now-55}];
+  snapshot.projects=[{id:5,lead_id:"dev-1",title:"Project #5",status:"active",updated_at:now-60}];
+  handlers.snapshot=()=>snapshot;
+  await open("/#activity");
+  const event=p.locator("#timeline button").filter({hasText:"Alex Reed"}),first=await event.elementHandle();
+  const pulse=async()=>{
+    const previous=await p.textContent("#sync");
+    await p.clock.fastForward(5200);
+    await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,previous);
+  };
+  await event.focus();await pulse();
+  assert.ok(await first.evaluate(el=>el.isConnected&&document.activeElement===el));
+  snapshot.activity.unshift({id:2,member_id:"eng",kind:"progress",at:now-5});
+  await pulse();
+  assert.equal(await p.locator("#timeline button").count(),2);
+  assert.ok(await event.evaluate(el=>document.activeElement===el));
+  const work=p.locator("#jobs button").filter({hasText:"Case #5"});
+  assert.match(await work.ariaSnapshot(),/button "Case #5 · in review Sam/);
+  await work.focus();await p.keyboard.press("Enter");
+  await p.waitForSelector("#detail[open]");
+  assert.equal(await p.textContent("#person"),"Sam");
+  snapshot.cases[0].status="checked";snapshot.projects[0].updated_at=now-1;
+  await pulse();await p.keyboard.press("Escape");
+  assert.ok(await work.evaluate(el=>document.activeElement===el));
+  snapshot.cases[0].lead_id="coordinator";await pulse();
+  assert.ok(await p.locator("#shared-activity h2").filter({hasText:"Projects & cases"}).evaluate(el=>document.activeElement===el));
+  assert.equal(await p.locator("#jobs button:focus").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Departments · filters and profiles use the roster’s names at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;
@@ -958,6 +992,8 @@ for(const width of [320,1180])test("Departments · filters and profiles use the 
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
     [...document.querySelectorAll("#filters button,.person")].every(el=>el.scrollWidth<=el.clientWidth+1)));
   await p.fill("#find","E\u0301TUDES");
+  assert.deepEqual(await p.locator("#people strong").allTextContents(),["Steward 3"]);
+  await p.fill("#find","etudes steward 3");
   assert.deepEqual(await p.locator("#people strong").allTextContents(),["Steward 3"]);
   await p.fill("#find","partner");
   await p.locator('#filters [data-group="__proto__"]').click();
@@ -1092,12 +1128,15 @@ test("Departments · group search shows roles and uses the reporting tree for te
   const {p,open,handlers,user,posts}=await portal(t,{width:320});
   user.briefing=true;handlers.briefing=()=>({threads:[],items:[],retired:[]});
   const [coordinator,lead]=handlers.snapshot().members;
-  coordinator.sector=lead.sector="Evaluation & Design";
+  coordinator.sector=lead.sector="Evaluation & Design";lead.name="Sám";
   await open("/#activity");await p.click("#new-group");await p.fill("#group-find","design");
   assert.deepEqual(await p.locator("#group-people .copy small").allTextContents(),
     ["Coordinator · Evaluation & Design","Lead · Evaluation & Design"]);
-  await p.check('input[aria-label="Include Sam’s team"]');
+  await p.fill("#group-find","design sam");
+  assert.deepEqual(await p.locator("#group-people .copy strong").allTextContents(),["Sám"]);
+  await p.check('input[aria-label="Include Sám’s team"]');
   assert.match(await p.textContent("#group-total"),/2 people/);
+  await p.fill("#group-find","design");
   assert.ok(!(await p.isChecked('input[aria-label="Aster"]')));
   assert.deepEqual(posts,[]);
 });

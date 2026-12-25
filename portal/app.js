@@ -539,7 +539,7 @@ function clean(){
   for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
   notice();
   returnMemberFocus=null;
-  expandedBranches.clear();reportsByManager.clear();teamRendered=null;
+  expandedBranches.clear();reportsByManager.clear();teamRendered=null;sharedRowsRendered.clear();
   viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
   decisions.close();
@@ -631,7 +631,8 @@ function elapsed(t){
 }
 function avatar(p){
   const face=node("span","avatar",p.name.split(/\s+/u).slice(0,2).map(s=>s[0]).join(""));
-  if(p.portrait)face.ariaHidden="true";
+  // The name is already part of the card. Initials and portraits are decorative.
+  face.ariaHidden="true";
   return paintPortrait(face,p.portrait);
 }
 function lastActivity(p){
@@ -742,20 +743,38 @@ function directory(){
   if(!people.length)$("people").append(node("p","",team.length?"No matching members.":
     filter?"No members in this department yet.":"No agents have joined yet."));
 }
-function listRow(p,title,when){
+function listRow(key,p,title,when){
   const row=node(p?"button":"div","lineitem");
-  if(p) {row.onclick=()=>inspect(p.id); row.dataset.sector=p.sector; row.append(avatar(p));}
+  row.dataset.sharedRow=key;
+  if(p){
+    row.type="button";row.dataset.member=p.id;
+    row.onclick=()=>inspect(p.id);row.dataset.sector=p.sector;row.append(avatar(p));
+  }
   const copy=node("span","copy");
   copy.append(node("strong","",title),node("small","",p?.name||"Unassigned"));
   row.append(copy,node("small","",elapsed(when)));
   return row;
 }
-// A refresh replaces the member buttons. The same person can appear in
-// the org chart and the directory, so restore the original section too.
+// Preserve the public Work rows when nothing displayed has changed. When a
+// row changes, its stable record key and current assignee govern focus, not
+// its index in the newly sorted list.
+const sharedRowsRendered=new Map();
+function sharedRows(id,rows,empty){
+  const target=$(id);
+  const signature=JSON.stringify(rows.map(([key,person,title,when])=>[
+    key,person?.id,person?.name,person?.sector,person?.portrait,title,elapsed(when)]));
+  if(sharedRowsRendered.get(id)===signature&&target.childElementCount)return false;
+  sharedRowsRendered.set(id,signature);
+  target.replaceChildren(...(rows.length?rows.map(row=>listRow(...row)):[node("p","empty",empty)]));
+  return true;
+}
+// A refresh can replace the member buttons. The same person can appear in
+// the org chart, directory and shared Work, so restore the original row too.
 let returnMemberFocus=null,teamRendered=null;
 function memberFocus(){
-  const button=document.activeElement,section=button?.closest("#root,#branches,#people,#filters");
+  const button=document.activeElement,section=button?.closest("#root,#branches,#people,#filters,#timeline,#jobs");
   if(!section)return;
+  if(button.dataset.sharedRow&&button.dataset.member)return {section,row:button.dataset.sharedRow,id:button.dataset.member,top:button.getBoundingClientRect().top};
   if(section.id==="filters")return {section,group:button.dataset.group};
   if(button.dataset.reportBranch)return {section,id:button.dataset.reportBranch,disclosure:true};
   const task=button.classList.contains("task-jump");
@@ -770,6 +789,18 @@ function restoreMemberFocus(anchor){
     const target=row||$("chat-filter").querySelector('[aria-pressed=true]');
     if(target){
       target.focus({preventScroll:true});
+      target.scrollIntoView({block:"nearest"});
+    }
+    return;
+  }
+  if(anchor.row){
+    if(view!=="activity"||$("shared-activity").hidden)return;
+    const button=[...anchor.section.querySelectorAll("button[data-shared-row]")].find(b=>
+      b.dataset.sharedRow===anchor.row&&b.dataset.member===anchor.id);
+    const target=button||anchor.section.parentElement.querySelector("h2");
+    if(target&&document.activeElement!==target){
+      target.focus({preventScroll:true});
+      if(button&&anchor.top>=0&&anchor.top<innerHeight)scrollBy(0,target.getBoundingClientRect().top-anchor.top);
       target.scrollIntoView({block:"nearest"});
     }
     return;
@@ -842,11 +873,15 @@ function render(){
   }
   if(view==="activity"){
     workSections();
-    $("timeline").replaceChildren(...state.activity.map(e=>listRow(roster.get(e.member_id),labels[e.kind]||"Activity",e.at)));
-    if(!state.activity.length) $("timeline").append(node("p","empty","Shared updates will appear here as the team works."));
-    const work=[...state.projects,...state.cases].sort((a,b)=>b.updated_at-a.updated_at);
-    $("jobs").replaceChildren(...work.map(j=>listRow(roster.get(j.lead_id),j.title+" · "+j.status.replaceAll("_"," "),j.updated_at)));
-    if(!work.length) $("jobs").append(node("p","empty","No shared projects or cases yet."));
+    const timeline=sharedRows("timeline",state.activity.map(e=>["event:"+(e.id??JSON.stringify([e.member_id,e.kind,e.at])),
+      roster.get(e.member_id),labels[e.kind]||"Activity",e.at]),"Shared updates will appear here as the team works.");
+    // Case and project IDs are allocated independently; never confuse them
+    // when a poll changes their ordering or lead.
+    const work=[...state.projects.map(j=>["project",j]),...state.cases.map(j=>["case",j])]
+      .sort(([,a],[,b])=>b.updated_at-a.updated_at);
+    const jobs=sharedRows("jobs",work.map(([kind,j])=>[kind+":"+(j.id??j.title),roster.get(j.lead_id),
+      j.title+" · "+j.status.replaceAll("_"," "),j.updated_at]),"No shared projects or cases yet.");
+    if(active?.row&&(active.section.id==="timeline"?timeline:jobs))restoreMemberFocus(active);
   }
   if(teamChanged)restoreMemberFocus(active);
 }

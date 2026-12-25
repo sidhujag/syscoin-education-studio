@@ -52,8 +52,12 @@ export function avatarHue(id){
 const departments={studio:"Coordination",engineering:"Engineering",marketing:"Marketing",community:"Community",developers:"Developers"};
 export const departmentName=key=>Object.hasOwn(departments,key)?departments[key]:key;
 export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).join(" · ");
+// Display labels stay unchanged. Discovery tolerates accent and word-order
+// differences so a name plus role/department finds the same authorized member.
+const memberSearchText=value=>value.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();
 export function matchesMember(p,term){
-  return [p.name,p.role,departmentName(p.sector)].join(" ").normalize().toLowerCase().includes(term);
+  const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
+  return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
 }
 
 export function node(tag, cls, value) {

@@ -472,17 +472,17 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         restricted = row["context"] != "private" or row["memories"] != "[]"
         if scheduled and restricted and row["state"] == "ready" and route == "" and not (prior or retry):
             return handoff(effort=effort)
+        # An outstanding call owns this step. A revoked route, new preference
+        # or changed offer cannot replace its unknown receipt with a fresh
+        # routing hold. Report that exact original result without selecting
+        # a destination for a request that must not be dispatched.
+        if prior and prior["state"] == "unknown":
+            db.execute("UPDATE goals SET state='unknown',reason=? WHERE id=?", (prior["reason"], goal))
+            return dict(hold(prior["reason"], "unknown"), receipt=agent_local.decision_usage(prior))
         replan = not route and not prior
         choice = ai.choose(db, agent.actor, objective=objective, route=route, effort=effort,
                            context="private", task="answer" if row["phase"] == "answer" else "plan",
                            for_decision=True, now=now, local_only=local_only(db, goal))
-        # An outstanding call owns this step. A new preference or changed
-        # offer cannot turn its missing receipt into a prompt validation error.
-        if prior and prior["state"] == "unknown":
-            db.execute("UPDATE goals SET state='unknown',reason=? WHERE id=?", (prior["reason"], goal))
-            if not choice["available"]:
-                return hold(choice["reason"])
-            return dict(hold(prior["reason"], "unknown"), receipt=agent_local.decision_usage(prior))
         if not choice["available"]:
             return unavailable(choice["reason"])
         requested_effort = effort

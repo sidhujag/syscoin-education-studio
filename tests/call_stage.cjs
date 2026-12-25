@@ -49,7 +49,7 @@ async function mount(t,width=390){
     window.parseDeck=parseDeck;window.drawStep=drawStep;
     window.changes=[];
     window.player=createStage(document.querySelector("#stage"),{
-      controls:document.querySelector("#controls"),name:"Mika",onChange:()=>changes.push(!document.querySelector("#stage").hidden),
+      controls:document.querySelector("#controls"),name:"Mika",onChange:restore=>{changes.push(!document.querySelector("#stage").hidden);if(restore&&window.restoreStageControls)window.restoreStageControls();},
       readScreen:(id,signal)=>window.read(id,signal)
     });
   });
@@ -223,6 +223,41 @@ test("Live pictures expire on connection loss. A refused request ends polling",a
   await p.clock.fastForward(30000);
   assert.equal(await p.evaluate(()=>count),3);
   assert.equal(await p.locator("#stage canvas").count(),0);
+});
+
+for(const width of [320,1180])for(const mode of ["missing","expiry","refused","newer","blur","hidden controls","hidden newer","native departure","later newer"])test("Pass58 local stage unavailable frame keyboard "+width+" "+mode,async t=>{
+ const p=await mount(t,width);await p.setViewportSize({width,height:340});const start=Date.UTC(2026,0,1);await p.clock.install({time:start});await p.clock.pauseAt(start+1000);
+ await p.evaluate(()=>{
+  const canvas=document.createElement("canvas");canvas.width=1280;canvas.height=720;const ctx=canvas.getContext("2d");ctx.fillStyle="#284137";ctx.fillRect(0,0,1280,720);
+  window.frame=canvas.toDataURL("image/jpeg").split(",")[1];window.requests=[];window.readCount=0;window.restoreCount=0;
+  window.read=()=>{readCount++;return new Promise((resolve,reject)=>requests.push({resolve,reject}));};
+  window.restoreStageControls=()=>{restoreCount++;document.querySelector("#controls").hidden=false;};player.offer({screen:true},"synthetic-preview");
+ });
+ await p.evaluate(()=>requests.shift().resolve({frame}));const zoom=button(p,"Enlarge Mika’s screen on this device"),toggle=button(p,"Hide Mika’s screen"),draft=p.getByLabel("Draft");await zoom.waitFor();
+ await draft.fill("Keep this local unsent draft");await zoom.press("Enter");assert.ok(await zoom.evaluate(e=>e===document.activeElement));assert.equal(await zoom.getAttribute("aria-pressed"),"true");
+ if(mode==="newer"||mode==="hidden newer")await draft.focus();if(mode==="blur")await p.evaluate(()=>document.activeElement.blur());if(mode.startsWith("hidden"))await p.evaluate(()=>document.querySelector("#controls").hidden=true);
+ if(mode==="native departure"){
+  const trace=[];for(let i=0;i<8;i++){await p.keyboard.press("Tab");const sample=await p.evaluate(()=>[document.activeElement.tagName,document.hasFocus()]);trace.push(sample);if(sample[0]==="BODY"&&!sample[1])break;}
+  assert.ok(trace.some(([active,hasFocus])=>active==="BODY"&&!hasFocus),JSON.stringify(trace));
+ }
+ const state=()=>p.evaluate(()=>{const a=document.activeElement,t=document.querySelector(".stage-toggle"),r=t.getBoundingClientRect();return {active:a.className||a.tagName,hasFocus:document.hasFocus(),toggleVisible:!!t.getClientRects().length,toggleHit:r.width>0&&r.height>0&&t.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),count:readCount,restoreCount};});
+ const before=await state();assert.equal(before.count,1);await p.clock.runFor(mode==="expiry"?2300:250);await p.waitForFunction(()=>requests.length>0);
+ if(mode==="refused")await p.evaluate(()=>requests.shift().reject(Object.assign(Error("Synthetic frame unavailable"),{status:403})));
+ else if(mode!=="expiry")await p.evaluate(()=>requests.shift().resolve({frame:null}));
+ await p.getByRole("status").waitFor();const after=await state();console.log("LOCAL_STAGE_UNAVAILABLE",JSON.stringify({width,mode,before,after,text:await p.getByRole("status").innerText()}));
+ assert.equal(await draft.inputValue(),"Keep this local unsent draft");assert.equal(after.count,2);
+ const newer=mode==="newer"||mode==="hidden newer",departed=mode==="blur"||mode==="native departure";
+ assert.equal(after.active,newer?"TEXTAREA":departed?"BODY":"stage-toggle");
+ if(!newer&&!departed)assert.ok(after.toggleVisible&&after.toggleHit,JSON.stringify(after));
+ if(mode==="native departure")assert.equal(after.hasFocus,false);
+ if(mode==="hidden newer")assert.equal(after.toggleVisible,false);
+ assert.equal(after.restoreCount,mode==="hidden controls"?1:0);
+ if(mode==="refused"){await p.clock.runFor(1000);assert.equal((await state()).count,2);return;}
+ if(mode==="later newer")await draft.focus();
+ if(mode==="expiry"){await p.evaluate(()=>requests.shift().resolve({frame}));await p.clock.runFor(10);}
+ await p.clock.runFor(250);await p.waitForFunction(()=>requests.length>0);await p.evaluate(()=>requests.shift().resolve({frame}));await zoom.waitFor();const recovered=await state();assert.equal(recovered.active,mode==="later newer"?"TEXTAREA":after.active);assert.equal(recovered.count,3);assert.equal(recovered.restoreCount,after.restoreCount);if(mode==="native departure")assert.equal(recovered.hasFocus,false);
+ if(!newer&&!departed&&mode!=="later newer"){await p.keyboard.press("Tab");assert.ok(await zoom.evaluate(e=>e===document.activeElement));assert.equal(await zoom.getAttribute("aria-pressed"),"true");}
+ assert.equal(await draft.inputValue(),"Keep this local unsent draft");
 });
 
 test("Only approved clip identifiers resolve. The agent's clip is muted and released on withdrawal",async t=>{

@@ -260,6 +260,9 @@
 :is(#participant-home,.ap-panel) .ap-plot svg{
   flex:1;min-width:0;align-self:center;height:clamp(72px,20cqh,110px);color:var(--ap-accent);stroke:none;
 }
+@media(forced-colors:active){
+  :is(#participant-home,.ap-panel) .ap-plot svg{color:CanvasText}
+}
 .ap-series ol{display:flex;flex-wrap:wrap;gap:3px 13px;padding:0;list-style:none;font-size:13px}
 .ap-series ol::before{content:"In order";color:var(--ap-note)}
 .ap-series li:last-child{color:var(--ap-accent);font-weight:600}

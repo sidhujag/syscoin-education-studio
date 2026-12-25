@@ -55,7 +55,7 @@ function follow(box){
 
 export function sizeChat({resize}){
   const modal=$("detail"),side=$("chat-side"),body=$("chat-body");
-  const expand=$("expand-chat"),desktop=matchMedia("(min-width:860px)");
+  const expand=$("expand-chat"),desktop=matchMedia("(min-width:860px)"),compactHeader=matchMedia("(max-width:405px)");
   const corner=node("button","chat-size"),bar=node("div","side-size");
   corner.type="button";
   corner.ariaLabel="Resize chat";
@@ -164,10 +164,11 @@ export function sizeChat({resize}){
   view?.addEventListener("resize",keyboard);
   view?.addEventListener("scroll",keyboard);
   if(view)keyboard();
-  // These desktop-only grips stop being controls at the narrow breakpoint.
-  // Keep the same dialog's keyboard path, not an invisible handle or BODY.
+  // Desktop grips and the compact rail header retire at different widths.
+  // Keep the same dialog's keyboard path, not an invisible control or BODY.
+  const retires=grip=>grip===expand?compactHeader.matches&&!expand.hidden&&!$("rail-toggle").hidden:!desktop.matches;
   function retiredGrip(grip){
-    if(desktop.matches||!modal.open||grip.getClientRects().length)return;
+    if(!retires(grip)||!modal.open||grip.getClientRects().length||grip===expand&&!document.hasFocus())return;
     const currentSide=modal.dataset.side==="knowledge"?$("knowledge-close"):$("side-close");
     const choices=grip===bar?[currentSide,expand,$("rail-toggle"),$("close")]:[expand,$("rail-toggle"),$("close")];
     const target=choices.find(el=>!el.disabled&&elementPlacement(el)?.visible);
@@ -178,10 +179,13 @@ export function sizeChat({resize}){
     const active=document.activeElement;
     if(active===corner||active===bar)retiredGrip(active);
   });
+  compactHeader.addEventListener("change",()=>{
+    if(document.activeElement===expand)retiredGrip(expand);
+  });
   // Some browsers blur a newly hidden control before the media event.
   // A first blur to a newer target is never ours to reclaim.
-  for(const grip of [corner,bar])grip.addEventListener("blur",event=>{
-    if(!desktop.matches&&!event.relatedTarget&&!grip.getClientRects().length)
+  for(const grip of [corner,bar,expand])grip.addEventListener("blur",event=>{
+    if(retires(grip)&&!event.relatedTarget&&!grip.getClientRects().length)
       queueMicrotask(()=>{if(document.activeElement===document.body)retiredGrip(grip);});
   });
   return {syncSize,restoreDock};

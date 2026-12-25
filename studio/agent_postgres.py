@@ -224,14 +224,14 @@ class Postgres:
                 image[offset:offset+n]=self._open(payload,n,b"page"+pack(">QI",version,pos))
         return image,new_versions,new_hashes
 
-    def _load(self, pg, write, create):
+    def _load(self, pg, write, create, *, nowait=False):
         _install(pg, create)
         if create:
             # Lock only this absent slot. The unique index also protects
             # callers using a different pool or transaction isolation level.
             pg.execute("SELECT pg_advisory_xact_lock(%s::bigint)",
                        (int.from_bytes(self._slot[:8], "big", signed=True),))
-        lock = " FOR UPDATE" if write else " FOR SHARE"
+        lock = " FOR UPDATE" if write else " FOR SHARE NOWAIT" if nowait else " FOR SHARE"
         row = pg.execute("""SELECT format,revision,size,
                          CASE WHEN octet_length(seal)=%s THEN seal END FROM agent_snapshots
                          WHERE slot=%s""" + lock, (32 + _OVERHEAD, self._slot)).fetchone()
@@ -336,14 +336,15 @@ class Postgres:
         return (image,tuple(versions),tuple(hashes)) if hashes is not None else None
 
     @contextmanager
-    def transaction(self, write=False, create=False):
+    def transaction(self, write=False, create=False, *, nowait=False):
         """Run local database operations only. Never hold a writer across inference or network I/O."""
-        if type(write) is not bool or type(create) is not bool or (create and not write):
+        if (type(write) is not bool or type(create) is not bool or type(nowait) is not bool
+                or (create and not write) or (nowait and write)):
             raise ValueError("Creating an agent requires a write transaction.")
         try:
             if not write:
                 with self._postgres() as pg:
-                    _, image, _ = self._load(pg, False, False)
+                    _, image, _ = self._load(pg, False, False, nowait=nowait)
                 # Release the PostgreSQL connection and shared lock before a
                 # reader interprets the private, immutable point-in-time view.
                 with _memory(image, False) as db:

@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 import json
 import sqlite3
 
-from . import agent_inference, agent_local, agent_outcomes, agent_practice, agent_relay, agent_review, agent_tools, org_expenses
+from . import agent_inference, agent_local, agent_models, agent_outcomes, agent_practice, agent_relay, agent_review, agent_tools, org_expenses
 from .agent_connector import Unavailable
 from .agent_mission import Mission
 from .agent_store import digest, identifier, text
@@ -228,24 +228,38 @@ class Challenge:
                         expected=problem.expected, reviewer=self.board.coordinator.actor))
             if not self.board.bind_goal(operation, goal):
                 raise Unavailable("Recover the original worker's assignment first.")
+        recover = False
         with agent.store() as db:
-            original = db.execute("SELECT state,phase FROM goals WHERE id=?", (goal,)).fetchone()
+            original = db.execute("SELECT id,state,phase,step FROM goals WHERE id=?", (goal,)).fetchone()
             if not original:
                 raise Unavailable("The restored slot lacks the original assignment.")
-            state, phase = original
+            state, phase = original["state"], original["phase"]
             if (state != "completed" and not db.execute(
                     "SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone()):
                 raise Unavailable("Reconcile the outstanding work on its original device.")
-        if state in ("ready", "routing", "route_check") or (state == "held" and phase == "tool"):
+            if state == "unknown" and method == phase == "answer" and route in agent_models.LOCAL:
+                receipt = agent_inference.receipt(db, agent.actor, agent_local._step(agent.identity, original).key)
+                recover = bool(receipt and receipt["state"] in ("completed", "failed")
+                               and (receipt["route"], receipt["effort"]) == (route, effort))
+        if recover or state in ("ready", "routing", "route_check") or (state == "held" and phase == "tool"):
             if not assigned():
                 return dict(state="held", operation=operation, goal=goal, reason="The assignment was withdrawn.")
+
+            def selected(db, row):
+                # Settle only the original known local receipt. If a sibling
+                # already advanced it, do not run its successor in this poll.
+                if recover and (
+                        (row["state"], row["phase"], row["step"]) != ("unknown", phase, original["step"])
+                        or agent_inference.receipt(db, agent.actor, agent_local._step(agent.identity, row).key) != receipt):
+                    return False
+                return assigned()
 
             # Keep the route fence through practice and the first inference.
             # A lost shared tool response reuses its exact operation key.
             state = agent_local.run(agent, goal=goal, steps=2 if phase == "learn" else 1,
                                     route=route, effort=effort,
                                     assigned=assigned,
-                                    selection=(lambda db, row: assigned()) if method == "apply" else None)["state"]
+                                    selection=selected if recover or method == "apply" else None)["state"]
         if state not in ("completed", "failed", "help"):
             return dict(state=state, operation=operation, goal=goal)
         def stopped():

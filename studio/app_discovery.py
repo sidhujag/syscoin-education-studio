@@ -4,6 +4,7 @@ This module never loads a catalogue or chooses a destination. The host checks
 access first and again when describing or running a specific version.
 """
 from functools import lru_cache
+from heapq import nlargest
 from itertools import islice
 from operator import itemgetter
 import re
@@ -118,7 +119,7 @@ def _fit(item, inputs):
     return False, 0
 
 
-def _rank(items, query, semantic, inputs):
+def _scores(items, query, semantic, inputs):
     lower = query.casefold()
     display = text_rules.canonical_casefold(query)
     concepts = _terms(query)
@@ -128,7 +129,6 @@ def _rank(items, query, semantic, inputs):
     if semantic:
         from .app_semantics import key
     needle = "" if semantic else _literal(lower, subjects, tail)
-    matches = []
     for item in items:
         ident, name, title = item.get("id") or "", item.get("name") or "", item.get("title") or ""
         # Unified Find also uses the app name as its display title. Share
@@ -183,9 +183,15 @@ def _rank(items, query, semantic, inputs):
         full = bool(subjects and coverage == len(subjects))
         score = (exact, folded, full, coverage + 2 * similarity, len(found), prefix,
                  len(subjects & labels), len(concepts & all_terms), _fit(item, inputs))
-        matches.append((score, item))
-    # Stable order keeps equal names on distinct installations selectable.
-    matches.sort(key=itemgetter(0), reverse=True)
+        yield score, item
+
+
+def _rank(items, query, semantic, inputs, *, count=None):
+    scores = _scores(items, query, semantic, inputs)
+    # Both selectors keep stable order among equal scores. The first page
+    # needs only a bounded set; cursored pages and Find keep the full rank.
+    matches = (sorted(scores, key=itemgetter(0), reverse=True) if count is None
+               else nlargest(count, scores, key=itemgetter(0)))
     return (item for _, item in matches)
 
 
@@ -211,7 +217,7 @@ def search(items, query="", cursor=0, *, limit=12, semantic=None, inputs=None):
         semantic = None
     hints = frozenset(inputs or ())
     if query:
-        ordered = _rank(items, query, semantic, hints)
+        ordered = _rank(items, query, semantic, hints, count=limit + 1 if not cursor else None)
     elif hints:
         ordered = sorted(items, key=lambda row: _fit(row, hints), reverse=True)
     else:

@@ -31,6 +31,9 @@ _JOIN = re.compile(r"\b(?:correction[.!]|correcci[oó]n[.!]|(?:mr|mrs|ms|dr|prof
 _DATE_UNIT = re.compile(r"\b(?:jan|ene|feb|mar|apr|abr|may|jun|jul|aug|ago|sep|sept|oct|nov|dec|dic|"
                         r"approx|aprox|no|n[uú]m)\.$",re.I)
 _MERIDIEM = re.compile(r"\b[ap]\.\s*m\.$",re.I)
+_DATE_VALUE = re.compile(r"(?:de\b|[+−-]?\d)",re.I)
+_MERIDIEM_VALUE = re.compile(r"m\.",re.I)
+_ZONE_VALUE = re.compile(r"(?:[A-Z]{2,5}\b|[a-z])")
 
 
 def _sentences(text):
@@ -38,12 +41,14 @@ def _sentences(text):
     start=0
     for split in re.finditer(r"(?<=[.!?])\s+",text):
         span=text[start:split.start()]
-        tail=text[split.end():]
+        # Match at the next sentence offset without copying the entire
+        # remaining source at every punctuation boundary.
+        tail=split.end()
         if (_JOIN.search(span)
-                or (_DATE_UNIT.search(span) and re.match(r"(?:de\b|[+−-]?\d)",tail,re.I))
-                or (re.search(r"\b[ap]\.$",span,re.I) and re.match(r"m\.",tail,re.I))
-                or (_MERIDIEM.search(span) and re.match(r"(?:[A-Z]{2,5}\b|[a-z])",tail))):
+                or (_DATE_UNIT.search(span) and _DATE_VALUE.match(text,tail))
+                or (re.search(r"\b[ap]\.$",span,re.I) and _MERIDIEM_VALUE.match(text,tail))
+                or (_MERIDIEM.search(span) and _ZONE_VALUE.match(text,tail))):
             continue
         yield span
-        start=split.end()
+        start=tail
     yield text[start:]

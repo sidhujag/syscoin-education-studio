@@ -5,7 +5,7 @@ only. It never stands in for a chat answer, a spoken line or a Meet action.
 """
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from importlib.util import find_spec
 import json
@@ -445,6 +445,30 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
             await asyncio.gather(task,return_exceptions=True)
         self.assertEqual([p["type"] for p in self.frames],["session.thinking.append"]*len(self.sent))
         self.assertEqual(len(set(self.sent)),len(self.sent))
+
+    async def test_first_guided_context_uses_only_the_existing_delivery_receipt(self):
+        message=self.q.send()
+        statements=[]
+        database=store.database
+
+        @contextmanager
+        def trace(*args,**kwargs):
+            with database(*args,**kwargs) as db:
+                db.set_trace_callback(statements.append)
+                try:
+                    yield db
+                finally:
+                    db.set_trace_callback(None)
+
+        with patch.object(store,"database",trace):
+            await self.pump()
+            await self.pump()
+        self.assertEqual(len(self.frames),1)
+        self.assertIn(REQUEST,self.frames[0]["content"])
+        self.assertEqual(self.q.deliveries(),{message:"received"})
+        self.assertEqual(self.q.f.one("SELECT dm_cursor FROM org_calls WHERE ticket=?",self.visit.ticket)[0],message)
+        self.assertFalse(any("SELECT id,dm_cursor FROM org_calls" in q for q in statements))
+        self.assertFalse(self.q.f.rows("SELECT 1 FROM org_spoken"))
 
     async def test_correction_after_claim_follows_original_as_private_context(self):
         message=self.q.send()

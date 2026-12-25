@@ -32,10 +32,9 @@ def _resolve(selector, labels):
 
 
 def _room(db, actor, group, *, wire=False):
-    closed = org_chat_cleanup.rooms(db)
     rooms = {row["id"]: dict(row) for row in db.execute("""SELECT g.id,g.title FROM org_chat_groups g
-        JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=?""", (actor,))
-        if row["id"] not in closed}
+        JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=?"""+
+        org_chat_cleanup.exclude_closed(db,"g.id"), (actor,))}
     org_group_sources.mask(db, rooms)
     # Explicit participant history uses the current communication text
     # boundary, just as unfiltered wire replay does. The exact per-event
@@ -82,7 +81,8 @@ def _candidates(db, params, names):
                 CASE WHEN :search AND l.thread=:direct AND (e.member_id=:actor OR
                      (e.member_id='owner' AND e.peer_id=:actor AND e.reply_to IS NULL)) THEN e.body END AS hint,
                 CASE WHEN e.kind='group' AND EXISTS (SELECT 1 FROM org_chat_groups g
-                     WHERE l.thread='group:'||g.id AND g.title=e.title) THEN '' ELSE e.title END AS subject,
+                     WHERE g.id=CAST(substr(l.thread,7) AS INTEGER)
+                       AND l.thread='group:'||g.id AND g.title=e.title) THEN '' ELSE e.title END AS subject,
                 NULL AS group_id, EXISTS(SELECT 1 FROM org_chat_answers WHERE report=e.id) AS answered
         FROM {source}
         WHERE {scope}{common} AND e.id<:before AND e.id!=:exclude AND e.created_at BETWEEN :placed AND :now

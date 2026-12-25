@@ -1143,12 +1143,21 @@ class Iterative(agent_local.Personal):
                         # An interrupted exact signed read is not evidence
                         # that the original operation failed. Retry only its
                         # receipt, under a durable bounded backoff.
-                        delay=studio_turn.defer_receipt(db,self.goal,step.key)
+                        delay=studio_turn.defer_check(db,self.goal,step.key)
+                elif pending and pending["state"]=="prepared" and isinstance(error,OSError) and current(db):
+                    from .agent_arrival import ResponseRejected
+                    # No effect started. Retry only temporary transport loss,
+                    # not a definite denial, invalid reply or effect preflight.
+                    if not isinstance(error,ResponseRejected):
+                        delay=studio_turn.defer_check(db,self.goal,step.key,metadata=True)
             if pending and pending["state"]=="unknown":
                 if delay:
                     raise _Wait("ready","Reconcile the original signed Studio operation; no new invocation.",
                                 retry_at=agent_local.now()+delay)
                 raise _Wait("unknown","The original signed Studio operation is not confirmed; no new invocation.")
+            if delay:
+                raise _Wait("ready","Reconnect to Studio for the original metadata read; no new inference.",
+                            retry_at=agent_local.now()+delay)
             raise _Wait("held","Check the original Studio capability and inputs.") from None
 
     def observe(self, step):

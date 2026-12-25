@@ -5054,11 +5054,22 @@ for(const width of [320,1180])for(const mode of ["new","edit","replace","selecto
  assert.equal(closed.focus,"ssh-open");assert.ok(closed.hit&&closed.top>=-1&&closed.bottom<=closed.h+1,JSON.stringify(closed));assert.equal(await label.inputValue(),"");
  assert.equal(reads.length,count);assert.deepEqual(posts,[]);
 });
-for(const [width,height,input] of [[320,340,"pointer"],[1180,340,"pointer"],[320,340,"touch"],[568,320,"touch"]])test("Pass57 Resources local editor existing "+input+" behavior "+width,async t=>{
+for(const [width,height,input] of [[320,340,"pointer"],[1180,340,"pointer"],[320,340,"touch"],[568,320,"touch"],[1180,340,"touch"]])test("Pass57 Resources local editor existing "+input+" behavior "+width,async t=>{
  const {p,handlers,reads,posts}=await resourcesPage(t,{width:input==="touch"?320:width});await p.setViewportSize({width,height});handlers.resource=()=>{throw Error("Unexpected local editor operation");};await pauseAfterSetup(p);
  const opener=p.locator("#ssh-open"),form=p.locator("#ssh"),label=p.locator("#ssh-label"),cancel=p.locator("#ssh-cancel"),count=reads.length;
  const activate=async target=>{await target.scrollIntoViewIfNeeded();if(input==="pointer")await target.click();else{const r=await target.boundingBox();assert.ok(r);await p.touchscreen.tap(r.x+r.width/2,r.y+r.height/2);}};
- await activate(opener);await form.waitFor();assert.equal(await p.evaluate(()=>document.activeElement.tagName),"BODY");await label.fill("Unsaved synthetic label");await activate(cancel);await form.waitFor({state:"hidden"});assert.equal(await p.evaluate(()=>document.activeElement.tagName),"BODY");assert.equal(await label.inputValue(),"");assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+ // Native focus clearing after hiding the active control may wait for a
+ // rendering frame, especially with application timers paused. Neither
+ // pointer nor touch activation should hand focus to the keyboard target.
+ const nativeBlur=async hidden=>{
+  const focus=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+  assert.ok(focus==="BODY"||focus===hidden,focus);
+  await p.clock.runFor(32);
+  await p.waitForFunction(()=>document.activeElement===document.body,{},{polling:50});
+ };
+ await activate(opener);await form.waitFor();await nativeBlur("ssh-open");
+ await label.fill("Unsaved synthetic label");await activate(cancel);await form.waitFor({state:"hidden"});await nativeBlur("ssh-cancel");
+ assert.equal(await label.inputValue(),"");assert.equal(reads.length,count);assert.deepEqual(posts,[]);
 });
 for(const width of [320,1180])for(const mode of ["newer","untrusted selector"])test("Pass57 Resources local editor preserves other current focus "+width+" "+mode,async t=>{
  const {p,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height:340});handlers.resource=()=>{throw Error("Unexpected local editor operation");};await pauseAfterSetup(p);

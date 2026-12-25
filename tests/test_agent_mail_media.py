@@ -4,7 +4,7 @@ from base64 import b64encode
 from hashlib import sha256
 import json
 import os
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_arrival as wire, agent_cloud, agent_inference as ai, agent_mail_media as media
@@ -389,6 +389,72 @@ class Worker(TestCase):
         self.assertEqual(len(self.f.runs()),1)
         self.assertEqual(len(self.requests("deliver")),1)
         self.assertEqual(len(self.f.history()),2)
+
+
+class PreviewDispatch(TestCase):
+    def exercise(self, change, postgres=False):
+        if postgres:
+            from types import SimpleNamespace
+            from tests.pg_fixture import pg_pool
+            pool = self.enterContext(pg_pool())
+
+            class FixturePool:
+                db = SimpleNamespace(close=lambda: None)
+                connection = pool.connection
+
+            self.enterContext(patch("tests.test_agent_worker_mail._Pool", return_value=FixturePool()))
+
+        f = Worker()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        event = f.incoming()
+        reads = []
+        original = wire._request
+
+        def request(agent, action, data, *args, **kw):
+            packet = original(agent, action, data, *args, **kw)
+            if action=="poll" and "preview" in data and change:
+                if change=="renew":
+                    with f.f.a.store(write=True) as db:
+                        ai.revoke(db, f.f.a.actor, _ROUTE)
+                    f.grant()  # Exact same route/key still has a new grant generation.
+                else:
+                    f.grant(approved=False)
+            return packet
+
+        def send(packet):
+            reply = f.f.p.exchange(packet)
+            if packet["action"]=="poll" and "preview" in packet["data"]:
+                reads.append((packet["data"]["event"],
+                              reply["result"].get("preview")==encoded(_JPEG)))
+            return reply
+
+        with patch.object(wire, "_request", side_effect=request):
+            outcome = f.wake(send=send)
+        if change:
+            self.assertEqual(outcome, "held")
+            self.assertFalse(reads)
+            f.http.request.assert_not_called()
+            self.assertFalse(f.f.runs())
+            self.assertFalse(f.requests("deliver"))
+        else:
+            self.assertEqual(outcome, "completed")
+            self.assertEqual(reads, [(event,True)])
+            self.assertEqual(len(f.payloads()),1)
+            self.assertEqual(len(f.requests("deliver")),1)
+
+    def test_retire_preview_before_transport(self): self.exercise("retire")
+    def test_renew_identical_media_grant_before_transport(self): self.exercise("renew")
+    def test_current_preview_before_transport(self): self.exercise(None)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+    def test_retire_preview_before_transport_postgres(self): self.exercise("retire",True)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+    def test_renew_identical_media_grant_before_transport_postgres(self): self.exercise("renew",True)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+    def test_current_preview_before_transport_postgres(self): self.exercise(None,True)
 
 
 class Validation(TestCase):

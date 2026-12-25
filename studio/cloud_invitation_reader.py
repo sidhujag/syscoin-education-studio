@@ -339,21 +339,22 @@ class Reader:
                     AND started>clock_timestamp()-interval '25 seconds'""",
                     (state,Jsonb(matches),self.binding,claim))
 
-    def _read(self,now,mailbox=None):
-        # One round trip. Only read Meet health when this mailbox has invitations.
+    def _read(self,now,mailbox=None,*,following=False):
+        # One round trip. The aggregate Follow projection uses the same
+        # connector health, but only current invitations display or hash it.
         with self.pool.connection() as pg:
             row=pg.execute(f"""SELECT floor(extract(epoch FROM seen))::bigint,state,matches,
-                CASE WHEN state='checked' AND matches->%s::text->0 IS NOT NULL
+                CASE WHEN state='checked' AND (%s OR matches->%s::text->0 IS NOT NULL)
                   THEN (SELECT {MEET_STATE_SQL} FROM studio_calendar_check WHERE id=1) END
                 FROM studio_invitation_check WHERE binding=%s""",
-                (mailbox,self.deployment,self.binding)).fetchone()
+                (following,mailbox,self.deployment,self.binding)).fetchone()
         if not row or row[0] is None:
             return {"state":"waiting","seen":None},{}
         seen,state,matches,connector=row
         if not seen<=now<seen+90:
             state="stale"
         status={"state":state,"seen":seen}
-        if mailbox:
+        if mailbox or following:
             status["meet_connector"]=connector or "unknown"
         return status,matches if state=="checked" else {}
 
@@ -373,7 +374,7 @@ class Reader:
     def changes(self,db,now):
         """One subscription read. Ignore poll times and data for former guests."""
         from .agent_store import digest
-        status,matches=self._read(now)
+        status,matches=self._read(now,following=True)
         if status["state"]!="checked":
             return None
         roster=_roster(db,self.config)

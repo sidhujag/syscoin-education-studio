@@ -29,7 +29,7 @@ function query(fields){
 
 // One browser is also used on Work. Only a selected task or one page is held.
 // No background task edits, drafts, work records or messages in browser storage.
-function browser({root,api,name,openChat,current,changed}){
+function browser({root,api,name,openChat,current,changed,contact}){
   let page,request,busy=false,linking=false,signature="",lastRead=0,member="",selection=null;
   const display=(names,key)=>names?.[key]||name(key)||key;
   const embedded=root.id==="directory-work";
@@ -233,6 +233,47 @@ function browser({root,api,name,openChat,current,changed}){
     controls(box,path.length?{...page,[field]:path.slice(0,-1)}:null,
       cursor?{...page,[field]:[...path,cursor]}:null,"Older",field);
   }
+  // Contact is offered only by a view that can return to this exact task.
+  // A recorded name alone never grants a current contact.
+  function memberFacts(card,names){
+    const notice=node("small","task-contact-status");notice.setAttribute("role","status");
+    const people=(role,ids)=>{
+      if(!ids.length)return role==="responsible"?"No assignee":"";
+      if(!contact||card.historical||card.closed)return ids.map(id=>display(names,id)).join(", ");
+      const content=document.createDocumentFragment();
+      ids.forEach((id,i)=>{
+        if(i)content.append(", ");
+        const expected=names?.[id],label=expected&&contact.label(id,expected);
+        if(!label){content.append(display(names,id));return;}
+        const entry=node("span");entry.dataset.workContactMember=id;entry.dataset.workContactName=expected;
+        const b=action(label,()=>{
+          if(!current()||page?.item!==card.key||!root.contains(b))return;
+          const reason=contact.open(id,expected);
+          if(reason)notice.textContent=reason;
+        },"detail:contact:"+role+":"+id,"quiet task-contact");
+        b.ariaLabel="Message "+label;entry.append(b);content.append(entry);
+      });
+      return content;
+    };
+    const list=facts([
+      ["Created by",people("creator",card.creator?[card.creator]:[])],
+      ["Responsible",people("responsible",card.assignees)],
+      ["Supervisor",people("supervisor",card.supervisor?[card.supervisor]:[])],
+      ["Shared with",card.audience==="team"?"Team":card.audience==="studio"?"Studio":""]
+    ],"task-facts");
+    return contact&&!card.historical&&!card.closed?[list,notice]:[list];
+  }
+  function refreshContacts(){
+    if(!contact||!current())return;
+    for(const entry of root.querySelectorAll("[data-work-contact-member]")){
+      const b=entry.querySelector("button");if(!b)continue;
+      const {workContactMember:id,workContactName:expected}=entry.dataset,label=contact.label(id,expected);
+      if(label){if(b.textContent!==label){b.textContent=label;b.ariaLabel="Message "+label;}continue;}
+      const at=document.activeElement===b?anchor(b):null;
+      entry.textContent=expected;signature="";
+      if(at)position(root,at,false);
+    }
+  }
   function detail(box,data){
     const {card,names,now,links}=data;
     if(card.key!==page.item)throw Error();
@@ -240,12 +281,7 @@ function browser({root,api,name,openChat,current,changed}){
     const headingText=node("h4","task-title",card.title);
     headingText.tabIndex=-1;headingText.dataset.workControl="detail:title:"+card.key;
     box.append(title(card,now),headingText,status(card));
-    box.append(facts([
-      ["Created by",card.creator?display(names,card.creator):""],
-      ["Responsible",card.assignees.map(id=>display(names,id)).join(", ")||"No assignee"],
-      ["Supervisor",card.supervisor?display(names,card.supervisor):""],
-      ["Shared with",card.audience==="team"?"Team":card.audience==="studio"?"Studio":""]
-    ],"task-facts"));
+    box.append(...memberFacts(card,names));
     if(card.historical)box.append(node("p","task-caption","Previous coordination · record retained. Start fresh work with a current assignment."));
     if(data.summary)box.append(node("p","task-copy",data.summary));
     if(data.expected)box.append(node("strong","task-kicker","Expected result"),node("p","task-copy",data.expected));
@@ -454,7 +490,15 @@ function browser({root,api,name,openChat,current,changed}){
       return load(item?{item,parent:start,back}:start);
     },
     linking:()=>linking,
+    contactFocus(){
+      const b=document.activeElement;
+      if(contact&&page?.item&&root.contains(b)&&b.matches(".task-contact"))return {item:page.item,at:anchor(b)};
+    },
+    restoreContact(saved){
+      if(contact&&current()&&page?.item===saved.item)position(root,saved.at,false);
+    },
     refresh(){
+      refreshContacts();
       if(page&&!busy&&!selection&&Date.now()-lastRead>12000)return load(page,true);
     }
   };
@@ -734,7 +778,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
 }
 
 export function conversationTools({api,name,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
-  version,busy,ready,renderPost,focusMessage,seen,validate,assignment,apps}){
+  version,busy,ready,renderPost,focusMessage,seen,validate,assignment,apps,workContact}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
   const targets={profile:$("person-more"),work:$("side-work"),shared:$("side-shared"),discussion:$("side-discussion"),knowledge:$("side-knowledge")};
@@ -830,7 +874,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
   }
   const service={api,name,openChat,changed};
   const work=browser({...service,root:targets.work,current:()=>inside()&&panel==="work"});
-  const all=browser({...service,root:$("directory-work"),current:()=>current()&&directory.open&&!directory.hidden});
+  const all=browser({...service,contact:workContact,root:$("directory-work"),current:()=>current()&&directory.open&&!directory.hidden});
   const board=browser({...service,root:$("rail-board"),current:()=>current()&&modal.open&&!thread()&&!$("rail-start").hidden});
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
   const discussion=discussionPanel({pane:targets.discussion,api,name,thread,ready,busy,version,changed,posted,settled,renderPost,focusMessage,apps,
@@ -979,6 +1023,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
       return true;
     },
     closeKnowledge(){if(panel==="knowledge")setPanel("");},
+    workContactFocus:all.contactFocus,restoreWorkContact:all.restoreContact,
     reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,uncertain:discussion.uncertain,
     tasks(item=""){setPanel("work",item,null,item?person:"");},
     board(restart){

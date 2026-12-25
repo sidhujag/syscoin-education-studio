@@ -380,7 +380,11 @@ export const calendarDate=(seconds,utc=false)=>seconds?new Date(seconds*1000).to
 export const labelPair=(title,subtitle)=>[node("strong","",title),node("small","",subtitle)];
 export function facts(rows,cls="learn-facts"){
   const list=node("dl",cls);
-  for(const [name,value] of rows)if(value!=null&&value!=="")list.append(node("dt","",name),node("dd","",value));
+  for(const [name,value] of rows)if(value!=null&&value!==""){
+    const detail=node("dd");
+    if(globalThis.Node&&value instanceof Node)detail.append(value);else detail.textContent=value;
+    list.append(node("dt","",name),detail);
+  }
   return list;
 }
 

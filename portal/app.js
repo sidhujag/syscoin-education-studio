@@ -105,17 +105,8 @@ function syncApps(){
         apps.leave();rail.reference(key);
       },
       openPerson(id,profile=true){
-        if(!allowed()||!owner()||!roster.has(id))return "This person is no longer available.";
-        const reason=switchReason();
-        if(reason)return reason;
-        if(tools.hasDraft()||profileEdits()||selected!==id&&chat.hasDraft()&&!parkPlain())
-          return "Finish your draft or save your changes before opening a profile.";
-        if(selected!==id)inspect(id);
-        else{
-          apps.leave();
-          if($("detail").dataset.side==="discussion")tools.collapse();
-        }
-        if(profile)tools.profile();else chat.focusComposer();
+        if(!allowed())return "This person is no longer available.";
+        return openMemberContact(id,profile);
       },
       changed(card){
         if(channelsOnly())participant?.appChanged(card);
@@ -224,6 +215,13 @@ const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>
   renderPost:chat.renderPost,seen:()=>inbox.seen(),validate:chat.validTags,
   focusMessage:post=>focusMessage(post,undefined,document.activeElement===tools.reading()),
   assignment:id=>roster.get(id)?.assignment,
+  workContact:{
+    label(id,expected){const person=roster.get(id);return owner()&&!retired&&person&&person.name===expected?rosterContact(person):null;},
+    open(id,expected){
+      if(!owner()||retired||roster.get(id)?.name!==expected)return "This person is no longer available.";
+      return openMemberContact(id,false);
+    }
+  },
   openChat(row){
     if(!owner()||retired)return;
     if(conversation()!==row.thread){
@@ -242,6 +240,20 @@ const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>
     else openPage(row.id+1);
   }
 });
+// A current contact is a navigation action, not a send or a new permission.
+function openMemberContact(id,profile=true){
+  if(!owner()||retired||!roster.has(id)||Date.now()>=session.expires_at*1000)return "This person is no longer available.";
+  const reason=switchReason();
+  if(reason)return reason;
+  if(tools.hasDraft()||profileEdits()||selected!==id&&chat.hasDraft()&&!parkPlain())
+    return "Finish your draft or save your changes before opening a profile.";
+  if(selected!==id)inspect(id);
+  else{
+    apps?.leave();
+    if($("detail").dataset.side==="discussion")tools.collapse();
+  }
+  if(profile)tools.profile();else chat.focusComposer();
+}
 function switchReason(){
   // Once the exact post is on the wire, its late receipt already belongs
   // to the captured request and original conversation. A deliberately
@@ -862,6 +874,7 @@ function sharedRows(id,rows,empty){
 // the org chart, directory and shared Work, so restore the original row too.
 let returnMemberFocus=null,teamRendered=null,directoryRendered=null;
 function memberFocus(){
+  const workContact=tools.workContactFocus();if(workContact)return {workContact};
   const button=document.activeElement,section=button?.closest("#root,#branches,#people,#filters,#timeline,#jobs");
   if(!section)return;
   if(button.dataset.sharedRow&&button.dataset.member)return {section,row:button.dataset.sharedRow,id:button.dataset.member,top:button.getBoundingClientRect().top};
@@ -876,6 +889,7 @@ function memberFocus(){
 }
 function restoreMemberFocus(anchor){
   if(!anchor||$("detail").open)return;
+  if(anchor.workContact){if(view==="activity")tools.restoreWorkContact(anchor.workContact);return;}
   if(anchor.thread){
     if(view!=="activity"||$("briefing").inert)return;
     const row=[...$("conversations").children].find(b=>b.dataset.thread===anchor.thread);

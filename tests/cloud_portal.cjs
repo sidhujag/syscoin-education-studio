@@ -17041,6 +17041,87 @@ test("Task sidebar · a task is available on Work without selecting a profile",a
   assert.ok(await p.isHidden("#detail"));
 });
 
+async function workContactFixture(t,width,mode="current"){
+  const f=await taskChat(t,width),{p,card,handlers}=f;
+  if(mode==="historical")card.historical=true;
+  if(mode==="closed")card.closed=true;
+  if(mode==="duplicate"){
+    const members=handlers.snapshot().members,alex=members.find(m=>m.id==="dev-1");
+    members.push({...alex,id:"dev-2"});
+    await p.clock.fastForward(5200);
+  }
+  p.once("dialog",d=>d.accept());await p.click("#close");
+  await p.click('[data-view="activity"]');await p.click("#task-directory > summary");
+  await p.click("#directory-work .task-card");await p.waitForSelector("#directory-work .task-conversation");
+  assert.ok(await p.isHidden("#detail"));
+  return {...f,scope:p.locator("#directory-work"),roles:p.locator("#directory-work .task-facts")};
+}
+for(const width of [320,1180])test("Work contact · one exact Message returns to the same task and draft at "+width,async t=>{
+  const {p,posts,reads,roles,scope}=await workContactFixture(t,width),target=roles.locator('[data-work-control="detail:contact:responsible:dev-1"]');
+  assert.match(await roles.innerText(),/Created by\s+Alex Reed\s+Responsible\s+Sam, Alex Reed\s+Supervisor\s+Aster/s);
+  const count=reads.filter(op=>op==="messages").length,task=await scope.locator(".task-title").innerText();
+  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await target.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,focus:el===document.activeElement}));
+  assert.ok(before.focus);await p.keyboard.press("Enter");
+  await p.waitForSelector("#messages:has-text('No new questions.')");assert.equal(await p.locator("#person").innerText(),"Alex Reed");
+  assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+  assert.equal(reads.filter(op=>op==="messages").length,count+1);assert.deepEqual(posts,[]);
+  await p.fill("#draft","Private exact contact draft");await p.click("#close");
+  assert.equal(await scope.locator(".task-title").innerText(),task);assert.ok(await target.evaluate(el=>el===document.activeElement));
+  const returned=await target.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,hit:el.contains(document.elementFromPoint(el.getBoundingClientRect().x+el.offsetWidth/2,el.getBoundingClientRect().top+el.offsetHeight/2))}));
+  assert.ok(returned.hit&&returned.top>=0&&returned.bottom<=760,JSON.stringify({before,returned}));
+  await p.keyboard.press("Enter");await p.waitForSelector("#messages:has-text('No new questions.')");
+  await p.waitForFunction(()=>document.getElementById("draft").value==="Private exact contact draft");
+  assert.deepEqual(posts,[]);console.log("WORK_CONTACT_ONE_STEP",JSON.stringify({width,before,returned,reads:reads.slice(-6)}));
+});
+for(const width of [320,1180])for(const mode of ["historical","closed","withdrawn","renamed","duplicate"])test("Work contact · exact current roster "+mode+" at "+width,async t=>{
+  const {p,posts,reads,roles,scope,handlers}=await workContactFixture(t,width,mode);
+  const target=roles.locator('[data-work-control="detail:contact:responsible:dev-1"]');
+  if(mode==="historical"||mode==="closed"){
+    assert.equal(await roles.locator(".task-contact").count(),0);assert.match(await roles.innerText(),/Responsible\s+Sam, Alex Reed/);assert.deepEqual(posts,[]);return;
+  }
+  if(mode==="duplicate"){
+    assert.match(await target.getAttribute("aria-label"),/dev-1/);
+    await target.focus();await p.keyboard.press("Enter");await p.waitForSelector("#messages:has-text('No new questions.')");
+    assert.equal(await p.locator("#chat-member-key").innerText(),"dev-1");assert.deepEqual(posts,[]);return;
+  }
+  const original=await target.elementHandle(),count=reads.filter(op=>op==="messages").length;
+  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const snap=handlers.snapshot,members=snap().members;
+  if(mode==="withdrawn")members.splice(members.findIndex(m=>m.id==="dev-1"),1);
+  else members.find(m=>m.id==="dev-1").name="Different current name";
+  await p.clock.fastForward(5200);await target.waitFor({state:"detached"});
+  assert.ok(await scope.locator(".task-refresh").evaluate(el=>el===document.activeElement));
+  assert.match(await roles.innerText(),/Alex Reed/);
+  await original.evaluate(el=>el.click());assert.ok(await p.isHidden("#detail"));assert.deepEqual(posts,[]);
+  assert.equal(reads.filter(op=>op==="messages").length,count);
+});
+
+test("Work contact · long duplicate current identity remains reachable on a short enlarged phone",async t=>{
+  const f=await taskChat(t,320),{p,card,handlers,posts}=f;
+  const exact="education-curriculum-research-001",other="education-curriculum-research-002";
+  const name="Cristina Alexandra Fernández de la Vega",role="Independent curriculum researcher for source validation";
+  const members=handlers.snapshot().members,alex=members.find(m=>m.id==="dev-1");
+  Object.assign(alex,{id:exact,name,role});members.push({...alex,id:other});
+  Object.assign(card,{creator:exact,assignees:["eng",exact]});
+  const worklog=handlers.worklog;handlers.worklog=(...args)=>{const data=worklog(...args);data.names[exact]=name;return data;};
+  await p.clock.fastForward(5200);
+  p.once("dialog",d=>d.accept());await p.click("#close");
+  await p.click('[data-view="activity"]');await p.click("#task-directory > summary");await p.click("#directory-work .task-card");
+  const scope=p.locator("#directory-work"),target=scope.locator('[data-work-control="detail:contact:responsible:'+exact+'"]');await target.waitFor();
+  await p.setViewportSize({width:320,height:340});await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
+  const cdp=await p.context().newCDPSession(p);await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+  await scope.locator(".task-facts,.task-facts *").evaluateAll(nodes=>{const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+  assert.match(await target.getAttribute("aria-label"),new RegExp(exact+"$"));
+  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const measured=await target.evaluate(el=>{const r=el.getBoundingClientRect(),t=el.firstChild,range=new Range();range.setStart(t,t.length-3);range.setEnd(t,t.length);
+    return {focus:el===document.activeElement,width:r.width,height:r.height,top:r.top,bottom:r.bottom,viewport:innerHeight,wide:document.scrollingElement.scrollWidth,
+      glyphs:[...range.getClientRects()].map(g=>({top:g.top,bottom:g.bottom,left:g.left,right:g.right,hit:el.contains(document.elementFromPoint((g.left+g.right)/2,(g.top+g.bottom)/2))}))};});
+  assert.ok(measured.focus&&measured.width>=44&&measured.height>=44&&measured.wide<=320&&measured.glyphs.every(g=>g.hit&&g.top>=0&&g.bottom<=340&&g.left>=0&&g.right<=320),JSON.stringify(measured));
+  await p.keyboard.press("Enter");await p.waitForSelector("#messages:has-text('No new questions.')");
+  assert.equal(await p.locator("#chat-member-key").innerText(),exact);assert.deepEqual(posts,[]);
+});
+
 async function inspectDuringPulse(t,width=390){
   const f=await independentCPU(t,{width,existing:true});
   const {p,box,team,inspection}=f;

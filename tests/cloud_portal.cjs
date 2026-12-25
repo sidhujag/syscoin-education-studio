@@ -10536,6 +10536,43 @@ for(const width of [320,1180])test("Pass16 passive Learning · retain expanded e
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
+for(const width of [320,1180])for(const scale of [1,2])for(const mode of ["visible","invoice","removed","newer","clipped","wheel return","raw small"])test("Pass59 Study nested editor retirement reader "+width+" text="+scale+" "+mode,async t=>{
+ const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{if(mode==="clipped")board.studies.push(...Array.from({length:12},(_,i)=>({...board.studies[3],id:100+i,title:"Synthetic retained Study "+i})));});await p.setViewportSize({width,height:340});
+ if(scale===2)await p.evaluate(()=>{const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));sheet.insertRule("#experiments summary, #experiments summary > * {font-size:32px!important}",sheet.cssRules.length);});
+ const section=p.locator("#experiments"),study=section.locator('[data-study-id="7"]'),heading=study.locator(":scope > summary"),outer=section.locator(":scope > summary"),refresh=section.getByRole("button",{name:"Refresh",exact:true});
+ const nested=study.locator("details > summary").filter({hasText:"Add observation"});await heading.press("Enter");await nested.waitFor();
+ if(mode==="invoice")await nested.press("Enter");
+ const source=mode==="invoice"?study.locator("details > summary").filter({hasText:"Shared invoice"}):nested;await source.waitFor();
+ const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return held.promise;};t.after(()=>held.resolve(data));
+ const count=reads.filter(op=>op==="learning").length;await refresh.press("Enter");await started.promise;
+ const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect(),body=document.querySelector("#experiments");const marker=[...body.querySelectorAll("[data-study-id] > summary")].find(e=>{const b=e.getBoundingClientRect();return b.top>=0&&b.bottom<=innerHeight&&e!==a;});return {active:a.tagName+":"+(a.textContent||"").slice(0,80),y:scrollY,rect:[r.top,r.bottom],h:innerHeight,hit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),marker:marker?{id:marker.parentElement.dataset.studyId,top:marker.getBoundingClientRect().top}:null};});
+ if(mode==="visible"||mode==="invoice"){
+  const trace=[];for(let i=0;i<20;i++){await p.keyboard.press("Tab");trace.push(await p.evaluate(()=>document.activeElement.textContent?.slice(0,80)||document.activeElement.tagName));if(await source.evaluate(e=>e===document.activeElement))break;}assert.ok(await source.evaluate(e=>e===document.activeElement),JSON.stringify(trace));await p.waitForTimeout(80);console.log("STUDY_NATIVE_TRAVERSE",JSON.stringify({width,scale,mode,trace}));
+ }else{
+  await source.evaluate(e=>{const r=e.getBoundingClientRect();scrollBy({top:r.top-12,behavior:"instant"});e.focus({preventScroll:true});});
+ }
+ const before=await geometry();assert.ok(before.hit&&before.rect[0]>=0&&before.rect[1]<=before.h,JSON.stringify(before));
+ if(mode==="newer")await outer.focus();
+ if(mode==="clipped"||mode==="wheel return"){
+   await p.mouse.move(width/2,180);await p.mouse.wheel(0,mode==="clipped"?600:35);await p.waitForFunction(y=>scrollY>y,before.y);await p.waitForTimeout(80);
+   if(mode==="wheel return"){const away=await geometry();await p.mouse.wheel(0,before.y-away.y);await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y);await p.waitForTimeout(80);}
+ }
+ if(mode==="raw small")await p.evaluate(()=>scrollBy({top:-8,behavior:"instant"}));
+ let chosen=await geometry();for(let step=0;mode==="clipped"&&!chosen.marker&&step<5;step++){
+   await p.mouse.wheel(0,180);await p.waitForTimeout(100);chosen=await geometry();
+ }
+ if(mode==="clipped")assert.ok(chosen.rect[1]<0&&chosen.marker,JSON.stringify(chosen));
+ const preserved=["clipped","wheel return","raw small"].includes(mode);await p.evaluate(()=>{window.studyReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.closest("#experiments"))studyReveals.push(this.textContent);return original.apply(this,args);};});
+ const response={...data,studies:mode==="removed"?data.studies.filter(s=>s.id!==7):data.studies.map(s=>s.id===7?{...s,revision:s.revision+1}:s)};
+ held.resolve(response);await waitPassiveLearningRefresh(p);if(mode==="removed")await study.waitFor({state:"detached"});else await heading.waitFor();
+ const after=await geometry();console.log("STUDY_NESTED_FOCUS",JSON.stringify({width,scale,mode,before,chosen,after}));
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="learning").length,count+1);
+ const target=mode==="removed"||mode==="newer"?outer:heading;assert.ok(await target.evaluate(e=>e===document.activeElement),JSON.stringify(after));
+ if(!preserved)assert.ok(after.hit&&after.rect[0]>=-1&&after.rect[1]<=after.h+1,JSON.stringify(after));
+ else {assert.deepEqual(await p.evaluate(()=>studyReveals),[]);if(chosen.marker){assert.equal(after.marker?.id,chosen.marker.id,JSON.stringify({chosen,after}));assert.ok(Math.abs(chosen.marker.top-after.marker.top)<=1,JSON.stringify({chosen,after}));}}
+ if(mode!=="removed"){assert.ok(await study.evaluate(e=>e.open));assert.equal(await nested.locator("..").evaluate(e=>e.open),false);}
+});
+
 for(const width of [320,1180])test("Pass16 passive Learning · latest reader choice survives delayed reordered snapshot at "+width,async t=>{
   const {p,inspect,posts,data,handlers,reads}=await learningPage(t,width,"activity");
   await inspect("Faster first transfer");
@@ -31646,4 +31683,148 @@ for(const width of [320,1180])for(const mode of ["success","failure","retry","ne
    }
  }
  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["same selection","adjacent focus","changed","changed findings","removed","newer focus","failure retry"])test("Pass59 static Learning progress · "+mode+" at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+    Object.assign(board,{studies:[],actions:[],targets:[],grants:[],outcomes:["adjacent focus","removed","newer focus"].includes(mode)?
+      [{title:"Original educational outcome",status:"verified",source:"receipt",detail:"A result"}]:[],
+      progress:{owner_wait:{open:0,oldest_seconds:null,answered_30d:4,mean_seconds_30d:0,superseded_30d:0,unavailable:0}}});
+    if(mode==="changed findings"){
+      board.costs={studies:{attempts:2,outcomes:1,negative:0,adopted:0,unknown:0,reported_micros:0,
+        per_outcome_micros:0,members:[]}};
+    }
+  });
+  await p.setViewportSize({width,height:420});
+  const section=p.locator("#experiments"),summary=section.locator("summary").filter({hasText:"Studies and decisions"}),
+    card=summary.locator(".."),refresh=section.getByRole("button",{name:"Refresh",exact:true});
+  const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};t.after(()=>late.resolve(data));
+  const before=reads.filter(n=>n==="learning").length;
+  await refresh.press("Enter");await started.promise;
+  await summary.press("Enter");
+  assert.ok(await card.evaluate(e=>e.open));assert.ok(await summary.evaluate(e=>e===document.activeElement));
+  await card.evaluate(el=>{window.p59Progress=el;window.p59ProgressDetach=0;
+    const signal=new MutationObserver(records=>{for(const record of records)for(const removed of record.removedNodes)
+      if(removed===el||removed.contains?.(el))window.p59ProgressDetach++;});
+    signal.observe(el.parentElement,{childList:true,subtree:true});});
+  const label=card.locator("dt").filter({hasText:"Average wait"});
+  let selected="";
+  async function selectLabel(){
+    await label.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+    const b=await label.evaluate(e=>{const r=document.createRange();r.setStart(e.firstChild,0);r.setEnd(e.firstChild,7);return r.getBoundingClientRect().toJSON();});
+    assert.ok(b.width>0&&b.top>=0&&b.bottom<=420,JSON.stringify(b));
+    await p.mouse.dblclick(b.left+b.width/2,b.top+b.height/2);
+    const selection=await card.evaluate(el=>{const s=getSelection();return {text:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode)};});
+    assert.ok(selection.owned&&selection.text.includes("Average"),JSON.stringify(selection));selected=selection.text;
+  }
+  if(mode==="same selection"||mode==="failure retry")await selectLabel();
+  if(process.env.STUDIO_P59_CAPTURE&&mode==="same selection")await p.screenshot({path:"/tmp/simplify-p59-progress-"+process.env.STUDIO_P59_CAPTURE+"-"+width+"-pending.png"});
+  const stable=()=>card.evaluate(el=>({same:el===window.p59Progress,open:el.open,detached:window.p59ProgressDetach,
+    focused:document.activeElement===el.querySelector("summary"),selection:getSelection().toString()}));
+  if(mode==="newer focus")await section.locator("summary").filter({hasText:"Original educational outcome"}).focus();
+  if(mode==="adjacent focus")late.resolve({...data,outcomes:[{...data.outcomes[0],title:"Updated educational outcome"}]});
+  else if(mode==="changed")late.resolve({...data,progress:{owner_wait:{...data.progress.owner_wait,open:1,oldest_seconds:90}}});
+  else if(mode==="changed findings")late.resolve({...data,costs:{studies:{...data.costs.studies,outcomes:2,negative:1,adopted:1}}});
+  else if(mode==="removed")late.resolve({...data,progress:{}});
+  else if(mode==="failure retry")late.resolve({status:503,error:"Fixture read lost"});
+  else late.resolve({...data,now:data.now+1});
+  await waitPassiveLearningRefresh(p);
+  if(["changed","changed findings","removed"].includes(mode)){
+    if(mode==="removed")assert.equal(await summary.count(),0);
+    else{
+      if(mode==="changed")await summary.getByText("1 waiting on you",{exact:true}).waitFor();
+      assert.ok(!(await stable()).same);
+      await summary.press("Enter");
+      const facts=await card.evaluate(e=>Object.fromEntries([...e.querySelectorAll("dt")].map(n=>[n.textContent,n.nextElementSibling.textContent])));
+      if(mode==="changed")assert.equal(facts["Oldest wait"],"1m 30s");
+      else assert.deepEqual([facts["Verified findings"],facts["Of those, negative"],facts["Adopted"]],["2","1","1"]);
+    }
+    assert.equal(reads.filter(n=>n==="learning").length,before+1);assert.deepEqual(posts,[]);return;
+  }
+  if(mode==="adjacent focus")await section.getByText("Updated educational outcome",{exact:true}).waitFor();
+  if(mode==="failure retry"){
+    await section.getByText("Could not refresh. Check your connection and try again.",{exact:true}).waitFor();
+    assert.deepEqual(await stable(),{same:true,open:true,detached:0,focused:false,selection:selected});
+    const recovering=Promise.withResolvers(),retrying=Promise.withResolvers();handlers.learning=()=>{retrying.resolve();return recovering.promise;};t.after(()=>recovering.resolve(data));
+    await refresh.press("Enter");await retrying.promise;await selectLabel();recovering.resolve(data);await waitPassiveLearningRefresh(p);
+  }
+  if(process.env.STUDIO_P59_CAPTURE&&mode==="same selection")await p.screenshot({path:"/tmp/simplify-p59-progress-"+process.env.STUDIO_P59_CAPTURE+"-"+width+"-after.png"});
+  const current=await stable();console.log("P59_PROGRESS",JSON.stringify({width,mode,current}));
+  assert.deepEqual(current,{same:true,open:true,detached:0,focused:mode==="adjacent focus",selection:selected});
+  if(mode==="newer focus")assert.ok(await section.locator("summary").filter({hasText:"Original educational outcome"}).evaluate(e=>e===document.activeElement));
+  assert.equal(reads.filter(n=>n==="learning").length,before+(mode==="failure retry"?2:1));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Pass59 static Learning progress · changed progress leaves identical Outcome rows attached at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+    const outcome={title:"Repeated educational outcome",source:"receipt",status:"verified",detail:"Repeated result"};
+    Object.assign(board,{studies:[],outcomes:[outcome,{...outcome}],progress:{owner_wait:{open:1,oldest_seconds:90,answered_30d:4}}});
+  });
+  await p.setViewportSize({width,height:420});
+  const section=p.locator("#experiments"),rows=section.locator("summary").filter({hasText:"Repeated educational outcome"}),
+    refresh=section.getByRole("button",{name:"Refresh",exact:true});
+  const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};t.after(()=>late.resolve(data));
+  const count=reads.filter(op=>op==="learning").length;
+  await refresh.press("Enter");await started.promise;await rows.first().press("Enter");
+  await rows.evaluateAll(nodes=>{window.p59Repeated=nodes.map(e=>e.parentElement);});
+  late.resolve({...data,progress:{owner_wait:{...data.progress.owner_wait,open:2,oldest_seconds:120}}});
+  await section.getByText("2 waiting on you",{exact:true}).waitFor();await waitPassiveLearningRefresh(p);
+  assert.deepEqual(await rows.evaluateAll(nodes=>nodes.map((e,i)=>({same:e.parentElement===window.p59Repeated[i],open:e.parentElement.open,focus:e===document.activeElement}))),
+    [{same:true,open:true,focus:true},{same:true,open:false,focus:false}]);
+  assert.equal(reads.filter(op=>op==="learning").length,count+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["rounded oldest","rounded average","rounded adjacent","next minute","show unavailable","remove owner wait","hidden zero"])test("Learning progress exact displayed identity · "+mode+" at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+    const currentStudy=board.studies[0];
+    Object.assign(board,{studies:mode==="remove owner wait"?[currentStudy]:[],actions:[],targets:[],grants:[],
+      outcomes:mode==="rounded adjacent"?[{title:"Before adjacent outcome",status:"verified",source:"receipt",detail:"A result"}]:[],
+      progress:{...(mode==="remove owner wait"?{studies:{running:1}}:{}),owner_wait:{open:1,
+        oldest_seconds:3660,answered_30d:4,mean_seconds_30d:3660,superseded_30d:0,unavailable:0}}});
+  });
+  await p.setViewportSize({width,height:420});
+  const section=p.locator("#experiments"),summary=section.locator("summary").filter({hasText:"Studies and decisions"}),
+    card=summary.locator(".."),refresh=section.getByRole("button",{name:"Refresh",exact:true});
+  const before=reads.filter(n=>n==="learning").length,held=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return held.promise;};t.after(()=>held.resolve(data));
+  await refresh.press("Enter");await started.promise;await summary.press("Enter");
+  assert.ok(await card.evaluate(e=>e.open));
+  const labels=()=>card.evaluate(e=>Object.fromEntries([...e.querySelectorAll("dt")].map(n=>[n.textContent,n.nextElementSibling.textContent])));
+  assert.equal((await labels())["Oldest wait"],"1h 1m");assert.equal((await labels())["Average wait"],"1h 1m");
+  await card.evaluate(el=>{window.roundedProgress=el;window.roundedDetach=0;
+    new MutationObserver(records=>{for(const record of records)for(const removed of record.removedNodes)
+      if(removed===el||removed.contains?.(el))roundedDetach++;}).observe(el.parentElement,{childList:true,subtree:true});});
+  let selected="";
+  if(mode!=="rounded adjacent"){
+    const label=card.locator("dt").filter({hasText:"Average wait"});await label.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+    const b=await label.evaluate(e=>{const r=document.createRange();r.setStart(e.firstChild,0);r.setEnd(e.firstChild,7);return r.getBoundingClientRect().toJSON();});
+    assert.ok(b.width>0&&b.top>=0&&b.bottom<=420,JSON.stringify(b));await p.mouse.dblclick(b.left+b.width/2,b.top+b.height/2);
+    const selection=await card.evaluate(e=>{const s=getSelection();return {text:s.toString(),owns:e.contains(s.anchorNode)&&e.contains(s.focusNode)};});
+    assert.ok(selection.owns&&selection.text.includes("Average"),JSON.stringify(selection));selected=selection.text;
+  }else assert.ok(await summary.evaluate(e=>e===document.activeElement));
+  const wait={...data.progress.owner_wait};
+  if(mode==="rounded average")wait.mean_seconds_30d=3661;
+  else if(mode==="next minute")wait.oldest_seconds=3720;
+  else if(mode==="show unavailable")wait.unavailable=1;
+  else if(mode==="hidden zero")wait.unavailable=null;
+  else wait.oldest_seconds=3661;
+  const progress=mode==="remove owner wait"?{studies:{running:1}}:{...data.progress,owner_wait:wait};
+  held.resolve({...data,now:data.now+1,progress,outcomes:mode==="rounded adjacent"?[{...data.outcomes[0],title:"After adjacent outcome"}]:data.outcomes});
+  await waitPassiveLearningRefresh(p);
+  if(mode==="rounded adjacent")await section.getByText("After adjacent outcome",{exact:true}).waitFor();
+  const state=await card.evaluate(e=>({same:e===window.roundedProgress,detached:roundedDetach,open:e.open,
+    focus:e.querySelector("summary")===document.activeElement,selected:getSelection().toString()}));
+  console.log("ROUNDED_PROGRESS",JSON.stringify({width,mode,state}));
+  if(mode.startsWith("rounded")||mode==="hidden zero"){
+    assert.deepEqual(state,{same:true,detached:0,open:true,focus:mode==="rounded adjacent",selected});
+    assert.equal((await labels())["Oldest wait"],"1h 1m");assert.equal((await labels())["Average wait"],"1h 1m");
+    assert.ok(!Object.hasOwn(await labels(),"Unavailable"));
+  }else{
+    assert.ok(!state.same&&state.detached===1&&!state.selected.includes("Average"),JSON.stringify(state));
+    await summary.press("Enter");const facts=await labels();
+    if(mode==="next minute")assert.equal(facts["Oldest wait"],"1h 2m");
+    else if(mode==="show unavailable")assert.equal(facts.Unavailable,"1");
+    else{assert.equal(facts.Running,"1");assert.ok(!Object.hasOwn(facts,"Average wait"));}
+  }
+  assert.equal(reads.filter(op=>op==="learning").length,before+1);assert.deepEqual(posts,[]);
 });

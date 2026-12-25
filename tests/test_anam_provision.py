@@ -1,5 +1,5 @@
 """Exact signed appearance + paying-host Anam protocol, all mocked and offline."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from hashlib import sha256
 import json
 import os
@@ -498,6 +498,76 @@ class Provision(TestCase):
         self.assertEqual(self.wire.posts,[])
         self.assertEqual(self.f.client.status()["candidate"]["render"]["state"],"unknown")
 
+    def _before_stream(self, change):
+        @contextmanager
+        def factory(**kwargs):
+            with self.wire.factory(**kwargs) as client:
+                change()
+                yield client
+        return provision.advance(self.f.client,self.f.client.status()["candidate"],factory=factory)
+
+    def _held_creation(self, change):
+        self.review()
+        def retire():
+            # Client setup has completed, but neither bearer nor image has
+            # reached the provider. The original attempt was already reserved.
+            with self.f.staff.store() as db:
+                self.assertEqual(db.execute("SELECT state,charged FROM agent_anam_creates").fetchone()[:],("unknown",1))
+            self.assertEqual(self.wire.posts,[])
+            change()
+        self.assertEqual(self._before_stream(retire),"held")
+        self.assertEqual(self.wire.posts,[])
+        self.assertEqual(self.wire.reads,[])
+        with self.f.staff.store() as db:
+            self.assertEqual(db.execute("SELECT state,charged FROM agent_anam_creates").fetchone()[:],("unknown",1))
+        self.assertEqual(self.f.client.status()["candidate"]["render"]["state"],"unknown")
+
+    def test_pause_after_http_setup_prevents_new_avatar_dispatch(self):
+        self._held_creation(self.f.staff.pause)
+        self.f.staff.resume()
+        self.f.team.now+=30
+        # Original unknown attempt permits only exact receipt inspection,
+        # never another billed creation, even after the local worker resumes.
+        self.assertEqual(self.advance(),"waiting")
+        self.assertEqual(self.wire.posts,[])
+        self.assertEqual(len(self.wire.reads),1)
+
+    def test_forget_after_http_setup_prevents_new_avatar_dispatch(self):
+        def forget():
+            with fixture_storage(self.f.staff):
+                self.assertTrue(agent_cloud.forget_secret(self.f.staff,"renderer","anam"))
+        self._held_creation(forget)
+
+    def test_rotate_after_http_setup_prevents_old_bearer_and_image_dispatch(self):
+        def rotate():
+            with fixture_storage(self.f.staff):
+                agent_anam_account.configure(self.f.staff,"renderer",ORG,
+                    value="synthetic-replacement-renderer-key",replace=True)
+        self._held_creation(rotate)
+
+    def test_receipt_source_read_rechecks_local_authority_after_http_setup(self):
+        self.review()
+        self.assertEqual(self.advance(),"waiting")
+        self.assertEqual(len(self.wire.posts),1)
+        self.f.team.now+=30
+        @contextmanager
+        def factory(**kwargs):
+            with self.wire.factory(**kwargs) as client:
+                if kwargs["timeout"]==15:
+                    # Metadata GET completed; the signed source URL has not
+                    # been fetched. A pause cannot authorize this next read.
+                    self.assertEqual(len(self.wire.reads),1)
+                    self.f.staff.pause()
+                yield client
+        candidate=self.f.client.status()["candidate"]
+        self.assertEqual(provision.advance(self.f.client,candidate,factory=factory),"held")
+        self.assertEqual(len(self.wire.reads),1)
+        self.assertEqual(len(self.wire.posts),1)
+        self.f.staff.resume()
+        self.f.team.now+=30
+        self.assertEqual(self.advance(),"ready")
+        self.assertEqual(len(self.wire.posts),1)
+
     def test_withdrawn_renderer_during_visual_decision_does_not_wedge(self):
         self.proposal()
         placement=self.f.model(calls=1)
@@ -611,6 +681,12 @@ class EncryptedBusyReceipt(TestCase):
     review=Provision.review
     advance=Provision.advance
     test_durable_busy_receipt_recovers_after_lost_studio_settlement=Provision.test_durable_busy_receipt_recovers_after_lost_studio_settlement
+    _before_stream=Provision._before_stream
+    _held_creation=Provision._held_creation
+    test_pause_after_http_setup_prevents_new_avatar_dispatch=Provision.test_pause_after_http_setup_prevents_new_avatar_dispatch
+    test_forget_after_http_setup_prevents_new_avatar_dispatch=Provision.test_forget_after_http_setup_prevents_new_avatar_dispatch
+    test_rotate_after_http_setup_prevents_old_bearer_and_image_dispatch=Provision.test_rotate_after_http_setup_prevents_old_bearer_and_image_dispatch
+    test_receipt_source_read_rechecks_local_authority_after_http_setup=Provision.test_receipt_source_read_rechecks_local_authority_after_http_setup
 
     def setUp(self):
         from tests.pg_fixture import pg_pool

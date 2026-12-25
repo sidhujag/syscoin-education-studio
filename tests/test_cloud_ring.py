@@ -115,6 +115,80 @@ class Memory:
                 q.put_nowait("all")
 
 
+async def bounded_renewal(test,pool):
+    """Real signed ticket claims and receipts under the current authenticated stream."""
+    from studio import client_ring as codec,client_stream,cloud_worker_stream
+    calls=[]
+    sent=[]
+    media_release=asyncio.Event()
+    current_ticket=TICKET
+    def committed(ticket):
+        with pool.connection() as db:
+            return db.execute("SELECT state FROM studio_live_ring WHERE ticket=%s",(ring._ticket(test.caller,ticket),)).fetchone()
+    async def answer(read,write):
+        calls.append(current_ticket)
+        if current_ticket==TICKET:
+            await write(dict(type="error",status="refused"))
+            return
+        await write(dict(type="ready",nonce="a"*64))
+        initial=await read()
+        test.assertEqual(initial["type"],"open")
+        test.assertTrue(initial["authorization"])
+        await write(dict(type="dispatch",nonce="b"*64))
+        dispatch=await read()
+        test.assertEqual(dispatch["type"],"dispatch")
+        test.assertTrue(dispatch["authorization"])
+        await write(dict(type="private",id="next-session",sdp=ANSWER,voice_transport="worker_relay"))
+        await media_release.wait()
+
+    @asynccontextmanager
+    async def pair():
+        async def outbound(frame):
+            sent.append(frame)
+            if frame.get("type")=="renew":
+                state=await asyncio.to_thread(committed,current_ticket)
+                test.assertIn(state[0],("answered","closed"))
+            worker.message(codec.decode(codec.encode(frame)))
+        async def inbound(frame):
+            server.message(codec.decode(codec.encode(frame),limit=client_stream.REQUEST_FRAME))
+            await asyncio.sleep(0)
+        async with codec.Router(outbound) as server,codec.Router(inbound,answer) as worker:
+            task=asyncio.create_task(cloud_worker_stream._voice(test.host,test.link,server))
+            try:
+                yield server,worker,task
+            finally:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+
+    # The true 1,024-ID bound is separately exercised with every actual
+    # ring. One here exercises the durable post-claim retirement edge.
+    with patch.object(codec,"_MAX_RINGS",1):
+        async with pair() as (server,worker,listener):
+            with test.assertRaises(live.Refused):
+                await asyncio.wait_for(ring.request(test.identity,test.profile,OFFER),5)
+            await asyncio.wait_for(listener,5)
+            await asyncio.wait_for(worker.drained.wait(),2)
+            test.assertTrue(server.exhausted)
+            test.assertEqual(await asyncio.to_thread(committed,TICKET),("closed",))
+            test.assertEqual([f["type"] for f in sent].count("renew"),1)
+            test.assertEqual(calls,[TICKET])
+        cloud_voice.end(test.caller,TICKET,failed=True)
+        current_ticket="call_"+24*"b"
+        profile,_=cloud_voice.reserve(test.caller,"coordinator",current_ticket)
+        identity=cloud_voice.preflight(test.caller,current_ticket,admitted=True)
+        from tests.test_agent_call import turn
+        async with pair() as (server,worker,listener):
+            reply=await asyncio.wait_for(ring.request(identity,profile,OFFER,worker_turn=turn(current_ticket)),5)
+            test.assertEqual(reply.session.id,"next-session")
+            await asyncio.wait_for(listener,5)
+            test.assertEqual([f["type"] for f in sent].count("renew"),2)
+            test.assertEqual(calls,[TICKET,current_ticket])
+            test.assertFalse(worker.drained.is_set())
+            media_release.set()
+            await asyncio.wait_for(worker.drained.wait(),2)
+            test.assertEqual(await asyncio.to_thread(committed,current_ticket),("closed",))
+
+
 @skipUnless(find_spec("psycopg") and find_spec("cryptography"), "Install the cloud dependencies.")
 class Handoff(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -158,6 +232,36 @@ class Handoff(IsolatedAsyncioTestCase):
             await asyncio.wait_for(task,4)
         self.assertNotIsInstance(caught.exception,live.Refused)
         self.assertEqual(str(caught.exception),ring._UNAVAILABLE)
+
+    async def test_bounded_stream_renews_after_durable_receipt_and_actual_media(self):
+        await bounded_renewal(self,self.pool)
+
+    async def test_exhausted_listener_with_failed_terminal_write_never_retries_ticket(self):
+        from studio import client_ring as codec,cloud_worker_stream
+        calls=[]
+        frames=[]
+        async def answer(read,write):
+            calls.append(True)
+            await write(dict(type="error",status="refused"))
+        async def outbound(frame):
+            frames.append(frame)
+            worker.message(frame)
+        async def inbound(frame):
+            server.message(frame)
+            await asyncio.sleep(0)
+        with patch.object(codec,"_MAX_RINGS",1),patch.object(ring,"_CALL",.2), \
+                patch.object(ring,"_finish",side_effect=OSError("Synthetic receipt commit lost.")) as finish:
+            async with codec.Router(outbound) as server,codec.Router(inbound,answer) as worker:
+                listener=self.launch(cloud_worker_stream._voice(self.host,self.link,server))
+                await self.ambiguous(self.call())
+                await asyncio.wait_for(listener,2)
+                await asyncio.wait_for(worker.drained.wait(),2)
+                self.assertEqual(calls,[True])
+                self.assertEqual([f["type"] for f in frames].count("renew"),1)
+                self.assertEqual(finish.call_count,1)
+                self.retired()
+                await self.ambiguous(self.call())
+                self.assertEqual(calls,[True])
 
     async def test_signed_dispatch_after_handoff(self):
         from contextlib import nullcontext, asynccontextmanager
@@ -405,6 +509,19 @@ class Handoff(IsolatedAsyncioTestCase):
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Needs the disposable PostgreSQL fixture.")
 class Postgres(IsolatedAsyncioTestCase):
+    async def test_bounded_stream_renews_after_durable_receipt_and_actual_media(self):
+        from tests.pg_fixture import pg_pool
+        from studio.pg_store import Pool
+        with pg_pool() as one:
+            with one.connection() as pg:
+                schema=pg.execute("SELECT current_schema()").fetchone()[0]
+            two=Pool(one.fixture_dsn,schema=schema)
+            try:
+                setup(self,one,two)
+                await bounded_renewal(self,one)
+            finally:
+                two.close()
+
     async def test_private_ring_cross_instance_one_claim_and_wipe(self):
         from tests.pg_fixture import pg_pool
         from studio.pg_store import Pool

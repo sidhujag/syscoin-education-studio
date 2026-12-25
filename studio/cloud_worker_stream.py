@@ -163,14 +163,19 @@ async def _voice(service, link, router):
         return await cloud_operator_live._private(identity, profile, sdp, channel=router.open(),worker_turn=worker_turn)
 
     delay = 1
-    while True:
+    while not router.exhausted:
         try:
-            await cloud_ring.listen(service, link, open_call)
-            return
+            await cloud_ring.listen(service, link, open_call,stop_after=lambda:router.exhausted)
+            break
         except ConnectionError:
             # Reconnect only the listener. A claimed ticket never re-enters the queue.
-            await asyncio.sleep(delay)
-            delay = min(30, 2 * delay)
+            if not router.exhausted:
+                await asyncio.sleep(delay)
+                delay = min(30, 2 * delay)
+    if router.exhausted:
+        # The last claim is finished or its outcome remains unknown. Stop
+        # claiming; the worker renews only after actual media/reads drain.
+        await router.send({"type":"renew"})
 
 
 async def _run(socket, service, link, updates):

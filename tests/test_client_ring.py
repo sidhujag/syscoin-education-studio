@@ -105,6 +105,45 @@ class Signalling(IsolatedAsyncioTestCase):
             self.assertEqual(await read(), DECLINE)
         self.assertEqual(len(calls), 2)
 
+    async def test_lifetime_ceiling_never_evicts_seen_ids_and_renewal_waits_for_media(self):
+        calls=[]
+        media_release=asyncio.Event()
+        async def handle(read,write):
+            calls.append(True)
+            if len(calls)==1024:
+                await write(ANSWER)
+                await media_release.wait()
+            else:
+                await write(DECLINE)
+        server,worker=await self.pair(handle)
+        for _ in range(1023):
+            async with server.open() as (read,write):
+                self.assertEqual(await read(),DECLINE)
+            await asyncio.sleep(0)
+        async with server.open() as (read,write):
+            self.assertEqual(await read(),ANSWER)
+        self.assertTrue(server.exhausted)
+        self.assertTrue(worker.exhausted)
+        old=self.sent[0]
+        with self.assertRaises(ConnectionError):
+            async with server.open(): self.fail("No new dispatch on exhausted stream.")
+        self.assertTrue(worker.message(old))  # Old ring has never re-dispatched.
+        self.assertEqual(len(calls),1024)
+        self.assertFalse(worker.drained.is_set())
+        with self.assertRaises(ValueError):
+            worker.message(dict(type="renew",id=old["id"]))
+        with self.assertRaises(ValueError):
+            server.message(dict(type="renew"))
+        self.assertTrue(worker.message(dict(type="renew")))
+        self.assertFalse(worker.drained.is_set())
+        self.assertFalse(worker.message(dict(type="changed",area="chat")))
+        self.assertEqual(len(worker.tasks),1)
+        media_release.set()
+        await asyncio.wait_for(worker.drained.wait(),1)
+        self.assertEqual(len(worker.seen),1024)
+        self.assertFalse(worker.tasks)
+        self.assertIsNone(worker.current)
+
     async def test_gateway_distinguishes_decline_from_lost_result(self):
         calls = []
         async def respond(read, write):

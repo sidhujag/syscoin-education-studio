@@ -16133,6 +16133,149 @@ async function taskChat(t,width=1180,long=false){
   };
   return {...shell,card};
 }
+for(const [width,height] of [[320,220],[568,240],[1180,220]])for(const mode of ["direct","retry","newer focus"])test("Pass27 task linkage compact heading "+mode+" at "+width+"x"+height,async t=>{
+ const {p,kept,posts,handlers,reads}=await taskChat(t,width===568?390:width);await p.setViewportSize({width,height});
+ const scope=p.locator("#side-work"),trigger=p.locator(".linked-task"),base=handlers.worklog;
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());let failed=mode==="retry";
+ handlers.worklog=async(...args)=>{
+   if(!args[3].has("item"))return base(...args);
+   if(failed)return {status:503,error:"Synthetic detail unavailable"};
+   if(mode==="newer focus"){started.resolve();await held.promise;}
+   return base(...args);
+ };
+ const count=reads.filter(op=>op==="worklog").length;
+ await trigger.focus();await p.keyboard.press("Enter");
+ if(mode==="retry"){
+   const retry=scope.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+   failed=false;await p.keyboard.press("Enter");
+ }else if(mode==="newer focus"){
+   await started.promise;await p.locator("#side-close").focus();held.resolve();
+ }
+ const heading=scope.locator(".task-title");await heading.waitFor();
+ const target=mode==="newer focus"?p.locator("#side-close"):heading;
+ const actual=await target.evaluate(el=>{
+   const pane=document.getElementById("side-work"),b=pane.getBoundingClientRect(),r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+   const top=b.top+pane.clientTop,bottom=Math.min(innerHeight,top+pane.clientHeight);
+   return {active:document.activeElement.id||document.activeElement.className,focus:el===document.activeElement,top:r.top,bottom:r.bottom,paneTop:top,paneBottom:bottom,y:pane.scrollTop,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),glyphs:[...range.getClientRects()].map(g=>({top:g.top,bottom:g.bottom,hit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))}))};
+ });
+ console.log("TASK_SHORT_HEADING",JSON.stringify({width,height,mode,actual}));
+ if(mode==="newer focus")assert.ok(actual.focus&&actual.hit,JSON.stringify(actual));
+ else assert.ok(actual.focus&&actual.hit&&actual.top>=actual.paneTop-.5&&actual.bottom<=actual.paneBottom+.5&&actual.glyphs.every(g=>g.hit&&g.top>=actual.paneTop-.5&&g.bottom<=actual.paneBottom+.5),JSON.stringify(actual));
+ assert.equal(reads.filter(op=>op==="worklog").length,count+(mode==="retry"?2:1));assert.deepEqual(posts,[]);await kept();
+});
+
+for(const [width,height] of [[320,340],[1180,340]])for(const kind of ["unlink","add"])for(const mode of ["owned","newer focus"])test("Pass27 task linkage keyboard "+kind+" "+mode+" at "+width,async t=>{
+ const {p,kept,posts,handlers}=await taskChat(t,width);await p.setViewportSize({width,height});
+ await p.click(".linked-task");await p.waitForSelector("#side-work .task-unlink");
+ const scope=p.locator("#side-work");
+ if(kind==="add"){
+   await scope.locator(".task-unlink").click();await p.locator(".linked-task").waitFor({state:"hidden"});
+   await p.click("#side-close");await p.click('[data-message="81"] .link-to-task');await scope.locator(".task-card").waitFor();
+ }
+ const control=scope.locator(kind==="add"?".task-card[data-key='peer:31']":".task-unlink");
+ await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const geom=target=>target.evaluate(el=>{const a=document.activeElement,r=el.getBoundingClientRect(),pane=document.getElementById("side-work").getBoundingClientRect();return {focus:el===a,active:a.id||a.className||a.tagName,top:r.top,bottom:r.bottom,width:r.width,height:r.height,h:innerHeight,within:r.top>=Math.max(0,pane.top)-.5&&r.bottom<=Math.min(innerHeight,pane.bottom)+.5,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await geom(control);assert.ok(before.focus&&before.hit&&before.within,JSON.stringify(before));
+ if(width===320){assert.ok(await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches));assert.ok(before.width>=44&&before.height>=44,JSON.stringify(before));}
+ const base=handlers["task-link"],held=Promise.withResolvers(),started=Promise.withResolvers(),count=posts.length;t.after(()=>held.resolve());
+ handlers["task-link"]=async body=>{started.resolve();await held.promise;return base(body);};
+ await p.keyboard.press("Enter");await started.promise;
+ const progress=scope.locator(".task-caption").filter({hasText:kind==="add"?"Linking message":"Removing link"});await progress.waitFor();
+ const pending=await geom(progress);
+ if(mode==="newer focus")await p.locator("#side-close").focus();
+ held.resolve();await scope.locator(".task-title").waitFor();
+ await p.waitForSelector("#side-work:not([aria-busy])");
+ const target=mode==="newer focus"?p.locator("#side-close"):scope.locator(".task-refresh");
+ const after=await geom(target);console.log("TASK_LINK_KEYBOARD",JSON.stringify({width,kind,mode,before,pending,after}));
+ assert.ok(pending.focus&&pending.hit,JSON.stringify(pending));
+ assert.ok(after.focus&&after.hit&&(mode==="newer focus"||after.within),JSON.stringify(after));
+ if(width===320&&mode==="owned")assert.ok(after.width>=44&&after.height>=44,JSON.stringify(after));
+ assert.equal(await scope.locator(".task-unlink").count(),kind==="add"?1:0);
+ await kept();assert.equal(posts.length,count+1);const sent=posts.at(-1);
+ assert.equal(sent.op,"task-link");assert.equal(sent.body.key,"peer:31");assert.equal(sent.body.thread,"dm:eng");assert.equal(sent.body.event,81);assert.equal(sent.body.link,kind==="add");
+});
+for(const width of [320,1180])for(const mode of ["declined write","lost add confirmation","readback failure","newer focus during readback","close during readback","close during post"])test("Pass27 task linkage recovery "+mode+" at "+width,async t=>{
+ const {p,kept,posts,handlers,reads}=await taskChat(t,width);await p.setViewportSize({width,height:340});
+ await p.click(".linked-task");await p.waitForSelector("#side-work .task-unlink");const scope=p.locator("#side-work");
+ const adding=mode==="lost add confirmation";
+ if(adding){await scope.locator(".task-unlink").click();await p.locator(".linked-task").waitFor({state:"hidden"});await p.click("#side-close");await p.click('[data-message="81"] .link-to-task');await scope.locator(".task-card").waitFor();}
+ const control=scope.locator(adding?".task-card[data-key='peer:31']":".task-unlink");
+ const baseWrite=handlers["task-link"],baseRead=handlers.worklog,start=Promise.withResolvers(),postGate=Promise.withResolvers(),reading=Promise.withResolvers(),readGate=Promise.withResolvers();
+ t.after(()=>{postGate.resolve();readGate.resolve();});
+ let readbacks=0,posted=false;const n=posts.length,count=reads.filter(op=>op==="worklog").length;
+ handlers["task-link"]=async body=>{start.resolve();await postGate.promise;posted=true;if(mode==="declined write")return {status:409,error:"Synthetic task changed"};baseWrite(body);return adding?"drop":{...body,linked:body.link};};
+ handlers.worklog=async(...args)=>{if(posted&&args[3].has("item")){readbacks++;if(readbacks===1){reading.resolve();await readGate.promise;if(mode==="readback failure")return {status:503,error:"Synthetic readback unavailable"};}}return baseRead(...args);};
+ await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");await start.promise;
+ const progress=scope.locator('[role="status"][data-work-control="detail:link-progress"]');await progress.waitFor();
+ assert.ok(await progress.evaluate(el=>el===document.activeElement));
+ if(mode==="close during post"){
+   await p.click("#side-close");await p.waitForSelector("#chat-side",{state:"hidden"});
+   postGate.resolve();await p.clock.fastForward(1000);assert.ok(await p.isHidden("#chat-side"));
+   await kept();assert.equal(posts.length,n+1);assert.equal(readbacks,0);assert.equal(reads.filter(op=>op==="worklog").length,count);return;
+ }
+ postGate.resolve();await reading.promise;
+ await progress.getByText("Checking task…",{exact:true}).waitFor();assert.ok(await progress.evaluate(el=>el===document.activeElement));
+ if(mode==="newer focus during readback"){
+   if(width===1180){
+     const draft=p.locator("#draft");await draft.focus();await draft.fill("Updated private draft while checking.");await draft.evaluate(el=>el.setSelectionRange(4,10));
+   }else await p.locator("#side-close").focus();
+ }
+ if(mode==="close during readback"){await p.click("#side-close");await p.waitForSelector("#chat-side",{state:"hidden"});}
+ readGate.resolve();
+ if(mode==="close during readback"){
+   await p.clock.fastForward(1000);assert.ok(await p.isHidden("#chat-side"));assert.ok(await p.isVisible("#draft"));
+ }else if(mode==="readback failure"){
+   const retry=scope.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+   assert.ok(await retry.evaluate(el=>el===document.activeElement));assert.equal(posts.length,n+1);
+   await p.keyboard.press("Enter");await scope.locator(".task-title").waitFor();assert.equal(readbacks,2);
+ }else{
+   await scope.locator(".task-title").waitFor();const target=mode==="newer focus during readback"?p.locator(width===1180?"#draft":"#side-close"):scope.locator(".task-refresh");
+   if(mode==="declined write"||adding)await scope.locator(".task-warning").waitFor();
+   const after=await target.evaluate(el=>{const r=el.getBoundingClientRect(),b=document.getElementById("side-work").getBoundingClientRect();return {focus:el===document.activeElement,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,h:innerHeight,paneTop:b.top,paneBottom:b.bottom};});
+   assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.h,JSON.stringify(after));
+   assert.equal(await scope.locator(".task-unlink").count(),mode==="declined write"||adding?1:0);
+ }
+ if(mode==="newer focus during readback"&&width===1180){
+   assert.equal(await p.inputValue("#draft"),"Updated private draft while checking.");
+   assert.deepEqual(await p.locator("#draft").evaluate(el=>[el.selectionStart,el.selectionEnd]),[4,10]);
+   assert.ok(await p.locator("#quote").evaluate(el=>!el.hidden));
+ }else await kept();
+ assert.equal(posts.length,n+1);assert.equal(posts.at(-1).body.link,adding);
+ assert.equal(reads.filter(op=>op==="worklog").length,count+(mode==="readback failure"?2:1));
+ console.log("TASK_LINK_RECOVERY",JSON.stringify({width,mode,readbacks,posts:posts.length-n}));
+});
+test("Pass27 task linkage coarse touch controls remain whole and exact",async t=>{
+ const {p,kept,posts}=await taskChat(t,320);await p.setViewportSize({width:320,height:340});
+ await p.click(".linked-task");const scope=p.locator("#side-work"),unlink=scope.locator(".task-unlink");await unlink.waitFor();
+ const box=target=>target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});const r=el.getBoundingClientRect();return {w:r.width,h:r.height,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await box(unlink);assert.ok(before.w>=44&&before.h>=44&&before.hit,JSON.stringify(before));await unlink.tap();
+ await p.locator(".linked-task").waitFor({state:"hidden"});const refresh=scope.locator(".task-refresh");await refresh.waitFor();
+ const after=await box(refresh);assert.ok(after.w>=44&&after.h>=44&&after.hit,JSON.stringify(after));await refresh.tap();await p.waitForSelector("#side-work:not([aria-busy])");
+ assert.equal(posts.length,1);assert.equal(posts[0].body.link,false);await kept();
+});
+for(const [width,height] of [[320,240],[568,300]])test("Pass27 task linkage enlarged short lost confirmation retains reachable read-only focus at "+width+"x"+height,async t=>{
+ const {p,kept,posts,handlers}=await taskChat(t,width===568?390:width);await p.setViewportSize({width,height});
+ await p.emulateMedia({forcedColors:"active",colorScheme:"dark",reducedMotion:"reduce"});await p.click(".linked-task");
+ const scope=p.locator("#side-work"),unlink=scope.locator(".task-unlink");await unlink.waitFor();
+ await scope.evaluate(el=>{
+   const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));
+   const names=[".task-caption",".task-unlink",".task-refresh"];
+   const sizes=names.map(name=>[name,name===".task-caption"?13:parseFloat(getComputedStyle(el.querySelector(name)).fontSize)]);
+   for(const [name,size] of sizes)sheet.insertRule("#side-work "+name+"{font-size:"+(size*2)+"px!important}",sheet.cssRules.length);
+   sheet.insertRule("#side-work .task-warning{font-size:26px!important}",sheet.cssRules.length);
+ });
+ const measure=target=>target.evaluate(el=>{const r=el.getBoundingClientRect(),b=el.closest("#side-work").getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom,scroll:el.closest("#side-work").scrollTop,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ await unlink.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});const before=await measure(unlink);
+ assert.ok(before.focus&&before.hit,JSON.stringify(before));
+ const original=handlers["task-link"];handlers["task-link"]=body=>{original(body);return "drop";};
+ await p.keyboard.press("Enter");const warning=scope.locator(".task-warning");await warning.waitFor();
+ const refresh=scope.locator(".task-refresh");await refresh.waitFor();const after=await measure(refresh);
+ console.log("TASK_LINK_SHORT",JSON.stringify({width,height,before,after}));
+ if(width===320)await p.screenshot({path:"/tmp/ux-pass27-task-link-short.png"});
+ assert.ok(after.focus&&after.hit&&after.top>=after.paneTop-.5&&after.bottom<=after.paneBottom+.5,JSON.stringify(after));
+ assert.equal(posts.length,1);assert.equal(posts[0].body.link,false);assert.equal(await scope.locator(".task-unlink").count(),0);await kept();
+});
+
 for(const width of [320,390,1180]){
   test("Task sidebar · assignments, pages and linked conversations at "+width,async t=>{
     const {p,kept,posts}=await taskChat(t,width);

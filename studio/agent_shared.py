@@ -101,12 +101,13 @@ def menu(agent, transport=None, *, public=True, owner=False):
     return choices
 
 
-def fit_menu(entries, budget, *, query=""):
-    """Fit whole authorized entries; rank by the requested topic only on overflow."""
+def fit_menu(entries, budget, *, query="", overflow_reserve=0):
+    """Fit whole authorized entries; reserve metadata and rank only on overflow."""
     entries=list(entries)
     costs=[len(encode(entry).encode()) for entry in entries]
     if sum(costs)+max(0,len(entries)-1)<=budget:
         return entries
+    budget-=overflow_reserve
     indexed=list(zip(entries,costs))
     if query:
         from . import client_terms

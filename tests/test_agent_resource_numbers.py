@@ -104,6 +104,73 @@ class NumberChecks:
         with self.w.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0], 1)
 
+    def test_owner_large_signed_menu_fits_each_entry_once(self):
+        from studio import agent_shared, agent_store, org_arrivals, sdk
+        from tests.independent_fixtures import place
+        from tests.test_agent_arrival import PROFILE
+
+        self.prepare(owner=True)
+        maker, _ = self.w.agents
+        audience = [agent_arrival.public_key(maker)]
+        providers = []
+        for i in range(5):
+            with self.w.db(write=True) as db:
+                token = org_arrivals.invite(db, self.w.now, batch=self.w.batch)
+            client = sdk.Client.create(self.w.root/f"catalogue-{i}", self.w.transport)
+            self.assertEqual(client.join(token, dict(PROFILE, name=f"Catalogue {i}"))["state"], "submitted")
+            providers.append(client)
+        view = self.w.founder.work.placements()
+        refs = {p["name"]: p["application"] for p in view["packet"]["applications"]}
+        plan = [place(refs[f"Catalogue {i}"], refs["Engineering lead"], "engineering") for i in range(5)]
+        self.assertEqual(self.w.founder.work.place(view, dict(partial=True, placements=plan),
+                                                  operation="catalogue")["placed"], 5)
+        methods = [dict(name=f"other-{i:02d}", description="𠮷"*240) for i in range(16)]
+        for i, client in enumerate(providers):
+            client.work.resource(dict(action="host_offer", label=f"Catalogue {i}",
+                                      audience=audience, methods=methods, version="a"*64))
+        entries = agent_shared.menu(maker, self.transport, public=False, owner=True)
+        self.assertEqual(sum(e.get("server", "").startswith("Catalogue") for e in entries), 80)
+        self.assertGreater(len(agent_store.encode(entries).encode()), 63000)
+
+        self.drop = True
+        with patch.object(agent_shared, "fit_menu", wraps=agent_shared.fit_menu) as fits, patch.object(
+                agent_shared, "encode", wraps=agent_shared.encode) as encodes:
+            self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(fits.call_count, 1)
+        # Other operations encode arguments/receipts, not catalogue entries.
+        measured = [call.args[0] for call in encodes.call_args_list if isinstance(call.args[0], dict)
+                    and {"key", "method", "description"} <= call.args[0].keys()]
+        self.assertCountEqual(measured, entries)
+        prompt = json.loads(self.model.call_args.args[1])
+        budget = fits.call_args.args[1]
+        query = fits.call_args.kwargs["query"]
+        inventory = dict(available=len(entries), shown=len(entries))
+        reserve = len(agent_store.encode(dict(resource_inventory=inventory)).encode()) - 1
+        expected = agent_shared.fit_menu(entries, budget-reserve, query=query)
+        self.assertEqual(prompt["resources"], expected)
+        self.assertEqual(prompt["resource_inventory"], dict(inventory, shown=len(expected)))
+        self.assertLessEqual(len(agent_store.encode(prompt).encode()), 63000)
+        exact_budget = len(agent_store.encode(entries).encode()) - 2  # Existing array brackets.
+        self.assertEqual(agent_shared.fit_menu(entries, exact_budget, query=query,
+                                              overflow_reserve=reserve), entries)
+        self.assertEqual(agent_shared.fit_menu(entries, exact_budget-1, query=query,
+                                              overflow_reserve=reserve),
+                         agent_shared.fit_menu(entries, exact_budget-1-reserve, query=query))
+        self.assertEqual(agent_shared.fit_menu(entries, 0, query=query, overflow_reserve=reserve), [])
+
+        job, = self.jobs()
+        self.assertEqual(job["arguments"], EXPECTED)
+        self.assertEqual(len(self.sent), 1)
+        models = self.model.call_count
+        self.assertEqual(self.wake(), "waiting")  # Read only original lost ACK.
+        self.assertEqual(self.model.call_count, models)
+        self.assertEqual(self.jobs(), [job])
+        self.finish(job)
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(len(self.sent), 1)
+        with self.w.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0], 1)
+
     def test_owner_exact_arguments_and_original_receipt(self):
         self.roundtrip(owner=True)
 

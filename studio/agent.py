@@ -558,8 +558,8 @@ class Agent:
             mail = {c["goal"]: c["receipt"]["mail"]["objective"] for c in checkpoints
                     if c["phase"] == "answer" and "mail" in c["receipt"]}
             ledger = client_expenses.Ledger(db)
-            costs = {g["objective"]: ledger.result(client_expenses.objective_id(g["objective"]))
-                     for g in goals if g["id"] not in mail}
+            labels = dict.fromkeys(g["objective"] for g in goals if g["id"] not in mail)
+            costs = {label: ledger.result(client_expenses.objective_id(label)) for label in labels}
             # Repeated questions can have distinct message IDs but one expense
             # objective. Report that aggregate once, including on a held retry.
             seen = {row["objective"] for row in costs.values()}
@@ -687,7 +687,15 @@ class Agent:
                     if not withdrawing and not withdrawn:
                         observe_only = assigned is None and agent_store.reserved_transfer(db, item)
                         if not observe_only:
-                            payload = self._selected(db, item["kind"], item["ref"], item["version"])
+                            try:
+                                payload = self._selected(db, item["kind"], item["ref"], item["version"])
+                            except ValueError:
+                                if item["kind"] != "tool":
+                                    raise
+                                # A local rollback cannot authorize another
+                                # transfer, but the original may already have
+                                # committed in Studio. Read its exact receipt.
+                                payload = None
                 if withdrawing:
                     if not self._withdraw_selected(item):
                         raise Unavailable("Reconnect to confirm the withdrawal.")
@@ -695,9 +703,11 @@ class Agent:
                     continue
                 if withdrawn:
                     result = dict(operation=key, state="withdrawn")
-                elif observe_only:
+                elif observe_only or payload is None:
                     result = studio.receipt(binding, item)
                     if not result:
+                        if not observe_only:
+                            raise ValueError("The original local tool is unavailable.")
                         results.append(dict(operation=key, state=item["state"],
                                             reason="Resume this transfer on the assignment board."))
                         continue

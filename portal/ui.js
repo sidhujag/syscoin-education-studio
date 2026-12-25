@@ -168,7 +168,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
   const layout=()=>[innerWidth,innerHeight,port.clientWidth,port.clientHeight,
     window.visualViewport?.width,window.visualViewport?.height].join(":");
   const guard=new AbortController(),options={passive:true,signal:guard.signal};
-  let target,reader,prior,owned=true,reveal=placement.full,ready=false,closed=false;
+  let target,reader,prior,owned=true,reveal=placement.full,ready=false,closed=false,relocating=false;
   const active=()=>owned&&current()&&document.activeElement===target;
   const sample=()=>({position:position(),layout:layout(),x:window.visualViewport?.offsetLeft,y:window.visualViewport?.offsetTop});
   function show(el){
@@ -181,13 +181,13 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
       rect.bottom>clip.bottom?Math.ceil(rect.bottom-clip.bottom):0;
     if(delta&&Math.abs(delta)<=1)port.scrollBy({top:delta,behavior:"instant"});
   }
-  function observe(){
-    if(!active()||ready)return;
+  function observe(showResize=true){
+    if(relocating||!active()||ready)return;
     const next=sample(),resized=next.layout!==prior.layout;
     // The same viewport's raw offset can be scrollbar motion. A new viewport
     // can instead reflow/clamp the held status; never erase real reader motion.
     if(reader.focused()||!resized&&(next.position!==prior.position||next.x!==prior.x||next.y!==prior.y))reveal=false;
-    if(resized&&reveal&&!elementPlacement(target)?.full){show(target);reader.reset();}
+    if(showResize&&resized&&reveal&&!elementPlacement(target)?.full){show(target);reader.reset();}
     prior=sample();
   }
   function close(){
@@ -199,7 +199,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
       if(document.activeElement!==origin||!current()){owned=false;setup();close();return;}
       target=status;target.tabIndex=-1;target.focus({preventScroll:true});
       owned=document.activeElement===target;
-      target.addEventListener("blur",()=>{owned=false;close();},{once:true,signal:guard.signal});
+      target.addEventListener("blur",()=>{if(!relocating){owned=false;close();}},{signal:guard.signal});
       setup();
       if(!active()){close();return;}
       if(reveal&&!elementPlacement(target)?.full)show(target);
@@ -209,6 +209,23 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
       window.addEventListener("resize",observe,options);
       window.visualViewport?.addEventListener("resize",observe,options);
       window.visualViewport?.addEventListener("scroll",observe,options);
+    },
+    // A host may synchronously move the same focused surface between
+    // docked and modal layouts. Only that explicit transfer can ignore its
+    // own internal blur; a previous real blur can never reacquire ownership.
+    relocate(setup){
+      if(closed||ready||!active())return setup();
+      observe(false);relocating=true;
+      try{return setup();}
+      finally{
+        relocating=false;
+        if(!active()){owned=false;close();}
+        else{
+          reader.reset();
+          if(reveal&&!elementPlacement(target)?.full)show(target);
+          prior=sample();
+        }
+      }
     },
     beforeApply(){
       if(closed||ready)return;
@@ -404,7 +421,11 @@ export const calendarDate=(seconds,utc=false)=>seconds?new Date(seconds*1000).to
 export const labelPair=(title,subtitle)=>[node("strong","",title),node("small","",subtitle)];
 export function facts(rows,cls="learn-facts"){
   const list=node("dl",cls);
-  for(const [name,value] of rows)if(value!=null&&value!=="")list.append(node("dt","",name),node("dd","",value));
+  for(const [name,value] of rows)if(value!=null&&value!==""){
+    const detail=node("dd");
+    if(globalThis.Node&&value instanceof Node)detail.append(value);else detail.textContent=value;
+    list.append(node("dt","",name),detail);
+  }
   return list;
 }
 

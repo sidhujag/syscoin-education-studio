@@ -140,8 +140,12 @@ def groups(db, now, ids=None, *, owner_chat=False):
             JOIN org_members m ON m.id=c.member_id AND m.active""" + where, args):
         if room in rooms:
             rooms[room]["members"][member] = parent
-    from . import org_agent_chat
-    native_rooms={key for key in rooms if org_agent_chat.native(db,key)}
+    from . import org_peer_access, org_shared_work
+    native_rooms = set()
+    if org_peer_access.installed(db,"org_agent_channels"):
+        native_rooms.update(key for key, in db.execute(
+            "SELECT room FROM org_agent_channels WHERE room IN (SELECT value FROM json_each(?))",
+            (store.compact(list(rooms)),)))
     if _installed(db):
         # Votes/checks describe the exact current audience; archive and restore
         # are explicit administrative state, not reset by a membership edit.
@@ -170,7 +174,9 @@ def groups(db, now, ids=None, *, owner_chat=False):
     # result still due back in this room. Do not guess from punctuation.
     # An unanswered private check belongs to the sender in the originating
     # room. Never name the other party, expose the check or schedule it twice.
-    enabled = store.settings(db)["enabled"]
+    ctl = store.settings(db)
+    enabled = ctl["enabled"]
+    shared_enabled = org_shared_work.access(db,ctl)["enabled"] if native_rooms else False
     paused = {r["member_id"] for r in org_dispatch.held(db, now)} if enabled else set()
     # A single-room view also needs nested requests returning to that room,
     # but unrelated rooms do not require repeated lineage checks.
@@ -210,9 +216,8 @@ def groups(db, now, ids=None, *, owner_chat=False):
         g["last_held"] = g["last"] in held
         for p in g["pending"].values():
             p["at"] = times[p["event"]]
-        from . import org_shared_work
         native = g["id"] in native_rooms
-        g["status"] = _state(g, now, org_shared_work.access(db)["enabled"] if native else enabled,
+        g["status"] = _state(g, now, shared_enabled if native else enabled,
                              set() if owner_chat or native else paused, native=native)
     return rooms
 

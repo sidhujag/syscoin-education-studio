@@ -79,15 +79,17 @@ def pixels(raw):
 
 
 class Provider:
-    def __init__(self,key,hosts,*,factory=None):
+    def __init__(self,key,hosts,*,before_send,factory=None):
         if factory is None:
             from openai import DefaultHttpxClient
             factory=DefaultHttpxClient
         self.factory,self.key,self.hosts=factory,key,hosts
+        self.before_send=before_send
 
     def _json(self,method,path,**kwargs):
         # All API paths are constants plus a checked UUID, never user-supplied URLs.
         with self.factory(trust_env=False,follow_redirects=False,timeout=30) as client:
+            self.before_send()
             with client.stream(method,API+path,headers={"Authorization":"Bearer "+self.key,
                 "Accept":"application/json","Accept-Encoding":"identity"},**kwargs) as response:
                 if response.headers.get("content-type","").split(";")[0].strip().lower()!="application/json":
@@ -138,6 +140,7 @@ class Provider:
                 or target.port not in (None,443) or target.fragment):
             raise ValueError("Provider source host was not approved.")
         with self.factory(trust_env=False,follow_redirects=False,timeout=15) as client:
+            self.before_send()
             with client.stream("GET",url,headers={"Accept":"image/png,image/webp","Accept-Encoding":"identity"}) as response:
                 if response.status_code!=200 or response.headers.get("content-type","").split(";")[0].strip().lower() not in ("image/png","image/webp"):
                     raise ValueError("Unexpected provider source response.")
@@ -307,25 +310,25 @@ def advance(client,candidate,*,application=None,factory=None,inspect_only=False)
             prior=db.execute("SELECT terms FROM agent_anam_creates WHERE name=? ORDER BY attempt DESC LIMIT 1",(claimed["name"],)).fetchone()
             if prior and prior["terms"]!=digest([request["terms"],approved[0].pin]):
                 return "held"
-    provider=Provider(approved[0].key,approved[1],factory=factory)
+    def before_send():
+        # Recheck after HTTP client setup, before each original provider
+        # request. Explicit inspection retains its existing receipt policy.
+        with client.agent.store() as db:
+            if not _allowed(client,db,snapshot) or settings(request,db=db,inspect_only=inspect_only)!=approved:
+                raise ValueError("The original local renderer approval changed.")
+
+    provider=Provider(approved[0].key,approved[1],factory=factory,before_send=before_send)
     try:
         if step["action"]=="create":
             if raw is None:
                 return "held"
             if not _reserve(client,request,claimed,snapshot,approved):
                 return "held"
-            # Final local authority check immediately before the costly send.
-            with client.agent.store() as db:
-                if not _allowed(client,db,snapshot) or settings(request,db=db)!=approved:
-                    return "held"
             from . import agent_activity
             with agent_activity.working(getattr(client.agent,"actor","")):
                 outcome,avatar=provider.create(claimed["name"],request,raw)
             source=""
         elif step["action"]=="inspect":
-            with client.agent.store() as db:
-                if not _allowed(client,db,snapshot) or settings(request,db=db,inspect_only=inspect_only)!=approved:
-                    return "held"
             outcome,avatar,source=provider.inspect(claimed["name"],request,claimed["avatar"],expected)
         else:
             return "held"

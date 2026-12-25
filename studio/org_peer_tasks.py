@@ -91,9 +91,15 @@ def attach(board, *, opportunities=None):
         # retained progress; an older indexless store keeps the original read.
         if scope.db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
             AND name='org_peer_task' AND tbl_name='org_peer_task_events'""").fetchone():
-            rows = scope.db.execute("""SELECT t.* FROM json_each(?) roots
-                CROSS JOIN org_peer_task_events t INDEXED BY org_peer_task
-                WHERE t.target=roots.value ORDER BY t.id""", (store.compact(roots),))
+            if len(roots)==1:
+                # The existing (target,id) order can stream a selected task
+                # directly, without sorting its entire progress history.
+                rows = scope.db.execute("""SELECT * FROM org_peer_task_events INDEXED BY org_peer_task
+                    WHERE target=? ORDER BY id""", (roots[0],))
+            else:
+                rows = scope.db.execute("""SELECT t.* FROM json_each(?) roots
+                    CROSS JOIN org_peer_task_events t INDEXED BY org_peer_task
+                    WHERE t.target=roots.value ORDER BY t.id""", (store.compact(roots),))
         elif access.installed(scope.db,"org_peer_task_events"):
             params = dict(goal=scope.goal)
             branch = ""
@@ -125,7 +131,7 @@ def _timeline(events, outputs):
             current = next(outputs,None)
         if row["step"]=="release":
             if row["output"] in delayed:
-                yield dict(delayed[row["output"]], created=row["at"])
+                yield dict(delayed[row["output"]], created=row["at"], _release_id=row["id"])
         else:
             yield row
     if current:
@@ -194,6 +200,16 @@ def _project(board,entry):
     lease = digest(board.claims[key]) if key in board.claims else ""
     work, interests, last, curation = {}, {}, None, None
     invitations, acceptance = {}, {}
+    receipts = board.task_receipts
+
+    def touch(member, row):
+        if receipts is not None:
+            receipts[key,member] = ("task",row["id"]) if row["id"] else ("output",row["output"])
+
+    def retire(member):
+        work.pop(member,None)
+        if receipts is not None:
+            receipts.pop((key,member),None)
 
     def put(member, status, row, **extra):
         # Revisions and replacement outputs belong to the same accepted work.
@@ -213,11 +229,12 @@ def _project(board,entry):
             extra.update(acceptance)
         work[member] = dict(member=member,name=scope.seat(member).name,state=status,
                             body=row["body"],at=row["at"],output=row["output"],**extra)
+        touch(member,row)
 
     def cancel_transfer(sender):
         for member, item in list(work.items()):
             if item.get("from_member")==sender:
-                del work[member]
+                retire(member)
 
     for row in _timeline(log,outputs):
         actor = row["actor"]
@@ -227,8 +244,10 @@ def _project(board,entry):
                 last = dict(id=0,target=key,actor=actor,name=row["name"],step="submit",member="",
                             at=row["created"],body=row["body"][:300],output=row["id"],submission=0)
                 put(actor,"submitted",last,contested=row["contested"],truncated=len(row["body"])>300)
+                if receipts is not None and row.get("_release_id"):
+                    receipts[key,actor] = ("task",row["_release_id"])
             else:
-                work.pop(actor,None)
+                retire(actor)
                 # Supersession changes the published version, not the
                 # acceptance. A withdrawal ends that continuity.
                 if actor==scope.actor and row["state"]!="superseded":
@@ -266,7 +285,7 @@ def _project(board,entry):
             # Leave the accepted offer and its updates in history. They must
             # not count as current work or revive the original invitation.
             # A subsequent submission stands on its own delivery receipt.
-            work.pop(actor,None)
+            retire(actor)
             if actor==scope.actor:
                 acceptance.clear()
             continue
@@ -287,6 +306,7 @@ def _project(board,entry):
                 continue
             item.update(state="approved" if step=="approve" else "changes",reviewer=actor,
                         review_id=row["id"],at=row["at"])
+            touch(member,row)
             if step=="changes":
                 if item.get("accepted_id"):
                     item["previous_submission"] = dict(body=item["body"],

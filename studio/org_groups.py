@@ -170,6 +170,11 @@ def groups(db, now, ids=None, *, owner_chat=False):
                 g["archived"] = a["action"] == "archived"
                 g["restored"] = not g["archived"]
                 g["archive_serial"] = a["id"]
+                # Explicit native restore reopens a completed agreement.
+                # Keep previous vote markers and receipts as history.
+                if admin_state and g["restored"] and g["closed"]:
+                    g["votes"].clear()
+                    g["closed"] = False
     # Use the worker's actual reply routes, including a nested or private
     # result still due back in this room. Do not guess from punctuation.
     # An unanswered private check belongs to the sender in the originating

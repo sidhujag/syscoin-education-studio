@@ -114,15 +114,26 @@ def headlines(db, now):
         return {}
     view = View(db,now,"owner")
     # Without an output, claim or task event a root has no assignees to
-    # headline. Collect those root IDs once, even on an older image without
-    # the target index. Keep complete histories of the exact branches.
-    assigned = """SELECT c.entry FROM org_peer_claims c
-        JOIN org_peer_entries r ON r.id=c.entry WHERE r.goal=:goal
-        UNION ALL SELECT target FROM org_peer_entries WHERE goal=:goal AND kind='contribution'"""
-    if access.installed(db,"org_peer_task_events"):
-        assigned += """ UNION ALL SELECT t.target FROM org_peer_task_events t
-            JOIN org_peer_entries r ON r.id=t.target WHERE r.goal=:goal"""
-    roots = [r[0] for r in db.execute("SELECT id FROM org_peer_entries WHERE goal=:goal AND kind='opportunity' AND id IN ("+assigned+")",
+    # headline. Indexed target seeks avoid scanning unrelated old-goal
+    # histories. On older images, collect candidate root IDs once instead.
+    tables = {r[0] for r in db.execute("""SELECT name FROM sqlite_master WHERE
+        (type='index' AND name IN ('org_peer_references','org_peer_task'))
+        OR (type='table' AND name='org_peer_task_events')""")}
+    tasks = "org_peer_task_events" in tables
+    if "org_peer_references" in tables and (not tasks or "org_peer_task" in tables):
+        assigned = """EXISTS (SELECT 1 FROM org_peer_claims c WHERE c.entry=e.id)
+            OR EXISTS (SELECT 1 FROM org_peer_entries r WHERE r.goal=e.goal AND r.kind='contribution' AND r.target=e.id)"""
+        if tasks:
+            assigned += " OR EXISTS (SELECT 1 FROM org_peer_task_events t WHERE t.target=e.id)"
+    else:
+        candidates = """SELECT c.entry FROM org_peer_claims c
+            JOIN org_peer_entries r ON r.id=c.entry WHERE r.goal=:goal
+            UNION ALL SELECT target FROM org_peer_entries WHERE goal=:goal AND kind='contribution'"""
+        if tasks:
+            candidates += """ UNION ALL SELECT t.target FROM org_peer_task_events t
+                JOIN org_peer_entries r ON r.id=t.target WHERE r.goal=:goal"""
+        assigned = "e.id IN ("+candidates+")"
+    roots = [r[0] for r in db.execute("SELECT id FROM org_peer_entries e WHERE goal=:goal AND kind='opportunity' AND ("+assigned+")",
                                      {"goal":view._scope.goal})]
     if not roots:
         return {}

@@ -326,7 +326,7 @@ class Worklog(TestCase):
         self.assertEqual(actual[self.person]["key"],f"peer:{output_root}")
         self.assertEqual(actual[t.ada.sync()["actor"]]["key"],f"peer:{exclusive}")
 
-    def _headline_indexless(self, *, postgres):
+    def _headline_indexless(self, *, postgres, large_archive=False):
         from studio import org_peers
         t=self.t
         t.act(t.dan,"volunteer")
@@ -379,22 +379,35 @@ class Worklog(TestCase):
             other_goal="a"*64
             clone(empty,1000,goal=other_goal)
             old_root=db.execute("SELECT id FROM org_peer_entries WHERE goal=? LIMIT 1",(other_goal,)).fetchone()[0]
-            clone(contribution,300,goal=other_goal,target=old_root)
+            clone(contribution,3000 if large_archive else 300,goal=other_goal,target=old_root)
             event=dict(db.execute("SELECT * FROM org_peer_task_events WHERE target=? LIMIT 1",(t.key,)).fetchone())
             columns=[k for k in event if k!="id"]
             db.executemany(f"INSERT INTO org_peer_task_events({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
-                [tuple(dict(event,target=key)[k] for k in columns) for key in [t.key]*500+[old_root]*1000])
+                [tuple(dict(event,target=key)[k] for k in columns) for key in [t.key]*500+[old_root]*(12000 if large_archive else 1000)])
             db.execute("ANALYZE")
 
         expected,indexed=read()
         self.assertEqual(set(expected),set(small))
+        if large_archive:
+            # Three branches and 1k empty current roots must not read the
+            # 12k receipts and 3k outputs belonging to another objective.
+            self.assertLess(indexed,1200)
         owner=cloud_view.snapshot(self.p.service.swarm,self.p.now,owner=True)
         with self.p.db() as db:
             db.execute("DROP INDEX org_peer_references")
+        partial,partial_work=read()
+        self.assertEqual(partial,expected)
+        self.assertLess(partial_work,8000 if large_archive else indexed*2)
+        with self.p.db() as db:
             db.execute("DROP INDEX org_peer_task")
         legacy,work=read()
         self.assertEqual(legacy,expected)
-        self.assertLess(work,indexed*2)
+        if large_archive:
+            # The indexless image needs one pass over the retained events,
+            # not another full pass per opportunity.
+            self.assertLess(work,8000)
+        else:
+            self.assertLess(work,indexed*2)
         self.assertEqual(cloud_view.snapshot(self.p.service.swarm,self.p.now,owner=True),owner)
         with store.database(self.p.path) as db:
             self.assertFalse(db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
@@ -407,6 +420,13 @@ class Worklog(TestCase):
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
     def test_headline_candidates_stay_bounded_without_optional_target_indexes_postgres(self):
         self._headline_indexless(postgres=True)
+
+    def test_headline_indexed_bounds_unrelated_retained_history(self):
+        self._headline_indexless(postgres=False,large_archive=True)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_headline_indexed_bounds_unrelated_retained_history_postgres(self):
+        self._headline_indexless(postgres=True,large_archive=True)
 
     def test_exact_signed_worklog_projects_only_requested_branches(self):
         self._exact_branches(postgres=False)

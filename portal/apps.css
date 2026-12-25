@@ -245,7 +245,10 @@
 .ap-items,.ap-records{margin:0;padding:0 0 0 16px;font-size:14px}
 .ap-plot{display:flex;align-items:stretch;gap:8px;margin-block:8px}
 .ap-range{
-  display:flex;flex-direction:column;justify-content:space-between;max-width:34%;text-align:right;
+  display:flex;flex-direction:column;justify-content:space-between;
+  /* Keep ordinary signed decimals intact at larger text sizes, without
+     letting exceptionally long labels take over the sparkline. */
+  max-width:max(34%,min(50%,10ch));text-align:right;
   font:12px/1.25 var(--mono);color:var(--ap-note);
 }
 .ap-range:has(:only-child){justify-content:center}

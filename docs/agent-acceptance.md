@@ -147,6 +147,8 @@ node --test tests/cloud_gateway.cjs
 node --test tests/cloud_portal.cjs
 ```
 
+`STUDIO_PORTAL_SETUP_TIMEOUT_MS` defaults to 20000 (allowed range: 4000–120000 milliseconds) for the offline portal fixture's initial navigation and ready-state wait. This accommodates shared test-machine contention without changing the normal four-second action/assertion timeout or any virtual-clock behavior check. Preserve the original timing failure if rerunning with a different setup allowance; it is not a successful behavioral assertion.
+
 Run the original review separately with `python -B /path/to/Studio-checks/run_checks.py`. That folder belongs to the supplied archive. It is unchanged. The baseline reproduced the eight issues. In the updated build the historical evidence case passed, but the runner still exits 1. Two assertions encode the earlier behavior. `check_mission.py` expects `review` and now observes `inconclusive`. `check_study_cost.py` expects 2,500,000 and now observes 1,250,000 microdollars. Use the permanent tests in this repository for the corrected expectations.
 
 ### Two matched demos

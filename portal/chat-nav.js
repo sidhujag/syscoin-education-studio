@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, showProgress, memberRole, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
+import { $, node, text, showProgress, memberRole, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -30,7 +30,6 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     task:(key,back)=>tools.openTask(key,back),
     showChat(){if(current()&&phone.matches&&showList)toggleList(false);}
   });
-  const fold=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();
   function visible(){
     return current()&&!rail.hidden;
   }
@@ -80,17 +79,19 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     if(!start.hidden&&(!open||!narrow))tools.board();
     if(open&&(!page||Date.now()-loaded>12000)&&!request)load();
   }
+  function focusList(keyboard){
+    // A tap should reveal the available chats without a software keyboard.
+    const touch=phone.matches&&!keyboard&&matchMedia("(pointer:coarse)").matches;
+    (touch?exit:query).focus({preventScroll:true});
+  }
   function toggleList(value,keyboard=false){
     const log=$("messages");
     if(log.clientHeight)restore=rememberPosition(log);
     showList=value;hidden=!value;
     layout();draw();
     if(log.clientHeight&&restore){restore();restore=null;}
-    if(value){
-      // A tap should reveal the available chats without a software keyboard.
-      const touch=phone.matches&&!keyboard&&matchMedia("(pointer:coarse)").matches;
-      (touch?$("rail-close"):query).focus({preventScroll:true});
-    }else if(thread()){
+    if(value)focusList(keyboard);
+    else if(thread()){
       toggle.focus({preventScroll:true});
       seen();
     }
@@ -129,8 +130,8 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   function draw(){
     if(!visible())return;
     const people=roster(),order=new Set([...(page?.recent||[]),...people.keys()]);
-    const term=fold(query.value.trim());
-    const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&(!term||fold(p.name+" "+memberRole(p)).includes(term)));
+    const term=query.value.trim();
+    const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&matchesMember(p,term));
     const list=contacts.slice(0,limit);
     const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait]),contacts.length,[...counts]]);
     if(next===signature){highlight();return;}
@@ -224,13 +225,15 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     if(phone.matches)library.undock();
     showList=!thread();layout();draw();
   });
-  $("show-chats").onclick=()=>{
+  $("show-chats").onclick=e=>{
     if(!allowed()||modal.open)return;
     showList=true;hidden=false;
     modal.classList.remove("view-only");
     modal.setAttribute("aria-labelledby","rail-title");
     modal.showModal();layout();draw();
-    if(!phone.matches)query.focus({preventScroll:true});
+    // The native modal opened while the rail was hidden; explicitly move
+    // focus inside its visible content without opening a keyboard on tap.
+    focusList(!e.detail);
   };
   function clear(){
     library.clear();

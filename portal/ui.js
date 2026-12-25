@@ -52,8 +52,13 @@ export function avatarHue(id){
 const departments={studio:"Coordination",engineering:"Engineering",marketing:"Marketing",community:"Community",developers:"Developers"};
 export const departmentName=key=>Object.hasOwn(departments,key)?departments[key]:key;
 export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).join(" · ");
+// Display labels stay unchanged. Discovery tolerates accent, apostrophe and
+// word-order differences. Match the apostrophe aliases in client_roster._name_key
+// without rewriting an independent member's displayed name or a channel query.
+const memberSearchText=value=>value.normalize("NFKD").replace(/[‘’‛ʼʻ]/gu,"'").replace(/\p{M}/gu,"").toLowerCase();
 export function matchesMember(p,term){
-  return [p.name,p.role,departmentName(p.sector)].join(" ").normalize().toLowerCase().includes(term);
+  const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
+  return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
 }
 
 export function node(tag, cls, value) {

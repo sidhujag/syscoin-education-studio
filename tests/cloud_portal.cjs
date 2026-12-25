@@ -17465,7 +17465,7 @@ test("Owner composer · a delayed failure preserves the next draft and an unconf
   assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);
   await p.waitForSelector("#messages .unsent:has-text('Check the original')");
   assert.match(await p.textContent("#messages .unsent"),/Delivery unconfirmed/);
-  await p.click("#messages .unsent button");assert.equal(await p.locator("#messages .unsent").count(),0);
+  await p.click('#messages .unsent button[aria-label="Dismiss unsent copy"]');assert.equal(await p.locator("#messages .unsent").count(),0);
 });
 
 for(const lost of [false,true])test("Owner composer · waiting to switch ends with "+(lost?"an unknown delivery":"a saved post"),async t=>{
@@ -23603,6 +23603,89 @@ for(const [width,height,scale] of [
  assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const lost of [false,true])test("Owner composer text recovery · exact earlier quote and citation after "+(lost?"uncertain delivery":"refusal")+" at "+width,async t=>{
+ const {p,handlers,posts,row,item}=await libraryDesk(t,width);
+ const first=Promise.withResolvers(),started=Promise.withResolvers();
+ handlers.message=()=>{started.resolve();return first.promise;};
+ await p.click("#messages [data-message='78'] .reply-action");await p.fill("#draft","Earlier text with a reference.");
+ await p.click("#top-knowledge");await row.getByRole("button",{name:"Cite",exact:true}).click();await p.waitForSelector("#knowledge",{state:"hidden"});
+ const raw=await p.inputValue("#draft");assert.ok(raw.includes(item.citation));assert.ok(await p.isVisible("#quote"));
+ await p.press("#draft","Enter");await started.promise;
+ await p.keyboard.type("Newer separate question.");assert.ok(await p.isHidden("#quote"));
+ first.resolve(lost?"drop":{status:400,error:"Synthetic rejected."});
+ const unsent=p.locator("#messages .unsent"),restore=unsent.getByRole("button",{name:"Restore draft",exact:true});
+ await unsent.waitFor();assert.equal(await p.inputValue("#draft"),"Newer separate question.");
+ assert.match(await unsent.innerText(),lost?/Delivery unconfirmed/:/Not sent/);
+ const original=posts[0].body;assert.equal(original.reply_to,78);assert.deepEqual(original.citations,[{key:item.key,status:item.status}]);assert.ok(!original.media);
+ assert.equal(await restore.count(),1,"The earlier text draft must have the same safe recovery action as attachments.");
+ await restore.press("Enter");assert.equal(await p.inputValue("#draft"),"Newer separate question.");assert.equal(posts.length,1);
+ assert.match(await p.innerText("#receipt"),/Send or clear the current draft first/);
+ handlers.message=()=>({event_id:95});await p.press("#draft","Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+ assert.equal(posts.length,2);const later=posts[1].body;assert.equal(later.body,"Newer separate question.");
+ assert.notEqual(later.request_id,original.request_id);assert.ok(!later.reply_to&&!later.citations&&!later.media);
+ await restore.press("Enter");await p.waitForFunction(()=>document.querySelector("#quote").hidden===false);
+ assert.equal(await p.inputValue("#draft"),raw);assert.equal(await unsent.count(),0);assert.ok(await p.isVisible("#draft:focus"));assert.equal(posts.length,2);
+ assert.match(await p.innerText("#receipt"),lost?/Draft restored. Delivery unconfirmed/:/Draft restored. Not sent/);
+ await p.press("#draft","Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+ const final=posts[2].body;if(lost)assert.deepEqual(final,original);else{
+  assert.notEqual(final.request_id,original.request_id);const {request_id:_a,version:_v,...a}=original,{request_id:_b,version:_w,...b}=final;assert.deepEqual(b,a);
+ }
+ assert.deepEqual(posts.map(m=>m.op),["message","message","message"]);
+});
+
+for(const width of [320,1180])test("Owner composer text recovery · exact selected channel mention after rejection at "+width,async t=>{
+ const {p,start,channel,handlers,posts}=await chatDesk(t,width);await start();await p.click(channel);await p.waitForSelector("#draft:enabled");
+ await p.fill("#draft","@Alex");await p.click("#mentions button:has-text('Alex Reed')");
+ await p.keyboard.type(" check the earlier channel item.");const raw=await p.inputValue("#draft");
+ const first=Promise.withResolvers(),started=Promise.withResolvers();handlers["group-message"]=()=>{started.resolve();return first.promise;};
+ await p.press("#draft","Enter");await started.promise;await p.keyboard.type("Newer channel note.");
+ first.resolve({status:400,error:"Synthetic rejected."});const unsent=p.locator("#messages .unsent"),restore=unsent.getByRole("button",{name:"Restore draft",exact:true});
+ await unsent.waitFor();assert.equal(await p.inputValue("#draft"),"Newer channel note.");
+ const original=posts[0].body;assert.deepEqual(original.mentions,["dev-1"]);assert.equal(original.body,raw);
+ assert.equal(await restore.count(),1,"Text-only channel response needs exact selected mention recovery.");
+ handlers["group-message"]=()=>({event_id:95});await p.press("#draft","Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+ assert.equal(posts.length,2);assert.equal(posts[1].body.body,"Newer channel note.");assert.ok(!posts[1].body.mentions);
+ await restore.press("Enter");assert.equal(await p.inputValue("#draft"),raw);assert.equal(posts.length,2);assert.ok(await p.isVisible("#draft:focus"));
+ await p.press("#draft","Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+ assert.deepEqual(posts.map(m=>m.op),["group-message","group-message","group-message"]);
+ const final=posts[2].body;assert.notEqual(final.request_id,original.request_id);assert.deepEqual(final.mentions,original.mentions);assert.equal(final.group_id,original.group_id);assert.equal(final.body,original.body);
+});
+
+for(const width of [320,1180])test("Owner composer text recovery · a newer uncertain request blocks old restoration at "+width,async t=>{
+ const {p,start,aster,handlers,posts}=await chatDesk(t,width);const first=Promise.withResolvers(),started=Promise.withResolvers();handlers.message=()=>{started.resolve();return first.promise;};
+ await start();await p.click(aster);await p.fill("#draft","Earlier message.");await p.press("#draft","Enter");await started.promise;await p.keyboard.type("Another message.");
+ first.resolve("drop");const unsent=p.locator("#messages .unsent"),restore=unsent.getByRole("button",{name:"Restore draft",exact:true});await unsent.waitFor();
+ assert.equal(await restore.count(),1);
+ handlers.message=()=>"drop";await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('No confirmation')");
+ await p.fill("#draft","");await restore.press("Enter");assert.equal(await p.inputValue("#draft"),"");
+ assert.match(await p.innerText("#receipt"),/Check the previous delivery before restoring/);
+ assert.equal(posts.length,2);assert.equal(await unsent.count(),1);
+});
+
+for(const [width,height] of [[320,340],[390,760],[1180,760]])test("Owner composer text recovery · reachable recovery actions at "+width+"×"+height,async t=>{
+ const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+ await p.setViewportSize({width,height});
+ const first=Promise.withResolvers(),started=Promise.withResolvers();
+ handlers.message=()=>{started.resolve();return first.promise;};
+ await start();await p.click(aster);await p.waitForSelector("#draft:enabled");
+ await p.fill("#draft","Can you verify the reconnect behavior?");
+ await p.press("#draft","Enter");await started.promise;await p.keyboard.type("Newer question");first.resolve("drop");
+ const unsent=p.locator("#messages .unsent"),restore=unsent.getByRole("button",{name:"Restore draft",exact:true});
+ await restore.waitFor();await restore.focus();await restore.scrollIntoViewIfNeeded();
+ for(const action of [restore,unsent.getByRole("button",{name:"Dismiss unsent copy",exact:true})]){
+  const geometry=await action.evaluate(el=>{
+   const r=el.getBoundingClientRect(),pane=el.closest("#messages").getBoundingClientRect();
+   return {width:r.width,height:r.height,coarse:matchMedia("(any-pointer:coarse)").matches,
+    visible:r.left>=pane.left&&r.right<=pane.right&&r.top>=pane.top&&r.bottom<=pane.bottom,
+    hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el};
+  });
+  assert.ok(geometry.visible&&geometry.hit,JSON.stringify(geometry));
+  if(geometry.coarse)assert.ok(geometry.width>=44&&geometry.height>=44,JSON.stringify(geometry));
+ }
+ await p.fill("#draft","");await restore.press("Enter");
+ assert.equal(await p.inputValue("#draft"),"Can you verify the reconnect behavior?");
+ assert.ok(await p.isVisible("#draft:focus"));assert.equal(posts.length,1);
+});
 for(const [width,height,scale] of [
   [320,340,1],[568,320,1],[1180,340,1],[320,340,2],[390,340,2],[568,320,2],[1180,340,2],[1180,220,2]
 ])test("Pass37 passive task cards · exact assignee identity readable at "+width+"x"+height+" text="+scale,async t=>{

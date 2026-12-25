@@ -169,10 +169,12 @@ def _projection(original,source):
     return _call_body(original) if source in _CALL_CHANNELS else _body(original,source)
 
 
-def _shared_source(source):
+def _shared_source(source, *, recent=False):
     # A signed callback is a distinct source even when only chat attention
     # is approved. Never give the same original a different disposition ID.
-    card="coalesce(json_extract(payload,'$.coordination.type'),'')='card.response'"
+    from .agent_messages import OBSERVATION_CARD as card
+    if recent:
+        return f"({card})={int(source=='studio_callbacks')}"
     return card if source=="studio_callbacks" else "NOT ("+card+")"
 
 
@@ -210,12 +212,17 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
             args.append(exact)
         # Split sources before ordering or any bounded recent lookup; an
         # approved callback must not be hidden behind unrelated chat records.
-        where+=" AND "+_shared_source(source)
+        # The mixed-status recent view can seek the source/time expression
+        # index. Keep the existing pending index plan for status-specific
+        # reads, including a large pending archive with very few retained rows.
+        indexed = (recent is not None and pending is None and exact is None and
+                   db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observations_recent'").fetchone())
+        where+=" AND "+_shared_source(source,recent=bool(indexed))
         where=" FROM arrival_observations WHERE workspace=? AND reference=? AND member=?"+where
         if count_only:
             yield db.execute("SELECT count(*)"+where,args).fetchone()[0]
             return
-        chronological="coalesce(json_extract(payload,'$.at'),observed)"
+        chronological=events.OBSERVATION_TIME
         if recent is not None and pending is not True and exact is None:
             order=f" ORDER BY {chronological} DESC,observed DESC,event DESC LIMIT ?"
             args.append(recent)
@@ -379,7 +386,9 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
         # placement may change without changing a device-owned source. Fence
         # just those original source pins, not unrelated new observations.
         # Recovery of the original goal restores its durable offer directly.
-        # Filter the goal/standing first, not the actor's entire run archive.
+        # A new approval can reconsider settled sources, not an unknown call
+        # or an unreconciled result still missing its disposition checkpoint.
+        # Start with exact attention goals, not the run archive.
         from . import agent_local, agent_outcomes
         if agent_outcomes.installed(db):
             for goal,offer,request in db.execute("""SELECT g.id,l.offer,r.request_id
@@ -387,10 +396,10 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
                 CROSS JOIN agent_model_steps s ON s.goal=g.id AND s.actor=? AND s.task='iteration'
                 CROSS JOIN agent_model_runs r ON r.actor=s.actor AND r.usage_ref=s.usage_ref
                 WHERE json_extract(l.config,'$.local_attention')=1
-                  AND json_extract(l.config,'$.standing')=?
                   AND g.step=0 AND l.offer!=''
-                  AND (r.state IN ('unknown','completed') OR
-                       (r.state='failed' AND coalesce(r.cost,r.reserve)>0))""",
+                  AND (r.state='unknown' OR (r.state='completed' AND r.reconciled IS NULL)
+                       OR (json_extract(l.config,'$.standing')=? AND (r.state='completed' OR
+                            (r.state='failed' AND coalesce(r.cost,r.reserve)>0))))""",
                 (agent.actor,saved["generation"])):
                 if request!=agent_local.decision_key(agent.identity,goal,0):
                     continue

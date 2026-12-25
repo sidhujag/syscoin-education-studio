@@ -443,6 +443,16 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
         priority, extra = "0", ()
         if wanted:
             priority, extra = "studio_title_key(n.title)=?", (wanted,)
+        # One ranked row per authorized lexical hit, including any bounded
+        # semantic candidate that was outside the initial lexical shortlist.
+        def aggregate(source):
+            return f"""SELECT t.note_id, sum(t.weight) + CASE n.kind WHEN 'core' THEN 2 WHEN 'lesson' THEN 1 ELSE 0 END AS score,
+                       group_concat(t.term || ':' || t.weight, '|') AS hits, count(*) AS coverage,
+                       n.created_at, {priority} AS exact
+                FROM {source} CROSS JOIN org_notes n ON n.id=t.note_id
+                WHERE t.term IN ({marks}) AND {active}
+                GROUP BY t.note_id"""
+        params = (*extra,*terms,*args)
         if not terms and wanted:
             # A complete title can contain only stop words, punctuation or a
             # long technical identifier. Apply the same normalized comparison
@@ -451,15 +461,6 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
                 WHERE {active} AND {priority}
                 ORDER BY n.created_at DESC,n.id DESC LIMIT ?""", (*args,*extra,breadth)))
         else:
-            # One ranked row per authorized lexical hit. Distinct coverage
-            # precedes field weights; term representation uses only this scope.
-            def aggregate(source):
-                return f"""SELECT t.note_id, sum(t.weight) + CASE n.kind WHEN 'core' THEN 2 WHEN 'lesson' THEN 1 ELSE 0 END AS score,
-                           group_concat(t.term || ':' || t.weight, '|') AS hits, count(*) AS coverage,
-                           n.created_at, {priority} AS exact
-                    FROM {source} CROSS JOIN org_notes n ON n.id=t.note_id
-                    WHERE t.term IN ({marks}) AND {active}
-                    GROUP BY t.note_id"""
             # Hybrid results use weighted scores. Cut the lexical shortlist
             # in that same order so a higher weighted hit cannot disappear
             # before semantic scores are combined. Pure text uses coverage.
@@ -468,7 +469,6 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
             ranked = ("WITH ranked AS (" + aggregate("org_note_terms t") +
                       f" ORDER BY {order.replace('r.','')} LIMIT ?)")
             output = f"""SELECT {_SELECT},r.score,r.hits FROM ranked r JOIN org_notes n ON n.id=r.note_id"""
-            params = (*extra,*terms,*args)
             rows = list(db.execute(f"{ranked} {output} ORDER BY {order}", (*params,breadth)))
             if len(rows) >= limit and limit > 1 and len(terms) > 1:
                 missing = set(terms) - set().union(*(_hit_words(r) for r in rows[:limit]))
@@ -490,9 +490,14 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
                                 if row[0] not in seen)
         extras = set(similar).difference(row[0] for row in rows)
         if extras:
-            marks = ",".join("?" for _ in extras)
-            rows.extend(db.execute(f"""SELECT {_SELECT},0,'' FROM org_notes n
-                        WHERE n.id IN ({marks}) AND {active}""", (*extras,*args)))
+            # A semantic hit may also have lexical weight below the cutoff.
+            # Probe only these bounded IDs through the same scoped aggregate.
+            rows.extend(db.execute(f"""WITH candidates AS (SELECT value AS note_id FROM json_each(?)),
+                        ranked AS ({aggregate("candidates c CROSS JOIN org_note_terms t ON t.note_id=c.note_id")})
+                        SELECT {_SELECT},coalesce(r.score,0),coalesce(r.hits,'')
+                        FROM candidates c JOIN org_notes n ON n.id=c.note_id
+                        LEFT JOIN ranked r ON r.note_id=n.id WHERE {active}""",
+                        (json.dumps(sorted(extras)),*params,*args)))
     results = []
     coverage = {}
     for row in rows:

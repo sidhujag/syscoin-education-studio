@@ -934,3 +934,51 @@ class HybridCoverage(TestCase):
         with patch.object(index,"query",return_value=opposite):
             signed_text=client.knowledge(query=query,**args)["notes"]
         self.assertEqual([r["id"] for r in signed_text],[r["id"] for r in text])
+
+    def test_semantic_extra_retains_its_lexical_weight(self):
+        self._semantic_extra(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_semantic_extra_retains_its_lexical_weight_postgres(self):
+        self._semantic_extra(postgres=True)
+
+    def _semantic_extra(self, *, postgres):
+        from studio.agent_resources import Client
+        from tests.test_pg_vectors import Encoder
+        if postgres:
+            self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        query="atlas delta"
+        with w.db(write=True) as db:
+            def note(title, body, **fields):
+                return knowledge.remember(db,sector="engineering",kind=fields.pop("kind","note"),
+                                          title=title,body=body,source="Public log",now=w.now,**fields)
+            release=note("Release finding","The alpine delta observation was distinctive.",shared=True)
+            meaning=note("Mountain inspection","The alpine observation was useful.",shared=True)
+            hidden=note("Private release","The alpine atlas delta observation was private.",member_id=w.members[1])
+            common=[note(f"Atlas weekly {i}","Generic content.",shared=True) for i in range(42)]
+            delta=note("Delta finding","Routine review.",shared=True)
+        index=org_semantic.Index(Encoder())
+        index.families=("note",)
+        self.assertEqual(index.update(w.workspace,100),46)
+        vector=index.query(query)
+        w.service.swarm.org_index=index
+        client=Client(f.a.agent,w.transport)
+        args=dict(grant=client.catalog()["resources"]["knowledge"],purpose="Find relevant findings.")
+        with w.db() as db:
+            if postgres:
+                self.assertIsNotNone(db.vectors)
+            self.assertEqual(set(org_semantic.notes(db,"n.shared=1",(),vector,10)),{release,meaning})
+            text=knowledge.search(db,query,only_scope="shared",limit=10)
+            self.assertNotIn(release,{r["id"] for r in text})
+            owner=knowledge.search(db,query,only_scope="shared",limit=10,vector=vector)
+        signed=client.knowledge(query=query,**args)["notes"]
+        expected=[release,meaning,delta,*reversed(common[-7:])]
+        self.assertEqual([r["id"] for r in signed],expected)
+        self.assertEqual([r["id"] for r in owner],expected)
+        self.assertEqual([r["score"] for r in owner[:3]],[34,26,12])
+        self.assertIn("delta (body +8)",owner[0]["reason"])
+        self.assertNotIn(hidden,{r["id"] for r in owner+signed})

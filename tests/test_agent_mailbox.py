@@ -1235,7 +1235,11 @@ class Mailbox(TestCase):
     def test_unknown_free_mail_receipt_fences_same_source_across_standing_renewal(self):
         self.local_mail_placement_attention(paid_failure=False,unknown=True,renew_unknown=True)
 
-    def local_mail_placement_attention(self, *, paid_failure,unknown=False,lost_checkpoint=False,renew_unknown=False):
+    def test_completed_paid_mail_receipt_lost_checkpoint_fences_same_source_across_standing_renewal(self):
+        self.local_mail_placement_attention(paid_failure=False,lost_checkpoint=True,renew_lost=True)
+
+    def local_mail_placement_attention(self, *, paid_failure,unknown=False,lost_checkpoint=False,
+                                       renew_unknown=False,renew_lost=False):
         import json
         from studio import agent_arrival,agent_models,agent_inference,agent_iterative,agent_observation_turn as attention,org_arrivals
         from studio.agent import Agent
@@ -1313,7 +1317,7 @@ class Mailbox(TestCase):
             self.assertEqual(agent_arrival.call(a,"leave",{},f.send)["state"],"left")
             a=Agent(a.path)
             self.assertEqual(attention.wake(a),"idle")
-            if lost_checkpoint or unknown:
+            if (lost_checkpoint or unknown) and not renew_lost:
                 # Original receipt recovery on its returning exact scope
                 # remains possible; a lost receipt is still unknown.
                 self.assertEqual(a.run(goal=original_goal)["state"],"completed" if lost_checkpoint else "unknown")
@@ -1322,13 +1326,13 @@ class Mailbox(TestCase):
             # effect. A reviewed new standing grant can reconsider settled
             # sources, not silently retry an unresolved receipt.
             self.assertEqual(a.observations()["pending"],2)
-            if not unknown:
+            if not unknown and not renew_lost:
                 a.continuation(dict(spec,steps=3))
                 self.assertEqual(attention.wake(a),"ready")
-            elif renew_unknown:
+            elif renew_unknown or renew_lost:
                 # Changing an unrelated standing limit does not settle an
-                # original model call. The exact settled second mail and fresh
-                # third mail can be considered by the new reviewed grant.
+                # unknown call or apply a completed result's lost checkpoint.
+                # The second settled mail and fresh third mail remain eligible.
                 a.continuation(dict(spec,steps=3))
                 self.f.now+=120
                 self.native=self.candidate=dict(self.native,message_id="native-third",timestamp=self.f.now,
@@ -1343,15 +1347,25 @@ class Mailbox(TestCase):
                 self.assertEqual(observed.count(original),1)
                 self.assertEqual(observed.count(observed[1]),2)
                 self.assertEqual(len(observed),4)
+                calls=model.call_count
+                self.assertEqual(a.run(goal=original_goal)["state"],"held" if renew_lost else "unknown")
+                self.assertEqual(model.call_count,calls)
                 with a.store(write=True) as db:
-                    request,state,reserve,dispatches=db.execute("""SELECT request_id,state,reserve,dispatches
-                        FROM agent_model_runs WHERE state='unknown'""").fetchone()
-                    self.assertEqual((state,reserve,dispatches),("unknown",0,1))
-                    # Only an explicit trusted settlement releases the original
-                    # exposure fence. This one proves the original free failure.
+                    request=agent_local.decision_key(a.identity,original_goal,0)
+                    state,cost,ref,dispatches,reconciled=db.execute("""SELECT state,coalesce(cost,reserve),
+                        usage_ref,dispatches,reconciled FROM agent_model_runs WHERE request_id=?""",(request,)).fetchone()
+                    self.assertEqual((state,dispatches,reconciled),("completed" if renew_lost else "unknown",1,None))
+                    if renew_lost:
+                        self.assertGreater(cost,0)
+                    else:
+                        self.assertEqual(cost,0)
+                    self.assertFalse(db.execute("SELECT 1 FROM checkpoints WHERE goal=?",(original_goal,)).fetchone())
+                    # An explicit trusted settlement releases this outstanding
+                    # exposure under the newly reviewed standing approval.
                     result=agent_inference.reconcile(db,a.actor,request,now=self.f.now,
-                        evidence="confirmed-free-failure",spent_micros=0)
-                    self.assertEqual(result["state"],"failed")
+                        evidence="confirmed-original-receipt",spent_micros=cost)
+                    settled="completed" if renew_lost else "failed"
+                    self.assertEqual(result["state"],settled)
                 calls=model.call_count
                 a=Agent(a.path)
                 self.assertEqual(attention.wake(a),"ready")
@@ -1360,8 +1374,8 @@ class Mailbox(TestCase):
                 self.assertEqual(observed[-1],original)
                 self.assertEqual(observed.count(original),2)
                 with a.store() as db:
-                    self.assertEqual(tuple(db.execute("""SELECT state,cost,dispatches FROM agent_model_runs
-                        WHERE request_id=?""",(request,)).fetchone()),("failed",0,1))
+                    self.assertEqual(tuple(db.execute("""SELECT state,cost,usage_ref,dispatches FROM agent_model_runs
+                        WHERE request_id=?""",(request,)).fetchone()),(settled,cost,ref,1))
                 self.assertEqual(attention.wake(a),"idle")
                 self.assertEqual(a.observations()["pending"],3)
         self.assertFalse(self.sent)
@@ -1410,6 +1424,7 @@ class PostgresSent(TestCase):
     test_unknown_free_mail_receipt_fences_same_source_across_signed_placement=Mailbox.test_unknown_free_mail_receipt_fences_same_source_across_signed_placement
     test_completed_paid_mail_receipt_lost_checkpoint_fences_same_source_across_signed_placement=Mailbox.test_completed_paid_mail_receipt_lost_checkpoint_fences_same_source_across_signed_placement
     test_unknown_free_mail_receipt_fences_same_source_across_standing_renewal=Mailbox.test_unknown_free_mail_receipt_fences_same_source_across_standing_renewal
+    test_completed_paid_mail_receipt_lost_checkpoint_fences_same_source_across_standing_renewal=Mailbox.test_completed_paid_mail_receipt_lost_checkpoint_fences_same_source_across_standing_renewal
 
     _tls_stop=Mailbox._tls_stop
     test_mailbox_read_stop_during_every_tls_boundary=Mailbox.test_mailbox_read_stop_during_every_tls_boundary

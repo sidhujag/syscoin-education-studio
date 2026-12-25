@@ -384,8 +384,9 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
         # placement may change without changing a device-owned source. Fence
         # just those original source pins, not unrelated new observations.
         # Recovery of the original goal restores its durable offer directly.
-        # A new approval may reconsider settled sources, but cannot settle an
-        # outstanding receipt. Start with exact attention goals, not the run archive.
+        # A new approval can reconsider settled sources, not an unknown call
+        # or an unreconciled result still missing its disposition checkpoint.
+        # Start with exact attention goals, not the run archive.
         from . import agent_local, agent_outcomes
         if agent_outcomes.installed(db):
             for goal,offer,request in db.execute("""SELECT g.id,l.offer,r.request_id
@@ -394,8 +395,8 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
                 CROSS JOIN agent_model_runs r ON r.actor=s.actor AND r.usage_ref=s.usage_ref
                 WHERE json_extract(l.config,'$.local_attention')=1
                   AND g.step=0 AND l.offer!=''
-                  AND (r.state='unknown' OR (json_extract(l.config,'$.standing')=?
-                       AND (r.state='completed' OR
+                  AND (r.state='unknown' OR (r.state='completed' AND r.reconciled IS NULL)
+                       OR (json_extract(l.config,'$.standing')=? AND (r.state='completed' OR
                             (r.state='failed' AND coalesce(r.cost,r.reserve)>0))))""",
                 (agent.actor,saved["generation"])):
                 if request!=agent_local.decision_key(agent.identity,goal,0):

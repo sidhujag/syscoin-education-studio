@@ -10734,6 +10734,43 @@ async function chatDesk(t,width){
   return {...fixture,queries,start,channel,aster,rail};
 }
 
+for(const width of [320,1180])test("Chats rail · live refresh preserves current controls and returns removed focus safely at "+width,async t=>{
+  const {p,start,handlers,channel,aster,reads,posts}=await chatDesk(t,width);
+  const original=handlers.conversations;
+  const roster=handlers.snapshot().members;
+  let available=true, fail=false;
+  handlers.conversations=(...args)=>fail?{status:503,error:"Temporarily unavailable"}:
+    available?original(...args):{recent:[],channels:[],before:null};
+  await start();
+  const contact=p.locator(aster),other=p.locator('#rail-dms [data-thread="dm:eng"]');
+  const handle=await contact.elementHandle();
+  const heading=p.getByRole("button",{name:"Direct messages",exact:true});
+  const channelHeading=p.getByRole("button",{name:"Channels",exact:true});
+  const sync=async()=>{
+    const previous=await p.textContent("#sync");
+    await p.clock.fastForward(5200);
+    await p.waitForFunction(before=>document.getElementById("sync").textContent!==before,previous);
+  };
+  await contact.focus();
+  roster.find(m=>m.id==="eng").name="Samuel";
+  await sync();
+  await other.filter({hasText:"Samuel"}).waitFor();
+  assert.ok(await handle.evaluate(el=>el.isConnected&&el===document.activeElement));
+  roster.splice(roster.findIndex(m=>m.id==="coordinator"),1);
+  await sync();await contact.waitFor({state:"detached"});
+  assert.ok(await heading.evaluate(el=>el===document.activeElement));
+  assert.ok(await heading.evaluate(el=>el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+  await p.focus(channel);
+  fail=true;
+  await p.clock.fastForward(15000);
+  await p.waitForSelector("#rail-retry:visible");
+  assert.ok(await p.locator(channel).evaluate(el=>el===document.activeElement));
+  fail=false;available=false;
+  await p.click("#rail-retry");await p.locator(channel).waitFor({state:"detached"});
+  assert.ok(await channelHeading.evaluate(el=>el===document.activeElement));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Member discovery · Team, Group and Chats agree at "+width,async t=>{
   const {p,open,handlers,posts,reads,queries}=await chatDesk(t,width);
   const [coordinator,lead,developer]=handlers.snapshot().members;

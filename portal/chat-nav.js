@@ -8,9 +8,10 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   const modal=$("detail"),rail=$("chat-rail"),toggle=$("rail-toggle"),start=$("rail-start");
   const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 859px)");
   const exit=$("rail-close"),listHead=$("rail-title").parentElement,boardHead=$("rail-back").parentElement;
-  let request,timer,loaded=0,limit=40,stack=[],page,signature="",counts=new Map();
+  let request,timer,loaded=0,limit=40,stack=[],page,signature="",counts=new Map(),failed=false;
   let hidden=false,showList=false,restore,expanded=false;
-  const sections=rail.querySelectorAll(".rail-label h3 button"),more=$("rail-expand");
+  const sections=rail.querySelectorAll(".rail-label h3 button"),more=$("rail-expand"),retry=$("rail-retry");
+  const rowKeys=new WeakMap();
   function expand(button,open){
     $(button.getAttribute("aria-controls")).hidden=!open;
     button.setAttribute("aria-expanded",String(open));
@@ -120,6 +121,33 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     };
     return b;
   }
+  // Retain rows whose presentation and destination are unchanged. A poll
+  // can refresh timestamps, reorder rooms or change an unrelated agent
+  // without replacing every keyboard control or portrait.
+  function drawRows(target,rows,empty){
+    const existing=new Map([...target.children].map(el=>[el.dataset.thread,el]));
+    const desired=rows.map(([row,person])=>{
+      const key=JSON.stringify([row.title,person?.role,person?.sector,person?.portrait,counts.get(row.thread)]);
+      const previous=existing.get(row.thread);
+      if(previous&&rowKeys.get(previous)===key)return previous;
+      const next=button(row,person);rowKeys.set(next,key);return next;
+    });
+    if(!desired.length){
+      const previous=target.firstElementChild;
+      if(!previous||rowKeys.get(previous)!==empty){
+        const status=node("p","rail-empty");
+        if(empty==="loading")showProgress(status,"Loading…","Still loading channels…");
+        else status.textContent=empty;
+        rowKeys.set(status,empty);target.replaceChildren(status);
+      }
+      return;
+    }
+    const keep=new Set(desired);
+    for(const child of [...target.children])if(!keep.has(child))child.remove();
+    desired.forEach((item,i)=>{
+      if(target.children[i]!==item)target.insertBefore(item,target.children[i]||null);
+    });
+  }
   function highlight(){
     for(const b of rail.querySelectorAll("[data-thread]")){
       if(thread()===b.dataset.thread)b.setAttribute("aria-current","true");
@@ -133,13 +161,15 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     const term=query.value.trim();
     const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&matchesMember(p,term));
     const list=contacts.slice(0,limit);
-    const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait]),contacts.length,[...counts]]);
+    const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait]),contacts.length,[...counts],failed]);
     if(next===signature){highlight();return;}
     signature=next;
     const items=Array.from(rail.querySelectorAll("[data-thread]"));
-    const focus=document.activeElement?.dataset?.thread;
+    const active=document.activeElement;
+    const focus=active?.dataset?.thread;
+    const section=active?.closest("#rail-room-list,#rail-person-list");
     const top=scroller.getBoundingClientRect().top;
-    const anchor=scroller.scrollTop&&items.find(b=>b.getBoundingClientRect().bottom>top);
+    const anchor=scroller.scrollTop&&items.find(b=>b.getClientRects().length&&b.getBoundingClientRect().bottom>top);
     const y=anchor&&anchor.getBoundingClientRect().top;
     const rooms=page?.channels||[];
     const recent=rooms.filter((c,i)=>i<6||thread()==="group:"+c.id);
@@ -147,19 +177,28 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     more.hidden=!extra||!!term;
     more.setAttribute("aria-expanded",String(expanded));
     more.textContent=expanded?"Show fewer channels":"Show "+extra+" more";
-    const channels=(more.hidden||expanded?rooms:recent).map(c=>button({thread:"group:"+c.id,title:c.title}));
-    $("rail-channels").replaceChildren(...(channels.length?channels:
-      [page?node("p","rail-empty",term?"No matching channels":"No channels yet"):
-        showProgress(node("p","rail-empty"),"Loading…","Still loading channels…")]));
+    const channels=(more.hidden||expanded?rooms:recent).map(c=>[{thread:"group:"+c.id,title:c.title}]);
+    drawRows($("rail-channels"),channels,page?(term?"No matching channels":"No channels yet"):
+      failed?"Channels unavailable":"loading");
     $("rail-more").hidden=!page?.before||(!more.hidden&&!expanded);
     $("rail-newer").hidden=!stack.length;
     $("rail-contacts").hidden=contacts.length<=limit;
-    $("rail-dms").replaceChildren(...(list.length?list.map(p=>button({thread:"dm:"+p.id,title:p.name},p)):
-      [node("p","rail-empty","No matching people")]));
+    retry.hidden=!failed;
+    drawRows($("rail-dms"),list.map(p=>[{thread:"dm:"+p.id,title:p.name},p]),"No matching people");
     highlight();
+    let restored;
     for(const b of rail.querySelectorAll("[data-thread]")){
-      if(focus===b.dataset.thread)b.focus({preventScroll:true});
-      if(anchor&&anchor.dataset.thread===b.dataset.thread)scroller.scrollTop+=b.getBoundingClientRect().top-y;
+      if(focus===b.dataset.thread&&b.getClientRects().length)restored=b;
+      if(anchor&&anchor.dataset.thread===b.dataset.thread&&b.getClientRects().length)scroller.scrollTop+=b.getBoundingClientRect().top-y;
+    }
+    // If a member, channel or page action is gone, do not silently leave
+    // keyboard focus on the body or move it to a different conversation.
+    // The section's own disclosure is a safe, visible return point.
+    if(section&&(!active.isConnected||!active.getClientRects().length||document.activeElement!==active)){
+      const target=restored||[...sections].find(b=>b.getAttribute("aria-controls")===section.id);
+      if(target&&document.activeElement!==target){
+        target.focus({preventScroll:true});target.scrollIntoView({block:"nearest"});
+      }
     }
   }
   async function load(next=stack){
@@ -170,28 +209,29 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     const params=new URLSearchParams(),term=query.value.trim();
     if(term)params.set("search",term);
     if(next.length)params.set("before",next.at(-1));
-    $("rail-retry").hidden=true;
     $("rail-channels").setAttribute("aria-busy","true");
+    retry.setAttribute("aria-disabled","true");
     try{
       const result=await api("conversations",null,params.size?"&"+params:"",false,op.signal);
       if(!current()||op!==request)return;
       if(next!==stack){scroller.scrollTop=0;expanded=true;}
-      stack=next;page=result;loaded=Date.now();draw();
+      stack=next;page=result;loaded=Date.now();failed=false;draw();
     }catch(e){
       if(op!==request||!current())return;
-      $("rail-retry").hidden=false;
-      if(!page)$("rail-channels").replaceChildren(node("p","rail-empty","Channels unavailable"));
+      failed=true;draw();
     }finally{
       if(request===op){
         request=null;
         $("rail-channels").removeAttribute("aria-busy");
+        retry.removeAttribute("aria-disabled");
       }
     }
   }
   function resetSearch(){
     clearTimeout(timer);
     request?.abort();request=null;
-    stack=[];page=null;limit=40;signature="";loaded=0;expanded=false;
+    $("rail-channels").removeAttribute("aria-busy");retry.removeAttribute("aria-disabled");
+    stack=[];page=null;limit=40;signature="";loaded=0;expanded=false;failed=false;
     for(const button of sections)expand(button,true);
     scroller.scrollTop=0;
   }
@@ -202,7 +242,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   $("rail-more").onclick=()=>{if(page?.before)load([...stack,page.before]);};
   $("rail-newer").onclick=()=>load(stack.slice(0,-1));
   $("rail-contacts").onclick=()=>{limit+=40;draw();};
-  $("rail-retry").onclick=()=>load();
+  retry.onclick=()=>{if(!request)load();};
   $("rail-home").onclick=()=>{if(current()&&!blocked(switchReason))team();};
   const shortcut=$("rail-shortcut"),key=/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ K":"Ctrl K";
   shortcut.firstElementChild.textContent=key;

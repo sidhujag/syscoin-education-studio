@@ -42,6 +42,7 @@ function form(title,save){
 export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
   let account,seq=0,busy=false,last="",retry=null,checked=0;
+  const readingProjects=new WeakSet(),readerRows=new WeakMap();
   const info=node("p"),readInfo=node("p");
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
   readInfo.dataset.communityRead="true";
@@ -59,6 +60,129 @@ export function communityPanel(api){
       const correction=bounds.top<0?Math.floor(bounds.top):bounds.bottom>innerHeight?Math.ceil(bounds.bottom-innerHeight):0;
       if(correction)scrollBy({top:correction,behavior:"instant"});
     }
+  }
+  const projectBoxes=()=>[...panel.querySelectorAll(":scope > [data-project]")];
+  const projectSummary=box=>box.querySelector(":scope > summary");
+  function uniqueProject(boxes,id){
+    const matches=boxes.filter(box=>box.dataset.project===id);
+    return matches.length===1&&readingProjects.has(matches[0])?matches[0]:null;
+  }
+  function watchProjectMotion(){
+    const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
+    let owner=null,intent=null,touch=null;
+    const focused=()=>{
+      const summary=document.activeElement,box=summary?.parentElement;
+      return box?.parentElement===panel&&readerRows.has(box)&&projectSummary(box)===summary?summary:null;
+    };
+    // Input alone is not a viewport decision (for example at a scroll edge).
+    // Observe actual motion for the same current reader during this read.
+    const remember=()=>{
+      if(intent&&focused()===intent.control&&scrollY!==intent.y)owner=intent.control;
+    };
+    let observedControl=focused(),observedY=scrollY;
+    const observe=()=>{observedControl=focused();observedY=scrollY;};
+    const start=control=>{
+      remember();
+      // A compositor wheel scroll can land before its wheel event is
+      // delivered. Compare with the last observed viewport for this control.
+      intent={control,y:observedControl===control?observedY:scrollY};
+      remember();
+    };
+    window.addEventListener("focusin",()=>{
+      const current=focused();
+      if(owner!==current)owner=null;
+      if(intent?.control!==current)intent=null;
+      if(touch?.control!==current)touch=null;
+      observe();
+    },options);
+    window.addEventListener("wheel",event=>{
+      const control=focused();
+      if(event.isTrusted&&event.deltaY&&control)start(control);
+    },options);
+    window.addEventListener("keydown",event=>{
+      const control=focused();
+      if(event.isTrusted&&control&&["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(event.key))start(control);
+    },options);
+    window.addEventListener("touchstart",event=>{
+      const control=focused();
+      if(event.isTrusted&&control&&event.touches.length===1)touch={control,y:scrollY};
+    },options);
+    window.addEventListener("touchmove",event=>{
+      if(event.isTrusted&&touch&&focused()===touch.control)intent=touch;
+    },options);
+    window.addEventListener("touchend",event=>{
+      if(!event.isTrusted)return;
+      remember();if(intent===touch)intent=null;touch=null;
+    },options);
+    // A native scroll may cancel touch delivery before its motion lands.
+    window.addEventListener("touchcancel",event=>{if(event.isTrusted)touch=null;},options);
+    window.addEventListener("scroll",()=>{remember();observe();},options);
+    return {current(){remember();return owner===focused()?owner:null;},clear:()=>guard.abort()};
+  }
+  function projectReading(boxes,focused,motionOwner){
+    const box=boxes.find(box=>readingProjects.has(box)&&projectSummary(box)===focused);
+    if(!box)return null;
+    const r=focused.getBoundingClientRect(),moved=motionOwner===focused;
+    const reveal=!moved&&r.top>=0&&r.bottom<=innerHeight;
+    let marker;
+    if(moved||r.bottom<=0||r.top>=innerHeight){
+      for(const candidate of boxes){
+        if(candidate===box||uniqueProject(boxes,candidate.dataset.project)!==candidate)continue;
+        const summary=projectSummary(candidate),bounds=summary.getBoundingClientRect();
+        if(bounds.top<0||bounds.bottom>innerHeight||bounds.width<=0||bounds.height<=0)continue;
+        if(!summary.contains(document.elementFromPoint(bounds.left+bounds.width/2,bounds.top+bounds.height/2)))continue;
+        marker={id:candidate.dataset.project,text:summary.textContent,top:bounds.top};
+        break;
+      }
+    }
+    return {id:box.dataset.project,unique:uniqueProject(boxes,box.dataset.project)===box,reveal,scroll:scrollY,marker};
+  }
+  function restoreProjectReading(reading){
+    if(!reading||root.hidden||!root.open)return;
+    const boxes=projectBoxes(),box=reading.unique&&uniqueProject(boxes,reading.id);
+    const target=box?projectSummary(box):refreshControl(),active=document.activeElement;
+    if(active!==document.body&&active!==target)return;
+    if(active!==target)restoreFocus(target,document.body,reading.reveal);
+    else if(reading.reveal){
+      const r=target.getBoundingClientRect();
+      if(r.top<0||r.bottom>innerHeight)restoreFocus(target,target,true);
+    }
+    if(document.activeElement!==target||reading.reveal)return;
+    const marker=box&&reading.marker&&uniqueProject(boxes,reading.marker.id);
+    const summary=marker&&projectSummary(marker);
+    if(summary&&summary.textContent===reading.marker.text){
+      const delta=summary.getBoundingClientRect().top-reading.marker.top;
+      if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
+    }else if(scrollY!==reading.scroll)scrollTo({top:reading.scroll,behavior:"instant"});
+  }
+  function updateReaderRows(children){
+    // A current selection belongs to its actual retained DOM, not to saved
+    // text or offsets. Move surrounding rows rather than detaching that row.
+    const selection=window.getSelection(),active=document.activeElement;
+    const retained=children.filter(row=>row.parentElement===panel&&readerRows.has(row));
+    const pinned=retained.find(row=>selection&&!selection.isCollapsed&&
+      row.contains(selection.anchorNode)&&row.contains(selection.focusNode))||
+      retained.find(row=>row.contains(active));
+    const wanted=new Set(children);
+    for(const row of [...panel.children])if(!wanted.has(row))row.remove();
+    if(pinned){
+      const i=children.indexOf(pinned);
+      let next=pinned;
+      for(let j=i-1;j>=0;j--){
+        const row=children[j];
+        if(row.parentElement!==panel||row.nextElementSibling!==next)panel.insertBefore(row,next);
+        next=row;
+      }
+      let previous=pinned;
+      for(let j=i+1;j<children.length;j++){
+        const row=children[j];
+        if(previous.nextElementSibling!==row)panel.insertBefore(row,previous.nextElementSibling);
+        previous=row;
+      }
+      return;
+    }
+    for(let i=0;i<children.length;i++)
+      if(panel.children[i]!==children[i])panel.insertBefore(children[i],panel.children[i]||null);
   }
   function clear(){
     account=null;seq++;busy=false;last="";retry=null;checked=0;
@@ -84,6 +208,7 @@ export function communityPanel(api){
       parking.focus({preventScroll:true});parking.scrollIntoView({block:"nearest",behavior:"instant"});
       document.addEventListener("focusin",moved);parking.addEventListener("click",abandon);
     }
+    const motion=!payload&&passive&&account.role==="viewer"?watchProjectMotion():null;
     panel.inert=busy;
     try{
       const data=payload?await api("contribute",retry.request):await api("community");
@@ -105,9 +230,11 @@ export function communityPanel(api){
       // needs a fallback; a surviving outside control keeps its focus.
       if(!payload&&redraw&&!data.can_invite&&!data.projects.length&&
          root.contains(document.activeElement))hiddenOwned=document.activeElement;
+      const motionOwner=motion?.current();
+      motion?.clear();
       readInfo.replaceChildren();readInfo.remove();
       if(redraw){
-        last=tag;draw(data,payload);
+        last=tag;draw(data,payload,!payload&&passive,motionOwner);
       }
       if(restoreRead)restoreFocus(refreshControl());
       else if(restoreRefresh)restoreFocus(refreshControl(),document.body,bounds.top>=0&&bounds.bottom<=innerHeight);
@@ -134,6 +261,7 @@ export function communityPanel(api){
       if(!feedback.isConnected)panel.prepend(feedback);
       if(restoreRead)restoreFocus(readInfo.querySelector("a")||refreshControl());
     }finally{
+      motion?.clear();
       if(park){document.removeEventListener("focusin",moved);parking.removeEventListener("click",abandon);}
       if(seq===call){
         busy=false;panel.inert=false;
@@ -346,8 +474,11 @@ export function communityPanel(api){
       },"quiet"));
     return box;
   }
-  function draw({owner,can_invite,projects,now},sent){
+  function draw({owner,can_invite,projects,now},sent,passive=false,motionOwner=null){
     root.hidden=!can_invite&&!projects.length;
+    const passiveReader=passive&&!owner&&!can_invite;
+    const previous=passiveReader?projectBoxes():[];
+    const reading=passiveReader&&!root.hidden?projectReading(previous,document.activeElement,motionOwner):null;
     // Carry a draft only to the same form, topic and audience. The account's
     // whole panel is cleared when the user or permission changes.
     const forms=new Map(),focused=document.activeElement;
@@ -363,13 +494,17 @@ export function communityPanel(api){
     if(sent||!retry)info.textContent=sent?.action==="invite"?"Invitation saved in Studio.":sent?.action==="answer"?"Reply shared with the contributor.":"";
     const refresh=button(spanish?"Actualizar proyectos":"Refresh projects",()=>update(),"quiet");
     refresh.dataset.communityRefresh="true";
-    panel.replaceChildren(info,refresh);
-    if(readInfo.textContent)panel.prepend(readInfo);
-    if(can_invite)panel.append(invitation(null,projects,now));
+    const children=[info,refresh];
+    if(readInfo.textContent)children.unshift(readInfo);
+    if(can_invite)children.push(invitation(null,projects,now));
     for(const p of projects){
       const es=p.kind==="es-zksys",box=section(p.label+(es?" · zkSYS en español":""));
       box.dataset.project=p.id;
-      box.open=open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
+      const readOnly=!owner&&!can_invite&&!p.members.length;
+      if(readOnly)readingProjects.add(box);
+      const prior=passiveReader&&readOnly&&projects.filter(item=>String(item.id)===box.dataset.project).length===1&&
+        uniqueProject(previous,box.dataset.project);
+      box.open=prior?prior.open:open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
       box.append(node("p","answer",p.brief));
       if(p.kind==="zksys-build")box.append(
         node("small","",p.protocol.sample+" · Enrollment closes "+date(p.enroll_until)),
@@ -400,8 +535,15 @@ export function communityPanel(api){
         }
       }
       for(const m of p.members)box.append(member(p,m,owner,now));
-      panel.append(box);
+      if(readOnly&&account?.role==="viewer"){
+        const projection=JSON.stringify(p);
+        readerRows.set(box,projection);
+        if(prior&&readerRows.get(prior)===projection&&prior.isEqualNode(box)){children.push(prior);continue;}
+      }
+      children.push(box);
     }
+    if(passiveReader&&children.some(row=>row.parentElement===panel&&readerRows.has(row)))updateReaderRows(children);
+    else panel.replaceChildren(...children);
     for(const box of panel.querySelectorAll("[data-key]")){
       const old=forms.get(box.dataset.key);
       if(!old)continue;
@@ -427,6 +569,7 @@ export function communityPanel(api){
         }
       });
     }
+    restoreProjectReading(reading);
   }
   function sync(user){
     if(!user){if(account)clear();return;}

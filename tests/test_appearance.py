@@ -3,7 +3,7 @@ import json
 import os
 import struct
 import zlib
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_appearance, appearance_bytes as image, cloud_appearance
@@ -87,6 +87,77 @@ class Appearance(TestCase):
 
     def worker_voice(self):
         self.assertTrue(agent_arrival.voice(self.staff,self.team.exchange,enabled=True,worker=True)["enabled"])
+
+    def test_queue_skips_ineligible_candidate_and_reaches_next(self):
+        self._queue_eligibility(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_queue_skips_ineligible_candidate_postgres(self):
+        self._queue_eligibility(postgres=True)
+
+    def _queue_eligibility(self, *, postgres):
+        from studio import org_arrivals
+        team=self.team
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=team.path.read_bytes()):
+                team.path=team.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        member=self.place()
+        first=self.client.propose(self.first,rights="synthetic",previous=0)
+        other=team.submit("Next candidate")
+        other_client=agent_appearance.Client(other,team.exchange)
+        other_id=agent_arrival.call(other,"status",{},team.exchange)["id"]
+        second=other_client.propose(self.second,rights="synthetic",previous=0)
+
+        def candidates():
+            return {row["application"]:row for row in self.aster.opportunities()}
+        def selected():
+            live=agent_appearance.offer(self.aster,set())
+            self.assertIsNotNone(live)
+            return json.loads(live[1])["application"]
+        def hidden():
+            self.assertNotIn(self.application,candidates())
+            self.assertEqual(self.aster.status(self.application),
+                             dict(candidate=None,canonical=None,anchor=None,retired=True))
+            self.assertRaises(PermissionError,self.aster.read,first,application=self.application)
+            self.assertEqual(selected(),other_id)
+            self.assertEqual(self.aster.read(second,application=other_id),self.second)
+
+        self.assertEqual(selected(),self.application)
+        # Preserve the same ambiguity boundary as signed status and reads.
+        with team.db() as db:
+            org_arrivals.invite(db,team.now,batch=team.batch)
+            duplicate=db.execute("SELECT max(id) FROM org_arrivals").fetchone()[0]
+            db.execute("UPDATE org_arrivals SET member=?,state='placed',identity='ambiguous' WHERE id=?",
+                       (member,duplicate))
+        hidden()
+        self.assertNotIn(duplicate,candidates())
+        with team.db() as db:
+            db.execute("UPDATE org_arrivals SET state='left' WHERE id=?",(duplicate,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(member,))
+        hidden()
+        with team.db() as db:
+            db.execute("DELETE FROM org_reading WHERE member_id=?",(member,))
+        self.assertEqual(selected(),self.application)
+        self.assertEqual(self.aster.read(first,application=self.application),self.first)
+        # An ordinary departure removes the old candidate even when its
+        # reviewed bytes remain. The same signer has a distinct new stay.
+        agent_arrival.call(self.staff,"leave",{},team.exchange)
+        self.assertNotIn(self.application,candidates())
+        self.assertEqual(selected(),other_id)
+        with team.db() as db:
+            invitation=org_arrivals.invite(db,team.now,batch=team.batch)
+        joined=agent_arrival.join(self.staff,invitation,dict(test_peer_placement.PROFILE,name="Uma"),team.exchange)
+        self.assertEqual(joined["state"],"submitted")
+        new_id=joined["id"]
+        self.assertNotEqual(new_id,self.application)
+        self.assertNotIn(self.application,candidates())
+        renewed=self.client.propose(self.first,rights="synthetic",previous=0)
+        self.assertEqual(candidates()[new_id]["candidate"]["sha256"],first["sha256"])
+        self.assertEqual(self.aster.read(renewed,application=new_id),self.first)
+        self.assertRaises(PermissionError,self.aster.read,first,application=self.application)
 
     def test_target_owned_renderer_policy_is_discovered_not_centrally_configured(self):
         self.place()

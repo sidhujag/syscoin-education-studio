@@ -171,7 +171,7 @@ def _items(db, now, params, names, terms):
 
 
 def _names(db):
-    return {"owner": "Owner", **dict(db.execute("""SELECT id,name FROM org_members m WHERE active
+    return {"owner": "Owner", **dict(db.execute("""SELECT id,name FROM org_members m WHERE active=1
         AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)"""))}
 
 

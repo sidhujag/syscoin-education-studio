@@ -12,7 +12,7 @@ class ResumeStudy(TestCase):
         h.setUp()
         with store.database(h.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1,budget=96")  # archived state
-            experiments.install(db)
+            agents.historical_offers(db)
             proposal=learning.with_control(db,h.now,dict(agents.DESIGN,artifact="activity"))
             row=studies.act(db,h.now,"rpc",proposal)
             row=studies.act(db,h.now,"rpc",dict(action="start",id=row["id"],revision=row["revision"],
@@ -22,11 +22,11 @@ class ResumeStudy(TestCase):
             h.now=row["end"]
             studies.tick(db,h.now)
             self.card=studies.get(db,h.now,row["id"])
-            self.assertEqual(experiments.due(db,h.now),{"operations"})
+            self.assertEqual(experiments._route(db,self.card,experiments._people(db)),("operations","review"))
 
     def snapshot(self,actor="operations"):
         with store.database(self.host.path) as db:
-            return agents.packet(db,self.host.now,actor)[0]
+            return studies.get(db,self.host.now,self.card["id"],actor)
 
     def test_old_resume_route_cannot_initiate_new_central_work(self):
         h=self.host
@@ -42,25 +42,26 @@ class ResumeStudy(TestCase):
         h=self.host
         earlier=self.snapshot()
         h.restart()
-        again=self.snapshot()
-        self.assertEqual(earlier["experiments"]["task"],again["experiments"]["task"])
+        self.assertEqual(earlier,self.snapshot())
         with store.database(h.path,write=True) as db:
-            self.assertTrue(experiments.current(db,h.now,earlier))
-            result=experiments.apply(db,store.member(db,"operations"),h.now,earlier,dict(study=agents.GOOD))
-            self.assertIn("recorded",result)
-            self.assertFalse(experiments.current(db,h.now,earlier))
-            row=studies.get(db,h.now,self.card["id"])
+            review=dict(action="review",id=earlier["id"],revision=earlier["revision"],receipt=earlier["receipt"],
+                        decision="verify",evidence_ref="historical-check",reason="Independent counts.")
+            row=studies.act(db,h.now,"operations",review)
+            with self.assertRaises(store.Conflict):
+                studies.act(db,h.now,"operations",review)
             self.assertEqual([r["actor"] for r in row["reviewers"]],["operations"])
-            self.assertEqual(experiments.due(db,h.now),{"rpc"})
+            self.assertEqual(experiments._route(db,row,experiments._people(db)),("rpc","decide"))
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
-    def test_closed_study_never_revives_old_offer(self):
+    def test_closed_study_never_accepts_old_revision(self):
         h=self.host
         before=self.snapshot()
         with store.database(h.path,write=True) as db:
             studies.act(db,h.now,"owner",dict(action="stop_study",id=self.card["id"],
                         revision=self.card["revision"],reason="Trial ended."))
-            self.assertFalse(experiments.current(db,h.now,before))
+            with self.assertRaises(store.Conflict):
+                studies.act(db,h.now,"operations",dict(action="review",id=before["id"],revision=before["revision"],
+                            receipt=before["receipt"],decision="verify",evidence_ref="late-check",reason="Late."))
 
     def test_reassigned_review_keeps_exact_new_revision_and_reviewer(self):
         h=self.host
@@ -68,15 +69,17 @@ class ResumeStudy(TestCase):
         with store.database(h.path,write=True) as db:
             row=studies.act(db,h.now,"coordinator",dict(action="resolve",id=self.card["id"],
                             revision=self.card["revision"],reviewers=["auxpow"],reason="Independent check."))
-            self.assertFalse(experiments.current(db,h.now,old))
-            self.assertEqual(experiments.due(db,h.now),{"auxpow"})
+            self.assertNotEqual(row["revision"],old["revision"])
+            self.assertEqual(experiments._route(db,row,experiments._people(db)),("auxpow","review"))
         h.restart()
-        self.assertEqual(self.snapshot("auxpow")["experiments"]["task"]["revision"],row["revision"])
+        self.assertEqual(self.snapshot("auxpow")["revision"],row["revision"])
 
-    def test_reader_eligibility_invalidates_exact_offered_review(self):
+    def test_reader_eligibility_invalidates_exact_review(self):
         h=self.host
         old=self.snapshot()
         with store.database(h.path,write=True) as db:
             db.execute("INSERT INTO org_reading(member_id) VALUES('operations')")
-            self.assertFalse(experiments.current(db,h.now,old))
-            self.assertNotIn("task",agents.packet(db,h.now,"operations")[0].get("experiments",{}))
+            self.assertNotIn("operations",experiments._people(db))
+            with self.assertRaises(PermissionError):
+                studies.act(db,h.now,"operations",dict(action="review",id=old["id"],revision=old["revision"],
+                            receipt=old["receipt"],decision="verify",evidence_ref="reader-check",reason="No authority."))

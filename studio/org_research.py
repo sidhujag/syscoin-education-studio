@@ -44,6 +44,14 @@ def installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_research_tasks'").fetchone()
 
 
+class SubjectRuleError(store.Conflict):
+    """A correctable subject decision, not an obsolete scope version."""
+
+    def __init__(self, message, *, field="subjects"):
+        super().__init__(message)
+        self.field=field
+
+
 def subjects(values):
     if not isinstance(values,list) or not 1<=len(values)<=8:
         raise ValueError("List one to eight required subjects.")
@@ -262,15 +270,18 @@ def _decide(db,now,reviewer,actor,data):
         if not _live(db,row):
             raise store.Conflict("The supporting evidence changed.")
     old=json.loads(row["subjects"])
-    required=old if action=="decline" else subjects(data["subjects"])
+    try:
+        required=old if action=="decline" else subjects(data["subjects"])
+    except ValueError as exc:
+        raise SubjectRuleError(str(exc)) from None
     if action=="confirm" and not _covers(required,old):
-        raise store.Conflict("Removing a subject requires an explicit amendment.")
+        raise SubjectRuleError("Removing a subject requires an explicit amendment.")
     brief,criterion=row["brief"],row["criterion"]
     if action=="amend":
         brief=store.clean(data["brief"],2000,"public brief")
         criterion=store.clean(data["criterion"],300,"success criterion")
         if brief==row["brief"] and criterion==row["criterion"] and not _covers(required,old):
-            raise store.Conflict("Update the public assignment to reflect the narrower scope.")
+            raise SubjectRuleError("Update the public assignment to reflect the narrower scope.",field="criterion")
     rule,approved=_revision_rule(row,reviewer,data,brief,criterion)
     result=_save(db,now,ident,revision+1,action,reviewer,reason,row["title"],brief,criterion,required,rule,approved)
     db.execute("UPDATE org_research_scopes SET revision=?,open=? WHERE id=?",

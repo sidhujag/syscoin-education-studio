@@ -86,7 +86,7 @@ def read(swarm, now, thread, category, before=0):
                 continue
             item = {key: row[key] for key in ("id", "member_id", "created_at")}
             if field == "links":
-                item["links"] = _links(row["body"] or "")
+                item["body"] = row["body"]
             eligible.append(item)
         if field == "work":
             cloud_briefing.update_attachments(db, now, eligible)
@@ -95,6 +95,9 @@ def read(swarm, now, thread, category, before=0):
 
     items = []
     for item in eligible:
+        if field == "links":
+            # Parse only through the first attachment beyond this page.
+            item["links"] = _links(item.pop("body") or "")
         if item.get(field):
             if len(items) == _PAGE:
                 cursor = items[-1]["id"]

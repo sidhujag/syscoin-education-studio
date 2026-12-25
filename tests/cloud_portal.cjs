@@ -775,7 +775,7 @@ for(const width of [320,1180])test("Community read recovery clears stale error w
   await note.fill("Unsent read-only question");await note.focus();await pauseAfterSetup(p);
   failed=true;
   await p.clock.fastForward(23000);await status.waitFor();
-  const notice=await status.textContent();assert.match(notice,/Could not/);
+  const notice=await status.textContent();assert.equal(notice,"No se pudieron actualizar los proyectos. Inténtalo de nuevo.");
   failed=false;
   const response=p.waitForResponse(r=>r.url().endsWith("op=community"));
   await p.clock.fastForward(23000);assert.equal((await response).status(),200);
@@ -1338,6 +1338,68 @@ for(const width of [320,1180])for(const mode of ["wheel","key"])test("Community 
   assert.ok(after.focus&&after.open&&after.top>=0&&after.bottom<=600,JSON.stringify({before,after}));
   assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
 });
+for(const width of [320,568,1180])for(const spanish of [false,true])test("Content53 passive Community read warning localized at "+width+" spanish="+spanish,async t=>{
+ const {p,panel,summary,projects,handlers,reads,posts}=await passiveCommunityRead(t,width,true,spanish?"es-zksys":"general");
+ await p.emulateMedia({forcedColors:"active"});
+ const title=p.locator("#community > summary"),refresh=panel.locator("[data-community-refresh]");
+ assert.equal(await title.textContent(),spanish?"Proyectos comunitarios":"Community projects");
+ assert.equal(await refresh.textContent(),spanish?"Actualizar proyectos":"Refresh projects");
+ await refresh.focus();await p.keyboard.press("Tab");assert.ok(await summary(0).evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const prior=reads.filter(x=>x==="community").length;
+ handlers.community=()=>({status:503,error:"Synthetic unavailable"});await passiveCommunityPulse(p);
+ const status=panel.locator("[data-community-read]");await status.waitFor();assert.equal(await status.getAttribute("role"),"status");
+ await status.evaluate(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important"));
+ const observed=await status.textContent();
+ const read=await status.evaluate(el=>{
+  const range=document.createRange();range.selectNodeContents(el);
+  const rects=()=>[...range.getClientRects()].filter(b=>b.width&&b.height);
+  for(let i=0;i<rects().length;i++){
+   const r=rects()[i],delta=r.top<0?Math.floor(r.top-8):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight+8):0;
+   if(delta)scrollBy({top:delta,behavior:"instant"});
+   const x=rects()[i];
+   if(x.top<-.5||x.bottom>innerHeight+.5||x.left<-.5||x.right>innerWidth+.5||!el.contains(document.elementFromPoint((x.left+x.right)/2,(x.top+x.bottom)/2)))return {text:el.textContent,rect:{top:x.top,bottom:x.bottom,left:x.left,right:x.right}};
+  }
+  return null;
+ });
+ assert.equal(read,null,JSON.stringify(read));assert.ok(await summary(0).evaluate(el=>el===document.activeElement));
+ assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
+ // Passive recovery only: no click or retry activation, no member/form.
+ handlers.community=()=>({owner:false,can_invite:false,now,projects});await passiveCommunityPulse(p);
+ await status.waitFor({state:"detached"});
+ assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(posts,[]);
+ assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+ console.log("CONTENT53_WARNING",JSON.stringify({width,spanish,observed}));
+ assert.equal(observed,spanish?"No se pudieron actualizar los proyectos. Inténtalo de nuevo.":"Could not refresh projects. Try again.");
+});
+
+for(const width of [320,1180])for(const mode of ["locale reset","owner English"])test("Content53 passive Community warning locale control · "+mode+" at "+width,async t=>{
+ let f,projects,owner=mode==="owner English";
+ if(owner){
+   f=await portal(t,{width});const {p,user,handlers,open}=f;user.community=true;
+   projects=[{id:"reading-fixture",label:"Lectura pública",kind:"es-zksys",brief:"Texto de lectura.",start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[]}];
+   handlers.community=()=>({owner:true,can_invite:false,now,projects});
+   await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+   await p.locator("#community-panel [data-project]").waitFor();
+ }else{
+   f=await passiveCommunityRead(t,width,true,"es-zksys");projects=f.projects;
+   assert.equal(await f.p.locator("#community > summary").textContent(),"Proyectos comunitarios");
+   projects[0].kind="general";projects[0].label="Public reading";
+   await passiveCommunityPulse(f.p);
+ }
+ const {p,handlers,reads,posts}=f,panel=p.locator("#community-panel");
+ assert.equal(await p.locator("#community > summary").textContent(),"Community projects");
+ assert.equal(await panel.locator("[data-community-refresh]").textContent(),"Refresh projects");
+ const prior=reads.filter(x=>x==="community").length;
+ handlers.community=()=>({status:503,error:"Synthetic unavailable"});await passiveCommunityPulse(p);
+ const status=panel.locator("[data-community-read]");await status.waitFor();
+ assert.equal(await status.textContent(),"Could not refresh projects. Try again.");
+ handlers.community=()=>({owner,can_invite:false,now,projects});await passiveCommunityPulse(p);
+ await status.waitFor({state:"detached"});
+ assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(posts,[]);
+ assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});
+
+
 for(const width of [320,1180])test("Community passive selection · unrelated update keeps exact reading node at "+width,async t=>{
   const {p,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width);
   const target=summary(5);await target.press("Enter");

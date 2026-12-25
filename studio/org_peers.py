@@ -556,11 +556,11 @@ def _write(scope, principal, data, *, signed=False):
         base = ("action","grant","operation","target","stamp","decision")
         value = data.get("decision")
         _only(data,(*base,"cases" if value=="evaluate" else "reason"))
-        result = methods.decide(Board(scope),_id(data["target"]),_hash(data["stamp"]),value,
+        result = methods.decide(_contribution_board(scope,data["target"]),_id(data["target"]),_hash(data["stamp"]),value,
                                 cases=data.get("cases"),reason=data.get("reason"))
     elif data.get("action")=="task":
         _only(data,("action","grant","operation","target","step","stamp","body"),("member",))
-        result = org_peer_tasks.apply(Board(scope),data)
+        result = org_peer_tasks.apply(Board(scope,opportunities=[_id(data["target"])]),data)
     elif signed and data.get("action")=="withdraw":
         from . import org_field_reports
         _only(data,("action","grant","operation","target"),("reason",))

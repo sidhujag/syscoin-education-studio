@@ -150,6 +150,16 @@
 }
 .ap-panel .ap-search input[type=search]{padding-left:36px;flex:1}
 .ap-panel .ap-search select{max-width:38%;padding-left:8px;font-size:14px}
+/* The native Find category needs room for its label and arrow. Stack only
+   when the actual search width is constrained by the current text size. */
+.ap-panel .ap-search:has(>select[data-find="true"]){container:find-filter/inline-size;flex-wrap:wrap}
+@container app (min-width:361px){
+  @container find-filter (max-width:16.5em){
+    .ap-panel .ap-search>input[type=search]{flex-basis:100%}
+    .ap-panel .ap-search>select[data-find="true"]{max-width:100%}
+    .ap-panel .ap-search>svg{top:max(14px,.7em)}
+  }
+}
 .ap-panel .ap-search input::placeholder{color:var(--ap-note);opacity:1}
 .ap-list{display:grid;margin-top:-7px}
 :is(#participant-home,.ap-panel) .ap-btn.ap-row{
@@ -245,7 +255,10 @@
 .ap-items,.ap-records{margin:0;padding:0 0 0 16px;font-size:14px}
 .ap-plot{display:flex;align-items:stretch;gap:8px;margin-block:8px}
 .ap-range{
-  display:flex;flex-direction:column;justify-content:space-between;max-width:34%;text-align:right;
+  display:flex;flex-direction:column;justify-content:space-between;
+  /* Keep ordinary signed decimals intact at larger text sizes, without
+     letting exceptionally long labels take over the sparkline. */
+  max-width:max(34%,min(50%,10ch));text-align:right;
   font:12px/1.25 var(--mono);color:var(--ap-note);
 }
 .ap-range:has(:only-child){justify-content:center}
@@ -342,6 +355,7 @@
   .ap-content:has(.ap-list){max-width:920px}
   .ap-list{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:24px}
   .ap-panel .ap-search select{max-width:145px}
+  .ap-panel .ap-search select[data-find="true"]{max-width:max(145px,8em)}
 }
 @container app (max-height:500px){
   .ap-top{padding-block:3px}

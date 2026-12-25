@@ -100,16 +100,36 @@ export function storyboardPanel(work,send,ask){
   const fields={project_id:m.project_id,work_id:m.work_id,pin:m.pin,review_id:m.review_id};
   const title="Storyboard · v"+work.version+(m.supersedes?" · replaces Work #"+m.supersedes:"");
   const labels={pending:"Awaiting review",held:"On hold",manager:"Manager reviewed",owner:"Owner reviewed"};
-  const state=node("small","needed",labels[m.review]+" · "+(story.rights||"unknown")+" rights");
+  const display=value=>value.replace(/^./,c=>c.toUpperCase());
+  const rights=story.rights?"Declared rights: "+display(story.rights):"Rights not declared";
+  const state=node("small","needed",labels[m.review]+" · "+rights);
   const list=node("ol"),preview=node("div"),controls=node("div","buttons");
   const notice=node("small");
   notice.setAttribute("role","status");
-  const languages=options("Caption language",m.languages.map(tag=>[tag,tag==="und"?"Original":tag.toUpperCase()]));
+  // Native options are single-line. Keep the language tag compact, and
+  // retain the full distinction in the option group and visible label.
+  const languages=options("Caption language",[]);
+  const original=node("optgroup"),translations=node("optgroup");
+  original.label="Original caption";translations.label="Translated captions";
+  m.languages.forEach((tag,index)=>{
+    const label=tag==="und"?"Unspecified":tag.toUpperCase();
+    const name=index===0&&tag==="und"?"Original · Unspecified":
+      label+" · "+(index===0?"Original":"Translation");
+    const option=new Option(name,tag);
+    option.label=label;
+    option.setAttribute("aria-label",name);
+    (index===0?original:translations).append(option);
+  });
+  languages.append(...[original,translations].filter(group=>group.children.length));
+  const captionLanguage=node("label","caption-language"),captionKind=node("small");
+  captionKind.id="caption-kind-"+m.project_id+"-"+m.work_id;
+  languages.setAttribute("aria-describedby",captionKind.id);
+  captionLanguage.append(captionKind,languages);
   const formats=[["svg","Animated SVG"],["vtt","WebVTT subtitles"],["json","Storyboard JSON"]];
   if(window.VideoEncoder)formats.unshift(["webm","WebM video"]);
   const format=options("Download format",formats);
   const play=node("button","","Preview"),save=node("button","primary","Download");
-  controls.append(languages,play,format,save);
+  controls.append(captionLanguage,play,format,save);
   const heading=node("strong","",title);heading.tabIndex=-1;
   panel.append(heading,state,list);
   for(const [i,source] of sources.entries()){
@@ -119,10 +139,14 @@ export function storyboardPanel(work,send,ask){
   if(story.license_source)panel.append(node("small","","License · source "+story.license_source));
   panel.append(preview,controls,notice);
   function transcript(){
+    captionKind.textContent=languages.selectedIndex<0?"Caption language not specified":
+      languages.selectedIndex===0?"Original caption":"Translated caption";
     preview.replaceChildren();play.textContent="Preview";
     list.replaceChildren(...story.frames.map((frame,i)=>{
       const text=story.subtitles?.[languages.value]?.[i]??frame.caption;
-      const stage=[frame.scene,frame.stage||"draft",frame.source?"["+frame.source+"]":""].join(" ");
+      const stage=["Scene: "+display(frame.scene),
+        frame.stage?"Declared claim stage: "+display(frame.stage):"Claim stage not specified",
+        frame.source?"Source ["+frame.source+"]":""].filter(Boolean).join(" · ");
       const li=node("li");
       li.append(node("small","",stage),node("p","",text));
       return li;

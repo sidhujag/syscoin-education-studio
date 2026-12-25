@@ -248,15 +248,16 @@ class Apps(TestCase):
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
 class AppFollowRanges(TestCase):
-    def qualify(self, fixture, method):
+    def qualify(self, fixture, method, *, workspace=lambda f: f.p):
         from studio import pg_workspace
         from tests.pg_fixture import pg_pool
         f=fixture(method)
         self.addCleanup(f.doCleanups)
         f.setUp()
         pool=self.enterContext(pg_pool())
-        with patch.object(pg_workspace,"_initial_image",return_value=f.p.path.read_bytes()):
-            f.p.path=f.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        p=workspace(f)
+        with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
+            p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
         getattr(f,method)()
 
     def test_uneven_follow_floor_scale(self):
@@ -266,6 +267,18 @@ class AppFollowRanges(TestCase):
     def test_equal_follow_floor_scale(self):
         from tests.test_app_chat import AppChat
         self.qualify(AppChat,"test_updates_equal_floors_share_one_ordered_range")
+
+    def test_app_refresh_stamp_skips_old_installations(self):
+        from tests.test_studio_apps import Apps
+        self.qualify(Apps,"test_refresh_stamps_skip_removed_installations_and_revisions")
+
+    def test_app_refresh_stamp_after_managed_reinstall(self):
+        from tests.test_app_directory import SharedApps
+        self.qualify(SharedApps,"test_reinstall_invalidates_card_pins_updates_and_queued_preferences")
+
+    def test_app_refresh_candidates_keep_exact_form_authority(self):
+        from tests.test_app_forms import Forms
+        self.qualify(Forms,"test_presenter_disable_withdraws_even_after_reenable",workspace=lambda f:f.f.p)
 
     def test_signed_multiple_follow_authority(self):
         from tests.test_studio_apps import Apps

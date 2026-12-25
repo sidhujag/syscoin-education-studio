@@ -16,6 +16,11 @@ def rooms(db):
     return {r[0] for r in db.execute("SELECT id FROM org_closed_chats")} if installed(db) else set()
 
 
+def closed(db, room):
+    """Check one exact room without materializing the Trash archive."""
+    return bool(installed(db) and db.execute("SELECT 1 FROM org_closed_chats WHERE id=?",(room,)).fetchone())
+
+
 def exclude_closed(db, key):
     """Fence an exact selected room without loading every deleted room ID."""
     return (f" AND NOT EXISTS (SELECT 1 FROM org_closed_chats z WHERE z.id={key})"

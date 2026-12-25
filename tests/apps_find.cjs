@@ -957,3 +957,52 @@ for(const width of [320,1180])for(const mode of ["native changes","withdrawn","d
   assert.equal(await panel.getByLabel("Project").count(),0);
   assert.ok(!calls.some(d=>["call","describe","tools"].includes(d.action)));
 });
+
+for(const [width,scale] of [
+  [320,1],[390,1],[568,1],[1180,1],[320,2],[390,2],[480,2],[520,2],[540,2],[568,2],[1180,2]
+])test("Pass36 passive Find · full native category label at "+width+" text="+scale,async t=>{
+ const {p,panel,directory,calls,search}=await mount(t,width,340);
+ await directory();
+ const filter=panel.getByLabel("Filter results");await filter.waitFor();
+ await filter.selectOption("knowledge");
+ await panel.getByText("Type a word or name to search knowledge.",{exact:true}).waitFor();
+ await panel.locator(".ap-search").evaluate((el,scale)=>{
+   const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+   nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ await filter.focus();
+ const info=await filter.evaluate(el=>{
+   const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};};
+   const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");
+   function measure(e,s){
+     const style=getComputedStyle(e);ctx.font=[style.fontStyle,style.fontWeight,style.fontSize,style.fontFamily].join(" ");
+     return ctx.measureText(s).width;
+   }
+   const style=getComputedStyle(el),options=[...el.options].map(o=>({text:o.text,width:measure(el,o.text)}));
+   const input=el.parentElement.querySelector("input"),inputStyle=getComputedStyle(input),icon=el.parentElement.querySelector("svg");
+   const r=el.getBoundingClientRect();
+   return {selected:el.selectedOptions[0].text,value:el.value,font:style.fontSize,select:rect(el),input:rect(input),icon:rect(icon),
+     layout:getComputedStyle(el.parentElement).display,options,
+     available:el.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight),
+     placeholderAvailable:input.clientWidth-parseFloat(inputStyle.paddingLeft)-parseFloat(inputStyle.paddingRight),
+     placeholderWidth:measure(input,input.placeholder),focused:el===document.activeElement,
+     hit:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),visible:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,
+     rootWidth:document.documentElement.scrollWidth};
+ });
+ if(process.env.STUDIO_PASS36_GEOMETRY)console.log("PASS36 FILTER "+JSON.stringify({width,scale,info}));
+ if(process.env.STUDIO_PASS36_CAPTURE&&scale===2)await p.screenshot({path:"/tmp/studio-pass36-find-filter-"+width+"-fixed-text2.png"});
+ assert.equal(info.selected,"Knowledge");assert.equal(info.value,"knowledge");
+ // Native selects expose their selected text through the control, rather
+ // than DOM Range geometry. Measure the actual font and reserve a full
+ // indicator-width for the browser's drop-down arrow.
+ assert.ok(info.options.every(o=>o.width+20<=info.available),JSON.stringify(info));
+ assert.ok(info.focused&&info.hit&&info.visible&&info.select.h>=44&&info.rootWidth===width);
+ assert.ok(info.icon.y>=info.input.y&&info.icon.y+info.icon.h<=info.input.y+info.input.h,"Search icon remains within the search field");
+ // Native typeahead selects Lessons without relying on platform-specific arrow navigation.
+ await p.keyboard.press("l");
+ await panel.getByText("Type a word or name to search lessons.",{exact:true}).waitFor();
+ assert.equal(await filter.inputValue(),"lessons");
+ assert.ok(await filter.evaluate(el=>el===document.activeElement));
+ assert.equal(await search.inputValue(),"");
+ assert.ok(calls.every(c=>c.action==="catalog"),"Only existing synthetic catalog reads; never an operation or contact action");
+});

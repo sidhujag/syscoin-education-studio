@@ -1782,11 +1782,18 @@ for(const width of [320,390,1320])test("Nested evidence labels stay readable at 
   if(width===1320)assert.equal((await records.nth(0).boundingBox()).y,(await records.nth(1).boundingBox()).y);
   await check(p,"label-width-"+width);
   const sizes=await records.locator("dt").filter({hasText:"Independent"}).evaluateAll(labels=>labels.map(label=>{
+    const value=label.nextElementSibling,grid=label.parentElement,style=getComputedStyle(grid);
+    const available=grid.getBoundingClientRect().width-
+      ["paddingLeft","paddingRight","borderLeftWidth","borderRightWidth"].reduce((sum,key)=>sum+parseFloat(style[key]),0);
+    const stacked=available<=20*parseFloat(style.fontSize);
     const r=document.createRange();r.selectNodeContents(label);
-    return [r.getClientRects().length,r.getBoundingClientRect().right<=label.nextElementSibling.getBoundingClientRect().left,
-      label.nextElementSibling.innerText];
+    const text=r.getBoundingClientRect(),a=label.getBoundingClientRect(),b=value.getBoundingClientRect();
+    const aligned=stacked?Math.abs(a.left-b.left)<=1&&b.top>=a.bottom-1:
+      text.right<=b.left+1&&Math.abs(a.top-b.top)<=1;
+    return {label:label.innerText,words:r.getClientRects().length,value:value.innerText,stacked,aligned,
+      fits:[grid,label,value].every(el=>el.scrollWidth<=el.clientWidth+1)};
   }));
-  assert.deepEqual(sizes,[[1,true,"No"],[1,true,"No"]]);
+  assert.deepEqual(sizes,[0,1].map(()=>({label:"Independent",words:1,value:"No",stacked:width!==390,aligned:true,fits:true})));
 });
 
 test("Blank keys keep their original JSON and use row numbers without empty Key fields",async t=>{

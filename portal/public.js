@@ -355,16 +355,20 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     text("project-current",a?[a.handle,a.state,a.provider+":"+a.account_id,a.subreddit&&"r/"+a.subreddit,
       "Operator "+name(a.member_id),"Custodian "+a.custodian].filter(Boolean).join(" · "):"No project account connected.");
     text("project-next","Independent agents manage their project accounts. Existing Studio receipts and connection withdrawal remain available.");
-    const counts=a?.outcomes;
+    const counts=a?.outcomes,measures=$("project-measures");
     $("project-totals").hidden=!counts;
     if(counts){
       const ceiling=(counts.fee_ceiling/1e6).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
-      $("project-measures").replaceChildren(
-        node("p","",count(counts.accepted,"accepted post")+" · "+count(counts.corrections,"correction")+" · "+counts.uncertain+" unconfirmed"),
-        node("p","",count(counts.questions,"question")+" · "+counts.repeated_text+" repeated · "+
-          count(counts.answered,"checked answer")+" · "+count(counts.requester_confirmed,"requester confirmation")),
-        node("p","",count(counts.operations,"operation")+" · $"+ceiling+" total ceiling. Actual charges unconfirmed."));
-    }
+      const lines=[
+        count(counts.accepted,"accepted post")+" · "+count(counts.corrections,"correction")+" · "+counts.uncertain+" unconfirmed",
+        count(counts.questions,"question")+" · "+counts.repeated_text+" repeated · "+
+          count(counts.answered,"checked answer")+" · "+count(counts.requester_confirmed,"requester confirmation"),
+        count(counts.operations,"operation")+" · $"+ceiling+" total ceiling. Actual charges unconfirmed."];
+      // Keep unchanged historical totals attached during ordinary reads.
+      const rows=[...measures.children];
+      if(rows.length!==lines.length||rows.some(row=>row.tagName!=="P"))measures.replaceChildren(...lines.map(line=>node("p","",line)));
+      else lines.forEach((line,i)=>{if(rows[i].textContent!==line)rows[i].textContent=line;});
+    }else if(measures.childNodes.length)measures.replaceChildren();
     receipts();lock();
   }
   selector.onchange=()=>{

@@ -99,6 +99,28 @@ class Briefing(TestCase):
         self.assertEqual(self.client.get(url+"project:1").status_code,409)
         self.assertNotIn("Missing example",self.client.get(url+"project:1").text)
 
+    def test_owner_cleanup_exposes_only_generic_archive_and_trash(self):
+        self.login()
+        now=int(time.time())
+        with org_store.database(self.service.swarm.db_path,write=True) as db:
+            room=org_chat.change(db,now,dict(action="create_group",members=["coordinator",self.marketing],
+                                title="Inbox readiness"),actor=self.engineering)["group_id"]
+            body="Ask each report if they want an individual inbox."
+            message=org_chat.post(db,now,dict(group_id=room,revision=1,body=body),
+                                 actor=self.engineering,opening=True)["event_id"]
+        before=self.client.get(web.API+"conversation&member=group:"+str(room)).json()
+        page=self.client.get(web.API+"cleanup")
+        self.assertEqual(page.status_code,200,page.text)
+        self.assertFalse({"items","reminders","digest"}&page.json().keys())
+        self.assertNotIn(body,page.text)
+        result=self.client.post(web.API+"cleanup",json=dict(digest="old",selected=["group:"+str(room)]))
+        self.assertEqual(result.status_code,400,result.text)
+        after=self.cold(self.client).get(web.API+"conversation&member=group:"+str(room)).json()
+        self.assertEqual(before,after)
+        with org_store.database(self.service.swarm.db_path) as db:
+            self.assertEqual(db.execute("SELECT thread FROM org_chat_log WHERE event_id=?",(message,)).fetchone()[0],
+                             "group:"+str(room))
+
     def test_quiet_selection_replays_and_the_next_post_reopens_the_group(self):
         self.login()
         now=int(time.time())

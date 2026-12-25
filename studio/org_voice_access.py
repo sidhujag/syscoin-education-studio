@@ -249,7 +249,7 @@ def current(db, call, deployment):
     if pin:
         return call["deployment"] == deployment and pin == _grant(
             db, call["actor"], deployment, meeting=call["channel"] == "Meet")
-    return call["actor"] not in org_arrival_mail.external(db)
+    return call["actor"] not in org_arrival_mail.external(db,[call["actor"]])
 
 
 def connected(db, ticket, deployment):

@@ -172,7 +172,7 @@ def _snapshot(db, batch, now, reorganize, *, bounded=False):
                               depth=len(paths[actor])-1, reports=0 if formation or reorganize else reports[actor]))
     applications.sort(key=lambda r:r["application"])
     from . import org_arrival_mail
-    outside = org_arrival_mail.external(db)
+    outside = org_arrival_mail.external(db,members.values())
     text_only = [key for key, row in arrivals.items() if not row["sponsor"]]
     text_only.extend(key for key, member in members.items() if member in outside)
     # A fresh formation keeps only the founder's position from the old chart.

@@ -17929,6 +17929,93 @@ async function libraryDesk(t,width,previews=false){
   const row=p.locator("#knowledge-list .kb-entry").filter({has:p.locator('[data-item="method:2"]')});
   return {...desk,row,item,terms,config};
 }
+
+for(const [width,height,scale,forced,scheme] of [
+  [320,340,1,"none","dark"],[568,320,1,"none","dark"],[1180,340,1,"none","dark"],
+  [320,220,2,"none","dark"],[568,220,2,"none","dark"],[1180,340,2,"none","dark"],
+  [320,340,2,"active","light"],[568,320,2,"active","light"],[1180,340,2,"active","light"],
+  [320,220,2,"active","dark"],[568,220,2,"active","dark"],[1180,340,2,"active","dark"]
+])test("Pass46 passive empty Library search retains visible native focus at "+width+"x"+height+" text="+scale+" "+forced+" "+scheme,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  await p.emulateMedia({forcedColors:forced,colorScheme:scheme,reducedMotion:"reduce"});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  handlers.knowledge=(_a,_b,_c,q)=>{
+    assert.ok(!q.get("search")&&!q.has("item")&&!q.has("before")&&!q.get("kind"));
+    return {items:[],before:"",total:0,disputed:0};
+  };
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),search=box.locator("#knowledge-search"),label=box.locator(".kb-query label"),close=box.locator("#knowledge-close");
+  await box.locator("#knowledge-status").getByText("Nothing shared here yet.",{exact:true}).waitFor();
+  if(scale===2)await box.evaluate(el=>{
+    const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+  });
+  const visual=()=>search.evaluate(input=>{
+    const label=input.parentElement;
+    const rgb=value=>Array.from(value.matchAll(/[0-9.]+/g),m=>Number(m[0]));
+    let background=[0,0,0];
+    for(let n=label;n;n=n.parentElement){
+      const color=rgb(getComputedStyle(n).backgroundColor);
+      if(color.length>=3&&(color.length===3||color[3]===1)){background=color.slice(0,3);break;}
+    }
+    const light=v=>v.map(c=>{c/=255;return c<=.04045?c/12.92:Math.pow((c+.055)/1.055,2.4);})
+      .reduce((a,c,i)=>a+c*[.2126,.7152,.0722][i],0);
+    const contrast=(a,b)=>{
+      if(a.length===4)a=a.slice(0,3).map((v,i)=>v*a[3]+b[i]*(1-a[3]));
+      return (Math.max(light(a),light(b))+.05)/(Math.min(light(a),light(b))+.05);
+    };
+    const style=el=>{
+      const s=getComputedStyle(el),r=el.getBoundingClientRect();
+      return {border:s.borderTopColor,borderWidth:s.borderTopWidth,outline:s.outlineColor,outlineStyle:s.outlineStyle,
+        outlineWidth:s.outlineWidth,outlineOffset:s.outlineOffset,outlineContrast:contrast(rgb(s.outlineColor),background),
+        width:r.width,height:r.height,bounds:r.toJSON()};
+    };
+    const r=input.getBoundingClientRect();
+    return {focus:input===document.activeElement,focusVisible:input.matches(":focus-visible"),label:style(label),input:style(input),
+      hit:input.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),
+      within:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight};
+  });
+  await close.focus();
+  const idle=await visual();
+  const shot=async phase=>{
+    if(process.env.STUDIO_TEST_SHOTS&&forced==="active"&&width===320)
+      await label.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,scheme+"-"+phase+".png")});
+  };
+  await shot("idle");
+  // Real sequential focus, not a programmatic style class or an input event.
+  await p.keyboard.press("Tab");
+  const focused=await visual();
+  await shot("focused");
+  assert.ok(focused.focus&&focused.focusVisible&&focused.hit&&focused.within,JSON.stringify(focused));
+  for(const name of ["label","input"]){
+    assert.equal(focused[name].width,idle[name].width);
+    assert.equal(focused[name].height,idle[name].height);
+  }
+  if(forced==="active"){
+    assert.equal(idle.label.outlineStyle,"none");
+    assert.equal(focused.label.outlineStyle,"solid",JSON.stringify({idle,focused}));
+    assert.ok(parseFloat(focused.label.outlineWidth)>=2&&parseFloat(focused.label.outlineOffset)<=0&&
+      focused.label.outlineContrast>=3,JSON.stringify({idle,focused}));
+    assert.equal(focused.label.border,idle.label.border);
+  }else{
+    assert.equal(focused.label.outlineStyle,idle.label.outlineStyle);
+    assert.notEqual(focused.label.border,idle.label.border);
+    await close.focus();await search.click(); // Only local pointer focus; never enter a query.
+    const pointer=await visual();
+    assert.ok(pointer.focus&&pointer.hit);
+    assert.equal(pointer.label.border,focused.label.border);
+    assert.equal(pointer.label.outlineStyle,idle.label.outlineStyle);
+    assert.equal(pointer.label.width,idle.label.width);
+    assert.equal(pointer.label.height,idle.label.height);
+  }
+  assert.equal(await box.locator("#knowledge-status").textContent(),"Nothing shared here yet.");
+  assert.equal(await box.locator(".kb-entry").count(),0);
+  assert.equal(reads.filter(op=>op==="knowledge").length,1);
+  assert.deepEqual(posts,[]);
+});
 for(const width of [320,1180])test("Knowledge · category empty state describes only the selected type at "+width,async t=>{
   const {p,posts,handlers,item}=await libraryDesk(t,width),reads=[];
   const guide={...item,key:"starter:0123456789abcdef01234567",kind:"guide",title:"Starter guide",
@@ -19288,6 +19375,101 @@ for(const type of ["guide","note"])for(const [width,height] of [[568,280],[1180,
   await p.locator("#knowledge-back").press("Enter");await card.waitFor();
   await p.locator("#knowledge-close").press("Enter");await box.waitFor({state:"hidden"});
   assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,2);
+});
+
+async function passiveKnowledgeFilters(t,width,height,scale){
+  const client=await portal(t,{width}),{p,open,handlers,user}=client;
+  await p.setViewportSize({width,height});Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const guide={key:"starter:"+"e".repeat(24),kind:"guide",title:"Reading educational references",byline:"Starter library",timestamp:now-120,
+    summary:"Introductory public reading notes.",scope:"Public guide",status:"reference",version:"2026-12",body:"Read the educational notes.",checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  handlers.knowledge=()=>({items:[guide],before:"",total:123,disputed:15});
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),strip=box.locator("#knowledge-filters"),results=box.locator("#knowledge-results");
+  await box.locator("[data-item]").waitFor();
+  if(scale===2)await box.evaluate(root=>{
+    const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
+  });
+  await strip.evaluate(el=>el.scrollLeft=0);
+  const filter=kind=>strip.locator('[data-kind="'+kind+'"]');
+  return {...client,box,strip,results,filter};
+}
+async function filterPosition(control){
+  return control.evaluate(el=>{
+    const list=el.closest("#knowledge-filters"),r=el.getBoundingClientRect(),b=list.getBoundingClientRect(),left=b.left+list.clientLeft,right=left+list.clientWidth;
+    return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),left:r.left,right:r.right,clipLeft:left,clipRight:right,scroll:list.scrollLeft,
+      max:list.scrollWidth-list.clientWidth,visible:r.left>=left-.5&&r.right<=right+.5&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),
+      resultScroll:document.getElementById("knowledge-results").scrollTop,y:scrollY};
+  });
+}
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],[320,240,2]])test("Knowledge filter keyboard · genuine Tab reveals the whole focused label at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,box,strip,filter,reads,posts,scripts}=await passiveKnowledgeFilters(t,width,height,scale);
+  const notes=filter("note"),guides=filter("guide");
+  const before=await filterPosition(guides);
+  if(width===320&&scale===2)assert.ok(before.right>before.clipRight&&before.scroll===0,JSON.stringify(before));
+  await notes.focus();const note=await filterPosition(notes);assert.ok(note.focus&&note.visible&&note.scroll===before.scroll,JSON.stringify(note));
+  await p.keyboard.press("Tab");
+  const after=await filterPosition(guides);
+  assert.ok(after.focus&&after.keyboard&&after.visible,JSON.stringify({before,note,after}));
+  assert.equal(after.resultScroll,note.resultScroll);assert.equal(after.y,note.y);
+  if(before.right>before.clipRight)assert.ok(after.scroll>before.scroll,JSON.stringify({before,after}));
+  else assert.equal(after.scroll,before.scroll);
+  assert.equal(await filter("").getAttribute("aria-pressed"),"true");assert.equal(await guides.getAttribute("aria-pressed"),"false");
+  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
+});
+test("Knowledge filter keyboard · deliberate horizontal wheel stays put until new focus at 320 text=2",async t=>{
+  const {p,box,strip,filter,reads,posts,scripts}=await passiveKnowledgeFilters(t,320,340,2);
+  const notes=filter("note"),guides=filter("guide"),all=filter("");
+  await notes.focus();await p.keyboard.press("Tab");
+  const prior=await filterPosition(guides);assert.ok(prior.focus&&prior.keyboard&&prior.visible&&prior.scroll===prior.max&&prior.max>0,JSON.stringify(prior));
+  const point=await strip.boundingBox();await p.mouse.move(point.x+point.width/2,point.y+point.height/2);
+  await strip.evaluate(el=>{window.filterWheel=null;el.addEventListener("wheel",e=>{window.filterWheel={trusted:e.isTrusted,delta:e.deltaX};},{once:true,capture:true,passive:true});});
+  // Trusted no-motion scroll at the boundary is not a new focus choice.
+  await p.mouse.wheel(90,0);await p.waitForFunction(()=>window.filterWheel!==null);
+  assert.deepEqual(await p.evaluate(()=>window.filterWheel),{trusted:true,delta:90});
+  // Dispatch acknowledgement precedes native compositor scrolling. Hold the
+  // actual boundary through a quiet interval before a separate gesture,
+  // including platforms where a boundary wheel has no scrollend event.
+  const settleBoundary=async expected=>{
+    for(let frame=0;frame<5;frame++){
+      await p.waitForTimeout(60);
+      assert.equal(await strip.evaluate(el=>el.scrollLeft),expected);
+    }
+  };
+  await settleBoundary(prior.scroll);
+  const boundary=await filterPosition(guides);
+  assert.deepEqual(boundary,prior);
+  // The mobile-width fixture has native touch enabled. Use a separate real
+  // horizontal pan rather than reversing a compositor-latched wheel stream.
+  // Start on the actual strip and end inside it; the browser owns all motion.
+  await strip.evaluate(el=>{window.filterTouch=[];el.addEventListener("touchmove",e=>window.filterTouch.push(e.isTrusted),{capture:true,passive:true});});
+  const touch=await p.context().newCDPSession(p),startX=point.x+18,y=point.y+point.height/2;
+  const travel=Math.min(point.width-36,prior.max+70);
+  assert.ok(travel>prior.max,JSON.stringify({point,prior}));
+  await touch.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:startX,y}]});
+  for(let i=1;i<=7;i++){
+    await touch.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:startX+travel*i/7,y}]});
+    await p.waitForTimeout(55);
+  }
+  await touch.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  await touch.detach();
+  assert.ok(await p.evaluate(()=>window.filterTouch.length>0&&window.filterTouch.every(Boolean)));
+  await p.waitForFunction(previous=>document.getElementById("knowledge-filters").scrollLeft<previous,prior.scroll);
+  await p.waitForFunction(()=>document.getElementById("knowledge-filters").scrollLeft===0);
+  await settleBoundary(0);
+  const deliberate=await filterPosition(guides);assert.ok(deliberate.focus&&!deliberate.visible&&deliberate.scroll===0,JSON.stringify(deliberate));
+  await guides.evaluate(el=>el.focus({preventScroll:true}));
+  await p.clock.fastForward(5200);
+  const held=await filterPosition(guides);assert.ok(held.focus&&!held.visible&&held.scroll===deliberate.scroll,JSON.stringify(held));
+  assert.equal(held.resultScroll,prior.resultScroll);assert.equal(held.y,prior.y);
+  // New keyboard focus, unlike same-focus scrolling, owns a reveal again.
+  await p.keyboard.press("Shift+Tab");const note=await filterPosition(notes);assert.ok(note.focus&&note.visible&&note.scroll===0,JSON.stringify(note));
+  await p.keyboard.press("Tab");const again=await filterPosition(guides);assert.ok(again.focus&&again.visible&&again.scroll===prior.scroll,JSON.stringify(again));
+  for(let i=0;i<4;i++)await p.keyboard.press("Shift+Tab");
+  const first=await filterPosition(all);assert.ok(first.focus&&first.visible&&first.scroll===0,JSON.stringify(first));
+  assert.equal(await all.getAttribute("aria-pressed"),"true");assert.equal(await guides.getAttribute("aria-pressed"),"false");
+  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
 });
 
 for(const [width,height] of [[320,340],[390,370]])test("Knowledge · short viewport keeps the focused Close button visible at "+width,async t=>{
@@ -24521,6 +24703,16 @@ for(const width of [320,1180])for(const mode of ["Control+Home","Control+End","H
  handlers.media=body=>{if(body.part===-1)return {data:data.preview};started.resolve();return hold.promise;};
  const feed=p.locator("#messages"),fromTop=["Control+End","End","boundary Control+Home"].includes(mode);
  await preview.focus();if(fromTop)await feed.evaluate(el=>el.scrollTop=0);
+ // Determine how this browser/platform's modified native key actually
+ // scrolls before any pending read owns the viewer. Do not hardcode OS.
+ let nativeMoves;
+ if(["Control+Home","Control+End","Meta+Home"].includes(mode)){
+  await feed.evaluate((el,top)=>el.scrollTop=top?0:el.scrollHeight,fromTop);
+  const initial=await feed.evaluate(el=>el.scrollTop);
+  await p.keyboard.press(mode);await p.waitForTimeout(350);
+  nativeMoves=Math.abs(await feed.evaluate(el=>el.scrollTop)-initial)>1;
+  await feed.evaluate((el,top)=>el.scrollTop=top?0:el.scrollHeight,fromTop);
+ }
  // Focus may already be intentionally offscreen; this is a deliberate
  // activation before the later navigation or boundary gesture.
  await p.keyboard.press("Enter");await started.promise;
@@ -24542,14 +24734,14 @@ for(const width of [320,1180])for(const mode of ["Control+Home","Control+End","H
  if(mode.includes("Control"))assert.equal(key.ctrl,true);
  if(mode==="Meta+Home")assert.equal(key.meta,true);
  if(mode.endsWith("Home")||mode.endsWith("End"))assert.equal(key.key,mode.endsWith("Home")?"Home":"End");
- const shouldMove=["Control+Home","Control+End","Home","End"].includes(mode);
+ const shouldMove=["Home","End"].includes(mode)||nativeMoves===true;
  if(shouldMove)await p.waitForFunction(({fromTop,maximum})=>fromTop?document.getElementById("messages").scrollTop>=maximum-1:document.getElementById("messages").scrollTop<=1,{fromTop,maximum});
  // The browser may animate native keyboard scrolling; allow it to settle
  // rather than treating its intermediate compositor position as final.
  await p.waitForTimeout(250);
  const after=await feed.evaluate(el=>el.scrollTop),moved=Math.abs(after-before)>1;
  if(shouldMove)assert.ok(moved&&Math.abs(after-before)>100,JSON.stringify({mode,before,after,maximum}));
- if(mode.startsWith("boundary"))assert.ok(!moved,JSON.stringify({mode,before,after,maximum}));
+ if(mode.startsWith("boundary")||nativeMoves===false)assert.ok(!moved,JSON.stringify({mode,before,after,maximum,nativeMoves}));
  assert.ok(await preview.evaluate(el=>el===document.activeElement));
  const read=p.waitForResponse(r=>r.url().includes("op=media")&&r.request().postDataJSON().part===0);
  hold.resolve({data:data.original});await read;await p.waitForFunction(()=>!document.querySelector("#messages .preview").hasAttribute("aria-disabled"));
@@ -24632,97 +24824,30 @@ for(const width of [320,1180])test("Team hierarchy · direct long assignment rem
  assert.match(await task.innerText(),/研究方法の検証/);assert.deepEqual(posts,[]);
 });
 
-async function passiveKnowledgeFilters(t,width,height,scale){
-  const client=await portal(t,{width}),{p,open,handlers,user}=client;
-  await p.setViewportSize({width,height});Object.assign(user,{conversations:true,briefing:true});
-  handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
-  const guide={key:"starter:"+"e".repeat(24),kind:"guide",title:"Reading educational references",byline:"Starter library",timestamp:now-120,
-    summary:"Introductory public reading notes.",scope:"Public guide",status:"reference",version:"2026-12",body:"Read the educational notes.",checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
-  handlers.knowledge=()=>({items:[guide],before:"",total:123,disputed:15});
-  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
-  const box=p.locator("#knowledge"),strip=box.locator("#knowledge-filters"),results=box.locator("#knowledge-results");
-  await box.locator("[data-item]").waitFor();
-  if(scale===2)await box.evaluate(root=>{
-    const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
-    for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
-  });
-  await strip.evaluate(el=>el.scrollLeft=0);
-  const filter=kind=>strip.locator('[data-kind="'+kind+'"]');
-  return {...client,box,strip,results,filter};
-}
-async function filterPosition(control){
-  return control.evaluate(el=>{
-    const list=el.closest("#knowledge-filters"),r=el.getBoundingClientRect(),b=list.getBoundingClientRect(),left=b.left+list.clientLeft,right=left+list.clientWidth;
-    return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),left:r.left,right:r.right,clipLeft:left,clipRight:right,scroll:list.scrollLeft,
-      max:list.scrollWidth-list.clientWidth,visible:r.left>=left-.5&&r.right<=right+.5&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),
-      resultScroll:document.getElementById("knowledge-results").scrollTop,y:scrollY};
-  });
-}
-for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],[320,240,2]])test("Knowledge filter keyboard · genuine Tab reveals the whole focused label at "+width+"x"+height+" text="+scale,async t=>{
-  const {p,box,strip,filter,reads,posts,scripts}=await passiveKnowledgeFilters(t,width,height,scale);
-  const notes=filter("note"),guides=filter("guide");
-  const before=await filterPosition(guides);
-  if(width===320&&scale===2)assert.ok(before.right>before.clipRight&&before.scroll===0,JSON.stringify(before));
-  await notes.focus();const note=await filterPosition(notes);assert.ok(note.focus&&note.visible&&note.scroll===before.scroll,JSON.stringify(note));
-  await p.keyboard.press("Tab");
-  const after=await filterPosition(guides);
-  assert.ok(after.focus&&after.keyboard&&after.visible,JSON.stringify({before,note,after}));
-  assert.equal(after.resultScroll,note.resultScroll);assert.equal(after.y,note.y);
-  if(before.right>before.clipRight)assert.ok(after.scroll>before.scroll,JSON.stringify({before,after}));
-  else assert.equal(after.scroll,before.scroll);
-  assert.equal(await filter("").getAttribute("aria-pressed"),"true");assert.equal(await guides.getAttribute("aria-pressed"),"false");
-  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
-});
-test("Knowledge filter keyboard · deliberate horizontal wheel stays put until new focus at 320 text=2",async t=>{
-  const {p,box,strip,filter,reads,posts,scripts}=await passiveKnowledgeFilters(t,320,340,2);
-  const notes=filter("note"),guides=filter("guide"),all=filter("");
-  await notes.focus();await p.keyboard.press("Tab");
-  const prior=await filterPosition(guides);assert.ok(prior.focus&&prior.keyboard&&prior.visible&&prior.scroll===prior.max&&prior.max>0,JSON.stringify(prior));
-  const point=await strip.boundingBox();await p.mouse.move(point.x+point.width/2,point.y+point.height/2);
-  await strip.evaluate(el=>{window.filterWheel=null;el.addEventListener("wheel",e=>{window.filterWheel={trusted:e.isTrusted,delta:e.deltaX};},{once:true,capture:true,passive:true});});
-  // Trusted no-motion scroll at the boundary is not a new focus choice.
-  await p.mouse.wheel(90,0);await p.waitForFunction(()=>window.filterWheel!==null);
-  assert.deepEqual(await p.evaluate(()=>window.filterWheel),{trusted:true,delta:90});
-  // Dispatch acknowledgement precedes native compositor scrolling. Hold the
-  // actual boundary through a quiet interval before a separate gesture,
-  // including platforms where a boundary wheel has no scrollend event.
-  const settleBoundary=async expected=>{
-    for(let frame=0;frame<5;frame++){
-      await p.waitForTimeout(60);
-      assert.equal(await strip.evaluate(el=>el.scrollLeft),expected);
-    }
-  };
-  await settleBoundary(prior.scroll);
-  const boundary=await filterPosition(guides);
-  assert.deepEqual(boundary,prior);
-  // The mobile-width fixture has native touch enabled. Use a separate real
-  // horizontal pan rather than reversing a compositor-latched wheel stream.
-  // Start on the actual strip and end inside it; the browser owns all motion.
-  await strip.evaluate(el=>{window.filterTouch=[];el.addEventListener("touchmove",e=>window.filterTouch.push(e.isTrusted),{capture:true,passive:true});});
-  const touch=await p.context().newCDPSession(p),startX=point.x+18,y=point.y+point.height/2;
-  const travel=Math.min(point.width-36,prior.max+70);
-  assert.ok(travel>prior.max,JSON.stringify({point,prior}));
-  await touch.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:startX,y}]});
-  for(let i=1;i<=7;i++){
-    await touch.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:startX+travel*i/7,y}]});
-    await p.waitForTimeout(55);
-  }
-  await touch.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
-  await touch.detach();
-  assert.ok(await p.evaluate(()=>window.filterTouch.length>0&&window.filterTouch.every(Boolean)));
-  await p.waitForFunction(previous=>document.getElementById("knowledge-filters").scrollLeft<previous,prior.scroll);
-  await p.waitForFunction(()=>document.getElementById("knowledge-filters").scrollLeft===0);
-  await settleBoundary(0);
-  const deliberate=await filterPosition(guides);assert.ok(deliberate.focus&&!deliberate.visible&&deliberate.scroll===0,JSON.stringify(deliberate));
-  await guides.evaluate(el=>el.focus({preventScroll:true}));
-  await p.clock.fastForward(5200);
-  const held=await filterPosition(guides);assert.ok(held.focus&&!held.visible&&held.scroll===deliberate.scroll,JSON.stringify(held));
-  assert.equal(held.resultScroll,prior.resultScroll);assert.equal(held.y,prior.y);
-  // New keyboard focus, unlike same-focus scrolling, owns a reveal again.
-  await p.keyboard.press("Shift+Tab");const note=await filterPosition(notes);assert.ok(note.focus&&note.visible&&note.scroll===0,JSON.stringify(note));
-  await p.keyboard.press("Tab");const again=await filterPosition(guides);assert.ok(again.focus&&again.visible&&again.scroll===prior.scroll,JSON.stringify(again));
-  for(let i=0;i<4;i++)await p.keyboard.press("Shift+Tab");
-  const first=await filterPosition(all);assert.ok(first.focus&&first.visible&&first.scroll===0,JSON.stringify(first));
-  assert.equal(await all.getAttribute("aria-pressed"),"true");assert.equal(await guides.getAttribute("aria-pressed"),"false");
-  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
+for(const width of [320,1180])test("Photo pending reader · boundary key after unrelated scroll at "+width,async t=>{
+ const {p,preview,photo,handlers,data,posts}=await privatePhotoFixture(t,width,340,true);
+ const started=Promise.withResolvers(),hold=Promise.withResolvers();t.after(()=>hold.resolve({data:data.original}));
+ handlers.media=body=>{if(body.part===-1)return {data:data.preview};started.resolve();return hold.promise;};
+ const feed=p.locator("#messages");await preview.focus();await feed.evaluate(el=>el.scrollTop=0);
+ // Register before the pending reader. An unrelated render may position the
+ // scrollport before the browser delivers its scroll event or key default.
+ await p.evaluate(()=>document.addEventListener("keydown",e=>{
+   if(!e.isTrusted||e.key!=="End"||!e.ctrlKey)return;
+   const el=document.getElementById("messages");el.scrollTop=el.scrollHeight;
+   window.boundaryBefore=el.scrollTop;
+ },{capture:true,passive:true}));
+ await p.keyboard.press("Enter");await started.promise;
+ assert.equal(await feed.evaluate(el=>el.scrollTop),0);
+ assert.ok(await preview.evaluate(e=>e===document.activeElement));
+ await p.keyboard.press("Control+End");
+ await p.waitForFunction(()=>window.boundaryBefore>100);
+ await p.waitForTimeout(250);
+ const at=await feed.evaluate(el=>el.scrollTop),maximum=await feed.evaluate(el=>el.scrollHeight-el.clientHeight);
+ assert.equal(at,await p.evaluate(()=>window.boundaryBefore));assert.ok(at>=maximum-1);
+ const read=p.waitForResponse(r=>r.url().includes("op=media")&&r.request().postDataJSON().part===0);
+ hold.resolve({data:data.original});await read;await p.waitForFunction(()=>!document.querySelector("#messages .preview").hasAttribute("aria-disabled"));
+ assert.equal(await p.locator("#photo-view").evaluate(e=>e.open),true,"boundary key did not move this reader");
+ await photo.waitFor();await p.keyboard.press("Escape");await photo.waitFor({state:"hidden"});
+ assert.ok(await preview.evaluate(e=>e===document.activeElement));
+ assert.equal(posts.filter(r=>r.op==="media"&&r.body.part===0).length,1);
 });

@@ -17688,3 +17688,35 @@ for(const width of [320,1180])for(const mode of ["passive","return","same","move
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen"])test("Team task identity · same task after earlier members retire "+mode+" at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width);
+  const roster=handlers.snapshot().members;
+  for(let i=0;i<8;i++)roster.push({id:"before-"+i,name:"Earlier member "+i,role:"Contributor",sector:"engineering",manager_id:"eng"});
+  roster.push({id:"target",name:"Current specialist",role:"Contributor",sector:"engineering",manager_id:"eng",
+    assignment:{key:"peer:31",title:"Check the wallet upgrade",active:true,at:now-55}});
+  for(let i=0;i<20;i++)roster.push({id:"after-"+i,name:"Later member "+i,role:"Contributor",sector:"engineering",manager_id:"eng"});
+  await p.setViewportSize({width,height:340});await open();await p.click("#team-people");await pauseAfterSetup(p);
+  const person=p.locator('#people [data-member="target"]'),task=person.locator("xpath=following-sibling::button");
+  await person.focus();await p.keyboard.press("Tab");
+  await task.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  const bounds=el=>{const r=el.getBoundingClientRect();return {active:el===document.activeElement,visible:el.matches(":focus-visible"),top:r.top,bottom:r.bottom,y:scrollY,
+    hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};};
+  const before=await task.evaluate(bounds);
+  assert.ok(before.active&&before.visible&&before.top>=0&&before.bottom<=340&&before.hit,JSON.stringify(before));
+  let deliberate;
+  if(mode!=="visible"){
+    await task.evaluate((el,mode)=>scrollBy({top:el.getBoundingClientRect().bottom+(mode==="clipped"?-6:40),behavior:"instant"}),mode);
+    deliberate=await task.evaluate(bounds);
+    assert.ok(deliberate.active&&deliberate.visible&&deliberate.top<0&&(mode==="clipped"?deliberate.bottom>0:deliberate.bottom<=0),JSON.stringify(deliberate));
+  }
+  const old=await task.elementHandle(),privateReads=reads.filter(op=>["worklog","messages","conversation"].includes(op)).length;
+  for(let i=0;i<6;i++)roster.splice(roster.findIndex(r=>r.id==="before-"+i),1);
+  await p.clock.fastForward(5200);await p.waitForFunction(el=>!el.isConnected,old);
+  const after=await task.evaluate(bounds);
+  assert.equal(reads.filter(op=>["worklog","messages","conversation"].includes(op)).length,privateReads);
+  assert.deepEqual(posts,[]);
+  assert.ok(after.active&&after.visible,JSON.stringify({before,deliberate,after}));
+  if(deliberate)assert.ok(after.bottom<=0&&Math.abs(after.y-deliberate.y)<=1,JSON.stringify({deliberate,after}));
+  else assert.ok(after.top>=0&&after.bottom<=340&&after.hit,JSON.stringify({before,after}));
+});

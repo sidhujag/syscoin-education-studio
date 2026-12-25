@@ -849,9 +849,9 @@ function restoreMemberFocus(anchor){
   const disclosure=anchor.disclosure&&[...anchor.section.querySelectorAll("[data-report-branch]")].find(b=>b.dataset.reportBranch===anchor.id);
   const target=disclosure||task||person||$("find");
   target.focus({preventScroll:true});
-  // A different assignment is not the same action. Return to the member,
-  // revealing that safe launcher only if the old task was fully in view.
-  if(anchor.task&&!task&&anchor.taskVisible&&document.activeElement===target){
+  // A different assignment returns to the member; an unchanged task can
+  // also move after a roster update. Reveal only prior visible task focus.
+  if(anchor.task&&anchor.taskVisible&&document.activeElement===target){
     const r=target.getBoundingClientRect();
     if(r.top<0||r.bottom>innerHeight)target.scrollIntoView({block:"center",behavior:"instant"});
   }

@@ -1311,6 +1311,23 @@ test("A slow guest preview clears on dismissal without losing the draft",async t
   assert.equal(await urls(p),0);assert.equal(await draft.inputValue(),"An unsent idea");
 });
 
+for(const width of [320,1180])test("Public task detail never renders private commitment attribution at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{
+   fixture.info.tasks[0].commitments=[{member:"ana",state:"changes",reviewer:"kai",at:1800000040,
+     body:"Nonpublic reviewer note"}];
+   await home.refresh();
+ });
+ await menu(p,width);await p.locator(".ph-list .ph-nav").filter({hasText:"Tasks"}).click();
+ await p.locator(".ph-main .ph-task").first().click();
+ const detail=p.locator(".ph-side");
+ await detail.getByText("Working on this",{exact:true}).waitFor();
+ assert.match(await detail.innerText(),/Ana Cruz/);
+ assert.doesNotMatch(await detail.innerText(),/Reviewed by|Handoff from|Nonpublic reviewer note|Participation/);
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list"||c.op==="channel-read")));
+ await fits(p);
+});
+
 for(const width of [320,1180])test("Participant workspace · filtered directory Older read retains keyboard context at "+width,async t=>{
  const p=await passiveDirectory(t,width);
  await p.evaluate(async()=>{fixture.pages={

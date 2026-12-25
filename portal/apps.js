@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -40,11 +40,6 @@ function rounded(value){
 const lossless=()=>JSON.rawJSON&&JSON.isRawJSON&&JSON.parse("0",(_,v,context)=>context?.source==="0");
 const lostDigits=r=>!lossless()&&rounded(r.data);
 const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCase());
-// Compare visible text without rewriting the source labels or identifiers.
-// Canonical equivalence and invisible characters can make names look alike.
-// Preserve whitespace separators before removing other non-rendering controls.
-const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
-  .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
 // Keep readable labels for ordinary facts, but don't turn two different
 // saved keys into the same visible name (or an empty-looking field name).
 function factNames(entries){
@@ -2703,21 +2698,15 @@ export function createApps(host){
     const choices=c.actions||[],interactive=!!choices.length;
     // The signed IDs select the responses. Keep authored labels unless two
     // choices look alike; then make their exact IDs visible in both places.
-    const names=choices.map(a=>a.label),marked=new Set();
-    const visible=name=>visibleName(name).toLowerCase();
-    for(;;){
-      const keys=names.map(visible),collisions=keys.map((key,i)=>!key||keys.indexOf(key)!==keys.lastIndexOf(key)?i:-1).filter(i=>i>=0);
-      if(!collisions.length)break;
-      for(const i of collisions){
-        // An authored label can also collide with a new suffix, or two
-        // exact IDs differ only by case. Distinguish those too.
-        // Remove invisible formatting from the ambiguous label before
-        // appending its identity; a bidi override must not reorder the ID.
-        names[i]=keys[i]?line(visibleName(names[i]),marked.has(i)?"Option "+(i+1):choices[i].id):choices[i].id;
-        marked.add(i);
-      }
+    const suffixes=identitySuffixes(choices,a=>a.label,a=>a.id);
+    function labelAction(el,action){
+      const suffix=suffixes.get(action.id);
+      if(!suffix)return;
+      const name=authoredDisplayName(action.label),text=node("span");
+      if(name)text.append(node("bdi","",name)," · ");
+      const marker=node("bdi","",suffix);marker.dir="ltr";text.append(marker);
+      el.replaceChildren(text);
     }
-    const actionLabel=action=>names[choices.indexOf(action)];
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),
       node("small","",c.author)),node("span","ap-snapshot",interactive?"Interactive":"Read-only"));
     const box=div("card",header,resultBody(c),hint(c.audience));
@@ -2733,7 +2722,7 @@ export function createApps(host){
     const bound=host.origin(slot);
     const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&valid(bound);
     for(const action of choices){
-      const b=button(actionLabel(action),()=>choose(action,b),"ap-choice");
+      const b=button(action.label,()=>choose(action,b),"ap-choice");labelAction(b,action);
       b.dataset.returnKey="response:"+action.id;buttons.push(b);actions.append(b);
     }
     cards.set(slot,render);
@@ -2766,7 +2755,7 @@ export function createApps(host){
       if(job?.done)votes.delete(c.event);
       notice.textContent="";
       if(!restoredDraft)dropResponse(view);
-      const draft=restoredDraft||new Map(),fields=operationForm(null,{title:actionLabel(action),inputSchema:action.inputSchema},
+      const draft=restoredDraft||new Map(),fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
         draft,values=>{
           if(!fields.form.isConnected||!mounted())return;
           // Match the signed response bound before removing the editable form.
@@ -2775,6 +2764,7 @@ export function createApps(host){
           }
           send({action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
         },null,{author:c.author,again:sent});
+      labelAction(fields.form.firstElementChild,action);
       const cancel=button("Cancel",()=>{
         const owned=editor.contains(document.activeElement);dropResponse(view);editing=null;editor.replaceChildren();render();if(owned)focus(trigger);
       },"ap-link");

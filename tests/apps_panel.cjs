@@ -1191,9 +1191,9 @@ for(const [width,mode] of [[320,"max"],[1180,"max"],[320,"ignorable"],[1180,"ign
  const choices=p.locator("#chat .ap-choice"),names=await choices.allTextContents();
  const normalize=name=>name.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ").replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim().toLowerCase();
  assert.ok(names.every(name=>normalize(name))&&new Set(names.map(normalize)).size===actions.length,JSON.stringify(names));
- if(["ignorable","bidi","control suffix","ignorable separator"].includes(mode)){assert.deepEqual(names,["Approve · staging","Approve · production"]);}
+ if(["ignorable","bidi","control suffix","ignorable separator"].includes(mode)){assert.deepEqual(names.map(normalize),["approve · staging","approve · production"]);assert.equal(names[1],actions[1].label+" · production");}
  if(mode==="control blank")assert.deepEqual(names,["first","second","Cancel"]);
- if(mode==="control whitespace")assert.deepEqual(names,["Approve now · staging","Approve now · production","Review\tnext"]);
+ if(mode==="control whitespace"){assert.deepEqual(names.map(normalize),["approve now · staging","approve now · production","review next"]);assert.equal(names[1],actions[1].label+" · production");assert.equal(names[2],actions[2].label);}
  if(mode.startsWith("blank")){assert.ok(names[0].startsWith("first"));assert.equal(names[1],"Cancel");}
  const index=mode.startsWith("blank")||mode==="control blank"?0:mode==="control whitespace"?1:actions.length-1;
  const selected=choices.nth(index);

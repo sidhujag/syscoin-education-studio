@@ -1218,6 +1218,20 @@ for(const role of ["owner","participant"])for(const width of [320,1180])test("Na
  assert.deepEqual(sent.values,{});assert.deepEqual(log("call"),[]);assert.deepEqual(log("describe"),[]);
 });
 
+for(const role of ["owner","participant"])for(const width of [320,1180])test("Native signed card preserves authored graphemes in duplicate actions in "+role+" chat at "+width,async t=>{
+ const {p,card,row,log,poll,room}=await mount(t,role,width);
+ const inputSchema={type:"object",properties:{},required:[],additionalProperties:false};
+ Object.assign(card,{app:"",mode:"interactive",revision:"fixed",name:"Release choice",summary:"Choose a release target.",data:{staging:"Ready",production:"Ready"},receiver:"eng",sent:false,
+   actions:[{id:"staging",label:"👩‍💻 ✈️ Café دليلُ الإصدار",inputSchema},{id:"production",label:"👩‍💻 ✈️ Café دليلُ الإصدار",inputSchema},{id:"cancel",label:"Cancel review",inputSchema}],can_respond:true,stamp:"interactive-s1"});
+ room.app_revision++;await poll();await row.locator(".ap-choice").first().waitFor();assert.deepEqual(await row.locator(".ap-choice").allTextContents(),["👩‍💻 ✈️ Café دليلُ الإصدار · staging","👩‍💻 ✈️ Café دليلُ الإصدار · production","Cancel review"]);const selected=button(row,"👩‍💻 ✈️ Café دليلُ الإصدار · production");await selected.waitFor();
+ assert.ok(await button(row,"👩‍💻 ✈️ Café دليلُ الإصدار · staging").isVisible());assert.ok(await button(row,"Cancel review").isVisible());
+ await selected.focus();await p.keyboard.press("Enter");await row.locator(".ap-form .ap-title").waitFor();
+ assert.equal(await row.locator(".ap-form .ap-title").textContent(),"👩‍💻 ✈️ Café دليلُ الإصدار · production");assert.deepEqual(log("respond"),[]);
+ await button(row,"Send privately").press("Enter");await row.getByText("Sent privately.",{exact:true}).waitFor();
+ const [sent]=log("respond");assert.equal(log("respond").length,1);assert.equal(sent.button,"production");assert.equal(sent.event,39);assert.equal(sent.stamp,"interactive-s1");
+ assert.deepEqual(sent.values,{});assert.deepEqual(log("call"),[]);assert.deepEqual(log("describe"),[]);
+});
+
 for(const role of ["owner","participant"])for(const width of [320,1180])for(const target of ["second action","editor field","same exact action","changed stamp","newer chat focus","deliberate reader scroll"])test("Independent interactive expiry preserves current card reading focus "+role+" "+width+" "+target,async t=>{
  const {p,card,row,log,poll,room}=await mount(t,role,width);
  const action=(id,label)=>({id,label,inputSchema:{type:"object",additionalProperties:false,properties:{note:{type:"string",title:"Your note"}},required:["note"]}});

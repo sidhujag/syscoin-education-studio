@@ -19520,3 +19520,74 @@ for(const width of [320,1180])test("Task filters · an error Back remains offscr
   assert.ok(Math.abs(await position()-prior)<2);
   assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["success","uncertain","invalid","newer title"])test("Calculation review keyboard · "+mode+" "+width,async t=>{
+ const {p,posts,handlers,repair,review,fill,submit}=await repairDesk(t,width);await p.setViewportSize({width,height:340});await fill();
+ const status=review.locator(".learn-message"),title=review.locator("h2"),close=review.getByRole("button",{name:"Close",exact:true});
+ const metrics=()=>review.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect(),d=el.getBoundingClientRect(),m=el.querySelector(".learn-message"),s=m.getBoundingClientRect(),scroller=el.querySelector(".review-body");return {tag:a.tagName,text:a.tagName==="BODY"?"":a.textContent,focusVisible:a.matches(":focus-visible"),disabled:!!a.disabled,scope:el.contains(a),top:r.top,bottom:r.bottom,dialogTop:d.top,dialogBottom:d.bottom,bodyScroll:scroller.scrollTop,status:m.textContent,statusTop:s.top,statusBottom:s.bottom,hit:a.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))};});
+ await submit.evaluate(el=>el.focus({preventScroll:true}));const before=await metrics();assert.ok(before.tag==="BUTTON"&&before.scope&&before.top>=0&&before.bottom<=340&&before.hit,JSON.stringify(before));
+ let request;const held=Promise.withResolvers(),started=Promise.withResolvers();handlers["calculation-check"]=b=>{request=b;started.resolve();return held.promise;};
+ await p.keyboard.press("Enter");await started.promise;const pending=await metrics();
+ if(mode==="newer title"){
+  await title.evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));await title.click();assert.ok(await title.evaluate(el=>el===document.activeElement));
+ }
+ const deliberate=await metrics();
+ if(mode==="success"||mode==="newer title"){
+   Object.assign(repair,{revision:1,status:"checked",method:"owner",can_check:false,cases:[{origin:"failure",passed:true,input:[1,5],expected:3,actual:3},...JSON.parse(request.controls).map(test=>({...test,origin:"control",passed:true,actual:test.expected}))]});
+   held.resolve({ok:true,work:17,version:7,passed:true});
+ }else held.resolve({status:mode==="invalid"?400:503,error:"Synthetic check unavailable"});
+ const copy=mode==="success"||mode==="newer title"?"All results matched.":mode==="invalid"?"Check the JSON values":"Check unconfirmed";
+ await status.filter({hasText:copy}).waitFor();await close.waitFor();await p.waitForFunction(()=>!document.querySelector(".repair-review form>.buttons button:last-child").disabled);
+ if(mode==="success"||mode==="newer title")await review.getByText("Case 2 · Matched").waitFor();
+ const after=await metrics();assert.equal(posts.length,1);assert.equal(posts[0].op,"calculation-check");assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+ assert.ok(pending.tag==="P"&&pending.scope&&pending.status===pending.text&&pending.hit&&pending.top>=0&&pending.bottom<=340&&pending.focusVisible,JSON.stringify({before,pending}));
+ if(mode==="newer title")assert.ok(await title.evaluate(el=>el===document.activeElement),JSON.stringify({deliberate,after}));
+ else assert.ok(after.tag==="BUTTON"&&after.scope&&!after.disabled&&after.hit&&after.top>=0&&after.bottom<=340,JSON.stringify(after));
+});
+
+for(const width of [320,1180])for(const mode of ["title","field"])test("Calculation review passive revision · "+mode+" "+width,async t=>{
+ const {p,posts,repair,review,fill,submit}=await repairDesk(t,width);await p.setViewportSize({width,height:340});await fill();
+ const title=review.locator("h2"),field=review.getByLabel("Case 2 expected"),close=review.getByRole("button",{name:"Close",exact:true}),target=mode==="title"?title:field;
+ await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});assert.ok(await target.evaluate(el=>el===document.activeElement));
+ const old=await target.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,scope:el.closest("dialog").open,y:el.closest(".review-body").scrollTop}));
+ repair.revision++;repair.can_check=false;repair.method="arithmetic";repair.cases=[{origin:"failure",passed:true,expected:null,actual:null,derived:true}];
+ await p.clock.fastForward(13000);await review.getByText(/This evidence changed/).waitFor();await submit.waitFor({state:"hidden"});
+ const after=await review.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect();return {tag:a.tagName,text:a.textContent,top:r.top,bottom:r.bottom,y:el.querySelector(".review-body").scrollTop};});
+ assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+ assert.ok(await (mode==="title"?title:close).evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));}),JSON.stringify({old,after}));
+});
+
+for(const width of [320,1180])for(const mode of ["retry same","revision conflict","withdrawn","newer status","reader scroll"])test("Calculation review keyboard recovery · "+mode+" at "+width,async t=>{
+ const {p,posts,handlers,repair,review,fill,submit,panel}=await repairDesk(t,width);await p.setViewportSize({width,height:340});await fill();
+ const status=review.locator(".learn-message"),title=review.locator("h2"),close=review.getByRole("button",{name:"Close",exact:true}),body=review.locator(".review-body");
+ const full=locator=>locator.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&el.matches(":focus-visible")&&r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));});
+ let request,held=Promise.withResolvers(),started=Promise.withResolvers();handlers["calculation-check"]=b=>{request=b;started.resolve();return held.promise;};
+ await submit.focus();await p.keyboard.press("Enter");await started.promise;assert.ok(await full(status));const original=structuredClone(request);
+ if(mode==="newer status"){
+   await title.evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));await title.click();assert.ok(await title.evaluate(el=>el===document.activeElement));
+   await status.click();assert.ok(await status.evaluate(el=>el===document.activeElement));
+ }else if(mode==="reader scroll"){
+   const r=await body.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-3000);
+   await p.waitForFunction(()=>document.querySelector(".repair-review .review-body").scrollTop===0);assert.ok(await status.evaluate(el=>el===document.activeElement));
+ }
+ if(mode==="withdrawn")held.resolve({status:403,error:"Fixture authority withdrawn"});
+ else if(mode==="revision conflict")held.resolve({status:409,error:"Fixture stale check"});
+ else held.resolve({status:503,error:"Fixture receipt unavailable"});
+ if(mode==="withdrawn"){
+   await review.waitFor({state:"hidden"});await panel.locator(".repair-link:focus").waitFor();
+ }else if(mode==="revision conflict"){
+   await status.filter({hasText:"The work changed"}).waitFor();assert.ok(await full(close));assert.ok(await submit.isHidden());await p.keyboard.press("Escape");await panel.locator(".repair-link:focus").waitFor();
+ }else{
+   await status.filter({hasText:"Check unconfirmed"}).waitFor();const retry=review.getByRole("button",{name:"Check receipt",exact:true});
+   if(mode==="newer status")assert.ok(await status.evaluate(el=>el===document.activeElement));
+   else assert.ok(await full(retry));
+   if(mode==="reader scroll")assert.equal(await body.evaluate(el=>el.scrollTop),0);
+   if(mode==="retry same"){
+     held=Promise.withResolvers();started=Promise.withResolvers();await p.keyboard.press("Enter");await started.promise;assert.deepEqual(request,original);assert.ok(await full(status));
+     Object.assign(repair,{revision:1,status:"checked",method:"owner",can_check:false,cases:[{origin:"failure",passed:true,input:[1,5],expected:3,actual:3},...JSON.parse(request.controls).map(test=>({...test,origin:"control",passed:true,actual:test.expected}))]});
+     held.resolve({ok:true,work:17,version:7,passed:true});await status.filter({hasText:"All results matched"}).waitFor();await review.getByText("Case 2 · Matched").waitFor();assert.ok(await full(close));
+     assert.deepEqual(posts.map(r=>r.body),[original,original]);await p.keyboard.press("Escape");await panel.locator(".repair-link:focus").waitFor();
+   }
+ }
+ assert.equal(posts.length,mode==="retry same"?2:1);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});

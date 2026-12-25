@@ -114,13 +114,17 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
     const next=repairScope(latest,data.version);
     if(scope===next)return;
     scope=next;
+    const prior=document.activeElement,removing=content.contains(prior)||fields.contains(prior)||prior===submit;
     title.textContent=repairLabel(latest);
     content.replaceChildren(repairResults(latest));
     if(!done||(confirmed&&latest.status!==confirmed)){
       confirmed=null;
       status.textContent="This evidence changed. Reopen the review to use the latest version.";
       done=true;fields.hidden=submit.hidden=true;
-      close.focus();
+      // Only a control removed by this revision needs the safe Close
+      // launcher. A reader already on the title or receipt stays there.
+      if(removing&&[prior,document.body].includes(document.activeElement)&&!prior.getClientRects().length)
+        close.focus({preventScroll:true});
     }
   }
   const replace=item.status==="checked"&&item.can_recheck===true;
@@ -191,8 +195,18 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
         pending={request_id:crypto.randomUUID(),work:item.work,failed_work:item.failed_work,version,
           revision:item.revision,expected:expected.value.trim(),controls:"["+controls.join(",")+"]"};
       }
-      waiting=fields.disabled=submit.disabled=close.disabled=true;
+      const prior=document.activeElement;
+      let owned=prior===submit||fields.contains(prior);
+      const moved=()=>{owned=false;};
       status.textContent="Checking…";
+      // The footer remains visible while the form is disabled. Park only
+      // the actual submitted keyboard focus, without scrolling the reader.
+      if(owned){
+        status.tabIndex=-1;status.focus({preventScroll:true});
+        owned=document.activeElement===status;
+        if(owned)status.addEventListener("blur",moved,{once:true});
+      }
+      waiting=fields.disabled=submit.disabled=close.disabled=true;
       try{
         const result=await api("calculation-check",pending);
         if(!active()||!dialog.open)return;
@@ -212,9 +226,11 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
         else unconfirmed();
       }finally{
         waiting=close.disabled=false;
+        status.removeEventListener("blur",moved);
       }
-      if(done){close.focus();refresh();}
-      else submit.focus();
+      if(owned&&document.activeElement===status&&active()&&dialog.open)
+        (done?close:submit).focus({preventScroll:true});
+      if(done)refresh();
     };
   }
   form.append(status,buttons);

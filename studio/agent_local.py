@@ -526,6 +526,11 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
         from . import agent_iterative
         if preclaim:
             if row["lease"]!=preclaim:
+                if row["state"]=="route_check":
+                    # A newer poll already held this unspent route. Report
+                    # its current public hold without changing that decision.
+                    return dict(state="held",goal=row["id"],reason=row["reason"],
+                                request_id=_step(agent.identity,row).key)
                 return dict(state="interrupted" if row["state"] in ("routing",agent_iterative.READY)
                             else row["state"],goal=row["id"])
             if row["deadline"]!=0:

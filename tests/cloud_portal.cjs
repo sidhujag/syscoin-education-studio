@@ -20472,6 +20472,121 @@ for(const mode of ["outer raw","outer wheel","inner wheel","inner raw","inner to
  assert.deepEqual(pages,["first","next:tool:8"]);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,568])for(const mode of ["stationary","failure","wheel","raw","wheel return","raw return","clipped origin","retry","refocus","newer","key","touch","post wheel","post raw","post wheel return","post raw return","post blur refocus","post newer"])test("Knowledge dock paging transfer · "+width+" "+mode,async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,1180);await p.setViewportSize({width:1180,height:420});
+ const pending=Promise.withResolvers(),started=Promise.withResolvers(),pages=[];t.after(()=>pending.resolve({items:[],before:"",total:0,disputed:0}));
+ const previous=Array.from({length:12},(_,i)=>({...item,key:"tool:"+(i+1),kind:"tool",title:"Retained result "+(i+1),summary:"Read the prior exact evidence."}));
+ let first=true;handlers.knowledge=(_m,before)=>{pages.push(before||"first");if(!before)return {items:previous,before:"next:tool:12",total:13,disputed:0};if(mode==="retry"&&first){first=false;return {status:503,error:"Synthetic unavailable"};}started.resolve();return pending.promise;};
+ await p.fill("#draft","Keep exact draft.");await p.click("#top-knowledge");
+ const box=p.locator("#knowledge"),more=p.locator("#knowledge-more"),status=p.locator("#knowledge-status"),results=p.locator("#knowledge-results"),retry=p.getByRole("button",{name:"Try again",exact:true}),search=p.locator("#knowledge-search");
+ await more.waitFor();await more.focus();if(mode==="retry"){await p.keyboard.press("Enter");await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement));}
+ const action=mode==="retry"?retry:more;await action.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const geo=()=>box.evaluate(el=>{const b=el.querySelector(".kb-browser"),p=el.querySelector("#knowledge-results"),a=document.activeElement,r=a.getBoundingClientRect(),c=p.getBoundingClientRect();
+  const focus=document.querySelector("#knowledge-status"),s=focus.getBoundingClientRect(),clipTop=Math.max(0,c.top+p.clientTop),clipBottom=Math.min(innerHeight,c.top+p.clientTop+p.clientHeight);
+  let marker;for(const card of p.querySelectorAll(".kb-entry")){const q=card.getBoundingClientRect();if(q.bottom>clipTop&&q.top<clipBottom){marker={key:card.querySelector("[data-item]").dataset.item,offset:q.top-clipTop};break;}}
+  return {modal:el.matches(":modal"),active:a.id||a.dataset.item||a.textContent,browser:b.scrollTop,results:p.scrollTop,max:p.scrollHeight-p.clientHeight,top:r.top,bottom:r.bottom,full:r.top>=clipTop-.5&&r.bottom<=clipBottom+.5,statusFull:s.top>=clipTop-.5&&s.bottom<=clipBottom+.5,statusTop:s.top,statusBottom:s.bottom,clipTop,clipBottom,marker};});
+ if(mode==="clipped origin")await results.evaluate(el=>el.scrollTop-=180);
+ const origin=await geo();assert.ok(mode==="clipped origin"?!origin.full:origin.full,JSON.stringify(origin));
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+ const parked=await geo(),statusNode=await status.elementHandle(),portNode=await results.elementHandle();
+ if(mode.includes("wheel")&&!mode.startsWith("post ")){
+   const bounds=await results.boundingBox();await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,-180);await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,parked.results);await p.waitForTimeout(180);
+   if(mode.endsWith("return")){const moved=await geo();await p.mouse.wheel(0,parked.results-moved.results);await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop===y,parked.results);await p.waitForTimeout(180);}
+ }
+ if(mode.startsWith("raw")){
+   await results.evaluate(el=>el.scrollTop-=180);await p.waitForTimeout(180);
+   if(mode.endsWith("return")){await results.evaluate((el,y)=>el.scrollTop=y,parked.results);await p.waitForTimeout(180);}
+ }
+ if(mode==="key"){await p.keyboard.press("PageUp");await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,parked.results);await p.waitForTimeout(180);}
+ if(mode==="touch"){
+   const cdp=await p.context().newCDPSession(p);await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+   const b=await results.boundingBox(),dispatch=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:b.x+b.width/2,y}]});
+   await dispatch("touchStart",b.y+20);for(const y of [45,65,85,105,125]){await dispatch("touchMove",b.y+y);await p.waitForTimeout(60);}await dispatch("touchEnd");await cdp.detach();
+   await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,parked.results);await p.waitForTimeout(250);
+ }
+ if(mode==="refocus"||mode==="newer"){await search.focus();assert.ok(await search.evaluate(el=>el===document.activeElement));if(mode==="refocus")await status.focus();}
+ const chosen=await geo();
+ await p.evaluate(()=>{window.relocationTrace=[];const box=document.querySelector("#knowledge"),s=document.querySelector("#knowledge-status"),p=document.querySelector("#knowledge-results");
+   const sample=kind=>relocationTrace.push({kind,active:document.activeElement.id,y:p.scrollTop,statusTop:s.getBoundingClientRect().top,width:innerWidth});
+   const oldClose=HTMLDialogElement.prototype.close,oldShow=HTMLDialogElement.prototype.showModal;
+   HTMLDialogElement.prototype.close=function(...args){if(this===box)sample("before close");const r=oldClose.apply(this,args);if(this===box)sample("after close");return r;};
+   HTMLDialogElement.prototype.showModal=function(...args){if(this===box)sample("before showModal");const r=oldShow.apply(this,args);if(this===box)sample("after showModal");return r;};
+   s.addEventListener("blur",()=>sample("status blur"));window.addEventListener("resize",()=>sample("resize"));
+ });
+ await p.setViewportSize({width,height:340});await p.waitForFunction(()=>document.querySelector("#knowledge").matches(":modal"));await p.waitForTimeout(180);
+ const relocated=await geo();assert.ok(await statusNode.evaluate(el=>el.isConnected&&el===document.querySelector("#knowledge-status")));assert.ok(await portNode.evaluate(el=>el.isConnected&&el===document.querySelector("#knowledge-results")));
+ const trace=await p.evaluate(()=>relocationTrace.slice());
+ if(mode.startsWith("post ")){
+   assert.ok(relocated.statusFull,JSON.stringify(relocated));
+   if(mode.includes("wheel")){
+     const bounds=await results.boundingBox();await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,-180);await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,relocated.results);await p.waitForTimeout(180);
+     if(mode.endsWith("return")){const moved=await geo();await p.mouse.wheel(0,relocated.results-moved.results);await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop===y,relocated.results);await p.waitForTimeout(180);}
+   }
+   if(mode.includes("raw")){
+     await results.evaluate(el=>el.scrollTop-=180);await p.waitForTimeout(180);
+     if(mode.endsWith("return")){await results.evaluate((el,y)=>el.scrollTop=y,relocated.results);await p.waitForTimeout(180);}
+   }
+   if(mode==="post blur refocus"||mode==="post newer"){await search.focus();assert.ok(await search.evaluate(el=>el===document.activeElement));if(mode==="post blur refocus")await status.focus();}
+ }
+ const settledChoice=await geo();
+ pending.resolve(mode==="failure"?{status:503,error:"Synthetic unavailable"}:{items:[item],before:"",total:13,disputed:0});
+ const target=mode==="failure"?retry:box.locator('[data-item="method:2"]');await target.waitFor({state:"attached"});const after=await geo();
+ console.log("KNOWLEDGE_DOCK_PAGING_TRANSFER",JSON.stringify({width,mode,origin,parked,chosen,relocated,settledChoice,after,trace,pages}));
+ if(mode==="newer"||mode==="post newer")assert.ok(await search.evaluate(el=>el===document.activeElement));
+ else if(mode==="refocus"||mode==="post blur refocus")assert.ok(await status.evaluate(el=>el===document.activeElement));
+ else{
+   assert.ok(await target.evaluate(el=>el===document.activeElement));
+   if(["stationary","failure","retry"].includes(mode)){assert.ok(relocated.statusFull,JSON.stringify(relocated));assert.ok(after.full,JSON.stringify(after));}
+   else {
+     if(!mode.startsWith("post ")){
+       assert.equal(relocated.results,Math.min(chosen.results,relocated.max),JSON.stringify({chosen,relocated}));
+       assert.deepEqual(relocated.marker,chosen.marker);
+     }
+     assert.equal(after.results,Math.min(settledChoice.results,after.max),JSON.stringify({settledChoice,after}));
+     assert.deepEqual(after.marker,settledChoice.marker);
+   }
+ }
+ assert.deepEqual(pages,mode==="retry"?["first","next:tool:12","next:tool:12"]:["first","next:tool:12"]);assert.equal(await p.inputValue("#draft"),"Keep exact draft.");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,568])test("Knowledge dock paging transfer · close reopen "+width,async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,1180);await p.setViewportSize({width:1180,height:420});
+ const old=Promise.withResolvers(),oldStarted=Promise.withResolvers(),current=Promise.withResolvers(),currentStarted=Promise.withResolvers(),pages=[];
+ t.after(()=>{old.resolve({items:[],before:"",total:0,disputed:0});current.resolve({items:[],before:"",total:0,disputed:0});});
+ let opened=0;handlers.knowledge=(_m,before)=>{pages.push(before||"first");if(!before){opened++;return {items:Array.from({length:8},(_,i)=>({...item,key:"tool:"+(i+1+opened*10),kind:"tool",title:"Retained "+opened+" "+(i+1)})),before:"next:tool:"+(8+opened*10),total:9,disputed:0};}if(opened===1){oldStarted.resolve();return old.promise;}currentStarted.resolve();return current.promise;};
+ await p.fill("#draft","Keep exact draft.");await p.click("#top-knowledge");const box=p.locator("#knowledge"),more=p.locator("#knowledge-more"),status=p.locator("#knowledge-status");await more.waitFor();await more.focus();await p.keyboard.press("Enter");await oldStarted.promise;
+ await p.setViewportSize({width,height:340});await p.waitForFunction(()=>document.querySelector("#knowledge").matches(":modal"));assert.ok(await status.evaluate(el=>el===document.activeElement));
+ await p.click("#knowledge-close");await p.setViewportSize({width:1180,height:420});await p.click("#top-knowledge");
+ await p.locator('[data-item="tool:21"]').waitFor();await more.focus();await p.keyboard.press("Enter");await currentStarted.promise;
+ await p.setViewportSize({width,height:340});await p.waitForFunction(()=>document.querySelector("#knowledge").matches(":modal"));assert.ok(await status.evaluate(el=>el===document.activeElement));
+ old.resolve({items:[{...item,key:"method:7",title:"Old delayed result"}],before:"",total:9,disputed:0});await p.clock.fastForward(100);
+ assert.equal(await p.locator('[data-item="method:7"]').count(),0);assert.ok(await status.evaluate(el=>el===document.activeElement));
+ current.resolve({items:[item],before:"",total:9,disputed:0});await p.waitForSelector('[data-item="method:2"]:focus');
+ assert.equal(await p.locator('[data-item="method:7"]').count(),0);assert.deepEqual(pages,["first","next:tool:18","first","next:tool:28"]);assert.equal(await p.inputValue("#draft"),"Keep exact draft.");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,568])for(const mode of ["stationary","wheel"])test("Knowledge dock paging transfer · enlarged "+width+" "+mode,async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,1180);await p.setViewportSize({width:1180,height:520});await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
+ const pending=Promise.withResolvers(),started=Promise.withResolvers(),pages=[];t.after(()=>pending.resolve({items:[],before:"",total:0,disputed:0}));
+ handlers.knowledge=(_m,before)=>{pages.push(before||"first");if(!before)return {items:Array.from({length:10},(_,i)=>({...item,key:"tool:"+(i+1),kind:"tool",title:"Retained result "+(i+1)})),before:"next:tool:10",total:11,disputed:0};started.resolve();return pending.promise;};
+ await p.click("#top-knowledge");const box=p.locator("#knowledge"),more=p.locator("#knowledge-more"),status=p.locator("#knowledge-status"),results=p.locator("#knowledge-results");await more.waitFor();
+ await box.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ await more.evaluate(el=>{el.scrollIntoView({block:"nearest",behavior:"instant"});el.focus({preventScroll:true});});
+ const geo=target=>target.evaluate(el=>{const b=document.querySelector("#knowledge .kb-browser"),p=document.querySelector("#knowledge-results"),c=p.getBoundingClientRect(),r=el.getBoundingClientRect(),top=Math.max(0,c.top+p.clientTop),bottom=Math.min(innerHeight,c.top+p.clientTop+p.clientHeight);return {focus:el===document.activeElement,browser:b.scrollTop,y:p.scrollTop,max:p.scrollHeight-p.clientHeight,full:r.top>=top-.5&&r.bottom<=bottom+.5,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,clipTop:top,clipBottom:bottom};});
+ const origin=await geo(more);assert.ok(origin.focus&&origin.hit,JSON.stringify(origin));
+ await p.keyboard.press("Enter");await started.promise;const parked=await geo(status);assert.ok(parked.focus);
+ if(mode==="wheel"){const b=await results.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-180);await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,parked.y);await p.waitForTimeout(180);}
+ const chosen=await geo(status);
+ await p.setViewportSize({width,height:220});await p.waitForFunction(()=>document.querySelector("#knowledge").matches(":modal"));await p.waitForTimeout(180);
+ const relocated=await geo(status);assert.ok(relocated.focus);
+ pending.resolve({items:[item],before:"",total:11,disputed:0});const target=box.locator('[data-item="method:2"]');await target.waitFor({state:"attached"});const after=await geo(target);
+ console.log("KNOWLEDGE_DOCK_PAGING_ENLARGED",JSON.stringify({width,mode,origin,parked,chosen,relocated,after}));
+ assert.ok(after.focus);
+ if(mode==="stationary"){assert.ok(relocated.hit,JSON.stringify(relocated));assert.ok(after.hit,JSON.stringify(after));}
+ else{assert.equal(relocated.y,Math.min(chosen.y,relocated.max));assert.equal(after.y,Math.min(relocated.y,after.max));assert.equal(after.browser,relocated.browser);}
+ assert.deepEqual(pages,["first","next:tool:10"]);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1320])test("Knowledge · failed paging returns keyboard focus to retry and recovered card at "+width,async t=>{
   const {p,posts,item,handlers}=await libraryDesk(t,width),pages=[];
   let fail=true;

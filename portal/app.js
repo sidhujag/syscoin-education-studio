@@ -2460,7 +2460,11 @@ function watchReply(member,id,responders){
 // A reader moving away (even back later) releases that ownership.
 let workRetryOwner=null;
 function clearWorkRetryOwner(){
-  if(workRetryOwner)$("workspace-notice").removeEventListener("blur",workRetryOwner.moved);
+  const held=workRetryOwner;
+  if(held){
+    $("workspace-notice").removeEventListener("blur",held.moved);
+    held.reader?.close();window.removeEventListener("resize",held.sample);
+  }
   workRetryOwner=null;
 }
 function parkWorkRetry(retry){
@@ -2469,19 +2473,42 @@ function parkWorkRetry(retry){
   const status=$("workspace-notice"),held={reveal:visibleWorkRead(retry),scroll:scrollY,version,
     moved:()=>{if(workRetryOwner===held)clearWorkRetryOwner();}};
   status.tabIndex=-1;status.focus({preventScroll:true});
-  if(document.activeElement===status){workRetryOwner=held;status.addEventListener("blur",held.moved);}
+  if(document.activeElement===status){
+    workRetryOwner=held;status.addEventListener("blur",held.moved);
+    // The same offset can be revisited while this exact read is pending.
+    // Record real reader travel, not a layout anchor moving the page.
+    const position=()=>({y:scrollY,w:innerWidth,h:innerHeight,top:status.getBoundingClientRect().top});
+    let last=position();
+    held.sample=()=>{
+      const next=position();
+      if(next.w===last.w&&next.h===last.h&&next.y!==last.y&&Math.abs(next.top-last.top)>.5)held.readerMoved=true;
+      last=next;
+    };
+    held.reader=watchReaderScroll({events:document,scrollEvents:window,
+      focused:()=>workRetryOwner===held&&held.version===version&&document.activeElement===status?status:null,
+      position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight),sampled:held.sample});
+    window.addEventListener("resize",held.sample);
+  }
 }
 function takeWorkRetry(){
   if(view!=="activity"||!$("activity").hasAttribute("aria-busy")){clearWorkRetryOwner();return null;}
   const active=document.activeElement;
   if(active.matches("#workspace-notice [data-work-retry]"))parkWorkRetry(active);
-  const held=workRetryOwner;
-  const owned=held&&held.version===version&&document.activeElement===$("workspace-notice");
+  const held=workRetryOwner,status=$("workspace-notice");
+  const owned=held&&held.version===version&&document.activeElement===status;
+  const refocused=active===status&&status.querySelector("[data-work-retry]:disabled");
+  if(owned){if(held.reader.snapshot())held.readerMoved=true;held.sample();}
   clearWorkRetryOwner();
-  return owned?{reveal:held.reveal&&scrollY===held.scroll}:null;
+  return owned?{reveal:held.reveal&&!held.readerMoved&&scrollY===held.scroll}:
+    refocused?{reveal:false,retiredOnly:true}:null;
 }
 function returnWorkRetry(owned,target){
-  if(owned&&[document.body,$("workspace-notice")].includes(document.activeElement))focusWorkRead(target,owned.reveal);
+  const status=$("workspace-notice"),active=document.activeElement;
+  if(!owned||![document.body,status].includes(active))return;
+  // A deliberate later focus on the status has no old reveal entitlement.
+  // Keep it if an error retains the status; otherwise avoid losing focus.
+  if(owned.retiredOnly&&active===status&&status.getClientRects().length&&status.textContent)return;
+  focusWorkRead(target,owned.reveal);
 }
 async function refresh(verified,overview=false,signal,skipMessages=false){
   if(retired||document.hidden)return;

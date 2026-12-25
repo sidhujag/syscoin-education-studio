@@ -58,8 +58,13 @@ class LinkPage(TestCase):
         def ids(result):
             return [r["id"] for r in result["items"]]
 
-        first = post(message(0), "first-owner-message")
-        self.assertEqual(ids(page(calls=1)), [first])
+        first = post("参见https://example.invalid/guide。 詳細はhttps://example.invalid/wiki/Title_(part)。 "
+                     "Literal nothttps://example.invalid/not and pkg+https://example.invalid/no",
+                     "first-owner-message")
+        expected = ["https://example.invalid/guide", "https://example.invalid/wiki/Title_(part)"]
+        opening = page(calls=1)
+        self.assertEqual(ids(opening), [first])
+        self.assertEqual(opening["items"][0]["links"], expected)
         sparse = seed(message(i) if i in (4, 83, 157) else "Plain note."
                       for i in range(library._SCAN))
         mixed = seed(message(i) if i%3 == 0 else "Plain note." for i in range(library._SCAN))
@@ -94,6 +99,7 @@ class LinkPage(TestCase):
         self.assertEqual(sparse_page["before"], sparse[0])
         tail = page(sparse_page["before"], calls=1)
         self.assertEqual(ids(tail), [first])
+        self.assertEqual(tail["items"][0]["links"], expected)
         self.assertFalse(tail["before"])
         self.assertEqual(ids(page(member=other, calls=0)), [])
         self.assertEqual(state(), before)

@@ -247,10 +247,12 @@ def _planned_input(db, row, step, agent):
 
 
 class Personal:
-    def __init__(self, agent, row, lease, route, effort, selection=None, answer_note=None, assigned=None):
+    def __init__(self, agent, row, lease, route, effort, selection=None, answer_note=None, assigned=None,
+                 local_preference=False):
         self.agent, self.goal, self.lease = agent, row["id"], lease
         self.objective = client_expenses.objective_id(row["objective"])
         self.route, self.effort = route, effort
+        self.local_preference = local_preference
         self.selection = selection
         self.assigned = assigned
         self.answer_note = answer_note
@@ -362,7 +364,8 @@ class Personal:
                         raise _Wait("help", agent_discovery.RECORD_HELP)
                 if not source.strip():
                     raise _Wait("help", "Use provide GOAL TEXT to supply evidence for the local tool.")
-            external = bool(db.execute("SELECT 1 FROM originated WHERE goal=?", (self.goal,)).fetchone())
+            external = not self.local_preference and bool(db.execute(
+                "SELECT 1 FROM originated WHERE goal=?", (self.goal,)).fetchone())
             if not receipt and row["phase"] == "answer" and not row["brief"].strip() and row["memories"] == "[]":
                 route = agent_inference.choose(db, self.agent.actor, objective=self.objective,
                     route=self.route, effort=self.effort, context=row["context"], allow_external=external,
@@ -488,6 +491,7 @@ class Personal:
         # A route override authorizes one model step. In particular it must
         # not also select a paid or external destination for the tool output.
         self.route = self.effort = ""
+        self.local_preference = False
         return self._save(step, action, usage, "tool")
 
     def finish(self, step, result, usage):
@@ -500,7 +504,9 @@ class Personal:
 
 
 def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, assigned=None, after_release=None,
-        preclaim=""):
+        preclaim="", local_preference=False):
+    if local_preference and (not preclaim or route or selection is None):
+        raise ValueError("Use the original local preference handoff.")
     if steps is not None and (type(steps) is not int or steps < 1):
         raise ValueError("Choose a positive number of steps.")
     lease = preclaim or uuid4().hex
@@ -598,7 +604,8 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             if pending and not local and not agent_inference.receipt(db, agent.actor, _step(agent.identity, row).key):
                 return dict(state="held", goal=row["id"], request_id=key,
                             reason="Recover the personal decision with the original options first.")
-        if row["state"] in ("routing", "route_check") and (not goal or not route):
+        if (row["state"] in ("routing", "route_check") and (not goal or not route)
+                and not (local_preference and row["state"] == "routing")):
             key = _step(agent.identity, row).key
             if not agent_inference.receipt(db, agent.actor, key):
                 return require_route(db, row["id"], key)
@@ -606,6 +613,7 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
         # Never carry a selection beyond the requested step limit.
         if steps == 1 and row["phase"] in ("learn", "tool"):
             route = effort = ""
+            local_preference = False
         if (route or effort) and row["state"] != "routing":
             routing(db, row["id"])
         resume_tool = row["phase"] == "tool" and agent_relay.recovering(db, row["id"])
@@ -619,7 +627,8 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                        ("The original loop approval is unavailable.",row["id"]))
             return dict(state="held", goal=row["id"], reason="The original loop approval is unavailable.")
         db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?", (lease, now() + 300, row["id"]))
-    driver = (agent_iterative.Iterative if iterative else Personal)(agent, row, lease, route, effort, selection, answer_note, assigned)
+    driver = (agent_iterative.Iterative if iterative else Personal)(
+        agent, row, lease, route, effort, selection, answer_note, assigned, local_preference=local_preference)
     turn = Turn(_step(agent.identity, row))
     try:
         if resume_tool:

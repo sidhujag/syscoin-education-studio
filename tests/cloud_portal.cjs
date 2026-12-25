@@ -1788,6 +1788,48 @@ for(const width of [320,1180])test("Departments · filters and profiles use the 
 });
 
 
+
+for(const width of [320,1180])test("Pass23 diagnostic · unchanged viewer department filters preserve selected label at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const members=handlers.snapshot().members;
+ for(let i=0;i<12;i++)members.push({id:"dept-reader-"+i,name:"Reader "+i,sector:"Public department "+i,manager_id:"eng",role:"Reviewer"});
+ await open();const filters=p.locator("#filters"),target=filters.locator('[data-group="Public department 5"]');
+ await target.evaluate(el=>{el.scrollIntoView({block:"center",inline:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const original=await target.elementHandle();assert.ok(await original.evaluate(el=>el===document.activeElement));
+ const before=await target.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);return getSelection().toString();});assert.match(before,/Public department 5/);
+ await filters.evaluate(el=>{window.filterRemoved=0;new MutationObserver(rs=>{for(const r of rs)filterRemoved+=r.removedNodes.length;}).observe(el,{childList:true});});
+ const count=reads.length,stamp=await p.textContent("#sync");members.find(m=>m.id==="dev-1").name="Other display name";
+ await p.clock.fastForward(5200);await p.waitForFunction(t=>document.getElementById("sync").textContent!==t,stamp);
+ const after=await p.evaluate(()=>({removed:filterRemoved,selection:getSelection().toString()}));
+ const retained=await original.evaluate(el=>el.isConnected&&el===document.activeElement);
+ console.log(JSON.stringify({width,before,...after,retained,reads:reads.slice(count)}));
+ assert.deepEqual(reads.slice(count),["session","snapshot"]);assert.deepEqual(posts,[]);
+ assert.equal(after.removed,0);assert.ok(retained);assert.equal(after.selection,before);
+});
+
+for(const width of [320,1180])test("Pass23 diagnostic · changed viewer department filters retain pressed state and newer search selection at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const snap=handlers.snapshot,members=snap().members;
+ for(let i=0;i<4;i++)members.push({id:"dept-reader-"+i,name:"Reader "+i,sector:"Public department "+i,manager_id:"eng",role:"Reviewer"});
+ await open();const filters=p.locator("#filters"),selected=filters.locator('[data-group="Public department 1"]'),search=p.locator("#find");
+ await selected.click();assert.equal(await selected.getAttribute("aria-pressed"),"true");
+ const previous=await selected.elementHandle();
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.snapshot=()=>{started.resolve();return pending.promise;};
+ const before=reads.length;const tick=p.clock.fastForward(5200);await started.promise;
+ await search.fill("Reader");await search.focus();await search.evaluate(el=>el.setSelectionRange(1,4,"backward"));
+ members.find(m=>m.id==="dept-reader-2").sector="Renamed public department";
+ members.unshift(members.pop());handlers.snapshot=snap;pending.resolve(snap());await tick;
+ await filters.locator('[data-group="Renamed public department"]').waitFor();
+ assert.ok(!await previous.evaluate(el=>el.isConnected));assert.equal(await selected.getAttribute("aria-pressed"),"true");
+ assert.equal(await filters.locator('[data-group="Public department 2"]').count(),0);
+ assert.equal(await filters.locator('[data-group="Renamed public department"]').textContent(),"Renamed public department");
+ const order=await filters.locator("button").evaluateAll(rows=>rows.map(el=>el.dataset.group));
+ const expected=["",...new Set(members.map(m=>m.sector))];
+ assert.deepEqual(order.slice(0,expected.length),expected);
+ assert.deepEqual(await search.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el===document.activeElement]),["Reader",1,4,"backward",true]);
+ assert.deepEqual(reads.slice(before),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Team directory · filtered passive rows survive unrelated roster update at "+width,async t=>{
   const {p,open,handlers,posts,reads}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;

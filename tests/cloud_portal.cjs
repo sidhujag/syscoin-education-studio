@@ -197,6 +197,51 @@ async function enterNewChannel(p){
   await enterHistory(p);await p.click("#new-group");
 }
 
+for(const [width,height] of [[320,240],[568,300]])test("Workspace startup · narrow connection failure has an accessible retry at "+width+"x"+height,async t=>{
+  const {p,handlers,user,reads,posts}=await portal(t,{role:"viewer",width});
+  await p.setViewportSize({width,height});
+  const first=Promise.withResolvers(),started=Promise.withResolvers();
+  let attempts=0;
+  handlers.session=()=>{if(++attempts===1){started.resolve();return first.promise;}return user;};
+  await p.goto(origin+"/",{waitUntil:"domcontentloaded"});
+  await started.promise;
+  const alert=p.locator("#alert"),retry=alert.getByRole("button",{name:"Retry now",exact:true});
+  await alert.getByText("Checking your workspace…",{exact:true}).waitFor();
+  await p.clock.fastForward(2100);
+  await alert.getByText("Still connecting to Studio…",{exact:true}).waitFor();
+  assert.equal(await retry.count(),0);
+  assert.ok(await p.isHidden("#workspace"));
+  first.resolve({status:503,error:"Temporarily unavailable"});
+  await alert.getByText(/Studio is unavailable/).waitFor();
+  await retry.waitFor();
+  await retry.focus();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight&&el.getBoundingClientRect().left>=0&&el.getBoundingClientRect().right<=innerWidth));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(reads,["session"]);
+  await p.keyboard.press("Enter");
+  await p.waitForSelector("#workspace:visible");
+  assert.ok(await alert.isHidden());
+  assert.deepEqual(reads,["session","session","snapshot"]);
+  assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,240],[568,300],[1180,846]])test("Workspace startup · failed session retains explicit retry across hide and show at "+width+"x"+height,async t=>{
+ const {p,handlers,user,reads,posts}=await portal(t,{role:"viewer",width});await p.setViewportSize({width,height});
+ let attempts=0;handlers.session=()=>++attempts===1?{status:503,error:"Temporarily unavailable"}:user;
+ await p.goto(origin+"/",{waitUntil:"domcontentloaded"});const alert=p.locator("#alert"),retry=alert.getByRole("button",{name:"Retry now",exact:true});
+ await retry.waitFor();await retry.focus();const original=await retry.elementHandle();
+ assert.deepEqual(reads,["session"]);
+ await p.evaluate(()=>{
+   let hidden=true;Object.defineProperty(document,"hidden",{get:()=>hidden,configurable:true});
+   document.dispatchEvent(new Event("visibilitychange"));hidden=false;document.dispatchEvent(new Event("visibilitychange"));
+ });
+ await p.clock.fastForward(16000);
+ assert.deepEqual(reads,["session"],"passive read ran before initial session was established");
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+ assert.match(await alert.innerText(),/Studio is unavailable/);assert.ok(await p.isHidden("#workspace"));
+ assert.equal(attempts,1);assert.deepEqual(posts,[]);
+});
+
 test("Portal fixture · startup has its own budget without extending action waits",async t=>{
   const {p,open,posts}=await portal(t,{role:"viewer"});
   // Demonstrate the isolation with a small synthetic setup delay rather than
@@ -1509,6 +1554,49 @@ test("Sign-in waits for the account choice, sends the nonce to GIS, handles deni
   assert.deepEqual(posts.slice(4),[{op:"logout",body:{}},{op:"nonce",body:{}}]);
 });
 
+for(const width of [320,1180])test("Workspace statistics · unchanged overview keeps passive status DOM at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{width});
+  const snapshot=handlers.snapshot,roster=snapshot().members;
+  Object.assign(roster[0],{independent:true,working:false});
+  Object.assign(roster[1],{independent:true,working:false,activity_status:{source:"reported",state:"working",at:now,expires:now+30}});
+  Object.assign(roster[2],{independent:true,working:true});
+  let serverNow=now;handlers.snapshot=()=>({...snapshot(),now:serverNow});
+  await open();
+  const label=p.locator("#working-label"),working=p.locator("#working"),members=p.locator("#members");
+  assert.equal(await label.textContent(),"Working now");assert.equal(await working.textContent(),"2");
+  assert.equal(await members.textContent(),"3");
+  assert.match(await working.getAttribute("title"),/1 observed · 1 reported working/);
+  await p.evaluate(()=>{
+    window.summaryMutationCount=0;
+    window.summaryNodes=["members","working-label","working"].map(id=>document.getElementById(id).firstChild);
+    new MutationObserver(items=>window.summaryMutationCount+=items.length)
+      .observe(document.querySelector(".stats"),{attributes:true,childList:true,subtree:true});
+  });
+  const before=reads.length,sync=await p.textContent("#sync");
+  await p.clock.fastForward(5200);await p.waitForFunction(s=>document.getElementById("sync").textContent!==s,sync);
+  assert.equal(await p.evaluate(()=>summaryMutationCount),0);
+  assert.ok(await p.evaluate(()=>summaryNodes.every((n,i)=>n===document.getElementById(["members","working-label","working"][i]).firstChild)));
+  assert.deepEqual(reads.slice(before),["session","snapshot"]);
+  const initial="1 observed · 1 reported working · 0 idle · 0 waiting · 0 paused · 1 unknown";
+  assert.equal(await working.getAttribute("title"),initial);assert.equal(await working.getAttribute("aria-label"),initial);
+  // Expiry changes the ordinary reported count without inventing activity.
+  serverNow=now+31;await p.clock.fastForward(5200);
+  await p.waitForFunction(()=>document.querySelector("#working").textContent==="1");
+  const expired="1 observed · 0 reported working · 0 idle · 0 waiting · 0 paused · 2 unknown";
+  assert.equal(await working.getAttribute("title"),expired);assert.equal(await working.getAttribute("aria-label"),expired);
+  assert.equal(await members.textContent(),"3");
+  // A new verified overview updates membership and all report classes.
+  const report=state=>({source:"reported",state,at:serverNow,expires:serverNow+30});
+  roster[0].activity_status=report("waiting");roster[1].activity_status=report("idle");
+  roster[2].activity_status=report("paused"); // actual observed work still wins
+  roster.push({id:"new-member",name:"New member",role:"Reader",sector:"engineering",manager_id:"coordinator",
+    independent:true,working:false,activity_status:report("paused")});
+  await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelector("#members").textContent==="4");
+  const current="1 observed · 0 reported working · 1 idle · 1 waiting · 1 paused · 0 unknown";
+  assert.equal(await working.getAttribute("title"),current);assert.equal(await working.getAttribute("aria-label"),current);
+  assert.equal(await working.textContent(),"1");assert.deepEqual(posts,[]);
+});
+
 test("Independent activity counts actual reports and observed work, not assignments",async t=>{
   const {p,open,handlers}=await portal(t,{width:390}),original=handlers.snapshot;
   let stamp=now;
@@ -1697,6 +1785,195 @@ for(const width of [320,1180])test("Departments · filters and profiles use the 
   assert.match(await p.innerText("#description"),new RegExp(long+" · Reports to Aster"));
   assert.ok(await p.locator("#person-more").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])test("Team directory · filtered passive rows survive unrelated roster update at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{role:"viewer",width});
+  const roster=handlers.snapshot().members;
+  for(let i=0;i<25;i++)roster.push({id:"reader-"+i,name:"Reader QA "+i,sector:"testing",manager_id:"coordinator",role:"Reviewer"});
+  await open();await p.fill("#find","Reader QA");
+  const rows=p.locator("#people > button");assert.equal(await rows.count(),25);
+  const focused=p.locator("#people [data-member=reader-12]");await focused.focus();
+  const old=await focused.elementHandle();
+  await p.evaluate(()=>{
+    window.directoryRemoved=0;
+    new MutationObserver(rs=>window.directoryRemoved+=rs.reduce((n,r)=>n+[...r.removedNodes].filter(e=>e.nodeName==="BUTTON").length,0))
+      .observe(document.querySelector("#people"),{childList:true});
+  });
+  const before=reads.length,stamp=await p.textContent("#sync");
+  roster.find(m=>m.id==="dev-1").name="Updated unrelated member";
+  await p.clock.fastForward(5200);await p.waitForFunction(s=>document.getElementById("sync").textContent!==s,stamp);
+  assert.equal(await p.evaluate(()=>directoryRemoved),0);
+  assert.ok(await old.evaluate(el=>el.isConnected&&document.activeElement===el));
+  assert.equal(await rows.count(),25);assert.equal(await p.textContent("#directory-count"),"25 of 28 members");
+  assert.deepEqual(reads.slice(before),["session","snapshot"]);
+  const member=roster.find(m=>m.id==="reader-12");
+  member.name="Reader QA revised";
+  await p.clock.fastForward(5200);await focused.getByText("Reader QA revised",{exact:true}).waitFor();
+  assert.ok(!await old.evaluate(el=>el.isConnected));
+  assert.ok(await focused.evaluate(el=>el===document.activeElement));
+  member.name="Different name";
+  await p.clock.fastForward(5200);await p.waitForSelector("#directory-count:text-is('24 of 28 members')");
+  assert.equal(await focused.count(),0);assert.ok(await p.locator("#find").evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team directory passive focus · clearing the last department after a read at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  const members=handlers.snapshot().members;
+  members.push({id:"temporary",manager_id:"coordinator",sector:"temporary",name:"Temporary member",role:"Contributor"});
+  await open();
+  const filter=p.locator('#filters [data-group="temporary"]'),clear=p.locator("#directory-clear"),search=p.locator("#find");
+  await filter.click();
+  assert.ok(await clear.isVisible());
+  await clear.focus();
+  assert.ok(await clear.evaluate(el=>el===document.activeElement));
+  members.splice(members.findIndex(x=>x.id==="temporary"),1);
+  await p.clock.fastForward(5100);
+  await clear.waitFor({state:"hidden"});
+  assert.equal(await p.locator('#filters [aria-pressed=true]').getAttribute("data-group"),"");
+  assert.ok(await search.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight),"The removed reset control must return focus to the visible search");
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Team directory passive focus · removed directory card returns visible search at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  const members=handlers.snapshot().members;
+  for(let i=0;i<48;i++)members.push({id:"person-"+i,manager_id:"eng",sector:"engineering",name:"Contributor "+i,role:"Contributor "+i});
+  await open();await p.click("#team-people");
+  const last=p.locator('#people [data-member="person-47"]'),search=p.locator("#find");
+  await last.focus();
+  assert.ok(await last.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+  assert.ok(await search.evaluate(el=>el.getBoundingClientRect().bottom<0));
+  members.splice(members.findIndex(x=>x.id==="person-47"),1);
+  await p.clock.fastForward(5100);
+  await last.waitFor({state:"detached"});
+  assert.ok(await search.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight),"The removed directory row must return focus to the visible search");
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Team directory passive focus · removed department filter returns visible Everyone at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  const members=handlers.snapshot().members;
+  for(let i=0;i<64;i++)members.push({id:"person-"+i,manager_id:"eng",sector:"Department number "+i+(i===62?"":" with a long public department label"),name:"Contributor "+i,role:"Contributor "+i});
+  await open();
+  const last=p.locator('#filters [data-group="Department number 62"]'),everyone=p.locator('#filters [data-group=""]');
+  await last.focus();
+  await p.keyboard.press("Enter");
+  await p.setViewportSize({width,height:460});
+  await last.evaluate(el=>el.scrollIntoView({block:"center",inline:"center",behavior:"instant"}));
+  const geometry=el=>{const r=el.getBoundingClientRect(),box=el.closest("#filters").getBoundingClientRect();
+    return {focused:el===document.activeElement,visible:r.top>=0&&r.bottom<=innerHeight&&r.left>=Math.max(0,box.left)&&r.right<=Math.min(innerWidth,box.right),top:r.top,bottom:r.bottom,left:r.left,right:r.right};};
+  const previous=await last.evaluate(geometry),before=await everyone.evaluate(geometry);
+  assert.ok(previous.focused&&previous.visible&&!before.visible,JSON.stringify({previous,before}));
+  members.splice(members.findIndex(x=>x.id==="person-62"),1);
+  await p.clock.fastForward(5100);
+  await last.waitFor({state:"detached"});
+  const after=await everyone.evaluate(geometry);
+  assert.ok(after.focused&&after.visible,JSON.stringify({before,after}));
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Team directory passive focus · quiet roster update respects surviving search at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  const members=handlers.snapshot().members;
+  members.push({id:"temporary",manager_id:"coordinator",sector:"temporary",name:"Temp member",role:"Contributor"});
+  await open();
+  const filter=p.locator('#filters [data-group="temporary"]'),search=p.locator("#find");
+  await filter.click();
+  await search.focus();await search.fill("Temp");
+  await search.evaluate(el=>el.setSelectionRange(1,3));
+  members.splice(members.findIndex(x=>x.id==="temporary"),1);
+  await p.clock.fastForward(5100);
+  await filter.waitFor({state:"detached"});
+  assert.ok(await search.evaluate(el=>el===document.activeElement&&el.value==="Temp"&&el.selectionStart===1&&el.selectionEnd===3));
+  assert.ok(await p.locator("#directory-clear").isVisible());
+  assert.match(await p.textContent("#people"),/No matching members/);
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+test("Team directory passive focus · a retained reset control stays focused on quiet read",async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width:320});
+  const members=handlers.snapshot().members;
+  await open();
+  await p.locator('#filters [data-group="engineering"]').click();
+  const clear=p.locator("#directory-clear");
+  await clear.focus();
+  members[2].name="Alex Rivera";
+  await p.clock.fastForward(5100);
+  await p.getByText("Alex Rivera",{exact:true}).waitFor();
+  assert.ok(await clear.evaluate(el=>el===document.activeElement&&!el.hidden));
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team directory passive focus · filtered focus stays visible when unrelated matching rows are inserted above at "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});const members=handlers.snapshot().members;
+ for(let i=0;i<30;i++)members.push({id:"reader-"+i,name:"Reader QA "+i,sector:"testing",manager_id:"eng",role:"Reviewer"});
+ await p.setViewportSize({width,height:460});await open();await p.fill("#find","Reader QA");
+ const target=p.locator('#people [data-member="reader-12"]');await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await target.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom}));assert.ok(before.top>=0&&before.bottom<=460,JSON.stringify(before));
+ members.splice(3,0,...Array.from({length:15},(_,i)=>({id:"added-"+i,name:"Reader QA added "+i,sector:"testing",manager_id:"eng",role:"Reviewer"})));
+ await p.clock.fastForward(5200);await p.locator('#people [data-member="added-14"]').waitFor();
+ const after=await target.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:document.activeElement===el}));
+ assert.deepEqual(posts,[]);assert.ok(after.focus&&after.top>=0&&after.bottom<=460,JSON.stringify({before,after}));
+});
+for(const width of [320,1180])test("Team directory passive focus · clipped same card survives substantive quiet read without deliberate scroll loss at "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});const members=handlers.snapshot().members;
+ for(let i=0;i<30;i++)members.push({id:"reader-"+i,name:"Reader QA "+i,sector:"testing",manager_id:"eng",role:"Reviewer"});
+ await p.setViewportSize({width,height:460});await open();await p.fill("#find","Reader QA");
+ const target=p.locator('#people [data-member="reader-12"]');await target.focus();const before=await target.evaluate(el=>{window.scrollBy(0,el.getBoundingClientRect().bottom-10);const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,bottom:r.bottom};});
+ assert.ok(before.top<0&&before.bottom>0,JSON.stringify(before));members.find(m=>m.id==="reader-13").name="Reader QA revised";
+ await p.clock.fastForward(5200);await p.locator('#people [data-member="reader-13"]').getByText("Reader QA revised",{exact:true}).waitFor();
+ const after=await target.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:document.activeElement===el}));
+ assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Team directory passive focus · delayed removal does not steal newer search and selection at "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});const base=handlers.snapshot,members=base().members;
+ await open();await p.click("#team-people");await p.locator('#people [data-member="eng"]').focus();
+ const pending=Promise.withResolvers(),begun=Promise.withResolvers();handlers.snapshot=()=>{begun.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(5200);await begun.promise;const search=p.locator("#find");await search.fill("Alex");await search.focus();await search.evaluate(el=>el.setSelectionRange(1,3,"backward"));
+ members.splice(members.findIndex(m=>m.id==="eng"),1);handlers.snapshot=base;pending.resolve(base());await tick;
+ await p.waitForSelector('#members:text-is("2")');assert.deepEqual(await search.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el===document.activeElement]),["Alex",1,3,"backward",true]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Independent short Team passive · retained reset must not drift out of view at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});const members=handlers.snapshot().members;
+ await p.setViewportSize({width,height:340});await open();await p.fill("#find","Alex");
+ const clear=p.locator("#directory-clear");await clear.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await clear.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,y:scrollY}));assert.ok(before.top>=0&&before.bottom<=340,JSON.stringify(before));
+ const filtered=p.locator('#people [data-member="dev-1"]'),node=await filtered.elementHandle();
+ for(let i=0;i<50;i++)members.push({id:"extra-"+i,name:"Reader "+i,sector:"Department label "+i+" with a long name for the department",manager_id:"eng",role:"Reviewer"});
+ await p.clock.fastForward(5200);await p.locator('#filters [data-group="Department label 49 with a long name for the department"]').waitFor();
+ assert.ok(await node.evaluate(el=>el.isConnected));
+ const after=await clear.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,y:scrollY,focus:el===document.activeElement}));
+ assert.ok(after.focus&&after.top>=0&&after.bottom<=340,JSON.stringify({before,after}));
+ assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Independent short Team passive · clipped reset preserves deliberate scroll at "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});const members=handlers.snapshot().members;
+ for(let i=0;i<24;i++)members.push({id:"extra-"+i,name:"Reader "+i,sector:"testing",manager_id:"eng",role:"Reviewer"});
+ await p.setViewportSize({width,height:340});await open();await p.fill("#find","Reader");
+ const clear=p.locator("#directory-clear");await clear.focus();
+ const before=await clear.evaluate(el=>{window.scrollBy(0,el.getBoundingClientRect().bottom-10);const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,y:scrollY};});
+ assert.ok(before.top<0&&before.bottom>0,JSON.stringify(before));
+ members.find(m=>m.id==="extra-12").name="Reader revised";
+ await p.clock.fastForward(5200);await p.getByText("Reader revised",{exact:true}).waitFor();
+ const after=await clear.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,y:scrollY,focus:el===document.activeElement}));
+ assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const direction of ["insert","remove"])test("Team directory passive focus · fractional viewport edge is fully revealed after "+direction+" at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});const members=handlers.snapshot().members;
+  const adding=direction==="insert";
+  for(let i=0;i<(adding?30:32);i++)members.push({id:"reader-"+i,name:"Reader QA "+i,sector:"testing",manager_id:"eng",role:"Reviewer"});
+  await p.setViewportSize({width,height:460});await open();await p.fill("#find","Reader QA");
+  const target=p.locator('#people [data-member="reader-'+(adding?12:20)+'"]');
+  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const bounds=()=>target.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:el===document.activeElement}));
+  const before=await bounds();assert.ok(before.focus&&before.top>=0&&before.bottom<=460,JSON.stringify(before));
+  if(adding)members.splice(3,0,...Array.from({length:9},(_,i)=>({id:"added-"+i,name:"Reader QA added "+i,sector:"testing",manager_id:"eng",role:"Reviewer"})));
+  else members.splice(3,7);
+  await p.clock.fastForward(5200);
+  if(adding)await p.locator('#people [data-member="added-8"]').waitFor();
+  else await p.locator('#people [data-member="reader-0"]').waitFor({state:"detached"});
+  const after=await bounds();assert.ok(after.focus&&after.top>=0&&after.bottom<=460,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Team hierarchy · wide and deep reporting without losing activity or focus at "+width,async t=>{
@@ -9820,6 +10097,59 @@ test("Research proposal · strengthen observations, then explicitly reset only w
   assert.equal(posts[1].body.scope_revision,2);
 });
 
+for(const width of [320,1180])test("Research subjects · authoritative wrappers, Unicode lengths and correctable scope errors at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  let item={scope_id:9,scope_revision:1,author:"dev-1",decision:"propose",title:"Compare public methods",
+    subjects:["(Bitcoin)","Straße"],brief:"Compare both subjects.",criterion:"Cited result per subject."};
+  const valid=["Bitcoin","STRASSE",...Array.from({length:6},(_,i)=>String.fromCodePoint(0x20bb7+i).repeat(60))];
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item],benchmarks:["Sample"]});
+  handlers["research-scope"]=body=>{
+    assert.equal(body.scope_id,item.scope_id);assert.equal(body.scope_revision,item.scope_revision);
+    if(body.decision==="confirm"){
+      if(body.subjects.includes("(BITCOIN)"))return {status:400,code:"research_subjects",field:"subjects",error:"Each required subject must be distinct."};
+      if(body.subjects.length===1)return {status:400,code:"research_subjects",field:"subjects",error:"Removing a subject requires an explicit amendment."};
+      assert.deepEqual(body.subjects,valid);
+    }else if(body.criterion===item.criterion){
+      return {status:400,code:"research_subjects",field:"criterion",error:"Update the public assignment to reflect the narrower scope."};
+    }
+    item={...item,decision:body.decision,scope_revision:item.scope_revision+1,subjects:body.subjects,
+      brief:body.brief||item.brief,criterion:body.criterion||item.criterion,trial_rule:null,reviewer:"owner"};
+    return {ok:true,scope_id:item.scope_id,scope_revision:item.scope_revision,decision:item.decision};
+  };
+  await open("/#activity");const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+  await board.locator("summary").click();await board.getByRole("button",{name:"Review subjects"}).click();
+  const subjects=form.getByLabel("Required subjects"),confirm=form.getByRole("button",{name:"Confirm subjects"});
+  await form.getByLabel("Compute evidence").selectOption("none");
+  await form.getByLabel("Reason for this decision").fill("Preserve the required subjects.");
+  await subjects.fill("Bitcoin\nSTRASSE\n"+"𠮷".repeat(61));await confirm.click();
+  await form.getByText("Use 1–8 distinct subjects, up to 60 characters each.",{exact:true}).waitFor();
+  assert.ok(await subjects.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+  for(const [text,message] of [["Bitcoin\n(BITCOIN)\nSTRASSE","Each required subject must be distinct."],
+                              ["Bitcoin","Removing a subject requires an explicit amendment."]]){
+    await subjects.fill(text);await confirm.click();await form.getByText(message,{exact:true}).waitFor();
+    assert.ok(await subjects.evaluate(el=>el===document.activeElement));assert.ok(await confirm.isEnabled());
+  }
+  assert.equal(posts.length,2);assert.equal(await subjects.inputValue(),"Bitcoin");
+  const combined=valid.join("\n");assert.ok(combined.length>500);
+  await subjects.fill(combined);assert.equal(await subjects.inputValue(),combined);await confirm.click();
+  await board.getByText(/#9 v2/).waitFor();assert.equal(posts.length,3);
+  assert.deepEqual(posts[2].body.subjects,valid);
+  // A real semantic rejection leaves the exact scope editable, without
+  // changing its revision, sending a second request, or locking as stale.
+  await board.getByRole("button",{name:"Amend scope"}).click();
+  await form.getByLabel("Reason for this decision").fill("Review the narrower scope.");
+  await subjects.fill("Bitcoin");await form.getByRole("button",{name:"Save new version"}).click();
+  await form.getByText("Update the public assignment to reflect the narrower scope.",{exact:true}).waitFor();
+  const criterion=form.getByLabel("Success criterion");assert.ok(await criterion.evaluate(el=>el===document.activeElement));
+  assert.equal(posts.length,4);assert.equal(posts[3].body.scope_revision,2);
+  await criterion.fill("Cited result for Bitcoin.");await form.getByRole("button",{name:"Save new version"}).click();
+  await board.getByText(/#9 v3/).waitFor();
+  assert.deepEqual(posts.map(r=>r.op),Array(5).fill("research-scope"));
+  assert.deepEqual(posts.map(r=>r.body.scope_revision),[1,1,1,2,2]);
+  assert.equal(new Set(posts.map(r=>r.body.request_id)).size,5);
+});
+
 test("Research proposal review, stale version and task credit remain distinct",async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width:390});
   user.briefing=true;
@@ -9903,6 +10233,135 @@ function inspectionReceipt(member,route="lab:local-one"){
       {kind:"ordinary",attempts:2,unknown:1,unallocated_attempts:1,outcomes:0,reported_micros:50000}]};
 }
 
+
+for(const width of [320,1180])test("Member inspection · keyboard refresh recovery at "+width,async t=>{
+  const {p,handlers,posts,reads}=await inspectionChat(t,width);
+  handlers["member-inspection"]=member=>inspectionReceipt(member);
+  await p.fill("#draft","Keep this draft.");await p.click("#member-inspection > summary");
+  const report=p.locator("#inspection-report");
+  await report.getByText("Agent-managed model",{exact:true}).waitFor();
+  const retry=p.locator("#inspection-refresh"),status=p.locator("#inspection-status");
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers["member-inspection"]=()=>{started.resolve();return pending.promise;};
+  await retry.focus();await p.keyboard.press("Enter");await started.promise;
+  pending.resolve({status:503,error:"Unavailable"});
+  await status.getByText(/Refresh to retry/).waitFor();
+  assert.ok(await retry.evaluate(el=>document.activeElement===el),await p.evaluate(()=>document.activeElement.tagName));
+  handlers["member-inspection"]=member=>inspectionReceipt(member,"lab:recovered");
+  await p.keyboard.press("Enter");await report.getByText(/#7 · lab:recovered/).waitFor({state:"attached"});
+  assert.ok(await retry.evaluate(el=>document.activeElement===el));
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Member inspection · delayed refresh does not move newer focus at "+width,async t=>{
+  const {p,handlers,posts,reads}=await inspectionChat(t,width);
+  handlers["member-inspection"]=member=>inspectionReceipt(member);
+  await p.fill("#draft","Keep this draft.");await p.click("#member-inspection > summary");
+  const report=p.locator("#inspection-report");
+  await report.getByText("Agent-managed model",{exact:true}).waitFor();
+  const refresh=p.locator("#inspection-refresh");
+  const summary=p.locator("#member-inspection > summary");
+  for(const failure of [true,false]){
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();
+    let person;
+    handlers["member-inspection"]=member=>{person=member;started.resolve();return pending.promise;};
+    await refresh.focus();await p.keyboard.press("Enter");await started.promise;
+    await summary.focus();assert.ok(await summary.evaluate(el=>el===document.activeElement));
+    pending.resolve(failure?{status:503,error:"Unavailable"}:inspectionReceipt(person,"lab:recovered"));
+    await p.waitForSelector("#inspection-refresh:enabled");
+    assert.ok(await summary.evaluate(el=>el===document.activeElement));
+  }
+  assert.equal(reads.filter(op=>op==="member-inspection").length,3);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Member inspection · short viewport rejects wrong benign receipt and returns visible retry at "+width,async t=>{
+ const {p,handlers,posts}=await inspectionChat(t,width);await p.setViewportSize({width,height:340});
+ handlers["member-inspection"]=member=>inspectionReceipt(member);await p.click("#member-inspection > summary");
+ const refresh=p.locator("#inspection-refresh"),report=p.locator("#inspection-report"),status=p.locator("#inspection-status");
+ await report.getByText("Agent-managed model",{exact:true}).waitFor();
+ await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await refresh.boundingBox();assert.ok(before.y>=0&&before.y+before.height<=340,JSON.stringify(before));
+ handlers["member-inspection"]=()=>inspectionReceipt("dev-1","lab:wrong benign receipt");
+ await p.keyboard.press("Enter");await status.getByText(/Refresh to retry/).waitFor();
+ assert.equal(await report.textContent(),"");assert.ok(await refresh.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+ handlers["member-inspection"]=member=>inspectionReceipt(member,"lab:recovered");await p.keyboard.press("Enter");await report.getByText(/#7 · lab:recovered/).waitFor({state:"attached"});
+ assert.ok(await refresh.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));assert.deepEqual(posts,[]);
+});
+
+async function inspectionScrollFixture(t,width,height){
+ const page=await inspectionChat(t,width),{p,handlers}=page;await p.setViewportSize({width,height});
+ handlers["member-inspection"]=member=>inspectionReceipt(member,"lab:initial");await p.click("#member-inspection > summary");
+ const pane=p.locator("#person-more"),refresh=p.locator("#inspection-refresh"),status=p.locator("#inspection-status"),report=p.locator("#inspection-report");
+ await report.getByText(/#7 · lab:initial/).waitFor({state:"attached"});
+ await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const position=()=>refresh.evaluate(el=>{const pane=document.querySelector("#person-more"),r=el.getBoundingClientRect(),p=pane.getBoundingClientRect();return {scroll:pane.scrollTop,top:r.top,bottom:r.bottom,clipTop:p.top+pane.clientTop,clipBottom:p.top+pane.clientTop+pane.clientHeight,focus:document.activeElement===el};});
+ const before=await position();assert.ok(before.focus&&before.top>=before.clipTop-1&&before.bottom<=before.clipBottom+1,JSON.stringify(before));
+ return {...page,pane,refresh,status,report,position};
+}
+// Keep the desktop out-of-view case short enough to establish the strict geometry precondition.
+for(const [width,height,mode] of [[320,340,"out of view"],[320,340,"partly clipped"],[1180,260,"out of view"],[1180,280,"partly clipped"]])test("Member inspection · deliberate "+mode+" scroll while refresh pending stays in place at "+width+"x"+height,async t=>{
+ const {p,pane,refresh,status,report,handlers,posts,position}=await inspectionScrollFixture(t,width,height);
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();let actor;handlers["member-inspection"]=member=>{actor=member;started.resolve();return pending.promise;};
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+ if(mode==="out of view"){
+   const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-3000);await p.waitForFunction(()=>document.querySelector("#person-more").scrollTop===0);
+ }else{
+   await refresh.evaluate(el=>{const pane=document.querySelector("#person-more"),p=pane.getBoundingClientRect(),r=el.getBoundingClientRect();pane.scrollTop+=r.bottom-(p.top+pane.clientTop+pane.clientHeight)-8;});
+ }
+ const before=await position();if(mode==="out of view")assert.ok(before.scroll===0&&before.top>=before.clipBottom,JSON.stringify(before));
+ else assert.ok(before.top<before.clipBottom&&before.bottom>before.clipBottom,JSON.stringify(before));
+ assert.ok(await status.evaluate(el=>el===document.activeElement));pending.resolve(inspectionReceipt(actor,"lab:updated benign receipt"));await report.getByText(/#7 · lab:updated benign receipt/).waitFor({state:"attached"});
+ const after=await position();assert.ok(after.focus&&Math.abs(after.scroll-before.scroll)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,340],[1180,280]])test("Member inspection · ordinary visible keyboard recovery retains visible refresh at "+width+"x"+height,async t=>{
+ const {p,refresh,status,report,handlers,posts,position}=await inspectionScrollFixture(t,width,height);
+ for(const failure of [true,false]){
+   const pending=Promise.withResolvers(),started=Promise.withResolvers();let actor;handlers["member-inspection"]=member=>{actor=member;started.resolve();return pending.promise;};
+   await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+   pending.resolve(failure?{status:503,error:"Unavailable"}:inspectionReceipt(actor,"lab:recovered benign receipt"));
+   if(failure)await status.getByText(/Refresh to retry/).waitFor();else await report.getByText(/#7 · lab:recovered benign receipt/).waitFor({state:"attached"});
+   const after=await position();assert.ok(after.focus&&after.top>=after.clipTop-1&&after.bottom<=after.clipBottom+1,JSON.stringify(after));
+ }
+ assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,340],[1180,280]])for(const mode of ["initially clipped","pending failure"])test("Member inspection · "+mode+" preserves deliberately chosen profile position at "+width+"x"+height,async t=>{
+ const {p,pane,refresh,status,report,handlers,posts,position}=await inspectionScrollFixture(t,width,height);
+ if(mode==="initially clipped"){
+   await refresh.evaluate(el=>{const pane=document.querySelector("#person-more"),p=pane.getBoundingClientRect(),r=el.getBoundingClientRect();pane.scrollTop+=r.bottom-(p.top+pane.clientTop+pane.clientHeight)-8;});
+   const clipped=await position();assert.ok(clipped.focus&&clipped.top<clipped.clipBottom&&clipped.bottom>clipped.clipBottom,JSON.stringify(clipped));
+ }
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();let actor;handlers["member-inspection"]=member=>{actor=member;started.resolve();return pending.promise;};
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+ if(mode==="pending failure"){
+   const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-3000);await p.waitForFunction(()=>document.querySelector("#person-more").scrollTop===0);
+ }
+ const before=await position();pending.resolve(mode==="pending failure"?{status:503,error:"Unavailable"}:inspectionReceipt(actor,"lab:updated benign receipt"));
+ if(mode==="pending failure")await status.getByText(/Refresh to retry/).waitFor();else await report.getByText(/#7 · lab:updated benign receipt/).waitFor({state:"attached"});
+ const after=await position();assert.ok(after.focus&&Math.abs(after.scroll-before.scroll)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])for(const failed of [false,true])test("Member inspection · explicit return to parked status has newer focus at "+width+" failed="+failed,async t=>{
+ const {p,handlers,posts,reads}=await inspectionChat(t,width);
+ handlers["member-inspection"]=member=>inspectionReceipt(member);
+ await p.click("#member-inspection > summary");const report=p.locator("#inspection-report"),refresh=p.locator("#inspection-refresh"),status=p.locator("#inspection-status"),summary=p.locator("#member-inspection > summary");
+ await report.getByText("Agent-managed model",{exact:true}).waitFor();
+ const started=Promise.withResolvers(),pending=Promise.withResolvers();handlers["member-inspection"]=member=>{started.resolve(member);return pending.promise;};
+ const before=reads.filter(op=>op==="member-inspection").length;
+ await refresh.focus();await refresh.press("Enter");const member=await started.promise;
+ assert.ok(await status.evaluate(el=>el===document.activeElement));
+ await summary.focus();assert.ok(await summary.evaluate(el=>el===document.activeElement));
+ await status.focus();assert.ok(await status.evaluate(el=>el===document.activeElement));
+ pending.resolve(failed?{status:503,error:"Unavailable"}:inspectionReceipt(member,"lab:recovered"));
+ await refresh.waitFor({state:"visible"});await p.waitForSelector("#inspection-refresh:enabled");
+ assert.ok(await status.evaluate(el=>el===document.activeElement));assert.equal(reads.filter(op=>op==="member-inspection").length,before+1);
+ handlers["member-inspection"]=actor=>inspectionReceipt(actor,"lab:again");
+ await refresh.focus();await refresh.press("Enter");await report.getByText(/#7 · lab:again/).waitFor({state:"attached"});
+ assert.ok(await refresh.evaluate(el=>el===document.activeElement&&!el.disabled));
+ assert.deepEqual(posts,[]);
+});
 for(const width of [320,1180])test("Member inspection · owner only, explicit reads preserve chat at "+width,async t=>{
   const {p,handlers,reads,posts}=await inspectionChat(t,width);
   const count=()=>reads.filter(op=>op==="member-inspection").length;
@@ -14924,6 +15383,44 @@ for(const width of [320,1320])test("Knowledge · invalidated paging while detail
   assert.deepEqual(posts,[]);
 });
 
+
+for(const width of [320,1180])test("Pass19 passive public guide metadata names UTC check date and unknown version at "+width,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width,timezoneId:"America/Los_Angeles"});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const guide={key:"starter:"+"a".repeat(24),kind:"guide",title:"Verified reference date",byline:"Starter library",
+    timestamp:Date.parse("2026-12-24T00:00:00Z")/1000,summary:"Public reading.",scope:"Public guide",status:"reference",
+    version:"2026-12",checked:"2026-12-24",body:"Read the reference.",source:"https://example.invalid/guide",
+    checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  const unknown={...guide,key:"starter:"+"b".repeat(24),title:"Reference with unknown date",timestamp:0,version:"unknown",checked:""};
+  const member={...guide,key:"guide:4:2",title:"Member guide",scope:"Studio",byline:"Sam",revision:2,version:"",checked:""};
+  const rows=[guide,unknown,member];
+  handlers.knowledge=(_member,_before,_job,q)=>q.has("item")?{item:rows.find(r=>r.key===q.get("item"))}:{items:rows,before:"",total:3,disputed:0};
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),card=r=>box.locator('[data-item="'+r.key+'"]');
+  await card(guide).waitFor();
+  assert.match(await card(guide).innerText(),/Checked Dec 24, 2026/);
+  assert.match(await card(unknown).innerText(),/Check date unknown/);
+  assert.doesNotMatch(await card(member).innerText(),/Checked|Check date unknown/);
+  assert.match(await card(member).innerText(),/Dec 23, 2026/);
+  await card(guide).press("Enter");
+  const detail=box.locator("#knowledge-detail");await detail.getByText(guide.title,{exact:true}).waitFor();
+  assert.match(await detail.locator(".kb-intro").innerText(),/Version 2026-12/);
+  assert.match(await detail.locator(".kb-intro").innerText(),/Checked Dec 24, 2026/);
+  assert.equal(await detail.getByRole("link",{name:/Open source/}).getAttribute("href"),guide.source);
+  await p.locator("#knowledge-back").press("Enter");
+  await card(unknown).press("Enter");await detail.getByText(unknown.title,{exact:true}).waitFor();
+  assert.match(await detail.locator(".kb-intro").innerText(),/Version unknown/);
+  assert.match(await detail.locator(".kb-intro").innerText(),/Check date unknown/);
+  await p.locator("#knowledge-back").press("Enter");
+  await card(member).press("Enter");await detail.getByText(member.title,{exact:true}).waitFor();
+  assert.match(await detail.locator(".kb-intro").innerText(),/Revision 2/);
+  assert.match(await detail.locator(".kb-intro").innerText(),/Dec 23, 2026/);
+  assert.doesNotMatch(await detail.locator(".kb-intro").innerText(),/Check date unknown|Version unknown/);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,4);
+});
+
 test("Knowledge · invalidated paging preserves surviving composer focus",async t=>{
   const {p,item,handlers,posts}=await libraryDesk(t,1320);
   const pending=Promise.withResolvers(),started=Promise.withResolvers();
@@ -16096,6 +16593,65 @@ test("Work intent · leaving cancels an open request even on a late roster respo
   await p.waitForSelector("#directory-work .task-page");
   assert.equal(reads.filter(op=>op==="worklog").length,1);
   assert.ok(await p.locator("#task-directory").evaluate(el=>el.open));
+});
+
+
+for(const width of [320,1180])test("Pass19 diagnostic · unchanged historical Work report preserves reader selection at "+width,async t=>{
+ const {p,open,user,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
+ const project={id:7,category:"Project",lead_id:"eng",title:"Earlier public notes",status:"active",updated_at:now};
+ const owner_wait={open:0,oldest_at:null,answered_30d:1,mean_seconds_30d:60,superseded_30d:0,
+   history:[{id:9,status:"answered",route:"direct",title:"Earlier public reference",lead_id:"eng",wait_seconds:60,answered_at:now-60}]};
+ handlers.briefing=()=>({items:[project],threads:[],retired:[],owner_wait});
+ await open("/#activity");const panel=p.locator("#owner-wait"),summary=panel.locator("summary");
+ await summary.press("Enter");const row=panel.locator("small").filter({hasText:"Earlier public reference"});await row.waitFor();
+ const old=await row.elementHandle(),oldSummary=await summary.elementHandle();
+ const selection=await row.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);return getSelection().toString();});
+ assert.match(selection,/Earlier public reference/);
+ await panel.evaluate(el=>{window.historyRemoved=0;new MutationObserver(records=>{for(const record of records)historyRemoved+=record.removedNodes.length;}).observe(el,{childList:true});});
+ const count=reads.filter(op=>op==="briefing").length;project.title="Updated public notes";
+ await p.clock.fastForward(31000);await p.getByText("Updated public notes",{exact:true}).waitFor();
+ const after=await p.evaluate(()=>({removed:historyRemoved,selection:getSelection().toString()}));
+ const retained=await old.evaluate(el=>el.isConnected),focus=await oldSummary.evaluate(el=>el===document.activeElement);
+ console.log(JSON.stringify({width,retained,focus,selection,...after,reads:reads.filter(op=>op==="briefing").length-count}));
+ assert.deepEqual(posts,[]);assert.equal(after.removed,0);assert.ok(retained&&focus);assert.equal(after.selection,selection);
+});
+
+for(const width of [320,1180])test("Pass19 diagnostic · changed historical Work report reflects current names and stats at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width});user.briefing=true;
+ const project={id:7,category:"Project",lead_id:"eng",title:"Earlier public notes",status:"active",updated_at:now};
+ const owner_wait={open:0,oldest_at:null,answered_30d:1,mean_seconds_30d:60,superseded_30d:0,
+   history:[{id:9,status:"answered",route:"direct",title:"Earlier public reference",lead_id:"eng",wait_seconds:60,answered_at:now-60}]};
+ handlers.briefing=()=>({items:[project],threads:[],retired:[],owner_wait});
+ await open("/#activity");const panel=p.locator("#owner-wait"),summary=panel.locator("summary");await summary.press("Enter");
+ const row=panel.locator("small").filter({hasText:"Earlier public reference"});await row.waitFor();
+ const original=await row.elementHandle(),originalSummary=await summary.elementHandle();
+ owner_wait.history[0].title="Updated reference";owner_wait.mean_seconds_30d=120;owner_wait.superseded_30d=1;
+ await p.clock.fastForward(31000);await panel.getByText(/Updated reference/).waitFor();
+ assert.match(await panel.innerText(),/2m average wait · 1 superseded/);
+ assert.ok(!await original.evaluate(el=>el.isConnected));assert.ok(await originalSummary.evaluate(el=>el.isConnected&&el===document.activeElement));
+ const snap=handlers.snapshot;handlers.snapshot=()=>{const v=snap();return {...v,members:v.members.map(m=>m.id==="eng"?{...m,name:"Sam North"}:m)};};
+ // An ordinary read can update roster display without changing the history itself.
+ project.title="Updated public notes";await p.clock.fastForward(31000);await panel.getByText(/Sam North.*Updated reference/).waitFor();
+ assert.ok(await originalSummary.evaluate(el=>el.isConnected&&el===document.activeElement));assert.ok(await panel.evaluate(el=>el.open));
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Pass19 diagnostic · historical Work report clears and recovers while relative label stays current at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width});user.briefing=true;
+ const item={open:1,oldest_at:now-59,answered_30d:1,mean_seconds_30d:60,
+   history:[{id:9,status:"answered",route:"direct",title:"Earlier public reference",lead_id:"eng",wait_seconds:60,answered_at:now-60}]};
+ let owner_wait=item,stamp=now;
+ const snap=handlers.snapshot;handlers.snapshot=()=>({...snap(),now:stamp});
+ handlers.briefing=()=>({items:[],threads:[],retired:[],owner_wait});
+ await open("/#activity");const panel=p.locator("#owner-wait"),summary=panel.locator("summary");
+ await summary.press("Enter");await summary.getByText(/oldest 59s/).waitFor();
+ const row=panel.locator("small").filter({hasText:"Earlier public reference"}),original=await row.elementHandle();
+ stamp=now+2;await p.clock.fastForward(31000);await summary.getByText(/oldest 1m 1s/).waitFor();
+ assert.ok(await original.evaluate(el=>el.isConnected));
+ owner_wait=null;await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
+ assert.equal(await panel.textContent(),"");assert.ok(!await original.evaluate(el=>el.isConnected));
+ owner_wait=item;await p.clock.fastForward(31000);await panel.waitFor();await summary.press("Enter");await row.waitFor();
+ assert.ok(await row.evaluate(el=>el.isConnected));assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,390,1180])test("Work intent · active counts and first decision keep their place at "+width,async t=>{
@@ -18684,6 +19240,42 @@ for(const width of [320,1180])for(const [kind,label,other] of [
  assert.equal(reads.filter(x=>x==="briefing").length,count);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const found of [true,false])test("Work history · retained local Direct empty on incomplete newer page at "+width+" older match="+found,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});user.briefing=true;user.conversations=true;
+ const initial={retired:[],items:[],threads:[{thread:"dm:eng",preview:"An earlier direct conversation",created_at:now-200}]};
+ const first={...initial,more_threads:true,threads:Array.from({length:128},(_,i)=>({thread:"group:"+(i+1),title:"Newer channel "+i,preview:"Read-only update",created_at:now-i}))};
+ const older={...initial,more_threads:false,threads:found?initial.threads:[{thread:"group:129",title:"Earlier channel",preview:"Read-only update",created_at:now-180}]};let phase="initial",queries=[];
+ handlers.briefing=(_m,_before,_job,q)=>{queries.push(Object.fromEntries(q));return phase==="initial"?initial:q.get("page")==="2"?older:first;};
+ await open("/#activity");await enterHistory(p);await p.waitForSelector('#conversations [data-thread="dm:eng"]');
+ const direct=p.locator('#chat-filter [data-kind="dm"]');await direct.press("Enter");assert.equal(await direct.getAttribute("aria-pressed"),"true");
+ await p.locator("#history-close").press("Enter");await p.waitForSelector("#chat-history:not([open])",{state:"attached"});
+ phase="large";queries=[];await enterHistory(p);
+ await p.waitForSelector("#conversations .empty");await p.waitForSelector('#chat-more[data-older="true"]:visible');
+ assert.equal(await direct.getAttribute("aria-pressed"),"true");
+ assert.equal(await p.innerText("#conversations .empty"),"No direct conversations on this page.");
+ assert.match(await p.innerText("#chat-more"),/Older conversations/);
+ assert.deepEqual(queries,[{op:"briefing"}]);
+ await p.locator("#chat-more").press("Enter");
+ if(found){
+   await p.waitForSelector('#conversations [data-thread="dm:eng"]');
+   assert.equal(await p.locator('#conversations [data-thread="dm:eng"]').count(),1);
+   assert.equal(await p.locator("#conversations .empty").count(),0);
+ }else{
+   await p.waitForSelector('#chat-back:visible');await p.waitForSelector('#conversations .empty');
+   assert.equal(await p.innerText('#conversations .empty'),"No direct conversations on this page.");
+   assert.ok(await p.isHidden("#chat-more"));
+ }
+ assert.deepEqual(queries,[{op:"briefing"},{op:"briefing",page:"2",project_page:"1"}]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Work history · complete remote Direct filter keeps global empty label at "+width,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});user.briefing=true;user.conversations=true;
+ const rows={retired:[],items:[],more_threads:true,threads:[{thread:"group:7",title:"Existing channel",preview:"Read-only update",created_at:now}]};
+ const queries=[];handlers.briefing=(_m,_before,_job,q)=>{queries.push(Object.fromEntries(q));return q.get("kind")==="dm"?{...rows,threads:[],more_threads:false}:rows;};
+ await open("/#activity");await enterHistory(p);await p.waitForSelector('#conversations [data-thread="group:7"]');queries.length=0;
+ await p.locator('#chat-filter [data-kind="dm"]').press("Enter");await p.waitForSelector('#conversations .empty:not(:has(span))');
+ assert.equal(await p.innerText('#conversations .empty'),"No direct conversations.");assert.ok(await p.isHidden("#chat-more"));
+ assert.deepEqual(queries,[{op:"briefing",kind:"dm"}]);assert.deepEqual(posts,[]);
+});
 for(const width of [320,1180])test("History modal · failed read retry and keyboard pager preserve focus at "+width,async t=>{
   const {p,open,handlers,user,posts}=await portal(t,{width});
   user.briefing=true;
@@ -18946,39 +19538,143 @@ for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen"
   if(deliberate)assert.ok(after.bottom<=0&&Math.abs(after.y-deliberate.y)<=1,JSON.stringify({deliberate,after}));
   else assert.ok(after.top>=0&&after.bottom<=340&&after.hit,JSON.stringify({before,after}));
 });
-for(const width of [320,1180])for(const found of [true,false])test("Work history · retained local Direct empty on incomplete newer page at "+width+" older match="+found,async t=>{
- const {p,open,handlers,user,posts}=await portal(t,{width});user.briefing=true;user.conversations=true;
- const initial={retired:[],items:[],threads:[{thread:"dm:eng",preview:"An earlier direct conversation",created_at:now-200}]};
- const first={...initial,more_threads:true,threads:Array.from({length:128},(_,i)=>({thread:"group:"+(i+1),title:"Newer channel "+i,preview:"Read-only update",created_at:now-i}))};
- const older={...initial,more_threads:false,threads:found?initial.threads:[{thread:"group:129",title:"Earlier channel",preview:"Read-only update",created_at:now-180}]};let phase="initial",queries=[];
- handlers.briefing=(_m,_before,_job,q)=>{queries.push(Object.fromEntries(q));return phase==="initial"?initial:q.get("page")==="2"?older:first;};
- await open("/#activity");await enterHistory(p);await p.waitForSelector('#conversations [data-thread="dm:eng"]');
- const direct=p.locator('#chat-filter [data-kind="dm"]');await direct.press("Enter");assert.equal(await direct.getAttribute("aria-pressed"),"true");
- await p.locator("#history-close").press("Enter");await p.waitForSelector("#chat-history:not([open])",{state:"attached"});
- phase="large";queries=[];await enterHistory(p);
- await p.waitForSelector("#conversations .empty");await p.waitForSelector('#chat-more[data-older="true"]:visible');
- assert.equal(await direct.getAttribute("aria-pressed"),"true");
- assert.equal(await p.innerText("#conversations .empty"),"No direct conversations on this page.");
- assert.match(await p.innerText("#chat-more"),/Older conversations/);
- assert.deepEqual(queries,[{op:"briefing"}]);
- await p.locator("#chat-more").press("Enter");
- if(found){
-   await p.waitForSelector('#conversations [data-thread="dm:eng"]');
-   assert.equal(await p.locator('#conversations [data-thread="dm:eng"]').count(),1);
-   assert.equal(await p.locator("#conversations .empty").count(),0);
- }else{
-   await p.waitForSelector('#chat-back:visible');await p.waitForSelector('#conversations .empty');
-   assert.equal(await p.innerText('#conversations .empty'),"No direct conversations on this page.");
-   assert.ok(await p.isHidden("#chat-more"));
- }
- assert.deepEqual(queries,[{op:"briefing"},{op:"briefing",page:"2",project_page:"1"}]);assert.deepEqual(posts,[]);
+for(const width of [320,1180])for(const mode of ["auto","manual","moved"])test("Task filters · passive read failure and exact page recovery "+mode+" at "+width,async t=>{
+  const {p,handlers,reads,kept,posts}=await taskChat(t,width),original=handlers.worklog;
+  const calls=[];
+  let failure=false,reason="Task records temporarily unavailable";
+  const held=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  handlers.worklog=async(member,before,job,q)=>{
+    calls.push({member,before,item:q.get("item")});
+    if(failure){
+      if(mode==="moved"){started.resolve();await held.promise;}
+      return {status:503,error:reason};
+    }
+    return original(member,before,job,q);
+  };
+  await p.click("#open-work");await p.waitForSelector("#side-work .task-card");
+  const work=p.locator("#side-work");
+  await work.getByRole("button",{name:"Everyone",exact:true}).press("Enter");
+  await work.locator('button[aria-pressed="true"]:has-text("Everyone")').waitFor();
+  await work.getByRole("button",{name:"Earlier tasks"}).press("Enter");
+  const card=work.locator('.task-card[data-key="project:11"]');
+  await card.waitFor();
+  const requested=calls.at(-1);
+  assert.deepEqual(requested,{member:null,before:"12:peer:31",item:null});
+  await pauseAfterSetup(p);
+  await card.focus();failure=true;
+  const timing=p.clock.fastForward(18000);
+  if(mode==="moved"){
+    await started.promise;await p.focus("#side-close");held.resolve();
+  }
+  await timing;
+  const retry=work.getByRole("button",{name:"Retry",exact:true});
+  await retry.waitFor();
+  assert.equal(await work.locator(".task-card").count(),0);
+  assert.deepEqual(calls.at(-1),requested);
+  const retryBox=await retry.boundingBox(),backBox=await work.getByRole("button",{name:"Tasks",exact:true}).boundingBox();
+  assert.ok(backBox.x-retryBox.x-retryBox.width>=8,"Error actions have separate hit areas and visible focus outlines");
+  if(width<500)for(const r of [retryBox,backBox])assert.ok(r.width>=44&&r.height>=44);
+  const focused=el=>el.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return document.activeElement===el&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  });
+  if(mode==="moved")assert.ok(await p.isVisible("#side-close:focus"));
+  else{
+    assert.ok(await focused(retry));
+    // An identical failure retains the actionable DOM through the poll.
+    const old=await retry.elementHandle(),count=calls.length;
+    const repeated=p.waitForResponse(response=>{
+      const q=new URL(response.url()).searchParams;
+      return q.get("op")==="worklog"&&q.get("before")===requested.before&&
+        q.get("member")===requested.member&&q.get("item")===requested.item&&response.status()===503;
+    });
+    await p.clock.fastForward(18000);
+    await repeated;
+    await p.waitForSelector("#side-work:not([aria-busy])");
+    assert.ok(calls.length>count);
+    assert.ok(await old.evaluate(el=>el.isConnected));
+    assert.ok(await focused(retry));
+    // A different error replaces the old notice, not the keyboard owner.
+    reason="The task store is still unavailable";
+    await p.clock.fastForward(18000);
+    await work.getByText(reason,{exact:true}).waitFor();
+    assert.ok(await focused(retry));
+  }
+  failure=false;
+  // Passive polling may recover before Retry is activated. Retain a safe
+  // read action on that exact page rather than focus a neighboring task.
+  if(mode==="auto"){
+    await p.clock.fastForward(18000);await card.waitFor();
+    assert.ok(await focused(work.locator(".task-refresh")));
+  }else{
+    await retry.press("Enter");await card.waitFor();
+    assert.ok(await focused(card));
+  }
+  assert.deepEqual(calls.at(-1),requested);
+  assert.equal(reads.filter(op=>op==="conversation").length,0);
+  await kept();assert.deepEqual(posts,[]);
 });
-for(const width of [320,1180])test("Work history · complete remote Direct filter keeps global empty label at "+width,async t=>{
- const {p,open,handlers,user,posts}=await portal(t,{width});user.briefing=true;user.conversations=true;
- const rows={retired:[],items:[],more_threads:true,threads:[{thread:"group:7",title:"Existing channel",preview:"Read-only update",created_at:now}]};
- const queries=[];handlers.briefing=(_m,_before,_job,q)=>{queries.push(Object.fromEntries(q));return q.get("kind")==="dm"?{...rows,threads:[],more_threads:false}:rows;};
- await open("/#activity");await enterHistory(p);await p.waitForSelector('#conversations [data-thread="group:7"]');queries.length=0;
- await p.locator('#chat-filter [data-kind="dm"]').press("Enter");await p.waitForSelector('#conversations .empty:not(:has(span))');
- assert.equal(await p.innerText('#conversations .empty'),"No direct conversations.");assert.ok(await p.isHidden("#chat-more"));
- assert.deepEqual(queries,[{op:"briefing",kind:"dm"}]);assert.deepEqual(posts,[]);
+
+for(const width of [320,1180])test("Task filters · passive failure and recovery preserve a deliberately scrolled Work view at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width),original=handlers.worklog;
+  handlers.briefing=()=>({threads:[],retired:[],items:Array.from({length:24},(_,i)=>({
+    id:100+i,category:"Project",lead_id:"eng",title:"Planning work "+i,status:"active",updated_at:now-i}))});
+  let failure=false;
+  handlers.worklog=(...args)=>failure?{status:503,error:"Task records temporarily unavailable"}:original(...args);
+  await open("/#activity");
+  await p.click("#task-directory > summary");
+  const work=p.locator("#directory-work"),card=work.locator(".task-card");
+  await card.waitFor();
+  await p.click("#show-more");await p.click("#show-more");
+  await p.waitForFunction(()=>document.querySelectorAll("#initiatives article").length===24);
+  await pauseAfterSetup(p);
+  await card.focus();
+  // Focus is retained, but the owner deliberately scrolls down to read Work updates.
+  await p.locator("#initiatives article").last().evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));
+  const above=el=>el.evaluate(el=>el.getBoundingClientRect().bottom<=0);
+  assert.ok(await above(card));
+  failure=true;await p.clock.fastForward(18000);
+  const retry=work.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>document.activeElement===el));
+  assert.ok(await above(retry));
+  failure=false;await p.clock.fastForward(18000);await card.waitFor();
+  const refresh=work.locator(".task-refresh");
+  assert.ok(await refresh.evaluate(el=>document.activeElement===el));
+  assert.ok(await above(refresh));
+  assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Task filters · an error Back remains offscreen after a passive recovery at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width),original=handlers.worklog;
+  handlers.briefing=()=>({threads:[],retired:[],items:Array.from({length:24},(_,i)=>({
+    id:100+i,category:"Project",lead_id:"eng",title:"Planning work "+i,status:"active",updated_at:now-i}))});
+  let failure=false;
+  handlers.worklog=(...args)=>failure?{status:503,error:"Task records temporarily unavailable"}:original(...args);
+  await open("/#activity");
+  await p.click("#task-directory > summary");
+  const work=p.locator("#directory-work"),card=work.locator(".task-card");
+  await card.waitFor();await card.press("Enter");
+  const back=work.locator(".task-back");
+  await back.waitFor();
+  await p.click("#show-more");await p.click("#show-more");
+  await p.waitForFunction(()=>document.querySelectorAll("#initiatives article").length===24);
+  await pauseAfterSetup(p);await back.focus();
+  await p.locator("#initiatives article").last().evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));
+  const measure=el=>el.evaluate(el=>({bottom:el.getBoundingClientRect().bottom,y:scrollY,focus:document.activeElement===el}));
+  const reading=p.locator("#initiatives article").last(),position=()=>reading.evaluate(el=>el.getBoundingClientRect().bottom);
+  const prior=await position();
+  assert.ok((await measure(back)).bottom<=0);
+  failure=true;await p.clock.fastForward(18000);
+  await work.getByRole("button",{name:"Retry",exact:true}).waitFor();
+  const failed=await measure(back);
+  assert.ok(failed.focus&&failed.bottom<=0);
+  assert.ok(Math.abs(await position()-prior)<2);
+  failure=false;await p.clock.fastForward(18000);await work.locator(".task-title").waitFor();
+  const recovered=await measure(back);
+  assert.ok(recovered.focus&&recovered.bottom<=0);
+  assert.ok(Math.abs(await position()-prior)<2);
+  assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
 });

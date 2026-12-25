@@ -6,6 +6,14 @@ const perBenchmark={meet_target:"Every run must meet its own benchmark target.",
   miss_target:"Every run must miss its own benchmark target."};
 const comparisons={lt:"< Less than",lte:"≤ At most",eq:"= Exactly",gte:"≥ At least",gt:"> Greater than"};
 
+// Only compare uncomplicated ASCII and their established full-width variants
+// locally. Studio's authoritative subject_key also handles full Unicode
+// casefold and balanced wrappers; a browser approximation must not reject them.
+function plainSubjectKey(value){
+  if(!/^[A-Za-z0-9 \u3000\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]+$/u.test(value))return null;
+  return value.normalize("NFKC").trim().replace(/ +/g," ").toLowerCase()||null;
+}
+
 // Compare decimal values without rounding the owner's input to a JS number first.
 // 0.50 and 5e-1 are equivalent, but 0.50000000000000001 must not silently become 0.5.
 function decimal(value){
@@ -302,7 +310,9 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       field("Success criterion","criterion",300,item?.criterion);
     }
     if(!decline&&!verify){
-      field("Required subjects · one per line, up to eight","subjects",500,item?.subjects.join("\n"));
+      // HTML maxlength counts UTF-16 units. Allow room for eight 60-character
+      // subjects even when every character is a supplementary Unicode point.
+      field("Required subjects · one per line, up to eight","subjects",1000,item?.subjects.join("\n"));
       if(amend)fields.append(node("small","","If removing a subject, update the brief or criterion to match."));
     }
     const evidence=!decline&&evidenceEditor(fields,item,amend,benchmarks,registry);
@@ -355,13 +365,13 @@ export function researchPanel({api,refresh,ready,version,memberName}){
           if(!evidence.apply(body))return;
         }else if(!decline){
           body.subjects=body.subjects.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
-          const normalize=s=>s.normalize("NFKC").toLowerCase().replace(/\s+/g," ")
-            .replace(/^[ .,:;!?¡¿。！？、，’‘“”«»'"*~`]+|[ .,:;!?¡¿。！？、，’‘“”«»'"*~`]+$/gu,"");
-          const names=body.subjects.map(normalize);
-          if(!names.length||names.length>8||new Set(names).size!==names.length||body.subjects.some(v=>v.length>60)){
+          const names=body.subjects.map(plainSubjectKey),plain=names.filter(name=>name!==null);
+          if(!names.length||names.length>8||new Set(body.subjects).size!==names.length||
+             new Set(plain).size!==plain.length||body.subjects.some(v=>[...v].length>60)){
             return invalid("subjects","Use 1–8 distinct subjects, up to 60 characters each.");
           }
-          if(item?.subjects.some(s=>!names.includes(normalize(s)))){
+          const before=item.subjects.map(plainSubjectKey);
+          if(plain.length===names.length&&before.every(name=>name!==null)&&before.some(name=>!plain.includes(name))){
             if(!amend)return invalid("subjects","Use Amend scope to remove a proposed subject.");
             if(body.brief===item.brief&&body.criterion===item.criterion){
               return invalid("criterion","Update the brief or criterion to reflect this change.");
@@ -400,6 +410,8 @@ export function researchPanel({api,refresh,ready,version,memberName}){
           if(evidence&&error.code==="trial_rule"){
             status.textContent="";
             evidence.explain(error.message,error.field);
+          }else if(error.code==="research_subjects"&&["subjects","criterion"].includes(error.field)&&form.elements.namedItem(error.field)){
+            invalid(error.field,error.message);
           }else status.textContent="Check the fields and limits, then try again.";
         }else{
           status.textContent="Save unconfirmed. Retry to check the same request.";

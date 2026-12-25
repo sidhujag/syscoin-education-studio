@@ -1,4 +1,4 @@
-import { $, node, text, citation, showProgress, evidenceLabels, button, line, pathIcon, calendarDate } from "./ui.js";
+import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
@@ -36,14 +36,15 @@ function badge(item){
   // Release tests and subsequent reports are separate kinds of evidence.
   const release=item.published&&item.status==="untested";
   const state=release?"checked":item.status;
-  const status=node("span","kb-status "+state,release?"Tests passed":evidenceLabels[state]||item.scope);
+  const status=node("span","kb-status "+state,evidenceLabel(item)||item.scope);
   status.prepend(icon(state==="contested"||state==="untested"?"question":state==="reference"?"book":"check"));
   tags.append(status,node("span","kb-kind",kindName[item.kind]));
   return tags;
 }
 function facts(item){
   const official=item.scope==="Public guide";
-  const box=node("span","kb-meta",line(item.byline,calendarDate(item.timestamp,official)));
+  const date=calendarDate(item.timestamp,official);
+  const box=node("span","kb-meta",line(item.byline,official?(date?"Checked "+date:"Check date unknown"):date));
   if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
   return box;
 }
@@ -264,7 +265,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   function draw(item){
     const title=node("h3","",item.title),intro=node("div","kb-intro");
-    intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,revision(item),item.key)));
+    const version=item.scope==="Public guide"?"Version "+(item.version||"unknown"):revision(item);
+    intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,version,item.key)));
     const actions=node("div","kb-actions"),feedback=node("small","kb-feedback");
     feedback.setAttribute("role","status");
     const act=(label,run)=>actions.append(button(label,()=>{

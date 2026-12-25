@@ -3,9 +3,10 @@ from contextlib import closing, redirect_stdout
 from dataclasses import replace
 from io import StringIO
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import org_portraits as portraits, org_roster, org_store as store
@@ -266,3 +267,81 @@ class Signed(TestCase):
                                      "portrait", "--set", "p12", "--previous", "p02"])
         self.assertEqual(result, 0)
         self.assertEqual(json.loads(output.getvalue()), dict(member_id=self.member, portrait="p12"))
+
+    def test_current_portrait_allocation_skips_retired_roster(self):
+        self._scale(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_current_portrait_allocation_on_postgres(self):
+        self._scale(postgres=True)
+
+    def _scale(self, *, postgres):
+        from studio import cloud_view
+        from tests.independent_fixtures import place
+        team = self.team
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool = self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=team.path.read_bytes()):
+                team.path = team.service.swarm.db_path = pg_workspace.Workspace(pool,None)
+
+        def sample():
+            with store.database(team.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                portraits._agents(db)
+                ticks = []
+                db.set_progress_handler(lambda:ticks.append(1) or 0,10)
+                try:
+                    current = portraits._agents(db)
+                finally:
+                    db.set_progress_handler(None,0)
+                return current,len(ticks)
+
+        original,work = sample()
+        self.assertEqual(original,{"coordinator":"p01",self.member:"p02"})
+        with team.db() as db:
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                personality,interests,active,created_at,retired_at)
+                VALUES(?,'coordinator','studio','staff',?,'Old role','Global','','',0,1,2)""",
+                ((f"former-{i}",f"Former contributor {i}") for i in range(12000)))
+        current,current_work = sample()
+        self.assertEqual(list(current.items()),list(original.items()))
+        self.assertLessEqual(current_work,work+20)
+
+        # Actual signed stock choice freezes the original roster. A newly
+        # placed member receives the same least-used unpinned fallback.
+        self.assertEqual(self.wire.portrait(self.staff,team.exchange,choice="p07",previous="p02")["portrait"],"p07")
+        newcomer = team.submit("New portrait member")
+        def chart(packet):
+            applicant = next(a["application"] for a in packet["applications"] if a["name"]=="New portrait member")
+            return dict(partial=True,placements=[place(applicant)])
+        team.call(team.decision(operation="portrait-new-seat",policy=chart))
+        member = self.wire.call(newcomer,"status",{},team.exchange)["member"]
+        pinned,pinned_work = sample()
+        self.assertEqual(pinned,{"coordinator":"p01",self.member:"p07",member:"p02"})
+        self.assertLessEqual(pinned_work,work+40)
+        with team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_portraits WHERE actor=?",(member,)).fetchone())
+            db.execute("""INSERT INTO org_portraits SELECT id,'p03' FROM org_members WHERE id LIKE 'former-%'""")
+        retained,retained_work = sample()
+        self.assertEqual(list(retained.items()),list(pinned.items()))
+        self.assertLessEqual(retained_work,pinned_work+20)
+        for owner in (True,False):
+            page = cloud_view.snapshot(team.service.swarm,team.now,owner=owner)
+            self.assertEqual({m["id"]:m["portrait"] for m in page["members"]},pinned)
+
+        # A pre-index image remains readable and no read changes its pins or
+        # schema. Resume the existing current schema before a signed write.
+        with team.db() as db:
+            ddl = db.execute("SELECT sql FROM sqlite_master WHERE name='org_active_role'").fetchone()[0]
+            history = list(map(tuple,db.execute("SELECT * FROM org_portraits ORDER BY actor")))
+            db.execute("DROP INDEX org_active_role")
+        self.assertEqual(list(sample()[0].items()),list(pinned.items()))
+        with store.database(team.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+            self.assertEqual(list(map(tuple,db.execute("SELECT * FROM org_portraits ORDER BY actor"))),history)
+        with team.db() as db:
+            db.execute(ddl)
+        self.wire.call(self.staff,"leave",{},team.exchange)
+        self.assertEqual(sample()[0],{"coordinator":"p01",member:"p02"})

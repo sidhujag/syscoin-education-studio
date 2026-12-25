@@ -157,7 +157,7 @@ class Scenarios:
             return items
 
         initial = contacts()
-        self.assertEqual(set(initial),{self.ids[n] for n in ("lead","Bob","Cam")})
+        self.assertEqual(set(initial),{self.ids[n] for n in ("lead","Bob","Cam","Dan")})
         head, bob, cam = [initial[self.ids[n]] for n in ("lead","Bob","Cam")]
         self.assertEqual((head["relation"],head["rank"]),("manager","coordinator"))
         self.assertNotIn("manager",head)
@@ -174,7 +174,8 @@ class Scenarios:
         ids = {r["name"]:r["application"] for r in offer["packet"]["applications"]}
         plan["placements"][1] = place(ids["Bob"],ids["Cam"],"community",role="Writer")
         self.lead.work.place(offer,plan,operation="move-report")
-        self.assertEqual(set(contacts()),{self.ids[n] for n in ("lead","Cam")})
+        self.assertEqual(set(contacts()),set(initial))
+        self.assertEqual(contacts()[self.ids["Bob"]]["relation"],"colleague")
         moved=self.contact(self.cam,self.bob)
         self.assertEqual((moved["manager"],moved["sector"],moved["relation"]),
                          (self.ids["Cam"],"community","direct report"))
@@ -183,6 +184,8 @@ class Scenarios:
             self.ada.chat.invite(self.ada.chat.get(room),initial[self.ids["Bob"]],operation="stale-contact")
         # These annotations are descriptive. A forged relation does not
         # create a new contact or change the exact invitation seat.
+        # Descriptive fields convey no group invitation authority. A direct
+        # colleague in another branch remains ineligible for this invitation.
         with self.assertRaises(ValueError):
             self.ada.chat.invite(self.ada.chat.get(room),dict(moved,relation="direct report",manager=self.ids["Ada"]),operation="forged-contact")
 
@@ -228,10 +231,10 @@ class Scenarios:
                 plan["placements"][-1]=place(ids["Dan"],ids["Ada"],"engineering",role="Writer")
             self.lead.work.place(offer,plan,operation=operation)
 
-        # Existing manager permissions do not make unrelated staff contacts.
-        self.assertNotIn(self.ids["Dan"],{c["id"] for c in self.bob.chat.contacts()["items"]})
-        with self.assertRaises(ValueError):
-            self.bob.post(self.ids["Dan"],"Cross-team message.",operation="unrelated")
+        self.assertEqual(self.contact(self.bob,self.dan)["relation"],"colleague")
+        self.bob.post(self.ids["Dan"],"Cross-team message.",operation="unrelated")
+        self.assertIn("Cross-team message.",[r["text"] for r in self.dan.events(after=0)["events"]])
+        self.assertNotIn("Cross-team message.",[r["text"] for r in self.cam.events(after=0)["events"]])
         move_dan(True,"same-team")
         contact=self.contact(self.bob,self.dan)
         self.assertEqual((contact["relation"],contact["manager"],contact["rank"],contact["sector"]),
@@ -254,13 +257,130 @@ class Scenarios:
         pending=self.bob.chat.invite(self.bob.chat.get(second),contact,operation="pending-peer")
         old=next(i for i in self.dan.chat.invitations()["items"] if i["id"]==pending["invitation"])
         move_dan(False,"other-team")
-        self.assertNotIn(self.ids["Dan"],{c["id"] for c in self.bob.chat.contacts()["items"]})
+        self.assertEqual(self.contact(self.bob,self.dan)["relation"],"colleague")
         with self.assertRaises(ValueError):
-            self.bob.post(self.ids["Dan"],"After the move.",operation="stale-peer")
+            self.bob.chat.invite(self.bob.chat.get(second),contact,operation="stale-peer")
         with self.assertRaises(ValueError):
             self.dan.chat.accept(old,operation="stale-invitation")
         # Previously accepted membership is explicit, not implied by rank.
         self.assertEqual({m["id"] for m in self.bob.chat.get(room)["members"]},{self.ids["Bob"],self.ids["Dan"]})
+
+    def test_colleague_preferences_are_private_and_do_not_change_group_consent(self):
+        bob,dan,cam=self.bob,self.dan,self.cam
+        contact=self.contact(dan,bob)
+        with self.assertRaises(ValueError):
+            dan.chat.preference(dict(contact,seat="0"*64),"blocked",operation="forged-preference")
+        self.assertEqual(dan.chat.preference(contact,"muted",operation="mute")["preference"],"muted")
+        self.assertEqual(self.contact(dan,bob)["preference"],"muted")
+        self.assertNotIn("preference",self.contact(bob,dan))
+        self.assertNotIn("preference",self.contact(cam,bob))
+        msg=bob.post(self.ids["Dan"],"Muted cross-team note.",operation="muted-note")
+        self.assertIn("Muted cross-team note.",[e["text"] for e in dan.events(after=0)["events"]])
+        muted=next(e for e in dan.inbox()["result"]["messages"] if e["body"]=="Muted cross-team note.")
+        self.assertFalse(muted["can_reply"])
+        dan.acknowledge(muted["id"],source=muted["source"])
+        bob.post(self.ids["Dan"],"Quiet question.",operation="quiet-question",needs_reply=True)
+        quiet=next(e for e in dan.inbox()["result"]["messages"] if e["body"]=="Quiet question.")
+        self.assertTrue(quiet["can_reply"] and quiet["manual_only"])
+        dan.reply(quiet["id"],"Deliberate quiet reply.",source=quiet["source"])
+        self.assertIn("Deliberate quiet reply.",[e["text"] for e in bob.events(after=0)["events"]])
+        self.assertNotIn("Muted cross-team note.",[e["text"] for e in cam.events(after=0)["events"]])
+        room=self.create(bob)
+        with self.assertRaises(ValueError):
+            self.invite(room,bob,dan,"cross-team-invite")
+        from tests.independent_fixtures import place
+        offer=self.lead.work.placements()
+        ids={r["name"]:r["application"] for r in offer["packet"]["applications"]}
+        self.lead.work.place(offer,dict(partial=True,placements=[place(ids["Dan"],ids["Ada"],"engineering",role="Writer")]),operation="same-team-for-room")
+        self.join(room,bob,dan)
+        dan.chat.preference(self.contact(dan,bob),"blocked",operation="block")
+        self.assertEqual(bob.post(self.ids["Dan"],"Muted cross-team note.",operation="muted-note"),msg)
+        with self.assertRaises(ValueError):
+            bob.post(self.ids["Dan"],"Blocked direct note.",operation="blocked-note")
+        bob.chat.post(bob.chat.get(room),"Group remains independent.",operation="group-after-block")
+        self.assertIn("Group remains independent.",self.texts(dan))
+        self.assertIn("Muted cross-team note.",[e["text"] for e in dan.events(after=0)["events"]])
+        self.assertNotIn("Blocked direct note.",[e["text"] for e in dan.events(after=0)["events"]])
+        self.team.share(False)
+        current=self.contact(dan,bob)
+        self.assertEqual(current["preference"],"blocked")
+        dan.chat.preference(current,"normal",operation="unblock-paused")
+        bob.post(self.ids["Dan"],"Allowed while paused.",operation="unblocked-note")
+        self.assertIn("Allowed while paused.",[e["text"] for e in dan.events(after=0)["events"]])
+
+    def test_muted_requests_do_not_fill_the_actionable_inbox(self):
+        from tests.independent_fixtures import place
+        peers=[self.ada,self.bob,self.cam]
+        for name in ("Eve","Fay","Gus"):
+            with self.team.db() as db:
+                invitation=org_arrivals.invite(db,self.team.now,batch=self.team.batch)
+            peer=sdk.Client.create(self.team.root/name,self.team.exchange)
+            peer.join(invitation,dict(test_peer_placement.PROFILE,name=name))
+            peers.append(peer)
+        offer=self.lead.work.placements()
+        manager=next(a["application"] for a in offer["packet"]["applications"] if a["name"]=="Ada" and a["current"])
+        self.lead.work.place(offer,dict(partial=True,placements=[place(a["application"],manager,"engineering",role="Colleague")
+            for a in offer["packet"]["applications"] if not a["current"]]),operation="more-colleagues")
+        for i,peer in enumerate(peers):
+            self.dan.chat.preference(self.contact(self.dan,peer),"muted",operation=f"mute-{i}")
+            for j in range(2):
+                peer.post(self.ids["Dan"],f"Quiet question {i}-{j}.",needs_reply=True,operation=f"quiet-{j}")
+        self.lead.post(self.ids["Dan"],"Ordinary question after quiet mail.",needs_reply=True,operation="ordinary")
+        inbox=self.dan.inbox()["result"]["messages"]
+        self.assertEqual(len(inbox),12)
+        self.assertEqual(inbox[0]["body"],"Ordinary question after quiet mail.")
+        self.assertTrue(all(m.get("manual_only") for m in inbox[1:]))
+        quiet=inbox[-1]
+        self.dan.reply(quiet["id"],"Manual choice.",source=quiet["source"])
+
+    def test_colleague_block_follows_signer_not_old_seat_or_display_name(self):
+        from tests.independent_fixtures import place
+        bob,dan=self.bob,self.dan
+        old=self.ids["Bob"]
+        dan.chat.preference(self.contact(dan,bob),"blocked",operation="block-original")
+        dan.post(old,"A question from the recipient.",operation="question",needs_reply=True)
+        question=next(m for m in bob.inbox()["result"]["messages"] if m["body"]=="A question from the recipient.")
+        with self.assertRaises(ValueError):
+            bob.reply(question["id"],"Blocked reply.",source=question["source"])
+        bob.leave()
+        self.assertEqual(bob.status()["state"],"left")
+        self.assertNotIn(old,{c["id"] for c in dan.chat.contacts()["items"]})
+        with self.team.db() as db:
+            invitation=org_arrivals.invite(db,self.team.now,batch=self.team.batch)
+        bob.join(invitation,dict(test_peer_placement.PROFILE,name="Bob"))
+        offer=self.lead.work.placements()
+        candidate=next(a["application"] for a in offer["packet"]["applications"] if not a["current"])
+        manager=next(a["application"] for a in offer["packet"]["applications"] if a["name"]=="Ada" and a["current"])
+        self.lead.work.place(offer,dict(partial=True,placements=[place(candidate,manager,"engineering",role="Return")]),operation="rejoin")
+        new=bob.status()["member"]
+        self.assertNotEqual(new,old)
+        self.assertEqual(self.contact(dan,bob)["preference"],"blocked")
+        with self.assertRaises(ValueError):
+            bob.post(self.ids["Dan"],"Same signer still blocked.",operation="rejoined-message")
+        self.assertNotIn("A question from the recipient.",[m["text"] for m in bob.events(after=0)["events"]])
+        with self.team.db() as db:
+            invitation=org_arrivals.invite(db,self.team.now,batch=self.team.batch)
+        stranger=sdk.Client.create(self.team.root/"stranger",self.team.exchange)
+        stranger.join(invitation,dict(test_peer_placement.PROFILE,name="Bob"))
+        offer=self.lead.work.placements()
+        candidate=next(a["application"] for a in offer["packet"]["applications"] if not a["current"])
+        manager=next(a["application"] for a in offer["packet"]["applications"] if a["name"]=="Ada" and a["current"])
+        self.lead.work.place(offer,dict(partial=True,placements=[place(candidate,manager,"engineering",role="Different signer")]),operation="new-signer")
+        self.assertNotIn("preference",self.contact(dan,stranger))
+        stranger.post(self.ids["Dan"],"Different signer welcome.",operation="new-signer")
+        self.assertIn("Different signer welcome.",[m["text"] for m in dan.events(after=0)["events"]])
+
+    def test_colleague_cannot_send_to_archived_reader_or_nonplaced_identity(self):
+        for kind,name in (("reader","Dan"),("nonplaced","Bob")):
+            target=self.ids[name]
+            with self.team.db() as db:
+                if kind=="reader":
+                    db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(target,))
+                else:
+                    db.execute("UPDATE org_arrivals SET state='left' WHERE member=?",(target,))
+            self.assertNotIn(target,{c["id"] for c in self.ada.chat.contacts()["items"]})
+            with self.assertRaises(ValueError):
+                self.ada.post(target,"No access.",operation="deny-"+kind)
 
     def texts(self,c):
         return [e["text"] for e in c.events(after=0)["events"] if e["kind"]=="group"]

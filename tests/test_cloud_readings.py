@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import operations, org_store, org_work, research_feed
+from studio import operations, org_briefs, org_observations, org_store, research_feed
 from studio.pg_workspace import Workspace
 from studio.catalog import _load_catalog
 from tests import seeded_roster
@@ -42,28 +42,29 @@ class CloudReadings(TestCase):
         with self.pool.connection() as pg:
             return pg.execute("SELECT revision,digest FROM studio_workspace").fetchone()
 
-    def read(self, key, when=NOW):
-        return org_work.observe(self.swarm, self.person, key, "network-status", when)
+    def monitor(self, when=NOW):
+        with org_store.database(self.swarm.db_path) as db:
+            state = operations.state(self.swarm.db_path, now=when, include_operator=False, db=db)
+            public = org_observations.engineering(self.swarm.db_path, when, include_operator=False, db=db)
+        return state, public
 
-    def test_all_readings_on_new_workspace_without_samplers_are_read_only(self):
+    def test_direct_readings_on_new_workspace_without_samplers_are_read_only(self):
         before = self.state()
-        result = {key: self.read(key) for key in org_work.READS}
-        self.assertEqual(before, self.state())
-        self.assertEqual(result["rpc"]["items"], [])
-        self.assertIn("no rpc samples", result["rpc"]["body"].lower())
-        for key in ("upstream", "developers"):
-            self.assertIn("No fresh public GitHub snapshot", result[key]["body"])
-            self.assertIn("/sys-docs/blob/", result[key]["sources"][0]["url"])
-        self.assertIn("Pinned Syscoin documentation", result["media"]["body"])
-        self.assertIn("Glosario en español", result["community"]["title"])
-        self.assertIn("14 Dec 2026", result["settlement"]["body"])
-        self.assertEqual(len(result["settlement"]["sources"]), 4)
-        self.assertIn(self.person["name"], [row["name"] for row in result["activity"]["items"]])
-        self.assertEqual(result["library"]["title"], self.swarm.catalog["network-status"]["title"])
+        state, report = self.monitor()
+        self.assertIsNone(state["checked_at"])
+        self.assertIn("Waiting for the first network check", report["title"])
+        for read in (org_briefs.engineering, org_briefs.developers):
+            result = read(self.swarm.db_path,NOW)
+            self.assertIn("No fresh public GitHub snapshot", result["body"])
+            self.assertIn("/sys-docs/blob/", result["sources"][0]["url"])
+        self.assertIn("Pinned Syscoin documentation", org_briefs.marketing(self.swarm.db_path,NOW)["body"])
+        self.assertIn("Glosario en español", org_briefs.community(self.swarm.db_path,NOW,self.person["region"])["title"])
         for key, chain in (("zksys", 57057), ("tanenbaum", 5700)):
-            self.assertIn(f"chain ID {chain}", result[key]["body"])
-            self.assertIn("SHA-256 check passed", result[key]["title"])
+            result = org_observations.testnet(key)
+            self.assertIn(f"chain ID {chain}", result["body"])
+            self.assertIn("SHA-256 check passed", result["title"])
         self.assertEqual(self.rpc.call_count, 6)
+        self.assertEqual(before, self.state())
 
     def test_recent_and_expired_public_evidence_after_restart(self):
         url = "https://github.com/syscoin/syscoin/pull/41"
@@ -78,27 +79,30 @@ class CloudReadings(TestCase):
                 [(key, NOW, NOW) for key in ("zksys_rpc", "zksys_head", "sequencer")])
         self.swarm.db_path = Workspace(self.pool, SOURCES)
         before = self.state()
-        for key in ("upstream", "developers"):
-            report = self.read(key)
+        for read in (org_briefs.engineering, org_briefs.developers):
+            report = read(self.swarm.db_path,NOW)
             self.assertEqual(report["sources"][0]["url"], url)
             self.assertNotIn("excluded-text", json.dumps(report))
-            self.assertIn("No fresh", self.read(key, NOW + 2*research_feed.INTERVAL)["body"])
-        public = self.read("rpc")
-        samples = {row["id"]: row for row in public["items"]}
+            self.assertIn("No fresh", read(self.swarm.db_path,NOW + 2*research_feed.INTERVAL)["body"])
+        state, public = self.monitor()
+        samples = {row["id"]: row for row in state["checks"]}
         self.assertIn("1,234", public["body"])
         self.assertEqual(samples["zksys_head"]["head"], 1234)
         self.assertTrue(set(operations.OPERATOR).isdisjoint(samples))
         self.assertNotIn("excluded-text", json.dumps(public))
-        self.assertIn("stale", self.read("rpc", NOW + operations.STALE_AFTER + 1)["title"])
+        self.assertIn("stale", self.monitor(NOW + operations.STALE_AFTER + 1)[1]["title"])
         with patch.dict(os.environ, STUDIO_MONITOR="0"):
-            self.assertEqual(self.read("rpc")["items"], [])
+            state, public = self.monitor()
+            self.assertFalse(state["enabled"])
+            self.assertTrue(all(row["head"] is None for row in state["checks"]))
+            self.assertIn("off",public["title"].lower())
         self.assertEqual(before, self.state())
         self.rpc.assert_not_called()
 
     def test_offline_testnets_report_incomplete_checks(self):
         self.rpc.side_effect = TimeoutError
-        for key in org_work.TESTNET:
-            report = self.read(key)
+        for key in ("zksys", "tanenbaum"):
+            report = org_observations.testnet(key)
             self.assertIn("incomplete", report["title"])
             self.assertIn("timed out", report["body"])
             self.assertTrue(report["attention"])

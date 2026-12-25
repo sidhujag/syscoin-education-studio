@@ -1,4 +1,5 @@
 """Ordinary project visibility across worker restarts and owner briefing pages."""
+from tests import historical_delivery_fixture as historical_delivery
 import json
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase
@@ -41,7 +42,7 @@ class ProjectVisibility(TestCase):
                 explicit = org_projects.context(db,who,[2,4,6])
                 self.assertEqual([p["id"] for p in explicit[:3]],[2,4,6])
                 self.assertEqual(org_projects.context(db,manager)[0]["id"],7+(7-i))
-                messages,work,cards = org_delivery.packet(db,self.lead,now=f.now)
+                messages,work,cards = historical_delivery.packet(db,self.lead,now=f.now)
                 self.assertEqual((messages,len(cards),cards[0]["id"]),([],4,i))
                 self.assertNotIn("private",json.dumps(work).lower())
                 if i==1:
@@ -74,7 +75,7 @@ class ProjectVisibility(TestCase):
             keys = [self.assign(db,i) for i in range(7)]
             db.execute("UPDATE org_events SET unread=0")
             for key in reversed(keys):
-                _,_,cards = org_delivery.packet(db,self.lead,now=f.now,priorities=[keys[-1]])
+                _,_,cards = historical_delivery.packet(db,self.lead,now=f.now,priorities=[keys[-1]])
                 self.assertEqual((len(cards),cards[0]["id"]),(4,keys[-1]))
                 self.assertIn(key,[p["id"] for p in cards])
                 org_projects.presented(db,self.lead,org_projects.offered(db,self.lead,cards))

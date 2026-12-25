@@ -112,12 +112,28 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // Keep an open dispute filter honest when the underlying review changes
     // between the list and the fresh read for an action.
     if(kind!=="contested"||item.status==="contested")return false;
+    // The result and its details may disappear, but an intentional move to
+    // a surviving control (such as Close) must still belong to the reader.
+    const focused=document.activeElement;
+    const losesFocus=b?.closest(".kb-entry")?.contains(focused)||
+      activeRow?.inline.contains(focused)||(key&&(focused===back||detail.contains(focused)))||
+      (!b&&(list.contains(focused)||[first,more,issues].includes(focused)));
     resetInline();
     if(key)resetDetail();
     present(b,null);target=null;
     status.textContent=total?"This entry is no longer disputed.":"No disputed methods or tools.";
-    if(!b)load();
-    else issues.focus({preventScroll:true});
+    if(!b){
+      // Returning from a task may re-read the reference after it has left
+      // the filtered list. Reload hides the dispute control, so use the
+      // stable Refresh launcher if that reload removed the reader's focus.
+      load();
+      if(losesFocus){
+        const refresh=$("knowledge-refresh");
+        refresh.focus({preventScroll:true});refresh.scrollIntoView({block:"nearest"});
+      }
+    }else if(losesFocus){
+      issues.focus({preventScroll:true});issues.scrollIntoView({block:"nearest"});
+    }
     return true;
   }
   function resetInline(){
@@ -290,9 +306,14 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         }catch(e){
           if(!valid()||peek!==request||request.signal.aborted||!entry.isConnected)return;
           if([403,404,409].includes(e.status)){
+            const restoreFocus=entry.contains(document.activeElement);
             const notice=node("span","kb-info","This reference is no longer available.");
             notice.setAttribute("role","status");
             entry.after(notice);present(b,null);
+            if(restoreFocus){
+              const refresh=$("knowledge-refresh");
+              refresh.focus({preventScroll:true});refresh.scrollIntoView({block:"nearest"});
+            }
           }else inline.textContent="Couldn’t load this reference. Try again.";
           control.removeAttribute("aria-expanded");
         }
@@ -304,8 +325,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     action(session?"Cite":"Copy","cite",session?"cite":"copy");
     return entry;
   }
-  async function load(append=false,saved=null){
+  async function load(append=false,saved=null,retryFrom=null){
     if(!valid())return;
+    const active=document.activeElement;
+    const pagingFocus=append&&(active===more||active===retryFrom);
     if(!append){reset();scroll.scrollTop=0;}
     const request=read=new AbortController(),params={};
     const term=search.value.trim();
@@ -313,8 +336,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(kind)params.kind=kind;
     const initial=append?before:saved?.path?.[0];
     if(initial)params.before=initial;
-    const oldKey=key,active=document.activeElement;
+    const oldKey=key;
     more.hidden=true;showProgress(status,"Searching…","Still searching…");
+    // Paging removes its launcher while loading. Park only that focus on
+    // the status, so a deliberate move elsewhere supersedes the handoff.
+    if(pagingFocus){status.tabIndex=-1;status.focus({preventScroll:true});}
+    const ownsFocus=()=>pagingFocus&&oldKey===key&&document.activeElement===status;
     try{
       const known=new Set([...list.querySelectorAll("[data-item]")].map(b=>b.dataset.item)),rows=[];
       let data;
@@ -335,17 +362,29 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       const cards=rows.map(row=>row.querySelector("[data-item]"));
       more.hidden=!before;
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);
+      const handoff=ownsFocus();
       status.textContent=list.childElementCount?"":term?"No matches. Try a shorter search.":kind==="contested"?"No disputed methods or tools.":"Nothing shared here yet.";
-      if(append&&rows.length&&oldKey===key&&active===more&&
-         (document.activeElement===more||document.activeElement===document.body))cards[0].focus();
+      if(handoff)(cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search).focus();
       if(saved){
         scroll.scrollTop=saved.offset;
         if(saved.key)inspect(saved.key,cards.find(b=>b.dataset.item===saved.key),saved.anchor);
       }
     }catch(e){
       if(!valid()||request!==read||request.signal.aborted)return;
-      if([403,409].includes(e.status)){reset();status.textContent="The library changed. Refresh to see current results.";}
-      else{status.textContent="Couldn’t load results. ";status.append(button("Try again",()=>load(append,saved)));}
+      const handoff=ownsFocus();
+      if([403,409].includes(e.status)){
+        // A changed library removes the results, details and their controls,
+        // including any result reached while this page was pending.
+        const focused=document.activeElement;
+        const losesFocus=[first,more,back,issues].includes(focused)||
+          list.contains(focused)||detail.contains(focused)||status.contains(focused);
+        reset();status.textContent="The library changed. Refresh to see current results.";
+        if(handoff||losesFocus)$("knowledge-refresh").focus();
+      }else{
+        const retry=button("Try again",()=>load(append,saved,retry));
+        status.textContent="Couldn’t load results. ";status.append(retry);
+        if(handoff)retry.focus();
+      }
     }
   }
   function filter(value){

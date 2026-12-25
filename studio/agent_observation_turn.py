@@ -686,10 +686,15 @@ def queue(db,agent,run,key):
     if old.get("source",fresh["source"])!=fresh["source"]:
         return None
     base=json.loads(loop._standing(db)["config"])
-    # Reuse the exact current route in the standing payer; attention needs one
-    # model decision only, no other tools/public scope or new spending grant.
+    # One model decision, and at most one signed own-delivery change
+    # within the same current local allowance. No other tool/public scope.
     spec=dict(route=run["route"],effort=run["effort"],steps=1,budget_micros=base["budget_micros"],
               observation_sources=base["observation_sources"])
+    from . import agent_studio_turn
+    if ("changes" in agent_studio_turn.capabilities(base) and base["steps"]>=2
+            and base.get("studio_scope")==agent_studio_turn.scope(db)
+            and "studio_chat" in sources(base)):
+        spec.update(steps=2,studio_actions=["channels","changes"])
     try:
         config=loop.resolve(db,agent.actor,client_expenses.objective_id(OBJECTIVE),spec)
     except ValueError:

@@ -36,6 +36,11 @@ class Broker:
     def use_secret(self, agent, label, provider, fn):
         return fn(self.data[agent.identity, label, provider])
 
+    def secret_current(self, agent, db, label, provider, expected, generation):
+        from studio import agent_cloud
+        return (self.data.get((agent.identity,label,provider))==expected
+                and agent_cloud.connection_generation(db,label,provider)==generation)
+
     def forget_secret(self, agent, label, provider):
         return self.data.pop((agent.identity, label, provider), None) is not None
 
@@ -452,6 +457,156 @@ class Platform(Checks):
             self.assertRaises(ValueError, p.submit, p.draft(TEXT))
         self.assertFalse(self.requests("/api/v1/statuses"))
 
+    def _credential_change_during_write_tls(self, change):
+        from studio import agent_cloud
+        p = self.authorize()
+        key = p.draft(TEXT)
+        account, = self.broker.data
+        _, label, provider = account
+        if change == "reinstall":
+            # The real encrypted broker renews this generation on deletion or
+            # replacement, even if the same bytes are later restored.
+            with self.agent.store(write=True) as db:
+                agent_cloud.connection_generation(db,label,provider,renew=True)
+        self.client.reset_mock()
+        self.expect(PROFILE, RECEIPT)
+        dial = 0
+        def connect():
+            nonlocal dial
+            dial += 1
+            if dial == 2:
+                if change == "rotate":
+                    self.broker.data[account] = "different-test-value"
+                elif change == "remove":
+                    del self.broker.data[account]
+                else:
+                    with self.agent.store(write=True) as db:
+                        agent_cloud.connection_generation(db,label,provider,renew=True)
+        self.client.connect.side_effect = connect
+        self.assertRaises(ValueError,p.submit,key)
+        self.assertEqual(dial,2)
+        self.assertEqual(len(self.requests("/api/v1/accounts/verify_credentials")),1)
+        self.assertFalse(self.requests("/api/v1/statuses"))
+        # A claimed write stays fenced, even after restoring the secret and
+        # opening a cold worker; never silently re-post an uncertain attempt.
+        self.broker.data[account] = self.token["access_token"]
+        self.assertEqual(self.open().submit(key)["state"],"unknown")
+        self.assertFalse(self.requests("/api/v1/statuses"))
+        self.assertEqual(dial,2)
+
+    def test_credential_rotation_during_write_tls_prevents_old_bearer(self):
+        self._credential_change_during_write_tls("rotate")
+
+    def test_credential_removal_during_write_tls_prevents_old_bearer(self):
+        self._credential_change_during_write_tls("remove")
+
+    def test_same_credential_reinstall_during_write_tls_fences_old_generation(self):
+        self._credential_change_during_write_tls("reinstall")
+
+    def _credential_change_during_final_consent_read(self, change):
+        from studio import agent_cloud
+        p = self.authorize()
+        key = p.draft(TEXT)
+        account, = self.broker.data
+        _, label, provider = account
+        with self.agent.store(write=True) as db:
+            prior = agent_cloud.connection_generation(db,label,provider,renew=True)
+        original = p._guard
+        dial, changed = 0, False
+        def connect():
+            nonlocal dial
+            dial += 1
+        def consent(*args, **kwargs):
+            nonlocal changed
+            # The post-connect credential check in the old implementation
+            # completed before a separate, potentially blocking consent read.
+            # Model a real credential change committed before that read opens.
+            if dial==2 and not changed:
+                changed = True
+                if change=="rotate":
+                    self.broker.data[account] = "different-test-value"
+                elif change=="remove":
+                    del self.broker.data[account]
+                # Even identical reinstalled bytes have a new generation.
+                with self.agent.store(write=True) as db:
+                    agent_cloud.connection_generation(db,label,provider,renew=True)
+            return original(*args, **kwargs)
+        self.client.reset_mock()
+        self.expect(PROFILE,RECEIPT)
+        self.client.connect.side_effect = connect
+        with patch.object(p,"_guard",side_effect=consent):
+            self.assertRaises(ValueError,p.submit,key)
+        self.assertTrue(changed)
+        self.assertEqual(dial,2)
+        self.assertEqual(len(self.requests("/api/v1/accounts/verify_credentials")),1)
+        self.assertFalse(self.requests("/api/v1/statuses"))
+        with self.agent.store() as db:
+            self.assertNotEqual(agent_cloud.connection_generation(db,label,provider),prior)
+            self.assertEqual(db.execute("SELECT state FROM org_cost_usage").fetchone()[0],"unknown")
+        self.broker.data[account] = self.token["access_token"]
+        self.assertEqual(self.open().submit(key)["state"],"unknown")
+        self.assertFalse(self.requests("/api/v1/statuses"))
+        self.assertEqual(dial,2)
+
+    def test_credential_rotation_at_final_consent_snapshot_prevents_old_bearer(self):
+        self._credential_change_during_final_consent_read("rotate")
+
+    def test_credential_removal_at_final_consent_snapshot_prevents_old_bearer(self):
+        self._credential_change_during_final_consent_read("remove")
+
+    def test_same_credential_reinstall_at_final_consent_snapshot_prevents_old_bearer(self):
+        self._credential_change_during_final_consent_read("reinstall")
+
+    def test_pkce_removal_at_final_consent_snapshot_prevents_token_request(self):
+        from studio import agent_cloud
+        self.begin()
+        account, = self.broker.data
+        _, label, provider = account
+        with self.agent.store(write=True) as db:
+            agent_cloud.connection_generation(db,label,provider,renew=True)
+        p = self.profile
+        original = p._guard
+        dial, removed = 0, False
+        def connect():
+            nonlocal dial
+            dial += 1
+        def consent(*args, **kwargs):
+            nonlocal removed
+            if dial==1 and not removed:
+                removed = True
+                del self.broker.data[account]
+                with self.agent.store(write=True) as db:
+                    agent_cloud.connection_generation(db,label,provider,renew=True)
+            return original(*args, **kwargs)
+        self.expect(self.token,PROFILE)
+        self.client.connect.side_effect = connect
+        with patch.object(p,"_guard",side_effect=consent):
+            self.assertRaises(ValueError,p.complete,self.callback,"operator-only")
+        self.assertTrue(removed)
+        self.assertEqual(dial,1)
+        self.assertFalse(self.requests("/oauth/token"))
+        self.assertRaises(ValueError,self.open().complete,self.callback,"operator-only")
+        self.assertFalse(self.requests("/oauth/token"))
+
+    def test_credential_removal_during_verify_tls_prevents_request(self):
+        p = self.authorize()
+        key = p.draft(TEXT)
+        self.client.reset_mock()
+        self.expect(PROFILE)
+        self.client.connect.side_effect = self.broker.data.clear
+        self.assertRaises(ValueError,p.submit,key)
+        self.assertFalse(self.client.request.called)
+        self.assertEqual(p.status(key)["state"],"draft")
+
+    def test_pkce_removal_during_oauth_tls_prevents_token_request(self):
+        self.begin()
+        self.expect(self.token,PROFILE)
+        self.client.connect.side_effect = self.broker.data.clear
+        self.assertRaises(ValueError,self.profile.complete,self.callback,"operator-only")
+        self.assertFalse(self.requests("/oauth/token"))
+        self.assertRaises(ValueError,self.open().complete,self.callback,"operator-only")
+        self.assertFalse(self.requests("/oauth/token"))
+
     def test_upload_and_resume_same_draft_one_post_and_correction(self):
         p = self.authorize(media=True)
         key = p.draft(TEXT, video=VIDEO, rights=True, description="Captioned sample")
@@ -593,6 +748,109 @@ class Platform(Checks):
         self.assertEqual(self.open().submit(fix)["state"], "accepted")
         self.assertEqual(len(self.requests("/api/v1/statuses")), 2)
 
+    def _verified_correction_parent(self):
+        p = self.authorize()
+        original = p.draft(TEXT)
+        other = p.draft("A contradictory historical receipt.")
+        self.expect(PROFILE, RECEIPT, PROFILE, PUBLIC, SOURCE)
+        self.assertEqual(p.submit(original)["state"],"accepted")
+        self.assertEqual(p.measure(original)["state"],"verified")
+        return p,original,other
+
+    def _conflicting_original(self, other):
+        # Two distinct native receipts could have been retained on an older
+        # worker. Do not delete or overwrite either historical operation.
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE personal_post SET state='accepted',remote='222' WHERE digest=?",(other,))
+
+    def _assert_retained_originals(self, p, original, other):
+        self.assertEqual((p.status(original)["state"],p.status(original)["remote"]),("verified","222"))
+        self.assertEqual((p.status(other)["state"],p.status(other)["remote"]),("accepted","222"))
+        self.assertEqual(len(self.requests("/api/v1/statuses")),1)
+
+    def test_legacy_conflicting_original_cannot_authorize_correction_draft(self):
+        p,original,other = self._verified_correction_parent()
+        self._conflicting_original(other)
+        requests = self.client.request.call_count
+        self.assertRaises(ValueError,p.measure,original)
+        self.assertRaises(ValueError,p.draft,"Use Genesis 57057.",prior=original)
+        self.assertEqual(self.client.request.call_count,requests)
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM personal_post").fetchone()[0],2)
+        self._assert_retained_originals(p,original,other)
+
+    def test_existing_correction_draft_cannot_submit_conflicting_original(self):
+        p,original,other = self._verified_correction_parent()
+        fix = p.draft("Use Genesis 57057.",prior=original)
+        self._conflicting_original(other)
+        requests = self.client.request.call_count
+        self.assertRaises(ValueError,p.draft,"Use Genesis 57057.",prior=original)
+        self.assertRaises(ValueError,self.open().submit,fix)
+        self.assertEqual(self.client.request.call_count,requests)
+        self.assertEqual(p.status(fix)["state"],"draft")
+        self._assert_retained_originals(p,original,other)
+
+    def test_correction_parent_conflict_after_read_stops_claim(self):
+        p,original,other = self._verified_correction_parent()
+        fix = p.draft("Use Genesis 57057.",prior=original)
+        self.expect(PROFILE, PUBLIC, SOURCE, dict(RECEIPT,id="223"))
+        actual = feeds.Mastodon.read
+        def read(driver,key,guard):
+            result = actual(driver,key,guard)
+            self._conflicting_original(other)
+            return result
+        with patch.object(feeds.Mastodon,"read",side_effect=read,autospec=True):
+            self.assertRaises(ValueError,p.submit,fix)
+        self.assertEqual(p.status(fix)["state"],"draft")
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_cost_usage").fetchone()[0],1)
+        self._assert_retained_originals(p,original,other)
+
+    def _change_parent_during_correction_tls(self, change):
+        p,original,other = self._verified_correction_parent()
+        fix = p.draft("Use Genesis 57057.",prior=original)
+        self.expect(PROFILE, PUBLIC, SOURCE, dict(RECEIPT,id="223"))
+        dial = 0
+        def connect():
+            nonlocal dial
+            dial += 1
+            if dial == 4:  # Identity, status, source, then correction POST.
+                self.assertEqual(p.status(fix)["state"],"unknown")
+                if change == "duplicate":
+                    self._conflicting_original(other)
+                else:
+                    with self.agent.store(write=True) as db:
+                        if change == "closure":
+                            db.execute("UPDATE personal_post SET closure='changed' WHERE digest=?",(original,))
+                        else:
+                            db.execute("UPDATE personal_post SET counters='{}',observed=? WHERE digest=?",
+                                       (self.now+1,original))
+        self.client.connect.side_effect = connect
+        if change == "counts":
+            self.assertEqual(p.submit(fix)["state"],"accepted")
+            self.assertEqual(len(self.requests("/api/v1/statuses")),2)
+        else:
+            self.assertRaises(ValueError,p.submit,fix)
+            self.assertEqual(self.open().submit(fix)["state"],"unknown")
+            self.assertEqual(len(self.requests("/api/v1/statuses")),1)
+            with self.agent.store() as db:
+                self.assertEqual(sorted(r[0] for r in db.execute("SELECT state FROM org_cost_usage")),
+                                 ["completed","unknown"])
+            if change == "duplicate":
+                self._assert_retained_originals(p,original,other)
+            else:
+                self.assertEqual((p.status(original)["state"],p.status(original)["remote"]),("verified","222"))
+        self.assertEqual(dial,4)
+
+    def test_correction_parent_conflict_during_post_tls_prevents_dispatch(self):
+        self._change_parent_during_correction_tls("duplicate")
+
+    def test_correction_original_receipt_change_during_post_tls_prevents_dispatch(self):
+        self._change_parent_during_correction_tls("closure")
+
+    def test_correction_original_counts_may_change_during_post_tls(self):
+        self._change_parent_during_correction_tls("counts")
+
     def test_lost_correction_receipt_stays_fenced(self):
         p = self.authorize()
         key = p.draft(TEXT)
@@ -634,6 +892,121 @@ class Platform(Checks):
         self.assertEqual(p.measure(key, candidate="222")["state"], "verified")
         self.assertEqual(len(self.requests("/api/v1/statuses")), 1)
 
+    def _prior_and_new_draft(self):
+        p = self.authorize()
+        first = p.draft(TEXT)
+        self.expect(PROFILE, RECEIPT)
+        self.assertEqual(p.submit(first)["state"],"accepted")
+        self.now += 86401
+        p.allow(["post","read"],self.now+100,confirmed=True)
+        second = p.draft("A new synthetic report.")
+        return p,first,second
+
+    def test_legacy_native_receipts_remain_quarantined_with_bounded_lookup(self):
+        p = self.authorize()
+        first = p.draft(TEXT)
+        second = p.draft("A contradictory historical receipt.")
+        fresh = p.draft("An independent current draft.")
+        # Model a large pre-upgrade store, including the contradictory IDs
+        # the old submission path could have accepted. Migration must not
+        # delete either receipt or make the store impossible to reopen.
+        def ident(i):
+            return sha256(f"legacy:{i}".encode()).hexdigest()
+        def work(db, key, remote, *, duplicate=False):
+            steps = []
+            db.set_progress_handler(lambda: steps.append(1) or 0,1)
+            try:
+                if duplicate:
+                    with self.assertRaises(ValueError):
+                        social._unique_remote(db,key,remote)
+                else:
+                    social._unique_remote(db,key,remote)
+            finally:
+                db.set_progress_handler(None,0)
+            return len(steps)
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE personal_post SET state='accepted',remote='222' WHERE digest IN (?,?)",
+                       (first,second))
+            db.executemany("""INSERT INTO personal_post(digest,operation,payload,state,remote)
+                VALUES(?,?,'{}','accepted',?)""",
+                ((ident(i),ident(i+12000),str(10000+i)) for i in range(12000)))
+            # Simulate the old schema even when creating the fixture on an
+            # updated worker. The original query did a full table scan.
+            db.execute("DROP INDEX IF EXISTS personal_post_remote")
+            baseline = work(db,fresh,"999999")
+            self.assertGreater(baseline,12000)
+            history = [tuple(row) for row in db.execute("SELECT digest,remote,state FROM personal_post ORDER BY digest")]
+        cold = self.open()
+        with self.agent.store() as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT digest,remote,state FROM personal_post ORDER BY digest")],history)
+            self.assertLess(work(db,fresh,"999999"),100)
+            self.assertLess(work(db,ident(11999),"21999"),100)
+            self.assertLess(work(db,fresh,"21999",duplicate=True),100)
+            self.assertLess(work(db,first,"222",duplicate=True),100)
+            self.assertLess(work(db,second,"222",duplicate=True),100)
+        requests = self.client.request.call_count
+        self.assertRaises(ValueError,cold.measure,first)
+        self.assertRaises(ValueError,cold.measure,second)
+        self.assertEqual(self.client.request.call_count,requests)
+        self.assertEqual((cold.status(first)["state"],cold.status(first)["remote"]),("accepted","222"))
+        self.assertEqual((cold.status(second)["state"],cold.status(second)["remote"]),("accepted","222"))
+
+    def test_duplicate_native_submit_id_keeps_second_receipt_unknown(self):
+        p,first,second = self._prior_and_new_draft()
+        self.expect(PROFILE, RECEIPT)
+        self.assertRaises(ValueError,p.submit,second)
+        self.assertEqual((p.status(first)["state"],p.status(first)["remote"]),("accepted","222"))
+        self.assertEqual((p.status(second)["state"],p.status(second)["remote"]),("unknown",None))
+        self.assertEqual(self.open().submit(second)["state"],"unknown")
+        self.assertEqual(len(self.requests("/api/v1/statuses")),2)
+        with self.agent.store() as db:
+            self.assertEqual(sorted(r[0] for r in db.execute("SELECT state FROM org_cost_usage")),
+                             ["completed","unknown"])
+
+    def test_duplicate_native_id_cannot_reconcile_unknown_draft(self):
+        from datetime import datetime,timezone
+        p,first,second = self._prior_and_new_draft()
+        self.expect(PROFILE, TimeoutError())
+        self.assertRaises(ValueError,p.submit,second)
+        post = dict(PUBLIC,created_at=datetime.fromtimestamp(self.now,timezone.utc).isoformat())
+        source = dict(SOURCE,text=p.status(second)["text"])
+        # Even a contradictory provider read matching the second copy cannot
+        # move an ID already assigned to the first operation.
+        self.expect(PROFILE,post,source)
+        reads = self.client.request.call_count
+        self.assertRaises(ValueError,p.measure,second,candidate="222")
+        self.assertEqual(self.client.request.call_count,reads)
+        self.assertEqual((p.status(first)["state"],p.status(first)["remote"]),("accepted","222"))
+        self.assertEqual((p.status(second)["state"],p.status(second)["remote"]),("unknown",None))
+        self.expect(PROFILE,dict(post,id="223"),dict(source,id="223"))
+        self.assertEqual(self.open().measure(second,candidate="223")["state"],"verified")
+        self.assertEqual(p.status(second)["remote"],"223")
+        self.assertEqual(p.status(first)["remote"],"222")
+        self.assertEqual(len(self.requests("/api/v1/statuses")),2)
+
+    def test_native_readback_conflict_after_read_stays_unknown(self):
+        from datetime import datetime,timezone
+        p = self.authorize()
+        original = p.draft(TEXT)
+        other = p.draft("An earlier separate draft.")
+        self.expect(PROFILE,TimeoutError())
+        self.assertRaises(ValueError,p.submit,original)
+        post = dict(PUBLIC,created_at=datetime.fromtimestamp(self.now,timezone.utc).isoformat())
+        self.expect(PROFILE,post,SOURCE)
+        actual = feeds.Mastodon.read
+        def competing_receipt(driver,key,guard):
+            result=actual(driver,key,guard)
+            # Simulate a delayed native receipt from another local operation
+            # arriving after this read, before its transaction commits.
+            with self.agent.store(write=True) as db:
+                db.execute("UPDATE personal_post SET state='accepted',remote=? WHERE digest=?",(key,other))
+            return result
+        with patch.object(feeds.Mastodon,"read",side_effect=competing_receipt,autospec=True):
+            self.assertRaises(ValueError,p.measure,original,candidate="222")
+        self.assertEqual((p.status(original)["state"],p.status(original)["remote"]),("unknown",None))
+        self.assertEqual((p.status(other)["state"],p.status(other)["remote"]),("accepted","222"))
+        self.assertEqual(len(self.requests("/api/v1/statuses")),1)
+
     def test_no_implicit_media_scope(self):
         p = self.authorize()
         self.assertRaises(ValueError, p.allow, ["media"],self.now+200,confirmed=True)
@@ -662,6 +1035,44 @@ class Platform(Checks):
 
 @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use a disposable personal Postgres store")
 class Encrypted(Checks):
+    def test_real_reinstalled_credential_at_final_consent_snapshot_never_posts(self):
+        from studio import agent_cloud
+        from tests.pg_fixture import pg_pool
+        pool = self.enterContext(pg_pool())
+        fleet = agent_cloud.Fleet(pool,os.urandom(32))
+        self.transport(sealed=True)
+        self.open(Agent.create(fleet.slot("personal"),"Alex"))
+        p = self.authorize()
+        key = p.draft(TEXT)
+        with self.agent.store() as db:
+            label, provider = db.execute("SELECT label,provider FROM personal_connections").fetchone()
+            prior = agent_cloud.connection_generation(db,label,provider)
+        original = p._guard
+        dial, changed = 0, False
+        def connect():
+            nonlocal dial
+            dial += 1
+        def consent(*args, **kwargs):
+            nonlocal changed
+            if dial==2 and not changed:
+                changed = True
+                self.assertTrue(agent_cloud.forget_secret(self.agent,label,provider))
+                agent_cloud.put_secret(self.agent,label,provider,self.token["access_token"])
+            return original(*args, **kwargs)
+        self.client.reset_mock()
+        self.expect(PROFILE,RECEIPT)
+        self.client.connect.side_effect = connect
+        with patch.object(p,"_guard",side_effect=consent):
+            self.assertRaises(ValueError,p.submit,key)
+        self.assertTrue(changed)
+        self.assertEqual(dial,2)
+        self.assertFalse(self.requests("/api/v1/statuses"))
+        with self.agent.store() as db:
+            self.assertNotEqual(agent_cloud.connection_generation(db,label,provider),prior)
+            self.assertEqual(db.execute("SELECT state FROM org_cost_usage").fetchone()[0],"unknown")
+        self.assertEqual(self.open().submit(key)["state"],"unknown")
+        self.assertFalse(self.requests("/api/v1/statuses"))
+
     def test_provider_token_scoped_to_sealed_personal_slot(self):
         from studio import agent_cloud
         from tests.pg_fixture import pg_pool

@@ -5,6 +5,9 @@ from . import org_expenses, org_grants, org_shared_work, org_store as store, org
 from .agent_store import digest
 
 
+UNQUALIFIED_OPERATORS = frozenset(("hosted", "unattributed"))
+
+
 def installed(db, table="org_peer_entries"):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
 
@@ -36,7 +39,7 @@ def register(db, applicant, tag):
         raise store.Conflict("Check the original operator binding.")
 
 
-def _placements(db):
+def _placements(db, actors=None):
     """Current roster bindings and custody hints from the same arrival row.
 
     A hint can disqualify independence, never authorize it. Keep every state
@@ -45,11 +48,18 @@ def _placements(db):
     """
     query = ("LEFT JOIN org_peer_operators o ON o.identity=a.identity"
              if installed(db, "org_peer_operators") else "LEFT JOIN (SELECT NULL operator) o ON 1")
+    # A narrow read needs only each supplied actor's latest application,
+    # including non-placed states. The normal board keeps its full cohort.
+    where, params = "a.member!=''", ()
+    if actors is not None:
+        where = """a.id IN (SELECT max(id) FROM org_arrivals
+            WHERE member IN (SELECT value FROM json_each(?)) GROUP BY member)"""
+        params = (store.compact(list(actors)),)
     arrivals, operators = {}, {}
     for member, identity, ref, state, sponsor, tag in db.execute(
             f"""SELECT a.member,a.identity,a.reference,a.state,a.sponsor,o.operator
                 FROM org_arrivals a JOIN org_members m ON m.id=a.member AND m.active
-                {query} WHERE a.member!='' ORDER BY a.id"""):
+                {query} WHERE {where} ORDER BY a.id""", params):
         arrivals[member] = identity,ref,state
         operators[member] = "hosted" if sponsor else tag if tag and tag!="0"*64 else "unattributed"
     return arrivals, operators
@@ -84,7 +94,7 @@ class Seat:
 
 class Scope:
     """One transaction's view. Do not persist this object between requests."""
-    def __init__(self, db, now, actor, *, owner=False, read_only=False):
+    def __init__(self, db, now, actor, *, owner=False, read_only=False, _lineage=None):
         self.db, self.now, self.actor, self.owner = db, now, actor, owner
         ctl = org_shared_work.access(db)
         self.goal = org_expenses.objective_id(ctl["goal"])
@@ -93,15 +103,23 @@ class Scope:
         self.epoch = ctl["epoch"]
         self._seats = {}
         self._historical_keys = {}
+        # The signed status projection is deliberately restricted to the
+        # current reporting lineage and cannot issue a board grant.
+        narrow = _lineage is not None
         self._retired_roots = (set(map(tuple,db.execute("""SELECT a.member,s.previous_key
             FROM org_founder_successions s JOIN org_arrivals a ON a.id=s.previous
-            WHERE s.state='placed'"""))) if installed(db,"org_founder_successions") else set())
-        self._arrivals, self._ops = _placements(db)
-        self._changes = (dict(db.execute("SELECT actor,revision FROM org_peer_positions"))
+            WHERE s.state='placed'"""))) if not narrow and installed(db,"org_founder_successions") else set())
+        self._members = ({r["id"]:r for r in _lineage} if narrow else
+                         {r["id"]:r for r in db.execute(
+                             "SELECT id,name,rank,role,parent_id,sector,created_at FROM org_members WHERE active")})
+        self._arrivals, self._ops = _placements(db, self._members if narrow else None)
+        where, params = "", ()
+        if narrow:
+            where = " WHERE {} IN (SELECT value FROM json_each(?))"
+            params = (store.compact(list(self._members)),)
+        self._changes = (dict(db.execute("SELECT actor,revision FROM org_peer_positions"+where.format("actor"), params))
                          if installed(db, "org_peer_positions") else {})
-        self._readers = {r[0] for r in db.execute("SELECT member_id FROM org_reading")}
-        self._members = {r["id"]:r for r in db.execute(
-            "SELECT id,name,rank,role,parent_id,sector,created_at FROM org_members WHERE active")}
+        self._readers = {r[0] for r in db.execute("SELECT member_id FROM org_reading"+where.format("member_id"), params)}
         if not owner:
             # A paused collaboration grant stops work and chat mutations, not
             # passive replay of authored conversations for a current member.
@@ -110,7 +128,7 @@ class Scope:
             who = self.seat(actor) if read_only else self.eligible_seat(actor)
             if not who or who.reader:
                 raise store.Conflict("Recheck the current team, assignment and shared work access.")
-            if not read_only:
+            if not read_only and not narrow:
                 self.grant = who.grant
 
     def seat(self, actor):
@@ -141,6 +159,33 @@ class Scope:
         seat = self.seat(actor) if self.enabled else None
         if seat and not seat.reader:
             return seat
+
+    @classmethod
+    def applicant_context(cls, db, now, applicant):
+        """The same current seat check as Board, bounded to its reporting path."""
+        from . import org_coord_events
+        if not sharing(db):
+            return {}
+        try:
+            lineage = org_roster._lineage(db, applicant["member"])
+            scope = cls(db, now, applicant["member"], _lineage=lineage)
+            placed = org_coord_events.placement(db, scope.actor, scope)
+            if placed and placed["id"] == applicant["id"]:
+                return scope.organization_context()
+        except (store.Conflict, ValueError):
+            pass
+        return {}
+
+    def organization_context(self):
+        """Current voluntarily disclosed direction and reporting context, not authority."""
+        if self.owner or not self.direction or not (seat := self.eligible_seat(self.actor)):
+            return {}
+        chart = dict(purpose=self.direction,
+                     coordinator=self._members[org_roster.coordinator(self.db)]["name"])
+        if seat.parent and (lead := self.seat(seat.parent)):
+            chart["supervisor"] = lead.name
+        return dict(direction=self.direction, role=self._members[self.actor]["role"],
+                    rank=seat.rank, organization=chart)
 
     def circle(self, audience):
         if audience=="studio":
@@ -195,6 +240,6 @@ class Scope:
         return False
 
     def independent(self, author, user):
-        return (user!=author and self.seat(user) and self.seat(author)
-                and self.seat(user).operator!=self.seat(author).operator
-                and "unattributed" not in (self.seat(user).operator,self.seat(author).operator))
+        origin, other = self.seat(author), self.seat(user)
+        return bool(user!=author and origin and other and origin.operator!=other.operator
+                    and not UNQUALIFIED_OPERATORS.intersection((origin.operator, other.operator)))

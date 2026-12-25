@@ -472,6 +472,121 @@ class IterativePageRecoveryCases:
         self.assertEqual((receipt["state"],receipt["text"]),("completed","I found the exact original page."))
         return receipt
 
+    def remember_lesson(self,topic,insight,*,source=None,importance="high"):
+        goal=self.a.goal(topic,loop=dict(route=self.route,effort="low",steps=2 if source else 1,budget_micros=0))
+        if source:
+            self.model.return_value=self.choice("reconsider",dict(query="",cursor="",open=[source]))
+            self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+        def reflect(route,prompt,**kw):
+            if source:
+                self.assertTrue(any(card["kind"]=="history" and card["source_id"]==source
+                                    for card in json.loads(prompt)["your_memory"]["reminders"]))
+            return self.choice("answer",topic+" original answer.",lesson(topic,insight,importance=importance))
+        self.model.side_effect=reflect
+        self.assertEqual(self.cold().run(goal=goal)["state"],"completed")
+        self.model.side_effect=None
+        row,=self.cold().reflections(topic)
+        return row
+
+    def test_current_explicit_reflection_forget_erases_derived_text(self):
+        a=self.remember_lesson("Cypress","Compare distinct compiler manifests.")
+        child=self.remember_lesson("Willow","Keep the current derived insight.",source="reflection:"+a["id"])
+        fresh=self.cold()
+        self.assertEqual(fresh.forget_reflection(a["id"]),2)
+        with fresh.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_insights").fetchone())
+            self.assertFalse(child["insight"].encode() in db.serialize())
+
+    def test_forget_scrubs_only_linked_pending_draft_preserving_receipt_fence(self):
+        from studio import agent_memory
+        a=self.remember_lesson("Cypress","Compare distinct compiler manifests.")
+        goal=self.choose_page(dict(query="",cursor="",open=["reflection:"+a["id"]]))
+        insight="An uncommitted derived insight from the forgotten source."
+        self.model.return_value=self.choice("answer","The completed original receipt survives.",lesson("Willow",insight))
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
+            with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
+                self.cold().run(goal=goal)
+        other=self.a.goal("Aspen",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
+        independent="An unrelated pending reflection remains."
+        self.model.return_value=self.choice("answer","Another completed receipt.",lesson("Aspen",independent))
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
+            with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
+                self.cold().run(goal=other)
+        fresh=self.cold()
+        with fresh.store() as db:
+            linked,=[r for r in db.execute("SELECT request,data FROM agent_pending_insights")
+                      if json.loads(r["data"])["draft"]["insight"]==insight]
+            request=linked["request"]
+            data=json.loads(linked["data"])
+            self.assertIn("reflection:"+a["id"],data["draft"]["origins"]["local_records"])
+        self.assertEqual(fresh.forget_reflection(a["id"]),1)
+        with fresh.store() as db:
+            still=agent_memory.pending(db,request)
+            self.assertEqual(still,dict(data,draft={k:data["draft"][k] for k in ("parents","origins")}))
+            self.assertFalse(agent_memory.pending_context_current(db,request))
+            self.assertFalse(insight.encode() in db.serialize())
+            self.assertTrue(independent.encode() in db.serialize())
+            self.assertEqual(db.execute("SELECT state FROM agent_model_runs WHERE request_id=?",(request,)).fetchone()[0],"completed")
+        count=self.model.call_count
+        self.assertEqual(self.cold().run(goal=goal)["state"],"held")
+        self.assertEqual(self.model.call_count,count)
+
+    def test_explicit_reflection_history_is_erased_transitively_after_eviction(self):
+        from studio import agent_memory
+        a=self.remember_lesson("Cypress","Compare distinct compiler manifests.")
+        b=self.remember_lesson("Mallow","Separate two kinds of measurements.",
+                               source="reflection:"+a["id"],importance="low")
+        c=self.remember_lesson("Willow","Keep the third unique derived insight.",
+                               source="reflection:"+b["id"])
+        note=self.a.remember("A different record literally mentions reflection:"+a["id"]+".")
+        independent=self.remember_lesson("Birch","Preserve this unrelated exact source.",source=note)
+        fresh=self.cold()
+        with fresh.store(write=True) as db:
+            for source,child in ((a,b),(b,c)):
+                row=db.execute("SELECT parents,origins FROM agent_insights WHERE id=?",(child["id"],)).fetchone()
+                self.assertIn("reflection:"+source["id"],json.loads(row["origins"])["local_records"])
+                self.assertNotIn(source["id"],json.loads(row["parents"]))
+            with patch.object(agent_memory,"CAPACITY",3):
+                agent_memory.compact(db,agent_local.now())
+            self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(b["id"],)).fetchone())
+            self.assertIn(a["id"],json.loads(db.execute("SELECT parents FROM agent_insights WHERE id=?",
+                                                          (c["id"],)).fetchone()[0]))
+        fresh=self.cold()
+        self.assertEqual(fresh.forget_reflection(a["id"]),2)
+        with fresh.store() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT id FROM agent_insights")],[independent["id"]])
+            self.assertFalse(c["insight"].encode() in db.serialize())
+            self.assertTrue(db.execute("SELECT 1 FROM memories WHERE id=?",(note,)).fetchone())
+        self.assertEqual(self.cold().forget_reflection(a["id"]),0)
+        self.assertEqual(self.cold().reflections("Birch")[0]["id"],independent["id"])
+
+    def test_explicit_work_receipt_link_carries_reflection_retirement(self):
+        a=self.remember_lesson("Cypress","Compare distinct compiler manifests.")
+        middle=self.choose_page(dict(query="",cursor="",open=["reflection:"+a["id"]]))
+        self.model.return_value=self.choice("answer","The intermediate private work answer stays in audit.")
+        self.assertEqual(self.cold().run(goal=middle)["state"],"completed")
+        child=self.remember_lesson("Fiber","Carry forward the earlier private result.",source=middle)
+        fresh=self.cold()
+        with fresh.store() as db:
+            row=db.execute("SELECT parents,origins FROM agent_insights WHERE id=?",(child["id"],)).fetchone()
+            self.assertIn(middle,json.loads(row["origins"])["local_records"])
+            self.assertNotIn("reflection:"+a["id"],json.loads(row["origins"])["local_records"])
+            self.assertNotIn(a["id"],json.loads(row["parents"]))
+        # A synthetic ID collision proves that only the original typed work
+        # record digest (not any note with that opaque ID) carries its ancestry.
+        note=fresh.remember("A distinct note with no reflection ancestry.")
+        with fresh.store(write=True) as db:
+            db.execute("UPDATE memories SET id=? WHERE id=?",(middle,note))
+        independent=self.remember_lesson("Aspen","Preserve this distinct note.",source=middle)
+        self.assertEqual(fresh.forget_reflection(a["id"]),2)
+        with fresh.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(child["id"],)).fetchone())
+            self.assertFalse(child["insight"].encode() in db.serialize())
+            self.assertTrue(db.execute("SELECT 1 FROM goals WHERE id=? AND state='completed'",(middle,)).fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM memories WHERE id=?",(middle,)).fetchone())
+        self.assertFalse(self.cold().reflections("Fiber"))
+        self.assertEqual(self.cold().reflections("Aspen")[0]["id"],independent["id"])
+
     def test_terminal_lookup_recovery_uses_original_page_after_history_growth(self):
         for i in range(8):
             self.a.remember(f"Cypress private reference {i}.")

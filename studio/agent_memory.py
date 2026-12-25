@@ -179,18 +179,71 @@ def revision(db):
         return db.execute("SELECT revision FROM agent_mind").fetchone()[0]
 
 
+def _work_reflection_links(db,key,expected):
+    """Recover historical dependencies of an exact retained private work record."""
+    # The audit answer can survive its withdrawn memory source. Verify the
+    # same typed history record, then its original checkpoint context pins,
+    # without requiring that the already-withdrawn source still reopen.
+    row=db.execute("""SELECT g.step,g.objective,g.brief,g.result,c.recorded FROM goals g
+        JOIN originated o ON o.goal=g.id JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
+        WHERE g.id=? AND g.state='completed' AND g.phase='done' AND g.context='private'
+        AND g.memories='[]' AND c.phase='iterate'""",(key,)).fetchone()
+    if row:
+        parts=(row["objective"],"" if row["brief"]==row["result"] else row["brief"],row["result"])
+        record=agent_recall._record(key,"work",row["recorded"],parts,{})
+        if agent_recall._record_stamp(record)==expected:
+            return iteration_context(db,key,row["step"],_receipt_links=True) or {}
+    return {}
+
+
+def _reflection_dependencies(db,row,memo):
+    """Existing parent and explicit typed history links, never text matches."""
+    parents=list(json.loads(row["parents"]))
+    records=list(json.loads(row["origins"]).get("local_records",{}).items())
+    seen=set()
+    for key,stamp in records:
+        if not isinstance(key,str) or not isinstance(stamp,str) or not stamp:
+            continue
+        if (key,stamp) in seen:
+            continue
+        seen.add((key,stamp))
+        if key.startswith("reflection:"):
+            parents.append(key.removeprefix("reflection:"))
+        elif ":" not in key:
+            if (key,stamp) not in memo:
+                memo[key,stamp]=_work_reflection_links(db,key,stamp)
+            links=memo[key,stamp]
+            parents.extend(links.get("parents",{}))
+            records.extend(links.get("local_records",{}).items())
+    return list(dict.fromkeys(parents))
+
+
 def _retire(db, keys):
     if not keys:
         return 0
     # A dependent memory may have more than one parent. No alternative path
     # makes a removed premise valid again.
-    links = [(r[0], json.loads(r[1])) for r in db.execute("SELECT id,parents FROM agent_insights")]
+    memo={}
+    links=[(r["id"],_reflection_dependencies(db,r,memo))
+           for r in db.execute("SELECT id,parents,origins FROM agent_insights")]
     while True:
         children = {key for key, parents in links if keys.intersection(parents)} - keys
         if not children:
             break
         keys.update(children)
-    return db.executemany("DELETE FROM agent_insights WHERE id=?", ((k,) for k in keys)).rowcount
+    count=db.executemany("DELETE FROM agent_insights WHERE id=?", ((k,) for k in keys)).rowcount
+    # A completed inference can precede its outcome checkpoint. Remove only
+    # its now-retired optional learned prose, not the pending receipt and
+    # exact source/exposure proofs which prevent replay or stale delivery.
+    for request,raw in db.execute("""SELECT request,data FROM agent_pending_insights
+            WHERE json_type(data,'$.draft.topic')='text'"""):
+        data=json.loads(raw)
+        draft=data["draft"]
+        if keys.intersection(_reflection_dependencies(db,dict(
+                parents=encode(draft.get("parents",[])),origins=encode(draft.get("origins",{}))),memo)):
+            data["draft"]={k:draft[k] for k in ("parents","origins") if k in draft}
+            db.execute("UPDATE agent_pending_insights SET data=? WHERE request=?",(encode(data),request))
+    return count
 
 
 def forget(db, key):
@@ -224,18 +277,24 @@ def maintain(db, now):
 
 def _evict(db, rows):
     """Drop cached text, retaining the opaque links needed for later withdrawal."""
-    dropped = {r["id"]: json.loads(r["parents"]) for r in rows}
-    for key, raw in db.execute("SELECT id,parents FROM agent_insights WHERE parents!='[]'").fetchall():
-        parents = json.loads(raw)
-        if key in dropped or dropped.keys().isdisjoint(parents):
+    memo={}
+    dropped={r["id"]:_reflection_dependencies(db,r,memo) for r in rows}
+    for row in db.execute("SELECT id,parents,origins FROM agent_insights").fetchall():
+        key=row["id"]
+        if key in dropped:
             continue
-        # Walk through removed nodes. Keep their ids too, so forgetting an
-        # already evicted source still withdraws every surviving derivative.
-        seen = set(parents)
-        for parent in parents:
-            for ancestor in dropped.get(parent, ()):
+        parents=json.loads(row["parents"])
+        direct=_reflection_dependencies(db,row,memo)
+        if dropped.keys().isdisjoint(direct):
+            continue
+        # Walk through removed nodes. Preserve all exact ancestor IDs,
+        # including those reached by an explicitly opened history record.
+        seen=set(direct)
+        for parent in direct:
+            for ancestor in dropped.get(parent,()):
                 if ancestor not in seen:
                     parents.append(ancestor)
+                    direct.append(ancestor)
                     seen.add(ancestor)
         db.execute("UPDATE agent_insights SET parents=? WHERE id=?", (encode(parents),key))
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_perspectives'").fetchone():
@@ -1217,7 +1276,7 @@ def _iteration_context_stage(db, goal, request, frame):
     return pin
 
 
-def iteration_context(db, goal, step, *, active=False, memo=None):
+def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links=False):
     """Read the bounded, receipt-bound private lineage, never a saved prompt.
 
     Prior checkpoints bind their exact context. A just-paid decision's pin
@@ -1267,6 +1326,10 @@ def iteration_context(db, goal, step, *, active=False, memo=None):
             return None
         if active and pins and not settings(db):
             return None
+        if _receipt_links:
+            # Internal erasure/eviction only: receipt-authenticated references
+            # are still useful after their source becomes unavailable.
+            return dict(parents=parents,local_records=local_records)
         for key,expected in parents.items():
             row=db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'", (key,)).fetchone()
             if not row:

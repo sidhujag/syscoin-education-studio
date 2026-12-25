@@ -22,6 +22,7 @@ def _install(db):
         resource TEXT NOT NULL, purpose TEXT NOT NULL, summary TEXT NOT NULL, reference INTEGER NOT NULL,
         binding TEXT NOT NULL, supervisors TEXT NOT NULL, request TEXT NOT NULL,
         result_digest TEXT NOT NULL, operation TEXT NOT NULL, UNIQUE(actor,resource,operation))""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_peer_use_current ON org_peer_use(actor,resource,binding,at,id)")
     db.execute("""CREATE TABLE IF NOT EXISTS org_peer_limits(
         actor TEXT NOT NULL,resource TEXT NOT NULL,blocked INTEGER NOT NULL, revision INTEGER NOT NULL,
         event INTEGER NOT NULL,PRIMARY KEY(actor,resource))""")
@@ -235,7 +236,38 @@ def _summary(view, row, active, *, detail=False):
     return item
 
 
-def overview(db, actor, now, *, before=0):
+def _current_overview(db, view, members):
+    """Latest current use per authorized category, not a page of history."""
+    if not seats.installed(db, "org_peer_use"):
+        return dict(events=[], before=0)
+    manager = view.seat(view.actor)
+    if not manager or manager.reader:
+        return dict(events=[], before=0)
+    rows, active = [], {}
+    for member in members:
+        if member == view.actor or not view.eligible_seat(member):
+            continue
+        if not any(p["id"] == view.actor for p in org_roster._lineage(db, member)[1:]):
+            continue
+        for resource in _RESOURCES:
+            limit = _limit(db, member, resource)
+            if not (binding := _binding(view, member, resource, limit)):
+                continue
+            row = db.execute("""SELECT id,actor,name,resource,purpose,summary,at,reference,binding,supervisors
+                FROM org_peer_use WHERE id=(SELECT max(id) FROM org_peer_use
+                WHERE actor=? AND resource=? AND binding=? AND at>? AND at<=?
+                AND EXISTS (SELECT 1 FROM json_each(supervisors) WHERE key=? AND value=?))""",
+                (member,resource,binding,view.now-86400,view.now,view.actor,manager.key)).fetchone()
+            if row and _can_review(db, view, row):
+                active[(member,resource)] = binding, limit
+                rows.append(_summary(view,row,active))
+    return dict(events=sorted(rows,key=lambda r:r["id"],reverse=True),before=0)
+
+
+def overview(db, actor, now, *, before=0, current=None):
+    if current is not None:
+        view, members = current
+        return _current_overview(db, view, members)
     before=store.integer(before,0,2**53-1,"page")
     if not seats.installed(db,"org_peer_use") or not (view:=_reviewer(db,now,actor)):
         return dict(events=[],before=0)

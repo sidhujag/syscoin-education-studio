@@ -9420,6 +9420,18 @@ for(const [width,height,mode,scale=2] of [[320,240,"owned"],[568,300,"owned"],[1
   assert.equal(reads.filter(x=>x==="learning").length,2);
   assert.equal(await toolbar.locator("small").textContent(),"");
   await toolbar.evaluate((el,scale)=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+  if(mode==="fractional"){
+    // Native font metrics differ by platform. Before acquiring the launcher,
+    // use a real subpixel inset to place the rendered bottom on a quarter
+    // pixel, so the subsequent genuine wheel crosses the same strict edge.
+    await toolbar.evaluate(el=>{
+      const r=el.querySelector("button").getBoundingClientRect();
+      const fraction=r.bottom-Math.floor(r.bottom);
+      const adjustment=(.25-fraction+1)%1;
+      const padding=parseFloat(getComputedStyle(el).paddingTop);
+      el.style.setProperty("padding-top",padding+adjustment+"px","important");
+    });
+  }
   await outer.focus();await p.keyboard.press("Tab");
   assert.ok(await refresh.evaluate(e=>document.activeElement===e&&e.matches(":focus-visible")));
   await refresh.evaluate((e,offset)=>{const r=e.getBoundingClientRect();scrollBy({top:Math.ceil(r.bottom-(innerHeight-offset)),behavior:"instant"});},mode==="clipped"?-15:mode==="fractional"||scale===1?8:24);

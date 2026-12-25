@@ -15173,3 +15173,28 @@ for(const activation of ["tap","keyboard"])test("Chat launcher · mobile "+activ
   await p.waitForSelector("#show-chats:focus");
   assert.deepEqual(posts,[]);
 });
+
+for(const [width,height] of [[320,340],[568,320],[1048,420],[1180,340]])for(const role of ["owner","viewer"])test("Workspace shell · long signed-in address and role remain visible "+role+" at "+width+"x"+height,async t=>{
+  const {p,open,user,posts}=await portal(t,{role,width});
+  await p.setViewportSize({width,height});
+  user.email="long-studio-review-address.for.education.team@secondary.department.example.invalid";
+  await open();
+  const account=p.locator("#account"),label=user.email+" · "+role;
+  assert.equal(await account.textContent(),label);
+  const layout=await account.evaluate(el=>{
+    const box=el.getBoundingClientRect(),range=document.createRange(),text=el.firstChild;
+    range.setStart(text,text.length-el.textContent.split(" · ").at(-1).length);
+    range.setEnd(text,text.length);
+    const roleBounds=range.getBoundingClientRect();
+    return {client:el.clientWidth,scroll:el.scrollWidth,roleLeft:roleBounds.left,roleRight:roleBounds.right,left:box.left,right:box.right,top:box.top,bottom:box.bottom};
+  });
+  assert.ok(layout.scroll<=layout.client+1&&layout.roleLeft>=layout.left-1&&layout.roleRight<=layout.right+1&&layout.roleRight<=width+1,JSON.stringify(layout));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  const signout=p.locator("#logout");
+  await signout.focus();assert.ok(await signout.evaluate(el=>{
+    const r=el.getBoundingClientRect();return el===document.activeElement&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;
+  }));
+  const team=p.locator('#nav [data-view="team"]');await team.focus();
+  assert.ok(await team.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;}));
+  assert.deepEqual(posts,[]);
+});

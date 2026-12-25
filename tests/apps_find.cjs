@@ -888,6 +888,15 @@ for(const height of [340,240])for(const mode of ["owned","offscreen","newer"])te
   const width=320;
   const {p,panel,directory,find,pick,button,calls,state}=await mount(t,width,height,false,true);
   await p.addStyleTag({content:".ap-panel .ap-hint{font-size:26px!important}.ap-panel .ap-reading{font-size:30px!important}.ap-panel .ap-btn{font-size:28px!important}"});
+  // Supply ordinary reading paragraphs in the offscreen scenario. Its
+  // contact must actually be below the pane at scrollTop zero, even when
+  // the native browser fits the short default reference in one viewport.
+  if(mode==="offscreen")state.knowledgeDetails={"tool:1":{body:[
+    "Current text for tool:1",
+    "Read the release checklist and compare the written examples with the reference inventory.",
+    "Record the observed difference in your own notes. Keep the earlier reference beside the new explanation.",
+    "Review the examples in order, then use the summary to check your understanding."
+  ].join("\n\n")}};
   await directory();await find();await pick("Release helper").press("Enter");
   await panel.getByText("Current text for tool:1").waitFor();
   const contact=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");
@@ -900,7 +909,8 @@ for(const height of [340,240])for(const mode of ["owned","offscreen","newer"])te
   assert.ok(old.full&&await contact.evaluate(e=>e===document.activeElement),JSON.stringify(old));
   if(mode==="offscreen"){
     await pane.evaluate(e=>e.scrollTop=0);
-    assert.ok(!(await placement(contact)).full&&await contact.evaluate(e=>e===document.activeElement));
+    const offscreen=await placement(contact);
+    assert.ok(!offscreen.full&&!offscreen.visible&&await contact.evaluate(e=>e===document.activeElement),JSON.stringify(offscreen));
   }else if(mode==="newer"){
     await button("Back").focus();
     assert.ok(await button("Back").evaluate(e=>e===document.activeElement));

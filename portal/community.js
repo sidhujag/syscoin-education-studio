@@ -1,4 +1,4 @@
-import { $, node, button, localTimestamp as date } from "./ui.js";
+import { $, node, button, ownedReader, localTimestamp as date } from "./ui.js";
 
 const steps={guide:"Encontrar la guía",network:"Identificar la red de prueba",explorer:"Consultar el explorador",other:"Otro paso"};
 // Each existing measure has its own sample unit. Withdrawals are people
@@ -213,19 +213,23 @@ export function communityPanel(api){
     // read launcher on its visible outer disclosure, then return on settle
     // if the reader has not used another control or closed the disclosure.
     const parking=root.querySelector(":scope > summary");
-    const park=!payload&&!passive&&document.activeElement===refreshControl();
-    let follow=park,hiddenOwned=null;
-    const abandon=()=>{follow=false;};
-    const moved=e=>{if(e.target!==parking)abandon();};
-    if(park){
-      parking.focus({preventScroll:true});parking.scrollIntoView({block:"nearest",behavior:"instant"});
-      document.addEventListener("focusin",moved);parking.addEventListener("click",abandon);
-    }
+    const reader=!payload&&!passive?ownedReader(refreshControl(),{
+      current:()=>seq===call&&!!account&&root.open&&!root.hidden}):null;
+    let hiddenOwned=null;
+    if(reader){
+      const tab=parking.getAttribute("tabindex");
+      reader.park(parking,()=>{
+        // The disclosure remains a native keyboard stop while reading.
+        if(tab===null)parking.removeAttribute("tabindex");else parking.setAttribute("tabindex",tab);
+        panel.inert=busy;
+      });
+      parking.addEventListener("click",reader.close);
+    }else panel.inert=busy;
     const motion=!payload&&passive&&account.role==="viewer"?watchProjectMotion():null;
-    panel.inert=busy;
     try{
       const data=payload?await api("contribute",retry.request):await api("community");
       if(call!==seq||!account||data.owner!==(account.role==="owner"))return;
+      reader?.beforeApply();
       if(payload)retry=null;
       const phase=data.projects.map(p=>[data.now<p.initial_end,data.now<p.end,
         p.members.some(m=>m.first_action&&data.now>=m.first_action+86400)]);
@@ -253,6 +257,7 @@ export function communityPanel(api){
       else if(restoreRefresh)restoreFocus(refreshControl(),document.body,bounds.top>=0&&bounds.bottom<=innerHeight);
     }catch(e){
       if(call!==seq||!account)return;
+      reader?.beforeApply();
       const feedback=payload?info:readInfo;
       const restoreRead=!payload&&readInfo.contains(document.activeElement);
       if(e.status===428){
@@ -276,14 +281,15 @@ export function communityPanel(api){
       if(restoreRead)restoreFocus(readInfo.querySelector("a")||refreshControl());
     }finally{
       motion?.clear();
-      if(park){document.removeEventListener("focusin",moved);parking.removeEventListener("click",abandon);}
+      if(reader)parking.removeEventListener("click",reader.close);
       if(seq===call){
         busy=false;panel.inert=false;
         const active=document.activeElement;
         if(hiddenOwned&&root.hidden&&(active===document.body||active===hiddenOwned&&!active.getClientRects().length)){
           const heading=$("heading");heading.tabIndex=-1;restoreFocus(heading,active);
-        }else if(follow&&root.open)restoreFocus(refreshControl(),parking);
+        }else reader?.handoff(refreshControl());
       }
+      reader?.close();
     }
   }
   function invitation(project,projects,now){

@@ -176,7 +176,9 @@ function resultBody(result,choose){
       if(typeof fields[key]!=="string")continue;
       if(fields[key].trim()){
         if(key==="key"&&duplicate)continue;
-        details[key]=fields[key];
+        // A field report carries its topic in the reference's source field.
+        // Rename only the displayed detail; the original receipt stays intact.
+        details[key==="source"&&item.scope==="Field report"?"topic":key]=fields[key];
       }
       delete fields[key];
     }

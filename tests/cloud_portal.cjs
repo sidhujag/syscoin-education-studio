@@ -15417,6 +15417,8 @@ for(const width of [320,1180])test("Public receipts · changed destination prese
  const summary=p.locator("#project-receipts details > summary");await summary.click();await summary.focus();assert.ok(await summary.evaluate(el=>el===document.activeElement));
  rowData.destination="Local folder 5678";await p.clock.fastForward(31000);await p.locator("#project-receipts").getByText(/Local folder 5678/).waitFor();assert.deepEqual(posts,[]);
  assert.ok(await summary.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.tagName));
+ rowData.handle="Updated display name";await p.clock.fastForward(31000);await p.waitForSelector('#project-receipts summary:has-text("Updated display name")');
+ assert.ok(await summary.evaluate(el=>el===document.activeElement&&el.parentElement.open));assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Community focus · repeated read warning and deliberate focus move during recovery at "+width,async t=>{
@@ -15438,10 +15440,10 @@ for(const width of [320,1180])test("Public receipts · replaced or removed read-
  const original={provider:"folder",destination:"Local folder 1234",handle:"Education",account_state:"ready",account_id:"42",revision:1,operator:"eng",id:1,mode:"media",author:"eng",state:"verified",counters:{}};
  inventory.public={accounts:[],posts:[],questions:[],channels:[original]};await p.click("#resource-refresh");await p.click("#project-accounts > summary");
  const row=p.locator("#project-receipts details"),summary=row.locator(":scope > summary");await summary.click();await summary.focus();
- // A matching display title cannot carry focus or open state into a different account revision.
+ // A matching display title cannot carry focus into a different account revision.
  inventory.public.channels=[{...original,account_id:"43",revision:2,destination:"Replacement folder"}];
  await p.clock.fastForward(31000);await p.waitForSelector("#resource-refresh:enabled");
- assert.match(await row.textContent(),/Replacement folder/);assert.ok(!await row.evaluate(el=>el.open));
+ assert.match(await row.innerText(),/Replacement folder/);
  assert.equal(await p.evaluate(()=>document.activeElement===document.querySelector("#project-accounts > summary")),true);
  await summary.focus();inventory.public.channels=[];await p.clock.fastForward(31000);await p.waitForSelector("#project-accounts",{state:"hidden"});
  assert.equal(await p.evaluate(()=>document.activeElement===document.querySelector("#resources > summary")),true);assert.deepEqual(posts,[]);

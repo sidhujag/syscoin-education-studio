@@ -226,7 +226,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       // Use the read-only account/job identity, not a human-readable label or
       // destination. Account revisions and other jobs cannot inherit focus.
       const key=JSON.stringify([r.provider,r.account_id||null,r.account_id?null:r.handle,r.revision,r.id??null,r.mode??null]);
-      block.dataset.channelReceipt=key;block.open=expandedChannels.has(key);
+      block.dataset.channelReceipt=key;if(expandedChannels.has(key))block.open=true;
       block.append(node("p","",[r.destination,r.account_id&&"Account "+r.account_id,r.revision&&"v"+r.revision,
         "By "+name(r.author||r.operator),r.reviewer&&"Reviewer "+name(r.reviewer),
         r.remote&&"Receipt "+r.remote,r.media&&"Attachment "+r.media].filter(Boolean).join(" · ")));

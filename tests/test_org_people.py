@@ -1,4 +1,5 @@
 """Room-scoped, owner-managed participation. No Google credentials or external calls."""
+from tests import historical_session_fixture as historical_sessions
 from hashlib import sha256
 from unittest import TestCase
 
@@ -234,7 +235,7 @@ class Title(TestCase):
         note=org_knowledge.remember(db,sector="engineering",member_id="engineering",kind="lesson",
                                     title="Recorded evidence",body="Prior sample",source="Historical receipt",now=NOW)
         turn=db.execute("INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status) VALUES('engineering',1,?,?,?,'completed')",(NOW,NOW+30,"historical")).lastrowid
-        org_sessions.install(db)
+        historical_sessions.install(db)
         job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,title,kind,brief,helpers,cents,created,updated,state,event_id,note)
           VALUES(?,'engineering','engineering','historical','fixture',1,1,'Reviewed','research','Prior sample',0,0,?,?,'completed',?,?)""",(turn,NOW,NOW,event,note)).lastrowid
         org_review_links.bind(db,event,{job})

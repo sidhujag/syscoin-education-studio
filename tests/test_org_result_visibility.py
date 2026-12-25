@@ -1,4 +1,5 @@
 """A correction retires derived answers across cold work, recall, voice and grading."""
+from tests import historical_session_fixture as historical_sessions
 from types import SimpleNamespace
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase
@@ -41,7 +42,7 @@ class Results(TestCase):
                 inputs=org_lineage.Inputs()
                 for who,field in ((owner,"requested_tasks"),(author,"my_tasks")):
                     ctx=dict(messages=[dict(kind="message",sender="owner",body=query)])
-                    org_sessions.recall(db,who,self.now,ctx,inputs)
+                    historical_sessions.recall(db,who,self.now,ctx,inputs)
                     self.assertEqual(job in {r["id"] for r in ctx.get(field,[])},expected)
                     retired=org_sessions.for_call(db,who,self.now,query)
                     self.assertEqual(job in {r["id"] for r in retired},expected)

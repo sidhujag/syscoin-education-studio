@@ -425,11 +425,11 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
         prompt.update(lookup=lookup,page=agent_history.presentation(observed["page"]))
 
     direct_action = check and not local_check and lookup["action"] == "resources"
-    # A checked Worklog page is already a private read for this exact owner
-    # reply. The same model may choose a data-only card, with the original
-    # lookup proof carried into the atomic delivery. Other later scopes stay
-    # text-only; no new inference or publishing authority is created.
-    card_choice=msg.get("reply_card","") if (not check or not local_check and lookup["action"]=="worklog") else ""
+    # Local memory pages are part of the same private decision and remain
+    # pinned by current(). A checked Worklog page also carries its exact
+    # lookup proof into owner delivery. Other later shared scopes stay
+    # text-only; the original signed card audience is never widened.
+    card_choice=msg.get("reply_card","") if (not check or local_check or lookup["action"]=="worklog") else ""
     fresh_answer = not receipt and not direct_action
     if fresh_answer:
         attachments = {}

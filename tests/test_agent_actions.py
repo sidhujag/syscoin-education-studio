@@ -409,6 +409,81 @@ class MastodonActions(native.Checks):
         self.assertEqual(self.http.request.call_count, 1)
         self.client.request.assert_not_called()
 
+    def _change_during_final_typed_consent(self, change):
+        from studio import agent_cloud
+        approval = self.review()
+        account, = self.broker.data
+        _, label, provider = account
+        with self.agent.store(write=True) as db:
+            generation = agent_cloud.connection_generation(db,label,provider,renew=True)
+        original = actions._Feed._guard
+        check_snapshot = actions._Feed._guard_snapshot
+        check_secret = self.broker.secret_current
+        dial, changed = 0, False
+        snapshots, checked = [], []
+        def connect():
+            nonlocal dial
+            dial += 1
+        def final_consent(feed, *args, **kwargs):
+            nonlocal changed
+            if dial==2 and not changed:
+                changed = True
+                # The model has selected the original exact offer, and the
+                # write was claimed. A mutation while the final local read
+                # starts must not send its now-stale bearer or action.
+                if change=="rotate":
+                    self.broker.data[account] = "different-test-value"
+                elif change=="offer":
+                    self.agent.prefer(ROUTE, objective=GOAL)
+                else:
+                    with self.agent.store(write=True) as db:
+                        agent_cloud.connection_generation(db,label,provider,renew=True)
+            return original(feed,*args,**kwargs)
+        def snapshot(feed, db, p, permission=None):
+            if dial==2:
+                snapshots.append(db)
+            return check_snapshot(feed,db,p,permission)
+        def secret(agent, db, *args):
+            if dial==2:
+                checked.append(db)
+            return check_secret(agent,db,*args)
+        self.expect(native.PROFILE,native.RECEIPT)
+        self.client.connect.side_effect = connect
+        with patch.object(actions._Feed,"_guard",final_consent), patch.object(
+                actions._Feed,"_guard_snapshot",snapshot), patch.object(
+                self.broker,"secret_current",side_effect=secret):
+            result = self.choose(approval)
+        self.assertTrue(changed)
+        self.assertEqual(dial,2)
+        self.assertEqual(len(snapshots),1)
+        if change=="offer":
+            self.assertEqual(checked,[])  # Changed offer refuses immediately.
+        else:
+            self.assertEqual(len(checked),1)
+            self.assertIs(checked[0],snapshots[0])  # Same local transaction.
+        self.assertEqual(result["state"],"unknown")
+        self.assertEqual(self.profile.status(self.key)["state"],"unknown")
+        self.assertEqual(len(self.requests("/api/v1/accounts/verify_credentials")),1)
+        self.assertFalse(self.requests("/api/v1/statuses"))
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM org_cost_usage WHERE kind='personal_social'").fetchone()[0],"unknown")
+            if change=="reinstall":
+                self.assertNotEqual(agent_cloud.connection_generation(db,label,provider),generation)
+        self.broker.data[account] = self.token["access_token"]
+        self.assertEqual(self.choose(approval),result)
+        self.assertEqual(dial,2)
+        self.assertFalse(self.requests("/api/v1/statuses"))
+        self.assertEqual(self.http.request.call_count,1)
+
+    def test_rotated_credential_at_final_typed_consent_cannot_post(self):
+        self._change_during_final_typed_consent("rotate")
+
+    def test_reinstalled_credential_at_final_typed_consent_cannot_post(self):
+        self._change_during_final_typed_consent("reinstall")
+
+    def test_changed_model_offer_at_final_typed_consent_cannot_post(self):
+        self._change_during_final_typed_consent("offer")
+
     def test_expiry_after_wire_identity_check(self):
         verify = feeds.disclosed_bot
         def expire(*args):

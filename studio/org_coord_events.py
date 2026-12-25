@@ -65,10 +65,11 @@ def visible(db, now, applicant, key, payload, pin, *, scope=None):
     return False
 
 
-def items(db, now, applicant, after, limit):
+def items(db, now, applicant, after, limit, *, scope):
     if not org_peer_access.installed(db,"org_coord_events"):
         return
-    scope = org_peer_access.Scope(db,now,applicant["member"],read_only=True)
+    if scope.owner or scope.db is not db or scope.actor!=applicant["member"] or scope.now!=now:
+        raise ValueError("Check the current replay scope.")
     for row in db.execute("""SELECT e.id,e.created_at,e.member_id,c.payload,a.pin
         FROM org_coord_audience a JOIN org_coord_events c ON c.event=a.event
         JOIN org_events e ON e.id=a.event WHERE a.applicant=? AND a.event>?

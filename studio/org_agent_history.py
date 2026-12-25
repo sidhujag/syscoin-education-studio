@@ -1,4 +1,5 @@
 """Private, read-only Studio history for the authenticated independent member."""
+from heapq import merge
 from itertools import islice
 
 from . import agent_history, org_chat, org_chat_cleanup, org_chat_sources, org_dialogue, org_group_sources
@@ -7,16 +8,19 @@ from . import org_store as store, org_task_threads
 from .agent_store import digest, encode
 
 
-def _placement(db, now, actor, *, communication=False):
+def _placement_scope(db, now, actor, *, communication=False):
     if org_peer_access.installed(db, "org_arrivals"):
         row = db.execute("""SELECT placed FROM org_arrivals WHERE member=? AND sponsor=''
             AND state='placed' ORDER BY id DESC LIMIT 1""", (actor,)).fetchone()
         if row:
             # Scope checks the active seat, blind reading and effective sharing
             # switch, including legacy workspaces where this still follows Start.
-            org_peer_access.Scope(db, now, actor, read_only=communication)
-            return row["placed"]
+            return row["placed"], org_peer_access.Scope(db, now, actor, read_only=communication)
     raise store.Conflict("A current independent placement is required.")
+
+
+def _placement(db, now, actor, *, communication=False):
+    return _placement_scope(db,now,actor,communication=communication)[0]
 
 
 def _resolve(selector, labels):
@@ -56,43 +60,61 @@ def source_filter(db):
     return extra
 
 
-def _candidates(db, params):
+def _candidates(db, params, names):
     # Narrow the search before resolving exact messages. Never search the
     # coordinator's oversight index or use a model-supplied conversation key.
-    scope = "l.thread=:thread" if params["thread"] else """(l.thread=:direct OR
-        (l.thread LIKE 'pair:%' AND :actor IN (e.member_id,e.peer_id)) OR
-        l.thread IN (SELECT 'group:'||group_id FROM org_chat_members WHERE member_id=:actor))"""
-    scope += org_chat.replay_filter(db) + source_filter(db)
+    common = org_chat.replay_filter(db) + source_filter(db)
     if params.get("visit"):
-        scope += """ AND EXISTS (SELECT 1 FROM org_meet_chat c WHERE c.message=e.id
+        common += """ AND EXISTS (SELECT 1 FROM org_meet_chat c WHERE c.message=e.id
             AND c.call=:visit_call AND c.reference=:visit_reference)"""
     if params.get("ambient") and org_peer_access.installed(db, "org_private_media"):
-        scope += " AND e.id NOT IN (SELECT event FROM org_private_media)"
+        common += " AND e.id NOT IN (SELECT event FROM org_private_media)"
     if "ids" in params:
-        scope += " AND e.id IN (SELECT value FROM json_each(:ids))"
+        common += " AND e.id IN (SELECT value FROM json_each(:ids))"
     forward = "after" in params
     if forward:
-        scope += " AND e.id>:after"
+        common += " AND e.id>:after"
     if params.get("recent"):
-        scope += """ AND ((e.member_id='owner' AND e.kind='message') OR
+        common += """ AND ((e.member_id='owner' AND e.kind='message') OR
             (e.member_id=:actor AND EXISTS (SELECT 1 FROM org_chat_answers WHERE report=e.id)))"""
-    return db.execute(f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.reply_to,l.thread,
+    def stream(scope,values,source="org_chat_log l JOIN org_events e ON e.id=l.event_id"):
+        return db.execute(f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.reply_to,l.thread,
                 CASE WHEN :search AND l.thread=:direct AND (e.member_id=:actor OR
                      (e.member_id='owner' AND e.peer_id=:actor AND e.reply_to IS NULL)) THEN e.body END AS hint,
                 CASE WHEN e.kind='group' AND EXISTS (SELECT 1 FROM org_chat_groups g
                      WHERE l.thread='group:'||g.id AND g.title=e.title) THEN '' ELSE e.title END AS subject,
                 NULL AS group_id, EXISTS(SELECT 1 FROM org_chat_answers WHERE report=e.id) AS answered
-        FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
-        WHERE {scope} AND e.id<:before AND e.id!=:exclude AND e.created_at BETWEEN :placed AND :now
+        FROM {source}
+        WHERE {scope}{common} AND e.id<:before AND e.id!=:exclude AND e.created_at BETWEEN :placed AND :now
           AND NOT l.inferred AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)
           AND (:direction='both' OR (:direction='sent')=(e.member_id=:actor))
           AND (:author='' OR e.member_id=:author)
-        ORDER BY l.event_id {"ASC" if forward else "DESC"}""", params)
+        ORDER BY l.event_id {"ASC" if forward else "DESC"}""", values)
+
+    if params["thread"]:
+        yield from stream("l.thread=:thread",params)
+        return
+    # The final history projection already requires both current peer names.
+    # Seek only those exact pair threads and current group memberships, then
+    # merge each existing thread index lazily in event order. No shared
+    # conversation outside this actor's scope needs to be scanned.
+    source="org_chat_log l INDEXED BY org_chat_history JOIN org_events e ON e.id=l.event_id"
+    streams=[stream("l.thread=:direct",params,source)]
+    for room,after in db.execute("SELECT group_id,joined_after FROM org_chat_members WHERE member_id=?",
+                                 (params["actor"],)):
+        # A pre-join event cannot pass the final membership check.
+        streams.append(stream("l.thread=:selected AND l.event_id>:joined",dict(
+            params,selected="group:"+str(room),joined=after),source))
+    for other in names:
+        if other!=params["actor"]:
+            streams.append(stream("l.thread=:selected AND :actor IN (e.member_id,e.peer_id)",
+                dict(params,selected=org_chat.pair(params["actor"],other)),source))
+    yield from merge(*streams,key=lambda r:r["id"],reverse=not forward)
 
 
 def _items(db, now, params, names, terms):
     actor = params["actor"]
-    rows = _candidates(db, params)
+    rows = _candidates(db, params, names)
     if terms:
         # Match literal words only; a reply never inherits a guessed subject.
         rows = (r for r in rows if r["hint"] is None or _matches(
@@ -426,7 +448,8 @@ def events(db, now, applicant, data):
         after = agent_messages.event_cursor(data["cursor"], workspace, applicant["reference"], actor)["through"]
     else:
         after = store.integer(data["after"], 0, 2**63-1, "event position")
-    params = dict(placed=_placement(db, now, actor, communication=True), now=now, search=False,
+    placed, scope = _placement_scope(db,now,actor,communication=True)
+    params = dict(placed=placed, now=now, search=False,
                   actor=actor, direct="dm:"+actor, thread="", direction="both",
                   author="", before=2**63-1, exclude=0, after=after, wire=True)
     # Current inbox delivery can include an addressed private message whose
@@ -436,7 +459,7 @@ def events(db, now, applicant, data):
     who, names = store.member(db,actor), _names(db)
     visible = {item["id"]:item for item in islice(_items(db,now,params,names,()),limit+1)}
     for mail in org_arrival_mail._incoming(db,now,who,applicant,org_shared_work.access(db),
-                                         replay_after=after,replay_limit=limit+1):
+                                         replay_after=after,replay_limit=limit+1,scope=scope):
         if mail["id"] in visible:
             continue
         key,sender,kind = mail["id"],mail["sender"],mail["kind"]
@@ -447,7 +470,7 @@ def events(db, now, applicant, data):
                             name=names.get(sender,sender),title=mail["subject"],text=mail["body"])
     org_chat_sources.annotate(db,now,actor,list(visible.values()))
     from . import org_coord_events
-    visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit+1))
+    visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit+1,scope=scope))
     from . import org_interactive
     if org_shared_work.access(db)["enabled"]:
         org_interactive.pointers(db,now,actor,visible.values())

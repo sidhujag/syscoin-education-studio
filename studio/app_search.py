@@ -61,7 +61,10 @@ def _directory(ctx, listings, kinds):
         people = (org_arrival_mail._contacts(ctx.db, store.member(ctx.db, ctx.actor)) if ctx.agent
                   else org_people_view._members(ctx.db))
         for person in people.values():
-            yield dict(kind="person", id=person["id"], title=person["name"], description=person["role"])
+            row=dict(kind="person", id=person["id"], title=person["name"], description=person["role"])
+            if ctx.agent and "joined_at" in person:
+                row["joined_at"]=person["joined_at"]
+            yield row
     if not kinds.intersection(("app", "operation")):
         return
     for profile in listings:
@@ -116,7 +119,7 @@ def _worker_card(group, row, scope):
                                owner.method_status(row)), row)
 
 
-def _published(ctx, query, kinds, vector, *, board_only=False, author=None):
+def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adopters=None):
     """Use current library projections. Do not open history, speech or a tool artifact."""
     db, now, actor = ctx.db, ctx.now, ctx.actor
     key = library.citation(query)
@@ -137,7 +140,7 @@ def _published(ctx, query, kinds, vector, *, board_only=False, author=None):
             # titles without loading a conversation or sending full bodies.
             groups = {}
             if kinds.intersection(("method", "note", "tool")):
-                groups = library._board(scope, grants, "", author=author)
+                groups = library._board(scope, grants, "", author=author, adopters=adopters)
             if not board_only and grants["knowledge"] and "note" in kinds:
                 groups["notes"] = library._notes(db, actor, query, vector, 100)
             if not board_only and grants["knowledge"] and "solution" in kinds:
@@ -159,11 +162,13 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
     counts = {"guides": 0, "lessons": 0, "notes": 0}
     people = {r["id"]:r for r in rows if r["kind"] == "person"}
     evidence = {}
+    adopters,groups_by_author={},{}
     find_people = "person" in kinds and not key and not author and not ctx.human
     refs = kinds & (_BOARD if author else _REFERENCES)
     if refs or find_people:
         for card, group, raw in _published(ctx, query, refs | (_BOARD if find_people else set()),
-                                          vector, board_only=not refs or bool(author), author=author):
+                                          vector, board_only=not refs or bool(author), author=author,
+                                          adopters=adopters if ctx.agent and find_people else None):
             if author and card.get("author") != author:
                 continue
             if group:
@@ -177,6 +182,19 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
                     fallback.append(card)
                 elif matched:
                     fallback.append(card)
+            if ctx.agent and find_people and card.get("author") in people:
+                # Count only intact publicly disclosed contributions from the
+                # same signed source projection, never owner-only review or
+                # spending records. These are evidence counts, not a score.
+                person=people[card["author"]]
+                standing=person.setdefault("standing",dict(publications=0,checked=0,used=0,contested=0,adopters=0))
+                standing["publications"]+=1
+                standing["checked"]+=bool(card.get("checks"))
+                standing["used"]+=bool(card.get("uses"))
+                standing["contested"]+=card["status"]=="contested"
+                groups=groups_by_author.setdefault(card["author"],set())
+                groups.update(adopters.get(raw["id"],()))
+                standing["adopters"]=len(groups)
             if find_people and card["status"] in ("checked", "proven") and card.get("author"):
                 # The UI reopens a person by exact opaque ID, not the topic
                 # that first found them. Recheck the current publication.

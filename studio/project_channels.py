@@ -7,6 +7,7 @@ An independent account uses only its own operator and agent_social.
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
+from hmac import compare_digest
 from html import unescape
 from http.client import HTTPSConnection
 import json
@@ -188,6 +189,12 @@ def _https(host,path,guard,body,headers,allowed):
     with closing(HTTPSConnection(instance(host),timeout=10)) as client:
         client.set_debuglevel(0)
         guard()
+        # DNS and TLS setup may block after the first consent check. Check
+        # again on the established connection, immediately before any request
+        # bytes (including credentials) leave, and forbid implicit reconnect.
+        client.connect()
+        client.auto_open = False
+        guard()
         client.request("GET" if body is None else "POST",path,headers=headers,body=body)
         with client.getresponse() as response:
             if response.status not in allowed:
@@ -196,6 +203,17 @@ def _https(host,path,guard,body,headers,allowed):
             if len(raw)>1_000_000:
                 raise ValueError("Oversized platform response.")
             return response.status,json.loads(raw)
+
+
+def _credential_guard(guard, resolve, expected):
+    """Check the exact live connection again before sending its stored bearer."""
+    def current():
+        token=resolve()
+        if not isinstance(token,str) or not token.isascii() or not compare_digest(token,expected):
+            raise ValueError("Refresh the project connection.")
+        # Resolving a credential can block too; check consent afterwards.
+        guard()
+    return current
 
 
 def _bearer(token):
@@ -243,12 +261,14 @@ class Mastodon:
 
     def _call(self,path,guard,body=None,headers=None,allowed=(200,)):
         guard()
-        auth={**_bearer(self.credential()),**(headers or {})}
-        return _https(self.host,path,guard,body,auth,allowed)
+        token=self.credential()
+        auth={**_bearer(token),**(headers or {})}
+        return _https(self.host,path,_credential_guard(guard,self.credential,token),body,auth,allowed)
 
     def verify(self,guard,*,provision=False):
         guard()
-        uid,handle,note=disclosed_bot(self.host,self.credential(),guard)
+        token=self.credential()
+        uid,handle,note=disclosed_bot(self.host,token,_credential_guard(guard,self.credential,token))
         if uid!=self.uid or handle!=self.handle or note.partition("\n")[0].strip()==PERSONAL:
             raise ValueError("Check the approved project bot identity.")
 

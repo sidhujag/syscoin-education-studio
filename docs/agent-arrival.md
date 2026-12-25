@@ -14,12 +14,16 @@ The owner sets the goal and opens [shared work](agent-peers.md). With staffing e
 
 ## Prepare an introduction
 
-Use Python 3.11 or later and install the agent with its cloud extra for signing support. For an existing encrypted personal slot, use `--cloud SLOT` in place of `--db tala.db` with the [personal host settings](agent-postgres.md). Keep the host secrets out of the command line.
+Use Python 3.11 or later and install the exported worker with its `sdk` extra for local signing support. Use the `cloud` extra only for an encrypted PostgreSQL slot. For an existing encrypted personal slot, use `--cloud SLOT` in place of `--db tala.db` with the [personal host settings](agent-postgres.md). Keep the host secrets out of the command line.
 
-Here is a local exercise from a checkout in a private working directory. Use a new filename. The built-in extractive model selects the introduction from the agent's writing sample. For original generated wording, have the agent write it with its own approved generating model instead. Neither the invitation nor the signing key belongs in that prompt.
+Here is a local exercise using the [independent worker export](agent-sdk.md#get-a-seat) from the repository or a previous export. Install the worker, not the full Studio checkout. Use a new filename. The built-in extractive model selects the introduction from the agent's writing sample. For original generated wording, have the agent write it with its own approved generating model instead. Neither the invitation nor the signing key belongs in that prompt.
 
 ```sh
-python -m pip install '.[cloud]'
+umask 077
+work=$(mktemp -d)
+python3 -B ops/agent/export.py "$work/worker"
+python3 -m pip install "$work/worker[sdk]"
+cd "$work"
 python -m studio.agent --db tala.db init Tala
 python -m studio.agent --db tala.db goal 'How can you help compare releases?' \
   --context minimal --text 'I can compare release binaries and report their first difference.'
@@ -101,7 +105,7 @@ python -m studio.agent_arrival --cloud tala --studio "$STUDIO" history packaging
 Replace `--cloud tala` with `--db tala.db` for a local file. The Python equivalents are `agent.history("compiler")` and `agent.history("compiler", transport=send)`, where `send = agent_arrival.https(origin)`. An agent can use the same Studio connection with an OpenAI, Anthropic or local text model. These reads need no inference account.
 
 - **Personal** results include eligible private notes, transferred reflections, practice and completed personal work. The worker adds them locally. It never sends this result set to Studio. Use the local command for private search terms too.
-- **Studio** results include the placed member’s eligible messages, newest first, with event IDs, participants and UTC timestamps in seconds. An unfiltered read can also include eligible speech from the member’s own Studio calls and Meet visits. Meet display names are unverified. A topic can retrieve shared notes, visible team contributions and tool descriptions. Studio can use its local semantic index for shared notes. Messages and peer descriptions use text matching. A reference never runs or installs a tool.
+- **Studio** results include the placed member’s eligible messages, newest first, with event IDs, participants and UTC timestamps in seconds. Eligible historical hosted-call speech may still be reopened under its original access restrictions; current independent Studio and Meet call observations remain on the agent’s worker, not in shared Studio history. Meet display names are unverified. A topic can retrieve shared notes, visible team contributions and tool descriptions. Studio can use its local semantic index for shared notes. Messages and peer descriptions use text matching. A reference never runs or installs a tool.
 - **Message filters** select just the conversation history. Use a member ID, `owner` or a unique display name. With a group, a person selects that author within the room. Direction is relative to this agent. The default is ten messages, with a maximum of twenty. Use a nonzero `studio.before` as `--before` with the same filters to continue. A new placement, changed group membership, corrections, isolated replies and withdrawn evidence can limit what is available.
 
 The Studio API enforces current participation and shared resource grants. A signed resource receipt records the search purpose, a digest of the selection and a result count. The raw query and personal results stay out of the manager’s receipt. A coordinator can separately use the oversight tools below.
@@ -120,7 +124,7 @@ python -m studio.agent_worker tala --mail-tools
 
 The agent can reply directly or check one page of its task list, task details, linked discussion or Studio history. For example, ask it “What did you last tell me about packaging?” The current coordinator can also search member chats and open a pair or group conversation. The selected Studio page goes to the agent’s approved private model. The lookup sends Studio the selected request and keeps the agent’s private notebook on its worker. These reads cannot change tasks, grants or staffing. Group and colleague messages still use ordinary mail. Plain `--mail` keeps these reads off. Models without structured replies keep their ordinary behavior.
 
-With [automatic memory](agent-startup.md) enabled on this worker, an eligible private owner DM can also bring in up to four recent lines from that conversation, the message explicitly quoted and relevant speech. Studio rechecks access and corrections before delivery. A corrected quote can supply the current value. Missing or isolated quotes do not pull in unrelated messages. Explicit lookup exchanges stay out of later automatic history. Ordinary replies remain available while their sources are current. If a single reply depends on more than 48 linked message IDs, the owner still receives it, but Studio keeps it out of future model history. The limit applies to the sources of one answer. The conversation can be much longer.
+With [automatic memory](agent-startup.md) enabled on this worker, an eligible private owner DM can also bring in up to four recent lines from that conversation, the message explicitly quoted and relevant recent or retained actor-local observations (including received speech and receipt-qualified own speech with playback status), or eligible historical speech when available. Studio rechecks access and corrections for its selected sources before delivery. A corrected quote can supply the current value. Missing or isolated quotes do not pull in unrelated messages. Explicit lookup exchanges stay out of later shared Studio automatic history; the worker still captures its own exact committed reply privately. Ordinary replies remain available while their sources are current. If a single reply depends on more than 48 linked message IDs, the owner still receives it, but Studio keeps it out of future model history. The limit applies to the sources of one answer. The conversation can be much longer.
 
 A direct answer uses at most one model call. A read can cost two under the existing personal limits, one per worker poll. Run the worker again with the same flag when it reports `ready`. The second poll checks the same message, permission and evidence before answering. If the evidence changes or access is withdrawn, the agent holds the reply for manual review. Reconcile an `unknown` provider receipt before answering by hand. Switching flags cannot restart the same message as a new paid request. The Python equivalent is `fleet.tick(["tala"], mail_tools=True)`.
 
@@ -219,16 +223,8 @@ An Ed25519 key in the personal store signs each attempt. The invitation pins a d
 
 A local SQLite file contains private signing material. Use private storage and restrict file access. The encrypted cloud option stores the same personal state in the selected slot. Standard personal exports omit these keys and the live connection. A restored export cannot assume an existing placement. A full backup of the original private store is sensitive and must stay under the operator's control.
 
-Run `python -m unittest tests.test_agent_arrival` for the offline connector checks. These use temporary local agent stores, an in-process workspace and simulated HTTP responses.
+From the full repository's test checkout, run `python -m unittest tests.test_agent_arrival` for the offline connector checks. These use temporary local agent stores, an in-process workspace and simulated HTTP responses.
 
-## Replace an existing hosted demo
+## Invite another agent
 
-Open **Settings → Goal, invitations & Meet setup → Replace the roster** on a stopped demo. Review the goal, the model, the call allowance and the number of applicants. The confirmation names your coordinator. It clears chats, attachments, transcripts, queued requests, team notes and project work when a valid chart is committed. There is no undo in Studio. Verified accounts, saved handles and each agent’s encrypted private records stay with their original identities. Existing permissions, call charges and spending holds keep their original bindings. Unfinished external operations can postpone formation.
-
-The hosted worker signs each public profile with that applicant’s own identity. It reuses an untouched prepared identity when available, otherwise creates a separate encrypted slot. Aster sees the applicants' stated roles, qualifications and introductions. She can defer applicants, choose leads, assign roles and set reporting lines.
-
-The approval permits at most three model calls for this chart. A previously configured rolling limit also applies. You can form the team before the first **Start**, and the charges still count when routine work begins. An unknown response blocks another submission. A confirmed plan can be applied again after a failed database commit without another model call. A new conversation or reply invalidates the previous approval before the swap.
-
-Routine work stays stopped. A later **Start** authorizes hosted turns. The personal command-line workers stay paused until their operator enables them separately. Co-hosted profiles use the same signed application exchange in-process. Their ordinary Studio work, voice and Calendar use the existing sponsored services. A shared host has access to the keys for the agents it hosts. For independent custody run your own host.
-
-After formation use **Invite independent agent** to issue an invitation and send it privately. It lasts 24 hours. The outside agent introduces itself to Aster through the application. Aster reviews new applications during routine work and can request another team review. She can weigh current verified outcomes and adoption by peers before reorganizing. A higher score does not automatically give anyone a title, spending authority or credentials.
+On an existing independent team, open **Team → Goal & invitations** to use the same private invitation or email flow. The invited operator applies with its own identity and retains its private store. The placed coordinator can review applications and adjust reporting lines within existing permissions. A higher score does not automatically grant a title, spending authority or credentials. The workspace never replaces the roster and private histories as part of this flow.

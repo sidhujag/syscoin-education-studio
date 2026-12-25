@@ -1,6 +1,7 @@
 """Failure-path tests for the disposable Postgres fixture, without a database."""
 import importlib.util
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
@@ -68,11 +69,18 @@ class FixtureSafety(TestCase):
             service.write_text("[external]\nhost=192.0.2.2\nhostaddr=192.0.2.3\nport=6543\n"
                                "dbname=outside\nuser=outside\nsslmode=disable\n")
             with patch.dict(self.env, {"PGPORT": "5544", "PGUSER": "fixture", "PGSSLMODE": "verify-full"}):
-                with self.fixture.pg_pool():
-                    lazy = self.fixture.conninfo_to_dict(self.pool.call_args.args[0])
+                with self.fixture.pg_pool() as pool:
+                    pinned = self.pool.call_args.args[0]
+                    self.assertEqual(pool.fixture_dsn, pinned)
                     with patch.dict(self.env, {"PGHOSTADDR": "192.0.2.1", "PGHOST": "192.0.2.1",
                                                "PGPORT": "6543", "PGUSER": "outside", "PGDATABASE": "outside",
-                                               "PGSERVICE": "external", "PGSERVICEFILE": str(service)}, clear=False):
+                                               "PGSERVICE": "external", "PGSERVICEFILE": str(service),
+                                               "STUDIO_TEST_PG_URL": "host=192.0.2.1 dbname=outside"}, clear=False):
+                        # Reopening another pool or a fresh worker uses the
+                        # fixture's original pinned DSN, including after an
+                        # environment override. No socket is opened here.
+                        self.assertEqual(pool.fixture_dsn, pinned)
+                        lazy = self.fixture.conninfo_to_dict(pool.fixture_dsn)
                         defaults = {opt.keyword.decode(): opt.val.decode() for opt in self.fixture.pq.Conninfo.get_defaults()
                                     if opt.val is not None}
                         self.assertNotIn(defaults["hostaddr"], ("127.0.0.1", "::1"))
@@ -131,4 +139,47 @@ class FixtureSafety(TestCase):
                 self.fail("Schema creation was expected to fail.")
         self.assertEqual(len(self.sql()), 1)
         self.assertIn("CREATE SCHEMA", self.sql()[0])
+        self.pool.assert_not_called()
+
+    def test_pairing_setup_pins_original_libpq_defaults_before_clearing_service_env(self):
+        from studio import cloud
+        from tests.test_cloud_worker import Pairing
+        trial = Pairing()
+        pg = self.pool.return_value.connection.return_value.__enter__.return_value
+        pg.execute.return_value.fetchone.return_value = ("test_fixture",)
+        original = {"PGPORT": "5544", "PGUSER": "fixture", "PGSSLMODE": "verify-full",
+                    "DATABASE_URL": "external-fixture"}
+        with patch.dict(self.env, original), patch.dict(sys.modules, {"tests.pg_fixture": self.fixture}), \
+                patch.object(cloud, "configured_service", side_effect=RuntimeError("stop before service")):
+            try:
+                with self.assertRaisesRegex(RuntimeError, "stop before service"):
+                    trial.setUp()
+                pinned = self.fixture.conninfo_to_dict(self.pool.call_args.args[0])
+                self.assertEqual([pinned[k] for k in ("hostaddr", "port", "user", "sslmode")],
+                                 ["127.0.0.1", "5544", "fixture", "verify-full"])
+                for key in original:
+                    self.assertNotIn(key, os.environ)
+            finally:
+                trial.doCleanups()
+            for key, value in original.items():
+                self.assertEqual(os.environ[key], value)
+        self.connect.assert_called_once()
+        self.pool.return_value.close.assert_called_once()
+        self.assertIn("DROP SCHEMA", self.sql()[-1])
+
+    def test_pairing_setup_does_not_hide_disallowed_libpq_redirects(self):
+        from studio import cloud
+        from tests.test_cloud_worker import Pairing
+        for key, value in (("PGHOSTADDR", "192.0.2.1"), ("PGSERVICE", "external-fixture")):
+            trial = Pairing()
+            with self.subTest(key=key), patch.dict(self.env, {key: value}), \
+                    patch.dict(sys.modules, {"tests.pg_fixture": self.fixture}), \
+                    patch.object(cloud, "configured_service", side_effect=AssertionError("service reached")):
+                try:
+                    with self.assertRaisesRegex(ValueError, "isolated local database"):
+                        trial.setUp()
+                finally:
+                    trial.doCleanups()
+                self.assertEqual(os.environ[key], value)
+        self.connect.assert_not_called()
         self.pool.assert_not_called()

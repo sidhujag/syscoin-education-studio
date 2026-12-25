@@ -204,6 +204,10 @@ class Recovery(Workers):
 
         def delayed_ack(packet):
             answer = self.transport(packet)
+            # Presence runs asynchronously and is not the delayed work reply.
+            if packet["action"] == "presence":
+                return answer
+            self.assertEqual((packet["action"], packet["data"]["action"]), ("board", "publish"))
             # An overlapping poll reopens the same slot after remote commit.
             self.assertEqual(self.tick(1), "ready")
             self.assertEqual(self.packets[-1]["data"]["action"], "receipt")

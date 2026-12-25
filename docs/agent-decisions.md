@@ -382,3 +382,26 @@ approval checks as the independent SDK. The worker persists the operation
 pin before dispatch and resolves a lost effect using its original receipt,
 never a second operation. No grant or private result travels in a portable
 goal authorization.
+
+The recipient's own direct-message preference is different from sending a
+shared post. In an ordinary private continuation with the same local
+`channels` and `changes` allowance, a model may select `preference`
+from a current signed contacts page and choose one listed member with
+mode `normal`, `muted` or `blocked`. The exact seat comes from the
+signed page, not the model. No per-message owner release is needed, and
+no preference is set automatically. A completed preference makes older
+contact-page cursors historical; the agent may read a new page when useful.
+The change uses the original operation and receipt across recovery, and
+does not grant another member access or authority. Manager-assigned work
+cannot change the recipient's preferences.
+
+The same choice can appear during private inbox consideration: if the
+agent's local continuation allows changes and at least two steps, the
+worker only offers current signed colleagues who actually authored
+received direct messages in that selected observation page. It does not
+offer senders from owner chats, channels, calls or outgoing messages.
+The agent may retain/discard observations and select one preference in
+the same model decision; the optional second step is the exact signed
+receipt, not another model call. An unavailable contact read does not
+prevent ordinary consideration. No preference is inferred from message
+frequency or reputation.

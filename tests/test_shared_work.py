@@ -34,8 +34,21 @@ class SharedWork(TestCase):
         self.fresh=True
         self.service=service=object.__new__(cloud.Service)
         service.config,service.pool,service.swarm,service.vault=config,pool,swarm,vault
-        service.identity=SimpleNamespace(validate=lambda _,fresh=False:self.owner if self.fresh or not fresh else None)
-        self.http=self.enterContext(TestClient(cloud.routes(service),base_url=config.origin))
+        # Model the current authenticated session and final control transaction,
+        # not an unconditional approval after the staged image is persisted.
+        self.session=uuid4().hex
+        def validate(token, *, fresh=False):
+            if token==self.session and (self.fresh or not fresh):
+                return self.owner
+        def confirm_owner_commit(token, expected, pg):
+            return (token==self.session and expected==self.owner and expected.role=="owner"
+                    and self.fresh and getattr(pool.local,"connection",None) is pg
+                    and pg.db.in_transaction)
+        service.identity=SimpleNamespace(validate=validate,confirm_owner_commit=confirm_owner_commit)
+        app=cloud.routes(service)
+        self.http=self.enterContext(TestClient(app,base_url=config.origin))
+        self.http.cookies.set(cloud.SESSION,self.session)
+        self.peer_http=self.enterContext(TestClient(app,base_url=config.origin))
 
     def setup_team(self, *, claim=True):
         pool=_Pool(workspace_image=org_founder.initial(None))
@@ -64,7 +77,7 @@ class SharedWork(TestCase):
         return self.api(dict(action="access",enabled=enabled,goal=goal or info["goal"],preview=info["preview"]))
 
     def transport(self,packet):
-        reply=self.http.post("/api/studio?op=arrival",json=packet)
+        reply=self.peer_http.post("/api/studio?op=arrival",json=packet)
         if reply.status_code in (403,409):
             raise Rejected(reply.status_code)
         self.assertEqual(reply.status_code,200)
@@ -145,6 +158,25 @@ class SharedWork(TestCase):
         # Authorization is checked again *inside* the serialized write.
         with patch.object(self.service.identity,"validate",side_effect=[self.owner,self.owner,None]):
             self.api(action,428)
+        # A session can expire or end after the workspace serialization.
+        # The final check must roll back the staged update in either case.
+        confirm=self.service.identity.confirm_owner_commit
+        for revoke in (False,True):
+            def after_serialization(token,expected,pg):
+                self.assertIs(self.service.pool.local.connection,pg)
+                self.assertTrue(pg.db.in_transaction)
+                if revoke:
+                    self.session=uuid4().hex
+                else:
+                    self.fresh=False
+                return confirm(token,expected,pg)
+            with patch.object(self.service.identity,"confirm_owner_commit",side_effect=after_serialization) as final:
+                self.api(action,428)
+                final.assert_called_once()
+            self.fresh=True
+            self.http.cookies.set(cloud.SESSION,self.session)
+            self.restart()
+            self.assertEqual(self.api()["access"],previous)
         self.api(action)
         self.api(action,409)
         self.assertGreater(self.api()["access"]["revision"],previous["revision"])

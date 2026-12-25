@@ -4,7 +4,7 @@ import json
 from uuid import uuid4
 
 from . import agent_discovery, agent_inference as ai, agent_local, agent_practice, agent_relay, agent_wasm
-from . import agent_authoring, client_expenses, source_ref
+from . import agent_authoring, agent_tools, client_expenses, source_ref
 from .client_connector import WorkspaceOffline
 from .agent_store import database, digest, encode, identifier, local_only, next_goal, text
 
@@ -205,9 +205,21 @@ def _save(db, agent, row, choices, receipt, key, objective):
             agent_wasm.encode(value, choices.authoring)
             method = agent_authoring.build(db, agent.actor, choices, selected, proposal["implementation"],
                                              objective=objective, key=key, now=now)
-            pin = {k: method[k] for k in ("id", "name", "digest", "version")} if method["ok"] else None
+            pin = None
             outcome.update(tested=method["total"], passed=method["passed"], usage_ref=method["usage_ref"])
-            if not pin:
+            if method["ok"]:
+                # The executable's active registry card also carries its
+                # verified reader and input-boundary metadata. A bare digest
+                # omits that contract and cannot safely plan a source read.
+                version, manifest = agent_tools._version(db, method["id"], method["version"])
+                if (version["author"] == agent.actor and version["digest"] == method["digest"]
+                        and agent_tools._available(db, agent.actor, version, False, now) == "personal"):
+                    card = agent_tools._card(version, manifest, False)
+                    if not card.get("manual_only"):
+                        pin = agent_discovery.pin(card)
+                if not pin:
+                    outcome.update(text="Review the tested method's input contract and availability before use.")
+            else:
                 outcome.update(text=method["error"], failed_version=method["version"])
         elif choices.practice:
             # Examples are local acceptance tests even when a method is

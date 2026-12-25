@@ -1,4 +1,5 @@
 """Offline assignment, evidence, retry, promotion and withdrawal checks."""
+from tests import historical_session_fixture as historical_sessions
 from copy import deepcopy
 from itertools import count
 import json
@@ -104,13 +105,13 @@ class Quality(TestCase):
 
     def configure(self,db,model_name):
         policy=org_sessions.policy(db)
-        org_sessions.configure(db,NOW,dict(revision=policy["revision"] if policy else 0,daily=1000,
+        historical_sessions.configure(db,NOW,dict(revision=policy["revision"] if policy else 0,daily=1000,
             key_revision=1,model=model_name,confirm_spend=True),model=model_name,key_revision=1)
 
     def offer(self,db,actor):
         who=store.member(db,actor)
         context,schema,_=org_brain.prepare(db,who,{},NOW+2)
-        org_sessions.attach(db,who,NOW+2,context,schema)
+        historical_sessions.attach(db,who,NOW+2,context,schema)
         org_quality.offer(db,who,NOW+2,context,schema,org_lineage.Inputs())
         return context,schema
 
@@ -130,7 +131,7 @@ class Quality(TestCase):
         self.assertTrue(model._matches(task,fields))
         key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
             VALUES(?,1,?,?,'fixture','completed')""",(actor,NOW,NOW+60)).lastrowid
-        org_sessions.stage(db,store.member(db,actor),key,NOW,context,task)
+        historical_sessions.stage(db,store.member(db,actor),key,NOW,context,task)
         return db.execute("SELECT id FROM org_sessions WHERE turn=?",(key,)).fetchone()[0]
 
     def finish(self,db,job,answer=None,helpers=1,*,evaluated=True,history=None):
@@ -150,7 +151,7 @@ class Quality(TestCase):
         row=db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone()
         if evaluated:
             org_quality.save_assessment(db,dict(row,**org_quality.assignment(db,row)),passed(session))
-        org_sessions.finish(db,row,NOW+1,"completed",answer)
+        historical_sessions.finish(db,row,NOW+1,"completed",answer)
         return db.execute("SELECT note FROM org_sessions WHERE id=?",(job,)).fetchone()[0]
 
     def review(self,db,decision,actor=None):

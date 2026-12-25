@@ -284,6 +284,118 @@ class Context(TestCase):
         self.assertEqual(agent_messages.catch_up(self.actor,self.p.exchange),"caught_up")
         self.assertEqual(self.actor.open_observations([ident])["items"],[])
 
+    def live_authored_card(self,*,group=False,lost=False,manual=False):
+        from studio import agent_call_memory,agent_live,agent_messages,agent_model_pool,agent_observation_turn as attention
+        from tests import test_agent_operator_accounts as accounts
+        from tests.test_agent_live import TERMS
+        from types import SimpleNamespace,MethodType
+        import os
+        card={"title":"Exact authored card","text":"A current authored result.","data":{"ready":True}}
+        if group:
+            room,question,author,client=self.native_question()
+        elif manual:
+            question=self.f.owner(body="Show a manual current result.")["event_id"]
+        else:
+            key=f"peer:{self.task()}"
+            question=self.f.owner(body="Show the current release task.")["event_id"]
+            self.model.return_value=decision("worklog",key)
+            self.assertEqual(self.wake(),"ready")
+        self.model.return_value=decision("answer_card",json.dumps(card))
+        def drop(packet):
+            result=self.p.exchange(packet)
+            if packet["action"]=="deliver":
+                raise TimeoutError
+            return result
+        if manual:
+            from studio import client_cards
+            msg,=[m for m in agent_messages.poll(self.actor,self.p.exchange)["result"]["messages"] if m["id"]==question]
+            args=dict(source=msg["source"],attachment=card,reply_card=msg["reply_card"])
+            with self.assertRaises(TimeoutError):
+                agent_messages.deliver(self.actor,question,client_cards.BODY,drop,**args)
+            self.assertFalse([r for r in self.actor.history(card["title"])["personal"]["items"]
+                              if card["title"] in r["text"]])
+            with self.actor.store() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_receipts'").fetchone())
+            result=agent_messages.deliver(self.actor,question,client_cards.BODY,self.p.exchange,**args)["result"]
+            self.assertEqual(result["observation"]["card_content"],card)
+            with self.actor.store() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_outgoing'").fetchone())
+                self.assertEqual(db.execute("SELECT parent FROM arrival_observation_receipts").fetchone()[0],question)
+        elif lost:
+            self.assertEqual(self.wake(cold=True,send=drop),"check slot")
+            self.assertFalse([r for r in self.actor.history(card["title"])["personal"]["items"]
+                              if card["title"] in r["text"]])
+            self.assertEqual(self.wake(cold=True),"idle")
+        else:
+            self.assertEqual(self.f.wake(decide=True) if group else self.wake(cold=True),"completed")
+        own,=[r for r in self.actor.history(card["title"])["personal"]["items"]
+              if card["title"] in r["text"] and r["source"]=="studio_chat"]
+        ident=own["id"]
+        self.enterContext(patch.dict(os.environ,dict(zip(accounts.NAMES,accounts.KEYS)),
+                          AGENT_MODEL_POOLS=accounts.config(accounts=accounts.NAMES)))
+        terms=dict(TERMS,private=True)
+        label=terms.pop("pool")
+        with self.actor.store(write=True) as db:
+            ai.grant(db,self.actor.actor,key_env=agent_model_pool.reference(label),**terms)
+        self.actor.memory(enabled=True)
+        grant=SimpleNamespace(context="private",media=True,_agent=self.actor,
+            _cfg=SimpleNamespace(live_route=accounts.MODEL,origin="",voice=True),
+            _record={},api_key=accounts.KEYS[0],anam_account=None,_anam=None,
+            observer_current=lambda:True,current=lambda:True,local_recall_allowed=lambda:True)
+        self.enterContext(patch.object(agent_arrival,"https",return_value=self.p.exchange))
+        with self.actor.store() as db:
+            item,=attention.open_ids(db,self.actor,[ident])
+        pins={ident:item["body_stamp"]}
+        seen={}
+        context=agent_call_memory.live_context(grant,card["title"],seen)
+        self.assertIn(card["title"],context)
+        self.assertIn(card["text"],context)
+        self.assertIn('"ready":true',context)
+        self.assertEqual(agent_call_memory.shared_context_visible(grant,pins),pins)
+        self.assertEqual(agent_call_memory.live_context(grant,card["title"],seen),"")
+        # The actual local_recall delivery guard uses the same signed source.
+        recall=agent_live.Grant.local_recall(grant,json.dumps({"query":"","cursor":"","open":[ident]}))
+        self.assertTrue(any(i["id"]==ident for i in recall["result"]["items"]))
+        verified=agent_live.Grant.current_recall(grant,recall["result"],recall["pins"],recall["shared"])
+        self.assertTrue(any(i["id"]==ident for i in verified["items"]))
+        # A failed receipt check withholds that exact source, without saying
+        # it was corrected or generating an outbound retry.
+        def offline(packet):
+            if packet["action"]=="poll" and "receipt" in packet["data"]:
+                raise TimeoutError
+            return self.p.exchange(packet)
+        with patch.object(agent_arrival,"https",return_value=offline):
+            self.assertEqual(agent_call_memory.shared_context_visible(grant,pins),{})
+            self.assertNotIn("corrected or withdrawn",agent_call_memory.live_context(grant,card["title"],seen))
+        self.assertEqual(seen[ident],pins[ident])
+        if group:
+            author.remove(author.get(room),client.member,operation="remove-authored-card-reader")
+        else:
+            self.f.owner(body="Use the corrected release task.",supersedes=question)
+        self.assertEqual(agent_call_memory.shared_context_visible(grant,pins),{})
+        withdrawn=agent_call_memory.live_context(grant,card["title"],seen)
+        self.assertIn("corrected or withdrawn",withdrawn)
+        self.assertNotIn(card["title"],withdrawn)
+        self.assertNotIn(card["text"],withdrawn)
+        self.assertEqual(seen[ident],"withdrawn")
+        verified=agent_live.Grant.current_recall(grant,recall["result"],recall["pins"],recall["shared"])
+        self.assertFalse(any(i["id"]==ident for i in verified["items"]))
+        self.assertEqual(len(self.requests("deliver")),2 if manual else 1)
+        self.assertEqual(self.model.call_count,0 if manual else 1 if group else 2)
+        # No receipt fallback may resurrect a locally discarded body.
+        self.actor.consume_observations([ident],retain=False)
+        self.assertEqual(agent_call_memory.shared_context_visible(grant,pins),{})
+        self.assertEqual(self.actor.open_observations([ident]),{"items":[]})
+
+    def test_live_own_checked_card_uses_current_signed_receipt(self):
+        self.live_authored_card(lost=True)
+
+    def test_live_own_group_card_uses_current_signed_receipt(self):
+        self.live_authored_card(group=True)
+
+    def test_live_own_manual_card_uses_current_signed_receipt(self):
+        self.live_authored_card(manual=True)
+
     def test_checked_worklog_card_ordinary_exact_owner_reply(self):
         self.checked_worklog_card()
 

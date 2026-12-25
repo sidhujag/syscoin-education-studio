@@ -70,6 +70,111 @@ class PrivateImplementation(TestCase):
         self.assertEqual(len(restored.inspect()["memories"]), 1)
         self.assertNotIn("i32.store8", json.dumps(restored.inspect()["checkpoints"]))
 
+    def test_authored_and_revised_reader_preserves_exact_scope_across_restart(self):
+        from studio import agent_synthesis, source_ref
+        examples = [dict(input="Failed crate[alpha] source.rs", output="alpha"),
+                    dict(input="Error crate[beta] source.rs", output="beta")]
+        manifest = agent_synthesis.proposal("crate", examples, purpose="Read crate")
+        revision = [dict(input="Found crate[gamma] source.rs", output="gamma"),
+                    dict(input="Found crate[delta] source.rs", output="delta")]
+        source = "note[crate[wrong]] crate[omega]"
+        for version, action, cases in ((1, "author", examples), (2, "revise:1", revision)):
+            with self.subTest(version=version):
+                self.propose(action=action, body=program(name="crate", purpose="Read crate",
+                    source=manifest["source"], output_type="string", tests=cases))
+                goal = self.agent.goal("Read crate", tool="auto", **source_ref.record(source), exact=True)
+                decision = self.agent.run(goal=goal, route=LOCAL, decide=True)
+                self.assertEqual((decision["state"], decision["tool"]["version"]), ("ready", version))
+                self.assertEqual(decision["tool"]["reader"]["field"], "crate")
+                self.assertEqual(source_ref.read(source, decision["input_ref"]), "crate[omega]")
+                restored = Agent(self.path)
+                result = restored.run(goal=goal, steps=2)
+                self.assertEqual((result["state"], result["text"], result["receipt"]["delivery"]),
+                                 ("completed", "omega", "exact"))
+        self.assertEqual(self.http.request.call_count, 2)
+
+    def test_new_reader_clarifies_ambiguous_original_input_before_execution(self):
+        from studio import agent_synthesis, source_ref
+        examples = [dict(input="Failed crate[alpha] source.rs", output="alpha"),
+                    dict(input="Error crate[beta] source.rs", output="beta")]
+        manifest = agent_synthesis.proposal("crate", examples, purpose="Read crate")
+        self.propose(body=program(name="crate", purpose="Read crate", source=manifest["source"],
+            output_type="string", tests=examples))
+        goal = self.agent.goal("Read crate", tool="auto",
+            **source_ref.record("crate[first] crate[second]"), exact=True)
+        decision = self.agent.run(goal=goal, route=LOCAL, decide=True)
+        self.assertEqual((decision["state"], decision["action"]), ("help", "clarify"))
+        self.assertNotIn("tool", decision)
+        with self.agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_tool_runs WHERE phase='run'").fetchone())
+        self.assertEqual(self.http.request.call_count, 1)
+
+    def test_revision_cannot_erase_a_verified_reader_contract_with_simple_examples(self):
+        from studio import source_ref
+        train = [dict(input="Failed crate[alpha] source.rs", output="alpha"),
+                 dict(input="Error crate[beta] source.rs", output="beta")]
+        original = self.agent.synthesize("crate", train, objective="Read crate")
+        self.assertTrue(original["ok"])
+        # This hand-written extractor passes the ordinary examples and the
+        # generated probe, but reads the first bracket without a field label.
+        source = module("""
+            (local $a i32) (local $b i32)
+            (loop $open
+              (if (i32.ge_u (local.get $a) (local.get 0)) (then (return (i32.const 0))))
+              (if (i32.ne (i32.load8_u (local.get $a)) (i32.const 91))
+                (then (local.set $a (i32.add (local.get $a) (i32.const 1))) (br $open))))
+            (local.set $a (i32.add (local.get $a) (i32.const 1)))
+            (local.set $b (local.get $a))
+            (loop $close
+              (if (i32.ge_u (local.get $b) (local.get 0)) (then (return (i32.const 0))))
+              (if (i32.ne (i32.load8_u (local.get $b)) (i32.const 93))
+                (then (local.set $b (i32.add (local.get $b) (i32.const 1))) (br $close))))
+            (memory.copy (i32.const 32768) (local.get $a) (i32.sub (local.get $b) (local.get $a)))
+            (i32.sub (local.get $b) (local.get $a))""")
+        fresh = [dict(input="Found crate[gamma] source.rs", output="gamma"),
+                 dict(input="Found crate[delta] source.rs", output="delta")]
+        self.propose(action="revise:1", body=program(name="crate", purpose="Read crate",
+            source=source, output_type="string", tests=fresh))
+        record = "note[crate[wrong]] crate[omega]"
+        goal = self.agent.goal("Read crate", tool="auto", **source_ref.record(record), exact=True)
+        decision = self.agent.run(goal=goal, route=LOCAL, decide=True)
+        self.assertEqual((decision["state"], decision["failed_version"]), ("help", 2))
+        self.assertEqual((decision["passed"], decision["tested"]), (5, 5))
+        self.assertIn("reader", decision["text"])
+        restored = Agent(self.path)
+        with restored.store() as db:
+            card, = agent_tools.discover(db, restored.actor)
+            self.assertEqual((card["id"], card["version"], card["reader"]["field"]),
+                             (original["id"], 1, "crate"))
+            self.assertFalse(db.execute("SELECT 1 FROM agent_tool_runs WHERE phase='run'").fetchone())
+        check = restored.goal("Read crate", tool=original["id"], **source_ref.record(record), exact=True)
+        self.assertEqual(restored.run(goal=check, steps=3)["text"], "omega")
+        # A new name can legitimately implement different, unscoped behavior.
+        another = restored.author(dict(name="first-bracket", purpose="Read first bracket", source=source,
+            contract=dict(input="string", output="string"), tests=fresh), objective="Read first bracket")
+        self.assertTrue(another["ok"])
+        self.assertEqual(self.http.request.call_count, 1)
+
+    def test_tested_reader_requiring_manual_review_does_not_queue_execution(self):
+        from studio import agent_synthesis, source_ref
+        manifest = agent_synthesis.proposal("crate", [
+            dict(input="Failed crate[alpha] source.rs", output="alpha"),
+            dict(input="Error crate[beta] source.rs", output="beta")], purpose="Read crate")
+        # The runner still passes its cases, but the altered program cannot
+        # make the exact compiler-bound reading claim of the generated probe.
+        self.propose(body=program(name="crate", purpose="Read crate", source=manifest["source"] + " ",
+            output_type="string", tests=manifest["tests"]))
+        goal = self.agent.goal("Read crate", tool="auto", **source_ref.record("crate[omega]"), exact=True)
+        decision = self.agent.run(goal=goal, route=LOCAL, decide=True)
+        self.assertEqual(decision["state"], "help")
+        self.assertIn("review", decision["text"].lower())
+        self.assertEqual(Agent(self.path).run(goal=goal, decide=True)["state"], "help")
+        with self.agent.store() as db:
+            card, = agent_tools.discover(db, self.agent.actor)
+            self.assertTrue(card["manual_only"])
+            self.assertFalse(db.execute("SELECT 1 FROM agent_tool_runs WHERE phase='run'").fetchone())
+        self.assertEqual(self.http.request.call_count, 1)
+
     def test_list_results_preserve_every_label_in_the_local_answer(self):
         from tests.test_agent_tools import copy_tool
         labels = ["Dock A. Confirm arrival.", 'Gate B. Ask for "badge".']

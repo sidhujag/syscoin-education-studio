@@ -110,7 +110,10 @@ def _open(view):
 def _contact(db, scope, issuer, actor):
     from . import org_arrival_mail
     contacts=org_arrival_mail._contacts(db,store.member(db,issuer))
-    if actor not in contacts:
+    # A direct colleague can be messaged without a reporting relationship.
+    # Room invitations retain their original reporting/team eligibility and
+    # still require the target's own explicit acceptance.
+    if actor not in contacts or contacts[actor]["relation"]=="colleague":
         return None
     a = _placed(db,actor,scope)
     if a:
@@ -242,15 +245,15 @@ def _read(db, now, applicant, scope, data):
     if action=="contacts" and set(data) in ({"action"},{"action","after"},{"action","after","grant"}):
         from . import org_arrival_mail
         contacts=org_arrival_mail._contacts(db,store.member(db,actor))
-        placed = org_coord_events.placements(db,contacts,scope)
-        items = [dict(c,seat=scope.seat(key).grant) for key,c in sorted(contacts.items()) if key in placed]
-        visible = {item["id"] for item in items} | {actor}
+        placed = org_coord_events.placements(db,contacts,scope,capture=True)
+        items = org_arrival_mail._eligible_contacts(contacts,{key:scope.seat(key).grant for key in placed},actor)
+        preferences=org_arrival_mail.preferences(db,applicant["identity"],placed)
         for item in items:
-            if item.get("manager") not in visible:
-                item.pop("manager",None)
+            if item["id"] in preferences:
+                item["preference"]=preferences[item["id"]]
         if "after" in data:
             from . import org_peer_resources
-            return org_peer_resources.inventory_page(items,scope.grant,"contacts",data,"items")
+            return org_peer_resources.inventory_page(items,scope.seat(actor).grant,"contacts",data,"items")
         return dict(items=items)
     if action=="invitations" and set(data)=={"action","before"}:
         before=store.integer(data["before"],0,_MAX,"before")
@@ -277,6 +280,12 @@ def _mutation(db, now, applicant, scope, data):
     actor, action = applicant["member"], data["action"]
     fields = {"action","operation"}
     room_fields=fields|{"group_id","revision","audience"}
+    if action=="preference" and set(data)==fields|{"member","seat","mode"}:
+        from . import org_arrival_mail
+        own,target=org_arrival_mail._pair_placements(db,now,actor,identifier(data["member"]))
+        if own["id"]!=applicant["id"] or scope.seat(target["member"]).grant!=data["seat"]:
+            raise store.Conflict(_CHANGED)
+        return org_arrival_mail.preference(db,applicant,target,data["mode"])
     if action=="respond" and set(data)==fields|{"event","stamp","button","values"}:
         from . import org_interactive
         if not (current:=_placed(db,actor,scope)) or current["id"]!=applicant["id"]:
@@ -453,7 +462,7 @@ def exchange(db, now, applicant, data):
             import json
             return json.loads(old[1])
     from . import org_shared_work
-    communication=org_shared_work.access(db)["explicit"] and action in ("get","list","post")
+    communication=org_shared_work.access(db)["explicit"] and action in ("get","list","post","contacts","preference")
     scope=org_peer_access.Scope(db,now,applicant["member"],read_only=communication)
     if action in _READS:
         return _read(db,now,applicant,scope,data)

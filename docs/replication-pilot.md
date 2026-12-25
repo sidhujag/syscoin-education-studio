@@ -1,6 +1,6 @@
-# Reproducing a zkSYS onboarding failure
+# Optional offline benchmark: reproducing a zkSYS onboarding failure
 
-This offline study asks whether a display-format mistake could send a newcomer to the wrong network. It uses the [versioned Genesis sample](../studio/zksys_sample.py) and the [pinned network reference](../sources/network-status.md). The sample receives local JSON-RPC batches. No network, account, model provider or payment is needed.
+This standalone parser benchmark is optional. It is not a Studio worker, general research workflow, or prerequisite for onboarding. It asks whether a display-format mistake could send a newcomer to the wrong network. It uses the [versioned Genesis sample](../studio/zksys_sample.py) and the [pinned network reference](../sources/network-status.md). The sample receives local JSON-RPC batches. No network, account, model provider or payment is needed.
 
 Run from the repository root with Python 3.12 or newer. Choose a fresh output directory for each run. Existing evidence is never replaced.
 

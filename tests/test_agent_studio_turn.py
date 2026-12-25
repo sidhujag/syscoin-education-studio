@@ -396,6 +396,296 @@ class ChannelCard(TestCase):
         self.assertNotIn("Private note",str(events))
 
 
+class ContactPreference(TestCase):
+    def setUp(self):
+        from studio import agent_arrival, agent_chat
+        from tests import test_peer_placement
+        self.enterContext(patch.object(test_peer_placement.Placement.exchange,"studio_origin",ORIGIN,create=True))
+        team=self.team=test_peer_placement.Placement()
+        team.setUp()
+        self.addCleanup(team.doCleanups)
+        self.agent=team.submit("Bob")
+        self.other=team.submit("Ana")
+        team.call(team.decision())
+        for person in (self.agent,self.other):
+            agent_arrival.call(person,"status",{},team.exchange)
+        self.chat=agent_chat.Client(self.agent,team.exchange)
+        self.target=agent_chat.Client(self.other,team.exchange).member
+        self.wire=self.enterContext(patch.object(agent_studio_turn,"transport",return_value=team.exchange))
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=ROUTE,private=True,calls=30,payer="own")
+        self.agent.prefer(ROUTE)
+        self.models=self.enterContext(patch.object(agent_models,"complete"))
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=13,budget_micros=0,studio_actions=["channels","changes"]))
+        team.sent.clear()
+
+    def choose(self,goal,name,selection="",prior=None):
+        def model(route,prompt,**kw):
+            packet=json.loads(prompt)
+            if prior is not None:
+                observed=packet["studio_observations"][-1]["result"]["items"]
+                peer=next(c for c in observed if c["id"]==self.target)
+                self.assertEqual(peer.get("preference","normal"),prior)
+            options=[(k,v) for k,v in packet["methods"].items() if v["name"]==name]
+            key="answer" if name=="answer" else options[0][0]
+            if name=="preference":
+                self.assertEqual(len(options),1)  # No contact × mode menu explosion.
+                contract=options[0][1]["contract"]
+                self.assertIn(self.target,contract["properties"]["member"]["enum"])
+                self.assertEqual(contract["properties"]["mode"]["enum"],["normal","muted","blocked"])
+                self.assertNotIn("seat",contract["properties"])  # Local exact seat, never model-supplied.
+            return json.dumps(dict(action=key,text=selection,next="keep")),(30,10)
+        self.models.side_effect=model
+        return Agent(self.agent.path).run(goal=goal,steps=1)
+
+    def observe(self,goal):
+        return Agent(self.agent.path).run(goal=goal,steps=1)
+
+    def test_agent_chooses_own_preference_and_recovers_exact_lost_receipt(self):
+        goal=self.agent.goal("Decide which peer direct messages to receive.")
+        self.assertEqual(self.choose(goal,"contacts")["state"],"ready")
+        self.assertEqual(self.observe(goal)["state"],"ready")
+        self.assertEqual(self.choose(goal,"preference",dict(member=self.target,mode="muted"),prior="normal")["state"],"ready")
+        def lost(packet):
+            response=self.team.exchange(packet)
+            if packet["action"]=="chat" and packet["data"]["action"]=="preference":
+                raise TimeoutError("Lost committed reply")
+            return response
+        lost.studio_origin=ORIGIN
+        self.wire.return_value=lost
+        now=agent_local.now()
+        with patch.object(agent_local,"now",return_value=now):
+            self.assertEqual(self.observe(goal)["retry_at"],now+30)
+        self.wire.return_value=self.team.exchange
+        with patch.object(agent_local,"now",return_value=now+31):
+            self.assertEqual(self.observe(goal)["state"],"ready")
+        # A changed directory cannot reuse its old cursor. The next model
+        # decides whether to open it again; the original receipt is history.
+        for prior,mode in (("muted","blocked"),("blocked","normal")):
+            self.assertEqual(self.choose(goal,"contacts")["state"],"ready")
+            self.assertEqual(self.observe(goal)["state"],"ready")
+            self.assertEqual(self.choose(goal,"preference",dict(member=self.target,mode=mode),prior=prior)["state"],"ready")
+            self.assertEqual(self.observe(goal)["state"],"ready")
+            self.assertEqual(next(c for c in self.chat.contacts()["items"] if c["id"]==self.target).get("preference","normal"),mode)
+        self.assertEqual(self.choose(goal,"answer","Done.")["text"],"Done.")
+        with self.agent.store() as db:
+            private=[json.loads(row["plan"]) for row in db.execute("SELECT plan FROM agent_studio_turn WHERE goal=?",(goal,))]
+            preferences=[plan for plan in private if plan["studio"]=="preference"]
+            self.assertCountEqual([p["mode"] for p in preferences],["muted","blocked","normal"])
+            self.assertTrue(all(p["contact"]["id"]==self.target and p["contact"]["seat"] for p in preferences))
+            checkpoints=str(list(map(tuple,db.execute("SELECT value,receipt FROM checkpoints WHERE goal=?",(goal,)))))
+            self.assertNotIn(self.target,checkpoints)
+            self.assertNotIn("studio_selection",checkpoints)
+        actions=[p["data"] for p in self.team.sent if p["action"]=="chat"]
+        writes=[a for a in actions if a["action"]=="preference"]
+        self.assertEqual([a["mode"] for a in writes],["muted","blocked","normal"])
+        self.assertEqual([a["operation"] for a in actions if a["action"]=="receipt"],[writes[0]["operation"]])
+
+    def test_one_bounded_contact_choice_requires_personal_local_changes(self):
+        contacts=self.chat.contacts(after="")
+        rec=dict(kind="contacts",plan=dict(studio="contacts"),value=contacts)
+        with self.agent.store() as db:
+            config=dict(studio_scope=agent_studio_turn.scope(db),studio_actions=["channels","changes"])
+            row=dict(arguments="{}")
+            plans=[p for p in agent_studio_turn.menu(db,row,config,[rec]).values() if p["studio"]=="preference"]
+            self.assertEqual(len(plans),1)
+            choices=agent_studio_turn.selection_schema(plans[0])
+            self.assertEqual(choices["properties"]["member"]["enum"],[c["id"] for c in contacts["items"]])
+            for read_only in (dict(config,studio_actions=["channels"]),dict(config,assignment={"task":1})):
+                self.assertFalse(any(p["studio"]=="preference" for p in agent_studio_turn.menu(db,row,read_only,[rec]).values()))
+            # A large signed page still offers one operation, not 3×N model actions.
+            large=dict(rec,value=dict(contacts,items=[dict(id="peer-"+str(i),seat="seat-"+str(i)) for i in range(100)]))
+            plan,=[p for p in agent_studio_turn.menu(db,row,config,[large]).values() if p["studio"]=="preference"]
+            exact=agent_studio_turn.select(plan,dict(member="peer-99",mode="blocked"))
+            self.assertEqual(exact["contact"],dict(id="peer-99",seat="seat-99"))
+            self.assertEqual(len(agent_studio_turn.selection_schema(plan)["properties"]["member"]["enum"]),100)
+
+    def test_inbox_preference_is_one_private_decision_and_same_signed_receipt(self):
+        from studio import agent_messages, agent_observation_turn as attention
+        own=self.chat.member
+        agent_messages.post(self.other,own,"Question one",self.team.exchange,operation="quiet-first")
+        agent_messages.post(self.other,own,"Question two",self.team.exchange,operation="quiet-next")
+        # Outgoing copy and other sources cannot become preference targets.
+        agent_messages.post(self.agent,"coordinator","Outgoing note",self.team.exchange,operation="own-note")
+        self.assertEqual(agent_messages.catch_up(self.agent,self.team.exchange),"caught_up")
+        self.team.share(False)  # Recipient's own settings are not a shared-work grant.
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
+            studio_actions=["channels","changes"],observation_sources=["studio_chat"],observation_wake=True))
+        self.assertEqual(attention.wake(self.agent),"ready")
+        seen=[]
+        def choose(route,prompt,**kw):
+            packet=json.loads(prompt)
+            key,=[k for k,v in packet["methods"].items() if v["name"]=="preference"]
+            self.assertEqual(set(packet["methods"]),{key})
+            self.assertEqual(packet["methods"][key]["contract"]["properties"]["member"]["enum"],[self.target])
+            self.assertEqual(kw["schema"]["properties"]["next"]["enum"],["keep"])
+            self.assertNotIn("reconsider",kw["schema"]["properties"]["action"]["enum"])
+            seen.extend(packet["local_observations"])
+            received=[item for item in seen if item["direction"]=="incoming"]
+            self.assertEqual(len(received),2)
+            return json.dumps(dict(action=key,text=dict(member=self.target,mode="blocked"),next="keep",consider=[
+                dict(id=received[0]["id"],retain=True),dict(id=received[1]["id"],retain=False)])),(50,14)
+        self.models.side_effect=choose
+        self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
+        with self.agent.store() as db:
+            rows=list(db.execute("SELECT payload,pending FROM arrival_observations ORDER BY event"))
+            self.assertTrue(any(r["payload"] and "Question one" in r["payload"] and not r["pending"] for r in rows))
+            self.assertTrue(any(r["payload"] is None and not r["pending"] for r in rows))
+        def lost(packet):
+            response=self.team.exchange(packet)
+            if packet["action"]=="chat" and packet["data"]["action"]=="preference":
+                raise TimeoutError("Lost committed preference")
+            return response
+        lost.studio_origin=ORIGIN
+        self.wire.return_value=lost
+        now=agent_local.now()
+        with patch.object(agent_local,"now",return_value=now):
+            pending=Agent(self.agent.path).run(steps=1)
+        self.assertEqual(pending["retry_at"],now+30)
+        self.wire.return_value=self.team.exchange
+        with patch.object(agent_local,"now",return_value=now+31):
+            completed=Agent(self.agent.path).run(steps=1)
+        self.assertEqual(completed["state"],"completed")
+        self.assertEqual(self.models.call_count,1)
+        with self.agent.store() as db:
+            goal=db.execute("SELECT phase,step FROM goals WHERE id=?",(completed["goal"],)).fetchone()
+            self.assertEqual(tuple(goal),("done",2))
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_studio_turn WHERE goal=? AND state='completed'",(completed["goal"],)).fetchone()[0],1)
+            self.assertEqual([tuple(r) for r in db.execute("SELECT payload,pending FROM arrival_observations ORDER BY event")],
+                             [tuple(r) for r in rows])
+            checkpoint=str(list(map(tuple,db.execute("SELECT value,receipt FROM checkpoints WHERE goal=?",(completed["goal"],)))))
+            self.assertNotIn(self.target,checkpoint)
+            self.assertNotIn("Question one",checkpoint)
+            self.assertNotIn("Question two",checkpoint)
+        actions=[p["data"] for p in self.team.sent if p["action"]=="chat"]
+        writes=[a for a in actions if a["action"]=="preference"]
+        self.assertEqual(len(writes),1)
+        self.assertEqual(writes[0]["member"],self.target)
+        self.assertEqual([a["operation"] for a in actions if a["action"]=="receipt"],[writes[0]["operation"]])
+        self.assertEqual(next(c for c in self.chat.contacts()["items"] if c["id"]==self.target)["preference"],"blocked")
+
+    def test_inbox_reflection_waits_for_exact_effect_receipt_and_reuses_source(self):
+        from studio import agent_messages, agent_observation_turn as attention
+        self.agent.memory(enabled=True,profile="Learn from attributable observations.")
+        agent_messages.post(self.other,self.chat.member,"Atlas checksum should match.",self.team.exchange,operation="atlas-note")
+        self.assertEqual(agent_messages.catch_up(self.agent,self.team.exchange),"caught_up")
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
+            studio_actions=["channels","changes"],observation_sources=["studio_chat"],observation_wake=True))
+        self.assertEqual(attention.wake(self.agent),"ready")
+        def choose(route,prompt,**kw):
+            packet=json.loads(prompt)
+            key,=[k for k,v in packet["methods"].items() if v["name"]=="preference"]
+            self.assertIn("reflection",kw["schema"]["properties"])
+            return json.dumps(dict(action=key,text=dict(member=self.target,mode="muted"),next="keep",
+                consider=[dict(id=packet["local_observations"][0]["id"],retain=True)],
+                reflection=dict(topic="Atlas checksum",insight="Check Atlas checksum.",summary="Verify the checksum.",
+                                importance="normal",aspect="lesson",feeling=""))),(50,14)
+        self.models.side_effect=choose
+        self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
+        self.assertEqual(self.agent.reflections("Atlas checksum"),[])
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0],1)
+        def delayed(packet):
+            result=self.team.exchange(packet)
+            if packet["action"]=="chat" and packet["data"]["action"] in ("preference","receipt"):
+                raise TimeoutError("Unknown acknowledgement")
+            return result
+        delayed.studio_origin=ORIGIN
+        self.wire.return_value=delayed
+        now=agent_local.now()
+        for when in (now,now+31):
+            with patch.object(agent_local,"now",return_value=when):
+                self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
+            self.assertEqual(self.agent.reflections("Atlas checksum"),[])
+        self.wire.return_value=self.team.exchange
+        with patch.object(agent_local,"now",return_value=now+100):
+            self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"completed")
+        self.assertEqual(self.models.call_count,1)
+        self.assertEqual([i["insight"] for i in self.agent.reflections("Atlas checksum")],["Check Atlas checksum."])
+        item,=[i for i in agent_messages.observations(self.agent,pending=False)["items"] if i["text"]=="Atlas checksum should match."]
+        agent_messages.consume_observations(self.agent,[item["id"]],retain=False)
+        self.assertEqual(self.agent.reflections("Atlas checksum"),[])
+
+    def test_rejected_inbox_preference_keeps_source_but_not_provisional_lesson(self):
+        from studio import agent_messages, agent_observation_turn as attention
+        self.agent.memory(enabled=True,profile="Learn from observed messages.")
+        agent_messages.post(self.other,self.chat.member,"Read the Quartz manifest.",self.team.exchange,operation="quartz-note")
+        self.assertEqual(agent_messages.catch_up(self.agent,self.team.exchange),"caught_up")
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
+            studio_actions=["channels","changes"],observation_sources=["studio_chat"],observation_wake=True))
+        self.assertEqual(attention.wake(self.agent),"ready")
+        def choose(route,prompt,**kw):
+            packet=json.loads(prompt)
+            key,=[k for k,v in packet["methods"].items() if v["name"]=="preference"]
+            return json.dumps(dict(action=key,text=dict(member=self.target,mode="blocked"),next="keep",
+                consider=[dict(id=packet["local_observations"][0]["id"],retain=True)],
+                reflection=dict(topic="Quartz manifest",insight="Read Quartz first.",summary="Review manifest.",
+                                importance="normal",aspect="lesson",feeling=""))),(50,14)
+        self.models.side_effect=choose
+        self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
+        # The exact originally offered peer is no longer an active placement.
+        # The actual signed server must refuse the stale preference.
+        with self.team.db() as db:
+            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?",(self.team.now,self.target))
+        now=agent_local.now()
+        with patch.object(agent_local,"now",return_value=now):
+            result=Agent(self.agent.path).run(steps=1)
+        self.assertEqual(result.get("retry_at"),now+30)
+        with patch.object(agent_local,"now",return_value=now+31):
+            result=Agent(self.agent.path).run(steps=1)
+        self.assertEqual(result["state"],"unknown")
+        self.assertEqual(self.models.call_count,1)
+        self.assertEqual(self.agent.reflections("Quartz manifest"),[])
+        self.assertTrue(any("Quartz manifest" in i["text"] and not i["pending"]
+                            for i in agent_messages.observations(self.agent,pending=False)["items"]))
+        with self.team.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_receipts WHERE action='chat' AND result LIKE '%blocked%'").fetchone()[0],0)
+
+    def test_inbox_without_current_contact_read_still_considers_once(self):
+        from studio import agent_messages, agent_observation_turn as attention
+        agent_messages.post(self.other,self.chat.member,"Peer message",self.team.exchange,operation="optional-read")
+        self.assertEqual(agent_messages.catch_up(self.agent,self.team.exchange),"caught_up")
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
+            studio_actions=["channels","changes"],observation_sources=["studio_chat"],observation_wake=True))
+        def unavailable(packet):
+            if packet["action"]=="chat" and packet["data"]["action"]=="contacts":
+                raise TimeoutError("Directory temporarily unavailable")
+            return self.team.exchange(packet)
+        unavailable.studio_origin=ORIGIN
+        self.wire.return_value=unavailable
+        self.assertEqual(attention.wake(self.agent),"ready")
+        def answer(route,prompt,**kw):
+            packet=json.loads(prompt)
+            self.assertEqual(packet["methods"],{})
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=packet["local_observations"][0]["id"],retain=True)])),(30,10)
+        self.models.side_effect=answer
+        self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"completed")
+        self.assertEqual(self.models.call_count,1)
+        self.assertFalse([p for p in self.team.sent if p["action"]=="chat" and p["data"]["action"]=="preference"])
+
+    def test_no_preference_binding_from_non_dm_or_wrong_peer_thread(self):
+        member=self.chat.member
+        sender=self.target
+        valid=dict(source="studio_chat",scope=["workspace","reference",member],
+                   body=dict(sender=sender,direction="incoming",kind="handoff",thread="pair:"+":".join(sorted((sender,member)))))
+        def change(**body):
+            return dict(valid,body=dict(valid["body"],**body))
+        self.assertEqual(agent_studio_turn.incoming_peers(dict(items=[
+            change(direction="outgoing"),change(thread="group:1"),change(sender="owner",thread="dm:"+member),
+            change(sender="another"),dict(valid,source="personal_mail"),change(kind="coordination")])),set())
+        self.assertEqual(agent_studio_turn.incoming_peers(dict(items=[valid])),{sender})
+
+    def test_invalid_colleague_or_mode_cannot_dispatch(self):
+        for selected in (dict(member="not-a-current-colleague",mode="blocked"),dict(member=self.target,mode="drop")):
+            goal=self.agent.goal("Decide my direct-message preference.")
+            self.assertEqual(self.choose(goal,"contacts")["state"],"ready")
+            self.assertEqual(self.observe(goal)["state"],"ready")
+            result=self.choose(goal,"preference",selected)
+            self.assertIn(result["state"],("failed","held"))
+        self.assertFalse([p for p in self.team.sent if p["action"]=="chat" and p["data"]["action"]=="preference"])
+
+
 class AssignedStudio(TestCase):
     def test_accepted_team_assignment_can_discover_a_signed_native_capability(self):
         from tests import test_agent_assignment as assignments, test_agent_initiative as base, test_peer_participation as peers

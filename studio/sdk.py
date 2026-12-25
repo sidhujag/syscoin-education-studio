@@ -100,7 +100,9 @@ class Contact(PublicRole):
     id: str
     rank: Literal["coordinator", "manager", "staff"]
     sector: str
-    relation: Literal["manager", "direct report", "sector lead", "team peer", "coordinator"]
+    relation: Literal["manager", "direct report", "sector lead", "team peer", "coordinator", "colleague"]
+    preference: NotRequired[Literal["normal", "muted", "blocked"]]
+    joined_at: NotRequired[int]
     manager: NotRequired[str]
 
 

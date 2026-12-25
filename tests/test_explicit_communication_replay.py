@@ -189,7 +189,7 @@ class EncryptedCommunication(TestCase):
         agent_messages.deliver(a,original,"Checked the release.",f.exchange,source=msg["source"])
         self.assertEqual(agent_messages.observations(a)["items"],[])
         later=owner("later","A later ordinary question.")
-        fresh=Pool(os.environ["STUDIO_TEST_PG_URL"],schema=schema)
+        fresh=Pool(pool.fixture_dsn,schema=schema)
         self.addCleanup(fresh.close)
         cold=Agent(Postgres(fresh,"raw-communication",key))
         self.assertEqual(agent_messages.catch_up(cold,f.exchange),"caught_up")

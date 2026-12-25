@@ -396,6 +396,19 @@ def use_secret(agent, label, provider, fn):
     return fn(value)
 
 
+def secret_current(agent, db, label, provider, expected, generation):
+    """Check a pinned credential within the caller's sealed local consent snapshot.
+
+    The caller owns the personal transaction. No lock spans provider I/O and
+    no secret is returned or copied into a receipt.
+    """
+    _sealed(agent)
+    value = _read(db, label, provider)
+    return bool(value and isinstance(expected,str) and expected.isascii()
+                and value.isascii() and compare_digest(value,expected)
+                and connection_generation(db,label,provider)==generation)
+
+
 def forget_secret(agent, label, provider):
     _sealed(agent)
     with agent.store(write=True) as db:

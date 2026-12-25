@@ -1,4 +1,5 @@
 """Historical project fields and exact reviewed sources, without a hosted turn."""
+from tests import historical_delivery_fixture as historical_delivery
 from unittest import TestCase
 
 from studio import cloud_briefing, org_delivery, org_knowledge, org_project_sources, org_projects, org_review_links, org_store as store, org_work
@@ -79,7 +80,7 @@ class ProjectSources(TestCase):
         self.assertEqual(event["body"],"Project #1 (active)\n"+QUOTE)
         with store.database(self.f.path) as db:
             self.assertEqual(org_review_links.hidden(db,[event["id"]]),{event["id"]})
-            messages,*_=org_delivery.packet(db,LEAD,now=self.f.now+2)
+            messages,*_=historical_delivery.packet(db,LEAD,now=self.f.now+2)
             self.assertFalse(any(m["id"]==event["id"] for m in messages))
         self.assertEqual([v[0] for v in self.f.rows("SELECT body FROM org_project_updates ORDER BY id")],
                          [QUOTE,LAYOUT])

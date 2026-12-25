@@ -109,6 +109,18 @@ def _source_scope(db,agent,source):
     return placement if placement and agent_messages._active(db,agent,placement) else None
 
 
+def _retired(db,agent,item):
+    """Only an exact, positively retired source may release a settled hold."""
+    source=item["source"]
+    previous=tuple(item["scope"])
+    if binding:=_source_scope(db,agent,source):
+        return previous!=binding
+    if source=="personal_mail" and len(previous)==3 and previous[:2]==("local-mail",agent.identity):
+        from . import agent_mailbox
+        return agent_mailbox.permission_retired(db,previous[2])
+    return False
+
+
 def _active(db,agent,scope_key,source):
     return bool(scope_key and tuple(scope_key)==_source_scope(db,agent,source))
 
@@ -640,7 +652,7 @@ def plan(db,agent,route,generation):
         # A held mixed page can contain a source whose independent grant has
         # since been replaced. A settled old result cannot apply to that page,
         # but should not strand unrelated current observations. Require positive
-        # evidence of a different binding and the exact known model receipt;
+        # evidence of local retirement and the exact known model receipt;
         # unknown receipts and current/unavailable sources still block. Keep the
         # original held goal, receipt and fingerprint for exact recovery/audit.
         if goal["state"]!="held" or not goal["offer"]:
@@ -648,9 +660,7 @@ def plan(db,agent,route,generation):
         from . import agent_inference, agent_local
         try:
             page=json.loads(goal["offer"]).get("local_observations")
-            retired=bool(page and any(
-                (binding:=_source_scope(db,agent,item["source"])) and tuple(item["scope"])!=binding
-                for item in page["items"]))
+            retired=bool(page and any(_retired(db,agent,item) for item in page["items"]))
             receipt=agent_inference.receipt(db,agent.actor,
                 agent_local.decision_key(agent.identity,goal["id"],goal["step"]))
         except (KeyError,TypeError,ValueError):
@@ -676,10 +686,15 @@ def queue(db,agent,run,key):
     if old.get("source",fresh["source"])!=fresh["source"]:
         return None
     base=json.loads(loop._standing(db)["config"])
-    # Reuse the exact current route in the standing payer; attention needs one
-    # model decision only, no other tools/public scope or new spending grant.
+    # One model decision, and at most one signed own-delivery change
+    # within the same current local allowance. No other tool/public scope.
     spec=dict(route=run["route"],effort=run["effort"],steps=1,budget_micros=base["budget_micros"],
               observation_sources=base["observation_sources"])
+    from . import agent_studio_turn
+    if ("changes" in agent_studio_turn.capabilities(base) and base["steps"]>=2
+            and base.get("studio_scope")==agent_studio_turn.scope(db)
+            and "studio_chat" in sources(base)):
+        spec.update(steps=2,studio_actions=["channels","changes"])
     try:
         config=loop.resolve(db,agent.actor,client_expenses.objective_id(OBJECTIVE),spec)
     except ValueError:

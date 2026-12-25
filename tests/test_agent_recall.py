@@ -306,6 +306,80 @@ class Recall(TestCase):
         self.assertFalse(self.lookup("package")["items"])
 
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
+    def test_exact_practice_result_seeks_only_selected_plan_checkpoints(self):
+        from tests.test_event_replay_scale import instruction_count
+        a = self.agent
+        def complete(value, **options):
+            text=f"Failed package crate[{value}]."
+            key=a.goal("Which package failed?",text=text,selection=source_ref.records(text,by_format=True),
+                       examples=EXAMPLES,exact=True,**options)
+            self.assertEqual(a.run(goal=key,steps=5,route="local:extractive")["state"],"completed")
+            return key
+        goal, reused = complete("current"), complete("archive")
+        with a.store() as db:
+            lesson,=db.execute("SELECT id FROM memories WHERE provenance='local practice'").fetchone()
+            self.assertTrue(agent_recall.exact_record(db,goal,a))
+        dependent=complete("dependent",memories=[lesson])
+        reserved=complete("reserved",operation="coordinator-task",require_route=True)
+        tool,=a.inspect()["tools"]
+        selector=dict(query="",cursor="",open=[goal])
+        query=dict(query="current",cursor="",open=[])
+        with a.store() as db:
+            page,pin=agent_recall.capture_page(db,a,selector)
+            ranked,ranked_pin=agent_recall.capture_page(db,a,query)
+            legacy=dict(ranked_pin)
+            legacy.pop("view")
+            self.assertEqual([item["id"] for item in ranked["items"]],[goal])
+            self.assertIsNone(agent_recall.exact_record(db,reserved,a))
+            source=agent_recall.exact_record(db,lesson,a)
+            related=agent_recall.exact_record(db,dependent,a)
+            self.assertTrue(source and related)
+
+        def read(db):
+            db.execute("PRAGMA query_only=ON")
+            def selected():
+                return (agent_recall.capture_page(db,a,selector),agent_recall.restore_page(db,a,selector,pin),
+                        agent_recall.restore_page(db,a,query,ranked_pin),agent_recall.restore_page(db,a,query,legacy),
+                        agent_recall.page(db,"package",agent=a,only={goal,reused}))
+            before=db.total_changes
+            result,work=instruction_count(db,selected)
+            self.assertEqual(db.total_changes,before)
+            self.assertEqual(result[:4],((page,pin),page,ranked,ranked))
+            self.assertEqual({item["id"] for item in result[4]["items"]},{goal,reused})
+            return result,work
+
+        with a.store() as db:
+            initial,small=read(db)
+        with a.store(write=True) as db:
+            # Retain the shapes of real completed, reused practice work. The
+            # original authored lesson may still justify other goals globally.
+            sample=dict(db.execute("SELECT * FROM goals WHERE id=?",(reused,)).fetchone())
+            fields=list(sample)
+            checkpoints=[tuple(r)[1:] for r in db.execute("SELECT * FROM checkpoints WHERE goal=? ORDER BY step",(reused,))]
+            keys=[f"practice-archive-{i}" for i in range(12000)]
+            db.executemany(f"INSERT INTO goals({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                           (tuple(key if field=="id" else sample[field] for field in fields) for key in keys))
+            db.executemany("INSERT INTO originated VALUES(?)",((key,) for key in keys))
+            db.executemany("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",((key,*row) for key in keys for row in checkpoints))
+        with a.store() as db:
+            actual,large=read(db)
+            self.assertEqual(actual,initial)
+            self.assertLess(large,small+20)
+            self.assertEqual(agent_recall.exact_record(db,lesson,a),source)
+            self.assertEqual(agent_recall.exact_record(db,dependent,a),related)
+        with a.store(write=True) as db:
+            db.execute("SAVEPOINT missing_lesson")
+            db.execute("DELETE FROM memories WHERE id=?",(lesson,))
+            self.assertIsNone(agent_recall.exact_record(db,dependent,a))
+            self.assertEqual(agent_recall.exact_record(db,goal,a),page["items"][0])
+            db.execute("ROLLBACK TO missing_lesson")
+            db.execute("RELEASE missing_lesson")
+            agent_tools.withdraw(db,a.actor,tool["id"],tool["version"],now=NOW+1,reason="Retired")
+        with a.store() as db:
+            for key in (goal,reused,lesson,dependent):
+                self.assertIsNone(agent_recall.exact_record(db,key,a))
+
+    @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
     def test_reserved_practice_cannot_copy_an_assigned_objective(self):
         record = "Failed package crate[stdio]."
         self.complete(record, selection=source_ref.records(record, by_format=True), examples=EXAMPLES, exact=True,
@@ -329,3 +403,4 @@ class PostgresRecallUpgrade(TestCase):
     test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens=Recall.test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens
     test_exact_legacy_selection_does_not_repeat_live_alias_search=Recall.test_exact_legacy_selection_does_not_repeat_live_alias_search
     test_new_exact_excerpt_pin_and_old_unreconstructable_excerpt=Recall.test_new_exact_excerpt_pin_and_old_unreconstructable_excerpt
+    test_exact_practice_result_seeks_only_selected_plan_checkpoints=Recall.test_exact_practice_result_seeks_only_selected_plan_checkpoints

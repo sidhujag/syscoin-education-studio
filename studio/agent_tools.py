@@ -739,7 +739,7 @@ def discover(db, actor, query="", *, shared_only=False, now=None):
     _actor(db, actor)
     if not installed(db):
         return []
-    terms = set(re.findall(r"[^\W_]+", query.casefold()[:4096]))
+    terms = set(re.findall(r"[^\W_]+", text_rules.canonical_casefold(query)[:4096]))
     matches = []
     # Seek the active pointers by the version primary key, not every retained
     # failed, withdrawn or superseded revision. The full row is read once.
@@ -753,7 +753,7 @@ def discover(db, actor, query="", *, shared_only=False, now=None):
                 continue
         except (ValueError, KeyError, TypeError):
             continue
-        topic = " ".join([row["name"], manifest["purpose"], row["id"]]).casefold()
+        topic = text_rules.canonical_casefold(" ".join([row["name"], manifest["purpose"], row["id"]]))
         score = len(terms.intersection(re.findall(r"[^\W_]+", topic)))
         if not terms or score:
             matches.append((score, _card(row, manifest, scope == "shared")))

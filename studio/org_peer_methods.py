@@ -68,12 +68,25 @@ def artifact(board, entry):
     return value
 
 
-def _board(db, actor, now):
+def _review_scope(db, actor, now):
     from . import org_peers, org_peer_resources
     scope = org_peers._current(db,actor,now)
     if scope.direction and not org_peer_resources._token(db,scope,"tools"):
         raise store.Conflict("Current tool access is required for review.")
-    return org_peers.Board(scope)
+    return scope
+
+
+
+def _board(db, actor, now):
+    from . import org_peers
+    return org_peers.Board(_review_scope(db,actor,now))
+
+
+def _selected(db, actor, now, ident):
+    from . import org_peers
+    scope = _review_scope(db,actor,now)
+    entry = int(ident[5:])
+    return org_peers._contribution_board(scope,entry),entry
 
 
 def reviews(db, actor, now):
@@ -94,8 +107,7 @@ def reviews(db, actor, now):
 def source(db, actor, ident, version, now):
     if not ident.startswith("peer-"):
         return agent_tools.implementation(db,actor,ident,version,now=now)
-    board = _board(db,actor,now)
-    entry = int(ident[5:])
+    board, entry = _selected(db,actor,now,ident)
     card = board.get(entry,kind="contribution",states=("pending","checked")).get("review")
     if not card or card["id"]!=ident or card["version"]!=version or card["awaiting"]!=actor:
         raise store.Conflict("Choose the exact assigned version.")
@@ -103,7 +115,8 @@ def source(db, actor, ident, version, now):
 
 
 def act(db, actor, card, now, decision, **fields):
-    return decide(_board(db,actor,now),int(card["id"][5:]),digest(card),decision,**fields)
+    board, entry = _selected(db,actor,now,card["id"])
+    return decide(board,entry,digest(card),decision,**fields)
 
 
 def inspect(board, entry, stamp):

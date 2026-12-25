@@ -1,4 +1,4 @@
-import { $, text, node, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, text, node, elementPlacement, watchReaderScroll, ownedReader } from "./ui.js";
 import { projectAccounts } from "./public.js";
 
 export function resourcePanel({api,visible,expires,members}){
@@ -282,26 +282,8 @@ export function resourcePanel({api,visible,expires,members}){
     label.tabIndex=-1;label.focus({preventScroll:true});
     return readingSelector;
   }
-  // Refresh is still the same read-only control after success or failure.
-  // Move its keyboard focus to the adjacent status before disabling it;
-  // the first blur releases this particular read even after a return.
-  function parkRefreshFocus(placement){
-    if(!placement||document.activeElement!==refresh)return;
-    status.tabIndex=-1;status.focus({preventScroll:true});
-    if(document.activeElement!==status)return;
-    const guard=new AbortController(),park={guard,owned:true,reveal:placement.full,scroll:scrollY,moved:false};
-    status.addEventListener("blur",()=>park.owned=false,{once:true,signal:guard.signal});
-    window.addEventListener("scroll",()=>{if(scrollY!==park.scroll)park.moved=true;},{passive:true,signal:guard.signal});
-    return readingRefresh=park;
-  }
   function clearRefreshFocus(){
-    readingRefresh?.guard.abort();readingRefresh=null;
-  }
-  function restoreRefreshFocus(park){
-    if(!park||readingRefresh!==park||!park.owned||document.activeElement!==status||
-       !resourceVisible()||refresh.disabled||!refresh.getClientRects().length)return;
-    refresh.focus({preventScroll:true});
-    if(park.reveal&&document.activeElement===refresh)revealResourceControl(refresh);
+    readingRefresh?.close();readingRefresh=null;
   }
   function revealResourceControl(target){
     target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
@@ -497,15 +479,16 @@ export function resourcePanel({api,visible,expires,members}){
       if(!projectReader)return;
       projectMotion=projectReader.focused();projectReader.close();projectReader=null;
     };
-    const placement=!action&&!poll&&document.activeElement===refresh&&elementPlacement(refresh);
+    const readFocus=!action&&!poll?ownedReader(refresh,{current:()=>resourceVisible()&&epoch===resourceEpoch}):null;
     clearTimeout(resourceTimer);hideResources();
     const parked=parkSelectorFocus(poll);
-    if(placement){placeStatus();text("resource-status","Refreshing…");}
-    const readFocus=parkRefreshFocus(placement);
-    requesting=true; resourceControls();
+    const busy=()=>{requesting=true;resourceControls();};
+    if(readFocus){
+      placeStatus();text("resource-status","Refreshing…");
+      readingRefresh=readFocus;readFocus.park(status,busy);
+    }else busy();
     if(parked)parked.scroll=scrollY;
-    if(readFocus)readFocus.scroll=scrollY;
-    if(!poll&&!placement){
+    if(!poll&&!readFocus){
       placeStatus();
       text("resource-status",action?"Checking…":"Refreshing…");
     }
@@ -514,7 +497,7 @@ export function resourcePanel({api,visible,expires,members}){
     // status or collapses/restores the resource body.
     const captureViewport=()=>{
       captureProjectMotion();
-      if(readFocus)readFocus.reveal=readFocus.reveal&&!readFocus.moved&&scrollY===readFocus.scroll;
+      readFocus?.beforeApply();
       if(poll)helpFocus??=captureHelpFocus();
     };
     try{
@@ -592,7 +575,7 @@ export function resourcePanel({api,visible,expires,members}){
           }
         }
         if(parked&&readingSelector===parked)clearSelectorFocus();
-        restoreRefreshFocus(readFocus);
+        if(readingRefresh===readFocus)readFocus?.handoff(refresh);
         restoreHelpFocus(helpFocus);
         if(poll)helpScroll.snapshot(); // Rebase an ongoing gesture after the report layout.
         nextReport();

@@ -650,6 +650,116 @@ class Library(TestCase):
         self.assertFalse(page["truncated"])
 
 
+    def test_category_reference_scope(self):
+        self._category_scope()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Needs disposable PostgreSQL")
+    def test_category_reference_scope_postgres(self):
+        self._category_scope(postgres=True)
+
+    def _category_scope(self, *, postgres=False):
+        from contextlib import contextmanager
+        from studio import org_library_view as view, org_peer_methods
+        if postgres:
+            self.p._large_chart_backend()
+        p,t=self.p,self.t
+        ref=t.post(t.ada,dict(recipe(t.key),title='Compiler release checklist'))
+        t.post(t.cam,evidence(ref,'fail','missing'))
+        note=t.post(t.ada,dict(recipe(t.key),title='Compiler release checklist',format='note'))
+        check=evidence(note,'pass','checked-note')
+        t.post(t.cam,check)
+        t.post(t.cam,evidence(note,'used','used-note',validation=check['receipt']))
+        private=t.post(t.ada,dict(recipe(t.post(t.ada,need(audience='team'))),title='Compiler team',format='note'))
+        reader=self.f.bob
+        grant=reader.catalog()['resources']['knowledge']
+        first=reader.guides('Compiler',grant=grant,purpose='Check public build guidance.',operation='guide')
+        self.assertEqual({r['id'] for r in first['cards'] if r.get('format')},{ref,note})
+        self.assertNotIn(private,{r.get('id') for r in first['cards']})
+        def recheck():
+            return reader.resource(dict(action='guide_check',reference=first['reference']))
+        def owner_note():
+            with store.database(p.path) as db:
+                db.execute('PRAGMA query_only=ON')
+                return view.page(db,p.now,kind='note',search='Compiler')
+        def bounded(fn):
+            original=store.database
+            work=[]
+            @contextmanager
+            def measured(path,*args,**kwargs):
+                with original(path,*args,**kwargs) as db:
+                    if path!=p.path:
+                        yield db
+                        return
+                    db.set_progress_handler(lambda:work.append(1),100)
+                    try:yield db
+                    finally:db.set_progress_handler(None,0)
+            with patch.object(store,'database',measured):
+                result=fn()
+            return result,len(work)
+        small,small_work=bounded(recheck)
+        before,note_work=bounded(owner_note)
+        self.assertEqual(small,{'cards':first['cards']})
+        self.assertEqual([r['key'] for r in before['items']],[f'note:{note}'])
+        tools=[self.tool(target=t.key,title='Compiler release checklist')]
+        for i in range(15):
+            root=t.post(t.ada,dict(need(),title=f'Separate build worker {i}'))
+            tools.append(self.tool(target=root,title=f'Compiler helper {i}'))
+        tool_check=evidence(tools[0],'pass','tool-pass')
+        t.post(t.cam,tool_check)
+        t.post(t.cam,evidence(tools[0],'used','tool-use',validation=tool_check['receipt']))
+        with p.db() as db:
+            db.execute('ANALYZE')
+            count=db.execute('SELECT count(*) FROM org_peer_use').fetchone()[0]
+        with patch.object(org_peer_methods,'status',wraps=org_peer_methods.status) as review:
+            after,work=bounded(recheck)
+            self.assertEqual(after,small)
+            self.assertLess(work,small_work+100)
+            self.assertEqual(review.call_count,0)
+            after,work=bounded(owner_note)
+            self.assertEqual(after,before)
+            self.assertLess(work,note_work+100)
+            self.assertEqual(review.call_count,0)
+        with p.db() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM org_peer_use').fetchone()[0],count)
+        with store.database(p.path) as db:
+            all_cards=view.page(db,p.now,search='Compiler')
+            method=view.page(db,p.now,kind='method',search='Compiler')
+            tool_page=view.page(db,p.now,kind='tool',search='Compiler')
+            disputed=view.page(db,p.now,kind='contested',search='Compiler')
+            self.assertEqual(method['items'],disputed['items'])
+            self.assertEqual([r['key'] for r in method['items']],[f'method:{ref}'])
+            self.assertEqual({r['key'] for r in tool_page['items']},{f'tool:{key}' for key in tools})
+            self.assertEqual(all_cards['total'],18)
+        both=self.page(limit=20)
+        self.assertTrue(both['tools'])
+        self.assertEqual({r['id'] for r in both['contributions']},{ref,note})
+        events=self.record(both,self.signed())
+        with p.db() as db:
+            resources.restrict(db,None,p.now,events['tools'],'hold-category-tools','Review')
+        self.assertEqual(self.page(limit=20)['contributions'],both['contributions'])
+        self.assertFalse(self.page(limit=20)['tools'])
+        self.assertEqual(recheck(),small)
+        with p.db() as db:
+            resources.restrict(db,None,p.now,events['tools'],'restore-category-tools','Done',restore=True)
+            resources.restrict(db,None,p.now,events['knowledge'],'hold-category-knowledge','Review')
+        self.assertTrue(self.page(limit=20)['tools'])
+        self.assertFalse(self.page(limit=20)['contributions'])
+        self.assertEqual(recheck(),{'current':False})
+        with p.db() as db:
+            resources.restrict(db,None,p.now,events['knowledge'],'restore-category-knowledge','Done',restore=True)
+        fresh=reader.guides('Compiler',grant=reader.catalog()['resources']['knowledge'],purpose='Check public build guidance.',operation='guide-fresh')
+        self.assertEqual(fresh['cards'],first['cards'])
+        t.ada.withdraw(note,grant=t.ada.sync()['grant'],operation='withdraw-note')
+        self.assertEqual(reader.resource(dict(action='guide_check',reference=fresh['reference'])),{'current':False})
+        self.assertEqual([r['id'] for r in self.page()['contributions']],[ref])
+        self.assertFalse(owner_note()['items'])
+        current=self.page()
+        with p.db() as db:db.execute('DROP INDEX org_peer_references')
+        self.assertEqual(self.page(),current)
+        with store.database(p.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_references'").fetchone())
+
+
 class Access(TestCase):
     def test_unplaced_and_closed_shared_work_never_create_a_reference_receipt(self):
         f=context.Context()

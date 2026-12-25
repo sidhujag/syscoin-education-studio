@@ -148,6 +148,26 @@ def _unavailable(receipt):
     return not receipt.get("executions") and receipt.get("error")==methods.wasm.UNAVAILABLE
 
 
+def _posted(db, row, progress):
+    pending = progress["pending"]
+    if (progress["posted"] or not pending or pending["item"]["kind"]!="contribution"
+            or not db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_outbox'").fetchone()):
+        return progress["posted"]
+    # A signed acknowledgement can commit before the study checkpoint. Even
+    # after stopping, report that exact known publication, never send or lookup
+    # an unconfirmed one as part of a local report.
+    binding = json.loads(row["binding"])
+    request = dict(action="publish",grant=binding["grant"],operation=pending["operation"],item=pending["item"])
+    receipt = db.execute("""SELECT result FROM peer_outbox WHERE workspace=? AND reference=?
+                         AND operation=? AND checksum=? AND result IS NOT NULL""",
+                         (*binding["link"],pending["operation"],digest(request))).fetchone()
+    if receipt:
+        posted = json.loads(receipt[0]).get("id")
+        if type(posted) is int and posted>0:
+            return posted
+    return progress["posted"]
+
+
 def report(agent, operation):
     """Private answer and attempt ledger. Never included in sync or worker log output."""
     with agent.store() as db:
@@ -185,7 +205,7 @@ def report(agent, operation):
         price = [a["cost_micros"] for a in attempts+applying]
         report = dict(state=row["state"],operation=operation,attempts=attempts,
                     cases=progress["cases"],passed=len(progress["answers"]),answers=progress["answers"],
-                    waiting=progress["waiting"],posted=progress["posted"],
+                    waiting=progress["waiting"],posted=_posted(db,row,progress),
                     model_calls=sum(a["kind"]=="model" for a in attempts)+len(applying),
                     tool_calls=sum(a["calls"] for a in attempts if a["kind"]!="model"),
                     executions=sum(a.get("executions",0) for a in attempts),

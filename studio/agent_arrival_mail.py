@@ -35,6 +35,7 @@ def idle(agent, transport=None, *, mail_tools=False, resources=False, distinguis
             return "idle"
         if db.execute("SELECT paused FROM person").fetchone()[0]:
             return "paused"
+        memory_receipts = agent_memory._present(db)
     if transport is None:
         if not link["origin"]:
             return "held"
@@ -46,7 +47,10 @@ def idle(agent, transport=None, *, mail_tools=False, resources=False, distinguis
         # Placement can have committed since the operator's last status read.
         if agent_arrival.call(agent, "status", {}, transport)["state"] != "placed":
             return "idle"
-    if mail_tools:
+    # A settled reply may have a pending memory receipt even in plain mail
+    # with --decide, or after optional reads were disabled. Checking that
+    # exact receipt grants no new read, inference or delivery.
+    if memory_receipts:
         from . import agent_memory_mail
         agent_memory_mail.reconcile(agent, transport)
     extra = dict(pushed=pushed) if pushed is not None else {}
@@ -447,7 +451,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     return dict(state="held", event=event)
                 previous = choice
                 choice = agent_mail_context.price(db, agent.actor, msg, link["member"], options, frame,
-                                                  resources=resources, private_text=private_text, apps=apps)
+                                                  mail_tools=mail_tools, resources=resources, private_text=private_text, apps=apps)
                 if not choice["available"]:
                     return unavailable(db)
                 if (not choice["structured"] or choice["payer"] != previous["payer"]
@@ -461,18 +465,19 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                                          (agent.actor, choice["route"])).fetchone()
                 turn = agent_mail_context.reserve(db, link, msg, epoch, choice, generation)
         options.update(route=choice["route"], effort=choice["effort"])
-        result = agent_mail_context.advance(agent, transport, turn, msg, options, choice, resources=resources,
+        result = agent_mail_context.advance(agent, transport, turn, msg, options, choice, mail_tools=mail_tools, resources=resources,
                                             **({"apps": True} if apps else {}), private_text=private_text,
                                             **({"prepared": prepared} if price else {}),
                                             **({"pushed":pushed} if pushed else {}))
         if pushed and result["state"] == "delivered":
             result["single"] = True
-        if not (automatic and result["state"] == "waiting" and result.get("confirmed_wait") is True):
+        if not (automatic and (result.get("disabled_tools") is True
+                              or result["state"] == "waiting" and result.get("confirmed_wait") is True)):
             return result
-        # A receipt-only check leaves this poll's inference available. Refresh
-        # the signed inbox and skip just this source for the rest of the poll.
+        # A retired optional read or receipt-only check leaves this poll's
+        # inference available. Refresh and skip just this source.
         if len(deferred) >= _PAGE:
-            return dict(state="waiting", event=event)
+            return dict(state=result["state"], event=event)
         deferred[msg["source"]] = result
 
     if "media" in msg:

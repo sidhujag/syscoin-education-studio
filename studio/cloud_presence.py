@@ -1,7 +1,7 @@
 """Small, owner-only activity labels. Only current leases and calls count."""
 import json
 
-from . import org_compute, org_sessions, org_spoken, org_store
+from . import org_compute, org_sessions, org_store
 
 
 def _mark(db, actor, source, key, phase, *, threads=(), groups=(), at=0):
@@ -48,16 +48,21 @@ def read(db, now):
         if threads:
             item["threads"] = threads
         active.setdefault(actor,[]).append(item)
-    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    objects = {r[0] for r in db.execute("""SELECT name FROM sqlite_master
+               WHERE type='table' OR (type='index' AND name='org_calls_presence')""")}
     marks = {}
-    if "org_activity_now" in tables:
+    if "org_activity_now" in objects:
         marks = {(src,key):(phase,json.loads(detail)) for src,key,phase,detail in
                  db.execute("SELECT source,ref,phase,detail FROM org_activity_now")}
-    if org_spoken.installed(db):
-        for call in db.execute("""SELECT id,actor,channel,status,last_ping FROM org_calls
+    if "org_calls" in objects:
+        # The planner can prefer a full rowid scan to avoid the tiny current
+        # result's sort. Require the expiry seek once the writer installs it.
+        # Older read-only snapshots still use the original call query.
+        seek = " INDEXED BY org_calls_presence" if "org_calls_presence" in objects else ""
+        for call in db.execute(f"""SELECT id,actor,channel,status,last_ping FROM org_calls{seek}
                    WHERE status IN ('opening','live') AND expires>? AND
                    ((status='opening' AND start>?-CASE WHEN room='' THEN 120 ELSE 320 END)
-                    OR (status='live' AND coalesce(last_ping,start)>?))""",(now,now,now-45)):
+                    OR (status='live' AND coalesce(last_ping,start)>?)) ORDER BY id""",(now,now,now-45)):
             marker = marks.get(("call",call["id"]))
             speaking_now = marker and marker[0] and marker[1].get("at",0)>now-6
             label = "Connecting" if call["status"]=="opening" else "In Meet" if call["channel"]=="Meet" else "On a call"
@@ -69,7 +74,7 @@ def read(db, now):
               WHERE NOT c.enabled AND t.status IN ('preparing','working')
                 AND t.status='working' AND t.deadline>? AND r.reason='Private reply'""",(now,)):
         add(actor,"Replying",["dm:"+actor])
-    if "org_coding" in tables:
+    if "org_coding" in objects:
         for actor, state, turn_id in db.execute("""SELECT engineer_id,status,turn_id FROM org_coding j
                   JOIN org_control c ON c.id=1 AND j.epoch=c.epoch
                   WHERE c.enabled AND j.status IN ('working','testing') AND j.deadline>?""",(now,)):

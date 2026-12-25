@@ -45,11 +45,20 @@ def _last_read(db, who, now):
     return saved
 
 
+def _perspective_schema():
+    # Archived hosted response shape: test fixture only.
+    text = {"type":"string"}
+    return {"anyOf":[text,_object(
+        kind=_choice("belief","goal","relationship","place","interest","insight","question"),
+        subject=text,thought=text,why=text,attention=_choice("core","active","background"),
+        confidence=_choice("tentative","likely","confident"),evidence=text,replaces={"type":"integer"})]}
+
+
 def schema(manager, reads):
-    from studio import org_affect, org_perspective
+    from studio import org_affect
     text = {"type":"string"}
     spec = _object(title=text, report=text, focus=org_affect.focus_schema(), outlook=org_personality.schema(),
-        memory=org_perspective.schema(),
+        memory=_perspective_schema(),
         signal=_choice("progress","waiting","blocked","owner"), revisit_minutes=org_agenda.schema(),
         messages={"type":"array","items":_object(to=text, subject=text, body=text)},
         read=_choice("", *reads), reference=text,

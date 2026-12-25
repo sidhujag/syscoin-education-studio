@@ -1,6 +1,7 @@
 """Signed outside workers and the real service queue. All transport stays in this process."""
 import json
 import os
+import sqlite3
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
@@ -154,6 +155,82 @@ class SignedServices(TestCase):
             self.assertIsNone(org_peer_services.status(db, self.w.now, self.w.members[1], done["id"]))
         self.revoke()
         self.assertNotIn("response", self.call(self.lookup))
+
+    def test_exact_service_result_seeks_original_audit_not_retained_history(self):
+        self.prepare()
+        earlier=self.call(dict(self.request,operation="earlier-service"))
+        self.assertTrue(self.tick())
+        self.w.now+=1
+        queued=self.call(self.request)
+        self.assertTrue(self.tick())
+        expected=self.call(self.lookup)
+        self.assertEqual((expected["id"],expected["response"]),(queued["id"],{"state":"worker-only"}))
+        self.assertEqual(self.usage(),(50,0,2))
+        self.assertEqual(self.transport.call_count,2)
+
+        def measured():
+            with self.w.db() as db:
+                scope=org_peer_resources._scope(db,self.w.now,self.actor)
+                row=org_peer_services._record(db,self.actor,key=queued["id"])
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    result=org_peer_services._result(scope,self.deployment,row)
+                finally:
+                    db.set_progress_handler(None,0)
+                self.assertEqual(result,expected)
+                return len(ticks)
+        small=measured()
+        with self.w.db(write=True) as db:
+            old=dict(db.execute("SELECT * FROM org_peer_use WHERE resource='services' AND reference=?",(earlier["id"],)).fetchone())
+            fields=[k for k in old if k!="id"]
+            for i in range(12000):
+                row=dict(old,operation=f"retained-service-{i}",reference=queued["id"]+1000+i,at=self.w.now-12001+i)
+                db.execute(f"INSERT INTO org_peer_use({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",tuple(row[k] for k in fields))
+        self.assertLessEqual(measured(),small+20)
+        self.assertEqual(self.call(self.lookup),expected)
+        with self.w.db(write=True) as db:
+            db.execute("UPDATE org_peer_use SET at=? WHERE operation LIKE 'retained-service-%'",(self.w.now,))
+        self.assertLessEqual(measured(),small+20)
+        self.assertEqual(self.call(self.lookup),expected)
+        with self.w.db(write=True) as db:
+            audit=db.execute("SELECT id,request FROM org_peer_use WHERE resource='services' AND reference=?",(queued["id"],)).fetchone()
+            key,proof=audit
+            db.execute("UPDATE org_peer_use SET request=? WHERE id=?",(old["request"],key))
+        self.assertNotIn("response",self.call(self.lookup))
+        with self.w.db(write=True) as db:
+            db.execute("UPDATE org_peer_use SET request=? WHERE id=?",(proof,key))
+            db.execute("DROP INDEX org_peer_service_reference")
+            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+        self.assertEqual(self.call(self.lookup),expected)
+        with self.w.db(write=True) as db:
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_service_reference'").fetchone())
+            count=db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0]
+            db.execute("""CREATE TRIGGER synthetic_abort_knowledge BEFORE INSERT ON org_peer_use
+                WHEN NEW.resource='knowledge' BEGIN SELECT RAISE(ABORT,'Synthetic rollback'); END""")
+        grant=self.call(dict(action="catalog"))["resources"]["knowledge"]
+        search=dict(action="knowledge",grant=grant,purpose="Check current local evidence.",query="Synthetic fixture query",ids=[])
+        with self.assertRaises((sqlite3.IntegrityError,HTTPStatusError)):
+            self.call(search)
+        with self.w.db(write=True) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_service_reference'").fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0],count)
+            db.execute("DROP TRIGGER synthetic_abort_knowledge")
+        self.call(search)
+        with self.w.db() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_service_reference'").fetchone())
+        self.assertLessEqual(measured(),small+20)
+        self.assertEqual(self.call(self.request),expected)
+        self.assertEqual(self.usage(),(50,0,2))
+        self.assertEqual(self.transport.call_count,2)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_exact_service_result_seeks_original_audit_not_retained_history_postgres(self):
+        fixture=SignedServices()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp(postgres=True)
+        fixture.test_exact_service_result_seeks_original_audit_not_retained_history()
 
     def test_compute_uses_one_reservation_and_rejects_another_over_budget(self):
         self.connection("service_compute")

@@ -1,4 +1,4 @@
-import { $, node, text, answerWithSources, waitTime, showProgress } from "./ui.js";
+import { $, node, text, answerWithSources, waitTime, showProgress, watchReaderScroll } from "./ui.js";
 import { storyboardPanel } from "./storyboard.js";
 import { researchEvidence } from "./research.js";
 
@@ -188,6 +188,16 @@ function brief(item,load,memberName,storyboard,ask,available){
   return detail;
 }
 
+// Direct initiative actions have a semantic identity, not a button ordinal
+// or display label. The identity never activates an action.
+const initiativeActions=new WeakMap(),carriedActionMotion=new WeakSet();
+const identifyAction=(button,...parts)=>initiativeActions.set(button,JSON.stringify(parts));
+function focusedInitiativeAction(){
+  const active=document.activeElement;
+  return initiativeActions.has(active)&&active.closest("#initiatives")?active:null;
+}
+let initiativeReader;
+
 function initiative(item,{memberName,measurements,elapsed,review,ask,available,details,decide,storyboard,coordinator}){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
@@ -204,6 +214,7 @@ function initiative(item,{memberName,measurements,elapsed,review,ask,available,d
     since.dataset.wait=String(item.updated_at);
     card.lastChild.replaceChildren(memberName(item.lead_id)+" · ",since);
     const answer=node("button","primary","Answer");
+    identifyAction(answer,"answer",item.lead_id,item.revision,item.work_id,item.work_version,item.route);
     answer.onclick=()=>decide(item);
     buttons.append(answer);
     card.append(buttons);
@@ -211,13 +222,16 @@ function initiative(item,{memberName,measurements,elapsed,review,ask,available,d
   }
   if(item.review){
     const open=node("button","primary","Review patch");
+    identifyAction(open,"review",item.lead_id,item.revision,item.updated_at);
     open.onclick=()=>review(item.id);
     buttons.append(open);
   }
   for(const actor of new Set([coordinator,item.lead_id])){
     if(!available(actor))continue;
     const btn=node("button","",actor===coordinator?"Ask "+memberName(actor):"Ask lead");
-    btn.onclick=()=>ask(actor,(item.case_id?"case #"+item.case_id:item.category.toLowerCase()+" #"+item.id),item.title);
+    const ref=item.case_id?"case #"+item.case_id:item.category.toLowerCase()+" #"+item.id;
+    identifyAction(btn,"ask",actor,ref);
+    btn.onclick=()=>ask(actor,ref,item.title);
     buttons.append(btn);
   }
   card.append(buttons);
@@ -247,9 +261,13 @@ export function focusWorkRead(control,reveal){
   if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
 }
 export function drawWork(items,actions,previous=expandedWork()){
-  const root=$("initiatives"),active=document.activeElement;
-  const prior=root.contains(active)&&active.matches(".initiative > details > summary")&&active.closest("article.initiative");
-  const reveal=prior&&visibleWorkRead(active);
+  const root=$("initiatives"),active=document.activeElement,action=focusedInitiativeAction();
+  initiativeReader??=watchReaderScroll({events:document,scrollEvents:window,focused:focusedInitiativeAction,
+    position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+  const prior=root.contains(active)&&(action||active.matches(".initiative > details > summary"))&&active.closest("article.initiative");
+  const uniqueAction=action&&prior&&[...root.children].filter(card=>card.dataset.key===prior.dataset.key).length===1;
+  const moved=action&&(carriedActionMotion.has(action)||initiativeReader.focused()===action);
+  const reveal=prior&&visibleWorkRead(active)&&!moved;
   const cards=items.map(item=>{
     const card=initiative(item,actions),detail=card.querySelector("details"),old=previous.get(card.dataset.key);
     if(detail){
@@ -262,12 +280,20 @@ export function drawWork(items,actions,previous=expandedWork()){
   });
   root.replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
   if(prior&&(document.activeElement===document.body||document.activeElement===active)){
-    const card=cards.find(item=>item.dataset.key===prior.dataset.key);
-    const summary=card?.querySelector(":scope > details > summary");
-    const target=summary||$("initiatives-title");
-    if(!summary)target.tabIndex=-1;
+    const matches=cards.filter(item=>item.dataset.key===prior.dataset.key),card=matches[0];
+    const equivalent=uniqueAction&&matches.length===1?[...card.querySelectorAll(":scope > .buttons > button")]
+      .filter(button=>initiativeActions.get(button)===initiativeActions.get(action)):[];
+    const current=action?(equivalent.length===1?equivalent[0]:null):card?.querySelector(":scope > details > summary");
+    const target=current||$("initiatives-title");
+    if(!current)target.tabIndex=-1;
     if(document.activeElement!==target)focusWorkRead(target,reveal);
     else if(reveal&&!visibleWorkRead(target))focusWorkRead(target,true);
+    // Replacing the exact action does not end a reader's deliberate scroll
+    // lifetime. An actual later blur/refocus does.
+    if(moved&&current&&document.activeElement===current){
+      carriedActionMotion.add(current);
+      current.addEventListener("blur",()=>carriedActionMotion.delete(current),{once:true});
+    }
   }
 }
 

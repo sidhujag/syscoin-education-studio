@@ -1,4 +1,4 @@
-import { $, node, waitTime, showProgress, button, facts, elementPlacement, memberLookup, localTimestamp as date } from "./ui.js";
+import { $, node, waitTime, showProgress, button, facts, elementPlacement, memberLookup, watchReaderScroll, localTimestamp as date } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -742,7 +742,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
   message.setAttribute("role","status");
   const body=node("div"),actions=node("div","buttons"),access=box.id==="permissions";actions.append(retry,forget);
   toolbar.append(asOf,refresh);box.append(toolbar,auth,body,message,actions);
-  let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false;
+  let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false,keyboardRead=null;
   let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false;
   const now=()=>Math.floor((Date.now()+offset)/1000);
   const here=()=>owner()&&!box.hidden&&box.open&&!document.hidden;
@@ -811,7 +811,12 @@ function section(box,draw,{api,expires,members,owner,ask}){
       stale=true;
       message.textContent="The team changed. Refresh and check the selected member before continuing.";
     }
-    refresh.disabled=loading||saving;
+    // Keep the actual keyboard-owned passive launcher visible while busy.
+    // The read's existing loading guard still rejects repeat activation.
+    const retain=box.id==="experiments"&&keyboardRead&&loading&&!saving&&document.activeElement===refresh;
+    refresh.disabled=(loading||saving)&&!retain;
+    if(retain)refresh.setAttribute("aria-disabled","true");
+    else if(box.id==="experiments")refresh.removeAttribute("aria-disabled");
     actions.hidden=!pending||saving;
     retry.disabled=!available()||!pending||!sameScope(pending);
     if(pending&&!loading&&!saving&&!stale&&!sameScope(pending))
@@ -990,6 +995,30 @@ function section(box,draw,{api,expires,members,owner,ask}){
       window.addEventListener("touchcancel",event=>{if(event.isTrusted)touchStart=null;},options);
       window.addEventListener("scroll",rememberMotion,options);
     }
+    // The exact native keyboard launcher remains the focus owner until
+    // actual blur. Pointer launches and later focus use native disabling.
+    const reader=box.id==="experiments"&&action===refresh&&document.activeElement===refresh&&refresh.matches(":focus-visible")?{}:null;
+    const leaveReader=()=>{
+      if(!reader||keyboardRead!==reader)return;
+      keyboardRead=null;
+      refresh.removeAttribute("aria-disabled");
+      refresh.disabled=loading||saving;
+    };
+    if(reader){
+      keyboardRead=reader;
+      refresh.addEventListener("blur",leaveReader,{once:true});
+    }
+    const readerFullyVisible=()=>{
+      const place=elementPlacement(refresh),r=place?.rect,vp=window.visualViewport;
+      const left=vp?.offsetLeft||0,top=vp?.offsetTop||0;
+      return !!place?.full&&r.width>0&&r.height>0&&r.left>=left&&r.top>=top&&
+        r.right<=left+(vp?.width||innerWidth)&&r.bottom<=top+(vp?.height||innerHeight);
+    };
+    const readerVisible=reader&&readerFullyVisible(),readerX=scrollX,readerY=scrollY;
+    const readerScroll=reader?watchReaderScroll({events:document,scrollEvents:window,
+      focused:()=>keyboardRead===reader&&document.activeElement===refresh?refresh:null,
+      position:()=>scrollY,limit:()=>Math.max(0,document.documentElement.scrollHeight-innerHeight)}):null;
+    let revealReader=false;
     loading=true;
     const progress=access&&action?accessProgress(action,true,"Loading…","Still loading access…"):null;
     controls();if(!progress)showProgress(message,"Loading…","Still loading experiments…");
@@ -998,7 +1027,12 @@ function section(box,draw,{api,expires,members,owner,ask}){
       const data=await api("learning");
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
-      rememberMotion();progress?.beforeApply();show(data,null,scrollOwner);
+      rememberMotion();progress?.beforeApply();
+      // A first successful timestamp can wrap the toolbar and move the
+      // still-owned button out of view. Capture ownership before that layout.
+      revealReader=readerVisible&&keyboardRead===reader&&document.activeElement===refresh&&
+        !readerScroll?.focused()&&scrollX===readerX&&scrollY===readerY&&readerFullyVisible();
+      show(data,null,scrollOwner);
       // A successful read hides the empty status. Hand focus back before
       // hiding it so a disabled Refresh never loses the keyboard to BODY.
       clearMessage=!!progress&&!pending;
@@ -1008,9 +1042,19 @@ function section(box,draw,{api,expires,members,owner,ask}){
       progress?.beforeApply();stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
-      scrollGuard.abort();
+      scrollGuard.abort();readerScroll?.close();
       if(seq===serial){
-        loading=false;controls();progress?.finish(refresh);
+        const reveal=!!revealReader&&keyboardRead===reader&&document.activeElement===refresh;
+        loading=false;leaveReader();controls();progress?.finish(refresh);
+        if(reveal&&here()&&document.activeElement===refresh){
+          const place=elementPlacement(refresh),r=place?.rect;
+          if(r&&(!place.full||r.top<0||r.bottom>innerHeight||r.left<0||r.right>innerWidth)){
+            refresh.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+            const next=refresh.getBoundingClientRect();
+            const delta=next.top<0?Math.floor(next.top):next.bottom>innerHeight?Math.ceil(next.bottom-innerHeight):0;
+            if(delta&&Math.abs(delta)<=1&&next.height<=innerHeight)scrollBy({top:delta,behavior:"instant"});
+          }
+        }
         if(clearMessage&&message.firstChild===progress.placeholder){
           // A newer deliberate focus on the status itself still needs a
           // safe launcher when that particular status is about to disappear.
@@ -1018,6 +1062,8 @@ function section(box,draw,{api,expires,members,owner,ask}){
           message.textContent="";
         }
       }else progress?.finish(null);
+      refresh.removeEventListener("blur",leaveReader);
+      leaveReader();
     }
   }
   function commit(payload,question,withdraw=false,source=null){

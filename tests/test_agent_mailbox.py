@@ -1039,6 +1039,89 @@ class Mailbox(TestCase):
             self.assertEqual(db.execute("SELECT state FROM personal_mail_receipts").fetchone()[0],"refused")
         self.assertFalse(self.sent)
 
+    def test_cold_reply_dispatch_seeks_active_states_after_real_approval(self):
+        from contextlib import contextmanager
+        from studio import agent_models
+        from studio.agent import Agent
+        with patch.object(local,"approve_reply",side_effect=RuntimeError("Lost approval")), \
+                self.assertRaisesRegex(RuntimeError,"Lost approval"):
+            self._commit_worker_reply()
+        cold=Agent(self.agent.path)
+        with cold.store(write=True) as db:
+            sample=dict(db.execute("SELECT * FROM personal_mail_replies").fetchone())
+            self.assertEqual(sample["state"],"draft")
+            fields=list(sample)
+            # Retained reply shapes never authorize dispatch of another body.
+            for group,state in enumerate(("accepted","held","refused","unknown","draft")):
+                def archived(i):
+                    key=f"reply-archive-{group}-{i}"
+                    row=dict(sample,operation=key,goal=key,decision=key,observation=100000+group*2400+i,
+                             state=state,body=sample["body"] if state in ("unknown","draft") else None)
+                    return tuple(row[k] for k in fields)
+                db.executemany(f"INSERT INTO personal_mail_replies({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                               (archived(i) for i in range(2400)))
+
+        def indexed(db):
+            return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mail_replies_active'").fetchone())
+
+        def idle_work():
+            ticks=[]
+            original=Agent.store
+            @contextmanager
+            def counted(agent,write=False):
+                with original(agent,write=write) as db:
+                    before=db.total_changes
+                    db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                    try:
+                        yield db
+                    finally:
+                        db.set_progress_handler(None,0)
+                        self.assertEqual(db.total_changes,before)
+            with patch.object(Agent,"store",counted):
+                self.assertEqual(cold.mailbox.dispatch_reply(),"idle")
+            return len(ticks)
+
+        before=idle_work()
+        self.assertGreater(before,400)
+        with cold.store() as db:
+            self.assertFalse(indexed(db))
+        approval=local.approve_reply
+        def interrupted(*args,**kwargs):
+            approval(*args,**kwargs)
+            raise RuntimeError("Approval rollback")
+        with patch.object(agent_models,"complete",side_effect=AssertionError("No repeated inference")):
+            with patch.object(local,"approve_reply",interrupted),self.assertRaisesRegex(RuntimeError,"Approval rollback"):
+                cold.run()
+            with cold.store() as db:
+                self.assertFalse(indexed(db))
+                self.assertEqual(dict(db.execute("SELECT * FROM personal_mail_replies WHERE operation=?",
+                                                (sample["operation"],)).fetchone()),sample)
+            self.assertEqual(Agent(cold.path).run()["state"],"completed")
+        with cold.store(write=True) as db:
+            self.assertTrue(indexed(db))
+            for i,claimed in enumerate((self.f.now+1000,self.f.now-local._CLAIM_AGE,self.f.now-local._CLAIM_AGE-1)):
+                row=dict(sample,operation=f"old-claim-{i}",goal=f"old-claim-{i}",decision=f"old-claim-{i}",
+                         observation=200000+i,state="sending",claimed=claimed)
+                db.execute(f"INSERT INTO personal_mail_replies({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                           tuple(row[k] for k in fields))
+        # Retire earlier expired claims in original row order before the
+        # genuine committed ready reply. A future claim remains untouched.
+        for i in (1,2):
+            self.assertEqual(Agent(cold.path).mailbox.dispatch_reply(),"held")
+            with cold.store() as db:
+                self.assertEqual(db.execute("SELECT state FROM personal_mail_replies WHERE operation=?",
+                                            (f"old-claim-{i}",)).fetchone()[0],"held")
+            self.assertFalse(self.sent)
+        self.assertEqual(Agent(cold.path).mailbox.dispatch_reply(),"accepted")
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual(self.sent[0]["text"],sample["body"])
+        self.assertLess(idle_work(),before//20)
+        self.assertEqual(len(self.sent),1)
+        with cold.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM personal_mail_replies WHERE operation='old-claim-0'").fetchone()[0],"sending")
+            self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies WHERE operation=?",
+                                             (sample["operation"],)).fetchone()),("accepted",None))
+
     def test_stale_committed_claim_fences_its_late_reservation(self):
         self._commit_worker_reply()
         start=local.Tools._start
@@ -1474,6 +1557,7 @@ class PostgresSent(TestCase):
     configure=Mailbox.configure
     send=Mailbox.send
     _commit_worker_reply=Mailbox._commit_worker_reply
+    test_cold_reply_dispatch_seeks_active_states_after_real_approval=Mailbox.test_cold_reply_dispatch_seeks_active_states_after_real_approval
     test_accepted_own_mail_is_retained_not_a_new_reply_or_wake=Mailbox.test_accepted_own_mail_is_retained_not_a_new_reply_or_wake
     test_exact_recovery_captures_accepted_own_mail_once=Mailbox.test_exact_recovery_captures_accepted_own_mail_once
     test_accepted_worker_reply_retains_own_mail_before_draft_compaction=Mailbox.test_accepted_worker_reply_retains_own_mail_before_draft_compaction

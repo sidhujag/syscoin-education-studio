@@ -374,7 +374,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         args += (replay_after,applicant["placed"])
     if candidates is not None:
         # A scoped reply needs only enough eligible messages to detect ambiguity.
-        limit = 2
+        if replay_after is None:
+            limit=2
         extra += " AND e.id IN (SELECT value FROM json_each(?))"
         args += (store.compact(sorted(candidates)),)
     quiet="0"
@@ -476,7 +477,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     groups = []
     archive_pins, native_rooms, card_audiences = {}, {}, {}
     participants = _installed(db, "org_people_channels")
-    routes = org_replies.pending(db, now, actor=actor, after=replay_after, incoming_groups=True)
+    routes = org_replies.pending(db, now, actor=actor, after=replay_after, incoming_groups=True, events=candidates)
     if replay_after is not None:
         routes = sorted(routes,key=lambda r:r["event"])
     for route in routes:
@@ -730,6 +731,9 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         from . import cloud_voice
         if service is None:
             raise store.Conflict("Voice tools are unavailable.")
+        if set(data)=={"ticket","observer","sources"} and data["observer"] is True:
+            from . import cloud_operator_live
+            return cloud_operator_live.source_receipt(db,service,applicant,now,data)
         return cloud_voice.worker_tool(db,service,applicant,now,data,vector=vector)
     if action == "leave":
         return _leave(db, now, applicant)

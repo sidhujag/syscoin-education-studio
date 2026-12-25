@@ -12,6 +12,7 @@ from . import agent_arrival as wire, client_live, client_stream
 
 LIMIT = client_live.MAX_FRAME
 _TIMEOUT = 20
+_MAX_RINGS = 1024
 _INVALID = "Check the private voice connection."
 _TYPES = ("ring", "voice")
 _TERMINAL = ("private", "error")
@@ -115,6 +116,20 @@ class Router:
         self.current = None
         self.seen, self.tasks = set(), set()
         self.closed = True
+        self.renew_requested = False
+        self.drained = asyncio.Event()
+
+    @property
+    def exhausted(self):
+        return len(self.seen) >= _MAX_RINGS
+
+    def _drain(self):
+        if self.renew_requested and self.current is None and not self.tasks:
+            self.drained.set()
+
+    def _done(self, task):
+        self.tasks.discard(task)
+        self._drain()
 
     async def __aenter__(self):
         self.closed = False
@@ -132,7 +147,7 @@ class Router:
     @asynccontextmanager
     async def open(self):
         key = token_hex(16)
-        if self.closed or self.current or key in self.seen or len(self.seen) >= 1024:
+        if self.closed or self.current or key in self.seen or self.exhausted:
             raise ConnectionError(_INVALID)
         self.seen.add(key)
         channel = self.current = _Channel(self, key, False)
@@ -154,6 +169,14 @@ class Router:
             await channel.close()
 
     def message(self, frame):
+        if isinstance(frame,dict) and frame.get("type")=="renew":
+            if self.closed or not self.handler or frame!={"type":"renew"}:
+                raise ValueError(_INVALID)
+            # Only the authenticated server requests renewal, after the last
+            # claimed ticket's terminal receipt. The worker owns media drain.
+            self.renew_requested=True
+            self._drain()
+            return True
         if not isinstance(frame, dict) or frame.get("type") not in _TYPES:
             return False
         key = frame.get("id")
@@ -164,13 +187,13 @@ class Router:
                 raise ValueError(_INVALID)
             if key in self.seen:
                 return True
-            if self.current or len(self.seen) >= 1024 or len(self.tasks) >= 2:
+            if self.current or self.renew_requested or self.exhausted or len(self.tasks) >= 2:
                 raise ValueError(_INVALID)
             self.seen.add(key)
             channel = self.current = _Channel(self, key, True)
             channel.task = asyncio.create_task(self._answer(channel))
             self.tasks.add(channel.task)
-            channel.task.add_done_callback(self.tasks.discard)
+            channel.task.add_done_callback(self._done)
             return True
         if set(frame) != {"type", "id", "frame"}:
             raise ValueError(_INVALID)

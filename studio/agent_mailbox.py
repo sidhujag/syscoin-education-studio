@@ -238,6 +238,9 @@ def approve_reply(db,agent,goal,request_id,pin):
     _reply_current(db,agent,row,state="draft")
     _require(db.execute("UPDATE personal_mail_replies SET state='ready' WHERE operation=? AND state='draft'",
                         (pin["operation"],)).rowcount==1)
+    # Install on a committed reply approval, not every idle worker poll.
+    db.execute("""CREATE INDEX IF NOT EXISTS personal_mail_replies_active
+        ON personal_mail_replies(state) WHERE state='ready' OR state='sending'""")
 
 
 def _verify(p,key,*,check=None):
@@ -593,7 +596,7 @@ class Tools:
                 return "idle"
             # A cold worker can retire an interrupted action from its own
             # original receipt. A waiting receipt never authorizes a resend.
-            stale=db.execute("SELECT operation FROM personal_mail_replies WHERE state='sending' AND claimed<=? LIMIT 1",
+            stale=db.execute("SELECT operation FROM personal_mail_replies WHERE state='sending' AND claimed<=? ORDER BY rowid LIMIT 1",
                              (now-_CLAIM_AGE,)).fetchone()
             if stale:
                 operation=stale["operation"]

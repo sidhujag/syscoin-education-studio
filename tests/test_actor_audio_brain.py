@@ -148,9 +148,11 @@ class ActorAudio(IsolatedAsyncioTestCase):
 
     def exchange(self,packet):
         self.hiring.sent.append(packet)
-        with self.hiring.db() as db:
-            return org_arrivals.exchange(db,self.live_fixture.now,packet,handler=org_arrival_mail.handle,
-                                         deployment="test-build")
+        from functools import partial
+        with org_store.database(self.hiring.path,write=not org_arrivals.read_only(packet)) as db:
+            service=NS(config=NS(deployment="test-build"))
+            return org_arrivals.exchange(db,self.live_fixture.now,packet,
+                                         handler=partial(org_arrival_mail.handle,service=service),deployment="test-build")
 
     def catch(self):
         def transport(packet): return self.exchange(packet)
@@ -467,6 +469,444 @@ class ActorAudio(IsolatedAsyncioTestCase):
             self.assertEqual(self.provider.close_count,1)
             self.assertEqual(self.calls,1)
 
+    def native_fixture(self,*,lost=False,knowledge=False):
+        from threading import Event
+        from studio import app_native,cloud_assembly,org_apps,org_chat_sources
+        entered,release=Event(),Event()
+        calls=[]
+        self.native_source_current=True
+        self.native_source_event=None
+        def read(ctx,args):
+            calls.append(args)
+            return app_native.Reply("Current native measurement",dict(count=42))
+        app=app_native.App("studio.measurement","Measurement","Current measurement.",
+            lambda ctx:[app_native.Tool("measure","Measure","Read the count.",read,
+            recheck=lambda context,stamp:self.native_source_current and stamp==digest({"count":42})
+              and (self.native_source_event is None or not org_chat_sources.replaced(
+                  context.db,[self.native_source_event])))] if ctx.agent else [])
+        from studio import app_knowledge
+        hub=org_apps.Hub(native=(app,app_knowledge.APP) if knowledge else (app,))
+        service=NS(swarm=NS(db_path=self.hiring.path,model_provider="local",org_apps=hub),
+                   config=NS(deployment="test-build"),apps=hub)
+        self.enterContext(patch.object(cloud_assembly,"time",NS(time=lambda:self.live_fixture.now)))
+        original=self.exchange
+        signed=[]
+        def exchange(packet):
+            if packet["action"]=="voice" and "sources" in packet["data"]:
+                # Same real signed service/transaction as the native read.
+                from functools import partial
+                with org_store.database(self.hiring.path,write=not org_arrivals.read_only(packet)) as db:
+                    return org_arrivals.exchange(db,self.live_fixture.now,packet,
+                        handler=partial(org_arrival_mail.handle,service=service),deployment="test-build")
+            if packet["action"]!="apps":
+                return original(packet)
+            signed.append(packet)
+            if packet["data"]["action"]=="catalog":
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("Synthetic native catalog delay.")
+            reply=cloud_assembly.exchange(service,packet)
+            if lost and packet["data"]["action"]=="call":
+                raise TimeoutError("Lost the original signed native result.")
+            return reply
+        self.exchange=exchange
+        route=self.live_fixture.cfg.live_route
+        self.agent.continuation(dict(route=route,effort="low",steps=9,budget_micros=100000,
+            studio_actions=["apps"]))
+        native_reader=agent_live.Grant.native_reader
+        def reader(grant):
+            self.native_reader=native_reader(grant)
+            return self.native_reader
+        self.enterContext(patch.object(agent_live.Grant,"native_reader",reader))
+        return entered,release,calls,signed
+
+    async def native_choice(self,choice,call):
+        await self.provider.incoming.put(NS(type="response.event",event=dict(type="response.output_item.done",
+            item=dict(type="function_call",name="studio_native",call_id=call,
+                      arguments=json.dumps(dict(choice=choice))))))
+
+    async def native_result(self,call):
+        def continued():
+            # The provider starts its next reasoning turn only after the
+            # function output and the actual continuation command arrived.
+            for i,p in enumerate(self.provider.commands):
+                if p["type"]=="response.item.create" and p["item"]["call_id"]==call:
+                    return any(e["type"]=="response.create" for e in self.provider.commands[i+1:])
+            return False
+        await until(continued,duration=8)
+        return json.loads(next(p["item"]["output"] for p in self.provider.commands
+                     if p["type"]=="response.item.create" and p["item"]["call_id"]==call))
+
+    async def test_native_studio_read_keeps_pcm_running_and_result_actor_local(self):
+        entered,release,calls,signed=self.native_fixture()
+        await self.open()
+        start=next(p["session"] for p in self.provider.commands if p["type"]=="session.start")
+        self.assertIn("studio_native",[t.get("name") for t in start["delegation"]["responses"]["tools"]])
+        await self.native_choice("catalog","native-catalog")
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait,4))
+            count=sum(p["type"]=="session.input_audio.append" for p in self.provider.commands)
+            await self.provider.spoken()
+            async with asyncio.timeout(5):
+                while not any(bytes((await self.tracks["audio"].recv()).planes[0])):
+                    pass
+            self.assertGreater(sum(p["type"]=="session.input_audio.append" for p in self.provider.commands),count)
+            self.assertFalse(any(p["type"]=="response.item.create" for p in self.provider.commands))
+        finally:
+            release.set()
+        value=await self.native_result("native-catalog")
+        for name,call in (("inspect_app","native-app"),("inspect_operation","native-schema"),("measure","native-read")):
+            self.assertEqual(value["state"],"read",str(value))
+            selected,=[item["id"] for item in value["choices"] if item["name"]==name]
+            await self.native_choice(selected,call)
+            value=await self.native_result(call)
+        self.assertEqual(value["observations"][-1]["result"]["data"],{"count":42})
+        self.assertEqual(calls,[{}])
+        self.assertEqual(len([p for p in signed if p["data"]["action"]=="call"]),1)
+        self.assertNotIn("Current native measurement",str(self.received)+str(self.wire))
+        self.assertNotIn("studio_native",str(self.received)+str(self.wire))
+        # A fresh renderer request would re-open exactly this previous raw
+        # result. The same signed source change must now withhold it.
+        self.assertEqual(await asyncio.to_thread(self.native_reader.current_results,{"native-read"}),{"native-read"})
+        from studio.agent_studio_turn import read_current
+        proof,=self.native_reader.source_checks(self.native_reader.selected_results({"native-read"}))
+        for wrong in (dict(proof,source_stamp="0"*64),dict(proof,request_id="missing-original-receipt")):
+            self.assertEqual(read_current(lambda:self.grant.source_snapshot({},[wrong]),self.grant.current),({},set()))
+        with self.assertRaises(ValueError):
+            self.grant.source_snapshot({},[dict(proof,body="Not a proof.")])
+        self.native_source_current=False
+        self.assertEqual(await asyncio.to_thread(self.native_reader.current_results,{"native-read"}),set())
+        self.assertEqual(calls,[{}])
+        await self.close()
+        self.assertEqual(self.calls,1)
+
+    async def native_measurement(self):
+        entered,release,calls,signed=self.native_fixture()
+        release.set()
+        await self.open()
+        await self.native_choice("catalog","catalog")
+        value=await self.native_result("catalog")
+        for name,call in (("inspect_app","app"),("inspect_operation","schema")):
+            selected,=[item["id"] for item in value["choices"] if item["name"]==name]
+            await self.native_choice(selected,call)
+            value=await self.native_result(call)
+        selected,=[item["id"] for item in value["choices"] if item["name"]=="measure"]
+        return selected,calls
+
+    async def test_native_output_source_withdrawn_before_atomic_voice_snapshot(self):
+        selected,calls=await self.native_measurement()
+        original=self.exchange
+        changed=False
+        def exchange(packet):
+            nonlocal changed
+            if packet["action"]=="voice" and packet["data"].get("sources",{}).get("native") and not changed:
+                changed=True
+                self.native_source_current=False
+            return original(packet)
+        self.exchange=exchange
+        await self.native_choice(selected,"read")
+        result=await self.native_result("read")
+        self.assertTrue(changed)
+        self.assertEqual(result,{"state":"unavailable"})
+        self.assertEqual(calls,[{}])
+        await self.close()
+
+    async def test_renderer_native_source_withdrawn_before_atomic_voice_snapshot(self):
+        selected,calls=await self.native_measurement()
+        await self.native_choice(selected,"read")
+        value=await self.native_result("read")
+        self.assertEqual(value["observations"][-1]["result"]["data"],{"count":42})
+        original=self.exchange
+        def exchange(packet):
+            if packet["action"]=="voice" and packet["data"].get("sources",{}).get("native"):
+                self.native_source_current=False
+            return original(packet)
+        self.exchange=exchange
+        self.assertEqual(await asyncio.to_thread(self.native_reader.current_results,{"read"}),set())
+        self.assertEqual(calls,[{}])
+        await self.close()
+
+    async def test_native_output_voice_ends_before_final_source_snapshot(self):
+        selected,calls=await self.native_measurement()
+        original=self.exchange
+        changed=False
+        def exchange(packet):
+            nonlocal changed
+            data=packet["data"]
+            if self.native_reader.records and self.native_reader.records[-1]["call_id"]=="read" and not changed and (
+                packet["action"]=="apps" and data.get("action")=="check_source" or
+                packet["action"]=="voice" and data.get("sources",{}).get("native")):
+                changed=True
+                with self.hiring.db() as db:
+                    db.execute("UPDATE org_calls SET status='ended' WHERE ticket=?",(self.grant.ticket,))
+            return original(packet)
+        self.exchange=exchange
+        await self.native_choice(selected,"read")
+        async with asyncio.timeout(8):
+            while not changed or not self.runner.done() and not any(
+                    p["type"]=="response.item.create" and p["item"]["call_id"]=="read" for p in self.provider.commands):
+                await asyncio.sleep(.02)
+        raw=[p for p in self.provider.commands if p["type"]=="response.item.create" and p["item"]["call_id"]=="read"]
+        self.assertEqual(calls,[{}])
+        self.assertTrue(changed)
+        self.assertEqual(raw,[])
+
+    async def test_renderer_voice_ends_before_final_native_source_snapshot(self):
+        selected,calls=await self.native_measurement()
+        await self.native_choice(selected,"read")
+        self.assertEqual((await self.native_result("read"))["observations"][-1]["result"]["data"],{"count":42})
+        original=self.exchange
+        changed=False
+        def exchange(packet):
+            nonlocal changed
+            data=packet["data"]
+            if not changed and (packet["action"]=="apps" and data.get("action")=="check_source"
+                    or packet["action"]=="voice" and data.get("sources",{}).get("native")):
+                changed=True
+                with self.hiring.db() as db:
+                    db.execute("UPDATE org_calls SET status='ended' WHERE ticket=?",(self.grant.ticket,))
+            return original(packet)
+        self.exchange=exchange
+        with self.assertRaisesRegex(ValueError,"Check the current call authority"):
+            await asyncio.to_thread(self.native_reader.current_results,{"read"})
+        self.assertTrue(changed)
+        self.assertEqual(calls,[{}])
+
+    async def test_atomic_native_multibyte_reference_query_keeps_original_proof(self):
+        from studio import agent_apps
+        from studio.agent_studio_turn import read_current
+        entered,release,calls,signed=self.native_fixture(knowledge=True)
+        release.set()
+        query="界"*200
+        def choose_read():
+            def transport(packet):return self.exchange(packet)
+            transport.studio_origin=self.hiring.send.studio_origin
+            client=agent_apps.Client(self.agent,transport)
+            app,=[item for item in client.catalog()["items"] if item["id"]=="studio.knowledge"]
+            tool,=[item for item in client.tools(app)["items"] if item["name"]=="search"]
+            tool=client.describe(app,tool,source_check=True)
+            return client.call(app,tool,{"query":query},request_id="multibyte-live-source",source_check=True)
+        # One original native invocation before the concurrent voice
+        # watchdog starts. The current call requalifies its exact receipt,
+        # without replaying the invocation after a superseded response.
+        result=await asyncio.to_thread(choose_read)
+        await self.open()
+        proof={key:result[key] for key in ("app","revision","tool","version","request_id","source_stamp")}
+        proof["query"]=query
+        self.assertEqual(read_current(lambda:self.grant.source_snapshot({},[proof]),self.grant.current),
+                         ({},{proof["request_id"]}))
+        wrong=dict(proof,query="文"*200)
+        self.assertEqual(read_current(lambda:self.grant.source_snapshot({},[wrong]),self.grant.current),
+                         ({},set()))
+        with self.assertRaises(ValueError):
+            self.grant.source_snapshot({},[dict(proof,query=query+"界")])
+        self.assertEqual(calls,[])
+        self.assertEqual(len([p for p in signed if p["data"]["action"]=="call"]),1)
+        await self.close()
+
+    async def test_atomic_authored_card_receipt_is_exact_digest_only(self):
+        from studio import client_cards,agent_observation_turn as attention
+        question=self.owner("Give the checked current card.")
+        def transport(packet): return self.exchange(packet)
+        transport.studio_origin=self.hiring.send.studio_origin
+        msg,=[m for m in agent_messages.poll(self.agent,transport)["result"]["messages"] if m["id"]==question]
+        card={"title":"Exact authored private card","text":"Actor-local result","data":{"ready":True}}
+        result=agent_messages.deliver(self.agent,question,client_cards.BODY,transport,source=msg["source"],
+                                      attachment=card,reply_card=msg["reply_card"])["result"]
+        event=result["observation"]["id"]
+        await self.open()
+        with self.agent.store() as db:
+            item=next(i for i in attention.observations(db,self.agent,["studio_chat"]) if i["source_id"]==event)
+        pins={item["id"]:item["body_stamp"]}
+        self.assertEqual(item["body"]["card_data"],card["data"])
+        original=self.exchange
+        proofs=[]
+        def exchange(packet):
+            reply=original(packet)
+            if packet["action"]=="voice" and packet["data"].get("sources"):
+                proofs.append((packet["data"]["sources"],reply["result"]["sources"]))
+            return reply
+        self.exchange=exchange
+        from studio.agent_studio_turn import read_current
+        self.assertEqual(read_current(lambda:self.grant.source_snapshot(pins,[]),self.grant.current)[0],pins)
+        checks,proof=proofs[-1]
+        self.assertEqual(checks["events"],[event])
+        self.assertEqual(checks["authored"][0][:2],[event,question])
+        self.assertIn(str(event),proof["authored"])
+        self.assertNotIn(card["title"],str(proof))
+        with self.hiring.db() as db:
+            revision=org_store.settings(db)["version"]
+        self.live_fixture.now+=1
+        organization.act(NS(db_path=self.hiring.path,model_provider="local"),
+            dict(action="message",version=revision,request_id=token_hex(16),member_id="coordinator",
+                 body="Corrected owner question.",supersedes=question),now=self.live_fixture.now)
+        self.assertEqual(read_current(lambda:self.grant.source_snapshot(pins,[]),self.grant.current)[0],{})
+        await self.close()
+
+    async def test_sparse_renderer_sources_use_one_final_signed_event_snapshot(self):
+        from studio import agent_observation_turn as attention
+        await self.open()
+        first=self.owner("Exact earlier signed source for a sparse page.")
+        for i in range(24):
+            self.owner(f"Independent intervening source {i}.")
+        second=self.owner("Exact later signed source for a sparse page.")
+        self.catch()
+        with self.agent.store() as db:
+            keys={i["source_id"]:i["id"] for i in attention.observations(db,self.agent,["studio_chat"],limit=128)}
+        relay=agent_live_sdk._Relay(self.grant,None,None,set(),SID)
+        for event,call in ((first,"a"),(second,"b")):
+            args=json.dumps(dict(query="",cursor="",open=[keys[event]]))
+            raw=self.grant.local_recall(args)
+            page=self.grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+            self.assertEqual([i["id"] for i in page["items"]],[keys[event]])
+            relay.remember_recall(call,page,raw)
+        original=self.exchange
+        final=[]
+        def exchange(packet):
+            if packet["action"]=="voice" and (checks:=packet["data"].get("sources")):
+                final.append(checks)
+                if len(final)>1:
+                    return original(packet)  # Same exact readback if a concurrent signature supersedes it.
+                with self.hiring.db() as db:
+                    version=org_store.settings(db)["version"]
+                self.live_fixture.now+=1
+                organization.act(NS(db_path=self.hiring.path,model_provider="local"),
+                    dict(action="message",version=version,request_id=token_hex(16),member_id="coordinator",
+                         body="Corrected the earlier exact source before the combined snapshot.",supersedes=first),
+                    now=self.live_fixture.now)
+            return original(packet)
+        self.exchange=exchange
+        self.assertEqual(relay.current_tool_results({"a","b"}),{"b"})
+        self.assertTrue(1<=len(final)<=3)
+        self.assertTrue(all(check==final[0] for check in final))
+        self.assertEqual(set(final[0]["events"]),{first,second})
+        self.assertEqual(final[0]["native"],[])
+        await self.close()
+
+    async def test_mixed_renderer_recall_and_native_share_final_voice_boundary(self):
+        from studio import agent_observation_turn as attention
+        selected,calls=await self.native_measurement()
+        await self.native_choice(selected,"read")
+        value=await self.native_result("read")
+        self.assertEqual(value["observations"][-1]["result"]["data"],{"count":42})
+        first=self.owner("Exact recalled source beside native result.")
+        second=self.owner("Unrelated retained source during correction.")
+        self.catch()
+        with self.agent.store() as db:
+            keys={i["source_id"]:i["id"] for i in attention.observations(db,self.agent,["studio_chat"])}
+        relay=agent_live_sdk._Relay(self.grant,None,None,set(),SID,native=self.native_reader)
+        ids={f"recall-{i}" for i in range(24)}
+        for event,group in ((first,ids),(second,{"retained"})):
+            args=json.dumps(dict(query="",cursor="",open=[keys[event]]))
+            raw=self.grant.local_recall(args)
+            page=self.grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+            self.assertEqual([i["id"] for i in page["items"]],[keys[event]])
+            for key in group:
+                relay.remember_recall(key,page,raw)
+        original=self.exchange
+        final=[]
+        def exchange(packet):
+            if packet["action"]=="voice" and (checks:=packet["data"].get("sources")):
+                final.append(checks)
+                if len(final)>1:
+                    return original(packet)  # Same exact readback if a concurrent signature supersedes it.
+                self.native_source_current=False
+                with self.hiring.db() as db:
+                    version=org_store.settings(db)["version"]
+                self.live_fixture.now+=1
+                organization.act(NS(db_path=self.hiring.path,model_provider="local"),
+                    dict(action="message",version=version,request_id=token_hex(16),member_id="coordinator",
+                         body="Corrected source before the coherent voice snapshot.",supersedes=first),now=self.live_fixture.now)
+            return original(packet)
+        self.exchange=exchange
+        # Exactly one signed workspace snapshot; the unrelated raw page survives.
+        self.assertEqual(relay.current_tool_results(ids|{"read","retained"}),{"retained"})
+        self.assertTrue(1<=len(final)<=3)
+        self.assertTrue(all(check==final[0] for check in final))
+        self.assertEqual(set(final[0]["events"]),{first,second})
+        self.assertEqual(len(final[0]["native"]),1)
+        self.assertEqual(calls,[{}])
+        self.assertNotIn("Exact recalled source",str(relay.recall_results))
+        await self.close()
+
+    async def test_live_native_lost_ack_reads_only_original_receipt(self):
+        entered,release,calls,signed=self.native_fixture(lost=True)
+        release.set()
+        await self.open()
+        await self.native_choice("catalog","native-catalog")
+        value=await self.native_result("native-catalog")
+        for name,call in (("inspect_app","native-app"),("inspect_operation","native-schema"),("measure","native-read")):
+            selected,=[item["id"] for item in value["choices"] if item["name"]==name]
+            await self.native_choice(selected,call)
+            value=await self.native_result(call)
+        self.assertEqual(value["observations"][-1]["result"]["state"],"confirmed_status_only")
+        self.assertNotIn("data",value["observations"][-1]["result"])
+        self.assertEqual(calls,[{}])
+        request,=[p for p in signed if p["data"]["action"]=="call"]
+        receipts=[p for p in signed if p["data"]["action"]=="receipt"]
+        self.assertTrue(receipts)
+        self.assertTrue(all(p["data"]["request_id"]==request["data"]["request_id"] for p in receipts))
+        # A replayed provider function-call event never invokes the app or
+        # asks for a second continuation.
+        before=len([p for p in self.provider.commands if p["type"]=="response.create"])
+        await self.native_choice(selected,"native-read")
+        await asyncio.sleep(.10)
+        self.assertEqual(calls,[{}])
+        self.assertEqual(len([p for p in self.provider.commands if p["type"]=="response.create"]),before)
+        await self.close()
+
+    async def test_native_read_cancellation_never_sends_late_result(self):
+        entered,release,calls,signed=self.native_fixture()
+        await self.open()
+        await self.native_choice("catalog","slow-catalog")
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait,4))
+            await self.close()
+        finally:
+            release.set()
+        await asyncio.sleep(.10)
+        self.assertFalse(any(p["type"]=="response.item.create" for p in self.provider.commands))
+        self.assertFalse(any(p["type"]=="response.create" for p in self.provider.commands))
+        self.assertEqual(self.provider.close_count,1)
+        self.assertEqual(calls,[])
+
+    async def test_standing_native_revocation_does_not_end_voice_or_expose_result(self):
+        entered,release,calls,signed=self.native_fixture()
+        await self.open()
+        await self.native_choice("catalog","disabled-catalog")
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait,4))
+            self.agent.continuation(False)
+        finally:
+            release.set()
+        self.assertEqual(await self.native_result("disabled-catalog"),{"state":"unavailable"})
+        self.assertNotIn("Current measurement",str(self.provider.commands))
+        self.assertEqual(self.provider.close_count,0)
+        self.assertEqual(calls,[])
+        await self.close()
+
+    async def test_native_read_remote_revocation_withholds_delayed_response(self):
+        entered,release,calls,signed=self.native_fixture()
+        await self.open()
+        await self.native_choice("catalog","revoked-catalog")
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait,4))
+            # The worker has not received a local voice withdrawal. The
+            # original server observer is already revoked.
+            with self.hiring.db() as db:
+                db.execute("UPDATE org_calls SET status='ended' WHERE ticket=?",(self.grant.ticket,))
+        finally:
+            release.set()
+        async with asyncio.timeout(8):
+            while not self.runner.done() and self.provider.close_count==0:
+                await asyncio.sleep(.02)
+        await self.browser.close()
+        await asyncio.wait_for(self.runner,4)
+        self.assertNotIn("Current measurement",str(self.provider.commands))
+        self.assertFalse(any(p["type"] in ("response.item.create","response.create") for p in self.provider.commands))
+        self.assertEqual(calls,[])
+        self.assertEqual(self.provider.close_count,1)
+
     async def test_browser_cannot_inject_context_or_dispatch_a_model(self):
         await self.open()
         forged="Browser injected context must not reach native Live."
@@ -485,9 +925,61 @@ class ActorAudio(IsolatedAsyncioTestCase):
 
 @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
 class PostgresActorAudio(ActorAudio):
+    async def test_atomic_source_voice_snapshot_survives_concurrent_queued_withdrawal(self):
+        from threading import Event
+        from studio import cloud_apps,agent_observation_turn as attention,pg_workspace
+        # Use actual PostgreSQL for both workspace snapshot and sealed actor.
+        with patch.object(pg_workspace,"_initial_image",return_value=self.hiring.path.read_bytes()):
+            ws=pg_workspace.Workspace(self.workspace_pool,None)
+        self.hiring.path=ws
+        selected,calls=await self.native_measurement()
+        self.native_source_event=self.owner("Native source remains current.")
+        await self.native_choice(selected,"read")
+        self.assertEqual((await self.native_result("read"))["observations"][-1]["result"]["data"],{"count":42})
+        first=self.owner("Exact retained source before concurrent correction.")
+        self.catch()
+        with self.agent.store() as db:
+            key=next(i["id"] for i in attention.observations(db,self.agent,["studio_chat"]) if i["source_id"]==first)
+        relay=agent_live_sdk._Relay(self.grant,None,None,set(),SID,native=self.native_reader)
+        raw=self.grant.local_recall(json.dumps(dict(query="",cursor="",open=[key])))
+        page=self.grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+        relay.remember_recall("recall",page,raw)
+        entered,writing=Event(),Event()
+        original,load=cloud_apps.current_native_sources,ws._load
+        def check(db,now,service,applicant,checks):
+            self.assertTrue(db.execute("SELECT 1 FROM org_calls WHERE ticket=? AND status='live'",
+                                       (self.grant.ticket,)).fetchone())
+            entered.set()
+            self.assertTrue(writing.wait(5))
+            return original(db,now,service,applicant,checks)
+        def checkout(pg,write,publish):
+            if write and entered.is_set(): writing.set()
+            return load(pg,write,publish)
+        def withdraw():
+            self.assertTrue(entered.wait(5))
+            for event in (self.native_source_event,first):
+                with self.hiring.db() as db:
+                    revision=org_store.settings(db)["version"]
+                self.live_fixture.now+=1
+                organization.act(NS(db_path=ws,model_provider="local"),
+                    dict(action="message",version=revision,request_id=token_hex(16),member_id="coordinator",
+                         body="Corrected original source.",supersedes=event),now=self.live_fixture.now)
+        with patch.object(cloud_apps,"current_native_sources",side_effect=check),patch.object(ws,"_load",side_effect=checkout):
+            reader=asyncio.create_task(asyncio.to_thread(relay.current_tool_results,{"recall","read"}))
+            writer=asyncio.create_task(asyncio.to_thread(withdraw))
+            self.assertEqual(await asyncio.wait_for(reader,10),{"recall","read"})
+            await asyncio.wait_for(writer,10)
+        self.assertEqual(await asyncio.to_thread(relay.current_tool_results,{"recall","read"}),set())
+        cloud_voice.end(NS(swarm=NS(db_path=ws)),self.grant.ticket)
+        with self.assertRaisesRegex(ValueError,"Check the current call authority"):
+            await asyncio.to_thread(relay.current_tool_results,{"recall","read"})
+        self.assertEqual(calls,[{}])
+
     def prepare_store(self):
         from tests.pg_fixture import pg_pool
         pool=self.enterContext(pg_pool())
+        if self._testMethodName=="test_atomic_source_voice_snapshot_survives_concurrent_queued_withdrawal":
+            self.workspace_pool=self.enterContext(pg_pool())
         class FixturePool:
             db=NS(close=lambda:None)
             connection=pool.connection

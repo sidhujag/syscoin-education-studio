@@ -16,6 +16,18 @@ const stats={
   repeat_questions:["Asked again",feedbackUnit,missingFeedback]
 };
 const withUnit=(n,[one,many])=>n+" "+(n===1?one:many);
+// Mark only generated, known-language reader text, never its authored container.
+const spanishReadWarning="No se pudieron actualizar los proyectos. Inténtalo de nuevo.";
+function readerLanguage(el,spanish){
+  if(spanish)el.lang="es";else el.removeAttribute("lang");
+  return el;
+}
+function readerPhase(spanish,es,en,dates){
+  const row=node("small");
+  if(spanish)row.append(readerLanguage(node("span","",es),true),dates);
+  else row.textContent=en+dates;
+  return row;
+}
 const labels={invited:"Invited",active:"Participating",withdrawn:"Withdrawn",declined:"Declined",revoked:"Removed",cancelled:"Cancelled"};
 function field(form,title,name,limit=0,choices=null,required=true){
   const label=node("label","",title);
@@ -188,7 +200,7 @@ export function communityPanel(api){
   function clear(){
     account=null;seq++;busy=false;last="";retry=null;checked=0;
     root.hidden=true;root.open=false;panel.replaceChildren();
-    info.replaceChildren();readInfo.replaceChildren();readSpanish=false;
+    info.replaceChildren();readInfo.replaceChildren();readerLanguage(readInfo,false);readSpanish=false;
   }
   async function update(payload,passive=false,spanish=false){
     if(!account||busy)return;
@@ -233,7 +245,7 @@ export function communityPanel(api){
          root.contains(document.activeElement))hiddenOwned=document.activeElement;
       const motionOwner=motion?.current();
       motion?.clear();
-      readInfo.replaceChildren();readInfo.remove();
+      readInfo.replaceChildren();readerLanguage(readInfo,false);readInfo.remove();
       if(redraw){
         last=tag;draw(data,payload,!payload&&passive,motionOwner);
       }
@@ -249,7 +261,7 @@ export function communityPanel(api){
         feedback.replaceChildren(payload?"Confirm before sharing. ":"Confirm to refresh projects. ",login);
       }else if(!payload){
         feedback.textContent=e.status===403?"Check your invitation and the exact viewer address.":
-          readSpanish?"No se pudieron actualizar los proyectos. Inténtalo de nuevo.":"Could not refresh projects. Try again.";
+          readSpanish?spanishReadWarning:"Could not refresh projects. Try again.";
       }else{
         info.textContent=e.status===409?"This project changed. Refresh before continuing.":
           e.status===403?"Check your invitation and the exact viewer address.":
@@ -259,6 +271,7 @@ export function communityPanel(api){
             "Check the text and the invitation. An optional source must be a public GitHub issue or pull request, X post or canonical Reddit comment link."):
           "Could not confirm the update. Try again or refresh.";
       }
+      if(!payload)readerLanguage(readInfo,readInfo.textContent===spanishReadWarning);
       if(!feedback.isConnected)panel.prepend(feedback);
       if(restoreRead)restoreFocus(readInfo.querySelector("a")||refreshControl());
     }finally{
@@ -491,16 +504,17 @@ export function communityPanel(api){
     const open=new Set([...panel.querySelectorAll("[data-project][open]")].map(box=>box.dataset.project));
     const spanish=!owner&&projects.length&&projects.every(p=>p.kind==="es-zksys");
     readSpanish=Boolean(spanish);
-    root.querySelector("summary").textContent=spanish?"Proyectos comunitarios":"Community projects";
+    readerLanguage(root.querySelector("summary"),spanish).textContent=spanish?"Proyectos comunitarios":"Community projects";
     // A refreshed list is not a receipt for a pending submission.
     if(sent||!retry)info.textContent=sent?.action==="invite"?"Invitation saved in Studio.":sent?.action==="answer"?"Reply shared with the contributor.":"";
-    const refresh=button(spanish?"Actualizar proyectos":"Refresh projects",()=>update(),"quiet");
+    const refresh=readerLanguage(button(spanish?"Actualizar proyectos":"Refresh projects",()=>update(),"quiet"),spanish);
     refresh.dataset.communityRefresh="true";
     const children=[info,refresh];
     if(readInfo.textContent)children.unshift(readInfo);
     if(can_invite)children.push(invitation(null,projects,now));
     for(const p of projects){
-      const es=p.kind==="es-zksys",box=section(p.label+(es?" · zkSYS en español":""));
+      const es=p.kind==="es-zksys",box=section(p.label);
+      if(es)box.querySelector("summary").append(readerLanguage(node("span",""," · zkSYS en español"),true));
       box.dataset.project=p.id;
       const readOnly=!owner&&!can_invite&&!p.members.length;
       if(readOnly)readingProjects.add(box);
@@ -513,11 +527,10 @@ export function communityPanel(api){
         node("small","","First build by "+date(p.initial_end)+". Return 24 hours to seven days after the witnessed build."),
         node("small","","Observation closes "+date(p.end)),
         node("p","answer","Observer · "+p.observer));
-      else box.append(node("small","",
-        (es&&!owner?"Primera semana · ":"Initial week · ")+date(p.start)+" – "+date(p.initial_end)),
-        node("small","",(es&&!owner?"Seguimiento · ":"Follow-up · ")+date(p.initial_end)+" – "+date(p.end)));
-      if(p.archived)box.append(node("small","",es&&!owner?"Esta muestra o invitación cambió. Ya no se aceptan nuevos envíos.":
-        "This sample or invitation changed. New submissions are closed."));
+      else box.append(readerPhase(es&&!owner,"Primera semana · ","Initial week · ",date(p.start)+" – "+date(p.initial_end)),
+        readerPhase(es&&!owner,"Seguimiento · ","Follow-up · ",date(p.initial_end)+" – "+date(p.end)));
+      if(p.archived)box.append(readerLanguage(node("small","",es&&!owner?"Esta muestra o invitación cambió. Ya no se aceptan nuevos envíos.":
+        "This sample or invitation changed. New submissions are closed."),es&&!owner));
       if(owner){
         if(can_invite&&!p.archived&&now<(p.enroll_until??p.initial_end))box.append(invitation(p,projects,now));
         for(const r of p.evidence){

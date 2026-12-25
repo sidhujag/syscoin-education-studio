@@ -192,8 +192,12 @@ def _board(db, keys, placed):
     scope = None
     goal = org_expenses.current(db)
     for key in keys:
-        row = db.execute("""SELECT audience,circle FROM org_peer_entries
-            WHERE id=? AND goal=?""", (key,goal)).fetchone()
+        row = db.execute("""SELECT e.audience,e.circle,
+            CASE e.kind WHEN 'opportunity' THEN e.id WHEN 'contribution' THEN e.target
+                WHEN 'evidence' THEN p.target END AS root
+            FROM org_peer_entries e LEFT JOIN org_peer_entries p
+            ON e.kind='evidence' AND p.id=e.target AND p.goal=e.goal AND p.kind='contribution'
+            WHERE e.id=? AND e.goal=?""", (key,goal)).fetchone()
         if row and row["audience"]=="studio":
             yield from placed
             return
@@ -203,6 +207,16 @@ def _board(db, keys, placed):
             for actor, seat in json.loads(row["circle"]).items():
                 if actor in placed and scope.current(actor, seat):
                     yield actor
+            # The Board also projects current descendant opportunities to
+            # strict supervisors outside the circle. Only those task branches
+            # expose contributions and evidence counts, not ordinary records.
+            root = db.execute("""SELECT actor,seat FROM org_peer_entries
+                WHERE id=? AND goal=? AND kind='opportunity' AND audience='team'""",
+                (row["root"],goal)).fetchone() if row["root"] else None
+            if root and scope.current(root["actor"],root["seat"]):
+                for actor in scope.supervisors(root["actor"]):
+                    if actor in placed:
+                        yield actor
 
 
 def _lineage(graph,actor):

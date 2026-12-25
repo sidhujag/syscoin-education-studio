@@ -334,33 +334,6 @@ def requested(db,now,*,private_only=False,after_note=0):
                                            for r in _pending(db,actor,now))]
 
 
-def work_status(db,who,now,*,call=None):
-    """Read this member's own commitments and the same report saved by their worker."""
-    rows=db.execute("""SELECT n.id,n.body,t.seen_turn,e.id AS event,e.title,e.kind,e.body AS report
-        FROM org_voice_tools t JOIN org_calls c ON c.id=t.call
-        JOIN org_notes n ON n.id=json_extract(t.result,'$.note') AND n.member_id=c.actor
-        LEFT JOIN org_events e ON e.id=json_extract(t.result,'$.report') AND e.member_id=c.actor
-        WHERE c.actor=? AND (? IS NULL OR c.id=?) AND json_extract(t.result,'$.work')=1
-        AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
-        ORDER BY (t.seen_turn IS NULL) DESC,n.id DESC LIMIT 8""",(who["id"],call,call)).fetchall()
-    hidden=org_lineage.Inputs().filter(db,now,"note",[r["id"] for r in rows])
-    withheld=org_chat._held(db,now,[r["event"] for r in rows if r["event"]])
-    from . import org_sessions
-    turns=[r["seen_turn"] for r in rows if r["seen_turn"]]
-    tasks=org_sessions.for_call(db,who,now,turns=turns) if turns else {}
-    items=[]
-    for row in rows:
-        if row["id"] in hidden or not org_readers.visible(who,row["body"]):
-            continue
-        item=dict(id=row["id"],request=row["body"],state="reviewed" if row["seen_turn"] else "queued")
-        if row["event"] and row["event"] not in withheld and org_readers.visible(who,row["title"],row["report"]):
-            item.update(title=row["title"],signal=row["kind"],report=row["report"][:650],receipt=row["event"])
-            if row["seen_turn"] in tasks:
-                item["task"]=tasks[row["seen_turn"]]
-        items.append(item)
-    return items
-
-
 def acknowledge(db, actor, now, context, turn, report_id=None):
     """A turn acknowledges only the commitments it actually received."""
     if not installed(db) or "huddle" in context or context.get("reading_project"):

@@ -322,6 +322,34 @@ def portal(service, token, user, data):
     return session.resolve(result)
 
 
+def current_native_sources(db,now,service,applicant,checks):
+    """Reuse exact native receipt/source authority in the caller's workspace snapshot."""
+    if not checks:
+        return []
+    try:
+        hub=service.apps.read()
+        session=_Session(service,applicant["member"],lambda:True,fields=applicant)
+        require(session.attach(db,now,hub))
+    except (AttributeError,ValueError,PermissionError):
+        return []
+    valid=[]
+    for check in checks:
+        try:
+            access=hub.target(db,now,applicant["member"],check)
+            require(access.native and access.enabled and access.permits("invoke",check["tool"]))
+            row=org_app_results.saved(db,access.actor,check["request_id"])
+            receipt=org_app_results._receipt(access,row)
+            require(receipt["state"]=="succeeded" and receipt.get("effect")=="read"
+                    and all(receipt[k]==check[k] for k in ("app","revision","tool","version","request_id")))
+            if "source_stamp" in check:
+                request={k:v for k,v in check.items() if k not in ("tool","version")}
+                org_app_results._check_source(db,access,dict(action="check_source",**request),session)
+            valid.append(check["request_id"])
+        except (ValueError,PermissionError,KeyError,TypeError):
+            continue
+    return valid
+
+
 def signed(service, request):
     """Consume the signed serial once. An app's own receipt governs an exact retry."""
     with store.database(service.swarm.db_path, write=True) as db:

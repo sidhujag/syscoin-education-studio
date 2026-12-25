@@ -743,6 +743,8 @@ function section(box,draw,{api,expires,members,owner,ask}){
     const focused=document.activeElement;
     const focusedStudy=reading&&focused?.tagName==="SUMMARY"&&focused.parentElement?.parentElement===body?
       focused.parentElement.dataset.studyId:undefined;
+    const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
+    const reveal=previous&&previous.top>=0&&previous.bottom<=innerHeight;
     stale=false;dirty=false;body.replaceChildren();
     draw(body,data,people,commit,now,ask);
     if(openStudies){
@@ -751,8 +753,16 @@ function section(box,draw,{api,expires,members,owner,ask}){
         if(openStudies.has(item.dataset.studyId))item.open=true;
         if(focusedStudy===item.dataset.studyId)studySummary=item.querySelector(":scope > summary");
       }
-      if(focusedStudy!==undefined&&document.activeElement===document.body)
-        (studySummary||box.querySelector(":scope > summary")).focus({preventScroll:true});
+      if(focusedStudy!==undefined&&document.activeElement===document.body){
+        const target=studySummary||box.querySelector(":scope > summary");
+        target.focus({preventScroll:true});
+        if(reveal&&document.activeElement===target){
+          target.scrollIntoView({block:"nearest",behavior:"instant"});
+          const r=target.getBoundingClientRect();
+          const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+          if(r.height<=innerHeight&&delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+        }
+      }
     }
     for(const editor of body.querySelectorAll("[data-attempt]")){
       const prior=drafts.get(editor.dataset.attempt);

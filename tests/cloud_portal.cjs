@@ -5825,6 +5825,47 @@ for(const width of [320,1180])test("Pass16 passive Learning · delayed refresh r
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["reorder","removed","offscreen","clipped","newer"])test("Pass17 passive Learning focus geometry · "+mode+" at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+    board.studies=Array.from({length:25},(_,i)=>({...board.studies[1],id:100+i,title:"Archived study "+i}));
+  });
+  await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),summary=id=>section.locator('[data-study-id="'+id+'"]>summary');
+  const target=summary(110),outer=section.locator(":scope > summary");
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+  await target.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+  const geometry=el=>el.evaluate(n=>{const r=n.getBoundingClientRect();return {top:r.top,bottom:r.bottom,y:scrollY,height:innerHeight,focus:document.activeElement===n};});
+  let prior=await geometry(target);
+  assert.ok(prior.focus&&prior.top>=0&&prior.bottom<=340,JSON.stringify(prior));
+  if(mode==="offscreen"){
+    await p.mouse.move(width/2,170);await p.mouse.wheel(0,-10000);
+    await p.waitForFunction(()=>scrollY===0);
+  }
+  if(mode==="clipped")await target.evaluate(el=>scrollBy({top:el.getBoundingClientRect().top-innerHeight+10,behavior:"instant"}));
+  if(mode==="newer")await outer.evaluate(el=>el.focus({preventScroll:true}));
+  prior=await geometry(target);
+  if(mode==="offscreen")assert.ok(prior.focus&&prior.top>=340,JSON.stringify(prior));
+  if(mode==="clipped")assert.ok(prior.focus&&prior.top<340&&prior.bottom>340,JSON.stringify(prior));
+  if(mode==="newer")assert.ok(!prior.focus&&await outer.evaluate(el=>document.activeElement===el));
+  const rows=data.studies.filter(s=>s.id!==110);
+  if(mode!=="removed")rows.push({...data.studies[10],title:"Refreshed archive study"});
+  rows[0]={...rows[0],title:"Fresh snapshot marker"};
+  late.resolve({...data,studies:rows});
+  await summary(100).getByText(/Fresh snapshot marker/).waitFor({state:"attached"});
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  const after=await geometry(mode==="removed"||mode==="newer"?outer:target);
+  assert.ok(after.focus,JSON.stringify({mode,prior,after}));
+  if(mode==="reorder"||mode==="removed")
+    assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify({mode,prior,after}));
+  if(mode==="offscreen"||mode==="clipped"||mode==="newer")
+    assert.equal(after.y,prior.y,JSON.stringify({mode,prior,after}));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
+});
+
+
 test("Learning · viewer never fetches owner data or sees the controls",async t=>{
   const {p,open,reads,posts}=await portal(t,{width:320,role:"viewer"});
   await open("/#activity");await p.clock.fastForward(5100);

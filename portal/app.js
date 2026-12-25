@@ -2312,6 +2312,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
   let pending=true,sharedScroll;
   const seq=++refreshNumber, v=version, member=selected;
   const archiveReader=owner()&&view==="engineering"?issues.watchReading():null;
+  const contactReader=owner()&&view==="activity"?tools.watchWorkContacts():null;
   // An overview hint must not postpone the periodic session and Meet checks.
   if(!overview){clearTimeout(tick);tick=null;}
   try{
@@ -2370,7 +2371,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     }
     learning.update(view,prefs?.shared_work);
     peers.update();
-    tools.update(view==="activity",overview);
+    tools.update(view==="activity",overview,contactReader);
     if(!early){
       inbox.update(next.inbox);
       rail.update();
@@ -2423,7 +2424,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       $("workspace-notice").append(" ",retry);returnWorkRetry(retryFocus,retry);
     }
   }finally{
-    sharedScroll?.close();
+    sharedScroll?.close();contactReader?.close();
     pending=false;
     if(seq===refreshNumber&&!retired){
       if(member)chat.showDelivery();

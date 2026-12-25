@@ -27420,7 +27420,7 @@ for(const width of [320,1180])test("Paused permission CTA · temporary hosting r
  assert.equal(await draft.inputValue(),"Keep the exact permission draft");assert.equal(reads.filter(r=>r==="learning").length,count);assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const mode of ["visible","clipped","newer"])test("Work contact · passive collision label preserves reader at "+width+" "+mode,async t=>{
+for(const width of [320,1180])for(const mode of ["visible","clipped","newer","wheel","return","refocus","raw"])test("Work contact · passive collision label preserves reader at "+width+" "+mode,async t=>{
   const {p,posts,reads,roles,scope,handlers}=await workContactFixture(t,width);
   const target=roles.locator('[data-work-control="detail:contact:responsible:dev-1"]');
   await p.setViewportSize({width,height:340});
@@ -27433,13 +27433,30 @@ for(const width of [320,1180])for(const mode of ["visible","clipped","newer"])te
   assert.equal(before.focus,mode!=="newer");
   if(mode==="visible")assert.ok(before.top>=0&&before.bottom<=before.viewport,JSON.stringify(before));
   if(mode==="clipped")assert.ok(before.bottom>before.viewport,JSON.stringify(before));
-  const members=handlers.snapshot().members;members.push({...members.find(m=>m.id==="dev-1"),id:"dev-2"});
+  const snapshot=handlers.snapshot,started=Promise.withResolvers(),held=Promise.withResolvers();
+  t.after(()=>held.resolve());handlers.snapshot=async()=>{started.resolve();await held.promise;return snapshot();};
+  const members=snapshot().members;members.push({...members.find(m=>m.id==="dev-1"),id:"dev-2"});
   const count=reads.filter(op=>op==="messages").length;
-  await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelector('[data-work-control="detail:contact:responsible:dev-1"]').textContent.includes("dev-1"));
+  const tick=p.clock.fastForward(5200);await started.promise;await tick;
+  if(mode==="wheel"||mode==="return"){
+    await p.mouse.move(width/2,170);await p.mouse.wheel(0,12);
+    await p.waitForFunction(y=>scrollY>y,before.y);
+    await p.waitForTimeout(120);
+    if(mode==="return"){
+      await p.mouse.wheel(0,before.y-await p.evaluate(()=>scrollY));
+      await p.waitForFunction(y=>scrollY===y,before.y);
+      await p.waitForTimeout(120);
+    }
+  }
+  if(mode==="raw")await p.evaluate(()=>scrollBy(0,12));
+  if(mode==="refocus"){await scope.locator(".task-refresh").evaluate(el=>el.focus({preventScroll:true}));await target.evaluate(el=>el.focus({preventScroll:true}));}
+  const chosen=await geometry();
+  if(["wheel","return","raw","refocus"].includes(mode))assert.ok(chosen.focus&&chosen.top>=0&&chosen.bottom<=chosen.viewport,JSON.stringify(chosen));
+  held.resolve();await p.waitForFunction(()=>document.querySelector('[data-work-control="detail:contact:responsible:dev-1"]').textContent.includes("dev-1"));
   const after=await geometry();console.log("WORK_CONTACT_PASSIVE",JSON.stringify({width,mode,before,after}));
   assert.ok(await node.evaluate(el=>el.isConnected));assert.equal(after.focus,mode!=="newer");
   if(mode==="visible")assert.ok(after.top>=0&&after.bottom<=after.viewport&&after.glyphs.every(g=>g.hit&&g.top>=0&&g.bottom<=after.viewport),JSON.stringify(after));
   if(mode==="newer")assert.ok(await scope.locator(".task-refresh").evaluate(el=>el===document.activeElement));
-  if(mode!=="visible")assert.equal(after.y,before.y);
+  if(mode!=="visible")assert.equal(after.y,chosen.y);
   assert.equal(reads.filter(op=>op==="messages").length,count);assert.deepEqual(posts,[]);
 });

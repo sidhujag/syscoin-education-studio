@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count } from "./ui.js";
+import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchReaderScroll } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { messageSize, mentionPicker } from "./chat.js";
 import { mediaViewer } from "./media.js";
@@ -263,10 +263,22 @@ function browser({root,api,name,openChat,current,changed,contact}){
     ],"task-facts");
     return contact&&!card.historical&&!card.closed?[list,notice]:[list];
   }
-  function refreshContacts(){
+  function watchContacts(){
+    const focused=document.activeElement;
+    if(!contact||!current()||!root.contains(focused)||!focused.matches(".task-contact")||!fullyVisible(focused))return;
+    const start=scroller.scrollTop,guard=new AbortController();
+    let owned=true;
+    focused.addEventListener("blur",()=>{owned=false;},{once:true,signal:guard.signal});
+    const reader=watchReaderScroll({events:embedded?document:root,scrollEvents:embedded?window:root,
+      focused:()=>owned&&current()&&document.activeElement===focused?focused:null,
+      position:()=>scroller.scrollTop,limit:()=>Math.max(0,scroller.scrollHeight-scroller.clientHeight)});
+    return {reveal:()=>owned&&document.activeElement===focused&&scroller.scrollTop===start&&!reader.focused(),
+      close(){guard.abort();reader.close();}};
+  }
+  function refreshContacts(reader){
     if(!contact||!current())return;
     const focused=document.activeElement;
-    const reading=root.contains(focused)&&focused.matches(".task-contact")&&readingFocus(focused);
+    const reading=reader?.reveal()&&root.contains(focused)&&focused.matches(".task-contact")&&readingFocus(focused);
     for(const entry of root.querySelectorAll("[data-work-contact-member]")){
       const b=entry.querySelector("button");if(!b)continue;
       const {workContactMember:id,workContactName:expected}=entry.dataset,label=contact.label(id,expected);
@@ -503,8 +515,9 @@ function browser({root,api,name,openChat,current,changed,contact}){
     restoreContact(saved){
       if(contact&&current()&&page?.item===saved.item)position(root,saved.at,false);
     },
-    refresh(){
-      refreshContacts();
+    watchContacts,
+    refresh(reader){
+      refreshContacts(reader);
       if(page&&!busy&&!selection&&Date.now()-lastRead>12000)return load(page,true);
     }
   };
@@ -1029,7 +1042,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
       return true;
     },
     closeKnowledge(){if(panel==="knowledge")setPanel("");},
-    workContactFocus:all.contactFocus,restoreWorkContact:all.restoreContact,
+    workContactFocus:all.contactFocus,restoreWorkContact:all.restoreContact,watchWorkContacts:all.watchContacts,
     reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,uncertain:discussion.uncertain,
     tasks(item=""){setPanel("work",item,null,item?person:"");},
     board(restart){
@@ -1051,7 +1064,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
       if(modal.classList.contains("maximized")){maximize(false);return true;}
       return false;
     },
-    update(visible,workChanged=false){
+    update(visible,workChanged=false,contactReader){
       if(!current())return hide();
       if(panel==="profile"&&person){
         if(session().standing!==true)clearStanding();
@@ -1063,7 +1076,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
       expires=setTimeout(hide,Math.min(2147483647,session().expires_at*1000-Date.now()));
       directory.hidden=!visible;
       if(!visible){opening=null;directory.open=false;all.reset();}
-      else if(directory.open)all.refresh();
+      else if(directory.open)all.refresh(contactReader);
     }
   };
 }

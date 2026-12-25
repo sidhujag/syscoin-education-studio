@@ -166,6 +166,8 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       if(mode===value){search.focus();return;}
     }
     mode=value;search.value="";selected.clear();expanded.clear();pending=null;
+    $("group-form").append($("group-notice"));
+    $("group-close").removeAttribute("aria-describedby");
     text("group-notice","");text("group-save",({create:"Create",add:"Add",remove:"Remove"})[mode]);
     for(const v of ["add","remove"])$("group-"+v).setAttribute("aria-pressed",String(v===mode));
     list();
@@ -232,9 +234,15 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
         // A refreshed version can include people the owner never saw.
         // The picker must rebuild the team expansion before the next edit.
         pending=null;refresh();
-        controls().forEach(el=>el.disabled=el!==$("group-close"));
+        const closeButton=$("group-close");
+        controls().forEach(el=>el.disabled=el!==closeButton);
+        // The only available action is now at the top of the picker.
+        // Keep the existing live reason beside it, including on short displays.
+        const stayed=owned&&document.activeElement===status;
+        $("group-title").parentElement.after(status);
+        closeButton.setAttribute("aria-describedby","group-notice");
         text("group-notice","The team changed or that name is taken. Close and reopen to check the latest roster.");
-        restore($("group-close"));
+        if(stayed)focus(closeButton);
         return;
       }
       text("group-notice",error.status?error.message:"No confirmation. Retry to check the same request.");

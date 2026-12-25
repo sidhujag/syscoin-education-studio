@@ -3926,6 +3926,71 @@ for(const width of [320,1180])for(const failure of [503,409])test("Channel picke
   }
 });
 
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const failure of [409,503])
+test("Channel picker · recovery action and reason fit at "+width+"x"+height+" after "+failure,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const ready=Promise.withResolvers(),pending=Promise.withResolvers();
+  const group={id:4,title:"Short viewport review",revision:1,members:["eng"]};
+  handlers.conversation=thread=>({thread,group,items:[]});
+  handlers.group=()=>{ready.resolve();return pending.promise;};
+  await open("/#activity");await p.click("#new-group");await p.fill("#group-name",group.title);
+  await p.check('input[aria-label="Sam"]');
+  const save=p.locator("#group-save"),status=p.locator("#group-notice"),close=p.locator("#group-close");
+  await save.focus();await p.keyboard.press("Enter");await ready.promise;
+  await p.waitForSelector("#group-notice:focus");
+  await p.keyboard.press("Enter");assert.equal(posts.length,1);
+  pending.resolve({status:failure,error:failure===409?"Changed":"Temporarily unavailable"});
+  await p.waitForSelector(failure===409?'#group-notice:has-text("reopen")':'#group-notice:has-text("Temporarily unavailable")');
+  const action=failure===409?close:save;
+  assert.ok(await action.evaluate(el=>document.activeElement===el));
+  const visible=el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();
+    return r.width>0&&r.height>0&&r.top>=Math.max(0,d.top)-1&&r.bottom<=Math.min(innerHeight,d.bottom)+1;
+  };
+  assert.ok(await action.evaluate(visible),"Focused recovery action must be visible.");
+  assert.ok(await status.evaluate(visible),"The recovery reason must be visible with its action.");
+  assert.equal(await p.inputValue("#group-name"),group.title);
+  assert.ok(await p.isChecked('input[aria-label="Sam"]'));
+  await p.clock.fastForward(6100);assert.equal(posts.length,1);
+  if(failure===409){
+    assert.ok(await save.isDisabled());
+    assert.equal(await close.getAttribute("aria-describedby"),"group-notice");
+    await p.keyboard.press("Enter");await p.waitForSelector("#group-picker",{state:"hidden"});
+    assert.equal(posts.length,1);
+    await p.click("#new-group");
+    assert.equal(await p.locator("#group-people input:checked").count(),0);
+    assert.equal(await status.textContent(),"");
+    assert.equal(await close.getAttribute("aria-describedby"),null);
+    assert.ok(await status.evaluate(el=>el===el.parentElement.lastElementChild));
+  }else{
+    handlers.group=()=>({group_id:group.id});
+    await p.keyboard.press("Enter");await p.waitForSelector("#person:has-text('Short viewport review')");
+    assert.equal(posts.length,2);assert.deepEqual(posts[0],posts[1]);
+  }
+});
+
+for(const width of [320,1180])test("Channel picker · delayed stale conflict respects deliberately moved focus at "+width,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height:340});
+  user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const ready=Promise.withResolvers(),pending=Promise.withResolvers();
+  handlers.group=()=>{ready.resolve();return pending.promise;};
+  await open("/#activity");await p.click("#new-group");await p.fill("#group-name","Design review");
+  await p.check('input[aria-label="Sam"]');
+  await p.focus("#group-save");await p.keyboard.press("Enter");await ready.promise;
+  await p.waitForSelector("#group-notice:focus");
+  await p.keyboard.press("Tab");
+  const moved=await p.evaluate(()=>{window.groupMovedFocus=document.activeElement;return document.activeElement.id;});
+  assert.notEqual(moved,"group-notice");
+  pending.resolve({status:409,error:"Changed"});
+  await p.waitForSelector('#group-notice:has-text("reopen")');
+  assert.ok(await p.evaluate(()=>document.activeElement===window.groupMovedFocus));
+  assert.ok(await p.isDisabled("#group-save"));
+  assert.equal(posts.length,1);
+});
+
 for(const width of [320,1180])test("Channel picker · delayed failure leaves newer focus alone at "+width,async t=>{
   const {p,open,handlers,user,posts}=await portal(t,{width});
   user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});

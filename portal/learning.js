@@ -886,7 +886,12 @@ function section(box,draw,{api,expires,members,owner,ask}){
     if(!here()||loading||saving)return;
     if(manual&&dirty&&!pending&&!confirm("Discard unsaved changes and refresh?"))return;
     const seq=++serial;
-    loading=true;controls();showProgress(message,"Loading…","Still loading experiments…");
+    const returnFocus=manual&&document.activeElement===refresh;
+    // Keep keyboard context while the focused refresh control is disabled.
+    // A deliberate move elsewhere during this read takes precedence.
+    showProgress(message,"Loading…","Still loading experiments…");
+    if(returnFocus){message.tabIndex=-1;message.focus({preventScroll:true});}
+    loading=true;controls();
     try{
       const data=await api("learning");
       if(seq!==serial)return;
@@ -898,7 +903,10 @@ function section(box,draw,{api,expires,members,owner,ask}){
       stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
-      if(seq===serial){loading=false;controls();}
+      if(seq===serial){
+        loading=false;controls();
+        if(returnFocus&&here()&&document.activeElement===message)refresh.focus({preventScroll:true});
+      }
     }
   }
   function commit(payload,question,withdraw=false,source=null){

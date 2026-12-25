@@ -15213,3 +15213,27 @@ for(const width of [320,1180])test("Member inspection · delayed refresh does no
   assert.equal(reads.filter(op=>op==="member-inspection").length,3);
   assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Learning keyboard · read-only refresh returns focus unless moved at "+width,async t=>{
+  const {p,handlers,posts}=await learningPage(t,width,"activity");
+  const refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
+  const fresh=handlers.learning;
+  let begun=Promise.withResolvers(),pending=Promise.withResolvers();
+  handlers.learning=()=>{begun.resolve();return pending.promise;};
+  await refresh.focus();await p.keyboard.press("Enter");await begun.promise;
+  pending.resolve({status:503,error:"Synthetic unavailable"});
+  await p.getByText("Could not refresh. Check your connection and try again.",{exact:true}).waitFor();
+  await refresh.waitFor();assert.ok(await refresh.evaluate(el=>document.activeElement===el),"refresh lost keyboard focus after failed read");
+  begun=Promise.withResolvers();pending=Promise.withResolvers();
+  await p.keyboard.press("Enter");await begun.promise;
+  pending.resolve(fresh());
+  await p.waitForFunction(()=>!document.querySelector('#experiments button').disabled);
+  assert.ok(await refresh.evaluate(el=>document.activeElement===el),"refresh lost keyboard focus after successful recovery");
+  begun=Promise.withResolvers();pending=Promise.withResolvers();
+  await p.keyboard.press("Enter");await begun.promise;
+  const alternate=p.locator("#experiments > summary");await alternate.focus();
+  pending.resolve(fresh());
+  await p.waitForFunction(()=>!document.querySelector('#experiments button').disabled);
+  assert.ok(await alternate.evaluate(el=>document.activeElement===el),"refresh stole deliberate focus");
+  assert.deepEqual(posts,[]);
+});

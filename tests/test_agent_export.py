@@ -32,12 +32,13 @@ class Export(TestCase):
 
     def test_production_manifest_covers_imports(self):
         manifest = (self.worker / "ops/agent/Dockerfile.dockerignore").read_text().splitlines()
-        self.assertEqual(manifest[:3], ["**", "!pyproject.toml", "!ops/agent/worker_host.py"])
+        self.assertEqual(manifest[:4], ["**", "!pyproject.toml", "!LICENSE", "!ops/agent/worker_host.py"])
+        self.assertEqual((self.worker / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
         self.assertEqual((self.worker / "pyproject.toml").read_bytes(), (ROOT / "pyproject.toml").read_bytes())
         modules = sorted((self.worker / "studio").glob("*.py"))
         marker = self.worker / "studio/py.typed"
         self.assertEqual(marker.read_bytes(), (ROOT / "studio/py.typed").read_bytes())
-        self.assertEqual(manifest[3:], ["!studio/" + path.name for path in sorted([*modules, marker])])
+        self.assertEqual(manifest[4:], ["!studio/" + path.name for path in sorted([*modules, marker])])
         names = {path.stem for path in modules}
         self.assertFalse(names & {"agent_migration", "agent_connector", "agent_hosted", "agent_review",
                                   "agent_volunteer", "agent_mission", "agent_cooperation", "organization"})

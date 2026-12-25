@@ -1,6 +1,7 @@
 # The daemon needs only Python, its dependencies and the source catalog.
 **
 !Dockerfile
+!LICENSE
 !requirements.txt
 !studio/*.py
 !scripts/setup_org_models.py

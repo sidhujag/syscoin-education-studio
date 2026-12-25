@@ -103,6 +103,7 @@ function syncApps(){
     if(load!==appLoad||!allowed())return;
     apps=appShell({allowed,api:data=>api("apps",data),owner:owner(),
       members:()=>allowed()&&owner()&&state?roster:null,
+      memberLabel:(id,name)=>memberContact.label(id,name),
       knowledge:owner()&&session.conversations?key=>api("knowledge",null,"&item="+encodeURIComponent(key)):null,
       openReference(key){
         if(!hasRail())return "Knowledge isn’t available in this view.";

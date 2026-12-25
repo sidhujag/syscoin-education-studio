@@ -1318,7 +1318,7 @@ export function createApps(host){
       if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
         node("small","",operatorGroupEvidence(hit.checks,hit.uses)));
       if(kind!=="person")return result;
-      const contact=contactAction(id,token,{ref});
+      const contact=contactAction(id,token,{ref,labelNode:result.querySelector("strong")});
       return contact.length?div("person-result",result,...contact):result;
     }
     const ready=list(v,token,{name:"Find in Studio",filters,read,item,empty:v.author?"No published references found.":"No apps available here."});
@@ -1375,9 +1375,9 @@ export function createApps(host){
   // still have published evidence after leaving the Team. The same current
   // roster and exact identity check serve search, profiles and source authors.
   const contactMember=id=>host.owner&&host.openPerson&&host.members?.()?.get(id);
-  function contactAction(id,token,{ref={kind:"person",id},source,profile=false,cls="ap-link",title}={}){
+  function contactAction(id,token,{ref={kind:"person",id},source,profile=false,cls="ap-link",title,labelNode}={}){
     const member=contactMember(id);
-    if(!member)return [];
+    if(!member||labelNode&&labelNode.textContent!==member.name)return [];
     const eligible=()=>contactMember(id)?.name===member.name;
     const info=status(),direct=button(title||(profile?"Open profile":"Message"),async()=>{
       if(!live(token)||!direct.isConnected||direct.disabled||direct.hidden)return;
@@ -1426,7 +1426,12 @@ export function createApps(host){
         else if(current()&&!focused)recoverFocus(direct);
       }
     },cls);
-    if(!profile)direct.ariaLabel="Message "+member.name;
+    function updateLabel(){
+      const label=host.memberLabel?.(id,member.name)||member.name;
+      if(labelNode&&labelNode.textContent!==label)labelNode.textContent=label;
+      if(!profile)direct.ariaLabel="Message "+label;
+    }
+    updateLabel();
     direct.dataset.returnKey=(profile?"profile:":"message:")+id;
     direct.dataset.contact=id;
     // The status may fall below a short pane even when the original
@@ -1439,7 +1444,8 @@ export function createApps(host){
       else if(rect.bottom>bottom)pane.scrollTop+=Math.ceil(rect.bottom-bottom);
     }
     function check(){
-      if(eligible()||direct.hidden)return;
+      if(direct.hidden)return;
+      if(eligible()){updateLabel();return;}
       const focused=document.activeElement===direct;
       const reveal=focused&&elementPlacement(direct)?.full&&contactScroll.focused()!==direct;
       const pane=direct.closest(".ap-scroll,.ap-bar");
@@ -1565,7 +1571,8 @@ export function createApps(host){
     }
     const hit=await exact();
     if(!live(token))return;
-    main.append(node("span","ap-kind",sourceLabel(hit)),heading(hit.title));
+    const label=heading(hit.title);
+    main.append(node("span","ap-kind",sourceLabel(hit)),label);
     if(hit.description&&(kind!=="operation"||hit.description!==hit.name))
       main.append(node("p","ap-reading",hit.description));
     if(kind==="person"&&host.owner&&host.openPerson){
@@ -1573,7 +1580,7 @@ export function createApps(host){
         row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
           ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}))));
       main.append(button("Published references",()=>push({kind:"directory",title:"Published by "+hit.title,author:id}),"ap-link"));
-      const contact=contactAction(id,token,{ref,profile:true,cls:"ap-primary"});
+      const contact=contactAction(id,token,{ref,profile:true,cls:"ap-primary",labelNode:label});
       if(contact.length)bar.append(...contact);
       else main.append(hint("This published contributor is not currently in the Team."));
     }

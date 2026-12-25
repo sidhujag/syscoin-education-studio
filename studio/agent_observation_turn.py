@@ -10,6 +10,7 @@ import json
 from . import agent_store, client_expenses
 
 SOURCES=("studio_chat","studio_callbacks","studio_calls","meet_calls","personal_mail")
+_STUDIO_PENDING="studio_pending"  # Internal union of both approved shared sources.
 _CALL_CHANNELS={"studio_calls":"Studio call","meet_calls":"Meet"}
 OBJECTIVE="Consider your own pending local observations and decide what to retain. Leave others pending."
 _MAX_ITEMS=20
@@ -217,7 +218,8 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
         # reads, including a large pending archive with very few retained rows.
         indexed = (recent is not None and pending is None and exact is None and
                    db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observations_recent'").fetchone())
-        where+=" AND "+_shared_source(source,recent=bool(indexed))
+        if source!=_STUDIO_PENDING:
+            where+=" AND "+_shared_source(source,recent=bool(indexed))
         where=" FROM arrival_observations WHERE workspace=? AND reference=? AND member=?"+where
         if count_only:
             yield db.execute("SELECT count(*)"+where,args).fetchone()[0]
@@ -227,7 +229,9 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
             order=f" ORDER BY {chronological} DESC,observed DESC,event DESC LIMIT ?"
             args.append(recent)
         elif pending is True:
-            order=f" ORDER BY {chronological},observed,event"
+            # Match _chronological's source tie: callbacks before chat.
+            partition=f",({events.OBSERVATION_CARD}) DESC" if source==_STUDIO_PENDING else ""
+            order=f" ORDER BY {chronological},observed{partition},event"
         else:
             order=" ORDER BY event"
         for row in db.execute("SELECT event,payload,observed,pending"+where+order,args):
@@ -298,30 +302,46 @@ def _chronological(item):
     return (item["body"]["at"],item["observed"],item["source"],item["source_id"],item["id"])
 
 
-def _items(db,agent,config,*,pending=True,exact=None,recent=None,speech_only=False,exclude_ticket=None,only_source=None):
+def _source_items(db,agent,binding,source,**options):
+    for key,original,observed,is_pending in _source_rows(db,agent,binding,source,**options):
+        actual=source
+        if source==_STUDIO_PENDING:
+            coordination=original.get("coordination")
+            actual=("studio_callbacks" if isinstance(coordination,dict)
+                    and coordination.get("type")=="card.response" else "studio_chat")
+        yield dict(_item(actual,binding,key,original,observed),pending=is_pending)
+
+
+def _items(db,agent,config,*,pending=True,exact=None,recent=None,speech_only=False,exclude_ticket=None):
     for source in sources(config):
-        if only_source is not None and source!=only_source:
-            continue
         if not (binding:=_source_scope(db,agent,source)):
             continue
-        for key,original,observed,is_pending in _source_rows(db,agent,binding,source,pending=pending,exact=exact,recent=recent,speech_only=speech_only,exclude_ticket=exclude_ticket):
-            yield dict(_item(source,binding,key,original,observed),pending=is_pending)
+        yield from _source_items(db,agent,binding,source,pending=pending,exact=exact,recent=recent,
+                                 speech_only=speech_only,exclude_ticket=exclude_ticket)
+
+
+def _pending_sources(db,agent,config):
+    # These two source predicates partition the same captured rows. Merge
+    # only when both were approved and resolve to the same current binding.
+    approved={source:binding for source in sources(config)
+              if (binding:=_source_scope(db,agent,source))}
+    if approved.get("studio_chat") and approved["studio_chat"]==approved.get("studio_callbacks"):
+        yield _STUDIO_PENDING,approved.pop("studio_chat")
+        del approved["studio_callbacks"]
+    yield from approved.items()
 
 
 def _pending_items(db,agent,config):
     """Merge the same source-ordered pending rows for bounded local reads."""
     from heapq import merge
-    streams=(_items(db,agent,config,only_source=source) for source in sources(config))
+    streams=(_source_items(db,agent,binding,source) for source,binding in _pending_sources(db,agent,config))
     return merge(*streams,key=_chronological)
 
 
 def _pending_count(db,agent,config):
     """Exact authorized count without materializing any source body."""
-    total=0
-    for source in sources(config):
-        if binding:=_source_scope(db,agent,source):
-            total+=next(_source_rows(db,agent,binding,source,count_only=True),0)
-    return total
+    return sum(next(_source_rows(db,agent,binding,source,count_only=True),0)
+               for source,binding in _pending_sources(db,agent,config))
 
 
 def _pages(db,agent,config,*,byte_limit=_MAX_BYTES):

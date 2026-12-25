@@ -118,8 +118,10 @@ def draft_review(db, goal, item, author, seat, target, details, state):
 
 class Board:
     """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
-    def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None, formats=None):
+    def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None, formats=None, task_order=False):
         self.scope = scope
+        # Only owner headlines need receipt order beyond the shared projection.
+        self.task_receipts = {} if task_order and scope.owner else None
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
         self.feedback, self._validations = {}, {}
         self._stale_authors = set()
@@ -616,6 +618,12 @@ def _write(scope, principal, data, *, signed=False):
         _only(data,("action","grant","operation","target"),("reason",))
         result = (org_field_reports.withdraw(scope,_id(data["target"]),data.get("reason",""))
                   or Board(scope).amend(data,signed=True))
+    elif data.get("action") in ("claim","release"):
+        key = _id(data["target"])
+        root = scope.db.execute("SELECT 1 FROM org_peer_entries WHERE id=? AND goal=? AND kind='opportunity'",
+                                (key,scope.goal)).fetchone()
+        # Keep the original rejection for an invalid or non-opportunity target.
+        result = Board(scope,opportunities=[key] if root else None).amend(data)
     else:
         result = Board(scope).amend(data)
     scope.db.execute("INSERT INTO org_peer_writes VALUES(?,?,?,?,?)",

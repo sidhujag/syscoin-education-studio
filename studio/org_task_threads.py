@@ -263,17 +263,18 @@ def _anchors(db, tables, key, ids):
     A turn, a case URL, a coincident report.work_id or an unpinned legacy
     attachment is not an assignment to that conversation.
     """
+    project=int(key[8:]) if key and key.startswith("project:") else None
     parts = []
     if "org_projects" in tables:
-        parts.append("SELECT 'project:'||id,assignment_id,NULL FROM org_projects WHERE assignment_id IS NOT NULL")
-    if "org_coding" in tables and db.execute(
+        parts.append("SELECT 'project:'||id,assignment_id,NULL FROM org_projects WHERE assignment_id IS NOT NULL"+(" AND id=:project" if project is not None else ""))
+    if project is None and "org_coding" in tables and db.execute(
             "SELECT 1 FROM pragma_table_info('org_coding') WHERE name='failure_event_id'").fetchone():
         parts.append("SELECT 'job:'||id,failure_event_id,NULL FROM org_coding WHERE failure_event_id IS NOT NULL")
     sessions = []
-    if "org_sessions" in tables:
+    if project is None and "org_sessions" in tables:
         sessions.append("SELECT id job,event_id event FROM org_sessions")
     for table in ("org_steers","org_decision_reviews","org_review_events"):
-        if table in tables:
+        if project is None and table in tables:
             sessions.append(f"SELECT job,event FROM {table}")
     if sessions:
         source = " UNION ALL ".join(sessions)
@@ -296,25 +297,28 @@ def _anchors(db, tables, key, ids):
             JOIN org_events e ON e.id=a.ref AND e.kind='handoff' AND e.work_id=a.work_id
             WHERE a.kind='handoff'""")
     source = " UNION ALL ".join(attachments)
-    parts.append(f"SELECT 'work:'||work,event,work FROM ({source})")
-    ordinary = ""
+    if project is None:
+        parts.append(f"SELECT 'work:'||work,event,work FROM ({source})")
+    ordinary = " WHERE u.project_id=:project" if project is not None else ""
     if "org_briefs_workflow" in tables:
         # A joint brief can have two concurrent deliverables. Returned
         # drafts are no longer a submission even if an old update was pinned.
         parts.append(f"""SELECT 'project:'||b.project_id,m.event,m.work FROM ({source}) m
             JOIN org_briefs_workflow b ON m.work IN (b.engineering_work,b.marketing_work)
-            WHERE b.phase!='archived'""")
-        ordinary = " WHERE NOT EXISTS (SELECT 1 FROM org_briefs_workflow b WHERE b.project_id=u.project_id)"
+            WHERE b.phase!='archived'"""+(" AND b.project_id=:project" if project is not None else ""))
+        ordinary += (" AND " if ordinary else " WHERE ") + "NOT EXISTS (SELECT 1 FROM org_briefs_workflow b WHERE b.project_id=u.project_id)"
     if {"org_attachment_pins","org_project_updates"}<=tables:
         parts.append(f"""SELECT 'project:'||u.project_id,m.event,m.work FROM ({source}) m
             JOIN org_work w ON w.id=m.work
             JOIN org_attachment_pins p ON p.kind='update' AND p.work_id=w.id AND p.version=w.version
             JOIN org_project_updates u ON u.id=p.ref AND u.work_id=w.id{ordinary}""")
+    if not parts:
+        return []
     where = "task=:ref" if key else """origin IN (SELECT value FROM json_each(:ref))
                                        OR e.reply_to IN (SELECT value FROM json_each(:ref))"""
     return list(db.execute(f"""WITH anchors(task,origin,work) AS ({" UNION ALL ".join(parts)})
         SELECT task,origin,work,e.reply_to FROM anchors a CROSS JOIN org_events e ON e.id=a.origin
-        WHERE {where}""",dict(ref=key or store.compact(list(ids)))))
+        WHERE {where}""",dict(ref=key or store.compact(list(ids)),project=project)))
 
 
 def _adjacent(db, tables, ids, *, page=False):

@@ -55,8 +55,10 @@ class Volunteer:
         member = self.member
         mine = [r for r in jobs if r["member"] == member]
         attempts = [r for r in mine if r["need"] == need]
+        # An unstarted withdrawal has a measured peak of zero, but no call
+        # receipt. An unresolved reservation still retains its original peak.
         if (any(r["state"] == "withdrawn" for r in attempts)
-                or sum(r.get("calls", r["peak"]) for r in mine) >= self.calls):
+                or sum(r.get("calls", r.get("measured_peak", r["peak"])) for r in mine) >= self.calls):
             return
         agent = self.agent
         with agent.store() as db:

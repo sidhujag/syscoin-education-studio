@@ -26505,6 +26505,22 @@ for(const width of [320,1180])for(const mode of ["next report","refocus same","f
  assert.equal(count(),calls+(mode==="next report"?2:1));assert.deepEqual(posts,[]);
 });
 
+for(const [width,height] of [[320,760],[1180,760],[320,340],[1180,340]])for(const role of ["owner","viewer"])test("Profile report contact · keyboard enters the exact current destination at "+width+"x"+height+" "+role,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{width,role});
+ await p.setViewportSize({width,height});
+ if(role==="owner")handlers.messages=member=>({member,items:[{id:4,member_id:member,body:"Note from "+member,created_at:now}]});
+ await open();await p.click("#team-people");await p.click('#people [data-member="eng"]');
+ if(role==="owner"){await p.waitForSelector("#messages article");await p.click("#profile-toggle");}
+ const button=p.locator('#reports button[data-report="dev-1"]');await button.waitFor();await button.focus();
+ assert.ok(await button.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");
+ assert.equal(await p.locator("#person").innerText(),"Alex Reed");
+ if(role==="owner")await p.waitForSelector("#messages:has-text('Note from dev-1')");
+ const target=p.locator(role==="owner"?"#draft":"#close");
+ const result=await target.evaluate(el=>{const r=el.getBoundingClientRect();return {active:document.activeElement.id||document.activeElement.tagName,focus:el===document.activeElement,top:r.top,bottom:r.bottom,viewport:innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ assert.ok(result.focus&&result.hit&&result.top>=0&&result.bottom<=result.viewport,JSON.stringify(result));
+ assert.deepEqual(posts,[]);if(role==="viewer")assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);
+});
+
 async function pausedPermissionFocus(t,width){
  const page=await learningPage(t,width,"settings"),{p,handlers,config,inspect}=page;
  await inspect("New permission");const draft=p.locator('#service-permission [name="evidence"]');await draft.fill("Keep the exact permission draft");

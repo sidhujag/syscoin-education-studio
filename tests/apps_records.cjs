@@ -495,6 +495,14 @@ for(const [width,height,scale] of [
   await p.waitForFunction(()=>document.activeElement.scrollLeft>0);
   for(let i=0;i<32;i++)await p.keyboard.press("ArrowRight");
   await p.waitForFunction(()=>{const el=document.activeElement;return el.scrollLeft+el.clientWidth>=el.scrollWidth;});
+  // The native smooth gesture can reach the endpoint before scrollend.
+  // Sample the actual boundary until it settles before reversing direction.
+  const settleHorizontal=async()=>assert.ok(await region.evaluate(async el=>{
+    let last=el.scrollLeft,stable=0;
+    for(let i=0;i<90&&stable<4;i++){await new Promise(requestAnimationFrame);const x=el.scrollLeft;stable=x===last?stable+1:0;last=x;}
+    return stable===4;
+  }),"Native horizontal scroll settles");
+  await settleHorizontal();
   const end=await region.evaluate(el=>el.scrollLeft);
   await last.scrollIntoViewIfNeeded(); // vertical reveal after horizontal end
   const reach=await last.evaluate(el=>{
@@ -508,8 +516,11 @@ for(const [width,height,scale] of [
   });
   assert.ok(reach.focused&&reach.left===end&&reach.visible,JSON.stringify({end,reach}));
   if(process.env.STUDIO_PASS31_CAPTURE&&scale===2)await p.screenshot({path:"/tmp/studio-pass31-table-fixed-"+width+"x"+height+"-text2.png"});
-  for(let i=0;i<32;i++)await p.keyboard.press("ArrowLeft");
+  await p.keyboard.press("ArrowLeft");
+  await p.waitForFunction(end=>document.activeElement.scrollLeft<end,end);
+  for(let i=0;i<31;i++)await p.keyboard.press("ArrowLeft");
   await p.waitForFunction(()=>document.activeElement.scrollLeft===0);
+  await settleHorizontal();
   await first.scrollIntoViewIfNeeded();
   assert.ok(await region.evaluate(el=>document.activeElement===el&&el.scrollLeft===0));
   const json=p.locator(".ap-json summary");await json.press("Enter");

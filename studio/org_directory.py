@@ -47,7 +47,7 @@ def orient(db,who,person,*,private):
     """Same organizational facts when no work turn and contact packet are available."""
     from . import org_brain, org_role_briefs
     person.update(position(db,who["id"]))
-    person["contacts"]=[r["name"] for r in org_brain._contacts(db,who).values()]
+    person["contacts"]=[r["name"] for r in org_brain._contacts(db,who,activity=False).values()]
     if not private:
         person["organization"]=overview(db)
     if private and not org_readers.reading(who):

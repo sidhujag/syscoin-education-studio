@@ -62,9 +62,10 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   // A focused shortcut may still exist while the reader deliberately
   // scrolls away from it. Only follow focus that was on screen before a
   // catalog refresh, including within a horizontally clipped phone nav.
-  function pinVisible(pin){
-    if(!pin||!pin.getClientRects().length)return false;
-    let {left,right,top,bottom}=pin.getBoundingClientRect();
+  function pinPlacement(pin){
+    if(!pin||!pin.getClientRects().length)return null;
+    const rect=pin.getBoundingClientRect();
+    let {left,right,top,bottom}=rect;
     const vp=window.visualViewport;
     left=Math.max(left,vp?.offsetLeft||0);
     right=Math.min(right,vp?vp.offsetLeft+vp.width:innerWidth);
@@ -82,7 +83,8 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
         bottom=Math.min(bottom,box.top+parent.clientTop+parent.clientHeight);
       }
     }
-    return left<right&&top<bottom;
+    return {rect,visible:left<right&&top<bottom,
+      full:left<=rect.left+.5&&right>=rect.right-.5&&top<=rect.top+.5&&bottom>=rect.bottom-.5};
   }
   function pins(items){
     if(!alive())return;
@@ -92,7 +94,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const seen=new Set(),shortcuts=[];
     const previous=new Map([...nav.querySelectorAll(".apps-pin")].map(b=>[b.dataset.app,b]));
     const focused=nav.contains(document.activeElement)&&document.activeElement.closest(".apps-pin");
-    const follow=pinVisible(focused);
+    const prior=pinPlacement(focused);
     for(const app of items){
       const id=String(app.id);
       if(seen.has(id))continue;
@@ -119,7 +121,15 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       const next=focused.isConnected?focused:directory;
       if(next.getClientRects().length){
         if(document.activeElement!==next)next.focus({preventScroll:true});
-        if(follow)next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        if(prior?.visible){
+          const now=pinPlacement(next);
+          const displaced=now&&["left","right","top","bottom"].some(edge=>
+            Math.abs(prior.rect[edge]-now.rect[edge])>.5);
+          // A reader may intentionally leave even a sliver of the focused
+          // shortcut in view. Unrelated refreshes must not realign it.
+          if(now&&!now.full&&(next!==focused||prior.full||displaced))
+            next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        }
       }
     }
   }
@@ -245,6 +255,15 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       const start=bottom-below>=120?below:top;
       menu.style.top=start+"px";menu.style.bottom="auto";
       menu.style.maxHeight=Math.max(0,bottom-start)+"px";
+    }
+    // The focused input can be clipped after a keyboard/zoom pan even
+    // when the picker itself fits. Reveal it by scrolling only the menu,
+    // without refocusing or moving the conversation underneath.
+    if(menu.open&&field!==menu&&menu.contains(field)&&field.getClientRects().length){
+      const r=field.getBoundingClientRect(),bounds=menu.getBoundingClientRect();
+      const top=bounds.top+menu.clientTop,bottom=top+menu.clientHeight;
+      if(r.top<top&&r.bottom<=bottom)menu.scrollTop+=Math.floor(r.top-top);
+      else if(r.bottom>bottom&&r.top>=top)menu.scrollTop+=Math.ceil(r.bottom-bottom);
     }
   }
   menu.oncancel=e=>{e.preventDefault();dismiss();};

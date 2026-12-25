@@ -327,6 +327,32 @@ for(const offscreen of [false,true])test("Narrow pin refresh preserves focus vis
   }else assert.ok(await directory.evaluate(inNav),"fallback is clipped after removal");
 });
 
+test("An unrelated catalog refresh does not realign a deliberately clipped focused pin",async t=>{
+  const {p,app,channel,state}=await mount(t,{width:320,height:640});
+  app.pinned=true;
+  const others=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Another app "+i}));
+  let items=[app,...others];
+  state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Apps").click();await p.locator(".ap-row").first().waitFor();
+  await button(p,"Close Apps").click();
+  const pin=p.locator('#nav .apps-pin[data-app="lab"]'),nav=p.locator("#nav");
+  await pin.focus();
+  const initial=await pin.evaluate(el=>{
+    const nav=el.closest("#nav"),box=el.getBoundingClientRect(),clip=nav.getBoundingClientRect();
+    nav.scrollLeft+=box.right-clip.left-20;
+    const clipped=el.getBoundingClientRect();
+    return {scroll:nav.scrollLeft,left:clipped.left,right:clipped.right,edge:clip.left};
+  });
+  assert.ok(initial.left<initial.edge&&initial.right>initial.edge,JSON.stringify(initial));
+  items=[app,...others.slice(0,-1),{...others.at(-1),provider:"Updated provider"}];
+  const res=p.waitForResponse(r=>r.url().includes("op=snapshot"));
+  channel.app_revision++;
+  await p.clock.fastForward(6500);await res;
+  await p.waitForFunction(()=>document.querySelector('#nav .apps-pin[data-app="pin-8"]')?.title.includes("Updated provider"));
+  assert.ok(await pin.evaluate(el=>document.activeElement===el));
+  assert.equal(await nav.evaluate(el=>el.scrollLeft),initial.scroll);
+});
+
 test("An app picker stays inside a short panned visual viewport",async t=>{
   const {p,dm}=await mount(t,{width:390,height:844});
   await dm();await p.locator("#send .apps-add").click();
@@ -343,6 +369,38 @@ test("An app picker stays inside a short panned visual viewport",async t=>{
   assert.ok(menu&&menu.y>=116&&menu.y+menu.height<=360.5,JSON.stringify(menu));
   const search=await p.getByLabel("Find an app").boundingBox();
   assert.ok(search&&search.y>=116&&search.y+search.height<=360.5,JSON.stringify(search));
+});
+
+for(const viewport of [
+  {width:390,height:110,offsetTop:190,offsetLeft:0,scale:1},
+  {width:184,height:132,offsetTop:190,offsetLeft:96,scale:2}
+])test("Focused picker search stays inside the panned viewport at "+viewport.width+"×"+viewport.height,async t=>{
+  const {p,dm,writes}=await mount(t,{width:390,height:844});
+  await dm();await p.locator("#send .apps-add").click();
+  await p.locator(".apps-result").first().waitFor();
+  const search=p.getByLabel("Find an app"),menu=p.locator(".apps-chooser");
+  await search.focus();
+  await p.evaluate(viewport=>{
+    const trigger=document.querySelector("#send .apps-add");
+    trigger.getBoundingClientRect=()=>({top:225,bottom:269,left:viewport.offsetLeft+16,right:viewport.offsetLeft+60,width:44,height:44});
+    for(const [key,value] of Object.entries(viewport))Object.defineProperty(visualViewport,key,{configurable:true,value});
+    visualViewport.dispatchEvent(new Event("resize"));
+  },viewport);
+  const bounds=await search.evaluate(el=>{
+    const r=el.getBoundingClientRect(),parent=el.closest("dialog"),m=parent.getBoundingClientRect();
+    const top=m.top+parent.clientTop,bottom=top+parent.clientHeight;
+    return {focused:el===document.activeElement,top:r.top,bottom:r.bottom,menuTop:top,menuBottom:bottom,scroll:parent.scrollTop};
+  });
+  assert.ok(bounds.focused&&bounds.top>=bounds.menuTop-1&&bounds.bottom<=bounds.menuBottom+1,JSON.stringify(bounds));
+  await p.evaluate(()=>{
+    document.activeElement.blur();
+    const chooser=document.querySelector(".apps-chooser");
+    chooser.scrollTop=0;
+    visualViewport.dispatchEvent(new Event("scroll"));
+  });
+  assert.equal(await menu.evaluate(el=>el.scrollTop),0);
+  assert.equal(await search.evaluate(el=>document.activeElement===el),false);
+  assert.deepEqual(writes,[]);
 });
 
 test("A first saved preference in a different session refreshes the open app once",async t=>{

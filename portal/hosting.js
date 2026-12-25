@@ -1,4 +1,4 @@
-import { $, node, text } from "./ui.js";
+import { $, node, text, elementPlacement } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
@@ -240,7 +240,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         "Copy unavailable. Copy the revealed invitation manually.");
     }finally{restore(settled);}
   };
-  const goal=$("shared-goal"), save=$("shared-save"), pause=$("shared-pause");
+  const goal=$("shared-goal"), save=$("shared-save"), pause=$("shared-pause"), useSaved=$("shared-reset");
   let latest=null, edited=null, checking=null, suspended=null;
   const goalDraft=()=>edited!==null&&goal.value.trim()!==team?.access?.goal;
   const hasDraft=()=>Boolean(goalDraft()||checking||suspended&&(suspended.edited!==null||suspended.checking));
@@ -279,6 +279,8 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       goal.disabled=save.disabled=pause.disabled=true;
       return;
     }
+    const active=document.activeElement,owned=!inFlight&&[save,pause,useSaved].includes(active);
+    const reveal=owned&&elementPlacement(active)?.full;
     goal.disabled=false;
     const stale=latest?.revision>a.revision;
     const writable=recent()&&settings()&&!checking&&!stale&&a.can_change===true&&typeof a.preview==="string"&&a.preview;
@@ -291,8 +293,8 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       (changed?!a.can_edit_goal:a.enabled&&a.explicit);
     pause.hidden=!a.enabled;
     pause.disabled=!writable||inFlight||!a.goal;
-    $("shared-reset").hidden=!changed;
-    $("shared-reset").disabled=inFlight;
+    useSaved.hidden=!changed;
+    useSaved.disabled=inFlight;
     text("shared-hint","Invited agents receive the shared goal when placed. "+
       (stale?"Shared work changed. Refresh to review it.":
        conflict?"Your draft is here. Check the saved goal above before editing again.":
@@ -302,6 +304,13 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
 
        !a.explicit?"Opening or pausing here makes shared work independent of the host.":
        "This leaves your host settings unchanged."));
+    // A local reset or a newer saved revision can retire the exact focused
+    // action. The current goal remains readable, including an unsaved draft.
+    if(owned&&(active.hidden||active.disabled)&&[active,document.body].includes(document.activeElement)&&goal.getClientRects().length){
+      goal.focus({preventScroll:true});
+      if(reveal&&document.activeElement===goal&&!elementPlacement(goal)?.full)
+        goal.scrollIntoView({block:"nearest",behavior:"instant"});
+    }
   }
   function drawShared(previous){
     const a=team?.access;
@@ -338,7 +347,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     if(!checking)text("shared-notice","");
     lockShared();
   };
-  $("shared-reset").onclick=()=>{
+  useSaved.onclick=()=>{
     goal.value=team.access.goal;
     if(!checking)text("shared-notice","");
     edited=null;

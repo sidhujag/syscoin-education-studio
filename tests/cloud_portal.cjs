@@ -14690,6 +14690,59 @@ for(const lost of [false,true])test("Shared work · "+(lost?"lost receipt":"conc
   assert.equal(posts.length,1);
 });
 
+
+for(const width of [320,1180])for(const mode of ["use saved goal","newer passive save","newer passive pause"])test("Shared goal keyboard current draft · "+mode+" at "+width,async t=>{
+ const access={...accessView,enabled:true,explicit:true,goal:"Current direction"};
+ const {p,posts,reads,config,team}=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}});
+ await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
+ const goal=p.locator("#shared-goal"),reset=p.locator("#shared-reset"),save=p.locator("#shared-save"),pause=p.locator("#shared-pause");
+ if(mode!=="newer passive pause")await goal.fill("Unsaved improvement");
+ const action=mode==="use saved goal"?reset:mode==="newer passive save"?save:pause;
+ await action.waitFor();assert.ok(await action.isEnabled());
+ await action.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,y:scrollY,top:r.top,bottom:r.bottom,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=0&&r.bottom<=innerHeight};});
+ const before=await geometry();assert.ok(before.hit&&before.full,JSON.stringify(before));
+ const count=reads.filter(x=>x==="assembly").length;
+ if(mode==="use saved goal"){
+   await p.keyboard.press("Enter");await reset.waitFor({state:"hidden"});assert.equal(await goal.inputValue(),access.goal);
+ }else{
+   config.shared_work=team.access={...access,revision:2,preview:"shared-2",goal:"New current direction",enabled:mode!=="newer passive pause"};
+   await p.clock.fastForward(5100);await p.locator("#shared-overview").filter({hasText:"New current direction"}).waitFor();assert.ok(await action.isDisabled());
+   assert.equal(await goal.inputValue(),mode==="newer passive save"?"Unsaved improvement":access.goal);
+ }
+ const after=await geometry();console.log("SHARED_GOAL_KEYBOARD",JSON.stringify({width,mode,before,after}));
+ assert.ok(after.active!=="BODY"&&after.hit&&after.full,JSON.stringify(after));
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="assembly").length,count);
+});
+
+for(const width of [320,1180])for(const mode of ["offscreen reset","offscreen passive","newer focus","same revision"])test("Shared goal reader current draft · "+mode+" at "+width,async t=>{
+ const access={...accessView,enabled:true,explicit:true,goal:"Current direction"};
+ const {p,posts,reads,config,team}=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}});
+ await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
+ const goal=p.locator("#shared-goal"),reset=p.locator("#shared-reset"),save=p.locator("#shared-save"),newer=p.locator("#hosting > summary");
+ await goal.fill("Unsaved improvement");
+ const action=mode==="offscreen reset"?reset:save;
+ await action.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const geom=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,y:scrollY,top:r.top,bottom:r.bottom,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),max:document.documentElement.scrollHeight-innerHeight};});
+ if(mode.startsWith("offscreen")){await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));assert.equal((await geom()).hit,false);}
+ if(mode==="newer focus")await newer.focus();
+ const before=await geom(),count=reads.filter(x=>x==="assembly").length;
+ if(mode==="offscreen reset"){await p.keyboard.press("Enter");await reset.waitFor({state:"hidden"});assert.equal(await goal.inputValue(),access.goal);}
+ else {
+   if(mode!=="same revision")config.shared_work=team.access={...access,revision:2,preview:"shared-2",goal:"New current direction"};
+   await p.clock.fastForward(5100);
+   if(mode!=="same revision"){await p.locator("#shared-overview").filter({hasText:"New current direction"}).waitFor();assert.ok(await save.isDisabled());}
+   else assert.ok(await save.isEnabled());
+   assert.equal(await goal.inputValue(),"Unsaved improvement");
+ }
+ const after=await geom();
+ console.log("SHARED_GOAL_READER",JSON.stringify({width,mode,before,after}));
+ if(mode==="newer focus")assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ else if(mode==="same revision")assert.ok(await save.evaluate(el=>el===document.activeElement));
+ else{assert.ok(await goal.evaluate(el=>el===document.activeElement));assert.equal(after.y,Math.min(before.y,after.max));}
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="assembly").length,count);
+});
+
 test("Shared work · a newer goal protects an unsaved draft from background refresh",async t=>{
   const access={...accessView,goal:"Starting point",enabled:true,explicit:true};
   const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,config,team,posts}=f;

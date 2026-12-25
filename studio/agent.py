@@ -579,7 +579,7 @@ class Agent:
                     # A named ordinary run can follow a failed decision at
                     # the same step. Its receipt then owns recovery.
                     retry = agent_local.decision_retry(db, goal)
-                    if ((retry or agent_local.initial_plan(db, goal) and goal["state"] != "ready")
+                    if ((retry or goal["state"] != "ready" and agent_local.initial_plan(db, goal))
                             and not agent_inference.receipt(db, self.actor, goal["request_id"])):
                         key = agent_local.decision_key(self.identity, goal["id"], goal["step"])
                         if retry or goal["state"] == "deciding" or agent_inference.receipt(db, self.actor, key):

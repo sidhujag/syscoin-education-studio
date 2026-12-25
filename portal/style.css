@@ -503,6 +503,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .correction-reference{background:none;border:0;color:var(--mint);padding:4px 0;font-size:12px;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 .bubble{font-size:16px;line-height:1.52;overflow-wrap:anywhere}
 .mine .bubble{background:#244539;border-radius:20px 20px 5px 20px;padding:10px 15px}
+.bubble > .answer,.thread-excerpt{unicode-bidi:plaintext}
 .bubble a.citation{font-weight:400;color:var(--mint);text-underline-offset:2px}
 .link-card{display:flex;flex-direction:column;margin-top:8px;padding:8px 12px;line-height:1.45;font-size:14px;background:#0f201c;
  border:1px solid #385547;border-radius:12px;text-decoration:none}

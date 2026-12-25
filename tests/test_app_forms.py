@@ -60,7 +60,7 @@ class Forms(TestCase):
             self.assertFalse(org_replies.pending(db, f.p.now))
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertFalse(db.execute("PRAGMA table_info(org_app_results)").fetchone())
-        f.api(dict(action="preferences", enabled=True, from_event=card["event"], **self.app), "guest")
+        f.api(fixture.reviewed_preference(f.api,self.app,"guest",enabled=True,from_event=card["event"]), "guest")
         current, = f.api(dict(action="shared", destination=f.dest), "guest")["items"]
         self.assertTrue(current["can_fill"])
         f.discovery.assert_not_called()
@@ -100,7 +100,7 @@ class Forms(TestCase):
         self.assertFalse(f.room.poll())
         self.assertEqual(len(f.room.t.history(f.room.thread)), 2)
         self.assertEqual(card["destination"], dict(f.dest, root=event))
-        f.api(dict(action="preferences", enabled=True, from_event=card["event"], **self.app), "guest")
+        f.api(fixture.reviewed_preference(f.api,self.app,"guest",enabled=True,from_event=card["event"]), "guest")
         guest, = f.api(dict(action="shared", destination=card["destination"]), "guest")["items"]
         self.assertEqual((guest["event"], guest["version"], guest["can_fill"]), (card["event"], _VERSION, True))
         update = reader.updates()
@@ -162,7 +162,7 @@ class Forms(TestCase):
         f.discovery.reset_mock()
         self.assertRaises(ValueError, f.api, dict(self.preview, source=source.replace(title, "Another title")))
         self.assertRaises(ValueError, f.api, dict(self.preview, source=source.replace(_VERSION, "d"*64)))
-        f.api(dict(self.app, action="preferences", enabled=True), "guest")
+        f.api(fixture.reviewed_preference(f.api,self.app,"guest",enabled=True), "guest")
         self.assertRaises(ValueError, f.api, dict(self.preview, source=source), "guest")
         review = dict(self.preview, source=source)
         view = f.api(review)
@@ -228,13 +228,13 @@ class Forms(TestCase):
                 return [row["event"] for row in rows if view.card(row)]
         self.assertEqual(visible(),[event])
         for enabled in (False, True):
-            f.api(dict(action="preferences", enabled=enabled, **self.app))
+            f.api(fixture.reviewed_preference(f.api,self.app,enabled=enabled))
             self.assertEqual(visible(),[])
             self.assertFalse(reader.shared(f.dest)["items"])
             self.assertRaises(ValueError, reader.form, item)
             self.assertRaises(ValueError, f.api, post)
-            self.assertRaises(ValueError, f.api, dict(action="preferences", enabled=True,
-                                                      from_event=event, **self.app), "guest")
+            self.assertRaises(ValueError, f.api, fixture.reviewed_preference(
+                f.api,self.app,"guest",enabled=True,from_event=event), "guest")
             message = cloud_people.route(f.service, f.guest, "channel-read", {}, f.room.thread)["items"][-1]
             self.assertEqual(message["body"], "Shared an app form.")
             self.assertNotIn("app_card", message)
@@ -290,8 +290,8 @@ class Forms(TestCase):
         passive, = f.api(dict(action="shared", destination=f.dest), "guest")["items"]
         self.assertEqual(passive["summary"], item["summary"])
         self.assertFalse({"can_enable", "can_fill", "present", "data"} & passive.keys())
-        self.assertRaises(ValueError, f.api, dict(action="preferences", enabled=True,
-                                                  from_event=item["event"], **self.app), "guest")
+        self.assertRaises(ValueError, f.api, fixture.reviewed_preference(
+            f.api,self.app,"guest",enabled=True,from_event=item["event"]), "guest")
         f.entry["access"]["owner"] = dict(invoke=[_NAME])
         f.install()
         f.open()

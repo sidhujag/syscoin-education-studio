@@ -8,7 +8,7 @@ from unittest.mock import patch
 from studio import agent_apps, agent_arrival, app_mcp, cloud_apps, cloud_identity, cloud_people
 from studio import org_app_chat, org_apps, org_chat, org_people
 from tests.peer_workspace import peer_workspace
-from tests.test_studio_apps import ANSWER, CALL, GRANT, REQ, TOOL
+from tests.test_studio_apps import ANSWER, CALL, GRANT, REQ, TOOL, reviewed_preference
 
 
 class Refresh:
@@ -62,7 +62,7 @@ class Refresh:
                   patch.object(app_mcp,"discovery",return_value=[dict(TOOL,version=version)]),
                   patch.object(app_mcp,"invoke",side_effect=AssertionError("No provider call")) as invoke):
                 for token in ("owner","guest"):
-                    api(dict(action="preferences",enabled=True,**target),token)
+                    api(reviewed_preference(api,target,token,enabled=True),token)
                 app,=client.catalog()["items"]
                 client.preferences(app,enabled=True,subscribed=True)
                 source,other=form_source("owner"),form_source("guest")
@@ -186,8 +186,8 @@ class Refresh:
                       dict(TOOL,name=long_name,title=long_title,version=version),
                       *(dict(TOOL,name=n,title=n,version=version) for n in bare_names)]),
                   patch.object(app_mcp,"invoke",side_effect=invoke)):
-                api(dict(action="preferences",enabled=True,**target))
-                api(dict(action="preferences",enabled=True,**target),"guest")
+                api(reviewed_preference(api,target,enabled=True))
+                api(reviewed_preference(api,target,"guest",enabled=True),"guest")
                 app = next(a for a in client.catalog()["items"] if a["id"]==target["app"])
                 client.preferences(app,enabled=True)
                 tool = api(dict(action="describe",**target,tool=TOOL["name"],version=version))["item"]
@@ -219,8 +219,8 @@ class Refresh:
                 self.assertEqual({c["event"] for c in human_cards()},{form["event"],snapshot["event"]})
                 # Changes to the other app and author-only Pin/Follow never
                 # change the reader's actual card or require a chat refresh.
-                api(dict(action="preferences",enabled=True,**other))
-                api(dict(action="preferences",pinned=True,subscribed=True,**target))
+                api(reviewed_preference(api,other,enabled=True))
+                api(reviewed_preference(api,target,pinned=True,subscribed=True))
                 self.assertEqual(stamps()[0],previous)
                 api(dict(action="preferences",enabled=False,**target))
                 current, owner_current = stamps()
@@ -234,7 +234,7 @@ class Refresh:
                 self.assertEqual(len(calls),1)
                 self.assertNotEqual(current[rooms[0]],previous[rooms[0]])
                 # Re-enabling is a new grant: the old blank form stays withdrawn.
-                api(dict(action="preferences",enabled=True,**target))
+                api(reviewed_preference(api,target,enabled=True))
                 self.assertEqual(stamps()[0],current)
                 tool = api(dict(action="describe",**target,tool=TOOL["name"],version=version))["item"]
                 new = post(rooms[0], tool.get("form_source",f"form:{version}:{TOOL['name']}"), "form")
@@ -377,7 +377,7 @@ class Refresh:
                     disabled, disabled_work = work(rooms[0])
                     self.assertNotEqual(disabled,current_form)
                     self.assertLess(disabled_work,small_form+30)
-                    api(dict(action="preferences",enabled=True,**target))
+                    api(reviewed_preference(api,target,enabled=True))
                     # The exact old-grant fallback is a source-only check,
                     # not thousands of full audience/card projections.
                     original = org_app_chat._View.card

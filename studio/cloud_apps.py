@@ -40,6 +40,7 @@ class _Find:
         scores = self.plan.score(session.index(), progress=progress) if self.plan.metadata is not None else None
         with session.transaction(write=bool(self.plan.intent)) as (db, now, hub):
             page = self.plan.finish(hub.context, _listings(hub), scores)
+            hub.preference_stamps(db, now, session.actor, (row for row in page["items"] if row["kind"] == "app"))
             if not self.plan.cursor:
                 page.update(progress)
             return session.menu(db, now, hub, page)
@@ -180,7 +181,7 @@ class _Session:
                 row["usable"] = (readable(access.native.tools[name].describe()) if access.native
                                  else access.permits("present", name))
                 continue
-            profile = access.profile()
+            profile = access.profile(preference=False)
             flags = profile["permissions"]
             if access.native:
                 flags["invoke"] = any(readable(t.describe()) for t in access.native.tools.values())
@@ -210,6 +211,10 @@ class _Session:
                 access = hub.target(db, now, self.actor, data)
                 require(access.enabled and access.permits("subscribe") and
                         stamp == _follow_stamp(access, app_native.subscriptions(db, self.actor)))
+                # The guided follow choice already checked the actor's exact
+                # current grant and subscription. Reuse that checked witness.
+                if not access.native:
+                    data["preference_stamp"] = access.preference_stamp
             elif data["action"] in ("resolve", "describe", "call"):
                 access = hub.target(db, now, self.actor, data)
                 approval = digest(access.authority)

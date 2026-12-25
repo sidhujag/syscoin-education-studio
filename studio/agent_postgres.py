@@ -254,11 +254,14 @@ class Postgres:
             revisions = []
             hashes=[]
             for start in range(0, count, _BATCH):
+                # Seek one extra row in the final batch so both load paths
+                # detect excess ordinals without a second database round trip.
+                limit = _BATCH + int(start + _BATCH >= count)
                 rows = pg.execute("""SELECT ordinal,revision,
                     CASE WHEN octet_length(payload)<=%s THEN payload END
                     FROM agent_snapshot_blocks
                     WHERE slot=%s AND ordinal>=%s ORDER BY ordinal LIMIT %s""",
-                    (_BLOCK + _OVERHEAD, self._slot, start, _BATCH))
+                    (_BLOCK + _OVERHEAD, self._slot, start, limit))
                 for pos, changed, payload in rows:
                     if pos != len(revisions) or pos >= count or not 0 < changed <= revision:
                         raise StoreError(_INVALID)
@@ -267,9 +270,7 @@ class Postgres:
                     revisions.append(changed)
                     if size<=self._cache_limit:
                         hashes.append(sha256(payload).digest())
-        if (len(revisions) != count or not compare_digest(expected, _digest(image, revisions))
-                or pg.execute("""SELECT 1 FROM agent_snapshot_blocks
-                              WHERE slot=%s AND ordinal>=%s LIMIT 1""", (self._slot, count)).fetchone()):
+        if len(revisions) != count or not compare_digest(expected, _digest(image, revisions)):
             raise StoreError(_INVALID)
         with self._cache_lock:
             if size<=self._cache_limit:

@@ -325,7 +325,7 @@ class _View:
             return all(self.direct[k] for k in ids)
         return audience.dm or audience.visible(event, audience.root or event)
 
-    def card(self, row):
+    def card(self, row, *, interactive_scope=None):
         db, now, actor = self.db, self.now, self.actor
         try:
             audience = self.audience(row["thread"], row["root"])
@@ -335,7 +335,7 @@ class _View:
             return
         if row["mode"]=="interactive":
             from . import org_interactive
-            return org_interactive.project(self,row,audience)
+            return org_interactive.project(self,row,audience,scope=interactive_scope)
         event, author, app = row["event"], row["actor"], row["app"]
         source = self.hub.card_source(db, now, author, app, row["revision"], row["source"], published=True)
         if not source or digest(source) != row["checksum"]:

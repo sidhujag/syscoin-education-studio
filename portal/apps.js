@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,operatorGroupEvidence,button as control,line,labelPair,pathIcon,matchesMember,memberRole,calendarDate} from "./ui.js";
+import {node,showProgress,evidenceLabels,operatorGroupEvidence,button as control,line,labelPair,pathIcon,matchesMember,memberRole,calendarDate,elementPlacement} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -2500,11 +2500,17 @@ export function createApps(host){
     const bound=host.origin(slot);
     const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&valid(bound);
     for(const action of c.actions||[]){
-      const b=button(action.label,()=>choose(action),"ap-choice");buttons.push(b);actions.append(b);
+      const b=button(action.label,()=>choose(action,b),"ap-choice");buttons.push(b);actions.append(b);
     }
     cards.set(slot,render);
     render();
-    function choose(action){
+    function focus(control,reveal=true){
+      if(mounted()&&control?.getClientRects().length){
+        control.focus({preventScroll:true});
+        if(reveal)control.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      }
+    }
+    function choose(action,trigger){
       const job=votes.get(c.event),context=host.origin(slot);
       if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done)return;
       if(job?.done)votes.delete(c.event);
@@ -2519,17 +2525,31 @@ export function createApps(host){
           send({action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
         },null,{author:c.author,again:sent});
       editor.replaceChildren(fields.form);
-      if(fields.run)editor.append(fields.run,button("Cancel",()=>{editor.replaceChildren();render();},"ap-link"));
+      if(fields.run)editor.append(fields.run,button("Cancel",()=>{
+        const owned=editor.contains(document.activeElement);editor.replaceChildren();render();if(owned)focus(trigger);
+      },"ap-link"));
+      if(document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
     }
-    function render(){
-      const job=votes.get(c.event);
+    function render(attempt,item,error){
+      const job=votes.get(c.event),prior=document.activeElement;
+      // Only the active form/receipt owns this keyboard handoff. A reader
+      // who moved to another control must not be followed by a late result.
+      const owned=mounted()&&(editor.contains(prior)||notice.contains(prior));
+      const reveal=owned&&elementPlacement(prior)?.full;
       buttons.forEach(b=>b.disabled=!c.can_respond||!!job&&!job.done);
-      if(!job){notice.textContent=sent?"You already sent a response.":"";return;}
+      if(!job){
+        notice.textContent=error|| (sent?"You already sent a response.":"");
+        if(owned&&error){notice.tabIndex=-1;focus(notice,reveal===true);}
+        return;
+      }
       if(job.done)sent=true;
       editor.replaceChildren();
       notice.textContent=job.done?"Sent privately.":job.pending?"Sending privately…":"Delivery unconfirmed.";
-      if(!job.done&&!job.pending)
-        notice.append(" ",button("Retry same response",()=>send(job.body,job),"ap-link"));
+      let retry;
+      if(!job.done&&!job.pending){
+        retry=button("Retry same response",()=>send(job.body,job),"ap-link");notice.append(" ",retry);
+      }
+      if(owned){notice.tabIndex=-1;focus(retry||notice,reveal===true);}
     }
     async function send(body,retry){
       const prior=votes.get(c.event),context=host.origin(slot);
@@ -2548,8 +2568,7 @@ export function createApps(host){
         if(votes.get(c.event)!==job||entry!==session)return;
         job.pending=false;
         if(definite(e))votes.delete(c.event);
-        updateVotes(job);
-        if(definite(e)&&mounted())notice.textContent=message(e);
+        updateVotes(job,null,definite(e)&&mounted()?message(e):"");
       }
     }
   }

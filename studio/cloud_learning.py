@@ -192,10 +192,12 @@ def view(db,now,*,deployment=""):
     board=_scope(db,now,deployment=deployment)
     objectives=[]
     receipts=org_cost_sources.ReceiptWindow()
-    studies,costs=org_outcome_costs.snapshot(db,now,members=True,objectives=objectives,receipts=receipts)
+    owner_page=org_learning.view(db,now)
+    studies,costs=org_outcome_costs.snapshot(db,now,members=True,objectives=objectives,receipts=receipts,
+                                           owner_page=owner_page)
     return dict(now=now,**board,actions=list(org_grants.ACTIONS),costs=costs,
                 objectives=objectives,**receipts.view(),
                 progress=org_outcome_costs.progress(db,now,studies),
                 mail=org_correspondence.view(db,now),service_reviews=org_service_receipts.reviews(db),
-                studies=[_study(s,db) for s in org_learning.view(db,now)],
+                studies=[_study(s,db) for s in owner_page],
                 grants=_permissions(db,now,board["targets"]),outcomes=list(_outcomes(db,now,studies)))

@@ -6,7 +6,7 @@ import { chatPanel, roleGuidance } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
-import { drawWork, expandedWork, decisionWait, decisionPrompt } from "./work.js";
+import { drawWork, expandedWork, refreshWorkTimes, decisionWait, decisionPrompt } from "./work.js";
 import { voicePanel } from "./voice.js";
 import { meetVideoSettings } from "./call-media.js";
 import { learningPanel } from "./learning.js";
@@ -1305,7 +1305,10 @@ function drawBriefing(next){
   const same=briefing&&briefingCoordinator===coordinator&&JSON.stringify(briefing)===JSON.stringify(next);
   briefingCoordinator=coordinator;
   briefing=next;
-  if(same&&$("initiatives").childNodes.length)return decisionWait(next.owner_wait,state.now,memberName,true);
+  if(same&&$("initiatives").childNodes.length){
+    refreshWorkTimes(elapsed);
+    return decisionWait(next.owner_wait,state.now,memberName,true);
+  }
   const focused=document.activeElement;
   const keep=$("briefing").contains(focused)&&!revealProjects&&!revealChats;
   const top=keep&&focused.getBoundingClientRect().top;

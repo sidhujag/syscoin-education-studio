@@ -15162,3 +15162,119 @@ for(const width of [320,1180])test("Work keyboard · fully visible answer stays 
   const after=await answer.boundingBox();assert.ok(after.y>=0&&after.y+after.height<=460,JSON.stringify({before,after}));
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Initiative clock · unchanged briefs update relative labels in place at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+  const item={category:"Project",id:17,title:"Documentation",lead_id:"eng",status:"active",updated_at:now-59};
+  const data={items:[item,{...item,category:"Case",id:18,title:"Previous support",updated_at:now-3599}],threads:[],retired:[]};
+  handlers.briefing=()=>data;
+  const snapshot=handlers.snapshot;let serverNow=now;
+  handlers.snapshot=()=>({...snapshot(),now:serverNow});
+  await open("/#activity");
+  const project=p.locator('#initiatives [data-key="Project-17"]'),support=p.locator('#initiatives [data-key="Case-18"]');
+  const ask=project.getByRole("button",{name:"Ask lead"});
+  await ask.waitFor();await ask.focus();
+  const card=await project.elementHandle();
+  assert.match(await project.innerText(),/Just now/);
+  assert.match(await support.innerText(),/59m ago/);
+  await p.evaluate(()=>{
+    window.initiativeRebuilds=0;
+    new MutationObserver(entries=>window.initiativeRebuilds+=entries.reduce((n,r)=>n+[...r.removedNodes].filter(x=>x.nodeName==="ARTICLE").length,0))
+      .observe(document.querySelector("#initiatives"),{childList:true});
+  });
+  const sync=await p.textContent("#sync"),before=reads.filter(op=>op==="briefing").length;
+  serverNow=now+2;
+  const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing");
+  await p.clock.fastForward(16000);await response;
+  await p.waitForFunction(previous=>document.getElementById("sync").textContent!==previous,sync);
+  assert.match(await project.innerText(),/1m ago/);
+  assert.match(await support.innerText(),/1h ago/);
+  assert.equal(await p.evaluate(()=>initiativeRebuilds),0);
+  assert.ok(await card.evaluate(el=>el.isConnected&&el.contains(document.activeElement)));
+  assert.equal(reads.filter(op=>op==="briefing").length,before+1);
+  assert.deepEqual(posts,[]);
+});
+
+async function workEvidenceBoard(t,width,extras=0,height=760){
+ const page=await chatDesk(t,width),{p,open,handlers}=page,base=handlers.worklog;
+ const outputs=[{id:61,title:"Checked Android output",name:"Sam",version:2,body:"Observed result",source:"https://example.invalid/evidence",checks:2,uses:1,recommended:true},
+   {id:62,title:"Other output",name:"Sam",version:1,body:"Other result",source:"https://example.invalid/other",checks:1,uses:0}];
+ for(let i=0;i<extras;i++)outputs.push({id:63+i,title:"Extra evidence "+i,name:"Sam",version:1,body:"Extra evidence summary ".repeat(8),checks:0,uses:0});
+ handlers.worklog=(...args)=>{const data=base(...args);if(data.card)data.outputs=outputs;return data;};
+ await p.setViewportSize({width,height});await open();await p.click("#workspace-work");await p.waitForSelector("#directory-work .task-card");
+ const task=p.locator("#directory-work .task-card");await task.focus();await p.keyboard.press("Enter");
+ const root=p.locator("#directory-work");await root.locator(".task-title").waitFor();
+ return {...page,outputs,root,link:root.locator('a.citation[href="https://example.invalid/evidence"]')};
+}
+for(const width of [320,1180])test("Work evidence · current exact evidence link remains focused after unrelated read-only Work detail update at "+width,async t=>{
+ const {p,outputs,link,root,posts}=await workEvidenceBoard(t,width);
+ await link.focus();assert.ok(await link.evaluate(el=>document.activeElement===el));
+ outputs[1].body="Updated other result";
+ await p.clock.fastForward(18000);await root.getByText("Updated other result",{exact:true}).waitFor();
+ const active=await p.evaluate(()=>({tag:document.activeElement.tagName,text:document.activeElement.textContent?.slice(0,60)}));
+ assert.deepEqual(posts,[]);assert.ok(await link.evaluate(el=>document.activeElement===el),JSON.stringify(active));
+});
+for(const width of [320,1180])test("Work evidence · withdrawn evidence link moves focus to safe Refresh, not other link at "+width,async t=>{
+ const {p,outputs,link,root,posts}=await workEvidenceBoard(t,width);
+ await link.focus();assert.ok(await link.evaluate(el=>document.activeElement===el));
+ outputs[0].source="https://example.invalid/revised";
+ await p.clock.fastForward(18000);await root.locator('a.citation[href="https://example.invalid/revised"]').waitFor();
+ assert.equal(await link.count(),0);assert.deepEqual(posts,[]);
+ const active=await p.evaluate(()=>({tag:document.activeElement.tagName,text:document.activeElement.textContent?.slice(0,60)}));
+ assert.ok(await root.locator(".task-refresh").evaluate(el=>document.activeElement===el),JSON.stringify(active));
+});
+for(const width of [320,1180])test("Work evidence · keyboard-entered detail title remains focused after ordinary evidence update at "+width,async t=>{
+ const {p,outputs,root,posts}=await workEvidenceBoard(t,width),title=root.locator(".task-title");
+ assert.ok(await title.evaluate(el=>document.activeElement===el));
+ outputs[1].body="Updated evidence summary";
+ await p.clock.fastForward(18000);await root.getByText("Updated evidence summary",{exact:true}).waitFor();
+ assert.deepEqual(posts,[]);assert.ok(await title.evaluate(el=>document.activeElement===el),await p.evaluate(()=>document.activeElement.tagName));
+});
+
+for(const [width,mode] of [[320,"same URL on another output"],[1180,"changed version"]])test("Work evidence · "+mode+" never receives a vanished source's focus at "+width,async t=>{
+ const {p,outputs,link,root,posts}=await workEvidenceBoard(t,width);
+ await link.focus();
+ if(mode==="changed version"){outputs[0].version++;outputs[0].body="Revised output";}
+ else {outputs[1].source=outputs[0].source;outputs.splice(0,1);outputs[0].body="Retained other output";}
+ await p.clock.fastForward(18000);
+ await root.getByText(mode==="changed version"?"Revised output":"Retained other output",{exact:true}).waitFor();
+ assert.ok(await root.locator(".task-refresh").evaluate(el=>document.activeElement===el));
+ assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Work evidence · moved focus survives a delayed substantive update at "+width,async t=>{
+ const {p,outputs,link,root,handlers,posts}=await workEvidenceBoard(t,width);
+ await link.focus();const base=handlers.worklog,pending=Promise.withResolvers(),started=Promise.withResolvers();let args;
+ handlers.worklog=(...a)=>{args=a;started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(18000);await started.promise;
+ const outside=p.locator("#workspace-work");await outside.focus();outputs[1].body="Updated unrelated evidence";
+ handlers.worklog=base;pending.resolve(base(...args));await tick;
+ await root.getByText("Updated unrelated evidence",{exact:true}).waitFor();
+ assert.ok(await outside.evaluate(el=>document.activeElement===el));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Work evidence · a partly clipped source retains deliberate scroll at "+width,async t=>{
+ const {p,outputs,link,root,posts}=await workEvidenceBoard(t,width,4,460);
+ await link.focus();const before=await link.evaluate(el=>{
+   window.scrollBy(0,el.getBoundingClientRect().bottom-8);const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,bottom:r.bottom};
+ });
+ assert.ok(before.top<0&&before.bottom>0,JSON.stringify(before));outputs[1].body="Updated unrelated evidence";
+ await p.clock.fastForward(18000);await root.getByText("Updated unrelated evidence",{exact:true}).waitFor();
+ const after=await link.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:document.activeElement===el}));
+ assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const mode of ["same","removed","changed revision"])test("Work dialog · dismissal returns to "+mode+" opener safely at "+width,async t=>{
+ const {p,open,items,posts,dialog}=await decisionFixture(t,width);
+ await open("/#activity");const card=p.locator('#initiatives [data-key="Decision-13"]'),opener=card.getByRole("button",{name:"Answer"});
+ await opener.waitFor();await opener.focus();const old=await opener.elementHandle();await p.keyboard.press("Enter");
+ await dialog.locator("textarea").waitFor();const later=dialog.getByRole("button",{name:"Later",exact:true});
+ assert.ok(await later.evaluate(el=>document.activeElement===el));
+ if(mode==="same")items.unshift({...items[0],id:14,revision:19,title:"New unrelated work"});
+ else if(mode==="removed")items.pop();else items[0]={...items[0],revision:19,title:"Changed question"};
+ await p.clock.fastForward(16000);
+ if(mode==="same")await p.getByText("New unrelated work",{exact:true}).waitFor();
+ else await dialog.getByText(/no longer current/).waitFor();
+ assert.ok(!await old.evaluate(el=>el.isConnected));assert.ok(await later.evaluate(el=>document.activeElement===el));
+ await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});
+ const target=mode==="same"?opener:mode==="removed"?p.locator("#initiatives-title"):card.getByText("Changed question",{exact:true});
+ assert.ok(await target.evaluate(el=>document.activeElement===el),await p.evaluate(()=>document.activeElement.tagName));
+ const b=await target.boundingBox();assert.ok(b.y>=0&&b.y+b.height<=p.viewportSize().height,JSON.stringify(b));assert.deepEqual(posts,[]);
+});

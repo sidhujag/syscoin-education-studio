@@ -180,8 +180,11 @@ function brief(item,load,memberName,storyboard,ask,available){
 function initiative(item,{memberName,measurements,elapsed,review,ask,available,details,decide,storyboard,coordinator}){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
+  const updated=node("small"),clock=node("span","",elapsed(item.updated_at));
+  updated.append(memberName(item.lead_id)+" · ",clock);
+  if(item.category!=="Decision")clock.dataset.initiativeUpdated=String(item.updated_at||0);
   card.append(node("small",item.review?"needed":"",workStatus(item)),
-    node("strong","",item.title),node("small","",memberName(item.lead_id)+" · "+elapsed(item.updated_at)));
+    node("strong","",item.title),updated);
   if(item.held_fields?.length)card.append(node("small","needed","Some details are hidden because their evidence changed."));
   if(item.category==="Task")card.append(receipt(item,memberName,measurements));
   if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available));
@@ -212,6 +215,14 @@ function initiative(item,{memberName,measurements,elapsed,review,ask,available,d
   }
   card.append(buttons);
   return card;
+}
+
+// The brief can stay identical while the verified overview clock moves.
+export function refreshWorkTimes(elapsed){
+  for(const clock of $("initiatives").querySelectorAll("[data-initiative-updated]")){
+    const label=elapsed(Number(clock.dataset.initiativeUpdated));
+    if(clock.textContent!==label)clock.textContent=label;
+  }
 }
 
 export function expandedWork(){
@@ -293,6 +304,8 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
   async function open(source,inbox,cards){
     if(!ready()||current)return;
     const {id,revision}=source,who=memberName(source.lead_id);
+    const opener=document.activeElement,cardKey="Decision-"+id,action="answer:"+revision;
+    const workOpener=opener.dataset.workAction===action&&opener.closest("#initiatives > article")?.dataset.key===cardKey;
     let data,request,unconfirmed=false;
     const dialog=node("dialog","site-request"),content=node("div"),status=showProgress(node("p"),"Loading…","Still loading the decision…");
     const form=node("form"),buttons=node("div","buttons"),later=node("button","","Later");
@@ -322,7 +335,21 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     const pinned=version();
     function dismiss(){
       if(item.sending)return;
+      const follow=workOpener&&dialog.contains(document.activeElement);
       close();
+      // Polling can replace the original Work launcher while the modal is
+      // open. Native close can no longer restore it. Follow the exact current
+      // Answer only when it is still the same question; otherwise use safe text.
+      const root=$("initiatives");
+      if(follow&&ready()&&!root.closest("[hidden],[inert]")&&root.getClientRects().length&&
+         (document.activeElement===document.body||document.activeElement===opener)){
+        const card=[...root.children].find(entry=>entry.dataset.key===cardKey);
+        const same=!item.changed&&[...(card?.querySelectorAll(":scope > .buttons > [data-work-action]")||[])]
+          .find(button=>button.dataset.workAction===action&&!button.disabled&&button.getClientRects().length);
+        const target=same||card?.querySelector(":scope > strong")||$("initiatives-title");
+        if(!same)target.tabIndex=-1;
+        if(document.activeElement!==target)focusVisible(target);
+      }
       if(unconfirmed)notice("Answer unconfirmed. Check "+who+"’s private chat.");
     }
     dialog.setAttribute("aria-label","Owner decision");

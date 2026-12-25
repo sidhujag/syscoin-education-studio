@@ -38,7 +38,13 @@ function browser({root,api,name,openChat,current,changed}){
   // Remember a position and an identifier, not the old list or its contents.
   // Only a fresh authorized page can supply the card or source on return.
   function anchor(el){
-    return {key:el.dataset.key,source:el.dataset.source,action:el.dataset.workControl,y:offset(el)};
+    const y=offset(el),action=el.dataset.workControl;
+    const at={key:el.dataset.key,source:el.dataset.source,action,y};
+    if(action?.startsWith("detail:")){
+      const bottom=y+el.getBoundingClientRect().height,height=embedded?innerHeight:root.clientHeight;
+      at.reading={visible:y<height&&bottom>0,fullyVisible:y>=0&&bottom<=height,scroll:scroller.scrollTop};
+    }
+    return at;
   }
   function action(caption,run,key,cls){
     const b=button(caption,run,cls);b.dataset.workControl=key;return b;
@@ -48,10 +54,15 @@ function browser({root,api,name,openChat,current,changed}){
     const row=at&&Array.from(box.querySelectorAll(".task-card,.task-conversation,[data-work-control]")).find(el=>
       at.key?el.dataset.key===at.key:at.source?el.dataset.source===at.source:at.action&&el.dataset.workControl===at.action);
     if(row){
-      scroller.scrollTop+=offset(row)-at.y;
+      if(at.reading&&!at.reading.visible)scroller.scrollTop=at.reading.scroll;
+      else scroller.scrollTop+=offset(row)-at.y;
       row.focus({preventScroll:true});
       const y=offset(row),height=embedded?innerHeight:root.clientHeight;
-      if(y>=height||y+row.offsetHeight<=0)row.scrollIntoView({block:"nearest",behavior:"instant"});
+      // A reader may have deliberately scrolled a focused detail offscreen.
+      // Only reveal a same-source/title control if it was fully visible.
+      const reveal=at.reading?at.reading.fullyVisible&&(y<0||y+row.getBoundingClientRect().height>height):
+        y>=height||y+row.offsetHeight<=0;
+      if(reveal)row.scrollIntoView({block:"nearest",behavior:"instant"});
       return;
     }
     if(at?.action){
@@ -155,7 +166,9 @@ function browser({root,api,name,openChat,current,changed}){
     const {card,names,now,links}=data;
     if(card.key!==page.item)throw Error();
     heading(box);
-    box.append(title(card,now),node("h4","task-title",card.title),status(card));
+    const headingText=node("h4","task-title",card.title);
+    headingText.tabIndex=-1;headingText.dataset.workControl="detail:title:"+card.key;
+    box.append(title(card,now),headingText,status(card));
     box.append(facts([
       ["Created by",card.creator?display(names,card.creator):""],
       ["Responsible",card.assignees.map(id=>display(names,id)).join(", ")||"No assignee"],
@@ -198,7 +211,13 @@ function browser({root,api,name,openChat,current,changed}){
         post.append(node("strong","",out.title),node("small","",out.name+" · v"+out.version),node("p","task-copy",out.body));
         const assessment=out.contested?"Contested":out.recommended?"Used by a peer":"Reported";
         post.append(node("small","",assessment+" · "+out.checks+" independent checks · "+out.uses+" independent uses"));
-        if(out.source)post.append(citation(out.source,"Open source")||node("small","","Source · "+out.source));
+        if(out.source){
+          const sourceLink=citation(out.source,"Open source");
+          // Even identical URLs on different submissions are different
+          // evidence. Return focus only to this exact output/revision/URL.
+          if(sourceLink)sourceLink.dataset.workControl="detail:source:"+JSON.stringify([out.id,out.version,out.source]);
+          post.append(sourceLink||node("small","","Source · "+out.source));
+        }
         box.append(post);
       }
       paginator(box,"outputs",data.outputs_before);

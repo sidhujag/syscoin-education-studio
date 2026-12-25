@@ -92,10 +92,12 @@ def _usage(remote):
                 outputs=_number(getattr(usage,"output_tokens",None)))
 
 
-def pages(resource, key, **kwargs):
-    """Keep API ordering and bound work per worker lease. Never follow a looping cursor."""
+def pages(resource, key, *, current=lambda: True, **kwargs):
+    """Keep API ordering and bound work per worker lease. Recheck before every page."""
     values,seen=[],set()
     for _ in range(20):
+        if not current():
+            return values,False
         page=resource.list(key,limit=100,**kwargs)
         values.extend(page.data)
         if page.has_more is False:

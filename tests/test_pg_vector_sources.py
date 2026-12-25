@@ -4,9 +4,9 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_history, agent_resources, agent_shared, guide_sources
-from studio import org_episodes, org_personality, org_semantic, org_store, pg_workspace
+from studio import org_episodes, org_semantic, org_store, pg_workspace
 from tests import test_org_public_semantic as public
-from tests import seeded_roster
+from tests import seeded_roster, historical_workspace_fixture as hosted
 
 
 class Encoder(public.Encoder):
@@ -44,9 +44,7 @@ class VectorSources(TestCase):
         with path.org_database(write=True) as db:
             for member, marker in (("auxpow", "weakhit"), ("rpc", "stronghit")):
                 db.execute("UPDATE org_members SET interests=? WHERE id=?", (marker, member))
-                org_personality.apply(db, org_store.member(db, member), self.turn(db, member), 2, dict(
-                    action="add", id=0, kind="habit", text=marker + " habit", perspective=marker + " outlook",
-                    why="A recent test"))
+                hosted.seed_trait(db,member,self.turn(db,member),2,marker+" habit","A recent test",marker+" outlook")
             message = "The stronghit spindle arrived at noon."
             org_store.event(db, 3, "owner", "message", "An inquiry", message, peer="rpc")
         self.index.update(path, limit=500)
@@ -60,7 +58,7 @@ class VectorSources(TestCase):
             self.assertEqual(hit["id"], "auxpow")
             # Preserve exact vector source scope on the retained rows, without
             # reconstructing an actor's now-local cognitive context centrally.
-            trait, = org_personality.active(db, "auxpow")
+            trait, = db.execute("SELECT id FROM org_traits WHERE member_id=? AND ended_by IS NULL",("auxpow",)).fetchall()
             traits = org_semantic.matches(db, "trait", """SELECT t.id,v.part,v.vector AS link FROM org_traits t
                 JOIN org_vectors v ON v.family='trait' AND v.ref=t.id AND v.model=?
                 WHERE t.member_id=? AND t.ended_by IS NULL""", ("auxpow",), vector, 8)
@@ -77,9 +75,13 @@ class VectorSources(TestCase):
             self.assertFalse(org_episodes.statements(db, public.QUERY, 4, self.index, vector, member="auxpow"))
         with path.org_database(write=True) as db:
             org_store.retire(db, 5, org_store.member(db, "rpc"), "Role ended", False)
-            org_personality.apply(db, org_store.member(db, "auxpow"), self.turn(db, "auxpow"), 5, dict(
-                action="drop", id=trait["id"], kind="habit", text="", why="No longer needed", perspective=""))
+            ended=self.turn(db,"auxpow")
+            db.execute("""UPDATE org_traits SET ended_by=?,ended_at=5,ending_reason='No longer needed'
+                          WHERE id=? AND member_id='auxpow' AND ended_by IS NULL""",(ended,trait["id"]))
         with cold.org_database() as db:
+            self.assertEqual(tuple(db.execute("SELECT text,ended_by FROM org_traits WHERE id=?",(trait["id"],)).fetchone()),
+                             ("weakhit habit",ended))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_traits WHERE member_id='rpc'").fetchone()[0],1)
             self.assertFalse(org_semantic.people(db, public.QUERY, vector, visible=["rpc"]))
         with self.f.pool.connection() as pg:
             self.assertFalse(pg.execute("""SELECT 1 FROM studio_vectors WHERE family='episode'

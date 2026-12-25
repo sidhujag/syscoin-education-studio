@@ -1,9 +1,10 @@
 """Signed inventory reuses only the current reporting path within one read."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from copy import deepcopy
 import json
 import os
+import sqlite3
 from threading import Event, get_ident
 from time import monotonic, sleep
 from unittest import TestCase, skipUnless
@@ -60,11 +61,11 @@ class InventorySnapshot:
         self.assertEqual(len(items),16)
         return items
 
-    def approve(self, item, key):
+    def approve(self, item, key, actor=None):
         f = self.f
         with f.w.db() as db:
             board = cloud_learning.view(db,f.w.now,deployment=f.deployment)
-        return f.approve(payload(operation=item["action"],actor=f.actor,team=False,managed=True,target=item["target"],
+        return f.approve(payload(operation=item["action"],actor=actor or f.actor,team=False,managed=True,target=item["target"],
             scope=board["scope"],max_micros=80,limit_micros=120,expires_at=f.w.now+3600,request_id=key))
 
     def read(self, targets, *, selected=None, expected_paths=1, signed=True):
@@ -146,6 +147,57 @@ class InventorySnapshot:
         self.read([])
         f.transport.assert_not_called()
 
+
+
+    def test_owner_permissions_reuse_current_paths_with_exact_legacy_parity(self):
+        f = self.f
+        self.deep_roster()
+        items = self.configure()
+        receipts = [self.approve(item,f"owner-path-{i}") for i,item in enumerate(items[:-1])]
+        other = f.w.members[1]
+        separate = self.approve(items[0],"owner-other",actor=other)["id"]
+
+        def check(*, paths, expected):
+            with f.w.db() as db:
+                self.assertTrue(db.in_transaction)
+                before = db.total_changes
+                schema = db.execute("PRAGMA schema_version").fetchone()[0]
+                db.execute("PRAGMA query_only=ON")
+                # Exact old per-grant path validation remains the fallback
+                # outside a transaction, on the very same serialized image.
+                with closing(sqlite3.connect(":memory:")) as restored:
+                    restored.deserialize(db.serialize())
+                    restored.row_factory = sqlite3.Row
+                    restored.execute("PRAGMA query_only=ON")
+                    self.assertFalse(restored.in_transaction)
+                    old = org_grants.view(restored,f.w.now)
+                with patch.object(org_grants,"_path",wraps=org_grants._path) as lookup:
+                    new = org_grants.view(db,f.w.now)
+                self.assertEqual(new,old)
+                self.assertEqual(lookup.call_count,paths)
+                self.assertEqual(db.total_changes,before)
+                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+                actual={r["id"]:r["status"] for r in new}
+                for key,status in expected.items():
+                    self.assertEqual(actual[key],status)
+
+        check(paths=2,expected={r["id"]:"active" for r in receipts}|{separate:"active"})
+        f.approve(dict(receipts[0],action="revoke",request_id="owner-path-revoke"))
+        check(paths=2,expected={receipts[0]["id"]:"revoked",receipts[1]["id"]:"active",separate:"active"})
+        self.move("Engineering lead","owner-path-move")
+        check(paths=2,expected={receipts[1]["id"]:"paused",separate:"active"})
+
+        with f.w.db(write=True) as db:
+            # Legacy/corrupt retained metadata is never a current path or
+            # target. These synthetic rows exercise old find's fail-closed
+            # guards, without weakening any signed admission.
+            db.execute("UPDATE org_grants SET action='unsupported' WHERE id=?",(receipts[2]["id"],))
+            db.execute("UPDATE org_grants SET target=? WHERE id=?",(b"legacy-target",receipts[3]["id"]))
+            db.execute("UPDATE org_members SET parent_id=? WHERE id=?",(other,f.actor))
+            db.execute("DROP INDEX org_active_role")
+        check(paths=2,expected={r["id"]:"paused" for r in receipts[1:]}|
+              {receipts[0]["id"]:"revoked",separate:"active"})
+        f.transport.assert_not_called()
 
     def test_signed_inventory_and_owner_revocation_share_one_snapshot(self):
         f = self.f

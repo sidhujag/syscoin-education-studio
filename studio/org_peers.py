@@ -61,7 +61,7 @@ def _current(db, actor, now):
 
 class Board:
     """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
-    def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None):
+    def __init__(self, scope, *, opportunities=None, opportunity=None, references=False, reference=None, author=None):
         self.scope = scope
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
         self.feedback, self._validations = {}, {}
@@ -74,9 +74,11 @@ class Board:
         # parents and all evidence, including negative or withdrawn checks.
         params = dict(goal=scope.goal)
         branch = ""
+        if opportunity is not None:
+            opportunities = [_id(opportunity)]
+        elif opportunities is not None and not scope.owner:
+            raise ValueError("Only owner summaries can select task branches.")
         if opportunities is not None:
-            if not scope.owner:
-                raise ValueError("Only owner summaries can select task branches.")
             params["roots"] = store.compact(opportunities)
             branch = """AND e.id IN (
                 WITH roots(id) AS (SELECT value FROM json_each(:roots)), outputs(id) AS (
@@ -607,7 +609,7 @@ def exchange(db, now, row, request, state, *, signed=None):
         _only(data,("action","grant","target"),("before",))
         if data["grant"]!=scope.grant:
             raise store.Conflict("Check the current seat before reading.")
-        return org_peer_tasks.history(Board(scope),data["target"],data.get("before",0))
+        return org_peer_tasks.history(Board(scope,opportunity=_id(data["target"])),data["target"],data.get("before",0))
     if action in ("review_source","review_tool"):
         if data.get("grant")!=scope.grant or not signed or signed["data"]!=request:
             raise store.Conflict("Refresh your signed review request.")

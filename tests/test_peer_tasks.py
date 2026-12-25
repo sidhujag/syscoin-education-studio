@@ -1,8 +1,11 @@
 """Signed choices against a disposable founder, two teams and the real board."""
+import os
+from contextlib import contextmanager
 from itertools import count
-from unittest import TestCase
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
 
-from studio import agent_arrival, agent_wasm, org_peer_access, org_peer_tasks, org_peers, org_roster, org_worklog
+from studio import agent_arrival, agent_wasm, org_peer_access, org_peer_tasks, org_peers, org_roster, org_store as store, org_worklog
 from studio.agent import Agent
 from studio.agent_peers import Client
 from studio.agent_store import encode
@@ -54,6 +57,78 @@ class Tasks(TestCase):
     def worker(self, client):
         actor = client.sync()["actor"]
         return next(c for c in self.view(client)["commitments"] if c["member"]==actor)
+
+    def test_exact_signed_task_history_ignores_unrelated_goal_archive(self):
+        self.act(self.ada,"offer",self.dan)
+        self.act(self.dan,"accept")
+        for i in range(18):
+            self.act(self.dan,"update",body=f"Build progress {i}.")
+        self.act(self.dan,"submit",body="Build passed.")
+        self.act(self.cam,"approve",self.dan)
+        target = self.key
+        clients = (self.aster,self.ada,self.bob,self.cam,self.dan)
+        grants = [c.sync()["grant"] for c in clients]
+        def snapshot(client,grant,before=0):
+            try:
+                return (True,client.task_history(target,grant=grant,before=before))
+            except ValueError as exc:
+                return (False,str(exc))
+        first = snapshot(self.dan,grants[-1])[1]
+        self.assertEqual(len(first["events"]),16)
+        cursor = first["before"]
+        self.assertGreater(cursor,0)
+        self.assertEqual(len(snapshot(self.dan,grants[-1],cursor)[1]["events"]),6)
+
+        def measured(before):
+            work = []
+            database = store.database
+            @contextmanager
+            def count_work(path,write=False):
+                with database(path,write=write) as db:
+                    db.set_progress_handler(lambda:work.append(1) or 0,100)
+                    try:
+                        yield db
+                    finally:
+                        db.set_progress_handler(None,0)
+            with patch.object(store,"database",count_work):
+                page = snapshot(self.dan,grants[-1],before)
+            return page,len(work)
+        small = [measured(0),measured(cursor)]
+        snapshots = [(snapshot(client,grant),snapshot(client,grant,cursor)) for client,grant in zip(clients,grants)]
+        # Genuine neighboring public task and closed update receipt, then a
+        # large retained same-goal archive using the exact existing schemas.
+        archive = self.post(self.ada,need())
+        self.key = archive
+        self.act(self.dan,"volunteer")
+        update = self.act(self.dan,"update",body="Prior work.")
+        self.ada.close(archive,grant=self.ada.sync()["grant"],operation="archive")
+        self.key = target
+        with self.p.db() as db:
+            entry_columns = ("goal","actor","seat","name","created","kind","target","audience","circle","details","state","reason","changed")
+            event_columns = ("actor","seat","name","at","step","member","recipient","body","through","output","submission","reservation")
+            entry = tuple(db.execute("SELECT "+",".join(entry_columns)+" FROM org_peer_entries WHERE id=?",(archive,)).fetchone())
+            row = tuple(db.execute("SELECT "+",".join(event_columns)+" FROM org_peer_task_events WHERE id=?",(update["id"],)).fetchone())
+            base = db.execute("SELECT max(id) FROM org_peer_entries").fetchone()[0]
+            event_base = db.execute("SELECT max(id) FROM org_peer_task_events").fetchone()[0]
+            ids = list(range(base+1,base+12001))
+            db.executemany("INSERT INTO org_peer_entries(id,"+",".join(entry_columns)+") VALUES("+",".join("?" for _ in range(14))+")",
+                           ((key,*entry) for key in ids))
+            db.executemany("INSERT INTO org_peer_task_events(id,target,"+",".join(event_columns)+") VALUES("+",".join("?" for _ in range(14))+")",
+                           ((event_base+i+1,key,*row) for i,key in enumerate(ids)))
+        for before,(prior,work) in zip((0,cursor),small):
+            page,ticks = measured(before)
+            self.assertEqual(page,prior)
+            self.assertLessEqual(ticks,work+40)
+        self.assertEqual([(snapshot(client,grant),snapshot(client,grant,cursor)) for client,grant in zip(clients,grants)],snapshots)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_exact_signed_task_history_ignores_unrelated_goal_archive_postgres(self):
+        from studio import pg_workspace
+        from tests.pg_fixture import pg_pool
+        pool = self.enterContext(pg_pool())
+        with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
+            self.p.path = self.p.service.swarm.db_path = pg_workspace.Workspace(pool,None)
+        self.test_exact_signed_task_history_ignores_unrelated_goal_archive()
 
     def test_unattributed_cross_team_reports_are_not_claimed_as_one_operator(self):
         ref=self.post(self.dan,recipe(self.key))

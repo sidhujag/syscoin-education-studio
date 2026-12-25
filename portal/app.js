@@ -328,6 +328,7 @@ const inbox=inboxPanel({api,name:memberName,unread:rail.unread,owner:()=>owner()
   }
 });
 const learning=learningPanel({api,expires,members:()=>roster,owner:()=>owner()&&!retired,
+  reviewSharing:()=>hosting.reviewGoal(),sharingAvailable:()=>hosting.goalAvailable(),
   ask(actor,question){
     if(!roster.has(actor)||busy||retired||!owner())return;
     inspect(actor);

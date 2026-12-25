@@ -25867,3 +25867,31 @@ test("Shared download · coarse paired tile controls stay hittable at 320",async
  assert.equal(count(),1);assert.ok(posts.every(r=>r.op==="media"));
  assert.ok(await p.locator("#side-shared").evaluate(el=>el.scrollWidth<=el.clientWidth));
 });
+
+for(const width of [320,1180])test("Paused shared service permission · in-context goal review is reachable at "+width,async t=>{
+ const {p,handlers,config,posts,reads,inspect}=await learningPage(t,width,"settings");
+ await inspect("New permission");const draft=p.locator('#service-permission [name="evidence"]');await draft.fill("Keep this permission evidence draft");
+ const shared=config.shared_work;shared.enabled=false;
+ hostingFixture(handlers);
+ handlers.assembly=()=>({...activeAssembly,independent:true,founder_pending:false,placed:3,invite:true,
+   access:{...accessView,explicit:true,enabled:false,goal:"Review the release."}});
+ await p.clock.runFor(5100);const notice=p.locator("#permissions .sharing-needed");
+ await notice.getByText(/Open shared work, then refresh/).waitFor();
+ await notice.scrollIntoViewIfNeeded();
+ const geometry=await p.evaluate(()=>{
+  const notice=document.querySelector("#permissions .sharing-needed"),jump=document.getElementById("jump-goal"),r=jump.getBoundingClientRect(),n=notice.getBoundingClientRect();
+  return {noticeTop:n.top,noticeBottom:n.bottom,goalTop:r.top,goalBottom:r.bottom,viewport:innerHeight,goalVisible:!jump.hidden,goalDisabled:jump.disabled};
+ });
+ assert.ok(geometry.noticeTop>=0&&geometry.noticeBottom<=geometry.viewport&&geometry.goalBottom<0,JSON.stringify(geometry));
+ const action=notice.getByRole("button",{name:"Review shared work",exact:true});
+ assert.equal(await action.count(),1,JSON.stringify(geometry));
+ assert.ok(await draft.isDisabled());const readsBefore=reads.filter(r=>r==="learning").length;
+ await action.focus();const same=await action.elementHandle();await p.clock.runFor(5100);
+ assert.ok(await same.evaluate(el=>el.isConnected&&el===document.activeElement));
+ await p.keyboard.press("Enter");await p.waitForSelector("#shared-goal:focus");
+ assert.equal(await p.inputValue("#shared-goal"),"Review the release.");
+ assert.ok(await p.locator("#permissions").evaluate(el=>el.open));
+ await draft.scrollIntoViewIfNeeded();assert.equal(await draft.inputValue(),"Keep this permission evidence draft");
+ assert.ok(await draft.isDisabled());assert.equal(reads.filter(r=>r==="learning").length,readsBefore);
+ assert.deepEqual(posts,[]);
+});

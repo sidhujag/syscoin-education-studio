@@ -728,7 +728,7 @@ function receipt(data,intent){
 
 // One read on expansion. Normal workspace polls only renew the access checks.
 // A missing receipt can be retried explicitly with the original, immutable request.
-function section(box,draw,{api,expires,members,owner,ask}){
+function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingAvailable}){
   const refresh=button("Refresh",()=>read(true),"quiet");
   const retry=button("Retry same request",()=>send(pending));
   const forget=button("Clear retry",()=>{
@@ -827,7 +827,13 @@ function section(box,draw,{api,expires,members,owner,ask}){
     if(needed){
       const form=body.querySelector("#service-permission fieldset");
       needed.hidden=sharing&&!!form;
-      needed.textContent=sharing?"No eligible agents. Refresh to check again.":"Open shared work, then refresh to grant access.";
+      const copy=sharing?"No eligible agents. Refresh to check again.":"Open shared work, then refresh to grant access.";
+      const review=needed.querySelector("button");
+      if(sharing){if(needed.textContent!==copy)needed.textContent=copy;}
+      else{
+        if(!review)needed.replaceChildren(copy+" ",button("Review shared work",reviewSharing));
+        needed.querySelector("button").hidden=!sharingAvailable();
+      }
       if(form&&!sharing)form.disabled=true;
     }
   }

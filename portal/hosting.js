@@ -477,7 +477,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     else if(panel.open)request();
     else panel.open=true;
   }
-  $("jump-goal").onclick=()=>enterSetup("goal");
+  const goalAvailable=()=>visible()&&!panel.hidden&&!$("jump-goal").hidden&&!inFlight&&independent();
+  function reviewGoal(){if(goalAvailable())enterSetup("goal");}
+  $("jump-goal").onclick=reviewGoal;
   $("jump-invite").onclick=()=>enterSetup("invite");
   // The same interaction guard serves CPU controls and invitation handoffs.
   // Invitation focus also yields to wheel intent, including while code is idle.
@@ -636,7 +638,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   pick.onchange=lock;
   refresh.onclick=()=>request();
   return {
-    hasDraft,
+    hasDraft,goalAvailable,reviewGoal,
     hideInvitation(){hideInvitation();clearDraft();cpu.clear();},
     suspend(){
       // Keep only the shared goal in memory across a tab switch. A fresh read

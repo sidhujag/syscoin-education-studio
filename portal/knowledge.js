@@ -104,7 +104,20 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // the previous viewport's visibility with that intermediate geometry.
     if(!sourceFocus||sourceFocus.width===innerWidth&&sourceFocus.height===innerHeight)rememberSourceFocus();
   },{passive:true});
+  function retireHiddenResult(focused){
+    // A compact selected view hides the results pane. Retire only the
+    // exact alternate card, without changing the open reader.
+    if(valid()&&key&&list.contains(focused)&&focused.matches(".kb-card[data-item]")&&
+       focused.dataset.item!==key&&!focused.getClientRects().length&&detail.getClientRects().length)
+      detail.focus({preventScroll:true});
+  }
+  list.addEventListener("focusout",event=>{
+    // Native layout may clear focus before or after delivering resize.
+    // A real move to another current control never follows this fallback.
+    if(event.isTrusted&&!event.relatedTarget&&document.activeElement===document.body)retireHiddenResult(event.target);
+  });
   window.addEventListener("resize",()=>{
+    retireHiddenResult(document.activeElement);
     const previous=sourceFocus,current=sourcePosition();
     if(previous&&current&&previous.link===current.link&&
        (previous.width!==current.width||previous.height!==current.height)&&

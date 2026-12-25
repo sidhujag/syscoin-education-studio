@@ -512,7 +512,8 @@ def collect(db, watched):
                         add(member)
             elif placed.get(actor)==applicant:
                 add(actor)
-    if changes["service_requests"] and org_peer_access.installed(db, "org_peer_service_jobs"):
+    if (changes["service_requests"] and org_peer_access.installed(db, "org_peer_service_jobs")
+            and org_peer_access.installed(db, "org_peer_service_grants")):
         # A service receipt can retain its audit metadata after a role move.
         # Unlike dispatched host content, reading that state only requires
         # the current service category token, not the original seat binding.

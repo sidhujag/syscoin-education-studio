@@ -690,6 +690,80 @@ class SignedServiceUpdates(TestCase):
         self._moved(postgres=True)
 
 
+    def _historical(self, postgres=False):
+        from studio import cloud_services, org_grants, org_requests
+        service = test_peer_services.SignedServices()
+        self.addCleanup(service.doCleanups)
+        service.setUp(postgres=postgres)
+        w, actor = service.w, service.actor
+        # Valid older independent workspace with retained general service
+        # accounting. Only the historical fixture enables the old route to
+        # seed exact reservation receipts; no hosted work or network runs.
+        with w.db(write=True) as db:
+            db.execute("UPDATE org_control SET enabled=1")
+            targets = cloud_services.targets(db,w.now)
+            target, = [t for t in targets if t["action"]=="service_read"]
+            grant = org_grants.manage(db,w.now,dict(action="grant",operation="service_read",target=target["target"],
+                actor=actor,team=False,day_limit=3,expires_at=w.now+3600,max_micros=80,limit_micros=240,
+                evidence="Historical receipt",remedy="Inspect the old attempt",confirm=True),targets)
+            org_requests._install(db)
+            selected, = org_requests.discover(db,actor,w.now,target["target"])
+            for number in range(3):
+                plan,encoded=org_requests.prepare(selected,"check",dict(id=f"fixture-{number}"))
+                self.assertTrue(org_requests.enqueue(db,w.now,store.member(db,actor),selected,plan,encoded,
+                    f"historical:fixture-{number}"))
+            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1")
+
+        def missing(db, table):
+            return not org_peer_access.installed(db,table)
+
+        from studio import org_peer_access
+        with w.db() as db:
+            self.assertTrue(missing(db,"org_peer_service_jobs"))
+            self.assertTrue(missing(db,"org_peer_service_grants"))
+        with patch.object(cloud_updates,"publish") as publish:
+            self.assertTrue(service.tick())
+            self.assertEqual([c.args[2:] for c in publish.call_args_list],[("work",{})])
+            publish.reset_mock()
+            # Empty optional child schema is valid even if an older restored
+            # image has no direct signed grant table. A reader may not install it.
+            with w.db(write=True) as db:
+                db.execute("""CREATE TABLE org_peer_service_jobs(
+                    id INTEGER PRIMARY KEY REFERENCES org_service_requests(id),
+                    grant_id INTEGER NOT NULL REFERENCES org_peer_service_grants(grant_id),
+                    packet TEXT NOT NULL, payload TEXT NOT NULL, plan TEXT NOT NULL)""")
+            publish.assert_not_called()
+            self.assertTrue(service.tick())
+            self.assertEqual([c.args[2:] for c in publish.call_args_list],[("work",{})])
+            publish.reset_mock()
+            # Another legitimate event in the same write must survive even
+            # though the historical service has no independent recipient.
+            report=org_requests.report
+            def settle(db,row,now,*args,**kwargs):
+                report(db,row,now,*args,**kwargs)
+                store.event(db,now,"owner","message","Fixture question","Check the example.",peer=w.members[1],notify=True)
+            with patch.object(org_requests,"report",settle):
+                self.assertTrue(service.tick())
+            self.assertEqual([c.args[2:] for c in publish.call_args_list],[("all",{w.members[1]:"chat"})])
+            publish.reset_mock()
+            self.assertFalse(service.tick())
+            publish.assert_not_called()
+        service.transport.assert_not_called()
+        with w.db() as db:
+            self.assertTrue(missing(db,"org_peer_service_grants"))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_service_jobs").fetchone()[0],0)
+            self.assertEqual([tuple(r) for r in db.execute("SELECT state,response FROM org_service_requests ORDER BY id")],
+                             [("held",None)]*3)
+            self.assertEqual(tuple(org_grants._usage(db,w.now,grant["id"])),(0,0,3))
+
+    def test_legacy_service_terminal_without_direct_grant_table_keeps_other_hints(self):
+        self._historical()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
+    def test_legacy_service_terminal_without_direct_grant_table_keeps_other_hints_postgres(self):
+        self._historical(postgres=True)
+
+
 class PermissionUpdates(TestCase):
     def test_signed_permission_changes_wake_only_current_receiver(self):
         self._permissions(postgres=False)

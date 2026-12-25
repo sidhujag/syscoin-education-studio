@@ -31436,3 +31436,63 @@ for(const width of [320,1180])for(const mode of ["parked","fresh"])test("Indepen
  let prompt;p.once("dialog",async d=>{prompt=d.message();await d.dismiss();});
  await p.locator("#close").press("Enter");assert.equal(prompt,undefined);assert.equal(await p.locator("#detail").evaluate(e=>e.open),false);
 });
+
+for(const width of [320,1180])for(const mode of ["create","add","remove"])test("Whole team selection · inherited recipients and exact retained explicit selections "+mode+" at "+width,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});
+  user.briefing=true;
+  const [coordinator,lead,child]=handlers.snapshot().members;
+  child.rank="manager";
+  const deep={...child,id:"deep",rank:"staff",name:"Dara",manager_id:child.id};
+  handlers.snapshot().members.push(deep);
+  const group={id:4,title:"Release review",revision:1,members:mode==="add"?["coordinator"]:["eng","dev-1","deep"]};
+  handlers.briefing=()=>({threads:[{thread:"group:4",title:group.title,preview:"Planning",created_at:now}],items:[],retired:[]});
+  handlers.conversation=thread=>({thread,group,items:[]});
+  handlers.group=()=>({status:503,error:"Temporarily unavailable"});
+  await open("/#activity");
+  if(mode==="create"){
+    await enterNewChannel(p);await p.fill("#group-name",group.title);
+  }else{
+    await enterHistory(p);await p.locator("#conversations button").first().click();await p.click("#manage-group");
+    if(mode==="remove")await p.click("#group-remove");
+  }
+  const sam=p.getByRole("checkbox",{name:"Sam",exact:true});
+  const whole=p.getByRole("checkbox",{name:"Include Sam’s team",exact:true});
+  const alex=p.getByRole("checkbox",{name:"Alex Reed",exact:true});
+  const alexTeam=p.getByRole("checkbox",{name:"Include Alex Reed’s team",exact:true});
+  const dara=p.getByRole("checkbox",{name:"Dara",exact:true});
+  const total=()=>p.textContent("#group-total");
+  await dara.focus();await p.keyboard.press("Space");assert.ok(await dara.isChecked());
+  await whole.focus();await p.keyboard.press("Space");
+  assert.equal(await total(),"3 people");
+  for(const input of [alex,alexTeam,dara]){
+    assert.ok(await input.isChecked()&&await input.isDisabled());
+    const description=await input.getAttribute("aria-describedby");
+    assert.equal(await p.locator("#"+description).textContent(),"Selected by Whole team");
+    assert.match(await input.ariaSnapshot(),/checked.*disabled|disabled.*checked/);
+  }
+  assert.ok(await whole.evaluate(el=>document.activeElement===el));
+  await p.fill("#group-find","Dara");
+  assert.ok(await dara.isChecked()&&await dara.isDisabled());assert.equal(await total(),"3 people");
+  await p.fill("#group-find","");
+  await whole.focus();await p.keyboard.press("Space");
+  assert.ok(await dara.isChecked()&&!await dara.isDisabled());
+  assert.ok(!await alex.isChecked()&&!await alex.isDisabled());
+  assert.equal(await total(),"2 people"); // Sam and independently picked Dara.
+  await alexTeam.focus();await p.keyboard.press("Space");
+  await whole.focus();await p.keyboard.press("Space");
+  assert.ok(await alexTeam.isChecked()&&await alexTeam.isDisabled());
+  await p.keyboard.press("Space");
+  assert.ok(await alexTeam.isChecked()&&!await alexTeam.isDisabled());
+  assert.ok(await dara.isChecked()&&await dara.isDisabled());
+  await p.keyboard.press("Space"); // Re-enable Sam's whole team; nested explicit choice survives.
+  assert.equal(await total(),"3 people");
+  assert.deepEqual(posts,[]);
+  await p.locator("#group-save").focus();await p.keyboard.press("Enter");
+  await p.waitForSelector("#group-notice:has-text('Temporarily unavailable')");
+  assert.equal(posts.length,1);
+  const expected={action:mode+"_group",members:["deep","eng","dev-1"],teams:["dev-1","eng"],
+    ...(mode==="create"?{title:group.title}:{group_id:4,revision:1}),version:7,request_id:posts[0].body.request_id};
+  assert.deepEqual(posts[0],{op:"group",body:expected});
+  assert.ok(await dara.isChecked()&&await dara.isDisabled()&&await alexTeam.isDisabled());
+  await p.click("#group-close");
+});

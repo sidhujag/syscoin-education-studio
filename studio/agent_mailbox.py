@@ -40,7 +40,8 @@ def _install(db):
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), policy TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_receipts(
         operation TEXT PRIMARY KEY, binding TEXT NOT NULL, mailbox TEXT NOT NULL,
-        created INTEGER NOT NULL, state TEXT NOT NULL, remote TEXT)""")
+        created INTEGER NOT NULL, state TEXT NOT NULL, remote TEXT,
+        inbox_scope TEXT NOT NULL DEFAULT '')""")
     db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_optouts(digest TEXT PRIMARY KEY)""")
     db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_poll(
         mailbox TEXT PRIMARY KEY, cursor INTEGER NOT NULL,
@@ -86,6 +87,30 @@ def permission_retired(db,permission):
 
 def _mailbox(p):
     return store.digest([p["inbox"],p["address"]])
+
+
+def _receipt_scope(db,p):
+    """Stable native inbox identity, separate from address-scoped private content.
+
+    The provider's message endpoint is keyed by inbox ID, not its display
+    email. Backfill only the exact known mailbox; older unidentified rows
+    remain conservative holds until a verified original inbox is established.
+    """
+    if not any(c[1]=="inbox_scope" for c in db.execute("PRAGMA table_info(personal_mail_receipts)")):
+        db.execute("ALTER TABLE personal_mail_receipts ADD COLUMN inbox_scope TEXT NOT NULL DEFAULT ''")
+    db.execute("CREATE INDEX IF NOT EXISTS personal_mail_receipt_native ON personal_mail_receipts(inbox_scope,remote)")
+    scope=store.digest([_PROVIDER,p["inbox"]])
+    db.execute("UPDATE personal_mail_receipts SET inbox_scope=? WHERE mailbox=? AND inbox_scope=''",
+               (scope,_mailbox(p)))
+    return scope
+
+
+def _reused_receipt(db,scope,remote,request):
+    # Unmapped older receipts cannot be presumed to belong to a distinct
+    # inbox. A confirmed mapping allows identical provider-local IDs only in
+    # genuinely separate, positively identified native inboxes.
+    return db.execute("""SELECT 1 FROM personal_mail_receipts
+        WHERE inbox_scope IN (?, '') AND remote=? AND operation!=?""",(scope,remote,request)).fetchone()
 
 
 def _observe_sent(db,p,key,remote,to,subject,text,at):
@@ -294,11 +319,14 @@ def configure(agent,label,*,inbox,key_id=None,address,value,purpose,recipients=(
         p.update(generation=agent_cloud.connection_generation(db,label,_PROVIDER),permission=token_hex(32))
         if old:
             before=json.loads(old[0])
+            # Capture the old verified address binding before replacing it.
+            _receipt_scope(db,before)
             if before["label"]!=label:
                 db.execute("DELETE FROM personal_connections WHERE label=? AND provider=?",
                            (before["label"],_PROVIDER))
                 agent_cloud.connection_generation(db,before["label"],_PROVIDER,renew=True)
         db.execute("INSERT OR REPLACE INTO personal_mailbox VALUES(1,?)",(store.encode(p),))
+        _receipt_scope(db,p)
         at=agent_local.now()
         db.execute("INSERT OR IGNORE INTO personal_mail_poll VALUES(?,?,?,0)",
                    (store.digest([inbox,address]),at,at))
@@ -485,6 +513,7 @@ class Tools:
                                     (org_outbound._hash(p["inbox"],to),)).fetchone())
         with self.agent.store(write=True) as db:
             authorized(db)
+            scope=_receipt_scope(db,p)
             old=db.execute("SELECT binding,state,remote FROM personal_mail_receipts WHERE operation=?",(request,)).fetchone()
             if old:
                 _require(old["binding"]==binding)
@@ -493,15 +522,17 @@ class Tools:
             # atomically moving this exact reservation to unknown. Retire
             # only stale reservations; a late claimant now fails that CAS.
             db.execute("""UPDATE personal_mail_receipts SET state='refused'
-                WHERE mailbox=? AND state='reserved' AND created<=?""",(mailbox,now-_CLAIM_AGE))
+                WHERE inbox_scope IN (?, '') AND state='reserved' AND created<=?""",(scope,now-_CLAIM_AGE))
             # Count all dispatch claims, including ambiguous receipts and
-            # previous policy generations. Never race an unresolved send.
-            _require(not db.execute("SELECT 1 FROM personal_mail_receipts WHERE mailbox=? AND state IN ('reserved','unknown')",
-                                    (mailbox,)).fetchone())
-            used=db.execute("SELECT count(*) FROM personal_mail_receipts WHERE mailbox=? AND created>=? AND state!='refused'",
-                            (mailbox,now-86400)).fetchone()[0]
+            # previous policy/address generations of the same native inbox.
+            # Never assume an older unidentified inbox is a separate one.
+            _require(not db.execute("""SELECT 1 FROM personal_mail_receipts
+                WHERE inbox_scope IN (?, '') AND state IN ('reserved','unknown')""",(scope,)).fetchone())
+            used=db.execute("""SELECT count(*) FROM personal_mail_receipts
+                WHERE inbox_scope IN (?, '') AND created>=? AND state!='refused'""",(scope,now-86400)).fetchone()[0]
             _require(used<p["daily"])
-            db.execute("INSERT INTO personal_mail_receipts VALUES(?,?,?,?,'reserved',NULL)",(request,binding,mailbox,now))
+            db.execute("""INSERT INTO personal_mail_receipts(operation,binding,mailbox,created,state,remote,inbox_scope)
+                VALUES(?,?,?,?,'reserved',NULL,?)""",(request,binding,mailbox,now,scope))
         def dispatch():
             with self.agent.store(write=True) as db:
                 authorized(db)
@@ -521,8 +552,7 @@ class Tools:
             # A native message ID identifies one outgoing operation. The
             # provider may have replayed a receipt from an earlier send; that
             # cannot settle this dispatch or release its unresolved hold.
-            if state=="accepted" and db.execute("""SELECT 1 FROM personal_mail_receipts
-                    WHERE mailbox=? AND remote=? AND operation!=?""",(mailbox,remote,request)).fetchone():
+            if state=="accepted" and _reused_receipt(db,scope,remote,request):
                 state,remote="unknown",None
             # A transport exception before the durable dispatch callback
             # proves no POST. After that callback, only an explicit provider
@@ -617,21 +647,27 @@ class Tools:
         p,key,epoch=self._start(purpose)
         mailbox=store.digest([p["inbox"],p["address"]])
         candidate=org_mail._id(candidate)
-        with self.agent.store() as db:
+        with self.agent.store(write=True) as db:
+            self._guard(db,p,key,epoch)
+            scope=_receipt_scope(db,p)
             row=db.execute("SELECT * FROM personal_mail_receipts WHERE operation=?",(request,)).fetchone()
-            _require(row and row["binding"]==binding and row["mailbox"]==mailbox)
+            _require(row and row["binding"]==binding and row["inbox_scope"] in (scope,""))
             original=dict(row)
             if row["state"]=="accepted":
                 _require(row["remote"]==candidate)
-                return dict(state="accepted",remote=candidate)
-            _require(row["state"] in ("reserved","unknown"))
+                if row["inbox_scope"]==scope:
+                    return dict(state="accepted",remote=candidate)
+                # An older accepted receipt with unknown scope can be bound
+                # only by checking the exact original native record below.
+            else:
+                _require(row["state"] in ("reserved","unknown"))
         # A positive provider receipt can prove a matching send. A missing
         # candidate is never permission to retry. No recipient/body is logged.
         data=org_mail._request(org_mail.HOST,key,"/v0/inboxes/"+quote(p["inbox"],safe="")+
                                "/messages/"+quote(candidate,safe=""))
         _require(data.get("inbox_id")==p["inbox"] and data.get("message_id")==candidate
                  and "sent" in data.get("labels",[]) and not data.get("cc") and not data.get("bcc")
-                 and org_outbound._mailbox(data.get("from"))==p["address"]
+                 and store.digest([p["inbox"],org_outbound._mailbox(data.get("from"))])==original["mailbox"]
                  and org_outbound._one(data.get("to"),to)
                  and (org_outbound._hash(p["inbox"],org_mail._id(data.get("thread_id")))==reply_plan[1]
                       if reply_plan else data.get("subject")==subject)
@@ -639,12 +675,18 @@ class Tools:
                  and original["created"]<=org_mail._at(data.get("timestamp"))<=agent_local.now())
         with self.agent.store(write=True) as db:
             self._guard(db,p,key,epoch)
-            _require(not db.execute("SELECT 1 FROM personal_mail_receipts WHERE remote=? AND mailbox=? AND operation!=?",
-                                    (candidate,mailbox,request)).fetchone())
-            _require(db.execute("""UPDATE personal_mail_receipts SET state='accepted',remote=?
-                WHERE operation=? AND binding=? AND mailbox=? AND state IN ('reserved','unknown')""",
-                (candidate,request,binding,mailbox)).rowcount==1)
-            _observe_sent(db,p,key,candidate,to,subject,text,org_mail._at(data["timestamp"]))
+            if original["state"]=="accepted":
+                _require(db.execute("""UPDATE personal_mail_receipts SET inbox_scope=?
+                    WHERE operation=? AND binding=? AND mailbox=? AND state='accepted' AND remote=?
+                    AND inbox_scope=''""",(scope,request,binding,original["mailbox"],candidate)).rowcount==1)
+            else:
+                _require(not _reused_receipt(db,scope,candidate,request))
+                _require(db.execute("""UPDATE personal_mail_receipts SET state='accepted',remote=?,inbox_scope=?
+                    WHERE operation=? AND binding=? AND mailbox=? AND inbox_scope IN (?, '')
+                    AND state IN ('reserved','unknown')""",
+                    (candidate,scope,request,binding,original["mailbox"],scope)).rowcount==1)
+                if original["mailbox"]==mailbox:
+                    _observe_sent(db,p,key,candidate,to,subject,text,org_mail._at(data["timestamp"]))
         return dict(state="accepted",remote=candidate)
 
     def stop(self):
@@ -652,6 +694,7 @@ class Tools:
         agent_cloud._sealed(self.agent)
         with self.agent.store(write=True) as db:
             p=_policy(db)
+            _receipt_scope(db,p)
             db.execute("DELETE FROM personal_connections WHERE label=? AND provider=?",(p["label"],_PROVIDER))
             agent_cloud.connection_generation(db,p["label"],_PROVIDER,renew=True)
             db.execute("DELETE FROM personal_mailbox")

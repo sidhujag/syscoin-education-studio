@@ -55,8 +55,8 @@ function browser({root,api,name,openChat,current,changed}){
     el.focus({preventScroll:true});
     if(document.activeElement!==el)return;
     if(!reading.fullyVisible){
-      // A still-current source can be offscreen while the reader looks at
-      // other evidence. Let native visual anchoring follow that content.
+      // An unchanged detail control can be offscreen while the reader
+      // looks at evidence. Preserve that reading position, not auto-reveal.
       if(!keepAnchor)scroller.scrollTop=reading.scroll;
       return;
     }
@@ -68,7 +68,7 @@ function browser({root,api,name,openChat,current,changed}){
     }
   }
   // A visual reading position can differ from keyboard focus. Keep an exact
-  // current article, not a raw scroll offset, when an offscreen source survives.
+  // current article, not a raw scroll offset, when offscreen detail focus survives.
   function outputAnchor(){
     const rows=[...root.querySelectorAll(".task-update")].filter(row=>outputKeys.has(row));
     const b=readingBounds();
@@ -81,17 +81,21 @@ function browser({root,api,name,openChat,current,changed}){
     }
   }
   function restoreOutputAnchor(box,at){
-    if(!at)return;
+    if(!at)return false;
     const rows=[...box.querySelectorAll(".task-update")].filter(row=>outputKeys.get(row)===at.key);
     if(rows.length===1){
       const delta=offset(rows[0])-at.y;
       if(Math.abs(delta)>1)scroller.scrollTop+=delta;
+      return true;
     }
+    return false;
   }
   function anchor(el){
     const action=el.dataset.workControl,at={key:el.dataset.key,source:el.dataset.source,action,y:offset(el)};
-    if(action?.startsWith("detail:"))at.reading=readingFocus(el);
-    if(at.reading?.offscreen&&action?.startsWith("detail:source:"))at.article=outputAnchor();
+    const detailControl=action?.startsWith("detail:")||
+      (page?.item&&!signature.startsWith("error:")&&(action==="refresh"||action==="back"||/^(links|outputs|events):(older|newer):/.test(action||"")));
+    if(detailControl)at.reading=readingFocus(el);
+    if(at.reading?.offscreen)at.article=outputAnchor();
     return at;
   }
   function action(caption,run,key,cls){
@@ -102,8 +106,8 @@ function browser({root,api,name,openChat,current,changed}){
     return r.height>0&&r.top>=Math.max(0,area.top)&&r.bottom<=Math.min(innerHeight,area.bottom);
   }
   function focusControl(el,reveal){
-    el.focus({preventScroll:true});
-    if(reveal)el.scrollIntoView({block:"nearest",behavior:"instant"});
+    if(reveal)focusReading(el,{fullyVisible:true});
+    else el.focus({preventScroll:true});
   }
   function position(box,at,focusPage,reveal=true){
     if(!root.getClientRects().length)return;
@@ -112,9 +116,10 @@ function browser({root,api,name,openChat,current,changed}){
     if(row){
       if(at.reading&&reveal){
         if(at.reading.fullyVisible)scroller.scrollTop+=offset(row)-at.y;
-        const keepAnchor=at.reading.offscreen&&at.action?.startsWith("detail:source:");
+        const keepAnchor=at.reading.offscreen&&!!at.article;
         focusReading(row,at.reading,keepAnchor);
-        if(keepAnchor&&document.activeElement===row)restoreOutputAnchor(box,at.article);
+        if(keepAnchor&&document.activeElement===row&&!restoreOutputAnchor(box,at.article))
+          scroller.scrollTop=at.reading.scroll;
         return;
       }
       if(reveal)scroller.scrollTop+=offset(row)-at.y;

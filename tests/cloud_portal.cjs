@@ -17360,6 +17360,37 @@ for(const width of [320,1180])test("Work passive · visual anchor · offscreen e
   assert.ok(after.focus&&after.sourceBottom<0&&after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
 });
 
+for(const width of [320,568,1180])for(const mode of ["title","Refresh"])test("Work passive · visual anchor · keyboard "+mode+" and genuine wheel at "+width,async t=>{
+  const {p,root,outputs,posts,reads}=await passiveCurrentWorklog(t,width,{evidence:true,extras:8,height:460});
+  const selector=mode==="title"?".task-title":".task-refresh",title=root.locator(selector),marker=root.locator("article.task-update").filter({hasText:"Extra evidence 4"}).locator("strong");
+  if(mode==="Refresh")await title.focus();assert.ok(await title.evaluate(el=>el===document.activeElement));
+  const motion=await marker.evaluate(el=>({y:scrollY,delta:Math.round(el.getBoundingClientRect().top-160)}));
+  await p.evaluate(()=>{window.workWheel=null;window.addEventListener("wheel",e=>window.workWheel={trusted:e.isTrusted,delta:e.deltaY},{once:true,capture:true,passive:true});});
+  await p.mouse.move(width/2,200);await p.mouse.wheel(0,motion.delta);
+  await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,motion.y+motion.delta);
+  assert.deepEqual(await p.evaluate(()=>workWheel),{trusted:true,delta:motion.delta});
+  const before=await marker.evaluate((el,selector)=>{const r=el.getBoundingClientRect(),a=document.activeElement.getBoundingClientRect(),x=r.left+Math.min(r.width/2,20),y=r.top+r.height/2;return {scroll:scrollY,top:r.top,bottom:r.bottom,focus:document.activeElement.matches(selector),titleBottom:a.bottom,x,y,hit:el.contains(document.elementFromPoint(x,y))};},selector);
+  assert.ok(before.focus&&before.titleBottom<0&&before.top>=0&&before.bottom<=460&&before.hit,JSON.stringify(before));
+  const readCount=reads.filter(op=>op==="worklog").length;
+  outputs.unshift({id:99,title:"New ordinary receipt",name:"Sam",version:1,body:"Additional reading material ".repeat(40),checks:0,uses:0});
+  await currentWorklogTick(p);await root.getByText("New ordinary receipt",{exact:true}).waitFor({state:"attached"});
+  const after=await marker.evaluate((el,{prior,selector})=>{const r=el.getBoundingClientRect(),a=document.activeElement.getBoundingClientRect();return {scroll:scrollY,top:r.top,bottom:r.bottom,focus:document.activeElement.matches(selector),titleBottom:a.bottom,hit:el.contains(document.elementFromPoint(prior.x,prior.y))};},{prior:before,selector});
+  assert.equal(reads.filter(op=>op==="worklog").length,readCount+1);assert.deepEqual(posts,[]);
+  assert.ok(after.focus&&after.titleBottom<0&&after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+});
+for(const width of [320,568,1180])test("Work passive · visible source failure and recovery carries owned Retry geometry at "+width,async t=>{
+  const {p,state,root,link,posts,reads}=await passiveCurrentWorklog(t,width,{evidence:true,extras:8,height:460});
+  await link.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const geom=el=>el.evaluate(n=>{const r=n.getBoundingClientRect();return {focus:n===document.activeElement,top:r.top,bottom:r.bottom,y:scrollY,h:innerHeight};});
+  const before=await geom(link);assert.ok(before.focus&&before.top>=0&&before.bottom<=before.h,JSON.stringify(before));
+  const readCount=reads.filter(op=>op==="worklog").length;
+  state.failure=true;await currentWorklogTick(p);const retry=root.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+  const failed=await geom(retry);assert.ok(failed.focus&&failed.top>=-1&&failed.bottom<=failed.h+1,JSON.stringify({before,failed}));
+  state.failure=false;await currentWorklogTick(p);await link.waitFor({state:"attached"});
+  const after=await geom(root.locator(".task-refresh"));
+  assert.equal(reads.filter(op=>op==="worklog").length,readCount+2);assert.deepEqual(posts,[]);
+  assert.ok(after.focus&&after.top>=0&&after.bottom<=after.h,JSON.stringify({before,failed,after}));
+});
 for(const width of [320,1180])for(const mode of ["updated anchor version","duplicate anchor identity"])test("Work passive · visual anchor · "+mode+" at "+width,async t=>{
   const {p,root,outputs,link,posts,reads}=await passiveCurrentWorklog(t,width,{evidence:true,extras:8,height:460});
   const item=outputs[6];item.body="A long plain reading paragraph with no active controls. ".repeat(160);await currentWorklogTick(p);

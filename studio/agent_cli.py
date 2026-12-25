@@ -239,10 +239,13 @@ def _dispatch(factory, a):
     if command == "consume-observations":
         return agent.consume_observations(a.ids,retain=not a.discard)
     if command == "goal":
-        return {"goal": agent.goal(a.objective, text=_read(a.input) if a.input else a.text,
+        text = _read(a.input) if a.input else a.text
+        examples = json.loads(_read(a.examples)) if a.examples else None
+        if a.examples is not None and examples is None:
+            raise ValueError("Provide two to five different text examples.")
+        return {"goal": agent.goal(a.objective, text=text,
                                    tool=a.tool, args=a.args, memories=a.memory, context=a.context, selection=a.selection,
-                                   examples=json.loads(_read(a.examples)) if a.examples else None,
-                                   local_only=a.local_only, loop=a.loop)}
+                                   examples=examples, local_only=a.local_only, loop=a.loop)}
     if command == "reply-policy":
         return agent.reply_policy(a.goal, recover=a.policy == "once")
     if command == "run":
@@ -259,7 +262,9 @@ def _dispatch(factory, a):
         return agent.synthesize(a.name, json.loads(_read(a.examples)), objective=a.objective,
                                 request_id=a.request_id)
     if command == "author":
-        return agent.author(json.loads(_read(a.proposal)), objective=a.objective, request_id=a.request_id)
+        from .client_json import unique
+        proposal = json.loads(_read(a.proposal), object_pairs_hook=unique)
+        return agent.author(proposal, objective=a.objective, request_id=a.request_id)
     if command == "rollback-tool":
         return {"id": a.id, "active_version": agent.rollback_tool(a.id, a.version, reason=a.reason)}
     if command in ("replan", "provide", "retry"):
@@ -273,6 +278,19 @@ def _dispatch(factory, a):
     if command == "export":
         return agent.export(a.archive)
     return getattr(agent, command)()
+
+
+def _write_json(result, stream):
+    raw = encode(result)
+    encoding = getattr(stream, "encoding", None)
+    if encoding and not raw.isascii():
+        try:
+            raw.encode(encoding)
+        except UnicodeEncodeError:
+            # Preserve the exact JSON value on a restricted text stream.
+            # Decide before writing, never after a committed operation.
+            raw = json.dumps(result, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    print(raw, file=stream)
 
 
 def main(factory, argv):
@@ -291,11 +309,11 @@ def main(factory, argv):
         else:
             result = _dispatch(factory, args)
     except StoreError as exc:
-        print(encode({"state": "error", "reason": str(exc)}), file=sys.stderr)
+        _write_json({"state": "error", "reason": str(exc)}, sys.stderr)
         return 2
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
         reason = str(exc) if type(exc) is ValueError else "Check the file, arguments and current agent state."
-        print(encode({"state": "error", "reason": reason}), file=sys.stderr)
+        _write_json({"state": "error", "reason": reason}, sys.stderr)
         return 2
-    print(encode(result))
+    _write_json(result, sys.stdout)
     return 1 if result.get("state") in ("held", "unknown", "failed", "help", "interrupted") or result.get("ok") is False else 0

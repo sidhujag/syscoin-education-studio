@@ -69,9 +69,11 @@ def historical_agenda(db, actor, now):
 
 
 def schema(manager, reads):
-    from studio import org_affect
+    from studio import client_dialogue
     text = {"type":"string"}
-    spec = _object(title=text, report=text, focus=org_affect.focus_schema(), outlook=text,
+    fields=dict(step=text,inspired_by={"type":"integer"},feeling=_choice(*client_dialogue.MOOD_UPDATES))
+    focus={"anyOf":[text,_object(**fields),_object(**fields,performance=client_dialogue.performance_schema())]}
+    spec = _object(title=text, report=text, focus=focus, outlook=text,
         memory=_perspective_schema(),
         signal=_choice("progress","waiting","blocked","owner"), revisit_minutes=_agenda_schema(),
         messages={"type":"array","items":_object(to=text, subject=text, body=text)},
@@ -239,15 +241,28 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     context["projects"] = projects
     from studio import org_decisions
     org_decisions.attach(db,who,context,spec,now)
-    if manager:
-        org_coordination.attach(db,who,now,context)
+    # Original brief revisions are still used by offline historical
+    # acknowledgements. Use the live source checks, not a hosted prompt.
     if manager and org_coordination.integrated(db):
-        from studio import org_adoption, org_signals
-        common = context.get("studio",{}).get("signals",{}).get("weekly",{}).get("adoption")
-        if common is None:
-            common = org_signals._read(org_adoption.snapshot,db,now)
-        if common:
-            context["shared_outcome"] = common
+        actor=who["id"]
+        head=roster.coordinator(db)
+        if actor==head or org_coordination._heads(db).get(who["sector"])==actor:
+            briefs=[]
+            for project in projects:
+                row=org_coordination.brief(db,project["id"])
+                if not row or (actor!=head and actor!=row["lead_id"]):
+                    continue
+                issue=org_coordination.evidence_issue(db,now,row)
+                if issue=="source":
+                    project.update(body="",last_update="Investigation unavailable. Recheck the source.",blocker="")
+                    for msg in context["messages"]:
+                        if msg.get("project_id")==row["project_id"]:
+                            msg["body"]="Source on hold. Do not use this handoff."
+                if (not issue and row["phase"] not in (*org_coordination.CLOSED,"owner")
+                        and not set(org_coordination.work_refs(row))<=org_coordination.attachment_ids(context)):
+                    issue="deferred"
+                briefs.append(dict(project_id=row["project_id"],revision=row["revision"],issue=issue))
+            context["studio"]=dict(briefs=briefs)
     from studio import org_cases
     org_cases.attach(db, who, now, context)
     text = {"type":"string"}

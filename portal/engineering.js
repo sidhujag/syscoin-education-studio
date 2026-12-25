@@ -3,12 +3,22 @@ import { $, node, text, button, line, labelPair } from "./ui.js";
 export function engineeringPanel({api,access,notice}){
   let board=null,beforeJob=null,opened=null;
   let rows=new Map();
-  const sectionHeading=$("engineering-board").querySelector("h2"),emptyHeading=$("review-empty");
+  const sectionHeading=$("engineering-board").querySelector("h2"),emptyHeading=$("review-empty"),setup=$("setup");
+  const [emptyNote,emptyHelp]=setup.querySelectorAll("p");
   const pagers=[$("older-jobs"),$("latest-jobs")];
   const jobOnPage=id=>board?.jobs.find(j=>j.id===id);
   const sameJob=(a,b)=>a&&b&&["id","case_id","revision","repo","base","registration","head","status","closed"].every(k=>a[k]===b[k]);
   const jobStatus=j=>line(j.repo,j.closed?"closed":j.status.replaceAll("_"," "),j.historical&&j.repo?"previous deployment":"");
   const changed="This job changed. Close it and reopen the latest version.";
+  function emptyState(state){
+    const empty=state==="empty",checking=state==="checking";
+    const title=empty?"Nothing to review yet":checking?"Checking reviews…":"Review unavailable";
+    const note=empty?"Tested changes will appear here.":"Could not check earlier work. Studio will retry automatically.";
+    if(emptyHeading.textContent!==title)emptyHeading.textContent=title;
+    if(emptyNote.textContent!==note)emptyNote.textContent=note;
+    emptyNote.hidden=checking;emptyHelp.hidden=!empty;
+    setup.hidden=false;
+  }
   function reviewHeading(){
     const heading=$("engineering-board").hidden?emptyHeading:sectionHeading;
     heading.tabIndex=-1;
@@ -56,7 +66,7 @@ export function engineeringPanel({api,access,notice}){
   }
   function clearEngineering(){
     closeJob();board=beforeJob=null;rows.clear();$("job-list").replaceChildren();
-    $("engineering-board").hidden=true;
+    $("engineering-board").hidden=setup.hidden=true;
   }
   function currentJob(){
     return opened&&opened.version===board?.version&&sameJob(opened.job,jobOnPage(opened.job.id));
@@ -127,7 +137,11 @@ export function engineeringPanel({api,access,notice}){
   document.addEventListener("focusin",()=>{reader=motion=null;viewport=scrollY;},true);
   window.addEventListener("scroll",confirmMotion,{passive:true});
   function watchReading(){
-    if(!board||!access.visible()||$("job").open)return;
+    if(!access.visible()||$("job").open)return;
+    if(!board){
+      if(setup.hidden&&$("engineering-board").hidden)emptyState("checking");
+      return;
+    }
     // Observe the current position both before the first read and immediately
     // before response rendering; an unchanged poll can't consume ownership.
     confirmMotion();
@@ -142,15 +156,15 @@ export function engineeringPanel({api,access,notice}){
     const sectionFocus=[sectionHeading,emptyHeading,...pagers].includes(active);
     const focused=[...rows.values()].find(row=>row.button===active);
     const focusVisible=(focused||sectionFocus)&&inView(active)&&active!==readerFocus;
-    $("setup").hidden=!!next?.jobs?.length||!!beforeJob;
     if(!next)return;
+    setup.hidden=!!next.jobs.length||!!beforeJob;
+    if(!setup.hidden)emptyState("empty");
     // Keep the archive's unchanged list projection and row identity in place.
     // Detail-only fields are read freshly when a reader opens a row.
     const previous=board?.jobs;
     const redraw=!previous||previous.length!==next.jobs.length||next.jobs.some((job,i)=>
       !sameJob(previous[i],job)||previous[i].title!==job.title||previous[i].historical!==job.historical);
     board=next;$("engineering-board").hidden=!next.jobs.length&&!beforeJob;
-    $("review-empty").hidden=!$("engineering-board").hidden;
     if(redraw){
       const list=$("job-list");
       const updated=new Map(next.jobs.map(job=>{
@@ -271,7 +285,9 @@ export function engineeringPanel({api,access,notice}){
     select(id){beforeJob=id+1;},show(next,focus,readerFocus){
       drawEngineering(next,readerFocus);
       if(focus&&next){const job=jobOnPage(focus);if(job)openJob(job);else notice("The review changed. Check the latest work.");}
-    },offline(){board=null;updateEngineering();},leave(){
-      closeJob();board=reader=motion=null;$("setup").hidden=$("engineering-board").hidden=true;
+    },offline(){
+      board=null;if($("engineering-board").hidden)emptyState("unavailable");updateEngineering();
+    },leave(){
+      closeJob();board=reader=motion=null;setup.hidden=$("engineering-board").hidden=true;
     }};
 }

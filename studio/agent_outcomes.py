@@ -455,14 +455,16 @@ def evaluations(db, actor):
     if not installed(db):
         return {}
     result = {}
-    for goal, check_id, withdrawn in db.execute("""SELECT t.goal,t.check_id,c.withdrawn
+    # Resolve the same latest root while listing each trial. Pending trials
+    # have no model row to hydrate; keep every existing evaluation check.
+    for goal, check_id, withdrawn, step in db.execute("""SELECT t.goal,t.check_id,c.withdrawn,
+            (SELECT s.rowid FROM agent_model_steps s JOIN agent_model_runs r USING(actor,usage_ref)
+             WHERE s.actor=t.actor AND s.goal=t.goal AND s.root=r.usage_ref ORDER BY s.rowid DESC LIMIT 1)
             FROM agent_model_trials t JOIN agent_model_checks c USING(actor,check_id)
             WHERE t.actor=?""", (actor,)):
-        row = db.execute("""SELECT r.*,s.goal,s.task FROM agent_model_steps s
-            JOIN agent_model_runs r USING(actor,usage_ref)
-            WHERE s.actor=? AND s.goal=? AND s.root=r.usage_ref ORDER BY s.rowid DESC LIMIT 1""",
-            (actor, goal)).fetchone()
-        if row:
+        if step is not None:
+            row = db.execute("""SELECT r.*,s.goal,s.task FROM agent_model_steps s
+                JOIN agent_model_runs r USING(actor,usage_ref) WHERE s.rowid=?""", (step,)).fetchone()
             attempt = _worker(db, actor, row, None)
             result[goal] = dict(personal_check=attempt.personal, shared_award=attempt.shared,
                                 eligible=attempt.eligible)

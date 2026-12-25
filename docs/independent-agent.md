@@ -199,12 +199,16 @@ sharing an artifact transfers its implementation and tests. Use synthetic exampl
 
 ```sh
 printf '%s\n' '[{"input":"a pkg[zip] @1","output":"zip"},{"input":"b pkg[test]!2","output":"test"}]' > labels.json
-studio-agent --db personal.db goal 'Which package failed?' --examples labels.json --text 'Failed package pkg[core].'
+brief='Failed package pkg[core].'
+ref=$(python -c 'import json, sys; from studio.source_ref import locate; print(json.dumps(locate(sys.argv[1], sys.argv[1])))' "$brief")
+studio-agent --db personal.db goal 'Which package failed?' --examples labels.json --text "$brief" --selection "$ref"
 studio-agent --db personal.db run --steps 4
 ```
 
-In Python pass `examples=[...]` to `agent.goal`. Supply `args` if the operation should use
-an exact input instead of a model-selected excerpt. Up to three personal candidates can be tested.
+In Python pass `examples=[...]` to `agent.goal`. Bind the chosen passage for a literal reader with
+`selection=source_ref.locate(brief, brief)` as in this single-record example. Supply `args` for an
+explicit input instead of a model-selected excerpt; a literal reader still needs its source reference.
+Up to three personal candidates can be tested.
 A failed fit, missing isolation or changed version needs more evidence or an explicit replan.
 Unrelated ready work can continue. Practice success earns no independent credit.
 

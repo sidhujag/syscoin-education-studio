@@ -1,4 +1,5 @@
 """Reproducible studies with synthetic clocks, role IDs and aggregate observations."""
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -341,12 +342,24 @@ class Learning(TestCase):
         self.db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,end)
             VALUES(1,'successful_quickstarts',4,?,?)""",(NOW,NOW+org_weekly.WEEK))
         original=tuple(self.db.execute("SELECT * FROM org_experiments").fetchone())
-        first=dict(case_id=1,goal="successful_quickstarts",target=3)
-        org_weekly.assign(self.db,NOW,dict(first,case_id=2))
-        org_weekly.assign(self.db,NOW,dict(first,goal="returning_readers"))
-        with self.assertRaises(store.Conflict):
-            org_weekly.assign(self.db,NOW,dict(first,target=8))
+        # The actual startup schema still upgrades the old global constraint
+        # without rewriting historical records. New weekly writers are retired.
+        self.db.executescript(org_weekly.SCHEMA)
+        for case,goal in ((2,"successful_quickstarts"),(1,"returning_readers")):
+            self.db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,end)
+                VALUES(?,?,3,?,?)""",(case,goal,NOW,NOW+org_weekly.WEEK))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,end)
+                VALUES(1,'successful_quickstarts',8,?,?)""",(NOW,NOW+org_weekly.WEEK))
         self.assertEqual(tuple(self.db.execute("SELECT * FROM org_experiments WHERE id=1").fetchone()),original)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM org_experiments").fetchone()[0],3)
+        self.assertEqual(org_weekly.latest(self.db,NOW,case_id=2)["goal"],"successful_quickstarts")
+        self.assertEqual(org_weekly.latest(self.db,NOW,case_id=1)["goal"],"returning_readers")
+        # Historical weekly measures do not silently become actor studies or
+        # their evidence. Current Learning remains the explicit study path.
+        self.assertEqual(studies.view(self.db,NOW),[])
+        current=self.due()
+        self.assertEqual((current["status"],current["change_pp"]),("review",20))
         self.assertEqual(self.db.execute("SELECT count(*) FROM org_experiments").fetchone()[0],3)
 
 

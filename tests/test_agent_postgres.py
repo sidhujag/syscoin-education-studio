@@ -413,6 +413,60 @@ class PersonalStore(TestCase):
         self.assertEqual(previous,self.state())
         self.assertEqual(self.read(),("sample",2))
 
+    def test_final_block_batch_proves_no_extra_ordinal_on_cold_or_warm_load(self):
+        # The last cold batch can be exactly full. A sparse excess row after
+        # it must be rejected just as a surplus adjacent row is rejected.
+        self.create(size=storage._BLOCK*(storage._BATCH-1))
+        before=self.state()
+        count=len(before[1])
+        self.assertEqual(count,storage._BATCH)
+        warm=Postgres(self.pool,"sample",self.key,cache_bytes=4*1024*1024)
+        cold=Postgres(self.pool,"sample",self.key)
+        for worker in (warm,cold):
+            for label,query,args in (
+                ("adjacent surplus","INSERT INTO agent_snapshot_blocks SELECT slot,%s,revision,payload FROM agent_snapshot_blocks WHERE ordinal=0",(count,)),
+                ("sparse surplus","INSERT INTO agent_snapshot_blocks SELECT slot,%s,revision,payload FROM agent_snapshot_blocks WHERE ordinal=0",(count+16,)),
+                ("missing final","DELETE FROM agent_snapshot_blocks WHERE ordinal=%s",(count-1,)),
+                ("missing interior","DELETE FROM agent_snapshot_blocks WHERE ordinal=1",()),
+                ("duplicate","INSERT INTO agent_snapshot_blocks SELECT slot,ordinal,revision,payload FROM agent_snapshot_blocks WHERE ordinal=0",()),
+                ("modified ciphertext","UPDATE agent_snapshot_blocks SET payload=set_byte(payload,36,get_byte(payload,36)#1) WHERE ordinal=%s",(count-1,)),
+                ("zero size","UPDATE agent_snapshots SET size=0",()),
+            ):
+                self.assertEqual(self.read(worker),("sample",0))
+                with self.subTest(warm=worker is warm,label=label),self.pool.connection() as pg,pg.transaction(force_rollback=True):
+                    if label=="duplicate":
+                        # The persisted primary key already excludes duplicates.
+                        from psycopg.errors import UniqueViolation
+                        with self.assertRaises(UniqueViolation),pg.transaction():
+                            pg.execute(query,args)
+                        continue
+                    if label=="zero size":
+                        pg.execute("ALTER TABLE agent_snapshots DROP CONSTRAINT agent_snapshots_size_check")
+                    pg.execute(query,args)
+                    with patch.object(storage,"_memory",side_effect=AssertionError("Opened damaged snapshot")):
+                        for write in (False,True):
+                            with self.assertRaises(StoreError),worker.transaction(write=write):
+                                self.fail("Accepted damaged snapshot")
+                self.assertEqual(self.state(),before)
+        # Good rows and exact block count still authenticate; unchanged reads
+        # and a no-op write cannot change the encrypted manifest.
+        with self.pool.connection() as pg:
+            pg_class=type(pg)
+        execute=pg_class.execute
+        for worker in (warm,cold):
+            self.assertEqual(self.read(worker),("sample",0))
+            selected=[]
+            def counted(pg,sql,*args,**kwargs):
+                if "FROM agent_snapshot_blocks" in str(sql):
+                    selected.append(sql)
+                return execute(pg,sql,*args,**kwargs)
+            with patch.object(pg_class,"execute",counted):
+                self.assertEqual(self.read(worker),("sample",0))
+            self.assertEqual(len(selected),1)
+            with worker.transaction(write=True) as db:
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+        self.assertEqual(self.state(),before)
+
     def test_opt_in_cache_reuses_only_a_verified_block_and_detects_stale_metadata(self):
         self.create(size=storage._BLOCK*8+100)
         warm=Postgres(self.pool,"sample",self.key,cache_bytes=1024*1024)

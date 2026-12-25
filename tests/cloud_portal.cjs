@@ -775,7 +775,7 @@ for(const width of [320,1180])test("Community read recovery clears stale error w
   await note.fill("Unsent read-only question");await note.focus();await pauseAfterSetup(p);
   failed=true;
   await p.clock.fastForward(23000);await status.waitFor();
-  const notice=await status.textContent();assert.match(notice,/Could not/);
+  const notice=await status.textContent();assert.equal(notice,"No se pudieron actualizar los proyectos. Inténtalo de nuevo.");
   failed=false;
   const response=p.waitForResponse(r=>r.url().endsWith("op=community"));
   await p.clock.fastForward(23000);assert.equal((await response).status(),200);
@@ -1338,6 +1338,68 @@ for(const width of [320,1180])for(const mode of ["wheel","key"])test("Community 
   assert.ok(after.focus&&after.open&&after.top>=0&&after.bottom<=600,JSON.stringify({before,after}));
   assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
 });
+for(const width of [320,568,1180])for(const spanish of [false,true])test("Content53 passive Community read warning localized at "+width+" spanish="+spanish,async t=>{
+ const {p,panel,summary,projects,handlers,reads,posts}=await passiveCommunityRead(t,width,true,spanish?"es-zksys":"general");
+ await p.emulateMedia({forcedColors:"active"});
+ const title=p.locator("#community > summary"),refresh=panel.locator("[data-community-refresh]");
+ assert.equal(await title.textContent(),spanish?"Proyectos comunitarios":"Community projects");
+ assert.equal(await refresh.textContent(),spanish?"Actualizar proyectos":"Refresh projects");
+ await refresh.focus();await p.keyboard.press("Tab");assert.ok(await summary(0).evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const prior=reads.filter(x=>x==="community").length;
+ handlers.community=()=>({status:503,error:"Synthetic unavailable"});await passiveCommunityPulse(p);
+ const status=panel.locator("[data-community-read]");await status.waitFor();assert.equal(await status.getAttribute("role"),"status");
+ await status.evaluate(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important"));
+ const observed=await status.textContent();
+ const read=await status.evaluate(el=>{
+  const range=document.createRange();range.selectNodeContents(el);
+  const rects=()=>[...range.getClientRects()].filter(b=>b.width&&b.height);
+  for(let i=0;i<rects().length;i++){
+   const r=rects()[i],delta=r.top<0?Math.floor(r.top-8):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight+8):0;
+   if(delta)scrollBy({top:delta,behavior:"instant"});
+   const x=rects()[i];
+   if(x.top<-.5||x.bottom>innerHeight+.5||x.left<-.5||x.right>innerWidth+.5||!el.contains(document.elementFromPoint((x.left+x.right)/2,(x.top+x.bottom)/2)))return {text:el.textContent,rect:{top:x.top,bottom:x.bottom,left:x.left,right:x.right}};
+  }
+  return null;
+ });
+ assert.equal(read,null,JSON.stringify(read));assert.ok(await summary(0).evaluate(el=>el===document.activeElement));
+ assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
+ // Passive recovery only: no click or retry activation, no member/form.
+ handlers.community=()=>({owner:false,can_invite:false,now,projects});await passiveCommunityPulse(p);
+ await status.waitFor({state:"detached"});
+ assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(posts,[]);
+ assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+ console.log("CONTENT53_WARNING",JSON.stringify({width,spanish,observed}));
+ assert.equal(observed,spanish?"No se pudieron actualizar los proyectos. Inténtalo de nuevo.":"Could not refresh projects. Try again.");
+});
+
+for(const width of [320,1180])for(const mode of ["locale reset","owner English"])test("Content53 passive Community warning locale control · "+mode+" at "+width,async t=>{
+ let f,projects,owner=mode==="owner English";
+ if(owner){
+   f=await portal(t,{width});const {p,user,handlers,open}=f;user.community=true;
+   projects=[{id:"reading-fixture",label:"Lectura pública",kind:"es-zksys",brief:"Texto de lectura.",start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[]}];
+   handlers.community=()=>({owner:true,can_invite:false,now,projects});
+   await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+   await p.locator("#community-panel [data-project]").waitFor();
+ }else{
+   f=await passiveCommunityRead(t,width,true,"es-zksys");projects=f.projects;
+   assert.equal(await f.p.locator("#community > summary").textContent(),"Proyectos comunitarios");
+   projects[0].kind="general";projects[0].label="Public reading";
+   await passiveCommunityPulse(f.p);
+ }
+ const {p,handlers,reads,posts}=f,panel=p.locator("#community-panel");
+ assert.equal(await p.locator("#community > summary").textContent(),"Community projects");
+ assert.equal(await panel.locator("[data-community-refresh]").textContent(),"Refresh projects");
+ const prior=reads.filter(x=>x==="community").length;
+ handlers.community=()=>({status:503,error:"Synthetic unavailable"});await passiveCommunityPulse(p);
+ const status=panel.locator("[data-community-read]");await status.waitFor();
+ assert.equal(await status.textContent(),"Could not refresh projects. Try again.");
+ handlers.community=()=>({owner,can_invite:false,now,projects});await passiveCommunityPulse(p);
+ await status.waitFor({state:"detached"});
+ assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(posts,[]);
+ assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});
+
+
 for(const width of [320,1180])test("Community passive selection · unrelated update keeps exact reading node at "+width,async t=>{
   const {p,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width);
   const target=summary(5);await target.press("Enter");
@@ -4771,6 +4833,257 @@ test("Resources · explicit Refresh closed read cannot reclaim reopened keyboard
   held.resolve();await (await response).finished();await p.waitForFunction(()=>!document.querySelector("#resource-refresh").disabled);
   assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.ok(await p.isVisible("#resource-body"));assert.equal(await status.textContent(),"");
   assert.equal(reads.filter(op=>op==="resources").length,count+2);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["unchanged","unavailable","ssh replacement","newer focus","wheel unavailable","wheel ssh replacement",
+  width===320?"clipped unavailable":"clipped ssh replacement",width===320?"pre-read wheel unavailable":"pre-read wheel ssh replacement",
+  width===320?"pre-read wheel unchanged unavailable":"untrusted wheel ssh replacement"])test("Resources · passive Help preserves "+mode+" reader context at "+width,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height:340});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  const help=p.locator("#report-help > summary"),outside=p.locator("#resources > summary"),failed=mode.includes("unavailable")||mode==="newer focus",ssh=mode.includes("ssh replacement");
+  const wheel=mode.startsWith("wheel"),clipped=mode.startsWith("clipped"),preRead=mode.startsWith("pre-read wheel"),unchangedPoll=mode.includes("unchanged unavailable"),untrusted=mode.startsWith("untrusted wheel");
+  await help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  await p.keyboard.press("Enter");await p.waitForSelector("#report-help[open]");
+  const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect(),help=document.querySelector("#report-help > summary");return {active:a.id||a.tagName,helpFocused:a===help,helpOpen:help.parentElement.open,helpVisible:!!help.getClientRects().length,y:scrollY,top:r.top,bottom:r.bottom,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  const before=await geometry();assert.ok(before.helpFocused&&before.helpOpen&&before.helpVisible&&before.full&&before.hit,JSON.stringify(before));
+  const count=reads.filter(op=>op==="resources").length;
+  if(preRead||untrusted){
+    if(preRead){
+      await p.evaluate(()=>{window.helpPreWheel=null;document.addEventListener("wheel",e=>window.helpPreWheel=e.isTrusted,{capture:true,passive:true,once:true});});
+      const b=await help.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);
+      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y-35);assert.equal(await p.evaluate(()=>helpPreWheel),true);
+    }else assert.equal(await help.evaluate(el=>{const e=new WheelEvent("wheel",{deltaY:-35,bubbles:true});el.dispatchEvent(e);scrollBy({top:-35,behavior:"instant"});return e.isTrusted;}),false);
+    const moved=await geometry();assert.ok(moved.helpFocused&&moved.full&&moved.hit&&Math.abs(moved.y-(before.y-35))<=1,JSON.stringify({before,moved}));
+    assert.equal(reads.filter(op=>op==="resources").length,count,"Scroll occurred before the report read");
+    if(unchangedPoll){
+      const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");await p.clock.fastForward(31000);await (await response).finished();await p.waitForSelector("#resource-refresh:enabled");
+      assert.deepEqual(await geometry(),moved);assert.equal(reads.filter(op=>op==="resources").length,count+1);
+    }
+  }
+  if(clipped){
+    const b=await help.boundingBox(),delta=Math.round(before.bottom-8);
+    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,delta);
+    await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y+delta);
+    const origin=await geometry();assert.ok(origin.helpFocused&&origin.top<0&&origin.bottom>0,JSON.stringify(origin));
+  }
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+  handlers.resources=async()=>{entered.resolve();await release.promise;
+    if(failed)return {status:503,error:"Synthetic report unavailable"};
+    if(ssh)return {...inventory,servers:{...inventory.servers,sequencer:{...inventory.servers.sequencer,mode:"ssh",revision:2,hostname:"Fixture SSH",jobs:false}}};
+    return inventory;
+  };
+  await p.clock.fastForward(31000);await entered.promise;
+  const pending=await geometry();assert.ok(pending.helpFocused&&pending.helpOpen&&pending.helpVisible,JSON.stringify(pending));
+  if(mode==="newer focus"){await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));}
+  if(wheel||clipped||preRead)await p.evaluate(()=>{window.helpReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-refresh"||this.id==="server")window.helpReveals.push(this.id);return original.apply(this,args);};});
+  if(wheel){
+    await p.evaluate(()=>{window.helpWheel=null;document.addEventListener("wheel",e=>window.helpWheel=e.isTrusted,{capture:true,passive:true,once:true});});
+    const b=await help.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);
+    await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,pending.y-35);
+    assert.ok((await geometry()).full&&(await geometry()).helpFocused);assert.equal(await p.evaluate(()=>helpWheel),true);
+  }
+  const chosen=await geometry();release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  if(failed)await p.waitForSelector("#resource-body",{state:"hidden"});
+  if(ssh)await p.waitForSelector("#report-mode",{state:"hidden"});
+  const after=await geometry();console.log("RESOURCE_HELP_CONTEXT",width,mode,JSON.stringify({before,pending,chosen,after}));
+  if(mode==="unchanged")assert.ok(after.helpFocused&&after.helpOpen&&after.helpVisible&&after.full&&after.hit,JSON.stringify(after));
+  else if(mode==="newer focus")assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  else{
+    assert.equal(after.active,failed?"resource-refresh":"server");assert.equal(after.helpVisible,false);
+    if(wheel||clipped||preRead){
+      assert.deepEqual(await p.evaluate(()=>helpReveals),[]);assert.ok(after.top<0&&after.y>100,JSON.stringify({chosen,after}));
+      if(wheel||preRead)assert.ok(Math.abs(after.y-chosen.y)<=1,JSON.stringify({chosen,after}));
+    }else assert.ok(after.full&&after.hit,JSON.stringify(after));
+  }
+  assert.equal(reads.filter(op=>op==="resources").length,count+(unchangedPoll?2:1));assert.deepEqual(posts,[]);
+});
+
+async function readerHelpGeometry(p){
+  return p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,help:a===document.querySelector("#report-help > summary"),y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+}
+// Native Home/End differs by browser and focused control. The successful
+// capability gesture is itself the measured native movement, not a promise
+// that another key replay will scroll. Each failed candidate loses focus
+// before the next attempt; a stationary-boundary test resets separately.
+async function nativeReaderEdgeChord(p,key,{setup,delay=0}={}){
+  const help=p.locator("#report-help > summary"),outside=p.locator("#resources > summary");
+  const center=()=>help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});return document.activeElement===el;});
+  assert.ok(await center());
+  if(!await help.evaluate(el=>el.parentElement.open))await p.keyboard.press("Enter");
+  await p.waitForSelector("#report-help[open]");
+  if(setup)await setup(help);
+  for(const chord of ["Control+"+key,"Meta+"+key,key]){
+    assert.ok(await outside.evaluate(el=>{el.focus({preventScroll:true});return document.activeElement===el;}));
+    assert.ok(await center());
+    const before=await readerHelpGeometry(p),edge=key==="End"?before.max:0;
+    assert.ok(before.help&&before.full&&before.hit&&before.y!==edge,JSON.stringify(before));
+    await p.evaluate(({key,delay})=>{
+      const el=document.querySelector("#report-help > summary"),guard=new AbortController(),trial={key:null,scroll:null};
+      window.readerEdgeTrial=trial;window.readerEdgeTrialGuard=guard;
+      // This later bubble handler measures and optionally delays the actual
+      // native keydown default, after the production capture watcher.
+      document.addEventListener("keydown",e=>{
+        if(e.key!==key||e.target!==el||!e.isTrusted)return;
+        const at=performance.now(),stamp=e.timeStamp,y=scrollY;
+        while(performance.now()-at<delay){}
+        trial.key={trusted:e.isTrusted,ctrl:e.ctrlKey,meta:e.metaKey,prevented:e.defaultPrevented,at,done:performance.now(),stamp,before:y,after:scrollY};
+      },{signal:guard.signal});
+      window.addEventListener("scroll",e=>{
+        if(trial.key&&e.isTrusted&&!trial.scroll&&Math.sign(scrollY-trial.key.before)===(key==="End"?1:-1))
+          trial.scroll={trusted:e.isTrusted,at:performance.now(),stamp:e.timeStamp,y:scrollY};
+      },{signal:guard.signal});
+    },{key,delay});
+    const wallStart=performance.now();let supported=false;
+    try{
+      await p.keyboard.press(chord);
+      // Require both the real scroll event and the exact native boundary.
+      // The event need not be dispatched at the final compositor position.
+      await p.waitForFunction(edge=>window.readerEdgeTrial?.scroll&&scrollY===edge&&document.activeElement===document.querySelector("#report-help > summary"),edge,{timeout:4000});
+      supported=true;
+    }catch(error){if(error.name!=="TimeoutError")throw error;}
+    const timing=await p.evaluate(()=>{readerEdgeTrialGuard.abort();return readerEdgeTrial;});
+    if(!supported)continue;
+    const after=await readerHelpGeometry(p),wallElapsed=performance.now()-wallStart,
+      ctrl=chord.startsWith("Control+"),meta=chord.startsWith("Meta+");
+    assert.ok(timing.key?.trusted&&timing.key.ctrl===ctrl&&timing.key.meta===meta&&!timing.key.prevented&&timing.scroll?.trusted,JSON.stringify(timing));
+    assert.ok(after.help&&after.y===edge&&after.y!==before.y,JSON.stringify({before,after}));
+    console.log("READER_EDGE_PREFLIGHT",JSON.stringify({key,chord,before,after,timing,wallElapsed}));
+    return {chord,ctrl,meta,before,after,timing,wallElapsed};
+  }
+  assert.fail("No native "+key+" chord moved the focused Help to its actual scroll boundary.");
+}
+
+for(const mode of ["moved","unchanged report","boundary"])test("Resources · passive Help native End retains only actual reader motion · "+mode,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width:1180});await p.setViewportSize({width:1180,height:900});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  // Keep ordinary fixture input independent of shared CPU scheduling. The
+  // slow-native test below exercises the actual unpaused keyboard deadline.
+  await pauseAfterSetup(p);
+  const count=reads.filter(op=>op==="resources").length,end=await nativeReaderEdgeChord(p,"End"),help=p.locator("#report-help > summary");
+  const geometry=()=>readerHelpGeometry(p);
+  let before=end.before,chosen=end.after;
+  if(mode==="boundary"){
+    // End the genuine capability gesture's focus lifetime before the
+    // stationary case. Place the now-focused Help at the actual boundary.
+    assert.ok(await p.locator("#resources > summary").evaluate(el=>{el.focus({preventScroll:true});return document.activeElement===el;}));
+    assert.ok(await help.evaluate(el=>{el.focus({preventScroll:true});scrollTo({top:document.scrollingElement.scrollHeight,behavior:"instant"});return document.activeElement===el;}));
+    before=await geometry();assert.equal(before.y,before.max);
+    await p.evaluate(()=>{window.helpEnd=null;document.addEventListener("keydown",e=>{if(e.key==="End")window.helpEnd={trusted:e.isTrusted,ctrl:e.ctrlKey,meta:e.metaKey};},{capture:true});});
+    await p.keyboard.press(end.chord);await p.waitForFunction(()=>window.helpEnd!==null);
+    chosen=await geometry();assert.deepEqual(await p.evaluate(()=>helpEnd),{trusted:true,ctrl:end.ctrl,meta:end.meta});
+  }
+  assert.ok(before.help&&before.full&&before.hit,JSON.stringify(before));
+  assert.ok(chosen.help&&chosen.full&&chosen.hit&&chosen.y===chosen.max,JSON.stringify(chosen));
+  if(mode==="boundary")assert.equal(chosen.y,before.y);else assert.ok(chosen.y>before.y&&end.timing.scroll.trusted);
+  assert.equal(reads.filter(op=>op==="resources").length,count);
+  if(mode==="unchanged report"){
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");await p.clock.fastForward(31000);await (await response).finished();await p.waitForSelector("#resource-refresh:enabled");
+    assert.deepEqual(await geometry(),chosen);assert.equal(reads.filter(op=>op==="resources").length,count+1);
+  }
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());handlers.resources=async()=>{entered.resolve();await release.promise;return {status:503,error:"Synthetic report unavailable"};};
+  await p.clock.fastForward(31000);await entered.promise;assert.deepEqual(await geometry(),chosen);
+  await p.evaluate(()=>{window.helpEndReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-refresh")window.helpEndReveals.push(this.id);return original.apply(this,args);};});
+  release.resolve();await p.waitForSelector("#resource-refresh:enabled");await p.waitForSelector("#resource-body",{state:"hidden"});
+  const after=await geometry(),reveals=await p.evaluate(()=>helpEndReveals);console.log("RESOURCE_HELP_MODIFIED_END",mode,JSON.stringify({end,before,chosen,after,reveals}));
+  assert.equal(after.active,"resource-refresh");assert.ok(after.full&&after.hit);assert.equal(after.y,Math.min(chosen.y,after.max));
+  assert.deepEqual(reveals,mode==="boundary"?["resource-refresh"]:[]);assert.equal(reads.filter(op=>op==="resources").length,count+(mode==="unchanged report"?2:1));assert.deepEqual(posts,[]);
+});
+
+for(const key of ["End","Home"])test("Shared reader watcher · native "+key+" starts from current keydown position, not stale sampled viewport",async t=>{
+  const {p,inventory,reads,posts}=await resourcesPage(t,{width:1180});await p.setViewportSize({width:1180,height:900});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  await pauseAfterSetup(p);
+  const count=reads.length,help=p.locator("#report-help > summary");
+  const center=()=>help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight};});
+  const end=await nativeReaderEdgeChord(p,key,{setup:async help=>help.evaluate(async el=>{
+    const {watchReaderScroll}=await import("/ui.js");
+    window.makeReaderKeyWatcher=()=>watchReaderScroll({events:document,scrollEvents:window,focused:()=>document.activeElement===el?el:null,position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+    window.readerKeyWatcher=makeReaderKeyWatcher();
+  })});
+  // Use the proven actual native motion under the active watcher directly.
+  const prior=end.before,actualEdge=key==="End"?prior.max:0;
+  const actual=await help.evaluate(el=>({y:scrollY,motion:readerKeyWatcher.snapshot()===el}));
+  assert.ok(actual.y!==prior.y&&actual.y===actualEdge&&actual.motion,JSON.stringify({prior,actual}));
+  await p.keyboard.press(end.chord);
+  const sticky=await help.evaluate(el=>({y:scrollY,motion:readerKeyWatcher.snapshot()===el,focused:document.activeElement===el}));
+  assert.deepEqual(sticky,{y:actual.y,motion:true,focused:true});
+
+  const start=await center(),edge=key==="End"?start.max:0;assert.notEqual(start.y,edge,JSON.stringify(start));
+  await help.evaluate((el,key)=>{
+    readerKeyWatcher.close();
+    // Register the earlier capture listener before the fresh watcher. The
+    // actual native key starts at the boundary after this programmatic move.
+    const boundary=e=>{
+      if(!e.isTrusted||e.key!==key)return;
+      document.removeEventListener("keydown",boundary,true);
+      const before=scrollY,max=document.scrollingElement.scrollHeight-innerHeight,edge=key==="End"?max:0;
+      scrollTo({top:edge,behavior:"instant"});
+      window.readerBoundary={trusted:e.isTrusted,ctrl:e.ctrlKey,meta:e.metaKey,before,at:scrollY,edge,max};
+    };
+    document.addEventListener("keydown",boundary,true);
+    window.readerKeyWatcher=makeReaderKeyWatcher();
+  },key);
+  await p.keyboard.press(end.chord);await p.waitForFunction(()=>!!window.readerBoundary);
+  const boundary=await help.evaluate(el=>({...readerBoundary,final:scrollY,focused:document.activeElement===el,motion:readerKeyWatcher.snapshot()===el}));
+  console.log("READER_NATIVE_KEY_BOUNDARY",JSON.stringify({end,start,boundary}));
+  assert.ok(boundary.trusted&&boundary.ctrl===end.ctrl&&boundary.meta===end.meta&&boundary.before!==boundary.edge&&boundary.at===boundary.edge&&boundary.final===boundary.edge&&boundary.focused,JSON.stringify(boundary));
+  assert.equal(boundary.motion,false,"A programmatic move before the key handler is not native keyboard motion.");
+
+  // A consumed native key cannot make a later programmatic change reader
+  // motion, even while the bounded keyboard intent window remains open.
+  const consumed=await center();await help.evaluate((el,key)=>{
+    readerKeyWatcher.reset();
+    const cancel=e=>{if(e.key===key&&e.isTrusted){e.preventDefault();window.readerCanceled=e.defaultPrevented;document.removeEventListener("keydown",cancel);}};
+    document.addEventListener("keydown",cancel);
+  },key);
+  await p.keyboard.press(end.chord);assert.ok(await p.evaluate(()=>readerCanceled));
+  assert.equal(await p.evaluate(()=>scrollY),consumed.y);
+  const canceled=await help.evaluate((el,edge)=>{scrollTo({top:edge,behavior:"instant"});return {y:scrollY,motion:readerKeyWatcher.snapshot()===el};},actualEdge);
+  assert.deepEqual(canceled,{y:actualEdge,motion:false});
+  await help.evaluate(()=>readerKeyWatcher.close());assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+  console.log("READER_NATIVE_KEY_ACTUAL",JSON.stringify({end,prior,actual,sticky,consumed,canceled}));
+});
+
+test("Shared reader watcher · slow native End still owns actual motion across unchanged report",async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width:1180});await p.setViewportSize({width:1180,height:900});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  const count=reads.filter(op=>op==="resources").length;
+  const end=await nativeReaderEdgeChord(p,"End",{delay:650}),{before,after:chosen,timing,wallElapsed}=end;
+  const geometry=()=>readerHelpGeometry(p);
+  console.log("SLOW_NATIVE_KEY",JSON.stringify({end,before,timing,chosen,wallElapsed,rawElapsed:timing.scroll.stamp-timing.key.stamp}));
+  assert.ok(timing.key.trusted&&!timing.key.prevented&&timing.key.before===timing.key.after&&timing.scroll.trusted,JSON.stringify(timing));
+  assert.ok(wallElapsed>500&&timing.scroll.stamp-timing.key.stamp>500&&timing.scroll.at-timing.key.at>500,JSON.stringify({timing,wallElapsed}));
+  assert.ok(chosen.help&&chosen.full&&chosen.hit&&chosen.y===chosen.max&&chosen.y>before.y,JSON.stringify(chosen));
+  // Real scrolling happened before either response, not during fixture time advance.
+  const unchanged=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");
+  await p.clock.fastForward(31000);await (await unchanged).finished();await p.waitForSelector("#resource-refresh:enabled");
+  assert.deepEqual(await geometry(),chosen);assert.equal(reads.filter(op=>op==="resources").length,count+1);
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());handlers.resources=async()=>{entered.resolve();await release.promise;return {status:503,error:"Synthetic report unavailable"};};
+  await p.clock.fastForward(31000);await entered.promise;assert.deepEqual(await geometry(),chosen);
+  await p.evaluate(()=>{window.slowHelpReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-refresh")window.slowHelpReveals.push(this.id);return original.apply(this,args);};});
+  release.resolve();await p.waitForSelector("#resource-refresh:enabled");await p.waitForSelector("#resource-body",{state:"hidden"});
+  const after=await geometry(),reveals=await p.evaluate(()=>slowHelpReveals);
+  console.log("SLOW_NATIVE_KEY_SETTLED",JSON.stringify({chosen,after,reveals}));
+  assert.equal(after.active,"resource-refresh");assert.ok(after.full&&after.hit);assert.equal(after.y,Math.min(chosen.y,after.max));
+  assert.deepEqual(reveals,[]);assert.equal(reads.filter(op=>op==="resources").length,count+2);assert.deepEqual(posts,[]);
+});
+
+test("Shared reader watcher · snapshot drops transient intent and keeps actual focus lifetime until reset",async t=>{
+  const {p,inventory,posts}=await resourcesPage(t,{width:320});await p.setViewportSize({width:320,height:340});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  const help=p.locator("#report-help > summary");await help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
+  await help.evaluate(async el=>{const {watchReaderScroll}=await import("/ui.js");window.fixtureWatcher=watchReaderScroll({events:document,scrollEvents:window,focused:()=>document.activeElement===el?el:null,position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});window.fixtureTrusted=null;document.addEventListener("wheel",e=>{window.fixtureTrusted=e.isTrusted;e.preventDefault();},{capture:true,once:true,passive:false});});
+  const b=await help.boundingBox(),start=await p.evaluate(()=>scrollY);await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);await p.waitForFunction(()=>fixtureTrusted===true);assert.equal(await p.evaluate(()=>scrollY),start);
+  // The report's own layout movement after this read boundary is not a gesture.
+  assert.ok(await p.evaluate(()=>{const before=fixtureWatcher.snapshot();scrollBy({top:-35,behavior:"instant"});return before===null&&fixtureWatcher.snapshot()===null;}));
+  await p.mouse.wheel(0,-35);await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,start-70);
+  assert.ok(await help.evaluate(el=>fixtureWatcher.snapshot()===el&&fixtureWatcher.snapshot()===el));
+  assert.ok(await help.evaluate(el=>{fixtureWatcher.reset();const clean=fixtureWatcher.focused()===null;fixtureWatcher.close();return clean&&document.activeElement===el;}));assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive report keeps the same selected keyboard control at "+width+" "+id,async t=>{
@@ -9044,10 +9357,10 @@ for(const width of [320,1180]){
     await inspect("New permission");
     const form="#permissions form ",review=form+"button";
     assert.ok(await p.isDisabled(review));assert.equal(await p.inputValue(form+"[name=actor]"),"");
-    await p.selectOption(form+"[name=actor]","eng");
-    await p.selectOption(form+"[name=actor]","dev-1");
+    await selectGrantMember(p,"eng");
+    await selectGrantMember(p,"dev-1");
     assert.equal(await p.locator(form+"[name=team]").count(),0);
-    await p.selectOption(form+"[name=actor]","eng");
+    await selectGrantMember(p,"eng");
     await p.selectOption(form+"[name=target]","0");await p.fill(form+"[name=limit]","2.00");
     await p.fill(form+"[name=max]","2.000001");await p.fill(form+"[name=evidence]","Two passing checks");
     await p.fill(form+"[name=remedy]","Revoke read access");assert.ok(await p.isDisabled(review));
@@ -9679,7 +9992,7 @@ test("Learning · viewer never fetches owner data or sees the controls",async t=
 test("Learning · roster change holds a selected grant until the owner refreshes",async t=>{
   const {p,inspect,handlers,posts,data,click}=await learningPage(t,320,"settings");
   await inspect("New permission");
-  await p.selectOption("#permissions [name=actor]","eng");
+  await selectGrantMember(p,"eng");
   const previous=handlers.snapshot();
   handlers.snapshot=()=>({...previous,members:previous.members.slice(0,1)});
   await p.clock.fastForward(5100);
@@ -9698,7 +10011,7 @@ test("Learning · unknown grant cannot be retried after the exact target leaves"
   const {p,inspect,handlers,posts,data,click}=await learningPage(t,1180,"settings");
   await inspect("New permission");
   const form="#permissions form ";
-  await p.selectOption(form+"[name=actor]","eng");await p.selectOption(form+"[name=target]","0");
+  await selectGrantMember(p,"eng");await p.selectOption(form+"[name=target]","0");
   await p.fill(form+"[name=evidence]","Passing checks");await p.fill(form+"[name=remedy]","Revoke read access");
   handlers.learning_action=()=>"drop";p.on("dialog",d=>d.accept());
   await click(form+"button");const retry='#permissions button:text-is("Retry same request")';
@@ -9819,10 +10132,24 @@ function grantReceipt(body,members,extra={}){
     available:true,members,spent_micros:0,held_micros:0,...extra};
 }
 const grantForm="#permissions form ";
+async function selectGrantMember(p,id){
+  const input=p.locator(grantForm+"[name=actor]");
+  await input.fill(id);
+  await p.locator("#permissions [role=listbox] [data-member="+JSON.stringify(id)+"]").click();
+  assert.equal(await input.inputValue(),id);
+}
+async function listedGrantMembers(p){
+  const input=p.locator(grantForm+"[name=actor]"),prior=await input.inputValue();
+  await input.fill("");
+  const list=p.locator("#permissions [role=listbox]");await list.waitFor();
+  const ids=await list.getByRole("option").evaluateAll(rows=>rows.map(r=>r.dataset.member));
+  if(prior)await selectGrantMember(p,prior);else await input.blur();
+  return ids;
+}
 async function chooseGrant(page,actor="dev-1",target="0"){
   await page.inspect("New permission");
   await page.p.selectOption(grantForm+"[name=target]",target);
-  await page.p.selectOption(grantForm+"[name=actor]",actor);
+  await selectGrantMember(page.p,actor);
   await page.p.fill(grantForm+"[name=evidence]","Verify the sample.");
   await page.p.fill(grantForm+"[name=remedy]","Revert the change.");
 }
@@ -9925,8 +10252,8 @@ for(const width of [320,1180]){
     });
     const {p,handlers,data,posts,click,response}=page;
     await chooseGrant(page,"eng");
-    const options=await p.locator(grantForm+"[name=actor] option").evaluateAll(rows=>rows.map(r=>r.value));
-    assert.deepEqual(options.sort(),["","dev-1","eng"]);
+    const options=await listedGrantMembers(p);
+    assert.deepEqual(options.sort(),["dev-1","eng"]);
     const submit=grantForm+"button";
     await p.fill(grantForm+"[name=limit]","1");
     assert.equal(await p.locator(grantForm+"[name=team]").count(),0);
@@ -10110,10 +10437,12 @@ test("Learning · approval is cleared on re-review after a hire and does not sil
   await p.getByText(/team changed/).waitFor({state:"hidden"});
   await inspect("New permission");
   assert.equal(await p.inputValue(grantForm+"[name=actor]"),"");
-  await p.selectOption(grantForm+"[name=actor]","eng");
+  await selectGrantMember(p,"eng");
   assert.equal(await p.locator(grantForm+"[name=team]").count(),0);
   assert.match(await p.innerText(grantForm),/1 person · eng/);
-  assert.equal(await p.locator(grantForm+"[name=actor] option[value=new-hire]").count(),0);
+  await p.fill(grantForm+"[name=actor]","new-hire");
+  await p.locator("#permissions [role=listbox]").getByText("No matching members.",{exact:true}).waitFor();
+  assert.equal(await p.locator("#permissions [role=listbox]").getByRole("option").count(),0);
   assert.equal(posts.length,0);
 });
 
@@ -19750,7 +20079,7 @@ for(const width of [320,1180])test("Independent grants · shared services, pause
   await chooseGrant({p,inspect},"eng");
   assert.deepEqual(await p.locator(grantForm+"[name=target] option").allTextContents(),
     ["Choose…","Read from a service · Sample service_read","Run service compute · Sample service_compute"]);
-  assert.deepEqual(await p.locator(grantForm+"[name=actor] option").evaluateAll(opts=>opts.map(o=>o.value)),["","dev-1","eng"]);
+  assert.deepEqual((await listedGrantMembers(p)).sort(),["dev-1","eng"]);
   assert.doesNotMatch(await p.innerText("#permissions"),/Project accounts|managed tasks|Include all current reports/);
   p.on("dialog",d=>d.accept());
   await deskActions(p,grantForm+"button");
@@ -24956,6 +25285,50 @@ for(const width of [320,1180])test("Team hierarchy · direct long assignment rem
  assert.match(await task.innerText(),/研究方法の検証/);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Agent permissions · shared member lookup searches the exact eligible roster at "+width,async t=>{
+ const page=await learningPage(t,width,"settings",data=>{
+   for(let i=0;i<93;i++)data.roster.push({id:"agent-"+i,name:"Member "+String(i).padStart(2,"0"),role:"Contributor",rank:"staff",manager_id:"eng",simulated:false});
+   data.roster.push(...[
+    {id:"target-a",name:"Cora Rivera",role:"Researcher"},
+    {id:"target-b",name:"Cora Rivera",role:"Researcher"},
+    {id:"target-private",name:"Cora Rivera",role:"Researcher"},
+    {id:"target-sim",name:"Cora Rivera",role:"Researcher",simulated:true}
+   ].map(x=>({rank:"staff",manager_id:"eng",simulated:false,...x})));
+   data.service_members.push(...data.roster.filter(p=>p.id.startsWith("agent-")).map(p=>p.id),"target-a","target-b","target-sim");
+ });
+ const {p,inspect,posts,reads,data,handlers,click,response}=page;
+ assert.equal(data.roster.length,100);
+ await inspect("New permission");
+ const actor=p.locator(grantForm+"[name=actor]");
+ assert.equal(await actor.evaluate(e=>e.tagName),"INPUT","The grant form should share the existing exact searchable member control");
+ const before=reads.filter(r=>r==="learning").length;
+ await actor.fill("rivera researcher");
+ const picker=p.locator("#permissions [role=listbox]");
+ await picker.waitFor();
+ assert.deepEqual((await picker.getByRole("option").evaluateAll(items=>items.map(el=>el.dataset.member))).sort(),["target-a","target-b"]);
+ const choice=picker.locator('[data-member="target-b"]');
+ await choice.click();assert.equal(await actor.inputValue(),"target-b");
+ assert.match(await p.locator("#permissions .ap-member-selected").innerText(),/Cora Rivera.*Researcher/);
+ assert.equal(reads.filter(r=>r==="learning").length,before);assert.deepEqual(posts,[]);
+ // A roster change must hold the old draft, not silently choose another
+ // same-name recipient or submit a grant outside the updated scope.
+ data.roster=data.roster.filter(r=>r.id!=="target-b");data.service_members=data.service_members.filter(id=>id!=="target-b");data.scope="current eligible seat";
+ await p.clock.fastForward(5200);await p.getByText(/team changed/).waitFor();
+ assert.ok(await actor.isDisabled());assert.equal(await actor.inputValue(),"target-b");assert.deepEqual(posts,[]);
+ p.once("dialog",d=>d.accept());await click('#permissions button:text-is("Refresh")');
+ await p.getByText(/team changed/).waitFor({state:"hidden"});await inspect("New permission");
+ await actor.fill("rivera researcher");await picker.waitFor();
+ assert.deepEqual(await picker.getByRole("option").evaluateAll(items=>items.map(e=>e.dataset.member)),["target-a"]);
+ await picker.getByRole("option").click();assert.equal(await actor.inputValue(),"target-a");
+ await p.selectOption(grantForm+"[name=target]","0");await p.fill(grantForm+"[name=evidence]","Check the data.");
+ await p.fill(grantForm+"[name=remedy]","Revoke the read.");assert.deepEqual(posts,[]);
+ handlers.learning_action=b=>{data.grants=[grantReceipt(b,[b.actor])];return response(b);};
+ p.once("dialog",d=>{assert.match(d.message(),/Cora Rivera \(target-a\) only/);return d.accept();});
+ await click(grantForm+"button");await p.getByText(/Permission granted/).waitFor();
+ assert.equal(posts.length,1);assert.equal(posts[0].body.actor,"target-a");assert.equal(posts[0].body.scope,data.scope);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
 for(const width of [320,1180])test("Photo pending reader · boundary key after unrelated scroll at "+width,async t=>{
  const {p,preview,photo,handlers,data,posts}=await privatePhotoFixture(t,width,340,true);
  const started=Promise.withResolvers(),hold=Promise.withResolvers();t.after(()=>hold.resolve({data:data.original}));
@@ -24983,6 +25356,77 @@ for(const width of [320,1180])test("Photo pending reader · boundary key after u
  assert.ok(await preview.evaluate(e=>e===document.activeElement));
  assert.equal(posts.filter(r=>r.op==="media"&&r.body.part===0).length,1);
 });
+
+for(const width of [320,568,1180])for(const scale of [1,2])for(const key of ["Enter","Escape"])test("Agent permissions · keyboard selection returns the exact focused field "+key+" at "+width+"x240 text="+scale,async t=>{
+ const {p,inspect,posts,reads,data}=await learningPage(t,width,"settings",data=>{
+  for(let i=0;i<8;i++){const id="lookup-"+i;data.roster.push({id,name:"Rivera "+i,role:"Researcher",rank:"staff",manager_id:"eng",simulated:false});data.service_members.push(id);}
+ });
+ await p.setViewportSize({width,height:240});await inspect("New permission");
+ if(scale===2)await p.locator(grantForm).evaluate(el=>{
+  const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+  nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ const actor=p.locator(grantForm+"[name=actor]");await actor.scrollIntoViewIfNeeded();await actor.focus();await actor.fill("rivera");
+ const picker=p.locator("#permissions [role=listbox]");await picker.waitFor();
+ const before=reads.length;assert.equal(await picker.getByRole("option").count(),8);
+ await actor.press("ArrowUp");const exact=picker.getByRole("option").last();
+ assert.equal(await exact.getAttribute("aria-selected"),"true");const id=await exact.getAttribute("data-member");
+ const placement=()=>actor.evaluate(async e=>({...(await import("/ui.js")).elementPlacement(e),focus:e===document.activeElement}));
+ const traversed=await placement();assert.ok(traversed.focus&&!traversed.full,JSON.stringify(traversed));
+ await actor.press(key);await picker.waitFor({state:"hidden"});
+ assert.equal(await actor.inputValue(),key==="Enter"?id:"rivera");assert.ok(data.service_members.includes(id));
+ const after=await placement();assert.ok(after.full&&after.focus,JSON.stringify({width,scale,traversed,after}));
+ assert.equal(await actor.getAttribute("aria-expanded"),"false");
+ assert.equal(reads.length,before);assert.deepEqual(posts,[]);
+});
+
+test("Agent permissions · duplicate long member IDs remain readable at 320x220 text=2",async t=>{
+ const {p,inspect,posts,reads}=await learningPage(t,320,"settings",data=>{
+  for(const n of ["001","002"]){const id="education-curriculum-research-"+n;data.roster.push({id,name:"Cristina Alexandra Fernández de la Vega",role:"Independent curriculum researcher",rank:"staff",manager_id:"eng",simulated:false});data.service_members.push(id);}
+ });
+ await p.setViewportSize({width:320,height:220});await inspect("New permission");
+ const actor=p.locator(grantForm+"[name=actor]");await actor.scrollIntoViewIfNeeded();await actor.focus();await actor.fill("cristina");
+ const picker=p.locator("#permissions [role=listbox]");await picker.waitFor();
+ await p.locator(grantForm).evaluate(el=>{
+  const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+  nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ const options=picker.getByRole("option");assert.equal(await options.count(),2);
+ const geometry=()=>options.evaluateAll(els=>els.map(el=>{
+  const r=el.getBoundingClientRect(),text=el.lastElementChild.firstChild,range=document.createRange();range.setStart(text,text.length-3);range.setEnd(text,text.length);
+  const glyph=range.getBoundingClientRect(),list=el.parentElement,b=list.getBoundingClientRect();
+  return {id:el.dataset.member,top:r.top,bottom:r.bottom,height:r.height,textBottom:el.lastElementChild.getBoundingClientRect().bottom,
+    glyphTop:glyph.top,glyphBottom:glyph.bottom,glyphHit:el.contains(document.elementFromPoint(glyph.x+glyph.width/2,glyph.y+glyph.height/2)),
+    listTop:b.top,listBottom:b.bottom,scroll:list.scrollTop,max:list.scrollHeight-list.clientHeight,contentHeight:list.clientHeight};
+ }));
+ const before=await geometry();
+ assert.ok(before.every(r=>r.textBottom<=r.bottom&&r.glyphBottom<=r.bottom)&&before[0].bottom<=before[1].top,JSON.stringify(before));
+ const priorReads=reads.length;await actor.press("ArrowDown");
+ assert.equal(await options.first().getAttribute("aria-selected"),"true");
+ const readable=r=>r.glyphHit&&r.glyphTop>=Math.max(0,r.listTop)&&r.glyphBottom<=Math.min(220,r.listBottom);
+ for(let i=0;i<6&&!readable((await geometry())[0]);i++)await actor.press("PageDown");
+ // The highlighted exact candidate must not change while the reader moves
+ // within its oversized description to distinguish the final ID characters.
+ const first=await geometry();assert.equal(await options.first().getAttribute("aria-selected"),"true");
+ assert.ok(readable(first[0]),JSON.stringify(first));
+ // Return within the same result, then demonstrate native wheel reaches
+ // the suffix too without changing the selected exact identity.
+ for(let i=0;i<6&&(await geometry())[0].scroll>6;i++)await actor.press("PageUp");
+ const earlier=(await geometry())[0];assert.ok(earlier.scroll<=6&&!readable(earlier),JSON.stringify(earlier));
+ const b=await picker.boundingBox(),delta=Math.ceil(earlier.glyphBottom-Math.min(220,earlier.listBottom)+5);
+ await p.mouse.move(b.x+b.width/2,Math.min(219,b.y+b.height/2));await p.mouse.wheel(0,delta);
+ await p.waitForFunction(y=>document.querySelector("#permissions [role=listbox]").scrollTop>y,earlier.scroll);
+ for(let i=0;i<20&&!readable((await geometry())[0]);i++)await p.waitForTimeout(25);
+ const wheeled=(await geometry())[0];assert.ok(readable(wheeled),JSON.stringify(wheeled));
+ assert.equal(await options.first().getAttribute("aria-selected"),"true");
+ await actor.press("ArrowDown");assert.equal(await options.last().getAttribute("aria-selected"),"true");
+ for(let i=0;i<6&&!readable((await geometry())[1]);i++)await actor.press("PageDown");
+ const second=await geometry();assert.ok(second[1].glyphHit&&second[1].glyphBottom<=Math.min(220,second[1].listBottom),JSON.stringify(second));
+ await actor.press("Enter");await picker.waitFor({state:"hidden"});assert.equal(await actor.inputValue(),"education-curriculum-research-002");
+ assert.ok(await actor.evaluate(async e=>e===document.activeElement&&(await import("/ui.js")).elementPlacement(e).full));
+ assert.equal(reads.length,priorReads);assert.deepEqual(posts,[]);assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
 async function sharedDownloadFixture(t,width,height=340,configure=()=>{}){
  const f=await privatePhotoFixture(t,width,height),{p,page,handlers,data,posts}=f;configure(page);
  handlers.thread_files=(thread,_prior,_job,q)=>({thread,category:q.get("category"),items:q.get("category")==="media"?page.items.slice().sort((a,b)=>b.id-a.id):[],before:0});

@@ -57,6 +57,52 @@ class ChannelMedia(TestCase):
         self.assertEqual(self.ok(self.client.post(API+"media", json=original)),
                          {"data": b64encode(ORIGINAL).decode()})
 
+    def test_exact_owner_session_rechecked_before_attachment_disclosure(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        from studio import cloud, cloud_media, cloud_thread_files
+        key=self.upload()
+        event=self.publish(1,key)["event"]
+        media=dict(id=key,event_id=event,part=0)
+        directory=API+"thread_files&member=group:"+str(self.room)+"&category=media"
+        other=self.open()
+        self.login(client=other)
+        other_token=other.cookies[cloud.SESSION]
+        for module, name, request, secret in (
+                (cloud_media,"transfer",lambda c:c.post(API+"media",json=media),b64encode(ORIGINAL).decode()),
+                (cloud_thread_files,"read",lambda c:c.get(directory),key)):
+            original=getattr(module,name)
+            for before in (True,False):
+                with self.subTest(read=name,before=before):
+                    client=self.open()
+                    self.login(client=client)
+                    token=client.cookies[cloud.SESSION]
+                    def revoke():
+                        with ThreadPoolExecutor(max_workers=1) as worker:
+                            worker.submit(self.service.identity.logout,token).result(timeout=5)
+                        self.assertIsNone(self.service.identity.validate(token))
+                    def delayed(*args,**kwargs):
+                        if before:
+                            revoke()
+                        result=original(*args,**kwargs)
+                        if not before:
+                            revoke()
+                        return result
+                    with patch.object(module,name,side_effect=delayed):
+                        result=request(client)
+                    self.assertEqual(result.status_code,401)
+                    self.assertNotIn(secret,result.text)
+                    self.assertEqual(client.get(API+"session").status_code,401)
+                    self.assertIsNotNone(self.service.identity.validate(other_token))
+                    self.assertIn(secret,request(other).text)
+        # Current owner reads never require the shorter mutation freshness.
+        user=self.service.identity.validate(other_token)
+        with patch.object(self.service.identity,"_clock",return_value=user.fresh_until):
+            self.assertIsNone(self.service.identity.validate(other_token,fresh=True))
+            self.assertEqual(self.ok(other.post(API+"media",json=media)),
+                             {"data":b64encode(ORIGINAL).decode()})
+            self.assertIn(key,other.get(directory).text)
+
     def test_removed_file_and_replaced_channel_grant_reject_old_preview(self):
         actor = self.add()
         other = self.create("Other room")

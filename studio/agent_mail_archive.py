@@ -20,14 +20,26 @@ def compact(db, reference, event, reply, source, checksum):
             or db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
                 AND name IN ('arrival_reads','arrival_incoming','arrival_outgoing')""").fetchone()[0] != 3):
         return False
-    turn = db.execute("""SELECT r.stamp,p.actor FROM arrival_reads r
+    turn = db.execute("""SELECT r.stamp,p.actor,r.evidence FROM arrival_reads r
         JOIN arrival_incoming i USING(reference,event)
         JOIN arrival_outgoing o USING(reference,event), person p
         WHERE o.reference=? AND o.event=? AND o.reply=? AND o.source=?
           AND o.source=i.started AND o.checksum=?""", (reference, event, reply, source, checksum)).fetchone()
     if not turn:
         return False
-    stamp, actor = turn
+    stamp, actor, evidence = turn
+    selected = requests(stamp)
+    if isinstance(evidence,str) and evidence.startswith("local1|"):
+        # Include only this delivered turn's complete original lookup chain
+        # and the final answer derived from its last page. Never reopen data.
+        from . import agent_mail_context
+        try:
+            related = tuple(request for request, _, _ in
+                            agent_mail_context._memory_receipts(db,actor,stamp,evidence))
+        except ValueError:
+            pass  # An old compacted or incomplete chain cannot prove other receipts.
+        else:
+            selected += (*related,agent_mail_context._memory_request(stamp,evidence))
     # A delayed poll cannot reuse a cleared answer as a new decision. Keep the
     # source and evidence digests, including for older workers reading this DB.
     db.execute("UPDATE arrival_reads SET blocked=1 WHERE reference=? AND event=? AND NOT blocked",
@@ -43,7 +55,7 @@ def compact(db, reference, event, reply, source, checksum):
         status_only = any(code not in ("", "on", "off", "ack") for code, in closed)
     rows = db.execute("""SELECT request_id,proposed FROM agent_model_runs
         WHERE actor=? AND request_id IN (SELECT value FROM json_each(?)) AND scope='private'
-          AND state='completed' AND ended IS NOT NULL AND text!=''""", (actor, encode(requests(stamp)))).fetchall()
+          AND state='completed' AND ended IS NOT NULL AND text!=''""", (actor, encode(selected))).fetchall()
     for request, proposed in rows:
         proposal = json.loads(proposed) if proposed else None
         receipt = agent_outcomes.APP_STATUS if status_only and request == "mail-choose:" + stamp else None

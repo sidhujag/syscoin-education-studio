@@ -3,7 +3,6 @@
 An agent-created Studio channel is owner-visible. The original creator's
 current membership, not organization rank, conveys invitation authority.
 """
-from itertools import islice
 
 from . import (org_chat, org_coord_events, org_groups, org_peer_access,
                org_people, org_replies, org_store as store)
@@ -193,7 +192,7 @@ def event_visible(db, now, applicant, key, payload, pin, *, scope=None):
     if payload["type"]=="channel.mention":
         from . import org_chat_cleanup
         stay=_stay(db,room,actor)
-        if (not stay or room in org_chat_cleanup.rooms(db)
+        if (not stay or org_chat_cleanup.closed(db,room)
                 or pin!=digest([stay,scope.seat(actor).grant])):
             return False
         source=payload["facts"]["message"]
@@ -208,7 +207,7 @@ def event_visible(db, now, applicant, key, payload, pin, *, scope=None):
                     and latest and latest["revision"]==payload["revision"]
                     and latest["action"]==payload["facts"]["action"])
     from . import org_chat_cleanup
-    return room not in org_chat_cleanup.rooms(db) and _stay(db,room,actor)==pin
+    return not org_chat_cleanup.closed(db,room) and _stay(db,room,actor)==pin
 
 
 def _read(db, now, applicant, scope, data):
@@ -232,12 +231,11 @@ def _read(db, now, applicant, scope, data):
     if action=="list" and set(data)=={"action","before"}:
         from . import org_chat_cleanup, org_group_sources
         before=store.integer(data["before"],0,_MAX,"before")
-        closed=org_chat_cleanup.rooms(db)
-        rows=(r for r in db.execute("""SELECT g.id,g.title,g.revision
+        rows=db.execute("""SELECT g.id,g.title,g.revision
             FROM org_chat_groups g JOIN org_chat_members c ON c.group_id=g.id
-            WHERE c.member_id=? AND g.id<? ORDER BY g.id DESC""",(actor,before or _MAX))
-              if r["id"] not in closed)
-        groups={r["id"]:dict(r) for r in islice(rows,21)}
+            WHERE c.member_id=? AND g.id<?""" + org_chat_cleanup.exclude_closed(db,"g.id") +
+            " ORDER BY g.id DESC LIMIT 21",(actor,before or _MAX))
+        groups={r["id"]:dict(r) for r in rows}
         org_group_sources.mask(db,groups)
         items = [dict(group_id=r["id"],title=r["title"],revision=r["revision"],owner_visible=True,
                       admin=_admin(db,r["id"],applicant,scope)) for r in groups.values()]

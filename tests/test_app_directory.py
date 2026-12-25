@@ -395,10 +395,22 @@ class SharedApps(TestCase):
         updates = dict(action="updates")
         card, = self.api(updates,"guest")["items"]
         self.assertEqual(card["summary"],setup.ANSWER["summary"])
+        from studio import org_app_chat
+        from studio.agent_store import digest
+        def assert_stamp(expected):
+            with self.p.db() as db:
+                hub=self.service.apps.read()
+                actor=self.t.room.actor
+                self.assertEqual(org_app_chat.stamp(db,self.p.now,hub,actor,self.t.room.room),
+                    digest([hub.policy(db,self.p.now,actor),expected]))
+        with self.p.db() as db:
+            sequence=db.execute("SELECT seq FROM org_app_cards WHERE event=?",(card["event"],)).fetchone()[0]
+        assert_stamp(sequence)
         with self.p.db() as db:
             old = self.service.apps.read().policy(db,self.p.now,"guest")
         self.cycle()
         self.reopen()
+        assert_stamp(0)
         with self.p.db() as db:
             current = self.service.apps.read().policy(db,self.p.now,"guest")
         self.assertNotEqual(current, old)

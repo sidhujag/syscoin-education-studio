@@ -45,6 +45,9 @@ class Hub:
     def subscriptions(self, db, now, actor):
         return {"desk": self.follow[actor]} if actor in self.follow and actor in self.enabled else {}
 
+    def card_revisions(self, db):
+        return {"desk": "rev"}
+
     def policy(self, db, now, actor):
         return actor in self.enabled, actor in self.invoke, sorted(self.present)
 

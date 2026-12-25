@@ -125,7 +125,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .initiative .needed{color:var(--mint)}
 .trace{min-width:0;overflow-wrap:anywhere}
 .trace summary{cursor:pointer;color:var(--mint);font-size:14px}
-.trace .answer{white-space:pre-wrap}
+.trace .answer{white-space:pre-wrap;unicode-bidi:plaintext}
 .trace small,.trace code{display:block;margin-top:10px}
 #managed-card{margin:18px 0}
 #managed-card .row{flex-wrap:wrap}
@@ -598,9 +598,10 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .storyboard ol{margin:0;padding-left:1.4rem}
 .storyboard li::marker{color:var(--mint);font-size:13px}
 .storyboard :is(small,p){margin:0}
-.storyboard li small{text-transform:capitalize}
 .storyboard img{display:block;width:100%;max-width:48rem;aspect-ratio:16/9;border-radius:9px}
 .storyboard .buttons select{width:auto;max-width:100%;font-size:14px;padding:7px 10px;min-height:36px}
+.storyboard .caption-language{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;max-width:100%;overflow-wrap:anywhere}
+.storyboard .caption-language small{flex:none;max-width:100%}
 .storyboard .citation{font-size:14px}
 .storyboard>div:empty,.storyboard>small:empty{display:none}
 #attachments .analyze{display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer}
@@ -714,6 +715,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .review-editor .review-body{padding:var(--inset);overflow:auto;overscroll-behavior:contain;scroll-padding:8px}
 .review-editor form>.buttons{flex:none;margin:0;border-top:1px solid var(--hair);padding:12px var(--inset)}
 .review-editor .learn-message{flex:none;margin:0;padding:8px var(--inset);font-size:14px}
+/* Keep the fixed footer when it fits, but retain a readable body and
+   native outer scrolling when enlarged text or a short screen cannot fit it. */
+.repair-review{overflow:auto;overscroll-behavior:contain;scroll-padding:4px}
+.repair-review .review-body{min-height:min(120px,40dvh);overscroll-behavior:auto}
+.repair-review .learn-message:focus-visible{outline-offset:-2px}
 .review-editor h2{margin:0 0 8px}
 .review-editor :is(input,select,button){min-height:44px}
 .review-body>p,.review-body>small{display:block;margin:8px 0}

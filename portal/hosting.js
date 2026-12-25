@@ -33,7 +33,7 @@ function followFocus(prior,wheel=false){
 }
 
 // Reads are explicit. Approval always binds the roster or host shown on screen.
-export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}){
+export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,goalChanged}){
   const panel=$("hosting"), pick=$("meet-pick"), toggle=$("meet-toggle");
   let generation=0, inFlight=false, host=null, timer, setupEntry="";
   const active=()=>panel.open&&visible()&&!document.hidden;
@@ -417,6 +417,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     refresh.disabled=inFlight;
     $("jump-goal").disabled=$("jump-invite").disabled=inFlight;
     $("hosting-confirm").hidden=fresh();
+    goalChanged(goalState());
   };
   function reset(){
     generation++;
@@ -477,8 +478,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     else if(panel.open)request();
     else panel.open=true;
   }
-  const goalAvailable=()=>visible()&&!panel.hidden&&!$("jump-goal").hidden&&!inFlight&&independent();
-  function reviewGoal(){if(goalAvailable())enterSetup("goal");}
+  function goalState(){
+    return !visible()||panel.hidden||$("jump-goal").hidden||!independent()?"unavailable":inFlight?"waiting":"ready";
+  }
+  function reviewGoal(){if(goalState()==="ready")enterSetup("goal");}
   $("jump-goal").onclick=reviewGoal;
   $("jump-invite").onclick=()=>enterSetup("invite");
   // The same interaction guard serves CPU controls and invitation handoffs.
@@ -638,7 +641,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   pick.onchange=lock;
   refresh.onclick=()=>request();
   return {
-    hasDraft,goalAvailable,reviewGoal,
+    hasDraft,goalState,reviewGoal,
     hideInvitation(){hideInvitation();clearDraft();cpu.clear();},
     suspend(){
       // Keep only the shared goal in memory across a tab switch. A fresh read

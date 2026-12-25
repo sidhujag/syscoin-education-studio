@@ -26400,3 +26400,50 @@ for(const width of [320,1180])for(const mode of ["next report","refocus same","f
  const after=await projectReceiptGeometry(heading);assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.height,JSON.stringify(after));
  assert.equal(count(),calls+(mode==="next report"?2:1));assert.deepEqual(posts,[]);
 });
+
+async function pausedPermissionFocus(t,width){
+ const page=await learningPage(t,width,"settings"),{p,handlers,config,inspect}=page;
+ await inspect("New permission");const draft=p.locator('#service-permission [name="evidence"]');await draft.fill("Keep the exact permission draft");
+ const shared=config.shared_work;shared.enabled=false;const {host}=hostingFixture(handlers);
+ host.slot="faucet";host.state="waiting";
+ handlers.assembly=()=>({...activeAssembly,independent:true,founder_pending:false,placed:3,invite:true,
+   access:{...accessView,explicit:true,enabled:shared.enabled,goal:"Review the release."}});
+ await p.clock.runFor(5100);const action=p.getByRole("button",{name:"Review shared work",exact:true});await action.waitFor();
+ return {...page,draft,shared,host,action};
+}
+for(const width of [320,1180])for(const mode of ["retired","newer focus","reader wheel"])test("Paused permission CTA · current retirement preserves "+mode+" at "+width,async t=>{
+ const {p,draft,shared,action,reads,posts}=await pausedPermissionFocus(t,width);
+ await action.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const measured=()=>action.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,full:r.top>=0&&r.bottom<=innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY};});
+ const before=await measured();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ const target=p.locator('#service-permission > summary'),count=reads.filter(r=>r==="learning").length;
+ if(mode==="newer focus")await p.locator('#permissions > summary').focus();
+ else if(mode==="reader wheel"){
+   await p.evaluate(()=>{window.goalWheel=false;document.addEventListener("wheel",e=>window.goalWheel=e.isTrusted,{once:true,capture:true,passive:true});});
+   const b=await action.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-12);
+   await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y-12);await p.waitForTimeout(200);
+   const chosen=await measured();assert.ok(chosen.focus&&chosen.full&&chosen.hit&&chosen.y!==before.y,JSON.stringify({before,chosen}));assert.equal(await p.evaluate(()=>goalWheel),true);
+   await p.evaluate(()=>{window.goalReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.matches('#service-permission > summary'))goalReveals.push(this.textContent);return original.apply(this,args);};});
+ }
+ shared.enabled=true;await p.clock.runFor(5100);await action.waitFor({state:"hidden"});
+ const expected=mode==="newer focus"?p.locator('#permissions > summary'):target;
+ const after=await expected.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,full:r.top>=0&&r.bottom<=innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY};});
+ assert.ok(after.focus,JSON.stringify({before,after,mode}));
+ if(mode==="retired")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ if(mode==="reader wheel")assert.deepEqual(await p.evaluate(()=>goalReveals),[]);
+ assert.equal(await draft.inputValue(),"Keep the exact permission draft");assert.equal(reads.filter(r=>r==="learning").length,count);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Paused permission CTA · temporary hosting read preserves exact focused launcher at "+width,async t=>{
+ const {p,action,host,handlers,reads,posts,draft}=await pausedPermissionFocus(t,width);
+ await p.click("#jump-goal");await p.waitForSelector("#shared-goal:focus");
+ await action.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const same=await action.elementHandle(),count=reads.filter(r=>r==="learning").length;
+ const hold=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>hold.resolve(host));handlers["meet-host"]=()=>{started.resolve();return hold.promise;};
+ const tick=p.clock.fastForward(15100);await started.promise;
+ assert.ok(await same.evaluate(el=>el.isConnected&&el===document.activeElement&&!el.hidden&&!el.disabled&&el.getAttribute("aria-disabled")==="true"));
+ const calls=reads.filter(r=>r==="meet-host").length;
+ await p.keyboard.press("Enter");await p.keyboard.press("Enter");assert.equal(reads.filter(r=>r==="meet-host").length,calls);assert.deepEqual(posts,[]);
+ hold.resolve(host);await tick;await p.waitForFunction(()=>!document.querySelector('.sharing-needed button').hasAttribute('aria-disabled'));
+ assert.ok(await same.evaluate(el=>el.isConnected&&el===document.activeElement&&!el.hidden&&!el.disabled));
+ assert.equal(await draft.inputValue(),"Keep the exact permission draft");assert.equal(reads.filter(r=>r==="learning").length,count);assert.deepEqual(posts,[]);
+});

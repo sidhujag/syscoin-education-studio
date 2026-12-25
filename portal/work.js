@@ -224,6 +224,7 @@ export function drawWork(items,actions,previous=expandedWork()){
   const owned=prior?.parentElement===root;
   const bounds=owned&&active.getBoundingClientRect();
   const wasVisible=owned&&bounds.bottom>0&&bounds.top<innerHeight;
+  const wasFullyVisible=wasVisible&&bounds.top>=0&&bounds.bottom<=innerHeight;
   const summary=owned&&active===prior.querySelector(":scope > details > summary");
   const cards=items.map(item=>{
     const card=initiative(item,actions),detail=card.querySelector("details"),old=previous.get(card.dataset.key);
@@ -254,7 +255,12 @@ export function drawWork(items,actions,previous=expandedWork()){
   target.focus({preventScroll:true});
   if(wasVisible){
     if(same&&scrollY)scrollBy(0,target.getBoundingClientRect().top-bounds.top);
-    target.scrollIntoView({block:"nearest",behavior:"instant"});
+    // Keep a deliberately clipped control where the reader left it. Reveal
+    // a safe replacement, or a previously fully visible control displaced
+    // beyond the viewport, rather than resetting every partial scroll.
+    const next=target.getBoundingClientRect();
+    if(!same||wasFullyVisible&&(next.top<0||next.bottom>innerHeight))
+      target.scrollIntoView({block:"nearest",behavior:"instant"});
   }
 }
 

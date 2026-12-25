@@ -15126,3 +15126,39 @@ test("Work keyboard · failed retry returns focus and a deliberate move supersed
   assert.ok(await work.evaluate(el=>document.activeElement===el));
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Work keyboard · clipped same answer preserves deliberate scroll at "+width,async t=>{
+  const {p,open,items,posts}=await decisionFixture(t,width);
+  for(let i=1;i<6;i++)items.push({...items[0],id:13+i,title:"Unrelated work "+i});
+  await p.setViewportSize({width,height:460});
+  await open("/#activity");
+  const answer=p.locator('#initiatives [data-key="Decision-13"] button');await answer.waitFor();
+  await answer.focus();
+  const before=await answer.evaluate(el=>{
+    window.scrollBy(0,el.getBoundingClientRect().bottom-8);
+    const r=el.getBoundingClientRect();
+    return {y:scrollY,top:r.top,bottom:r.bottom};
+  });
+  assert.ok(before.top<0&&before.bottom>0,JSON.stringify(before));
+  items[1]={...items[1],title:"Updated unrelated work"};
+  await p.clock.fastForward(16000);
+  await p.getByText("Updated unrelated work",{exact:true}).waitFor();
+  const after=await answer.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:document.activeElement===el}));
+  assert.equal(after.focus,true);
+  assert.ok(Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Work keyboard · fully visible answer stays visible through a read-only reorder at "+width,async t=>{
+  const {p,open,items,posts}=await decisionFixture(t,width);
+  for(let i=1;i<6;i++)items.push({...items[0],id:13+i,title:"Unrelated work "+i});
+  await p.setViewportSize({width,height:460});await open("/#activity");
+  const answer=p.locator('#initiatives [data-key="Decision-13"] button');await answer.waitFor();
+  await answer.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await answer.boundingBox();assert.ok(before.y>=0&&before.y+before.height<=460,JSON.stringify(before));
+  items.splice(3,0,items.shift());items[0]={...items[0],title:"Updated unrelated work"};
+  await p.clock.fastForward(16000);await p.getByText("Updated unrelated work",{exact:true}).waitFor();
+  assert.ok(await answer.evaluate(el=>document.activeElement===el));
+  const after=await answer.boundingBox();assert.ok(after.y>=0&&after.y+after.height<=460,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);
+});

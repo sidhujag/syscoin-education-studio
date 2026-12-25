@@ -1,11 +1,11 @@
-import { $, text, node, elementPlacement } from "./ui.js";
+import { $, text, node, elementPlacement, watchReaderScroll } from "./ui.js";
 import { projectAccounts } from "./public.js";
 
 export function resourcePanel({api,visible,expires,members}){
   const fresh=()=>expires()>Date.now();
   // Each resource has an independent revision. Never retry a pairing or reveal in the background.
   let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer, readingSelector, readingRefresh;
-  const refresh=$("resource-refresh"),status=$("resource-status");
+  const refresh=$("resource-refresh"),status=$("resource-status"),help=$("report-help").querySelector(":scope > summary"),serverControl=$("server");
   const tokenFile=()=>$("inbox-token").files[0];
   const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
@@ -301,14 +301,37 @@ export function resourcePanel({api,visible,expires,members}){
     if(!park||readingRefresh!==park||!park.owned||document.activeElement!==status||
        !resourceVisible()||refresh.disabled||!refresh.getClientRects().length)return;
     refresh.focus({preventScroll:true});
-    if(!park.reveal||document.activeElement!==refresh)return;
-    refresh.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-    const r=refresh.getBoundingClientRect(),vp=window.visualViewport,top=vp?.offsetTop||0,bottom=vp?top+vp.height:innerHeight;
+    if(park.reveal&&document.activeElement===refresh)revealResourceControl(refresh);
+  }
+  function revealResourceControl(target){
+    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    const r=target.getBoundingClientRect(),vp=window.visualViewport,top=vp?.offsetTop||0,bottom=vp?top+vp.height:innerHeight;
     const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
     if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
   }
+  // A focused help summary can survive many reports. Keep actual reader
+  // motion across those reports, but never attribute their reflow to input.
+  const helpFocused=()=>resourceVisible()&&document.activeElement===help?help:null;
+  const helpScroll=watchReaderScroll({events:document,scrollEvents:window,focused:helpFocused,
+    position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+  function captureHelpFocus(){
+    const moved=helpScroll.snapshot()===help;
+    if(!helpFocused()||!help.getClientRects().length)return;
+    return {slot:serverControl.value,reveal:elementPlacement(help)?.full&&!moved};
+  }
+  function restoreHelpFocus(prior){
+    if(!prior||!resourceVisible()||help.getClientRects().length||
+       ![help,document.body].includes(document.activeElement))return;
+    // A failed report leaves only the read-only Refresh action. An SSH
+    // replacement of the same server leaves its original selector.
+    if(inventory&&inventory.servers[serverControl.value]?.mode!=="ssh")return;
+    const target=inventory&&serverControl.value===prior.slot?serverControl:refresh;
+    if(target.disabled||!target.getClientRects().length)return;
+    target.focus({preventScroll:true});
+    if(prior.reveal&&document.activeElement===target)revealResourceControl(target);
+  }
   function resetResources(){
-    projects.reset();clearSelectorFocus();clearRefreshFocus();
+    projects.reset();clearSelectorFocus();clearRefreshFocus();helpScroll.reset();
     resourceEpoch++;requesting=false;inventory=null;
     placeStatus();
     clearTimeout(resourceTimer);hideResources();closeLogin();
@@ -486,11 +509,13 @@ export function resourcePanel({api,visible,expires,members}){
       placeStatus();
       text("resource-status",action?"Checking…":"Refreshing…");
     }
+    let helpFocus;
     // Sample the reader's actual viewport before the response changes the
     // status or collapses/restores the resource body.
     const captureViewport=()=>{
       captureProjectMotion();
       if(readFocus)readFocus.reveal=readFocus.reveal&&!readFocus.moved&&scrollY===readFocus.scroll;
+      if(poll)helpFocus??=captureHelpFocus();
     };
     try{
       const payload=action?{action,slot,revision:prev.revision}:null;
@@ -568,6 +593,8 @@ export function resourcePanel({api,visible,expires,members}){
         }
         if(parked&&readingSelector===parked)clearSelectorFocus();
         restoreRefreshFocus(readFocus);
+        restoreHelpFocus(helpFocus);
+        if(poll)helpScroll.snapshot(); // Rebase an ongoing gesture after the report layout.
         nextReport();
       }
       if(readFocus&&readingRefresh===readFocus)clearRefreshFocus();

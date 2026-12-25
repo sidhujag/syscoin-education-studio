@@ -127,13 +127,14 @@ def upgrade(db):
         """)
 
 
-def _lineage(db, member_id):
-    """Return the active path up to the coordinator. Reject stale or cyclic paths."""
+def _lineage(db, member_id, *, members=None):
+    """Return the active path up to the coordinator, optionally from the current read snapshot."""
     if not isinstance(member_id, str):
         raise ValueError("Choose an active team member.")
     chain, seen = [], set()
     while len(chain) <= MAX_DEPTH and member_id not in seen:
-        row = db.execute("SELECT * FROM org_members WHERE id=? AND active=1", (member_id,)).fetchone()
+        row = (db.execute("SELECT * FROM org_members WHERE id=? AND active=1", (member_id,)).fetchone()
+               if members is None else members.get(member_id))
         if row is None:
             raise ValueError("Choose an active team member.")
         if chain and (row["rank"] == "staff" or
@@ -296,12 +297,13 @@ def retire(db, member_id, reason, now, *, replace=False):
             (member_id, member["sector"])).fetchone()):
         raise ValueError("This reporting chain needs review.")
 
-    # One position opens at the parent. Avoid splitting a team across unrelated
-    # regions or overloading the parent if its reports cannot move up together.
+    # One position opens at the parent. An empty department needs no stand-in.
+    # Avoid splitting a team across unrelated regions or overloading the parent
+    # if its reports cannot move up together.
     replacement = None
     destination = parent["id"]
     sector_lead = parent["rank"] == "coordinator" and member["sector"] != "studio"
-    if replace or sector_lead or (reports and _reports(db, destination) - 1 + reports > MAX_REPORTS):
+    if replace or (sector_lead and reports) or (reports and _reports(db, destination) - 1 + reports > MAX_REPORTS):
         replacement = "member-" + uuid4().hex
         alias = _identity(db, "")
         destination = replacement

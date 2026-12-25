@@ -748,6 +748,109 @@ class Platform(Checks):
         self.assertEqual(self.open().submit(fix)["state"], "accepted")
         self.assertEqual(len(self.requests("/api/v1/statuses")), 2)
 
+    def _verified_correction_parent(self):
+        p = self.authorize()
+        original = p.draft(TEXT)
+        other = p.draft("A contradictory historical receipt.")
+        self.expect(PROFILE, RECEIPT, PROFILE, PUBLIC, SOURCE)
+        self.assertEqual(p.submit(original)["state"],"accepted")
+        self.assertEqual(p.measure(original)["state"],"verified")
+        return p,original,other
+
+    def _conflicting_original(self, other):
+        # Two distinct native receipts could have been retained on an older
+        # worker. Do not delete or overwrite either historical operation.
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE personal_post SET state='accepted',remote='222' WHERE digest=?",(other,))
+
+    def _assert_retained_originals(self, p, original, other):
+        self.assertEqual((p.status(original)["state"],p.status(original)["remote"]),("verified","222"))
+        self.assertEqual((p.status(other)["state"],p.status(other)["remote"]),("accepted","222"))
+        self.assertEqual(len(self.requests("/api/v1/statuses")),1)
+
+    def test_legacy_conflicting_original_cannot_authorize_correction_draft(self):
+        p,original,other = self._verified_correction_parent()
+        self._conflicting_original(other)
+        requests = self.client.request.call_count
+        self.assertRaises(ValueError,p.measure,original)
+        self.assertRaises(ValueError,p.draft,"Use Genesis 57057.",prior=original)
+        self.assertEqual(self.client.request.call_count,requests)
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM personal_post").fetchone()[0],2)
+        self._assert_retained_originals(p,original,other)
+
+    def test_existing_correction_draft_cannot_submit_conflicting_original(self):
+        p,original,other = self._verified_correction_parent()
+        fix = p.draft("Use Genesis 57057.",prior=original)
+        self._conflicting_original(other)
+        requests = self.client.request.call_count
+        self.assertRaises(ValueError,p.draft,"Use Genesis 57057.",prior=original)
+        self.assertRaises(ValueError,self.open().submit,fix)
+        self.assertEqual(self.client.request.call_count,requests)
+        self.assertEqual(p.status(fix)["state"],"draft")
+        self._assert_retained_originals(p,original,other)
+
+    def test_correction_parent_conflict_after_read_stops_claim(self):
+        p,original,other = self._verified_correction_parent()
+        fix = p.draft("Use Genesis 57057.",prior=original)
+        self.expect(PROFILE, PUBLIC, SOURCE, dict(RECEIPT,id="223"))
+        actual = feeds.Mastodon.read
+        def read(driver,key,guard):
+            result = actual(driver,key,guard)
+            self._conflicting_original(other)
+            return result
+        with patch.object(feeds.Mastodon,"read",side_effect=read,autospec=True):
+            self.assertRaises(ValueError,p.submit,fix)
+        self.assertEqual(p.status(fix)["state"],"draft")
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_cost_usage").fetchone()[0],1)
+        self._assert_retained_originals(p,original,other)
+
+    def _change_parent_during_correction_tls(self, change):
+        p,original,other = self._verified_correction_parent()
+        fix = p.draft("Use Genesis 57057.",prior=original)
+        self.expect(PROFILE, PUBLIC, SOURCE, dict(RECEIPT,id="223"))
+        dial = 0
+        def connect():
+            nonlocal dial
+            dial += 1
+            if dial == 4:  # Identity, status, source, then correction POST.
+                self.assertEqual(p.status(fix)["state"],"unknown")
+                if change == "duplicate":
+                    self._conflicting_original(other)
+                else:
+                    with self.agent.store(write=True) as db:
+                        if change == "closure":
+                            db.execute("UPDATE personal_post SET closure='changed' WHERE digest=?",(original,))
+                        else:
+                            db.execute("UPDATE personal_post SET counters='{}',observed=? WHERE digest=?",
+                                       (self.now+1,original))
+        self.client.connect.side_effect = connect
+        if change == "counts":
+            self.assertEqual(p.submit(fix)["state"],"accepted")
+            self.assertEqual(len(self.requests("/api/v1/statuses")),2)
+        else:
+            self.assertRaises(ValueError,p.submit,fix)
+            self.assertEqual(self.open().submit(fix)["state"],"unknown")
+            self.assertEqual(len(self.requests("/api/v1/statuses")),1)
+            with self.agent.store() as db:
+                self.assertEqual(sorted(r[0] for r in db.execute("SELECT state FROM org_cost_usage")),
+                                 ["completed","unknown"])
+            if change == "duplicate":
+                self._assert_retained_originals(p,original,other)
+            else:
+                self.assertEqual((p.status(original)["state"],p.status(original)["remote"]),("verified","222"))
+        self.assertEqual(dial,4)
+
+    def test_correction_parent_conflict_during_post_tls_prevents_dispatch(self):
+        self._change_parent_during_correction_tls("duplicate")
+
+    def test_correction_original_receipt_change_during_post_tls_prevents_dispatch(self):
+        self._change_parent_during_correction_tls("closure")
+
+    def test_correction_original_counts_may_change_during_post_tls(self):
+        self._change_parent_during_correction_tls("counts")
+
     def test_lost_correction_receipt_stays_fenced(self):
         p = self.authorize()
         key = p.draft(TEXT)

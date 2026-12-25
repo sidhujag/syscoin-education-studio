@@ -87,6 +87,16 @@ def _unique_remote(db, key, remote):
              "The native status already belongs to another personal draft.")
 
 
+def _check_original(db, original):
+    current = _job(db, original["digest"])
+    # Counters and observation time may advance independently of the exact
+    # verified publication. A changed or contradictory receipt cannot.
+    _require(current["state"] == "verified" and all(current[k] == original[k]
+             for k in ("remote", "payload", "media", "closure")),
+             "Review the verified original.")
+    _unique_remote(db, original["digest"], original["remote"])
+
+
 def _target(agent, profile):
     return [agent.identity, profile.get("host", "folder"), profile["uid"]]
 
@@ -252,7 +262,7 @@ class Personal:
             _require(p["state"] == "ready" and permission in p["permissions"] and self.now() < p["expires"],
                      "Renew this personal permission.")
 
-    def _guard(self, p, permission=None, *, secret=None):
+    def _guard(self, p, permission=None, *, secret=None, original=None):
         with self.agent.store() as db:
             self._guard_snapshot(db,p,permission)
             if secret is not None:
@@ -260,13 +270,15 @@ class Personal:
                 # checked in one local snapshot. Opening another store read
                 # after either check could let a concurrent rotation pass.
                 _check_secret(db,self.agent,p,*secret)
+            if original is not None:
+                _check_original(db,original)
 
-    def _session(self, p, permission, operation, *, provision=False):
+    def _session(self, p, permission, operation, *, provision=False, original=None):
         def guard():
-            self._guard(p,permission)
+            self._guard(p,permission,original=original)
         def use(token, generation):
             def current():
-                self._guard(p,permission,secret=("account",token,generation))
+                self._guard(p,permission,secret=("account",token,generation),original=original)
             uid, name, note = feeds.disclosed_bot(p["host"], token, current)
             _require(name == p["handle"] and (not p["uid"] or p["uid"] == uid)
                      and note.partition("\n")[0].strip() == DISCLOSURE, "Check the personal bot identity.")
@@ -351,6 +363,7 @@ class Personal:
                 original = _job(db, prior)
                 _require(original["state"] == "verified" and not _copy(original, target)["parent"],
                          "Choose one of this agent's verified originals.")
+                _unique_remote(db,prior,original["remote"])
                 payload["parent"] = original["remote"]
             operation = store.digest([target, payload["parent"] or payload["text"].casefold()])
             existing = db.execute("SELECT * FROM personal_post WHERE operation=?", (operation,)).fetchone()
@@ -413,11 +426,13 @@ class Personal:
             _require(row["polls"] < 5, "Check media processing with the provider.")
             target = _target(self.agent, p)
             data = _copy(row, target)
+            original = None
             if data["parent"]:
                 originals = db.execute("""SELECT * FROM personal_post WHERE remote=? AND state='verified'
                                           AND json_extract(payload,'$.parent')=''""", (data["parent"],)).fetchall()
                 _require(len(originals) == 1, "Review the verified original.")
                 original = originals[0]
+                _unique_remote(db,original["digest"],original["remote"])
         mode = "correct" if data["parent"] else "media" if data["sha256"] else "post"
         if row["state"] == "draft" or video is not None:
             _require((not data["sha256"] and video is None) or
@@ -428,11 +443,13 @@ class Personal:
             # Keep the original durable claim semantics. A credential change
             # after identity verification cannot dispatch through the final
             # combined guard, and a claimed operation remains unknown.
-            self._guard(p,mode)
+            self._guard(p,mode,original=original)
             with self.agent.store(write=True) as db:
                 now = self.now()
                 _require(_profile(db) == p and _person(db) == p["epoch"] and now < p["expires"]
                          and _job(db, key) == row, "Check the latest consent or receipt.")
+                if original is not None:
+                    _check_original(db,original)
                 if row["state"] == "draft":
                     _require(not db.execute("""SELECT 1 FROM personal_post WHERE digest!=? AND
                         (state IN ('unknown','upload_unknown','processing') OR
@@ -491,7 +508,7 @@ class Personal:
                          "Recheck the original submission.")
                 self._cost(db, key, "completed")
 
-        self._session(p, mode, send)
+        self._session(p, mode, send, original=original)
         return self.status(key)
 
     def measure(self, key, *, candidate=None):

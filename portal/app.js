@@ -940,22 +940,39 @@ function sharedViewerIdentity(section,row){return {section,key:row.dataset.share
 function sharedViewerMatches({section,key,member}){
   return [...section.querySelectorAll("[data-shared-row]")].filter(row=>row.dataset.sharedRow===key&&row.dataset.member===member);
 }
-function sharedViewerMarker(section){
+function sharedViewerMarker(section,exclude){
   // Prefer a visible record in the reader's current section, then the
   // adjacent public list. Require an actual hit and an unambiguous key.
   for(const list of [section,$(section.id==="jobs"?"timeline":"jobs")])for(const row of list.querySelectorAll("[data-shared-row]")){
+    if(row===exclude)continue;
     const r=row.getBoundingClientRect(),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom),left=Math.max(0,r.left),right=Math.min(innerWidth,r.right);
     if(top>=bottom||left>=right||!row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)))continue;
     const key=sharedViewerIdentity(list,row);
     if(sharedViewerMatches(key).length===1)return {...key,top:r.top};
   }
 }
-function viewerSharedFocus(){
-  if(owner()||view!=="activity"||$("detail").open||$("shared-activity").hidden)return;
-  const focused=document.activeElement,section=focused.closest("#timeline,#jobs");
-  if(!section||!focused.matches("button[data-shared-row][data-member]"))return;
-  const visible=sharedViewerVisible(focused);
-  return {...sharedViewerIdentity(section,focused),focused,visible,marker:!visible?sharedViewerMarker(section):null};
+function viewerSharedControl(){
+  if(owner()||view!=="activity"||$("detail").open||$("shared-activity").hidden)return null;
+  const focused=document.activeElement;
+  return focused.closest("#timeline,#jobs")&&focused.matches("button[data-shared-row][data-member]")?focused:null;
+}
+// While this ordinary read is pending, a real wheel gesture relinquishes
+// automatic reveal for its actual focused row, even if it is still visible.
+// A newer focus choice or a later read does not inherit that gesture.
+function watchViewerSharedWheel(){
+  if(owner()||view!=="activity"||$("shared-activity").hidden)return;
+  let wheelFocus=null;
+  const wheel=e=>{if(e.isTrusted&&e.deltaY&&!e.ctrlKey)wheelFocus=viewerSharedControl();};
+  const moved=e=>{if(e.target!==wheelFocus)wheelFocus=null;};
+  window.addEventListener("wheel",wheel,{capture:true,passive:true});
+  document.addEventListener("focusin",moved,true);
+  return {focused:()=>wheelFocus,close(){window.removeEventListener("wheel",wheel,true);document.removeEventListener("focusin",moved,true);}};
+}
+function viewerSharedFocus(wheelFocus){
+  const focused=viewerSharedControl();if(!focused)return;
+  const section=focused.closest("#timeline,#jobs"),scrolled=focused===wheelFocus;
+  const reveal=sharedViewerVisible(focused)&&!scrolled;
+  return {...sharedViewerIdentity(section,focused),focused,reveal,marker:!reveal?sharedViewerMarker(section,scrolled?focused:null):null};
 }
 function restoreViewerSharedFocus(anchor){
   if(owner()||view!=="activity"||$("detail").open||$("shared-activity").hidden)return;
@@ -965,11 +982,11 @@ function restoreViewerSharedFocus(anchor){
   if(!target?.getClientRects().length)return;
   if(document.activeElement!==target)target.focus({preventScroll:true});
   if(document.activeElement!==target)return;
-  if(anchor.visible&&!sharedViewerVisible(target)){
+  if(anchor.reveal&&!sharedViewerVisible(target)){
     target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     const r=target.getBoundingClientRect(),delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
     if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
-  }else if(!anchor.visible&&anchor.marker){
+  }else if(!anchor.reveal&&anchor.marker){
     const matches=sharedViewerMatches(anchor.marker);
     if(matches.length===1){
       const delta=matches[0].getBoundingClientRect().top-anchor.marker.top;
@@ -977,8 +994,8 @@ function restoreViewerSharedFocus(anchor){
     }
   }
 }
-function render(){
-  const viewerFocus=viewerDirectoryFocus(),sharedFocus=viewerSharedFocus(),active=memberFocus();
+function render(wheelFocus=null){
+  const viewerFocus=viewerDirectoryFocus(),sharedFocus=viewerSharedFocus(wheelFocus),active=memberFocus();
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   const onboarding=owner()&&state.founder_pending===true;
   if($("members").textContent!==String(roster.size))text("members",roster.size);
@@ -2158,7 +2175,7 @@ function watchReply(member,id,responders){
 
 async function refresh(verified,overview=false,signal,skipMessages=false){
   if(retired||document.hidden)return;
-  let pending=true;
+  let pending=true,sharedWheel;
   const seq=++refreshNumber, v=version, member=selected;
   // An overview hint must not postpone the periodic session and Meet checks.
   if(!overview){clearTimeout(tick);tick=null;}
@@ -2184,6 +2201,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       return;
     }
     const messages=overview||skipMessages?null:readChat(auth);
+    sharedWheel=watchViewerSharedWheel();
     const snapshot=read("snapshot");
     // A slow briefing needn't stall an explicitly requested section.
     const early=!state&&view==="activity"&&owner()&&Promise.all([auth,snapshot]).then(([user,next])=>{
@@ -2224,7 +2242,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     showWorkspace(user);
     if($("alert").querySelector(".opening-workspace"))notice();
     if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
-    render();
+    render(sharedWheel?.focused());
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
     if(prefs)drawSettings(prefs);
     if(brief)drawBriefing(brief);
@@ -2263,6 +2281,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       $("workspace-notice").append(" ",retry);
     }
   }finally{
+    sharedWheel?.close();
     pending=false;
     if(seq===refreshNumber&&!retired){
       if(member)chat.showDelivery();

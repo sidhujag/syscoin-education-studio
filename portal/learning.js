@@ -1,4 +1,4 @@
-import { $, node, waitTime, showProgress, button, facts, elementPlacement, watchReaderScroll, localTimestamp as date } from "./ui.js";
+import { $, node, waitTime, showProgress, button, facts, elementPlacement, memberLookup, watchReaderScroll, localTimestamp as date } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -498,9 +498,10 @@ function grantForm(targets,people,commit,now,token){
     const selection=field(area,"target","Action and target","select");
     targets.forEach((t,i)=>selection.add(new Option(permissionName(t)+" · "+t.label,String(i))));
     const description=note("");area.append(description);
-    const actor=field(area,"actor","Member","select");
-    for(const p of [...people.values()].filter(p=>!p.simulated).sort((a,b)=>a.name.localeCompare(b.name)))
-      actor.add(new Option(identity(people,p.id)+" · "+p.role,p.id));
+    const actor=field(area,"actor","Member");
+    const eligible=new Map([...people].filter(([,p])=>!p.simulated).sort((a,b)=>a[1].name.localeCompare(b[1].name)));
+    const picker=memberLookup(actor,()=>eligible);
+    area.append(picker.selected,picker.list);
     const who=note("");who.setAttribute("role","status");area.append(who);
     const numbers=node("div","learn-fields");area.append(numbers);
     const rate=field(numbers,"day_limit","Daily actions","number","1");rate.min="1";rate.max="1000";
@@ -511,7 +512,7 @@ function grantForm(targets,people,commit,now,token){
     const proof=field(area,"evidence","Evidence required"),remedy=field(area,"remedy","How to undo or correct it");
     area.append(note("Use a brief instruction for each. Leave out credentials and personal data."));
     return ()=>{
-      const target=targets[selection.value],actorId=actor.value,person=people.get(actorId);
+      const target=targets[selection.value],actorId=actor.value,person=eligible.get(actorId);
       description.textContent=target?permissionName(target)+" · "+target.label+" · Minimum per action "+
         dollars(target.minimum_micros)+" · Covers this category on this connection only. The per-action cap also applies.":"";
       const ids=person?[actorId]:[];

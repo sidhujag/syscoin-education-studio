@@ -31900,6 +31900,48 @@ for(const width of [320,1180])for(const mode of ["success","failure","retry","ne
  assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,521,568,768,900,1180])for(const scale of [1,2])test("Pass67 passive Learning decisions label geometry at "+width+" text="+scale,async t=>{
+ const {p,posts,reads}=await learningPage(t,width,"activity",board=>{
+   Object.assign(board,{studies:[],actions:[],targets:[],grants:[],outcomes:[],
+     progress:{studies:{proposed:5,running:3,review:2},owner_wait:{open:2,oldest_seconds:3600,answered_30d:4,mean_seconds_30d:120,superseded_30d:1,unavailable:2}},
+     costs:{studies:{attempts:8,outcomes:2,negative:1,adopted:1,unknown:0,reported_micros:0,per_outcome_micros:0,members:[]}}});
+ });
+ await p.setViewportSize({width,height:340});
+ const summary=p.locator("#experiments summary").filter({hasText:"Studies and decisions"}),card=summary.locator("..");
+ await summary.focus();await p.keyboard.press("Enter");assert.ok(await card.evaluate(e=>e.open));
+ await card.evaluate((el,scale)=>{
+  const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+  nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ const info=await card.evaluate(el=>{
+   const rect=e=>e.getBoundingClientRect().toJSON();
+   const rows=[...el.querySelectorAll(":scope>dl")].map(dl=>({display:getComputedStyle(dl).display,pairs:[...dl.querySelectorAll("dt")].map(dt=>{
+     const words=[...dt.firstChild.textContent.matchAll(/\S+/g)].filter(m=>{const r=document.createRange();r.setStart(dt.firstChild,m.index);r.setEnd(dt.firstChild,m.index+m[0].length);return r.getClientRects().length>1;}).map(m=>m[0]);
+     return {label:dt.textContent,value:dt.nextElementSibling.textContent,labelRect:rect(dt),valueRect:rect(dt.nextElementSibling),words};
+   })}));
+   return {rows,root:document.documentElement.scrollWidth,width:innerWidth,focused:el.querySelector("summary")===document.activeElement};
+ });
+ assert.equal(info.root,info.width);
+ assert.ok(info.focused);
+ assert.deepEqual(info.rows.map(row=>row.pairs.map(pair=>pair.label)),[["Proposed","Running","In review","Verified findings","Of those, negative","Adopted"],["Waiting on you","Oldest wait","Answered in 30 days","Average wait","Superseded in 30 days","Unavailable"]]);
+ assert.deepEqual(info.rows.map(row=>row.pairs.map(pair=>pair.value)),[["5","3","2","2","1","1"],["2","1h","4","2m","1","2"]]);
+ const broken=info.rows.flatMap(row=>row.pairs.filter(p=>p.words.length).map(p=>({label:p.label,words:p.words,width:p.labelRect.width})));
+ assert.deepEqual(broken,[],"Ordinary report labels remain intact");
+ for(const row of info.rows)for(const pair of row.pairs){
+   if(row.display==="block")assert.ok(pair.valueRect.top>=pair.labelRect.bottom&&Math.abs(pair.labelRect.left-pair.valueRect.left)<1,JSON.stringify(pair));
+   else assert.ok(Math.abs(pair.labelRect.top-pair.valueRect.top)<1&&pair.valueRect.left>pair.labelRect.right,JSON.stringify(pair));
+ }
+ for(const target of [card.locator("dt:text-is('Superseded in 30 days')"),card.locator("dt:text-is('Verified findings')"),card.locator("dd").first()]){
+   await target.scrollIntoViewIfNeeded();
+   assert.ok(await target.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);
+      return [...range.getClientRects()].every(r=>r.width&&r.height&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)));}),"Full native glyph rectangles are reachable");
+ }
+ assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ await summary.scrollIntoViewIfNeeded();await p.keyboard.press("Enter");assert.ok(await card.evaluate(e=>!e.open));
+ assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,1);
+});
+
 for(const width of [320,1180])for(const mode of ["same selection","adjacent focus","changed","changed findings","removed","newer focus","failure retry"])test("Pass59 static Learning progress · "+mode+" at "+width,async t=>{
   const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
     Object.assign(board,{studies:[],actions:[],targets:[],grants:[],outcomes:["adjacent focus","removed","newer focus"].includes(mode)?

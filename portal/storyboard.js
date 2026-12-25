@@ -157,25 +157,43 @@ export function storyboardPanel(work,send,ask){
     document.addEventListener("visibilitychange",leave);
     busy=true;
     const prior=document.activeElement;
-    const restore=panel.contains(prior)&&prior.matches("button,select");
-    let reveal=restore&&elementPlacement(prior)?.full;
-    const wheel=()=>{reveal=false;};
+    let owned=panel.contains(prior)&&prior.matches("button,select");
+    let reveal=owned&&elementPlacement(prior)?.full,parked;
+    const watch=new AbortController(),ports=new Set([document.scrollingElement]);
+    for(let parent=panel;parent;parent=parent.parentElement)ports.add(parent);
+    const position=()=>{
+      const r=prior.getBoundingClientRect(),vp=window.visualViewport,x=vp?.offsetLeft||0,y=vp?.offsetTop||0;
+      return {offsets:[...ports].flatMap(p=>[p.scrollLeft,p.scrollTop]).concat(x,y),
+        x:r.left-x,y:r.top-y,width:vp?.width??innerWidth,height:vp?.height??innerHeight};
+    };
+    // Observe actual movement (wheel, keys, touch or scrollbar), not an
+    // input gesture alone. An unchanged anchor or resized viewport can
+    // reflect normal layout instead of a reader's deliberate scroll.
+    const checkScroll=()=>{
+      if(!reveal||!parked)return;
+      const next=position();
+      if(next.width===parked.width&&next.height===parked.height&&
+        next.offsets.some((n,i)=>Math.abs(n-parked.offsets[i])>.5)&&
+        (Math.abs(next.x-parked.x)>.5||Math.abs(next.y-parked.y)>.5))reveal=false;
+      parked=next;
+    };
+    const draw=update=>{checkScroll();update();if(reveal)parked=position();};
     notice.textContent="Checking this revision…";
     // Disabling the focused control otherwise drops keyboard focus to the
-    // page body. Keep a local return point without following a reader who
-    // moves to another control while the request is outstanding.
-    if(restore){
+    // body. First blur abandons this operation's handoff, even if the
+    // reader deliberately returns to the same status later.
+    if(owned){
       notice.tabIndex=-1;notice.focus({preventScroll:true});
-      // A wheel while parked relinquishes only the reveal. Keep the logical
-      // keyboard return point without undoing the reader's chosen viewport.
-      document.addEventListener("wheel",wheel,{capture:true,passive:true,once:true});
+      owned=document.activeElement===notice;
+      notice.addEventListener("blur",()=>{owned=false;},{once:true,signal:watch.signal});
     }
-    const ownsFocus=()=>restore&&document.activeElement===notice&&active();
+    const ownsFocus=()=>owned&&document.activeElement===notice&&active();
     const handoff=target=>{
       target.focus({preventScroll:true});
       if(reveal&&document.activeElement===target)target.scrollIntoView({block:"nearest",behavior:"instant"});
     };
     const replace=next=>{
+      checkScroll();
       const follow=ownsFocus();
       panel.replaceWith(next);
       if(follow&&next.getClientRects().length){
@@ -184,8 +202,17 @@ export function storyboardPanel(work,send,ask){
       }
     };
     for(const el of panel.querySelectorAll("button,select"))el.disabled=true;
-    try{await task(active,replace);}
+    if(reveal&&owned){
+      parked=position();
+      const options={capture:true,passive:true,signal:watch.signal};
+      document.addEventListener("scroll",checkScroll,options);
+      window.addEventListener("resize",checkScroll,options);
+      window.visualViewport?.addEventListener("scroll",checkScroll,options);
+      window.visualViewport?.addEventListener("resize",checkScroll,options);
+    }
+    try{await task(active,replace,draw);}
     catch(error){
+      checkScroll();
       if(error.status===428){
         const link=node("a","story-renew","Confirm with Google");
         link.href="/signin.html?confirm=1#activity";
@@ -201,7 +228,7 @@ export function storyboardPanel(work,send,ask){
     }finally{
       window.removeEventListener("hashchange",leave);
       document.removeEventListener("visibilitychange",leave);
-      document.removeEventListener("wheel",wheel,true);
+      watch.abort();
       if(!active())notice.textContent="";
       busy=false;
       for(const el of panel.querySelectorAll("button,select"))el.disabled=false;
@@ -215,22 +242,24 @@ export function storyboardPanel(work,send,ask){
     if(packet.pin!==m.pin||packet.language!==languages.value)throw Object.assign(Error(),{status:409});
     return packet;
   }
-  play.onclick=()=>run(async active=>{
-    if(preview.childNodes.length){transcript();notice.textContent="";return;}
+  play.onclick=()=>run(async(active,_replace,draw)=>{
+    if(preview.childNodes.length){draw(()=>{transcript();notice.textContent="";});return;}
     const packet=await load();
     if(!active())return;
     const img=image(packet.svg);
     img.alt="Looping illustrated lesson with the captions listed above";
-    preview.replaceChildren(img);play.textContent="Stop preview";
-    notice.textContent=packet.duration_ms/1000+" s · Silent loop with captions";
+    draw(()=>{
+      preview.replaceChildren(img);play.textContent="Stop preview";
+      notice.textContent=packet.duration_ms/1000+" s · Silent loop with captions";
+    });
   });
-  save.onclick=()=>run(async active=>{
+  save.onclick=()=>run(async(active,_replace,draw)=>{
     const packet=await load();
     if(!active())return;
     const ext=format.value;
     let file;
     if(ext==="webm"){
-      file=await video(packet,active,pct=>{notice.textContent="Encoding locally · "+pct+"%";});
+      file=await video(packet,active,pct=>draw(()=>{notice.textContent="Encoding locally · "+pct+"%";}));
       if(!active()||!file)return;
       await load(); // A correction, hold or withdrawal may have happened during encoding.
     }else if(ext==="json"){
@@ -244,7 +273,7 @@ export function storyboardPanel(work,send,ask){
     link.download="lesson-"+work.id+"-v"+work.version+"-"+m.pin.slice(0,10)+"-"+packet.language+"."+ext;
     link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),10000);
-    notice.textContent="Download requested. Nothing was posted.";
+    draw(()=>{notice.textContent="Download requested. Nothing was posted.";});
   });
   for(const [button,action] of [[approve,"approve"],[hold,"hold"],[release,"release"]]){
     button.onclick=()=>{

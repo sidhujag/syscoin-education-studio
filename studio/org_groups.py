@@ -105,11 +105,11 @@ def _state(g, now, enabled, paused, *, native=False):
 def groups(db, now, ids=None, *, owner_chat=False):
     """Read current facts in batches. No background sweep or extra model call."""
     from . import org_discussions, org_people
-    hidden = org_chat_cleanup.rooms(db)
     if ids is not None:
         ids = list(ids)
     keys = None if ids is None else store.compact(ids)
-    where = "" if ids is None else " WHERE g.id IN (SELECT value FROM json_each(:keys))"
+    where = " WHERE " + ("1" if ids is None else "g.id IN (SELECT value FROM json_each(:keys))")
+    where += org_chat_cleanup.exclude_closed(db, "g.id")
     args = {"keys": keys}
     thread = "group:"+str(ids[0]) if ids and len(ids)==1 else None
     if org_discussions.indexed(db, thread):
@@ -126,8 +126,7 @@ def groups(db, now, ids=None, *, owner_chat=False):
              LEFT JOIN org_events e ON e.id=l.event_id""" + where + " GROUP BY g.id"
     rooms = {r["id"]: dict(r, members={}, votes=set(), pending={}, checks={}, serial=0,
                             closed=False, archived=False, restored=False, held=False, archive_serial=0)
-             for r in db.execute(totals, args)
-             if r["id"] not in hidden}
+             for r in db.execute(totals, args)}
     if not rooms:
         return rooms
     if org_people._installed(db):

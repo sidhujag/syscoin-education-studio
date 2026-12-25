@@ -91,9 +91,15 @@ def attach(board, *, opportunities=None):
         # retained progress; an older indexless store keeps the original read.
         if scope.db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
             AND name='org_peer_task' AND tbl_name='org_peer_task_events'""").fetchone():
-            rows = scope.db.execute("""SELECT t.* FROM json_each(?) roots
-                CROSS JOIN org_peer_task_events t INDEXED BY org_peer_task
-                WHERE t.target=roots.value ORDER BY t.id""", (store.compact(roots),))
+            if len(roots)==1:
+                # The existing (target,id) order can stream a selected task
+                # directly, without sorting its entire progress history.
+                rows = scope.db.execute("""SELECT * FROM org_peer_task_events INDEXED BY org_peer_task
+                    WHERE target=? ORDER BY id""", (roots[0],))
+            else:
+                rows = scope.db.execute("""SELECT t.* FROM json_each(?) roots
+                    CROSS JOIN org_peer_task_events t INDEXED BY org_peer_task
+                    WHERE t.target=roots.value ORDER BY t.id""", (store.compact(roots),))
         elif access.installed(scope.db,"org_peer_task_events"):
             params = dict(goal=scope.goal)
             branch = ""

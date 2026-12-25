@@ -4,7 +4,7 @@ from unittest import TestCase
 
 from studio import org_experiments as experiments, org_guides, org_learning as studies
 from studio import org_knowledge, org_store as store, org_study_evidence as pins
-from tests import test_org_experiments as agents, test_org_guide_methods as methods
+from tests import test_org_experiments as history, test_org_guide_methods as methods
 
 
 DECISION = dict(reason="Check the control again.",share=True,lesson="Hold the cobalt variant.")
@@ -24,22 +24,17 @@ class Audience(TestCase):
     def lessons(self,actor):
         return [r["id"] for r in studies.lessons(self.db,self.t.now,actor=actor)]
 
-    def packet(self,actor,ident=None):
-        messages = [] if ident is None else [dict(body=f"Discuss study #{ident}.")]
-        return agents.packet(self.db,self.t.now,actor,messages=messages)[0]
+    def read(self,row,actor):
+        return studies.get(self.db,self.t.now,row["id"],actor)
 
     def hidden(self,row,actor="marketing"):
         self.assertNotIn(row["id"],self.lessons(actor))
         self.assertNotIn(row["id"],[r["id"] for r in studies.view(self.db,self.t.now,actor)])
         with self.assertRaises(store.Conflict):
             studies.get(self.db,self.t.now,row["id"],actor)
-        for number in (None,row["id"]):
-            packet=self.packet(actor,number)
-            self.assertNotIn(row["method"],str(packet))
-            self.assertNotIn(row["lesson"],str(packet))
-            self.assertNotIn(row["reason"],str(packet))
-            self.assertNotIn("requested",packet["experiments"])
-            self.assertNotIn(row["id"],packet["experiments"].get("challenge",[]))
+        # Neither a repeated explicit read nor a recommendation can
+        # enlarge the original guide audience.
+        self.assertFalse(org_guides.recommendations(self.db,self.t.now,actor)(row))
 
     def test_rejected_candidate_preserves_fallback_and_scoped_negative_lesson(self):
         first=self.f.adopt(1)
@@ -50,12 +45,12 @@ class Audience(TestCase):
         self.hidden(failed)
         for actor in ("rpc","auxpow","operations","coordinator"):
             self.assertEqual(self.lessons(actor),[failed["id"],first["id"]])
-        current=self.packet("operations")
-        self.assertTrue(experiments.current(self.db,self.t.now,current))
+        self.assertEqual(self.read(failed,"operations")["lesson"],failed["lesson"])
+        self.assertTrue(org_guides.recommendations(self.db,self.t.now,"operations")(failed))
         self.assertEqual(self.f.lookup()[0]["revision"],1)
         self.assertEqual(studies.history(self.db,self.t.now,failed["id"])[-1]["decision"],"reject")
         self.t.call(failed,"stop_study","owner",reason="Recheck the latest source.")
-        self.assertFalse(experiments.current(self.db,self.t.now,current))
+        self.assertFalse(org_guides.recommendations(self.db,self.t.now,"operations")(self.read(failed,"operations")))
         self.assertEqual(self.lessons("operations"),[second["id"]])
         self.assertEqual(self.f.lookup()[0]["revision"],2)
         self.f.card("withdraw",2)
@@ -71,11 +66,10 @@ class Audience(TestCase):
         self.assertFalse(org_guides.recommendations(self.db,self.t.now,"operations")(row,repeat=True))
         with self.assertRaises(PermissionError):
             self.t.call(row,"challenge","marketing",reason="Unrelated challenge.")
-        requested=self.packet("operations",row["id"])
-        self.assertEqual(requested["experiments"]["requested"]["lesson"],row["lesson"])
-        self.assertTrue(experiments.current(self.db,self.t.now,requested))
+        self.assertEqual(self.read(row,"operations")["lesson"],row["lesson"])
+        self.assertTrue(org_guides.recommendations(self.db,self.t.now,"operations")(row))
         org_knowledge.withdraw(self.db,source,now=self.t.now)
-        self.assertFalse(experiments.current(self.db,self.t.now,requested))
+        self.assertFalse(org_guides.recommendations(self.db,self.t.now,"operations")(self.read(row,"operations")))
         self.assertFalse(self.lessons("operations"))
 
     def test_unshared_verdict_is_not_a_recommendation_until_explicitly_shared(self):
@@ -95,35 +89,36 @@ class Audience(TestCase):
         row=self.negative(artifact="guide:2/v:1")
         actor="marketing"
         self.assertEqual(self.lessons(actor),[row["id"]])
-        self.assertEqual(self.packet(actor,row["id"])["experiments"]["requested"]["lesson"],row["lesson"])
-        packet=self.packet(actor)
+        self.assertEqual(self.read(row,actor)["lesson"],row["lesson"])
         self.db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(actor,))
         self.assertFalse(self.lessons(actor))
-        self.assertFalse(experiments.current(self.db,self.t.now,packet))
+        with self.assertRaises((ValueError,PermissionError)):
+            self.read(row,actor)
         self.assertFalse(org_guides.study_audience(self.db,actor)(row))
         self.assertEqual(studies.get(self.db,self.t.now,row["id"])["lesson"],row["lesson"])
 
-    def test_open_automatic_review_is_valid_only_for_current_recipient(self):
+    def test_historical_unassigned_review_is_readable_only_by_current_recipient(self):
         row=self.f.measured(1,count=2)
-        actor,=experiments.due(self.db,self.t.now)
+        history.historical_offers(self.db)
+        actor,step=experiments._route(self.db,row,experiments._people(self.db))
+        self.assertEqual(step,"review")
         self.assertNotEqual(store.member(self.db,actor)["sector"],"engineering")
-        packet=self.packet(actor)
-        self.assertTrue(experiments.current(self.db,self.t.now,packet))
-        self.assertEqual(packet["experiments"]["task"]["id"],row["id"])
+        self.assertEqual(self.read(row,actor)["receipt"],row["receipt"])
+        self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
         self.t.verify(row,actor)
-        self.assertFalse(experiments.current(self.db,self.t.now,packet))
+        with self.assertRaises(store.Conflict):
+            self.read(row,actor)
 
     def test_outside_reviewer_can_verify_without_gaining_following_outcomes(self):
         actor="marketing"
         row=self.t.call(self.f.study(1),"start",reviewers=[actor])
         self.t.observe(row,numerator=2)
         self.t.now=row["end"]
-        packet=self.packet(actor)
-        self.assertEqual(packet["experiments"]["task"]["step"],"review")
-        self.assertTrue(experiments.current(self.db,self.t.now,packet))
+        review=self.read(row,actor)
+        self.assertEqual(review["status"],"review")
+        self.assertTrue(review["receipt"])
         checked=self.t.verify(self.t.read(row),actor)
         rejected=self.t.call(checked,"decide",decision="reject",**DECISION)
-        self.assertFalse(experiments.current(self.db,self.t.now,packet))
         self.hidden(rejected,actor)
 
     def test_controls_and_new_baseline_pin_obey_the_same_audience(self):
@@ -154,8 +149,7 @@ class Audience(TestCase):
             self.assertEqual(len(calls),before)
         finally:
             self.db.set_trace_callback(None)
-        packet=self.packet("operations")
-        self.assertTrue(experiments.current(self.db,self.t.now,packet))
+        self.assertEqual(self.read(row,"operations")["lesson"],row["lesson"])
         self.db.execute("UPDATE org_members SET sector='marketing' WHERE id='operations'")
-        self.assertFalse(experiments.current(self.db,self.t.now,packet))
+        self.hidden(row,"operations")
         self.assertFalse(org_guides.study_audience(self.db,"operations")(row))

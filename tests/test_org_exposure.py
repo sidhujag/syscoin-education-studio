@@ -1,7 +1,7 @@
 """Synthetic, signed-in tutorial participation. No live identity, mail or RPC."""
 from unittest import TestCase
 
-from studio import cloud_identity, cloud_learning, cloud_readings, org_experiments
+from studio import cloud_identity, cloud_learning, cloud_readings
 from studio import org_learning, org_projects, org_store as store, org_work
 from tests import test_org_learning as fixtures
 from tests import seeded_roster
@@ -36,7 +36,7 @@ class Tutorial(TestCase):
         trial.setUp()
         self.f=f=trial.f
         with store.database(f.path,write=True) as db:
-            org_experiments.install(db)
+            org_learning.install(db)
             db.execute("UPDATE org_control SET enabled=1,budget=96")
         controls,self.people=f.viewers[:6],f.viewers[6:]
         self.control=f.invite(controls[0])
@@ -209,7 +209,7 @@ class Tutorial(TestCase):
         return self.trial.action("coordinator","decide",row,**fixtures.LEARN)
 
     def test_successor_uses_exact_method_and_withdrawal_cascades(self):
-        from tests import test_org_experiments as agents
+        from tests.test_org_study_evidence import repeat_design
         f=self.f
         self.invite()
         study=self.start()
@@ -220,13 +220,11 @@ class Tutorial(TestCase):
         self.next_cohort()
         seeded_roster.init(f.path,f.now)
         with store.database(f.path,write=True) as db:
-            actor=store.member(db,"operations")
-            ctx=agents.packet(db,f.now,actor["id"])[0]
-            method=next(m for m in ctx["experiments"]["methods"] if m["id"]==first["id"])
-            self.assertIn(self.project,method["subjects"])
-            reuse=dict(action="reuse",prior_id=method["id"],subject=self.project,budget_micros=None)
-            self.assertIn("proposed",org_experiments.apply(db,actor,f.now,ctx,dict(study=reuse)))
-            proposal=org_learning.view(db,f.now)[0]
+            method=org_learning.get(db,f.now,first["id"],"operations")
+            self.assertEqual(method["receipt"],first["receipt"])
+            self.assertIn(first["id"],[r["id"] for r in org_learning.lessons(db,f.now,actor="operations")])
+            proposal=org_learning.act(db,f.now,"operations",repeat_design(method,self.project))
+            self.assertEqual(proposal["reused_from"],first["id"])
         second=self.trial.action("coordinator","start",proposal,reviewers=["protocol-research","engineering-tools"])
         self.assertEqual(second["method_digest"],first["method_digest"])
         self.assertNotIn("prior",second["exposure"])

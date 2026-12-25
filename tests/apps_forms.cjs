@@ -1244,3 +1244,38 @@ for(const role of ["owner","participant"])for(const width of [320,1180])for(cons
  }
  assert.equal(log("respond").length,0);assert.equal(log("call").length,0);
 });
+
+for(const [role,width,rootRequired] of [["owner",320,true],["participant",1180,false]])test("Draft-03 shared form honors property-required booleans for "+role,async t=>{
+  const {p,row,log,tool}=await mount(t,role,width);
+  tool.inputSchema={$schema:"http://json-schema.org/draft-03/schema",type:"object",required:rootRequired,additionalProperties:false,
+    properties:{build:{type:"string",title:"Build",minLength:1,required:true},
+      stage:{type:"string",title:"Stage",enum:["Test","Release"],required:false}}};
+  await button(row,"Fill privately").click();
+  const build=row.getByLabel("Build",{exact:true}),stage=row.getByLabel("Stage",{exact:true});
+  await build.waitFor();
+  assert.equal(await build.evaluate(el=>el.required),true);
+  assert.equal(await stage.evaluate(el=>el.required),false);
+  await button(row,"Run privately").click();
+  assert.deepEqual(log("call"),[]);
+  await build.fill("735");
+  await button(row,"Run privately").click();
+  await p.getByText("Only you in Studio",{exact:true}).waitFor();
+  assert.equal(log("call").length,1);
+  assert.deepEqual(log("call")[0].arguments,{build:"735"});
+  assert.equal(log("call")[0].form_ref.event,39);
+});
+
+for(const [role,width] of [["owner",320],["participant",1180]])for(const root of [true,false])test("Draft-03 extends stays unsupported in shared form · "+(root?"root":"field")+" for "+role,async t=>{
+  const {p,row,log,tool}=await mount(t,role,width);
+  const schema={$schema:"http://json-schema.org/draft-03/schema",type:"object",required:true,
+    properties:{stage:{type:"string",title:"Stage",enum:["Test","Release"],required:false}}};
+  if(root)schema.extends={type:"object",properties:{build:{type:"string",minLength:1,required:true}}};
+  else schema.properties.build={type:"string",title:"Build",required:true,extends:[{enum:["735"]}]};
+  tool.inputSchema=schema;
+  const toggle=button(row,"Fill privately");await toggle.focus();await toggle.press("Enter");
+  await p.locator(".ap-form").waitFor();
+  assert.equal(await button(p,"Run privately").count(),0,"shared unresolved inherited inputs must not appear runnable");
+  await p.getByText(/can’t display yet/).waitFor();
+  assert.equal(await p.getByLabel("Stage",{exact:true}).count(),0);
+  assert.deepEqual(log("call"),[]);
+});

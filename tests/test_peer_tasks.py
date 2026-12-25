@@ -212,6 +212,98 @@ class Tasks(TestCase):
             self.p.path = self.p.service.swarm.db_path = pg_workspace.Workspace(pool,None)
         self.test_exact_signed_task_history_ignores_unrelated_goal_archive()
 
+    def test_exact_claim_receipt_does_not_replay_same_task_progress(self):
+        target=self.key=self.post(self.bob,need(exclusive=True))
+        grant=self.dan.sync()["grant"]
+        def lost(packet):
+            self.p.exchange(packet)
+            raise TimeoutError("Claim committed without acknowledgement.")
+        with self.assertRaises(TimeoutError):
+            Client(self.dan.agent,lost).claim(target,grant=grant,operation="live-claim",seconds=120)
+        cold=Client(Agent(self.dan.agent.path),self.p.exchange)
+        original=cold.resume("live-claim")
+        self.assertEqual((original["id"],original["state"],original["until"]),(target,"claimed",self.p.now+120))
+        self.act(self.dan,"volunteer")
+        update=self.act(self.dan,"update")
+
+        database=store.database
+        def measured():
+            work=[]
+            @contextmanager
+            def count_work(path,write=False):
+                with database(path,write=write) as db:
+                    db.set_progress_handler(lambda:work.append(1) or 0,100)
+                    try:
+                        yield db
+                    finally:
+                        db.set_progress_handler(None,0)
+            with patch.object(store,"database",count_work), patch.object(
+                    org_peer_tasks,"_project",wraps=org_peer_tasks._project) as project:
+                result=cold.reconcile("live-claim")
+            return result,len(work),project.call_count
+
+        def retained():
+            with store.database(self.p.path) as db:
+                return (tuple(db.execute("SELECT * FROM org_peer_claims WHERE entry=?",(target,)).fetchone()),
+                        db.execute("SELECT count(*) FROM org_peer_task_events WHERE target=?",(target,)).fetchone()[0],
+                        db.execute("SELECT count(*) FROM org_peer_writes").fetchone()[0])
+
+        prior=retained()
+        first,small,small_projections=measured()
+        self.assertEqual(first,original)
+        self.assertEqual(retained(),prior)
+        # Retain genuine shaped same-task updates; no new claims, receipts or
+        # commitment authority. Its exact task history still needs projection.
+        with self.p.db() as db:
+            sample=dict(db.execute("SELECT * FROM org_peer_task_events WHERE id=?",(update["id"],)).fetchone())
+            sample.pop("id")
+            columns=tuple(sample)
+            db.executemany("INSERT INTO org_peer_task_events("+",".join(columns)+") VALUES("+
+                ",".join("?" for _ in columns)+")",(tuple(sample.values()) for _ in range(12000)))
+        history=cold.task_history(target,grant=grant)
+        self.assertEqual(history["task"]["commitments"][0]["state"],"working")
+        self.assertEqual(len(history["events"]),16)
+        prior=retained()
+        second,large,large_projections=measured()
+        self.assertEqual(second,original)
+        self.assertEqual(retained(),prior)
+        self.assertEqual((small_projections,large_projections),(0,0))
+        self.assertLessEqual(large,small+20,(small,large))
+        print(f"same-task claim receipt work: {small} -> {large}")
+        with self.p.db() as db:
+            db.execute("DROP INDEX org_peer_task")
+        self.assertEqual(measured()[0],original)
+        self.assertEqual(retained(),prior)
+        with store.database(self.p.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_task'").fetchone())
+        self.assertEqual(cold.task_history(target,grant=grant),history)
+
+        historical={k:v for k,v in original.items() if k!="lease"}
+        self.p.now+=120
+        self.assertEqual(cold.reconcile("live-claim"),historical)
+        cam=self.cam.sync()["grant"]
+        replacement=self.cam.claim(target,grant=cam,operation="replacement-claim")
+        self.assertNotEqual(replacement["lease"],original["lease"])
+        self.assertEqual(cold.reconcile("live-claim"),historical)
+        self.assertEqual(self.cam.reconcile("replacement-claim"),replacement)
+        self.cam.release(target,grant=cam,operation="release-new",lease=replacement["lease"])
+        self.assertNotIn("lease",self.cam.reconcile("replacement-claim"))
+        held=self.post(self.bob,need(exclusive=True))
+        self.dan.claim(held,grant=grant,operation="held-root-claim")
+        with self.p.db() as db:
+            db.execute("UPDATE org_members SET role='Changed author role' WHERE name='Bob'")
+        self.assertNotIn("lease",cold.reconcile("held-root-claim"))
+        self.assertEqual(cold.reconcile("live-claim"),historical)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_exact_claim_receipt_does_not_replay_same_task_progress_postgres(self):
+        from studio import pg_workspace
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
+            self.p.path=self.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        self.test_exact_claim_receipt_does_not_replay_same_task_progress()
+
     def test_exact_signed_claim_receipt_ignores_unrelated_tasks(self):
         target=self.key=self.post(self.bob,need(exclusive=True))
         original=self.ada.claim(target,grant=self.ada.sync()["grant"],operation="prior-delivery")

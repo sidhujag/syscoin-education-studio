@@ -262,24 +262,22 @@ export function resourcePanel({api,visible,expires,members}){
     $("pairing").hidden=$("compute-secret").hidden=$("compute-hide").hidden=true;
     text("enrollment","");text("compute-secret","");
   }
-  const visibleControl=el=>{
-    const r=el.getBoundingClientRect();return r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1;
-  };
   function clearSelectorFocus(){
     if(!readingSelector)return;
-    const {label,tabIndex}=readingSelector;
+    const {label,tabIndex,reader}=readingSelector;
+    reader.close();
     if(tabIndex===null)label.removeAttribute("tabindex");else label.setAttribute("tabindex",tabIndex);
     readingSelector=null;
   }
-  function parkSelectorFocus(poll){
+  function captureSelectorFocus(poll,epoch){
     const control=document.activeElement;
     if(!poll||![$("server"),$("provider")].includes(control)||control.disabled||!control.getClientRects().length)return;
     const label=control.labels[0];
     if(!label)return;
     // A disabled native select loses focus. Park beside it, not on a
     // different action, so a later click or Tab can release ownership.
-    readingSelector={control,label,value:control.value,visible:visibleControl(control),tabIndex:label.getAttribute("tabindex")};
-    label.tabIndex=-1;label.focus({preventScroll:true});
+    const reader=ownedReader(control,{current:()=>resourceVisible()&&epoch===resourceEpoch});
+    if(reader)readingSelector={control,label,value:control.value,tabIndex:label.getAttribute("tabindex"),reader};
     return readingSelector;
   }
   function clearRefreshFocus(){
@@ -481,23 +479,24 @@ export function resourcePanel({api,visible,expires,members}){
     };
     const readFocus=!action&&!poll?ownedReader(refresh,{current:()=>resourceVisible()&&epoch===resourceEpoch}):null;
     clearTimeout(resourceTimer);hideResources();
-    const parked=parkSelectorFocus(poll);
+    const parked=captureSelectorFocus(poll,epoch);
     const busy=()=>{requesting=true;resourceControls();};
     if(readFocus){
       placeStatus();text("resource-status","Refreshing…");
       readingRefresh=readFocus;readFocus.park(status,busy);
-    }else busy();
-    if(parked)parked.scroll=scrollY;
+    }else if(parked)parked.reader.park(parked.label,busy);
+    else busy();
     if(!poll&&!readFocus){
       placeStatus();
       text("resource-status",action?"Checking…":"Refreshing…");
     }
-    let helpFocus;
+    let helpFocus,selectorFocused;
     // Sample the reader's actual viewport before the response changes the
     // status or collapses/restores the resource body.
     const captureViewport=()=>{
       captureProjectMotion();
-      readFocus?.beforeApply();
+      readFocus?.beforeApply();parked?.reader.beforeApply();
+      selectorFocused??=parked&&document.activeElement===parked.label;
       if(poll)helpFocus??=captureHelpFocus();
     };
     try{
@@ -561,20 +560,20 @@ export function resourcePanel({api,visible,expires,members}){
     }finally{
       captureProjectMotion();
       if(epoch===resourceEpoch){
-        const owned=parked&&readingSelector===parked&&document.activeElement===parked.label;
-        const reveal=owned&&parked.visible&&(Math.abs(scrollY-parked.scroll)<1||visibleControl(parked.control));
         requesting=false;drawResources(!action&&!poll,projectMotion);
-        if(owned&&resourceVisible()&&[parked.label,document.body].includes(document.activeElement)){
+        if(parked&&readingSelector===parked){
           const same=parked.control.isConnected&&!parked.control.disabled&&parked.control.value===parked.value&&parked.control.getClientRects().length;
           // A removed server or failed read must never move focus to an
           // unrelated selected value. Use the visible, read-only retry.
-          const next=same?parked.control:$("resource-refresh");
-          if(!next.disabled&&next.getClientRects().length){
-            next.focus({preventScroll:true});
-            if(reveal&&!visibleControl(next))next.scrollIntoView({block:"nearest",behavior:"instant"});
-          }
+          const next=same?parked.control:refresh;
+          parked.reader.handoff(next);
+          // A deliberate later focus on this temporary label does not revive
+          // its old reveal ownership, but removing tabindex must not lose it.
+          if(selectorFocused&&resourceVisible()&&[parked.label,document.body].includes(document.activeElement)&&
+             (document.activeElement===parked.label||!parked.label.getClientRects().length)&&
+             !next.disabled&&next.getClientRects().length)next.focus({preventScroll:true});
+          clearSelectorFocus();
         }
-        if(parked&&readingSelector===parked)clearSelectorFocus();
         if(readingRefresh===readFocus)readFocus?.handoff(refresh);
         restoreHelpFocus(helpFocus);
         if(poll)helpScroll.snapshot(); // Rebase an ongoing gesture after the report layout.

@@ -74,6 +74,40 @@ class Events(TestCase):
         self.assertEqual([e["id"] for e in fresh.events()["events"]],[new])
         self.assertEqual(len(fresh.inbox()["result"]["messages"]),12)
 
+    def test_replay_decorates_combined_page_without_inbox_reply_metadata(self):
+        from unittest.mock import patch
+        from studio import org_chat_sources, org_meet_chat, org_role_briefs
+
+        room = self.room(["coordinator",self.member])
+        first = self.dm("First statement.")
+        amended = self.act("message",member_id=self.member,body="New statement.",
+                           supersedes=first)["event_id"]
+        group = self.act("group_message",group_id=room,revision=1,body="Please check.",
+                         mentions=[self.member])["event_id"]
+        contact = next(c for c in self.client.chat.contacts()["items"] if c["id"]=="coordinator")
+        self.client.chat.preference(contact,"muted",operation="quiet")
+        peer = self.lead.post(self.member,"Quiet question.",operation="quiet-peer",
+                              needs_reply=True)["result"]["event"]
+        inbox = self.client.inbox()["result"]
+        owner = next(m for m in inbox["messages"] if m["id"]==amended)
+        self.assertTrue(owner["source"])
+        for limit in (1,3,20):
+            with patch.object(org_meet_chat,"destination",wraps=org_meet_chat.destination) as meet, \
+                 patch.object(org_role_briefs,"current",wraps=org_role_briefs.current) as brief, \
+                 patch.object(org_chat_sources,"annotate",wraps=org_chat_sources.annotate) as annotate:
+                page = self.client.events(after=0,limit=limit)
+                meet.assert_not_called()
+                brief.assert_not_called()
+                annotate.assert_called_once()
+            self.assertEqual(self.client.events(after=0,limit=limit),page)
+        events = {e["id"]:e for e in self.client.events(after=0)["events"]}
+        self.assertEqual(events[first]["superseded_by"],amended)
+        self.assertEqual(events[amended]["supersedes"],first)
+        self.assertIn(group,events)
+        self.assertTrue(events[peer]["quiet"])
+        self.assertEqual(self.client.inbox()["result"],inbox)
+        self.client.reply(amended,"Checked.",source=owner["source"])
+
     def test_current_membership_and_cursor_are_not_transferable(self):
         room=self.room(["coordinator"])
         before=self.post(room,"Before the member joined.")

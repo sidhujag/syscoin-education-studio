@@ -454,30 +454,33 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             hidden = org_arrival_media._marked(db, [m["id"] for m in direct])
             direct = [m for m in direct if m["id"] not in hidden]
             private = any(m["sender"] == "owner" for m in direct)
-    # Only the placed recipient's private owner requests carry work guidance.
-    # Include it in the source check so a superseded reply cannot be delivered.
-    from . import org_role_briefs, org_meet_chat
-    brief = private and org_role_briefs.current(db, actor)
-    org_chat_sources.annotate(db,now,actor,direct)
-    card_questions=(_private_text(db,now,actor,direct) if replay_after is None and ctl["enabled"]
-                    and not applicant["sponsor"] else ())
-    # Reuse this inbox read's current full scope; every card still checks its
-    # exact placement and audience. No scope is retained for a later write.
-    card_audience=_card_audience(db,now,applicant,None,scope=scope) if card_questions else None
-    for item in direct:
-        item["recipient_rank"] = who["rank"]
-        if not ctl["enabled"] and ctl["explicit"]:
-            item["conversation_only"] = True
-        if brief and item["sender"] == "owner":
-            item["role_brief"] = brief
-        if item["sender"]=="owner" and (destination:=org_meet_chat.destination(db,actor,item["id"],now)):
-            item["reply_audience"] = dict(channel="Meet",reference=destination)
-        item["source"] = digest([applicant["reference"], actor, epoch, item])
-        if (card_audience and item["id"] in card_questions and not item.get("reply_audience")
-                and not item.get("media")):
-            item["reply_card"]=digest([item["source"],card_audience])
+    # Replay consumes only message fields and decorates its combined page.
+    # Reply-source digests and private inbox guidance belong to ordinary inbox.
+    if replay_after is None:
+        # Only the placed recipient's private owner requests carry work guidance.
+        # Include it in the source check so a superseded reply cannot be delivered.
+        from . import org_role_briefs, org_meet_chat
+        brief = private and org_role_briefs.current(db, actor)
+        org_chat_sources.annotate(db,now,actor,direct)
+        card_questions=(_private_text(db,now,actor,direct) if ctl["enabled"]
+                        and not applicant["sponsor"] else ())
+        # Reuse this inbox read's current full scope; every card still checks its
+        # exact placement and audience. No scope is retained for a later write.
+        card_audience=_card_audience(db,now,applicant,None,scope=scope) if card_questions else None
+        for item in direct:
+            item["recipient_rank"] = who["rank"]
+            if not ctl["enabled"] and ctl["explicit"]:
+                item["conversation_only"] = True
+            if brief and item["sender"] == "owner":
+                item["role_brief"] = brief
+            if item["sender"]=="owner" and (destination:=org_meet_chat.destination(db,actor,item["id"],now)):
+                item["reply_audience"] = dict(channel="Meet",reference=destination)
+            item["source"] = digest([applicant["reference"], actor, epoch, item])
+            if (card_audience and item["id"] in card_questions and not item.get("reply_audience")
+                    and not item.get("media")):
+                item["reply_card"]=digest([item["source"],card_audience])
 
-    quiet_events(db,applicant,direct)
+        quiet_events(db,applicant,direct)
 
     # As on a hosted turn, give private owner questions their own response.
     # A direct reply can cite one shared post. Never forward the thread
@@ -550,6 +553,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             break
     if media and groups:
         media.bind_channel(db, now, applicant, groups)
+    if replay_after is not None:
+        yield from sorted(direct+groups,key=lambda item:item["id"])[:limit]
+        return
     org_chat_sources.annotate(db,now,actor,groups)
     for item in groups:
         if not ctl["enabled"] and ctl["explicit"]:
@@ -564,9 +570,6 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         if card_audience:
             item["reply_card"]=digest([item["source"],card_audience])
 
-    if replay_after is not None:
-        yield from sorted(direct+groups,key=lambda item:item["id"])[:limit]
-        return
     # Reserve room for addressed questions before limiting the private
     # backlog. Keep the usual direct-then-group order for manual polling.
     yield from direct[:limit-len(groups)]

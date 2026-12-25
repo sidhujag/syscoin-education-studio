@@ -33,7 +33,7 @@ DISCLOSURE = (" You are reasoning privately using your own source-labelled conte
               + client_dialogue.MEMORY_DISCRETION)
 
 
-def _contract(cards, scope=None):
+def _contract(db,cards, scope=None):
     """Offer references to actual reminders only. A first turn has no IDs to invent."""
     guide = GUIDE
     fields = {k:v for k,v in _FIELDS.items() if k not in ("used", "parents", "replaces")}
@@ -50,10 +50,16 @@ def _contract(cards, scope=None):
         guide += "\nList only reminder numbers you used in used. Use [] if none."
     cores = [i for i, card in enumerate(cards, 1) if card["view"]["kind"] == "core"]
     experiences = [n for n in cores if cards[n-1].get("key") and cards[n-1]["view"].get("aspect") != "identity"]
-    if len(experiences) >= 2:
+    prior=next((c for c in cards if c.get("scope",scope)==scope and c["view"].get("aspect")=="identity"),None)
+    memo={}
+    pairs=[[a,b] for i,a in enumerate(experiences) for b in experiences[i+1:]
+           if memory.identity_evidence(db,[cards[a-1],cards[b-1]],prior,memo)]
+    if pairs:
         fields["aspect"] = _FIELDS["aspect"]
         guide += ("\nReserve identity for a lasting change in how you see yourself. Use high importance, "
-                  "cite at least two new experiences as parents and replace your previous identity if present.")
+                  "choose independent new experiences as parents and replace your previous identity if present. "
+                  "Independent pairs of reminder numbers: "+encode(pairs)+
+                  ". Any additional parent must also be independent and new.")
     if len(cores) >= 2:
         fields["parents"] = dict(type="array", items=dict(type="integer", enum=cores))
         guide += ("\nFor a new connection cite 2-5 distinct core numbers in parents, else [].")
@@ -225,7 +231,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             return prompt, instructions, schema, None
         frame = replace(frame, cards=frame.cards[:-1])
     fields = dict(schema["properties"]) if schema else dict(text=_TEXT)
-    advice, fields["reflection"] = _contract(frame.cards,frame.scope)
+    advice, fields["reflection"] = _contract(db,frame.cards,frame.scope)
     if getattr(decision,"conversation",False):
         advice+=DISCLOSURE
     if getattr(decision,"local_ids",()):

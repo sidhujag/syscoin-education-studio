@@ -509,6 +509,14 @@ class IndependentVoice(TestCase):
         worker=Agent(self.team.agent.path)
         item,=agent_arrival_mail.poll(worker,self.team.exchange)["result"]["messages"]
         self.assertEqual(item["id"],key)
+        from studio import agent_messages, org_meet_chat
+        with patch.object(org_meet_chat,"destination",wraps=org_meet_chat.destination) as destination:
+            event,=agent_messages.events(worker,self.team.exchange,after=0)["events"]
+            self.assertEqual(event["id"],key)
+            self.assertNotIn("reply_audience",event)
+            destination.assert_not_called()
+        self.assertEqual(agent_arrival_mail.poll(worker,self.team.exchange)["result"]["messages"],[item])
+        self.assertEqual(item["reply_audience"],dict(channel="Meet",reference=ref))
         answer="I will ask for your view at the next pause."
         agent_arrival_mail.deliver(worker,key,answer,self.team.exchange,source=item["source"],delivery=item["reply_audience"])
         guide=cloud_live_chat.Guidance(self.service,visit,"bot_synthetic",lambda:True,lambda:"")

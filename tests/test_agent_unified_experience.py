@@ -1159,6 +1159,157 @@ class UnifiedExperience(TestCase):
             provider.assert_called_once()
         self.assertFalse(self.agent.reflections())
 
+    def _consider_identity_experience(self, topic, source):
+        def model(route,prompt,**kw):
+            rows=json.loads(prompt)["local_observations"]
+            self.assertTrue(any(row["source"]==source for row in rows))
+            fields=kw["schema"]["properties"]["reflection"]["properties"]
+            draft=dict(topic=topic,insight=f"I learned from the {topic} experience.",summary="",
+                       importance="high",aspect="lesson",feeling="",performance=None,
+                       parents=[],used=[],replaces=0)
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                   consider=[dict(id=row["id"],retain=True) for row in rows],
+                   reflection={k:draft[k] for k in fields})),(25,8)
+        with patch.object(agent_models,"complete",side_effect=model) as provider:
+            self.assertEqual(attention.wake(self.agent),"ready")
+            self.assertEqual(self.agent.run()["state"],"completed")
+            provider.assert_called_once()
+
+    def _identity_observation_pair(self, second="mail", *, inherited=False, choose_work=False):
+        if inherited:
+            goal=self.agent.goal("Birch planning",text="Draft another independent planning note for Birch.")
+            draft=dict(topic="Birch planning",insight="I planned before starting.",summary="",importance="high",
+                       aspect="lesson",feeling="",performance=None,parents=[],used=[],replaces=0)
+            with patch.object(agent_models,"complete",return_value=(json.dumps(dict(text="Planned.",reflection=draft)),(25,8))):
+                self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=3,budget_micros=0,
+                       observation_sources=["studio_calls","personal_mail"],observation_wake=True))
+        call=self.live.reserve()
+        sid="identity-experience"
+        call.dispatch()
+        call.settle({"session_id":sid},final=False)
+        call.begin_observer(sid)
+        call.remember_captions(sid,[dict(type="session.input_transcript.delta",event_id="birch",
+                                        start_ms=1,end_ms=20,delta=CAPTION)])
+        self._consider_identity_experience("Birch","studio_calls")
+        if second in ("fragment","outgoing"):
+            call.remember_captions(sid,[dict(type="session."+("input" if second=="fragment" else "output")+"_transcript.delta",
+                                          event_id="spruce",start_ms=21,end_ms=40,delta=EMAIL)])
+            self._consider_identity_experience("Spruce","studio_calls")
+        else:
+            self.live.outside(call.ticket,state="ended",seconds=99)
+            agent_live.reconcile(self.agent,self.team.send)
+            call.settle({"seconds":3},final=True)
+            call.end_observer(sid,closed=True)
+            if second=="duplicate":
+                with patch(__name__+".EMAIL","  "+CAPTION.replace(" ","  ")+"\n"):
+                    self.seed_mail(second_message=False)
+            else:
+                self.seed_mail(second_message=False)
+            self._consider_identity_experience("Spruce","personal_mail")
+        rows=self.agent.reflections(limit=10)
+        experiences=[r for r in rows if r["topic"] in ("Birch","Spruce")]
+        self.assertEqual(len(experiences),2)
+        self.assertTrue(all(r["observations"] and not r["events"] for r in experiences))
+        self.assertEqual(any(r["work"] for r in experiences),inherited)
+        goal=self.agent.goal("Birch Spruce",text="Recall both independent experiences.")
+        eligible=second=="mail" or choose_work
+        def model(route,prompt,**kw):
+            cards=json.loads(prompt)["your_memory"]["reminders"]
+            fields=kw["schema"]["properties"]["reflection"]["properties"]
+            topics=("Birch planning","Birch") if choose_work else ("Birch","Spruce")
+            refs=[c["number"] for c in cards if c.get("topic") in topics]
+            self.assertEqual(len(refs),2)
+            self.assertEqual("identity" in fields["aspect"]["enum"],eligible or inherited)
+            self.assertTrue(set(refs)<=set(fields["parents"]["items"]["enum"]))
+            marker="Independent pairs of reminder numbers: "
+            if eligible or inherited:
+                pairs=json.loads(kw["instructions"].split(marker,1)[1].split(". Any additional",1)[0])
+                self.assertEqual(sorted(refs) in pairs,eligible)
+            else:
+                self.assertNotIn(marker,kw["instructions"])
+            # A stale or malformed optional identity choice must not become
+            # valid merely because the paid action itself completed.
+            draft=dict(topic="Outlook",insight="I changed after these two experiences.",summary="",
+                       importance="high",aspect="identity",feeling="",performance=None,
+                       parents=refs,used=[],replaces=0)
+            return json.dumps(dict(action="answer",text="Thoughtful answer.",next="keep",
+                                    reflection={k:draft[k] for k in fields})),(25,8)
+        with patch.object(agent_models,"complete",side_effect=model) as provider:
+            self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
+            provider.assert_called_once()
+        result=self.agent.reflections(limit=10)
+        self.assertEqual(any(r.get("aspect")=="identity" and r["topic"]=="Outlook" for r in result),eligible)
+        if second=="mail":
+            identity,=[r for r in result if r.get("aspect")=="identity"]
+            # The same two already used receipts, even with a new goal and
+            # different model prose, are not new identity experiences.
+            repeated=self.agent.goal("Birch Spruce reconsider",text="Compare the previous experiences again.")
+            def repeat_model(route,prompt,**kw):
+                cards=json.loads(prompt)["your_memory"]["reminders"]
+                fields=kw["schema"]["properties"]["reflection"]["properties"]
+                refs=[c["number"] for c in cards if c.get("topic") in ("Birch","Spruce")]
+                self.assertEqual(len(refs),2)
+                self.assertNotIn("identity",fields["aspect"]["enum"])
+                prior,=[c["number"] for c in cards if c.get("aspect")=="identity"]
+                draft=dict(topic="Outlook",insight="A new retelling.",summary="",importance="high",
+                           aspect="identity",feeling="",performance=None,parents=refs,used=[],replaces=prior)
+                return json.dumps(dict(action="answer",text="Thoughtful answer.",next="keep",
+                                    reflection={k:draft[k] for k in fields})),(25,8)
+            with patch.object(agent_models,"complete",side_effect=repeat_model) as provider:
+                self.assertEqual(self.agent.run(goal=repeated)["state"],"completed")
+                provider.assert_called_once()
+            self.assertEqual([r["id"] for r in self.agent.reflections(limit=10) if r.get("aspect")=="identity"],[identity["id"]])
+            # Reissuing the same exact observations as new private goals is
+            # not new independent identity evidence either.
+            for topic,body in (("Birch copied",CAPTION),("Spruce copied",EMAIL)):
+                copied=self.agent.goal(topic,text=body)
+                def copied_model(route,prompt,**kw):
+                    fields=kw["schema"]["properties"]["reflection"]["properties"]
+                    draft=dict(topic=topic,insight="I reconsidered the same input.",summary="",importance="high",
+                               aspect="lesson",feeling="",performance=None,parents=[],used=[],replaces=0)
+                    return json.dumps(dict(action="answer",text="Reviewed.",next="keep",
+                                       reflection={k:draft[k] for k in fields})),(25,8)
+                with patch.object(agent_models,"complete",side_effect=copied_model):
+                    self.assertEqual(self.agent.run(goal=copied)["state"],"completed")
+            attempted=self.agent.goal("Birch copied Spruce copied",text="Consider the same evidence again.")
+            def copied_identity(route,prompt,**kw):
+                fields=kw["schema"]["properties"]["reflection"]["properties"]
+                cards=json.loads(prompt)["your_memory"]["reminders"]
+                refs=[c["number"] for c in cards if c.get("topic") in ("Birch copied","Spruce copied")]
+                self.assertEqual(len(refs),2)
+                self.assertNotIn("identity",fields["aspect"]["enum"])
+                prior,=[c["number"] for c in cards if c.get("aspect")=="identity"]
+                draft=dict(topic="Outlook",insight="A new retelling.",summary="",importance="high",
+                           aspect="identity",feeling="",performance=None,parents=refs,used=[],replaces=prior)
+                return json.dumps(dict(action="answer",text="Thoughtful answer.",next="keep",
+                                    reflection={k:draft[k] for k in fields})),(25,8)
+            with patch.object(agent_models,"complete",side_effect=copied_identity):
+                self.assertEqual(self.agent.run(goal=attempted)["state"],"completed")
+            self.assertEqual([r["id"] for r in self.agent.reflections(limit=10) if r.get("aspect")=="identity"],[identity["id"]])
+            with self.agent.store() as db:
+                item,=attention.observations(db,self.agent,["studio_calls"])
+            self.agent.consume_observations([item["id"]],retain=False)
+            self.assertFalse(any(r.get("aspect")=="identity" for r in Agent(self.slot).reflections(limit=10)))
+
+    def test_identity_can_learn_from_two_genuine_retained_observation_sources(self):
+        self._identity_observation_pair()
+
+    def test_identity_cannot_count_duplicate_cross_channel_report_twice(self):
+        self._identity_observation_pair("duplicate")
+
+    def test_identity_cannot_count_two_fragments_of_one_call_as_independent(self):
+        self._identity_observation_pair("fragment")
+
+    def test_identity_cannot_count_unconfirmed_own_output_as_independent(self):
+        self._identity_observation_pair("outgoing")
+
+    def test_identity_cannot_treat_inherited_work_as_direct_call_evidence(self):
+        self._identity_observation_pair("fragment",inherited=True)
+
+    def test_identity_can_combine_independent_work_and_call_experiences(self):
+        self._identity_observation_pair("fragment",inherited=True,choose_work=True)
+
     def test_full_actor_sources(self):
         dm,original,amendment=self.seed_shared()
         self.seed_callback()

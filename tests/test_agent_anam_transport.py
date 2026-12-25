@@ -584,9 +584,9 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             result=await self.open(browser.localDescription.sdp)
             self.assertEqual(result["type"],"private")
             await browser.setRemoteDescription(RTCSessionDescription(type="answer",sdp=result["sdp"]))
-            await until(lambda:getattr(self.live.private_context,"__name__","")=="current_context")
+            await until(lambda:getattr(self.live.private_input_context,"__name__","")=="current_renderer_context")
             for _ in range(20):
-                context=await asyncio.to_thread(self.live.private_context,"")
+                context=(await asyncio.to_thread(self.live.private_input_context,"",set()))[0]
                 if secret in context:
                     break
                 await asyncio.sleep(.04)
@@ -600,7 +600,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                 nonlocal boundary_thread,checked
                 boundary_thread=get_ident()
                 checked=False
-                return self.live.private_context("")
+                return self.live.private_input_context("",set())[0]
             def fresh(grant,pins):
                 nonlocal checked
                 current=check_source(grant,pins)
@@ -626,6 +626,95 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             await until(lambda:channel.readyState=="open")
             channel.send(json.dumps(dict(type="session.close")))
             await self.ledger()
+
+    @unittest.skipUnless(os.environ.get("STUDIO_TEST_RTC")=="1", "Requires local WebRTC")
+    async def test_joint_renderer_context_and_recall_withdrawn_during_observer(self):
+        from threading import get_ident
+        from types import SimpleNamespace as NS
+        from studio import agent_messages,organization,org_arrival_mail
+        from tests.anam_local import local_camera_peer,tool
+        from tests.test_client_turn import DATA
+        from aiortc import AudioStreamTrack,RTCPeerConnection,RTCConfiguration,RTCSessionDescription,VideoStreamTrack
+        self.current_private=True
+        self.worker.agent.memory(enabled=True)
+        self.enterContext(local_camera_peer(patch))
+        self.enterContext(patch("aioice.ice.get_host_addresses",return_value=["127.0.0.1"]))
+        self.enterContext(patch.dict(os.environ,ANAM_TURN=json.dumps(DATA)))
+        def action(op,**fields):
+            with self.worker.f.db() as db:
+                version=org_store.settings(db)["version"]
+            self.worker.now+=1
+            return organization.act(NS(db_path=self.worker.f.path,model_provider="local"),
+                dict(action=op,version=version,request_id=f"mixed-{self.worker.now}",**fields),now=self.worker.now)
+        room=action("create_group",title="Workshop",members=[self.member])["group_id"]
+        secret="Mixed ambient exact cached group source."
+        action("group_message",group_id=room,revision=1,body=secret)
+        retained="Independent owner source for explicit recall."
+        source=action("message",member_id=self.member,body=retained)["event_id"]
+        def exchange(packet):
+            with self.worker.f.db() as db:
+                return org_arrivals.exchange(db,self.worker.now,packet,handler=org_arrival_mail.handle,
+                                             deployment="test-build")
+        exchange.studio_origin=self.worker.f.send.studio_origin
+        self.enterContext(patch.object(agent_arrival,"https",return_value=exchange))
+        agent_messages.catch_up(self.worker.agent,exchange)
+        from studio import agent_observation_turn as attention
+        with self.worker.agent.store() as db:
+            key=next(i["id"] for i in attention.observations(db,self.worker.agent,["studio_chat"]) if i["source_id"]==source)
+        args=json.dumps(dict(query="",cursor="",open=[key]))
+        self.responses[:]=[[],[dict(tool(),name="local_recall",arguments=args)],[]]
+        browser=RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        self.addAsyncCleanup(browser.close)
+        channel=browser.createDataChannel("oai-events")
+        browser.addTrack(AudioStreamTrack());browser.addTrack(VideoStreamTrack())
+        async with asyncio.timeout(15):
+            await browser.setLocalDescription(await browser.createOffer())
+            result=await self.open(browser.localDescription.sdp)
+            self.assertEqual(result["type"],"private")
+            await browser.setRemoteDescription(RTCSessionDescription(type="answer",sdp=result["sdp"]))
+            await until(lambda:getattr(self.live.private_input_context,"__name__","")=="current_renderer_context")
+            for _ in range(20):
+                context=(await asyncio.to_thread(self.live.private_input_context,"",set()))[0]
+                if secret in context: break
+                await asyncio.sleep(.04)
+            self.assertIn(secret,context)
+            await until(lambda:len(self.requests)>=1 and self.live.reply.done())
+            callback=self.live.private_input_context
+            boundary_thread=None
+            changed=False
+            observers=0
+            def wrapped(query,ids):
+                nonlocal boundary_thread
+                if ids:
+                    boundary_thread=get_ident()
+                try:
+                    return callback(query,ids)
+                finally:
+                    boundary_thread=None
+            self.live.private_input_context=wrapped
+            original=agent_live.Grant.observer_current
+            def withdraw(grant,*args,**kwargs):
+                nonlocal changed,observers
+                current=original(grant,*args,**kwargs)
+                if boundary_thread==get_ident():
+                    observers+=1
+                    if not changed:
+                        changed=True
+                        action("remove_group",members=[self.member],group_id=room,revision=1)
+                return current
+            with patch.object(agent_live.Grant,"observer_current",withdraw):
+                await self.peer.words("mixed-user","Check the owner source.")
+                await until(lambda:len(self.requests)>=3 and self.live.reply.done())
+            self.assertTrue(changed)
+            actual=self.requests[2]
+            self.assertEqual(observers,1)
+            await until(lambda:channel.readyState=="open")
+            channel.send(json.dumps(dict(type="session.close")))
+            await self.ledger()
+            self.assertNotIn(secret,actual["instructions"])
+            self.assertIn(retained,str(actual["input"]))
+            self.assertNotIn(secret,str(self.external))
+            self.assertNotIn(retained,str(self.external))
 
     @unittest.skipUnless(os.environ.get("STUDIO_TEST_RTC")=="1", "Requires local WebRTC")
     async def test_authenticated_complete_user_message_is_memory_before_billing(self):
@@ -806,6 +895,7 @@ class PostgresSignedUtterance(unittest.IsolatedAsyncioTestCase):
     test_meet_unknown_terminal_withdraws_emitted_draft_not_received_speech=SignedMedia.test_meet_unknown_terminal_withdraws_emitted_draft_not_received_speech
     test_authenticated_complete_user_message_is_memory_before_billing=SignedMedia.test_authenticated_complete_user_message_is_memory_before_billing
     test_cached_group_source_withdrawn_during_renderer_observer=SignedMedia.test_cached_group_source_withdrawn_during_renderer_observer
+    test_joint_renderer_context_and_recall_withdrawn_during_observer=SignedMedia.test_joint_renderer_context_and_recall_withdrawn_during_observer
 
     async def asyncSetUp(self):
         from tests.pg_fixture import pg_pool

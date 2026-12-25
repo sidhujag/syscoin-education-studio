@@ -254,6 +254,7 @@ class _Relay:
         self._native_call=None
         self.context_seen={}
         self._context_read=None
+        self.renderer_context=None
         self.recall_sources=set()
         self.recalled=False
         self.recall_results={}  # Only exact source pins, not a second copy of call history.
@@ -579,10 +580,18 @@ class _Relay:
             self.recall_results.pop(next(iter(self.recall_results)))
 
     def current_tool_results(self,ids):
-        """Fresh private renderer requests cannot resend withdrawn raw tool results."""
+        return self.current_renderer_context("",ids)[1]
+
+    def current_renderer_context(self,_query,ids):
+        """One exact fresh input boundary for ambient and private tool data."""
         from . import agent_call_memory
         from .agent_studio_turn import read_current
-        _require(self.grant.current())
+        context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
+        if not context and not ids:
+            return "",set()
+        if self.draining or not self.grant.current():
+            raise ValueError("Check the current call authority.")
+        ambient_visible=bool(context and (not shared or self.grant.context_fresh(shared)))
         recall=self.recall_results.copy()
         native=ids-recall.keys()
         # Identical ordered pages and exact source/body pins share checks
@@ -592,26 +601,31 @@ class _Relay:
             entry=recall[call]
             groups.setdefault(agent_store.encode(entry), (entry,set()))[1].add(call)
         visible=[]
-        for (page,pins,shared,_),calls in groups.values():
-            visible.append((page,pins,agent_call_memory.shared_context_visible(self.grant,shared),calls))
+        for (page,pins,shared_pins,_),calls in groups.values():
+            visible.append((page,pins,agent_call_memory.shared_context_visible(self.grant,shared_pins),calls))
         native_visible=self.native.visible_results(native) if self.native and native else {}
         # One exact voice observer after all initial remote checks, then
         # reopen all still-visible sources before any result is exposed.
-        if (self.native and native) or any(entry[2] for entry,_ in groups.values()):
-            _require(read_current(self.grant.observer_current,self.grant.current))
-        visible=[(page,pins,agent_call_memory.shared_context_visible(self.grant,shared),calls)
-                 for page,pins,shared,calls in visible]
+        if (context and shared) or (self.native and native) or any(entry[2] for entry,_ in groups.values()):
+            if not read_current(self.grant.observer_current,self.grant.current):
+                raise ValueError("Check the current call authority.")
+        if ambient_visible and shared:
+            ambient_visible=self.grant.context_fresh(shared)
+        visible=[(page,pins,agent_call_memory.shared_context_visible(self.grant,shared_pins),calls)
+                 for page,pins,shared_pins,calls in visible]
         native_allowed=self.native.confirm_results(native_visible) if self.native and native else set()
         allowed=set()
-        for page,pins,shared,calls in visible:
-            current=self.grant.recall_current(page,pins,shared)
+        for page,pins,shared_pins,calls in visible:
+            current=self.grant.recall_current(page,pins,shared_pins)
             _require(current is not None)
             if current==page:
                 allowed.update(calls)
         if native_allowed and self.native.approved_results():
             allowed.update(native_allowed)
-        _require(self.grant.current())
-        return allowed
+        context=context if ambient_visible and self.grant.context_access(sources,pins=ambient) else ""
+        if self.draining or not self.grant.current():
+            raise ValueError("Check the current call authority.")
+        return context,allowed
 
     async def _native_read(self,item):
         import json
@@ -828,25 +842,11 @@ class _Relay:
             # request can omit a withdrawn cache without ending media.
             shared={ident:stamp for ident,stamp in seen.items()
                     if ident.partition(":")[0] in ("studio_chat","studio_callbacks") and stamp!="withdrawn"}
-            def current_context(_query):
-                if not context or self.draining:
-                    return ""
-                if not self.grant.current():
-                    raise ValueError("Check the current call authority.")
-                # Cached text is not exposed until an actual renderer turn.
-                # Reopen shared audience authority here, not when caching it.
-                if shared:
-                    visible=self.grant.context_fresh(shared)
-                    if not self.grant.observer_current():
-                        raise ValueError("Check the current call authority.")
-                    # The final observer can outlive the signed audience;
-                    # recheck only the same still-visible cached body pins.
-                    if not visible or not self.grant.context_fresh(shared):
-                        return ""
-                if self.draining or not self.grant.current():
-                    raise ValueError("Check the current call authority.")
-                return context if self.grant.context_access(sources,pins=seen) else ""
-            self.live.private_context=current_context
+            # Cache only the one existing context and its exact source pins;
+            # the actual renderer request qualifies it alongside tool results.
+            self.renderer_context=(context,sources,seen,shared)
+            if not getattr(self.live,"private_input_context",None):
+                self.live.private_input_context=self.current_renderer_context
             self._context_read=None
             return
         # Keep the independently rechecked key order even when there was
@@ -954,7 +954,7 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
         sid = _id(first.session.id)
         relay = _Relay(grant,live,speaker.send if private else send,names,sid,worker=speaker if private else None,native=native)
         if private or native is not None:
-            live.private_tool_context=relay.current_tool_results
+            live.private_input_context=relay.current_renderer_context
         attached=False
         try:
             await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
@@ -964,7 +964,6 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
                 grant = relay.grant = await _context(grant, receive, send)
                 # The ordinary signed event stream updates the private cache
                 # before natural responses, independently of speech generation.
-                live.private_context=lambda _query:""
                 result = dict(type="private",id=sid,sdp=answer,voice_transport="worker_relay")
                 if grant.instructions:
                     config["instructions"] += "\nPrivate context. Do not disclose. " + grant.instructions

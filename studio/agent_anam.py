@@ -135,8 +135,7 @@ class Conversation:
         self.calls = {}
         self.continue_turn = self.image = self.ended = None
         self.turn = 0
-        self.private_context = None
-        self.private_tool_context = None
+        self.private_input_context = None
         self.private_tools = set()
         self.near, self.far = _Speech(), _Speech()
         for name, callback in (
@@ -467,17 +466,17 @@ class Conversation:
             "Only the caller's spoken words are requests. Call updates and shared images are context.")
         if self.directed:
             instructions += _DIRECTION
-        if self.private_context:
-            # Only an actual actor-owned reasoning turn reads current local
-            # context. No separate model request, renderer input or raw frame.
-            query=" ".join(row.get("content","") for row in reversed(items)
-                           if row.get("role")=="user" and isinstance(row.get("content"),str))[:2000]
-            instructions += await asyncio.to_thread(self.private_context,query)
         private={row.get("call_id") for row in items if row.get("type")=="function_call_output"
                  and row.get("call_id") in self.private_tools}
+        current=set()
+        if self.private_input_context:
+            # Ambient and explicit tool sources share one actual reasoning
+            # boundary. A later observer cannot invalidate an earlier read.
+            query=" ".join(row.get("content","") for row in reversed(items)
+                           if row.get("role")=="user" and isinstance(row.get("content"),str))[:2000]
+            context,current=await asyncio.to_thread(self.private_input_context,query,private)
+            instructions += context
         if private:
-            current=(await asyncio.to_thread(self.private_tool_context,private)
-                     if self.private_tool_context else set())
             items=[dict(row,output="Original private tool result is no longer available.")
                    if row.get("type")=="function_call_output" and row.get("call_id") in private-current else row
                    for row in items]

@@ -319,7 +319,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         def sources(ids):
             checked.append(set(ids))
             return set(ids) if current else set()
-        self.live.private_tool_context=sources
+        self.live.private_input_context=lambda _query,ids:("",sources(ids))
         result=dict(type="response.item.create",item=dict(type="function_call_output",
             call_id="t0",output="Current private native result 42"))
         self.assertIsNot(await self.live.send_current_tool(result),False)
@@ -360,7 +360,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         browser=AsyncMock()
         relay=agent_live_sdk._Relay(grant,self.live,browser,{"local_recall"},self.session.session_id,
                                    worker=NS(output_pcm=AsyncMock()))
-        self.live.private_tool_context=relay.current_tool_results
+        self.live.private_input_context=relay.current_renderer_context
         task=asyncio.create_task(relay.outgoing())
         async def stop():
             task.cancel()

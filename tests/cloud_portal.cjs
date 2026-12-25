@@ -6769,6 +6769,55 @@ for(const width of [320,1180]){
  });
 }
 
+for(const width of [320,1180])for(const settlement of ["lost-ack-confirmed","lost-ack-conflict","authoritative-same-draft"])test("Independent recovery · keyboard and authority after "+settlement+" at "+width,async t=>{
+ const {p,scope,handlers,posts}=await guidanceChat(t,width);
+ const readState=()=>p.evaluate(()=>({id:document.activeElement.id,tag:document.activeElement.tagName,scroll:document.querySelector("#person-more").scrollTop,disabled:document.querySelector("#role-save").disabled,note:document.querySelector("#role-note").textContent}));
+ await p.fill("#draft","A distinct unsent message");await p.fill("#role-brief","Check the release notes once.");
+ const save=p.locator("#role-save");await save.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ if(settlement!=="authoritative-same-draft"){
+  handlers["role-brief"]=body=>{scope.current={...body,revision:body.revision+1,text:settlement==="lost-ack-conflict"?"Other approved guidance":body.text};return "drop";};
+  await p.keyboard.press("Enter");await p.waitForSelector("#role-note:has-text('unconfirmed')");
+ }
+ else scope.current={...scope.current,revision:1,text:"Check the release notes once."};
+ const before=await readState();assert.equal(before.id,"role-save",JSON.stringify(before));
+ await p.clock.fastForward(4100);
+ await p.waitForSelector(settlement==="lost-ack-conflict"?"#role-current:text-is('Other approved guidance')":settlement==="lost-ack-confirmed"?"#role-note:text-is('Saved.')":"#role-note:text-is('Updated elsewhere.')");
+ const after=await readState();
+ assert.equal(await p.inputValue("#draft"),"A distinct unsent message");
+ assert.equal(posts.length,settlement==="authoritative-same-draft"?0:1);
+ assert.equal(after.disabled,true);
+ assert.equal(after.id,"role-brief",JSON.stringify({before,after}));
+});
+
+for(const width of [320,1180]){
+ test("Independent recovery · matching passive edit preserves deliberately moved DM focus at "+width,async t=>{
+  const {p,scope,posts}=await guidanceChat(t,width);await p.fill("#role-brief","Keep the exact approved draft");await p.focus("#role-save");
+  await p.fill("#draft","Newer unsent message");scope.current={...scope.current,revision:1,text:"Keep the exact approved draft"};
+  await p.clock.fastForward(4100);await p.waitForSelector("#role-note:text-is('Updated elsewhere.')");
+  assert.ok(await p.isDisabled("#role-save"));assert.ok(await p.isVisible("#draft:focus"));assert.equal(await p.inputValue("#draft"),"Newer unsent message");assert.deepEqual(posts,[]);
+ });
+ test("Independent recovery · matching passive edit preserves deliberate offscreen Save scroll at "+width,async t=>{
+  const {p,scope,posts}=await guidanceChat(t,width);await p.setViewportSize({width,height:340});await p.fill("#role-brief","Keep permitted draft");
+  await p.focus("#role-save");const pane=p.locator("#person-more");
+  const before=await pane.evaluate(el=>{const y=el.scrollTop;el.scrollTop=0;return {y,scroll:el.scrollTop,focus:document.activeElement.id};});
+  assert.ok(before.focus==="role-save"&&before.y>before.scroll+10,JSON.stringify(before));
+  scope.current={...scope.current,revision:1,text:"Keep permitted draft"};await p.clock.fastForward(4100);await p.waitForSelector("#role-note:text-is('Updated elsewhere.')");
+  assert.ok(await p.isVisible("#role-brief:focus"));assert.equal(await pane.evaluate(el=>el.scrollTop),before.scroll);assert.deepEqual(posts,[]);
+ });
+ test("Independent recovery · explicit Use saved doesn't leave keyboard on body at "+width,async t=>{
+  const {p,posts}=await guidanceChat(t,width);await p.fill("#role-brief","Discard this draft");await p.locator("#role-reset").press("Enter");
+  await p.waitForSelector("#role-reset",{state:"hidden"});assert.equal(await p.inputValue("#role-brief"),"");assert.deepEqual(posts,[]);
+  assert.ok(await p.isVisible("#role-brief:focus"),await p.evaluate(()=>document.activeElement.tagName));
+ });
+ test("Independent recovery · explicit Keep my draft doesn't leave keyboard on body at "+width,async t=>{
+  const {p,scope,posts}=await guidanceChat(t,width);await p.fill("#role-brief","My proposed guidance");scope.current={...scope.current,revision:1,text:"Other approved guidance"};
+  await p.clock.fastForward(4100);await p.waitForSelector("#role-current:text-is('Other approved guidance')");
+  await p.locator("#role-keep").press("Enter");await p.waitForSelector("#role-conflict",{state:"hidden"});
+  assert.equal(await p.inputValue("#role-brief"),"My proposed guidance");assert.ok(await p.isEnabled("#role-save"));assert.deepEqual(posts,[]);
+  assert.ok(await p.isVisible("#role-brief:focus")||await p.isVisible("#role-save:focus"),await p.evaluate(()=>document.activeElement.tagName));
+ });
+}
+
 async function preferenceChat(t,width=390){
   const page=await portal(t,{width}),{p,open,handlers}=page;
   handlers.snapshot().members[1].independent=true;

@@ -23,7 +23,8 @@ export function roleGuidance(api,member){
     !!row.assignment&&Number.isSafeInteger(row.revision)&&row.revision>=0&&typeof row.text==="string";
   const editing=()=>!!saved&&!!(pending||uncertain||conflict||field.value.trim()!==saved.text);
   function controls(message=""){
-    const focused=document.activeElement,park=!!pending&&focused===save,enter=park&&visible(save);
+    const focused=document.activeElement,onSave=focused===save,park=!!pending&&onSave;
+    const enter=(onSave||focused===undo||focused===keep)&&visible(focused);
     const returnFocus=!pending&&parked&&focused===note;
     // Compare before changing the layout, not after the browser anchors it.
     const reveal=returnFocus&&parked.reveal&&Math.abs(pane.scrollTop-parked.scroll)<2;
@@ -41,6 +42,11 @@ export function roleGuidance(api,member){
     }else if(!pending&&parked){
       parked=null;
       if(returnFocus&&panel.open&&!panel.hidden)focusOn(save.disabled?field:save,reveal);
+    }else if((onSave&&save.disabled||focused===undo&&undo.hidden||focused===keep&&compare.hidden)&&
+       panel.open&&!panel.hidden&&[focused,document.body].includes(document.activeElement)){
+      // A confirmed read or an explicit draft choice can remove a focused
+      // action. Return to the current editable guidance, not a new action.
+      focusOn(field,enter);
     }
   }
   function reset(){

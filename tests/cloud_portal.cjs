@@ -28949,3 +28949,20 @@ for(const [width,height] of [[320,240],[568,300]])test("Work task search · comp
   await scope.locator(".task-card[data-key='peer:31']").waitFor();
   assert.equal(await field.inputValue(),"peer:31");assert.deepEqual(posts,[]);await kept();
 });
+
+for(const width of [320,1180])test("Work task search · wheel reader preserves focused draft at "+width,async t=>{
+ const {p,handlers,card,kept,posts}=await taskChat(t,width),base=handlers.worklog;
+ let changed=false;handlers.worklog=(member,cursor,job,q)=>{
+   const data=base(member,cursor,job,q);if(q.has("item"))return data;
+   return {...data,items:Array.from({length:16},(_,i)=>({...card,key:"peer:"+(100+i),title:i===0&&changed?"New title in first row":"Review assignment "+i}))};
+ };
+ await p.setViewportSize({width,height:340});await p.click("#open-work");
+ const scope=p.locator("#side-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});await scope.locator(".task-card").first().waitFor();
+ await field.fill("unsent query");await field.focus();await field.evaluate(el=>el.setSelectionRange(2,6));
+ const start=await scope.evaluate(el=>el.scrollTop),b=await scope.boundingBox();
+ await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,500);await p.waitForFunction(y=>document.querySelector("#side-work").scrollTop>y,start);await p.waitForTimeout(180);
+ const chosen=await scope.evaluate(el=>({scroll:el.scrollTop,focus:document.activeElement.matches(".task-search input")}));
+ changed=true;await p.clock.fastForward(15000);await scope.getByText("New title in first row",{exact:true}).waitFor();
+ const after=await scope.evaluate(el=>({scroll:el.scrollTop,focus:document.activeElement.matches(".task-search input")}));
+ console.log("WORK_SEARCH_SCROLL_PROBE",JSON.stringify({width,chosen,after}));assert.deepEqual(after,chosen);assert.equal(await field.inputValue(),"unsent query");assert.deepEqual(posts,[]);await kept();
+});

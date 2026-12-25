@@ -45,12 +45,9 @@ export function rememberPosition(box){
 export function elementPlacement(target){
   if(!target||!target.getClientRects().length)return null;
   const rect=target.getBoundingClientRect();
-  let {left,right,top,bottom}=rect;
   const vp=window.visualViewport;
-  left=Math.max(left,vp?.offsetLeft||0);
-  right=Math.min(right,vp?vp.offsetLeft+vp.width:innerWidth);
-  top=Math.max(top,vp?.offsetTop||0);
-  bottom=Math.min(bottom,vp?vp.offsetTop+vp.height:innerHeight);
+  let left=vp?.offsetLeft||0,right=vp?vp.offsetLeft+vp.width:innerWidth;
+  let top=vp?.offsetTop||0,bottom=vp?vp.offsetTop+vp.height:innerHeight;
   for(let parent=target.parentElement;parent;parent=parent.parentElement){
     if(!parent.getClientRects().length)continue; // e.g. display:contents
     const style=getComputedStyle(parent),box=parent.getBoundingClientRect();
@@ -63,7 +60,8 @@ export function elementPlacement(target){
       bottom=Math.min(bottom,box.top+parent.clientTop+parent.clientHeight);
     }
   }
-  return {rect,visible:left<right&&top<bottom,
+  return {rect,clip:{left,right,top,bottom},
+    visible:Math.max(left,rect.left)<Math.min(right,rect.right)&&Math.max(top,rect.top)<Math.min(bottom,rect.bottom),
     full:left<=rect.left+.5&&right>=rect.right-.5&&top<=rect.top+.5&&bottom>=rect.bottom-.5};
 }
 
@@ -164,8 +162,15 @@ export function memberLookup(input,members){
     list.hidden=true;input.setAttribute("aria-expanded","false");
     input.removeAttribute("aria-activedescendant");index=-1;
   }
+  function fitPopup(){
+    // Fit the same bounded list to its actual ancestor scrollport (which
+    // can be shorter than the visual viewport or the default CSS maximum).
+    const clip=elementPlacement(list)?.clip;
+    if(clip&&clip.bottom>clip.top)
+      list.style.setProperty("--member-viewport",Math.floor(clip.bottom-clip.top)+"px");
+  }
   function highlight(next){
-    index=next;
+    fitPopup();index=next;
     options.forEach((option,i)=>option.setAttribute("aria-selected",String(i===index)));
     if(index>=0){
       input.setAttribute("aria-activedescendant",options[index].id);
@@ -197,11 +202,13 @@ export function memberLookup(input,members){
       return option;
     });
     list.replaceChildren(...(options.length?options:[node("p","ap-hint",!roster?"Loading members…":"No matching members.")]));
-    list.hidden=false;input.setAttribute("aria-expanded","true");
+    list.hidden=false;fitPopup();input.setAttribute("aria-expanded","true");
     input.removeAttribute("aria-activedescendant");index=-1;
     const current=previous?options.findIndex(option=>option.dataset.member===previous):-1;
     if(current>=0)highlight(current);
   }
+  list.addEventListener("wheel",fitPopup,{passive:true});
+  list.addEventListener("touchstart",fitPopup,{passive:true});
   input.addEventListener("focus",()=>{validate();show();});input.addEventListener("blur",close);
   input.addEventListener("input",()=>{validate();if(document.activeElement===input)show();});
   function revealField(){
@@ -220,7 +227,7 @@ export function memberLookup(input,members){
     }else if((e.key==="PageDown"||e.key==="PageUp")&&!list.hidden){
       // A single wrapped result may be taller than the popup; read it
       // without changing the highlighted member or sending the form.
-      e.preventDefault();list.scrollIntoView({block:"nearest",inline:"nearest"});
+      e.preventDefault();fitPopup();list.scrollIntoView({block:"nearest",inline:"nearest"});
       const option=options[index],r=option?.getBoundingClientRect(),box=list.getBoundingClientRect();
       const top=list.scrollTop+(r?r.top-box.top-list.clientTop:0);
       const next=list.scrollTop+(e.key==="PageDown"?1:-1)*Math.max(1,Math.floor(list.clientHeight*.8));

@@ -18,7 +18,7 @@ textarea{resize:vertical}
 input[type=checkbox]{width:18px;height:18px;flex:none;accent-color:var(--mint);margin:2px 0}
 /* One member lookup for native Apps and authorized Settings forms. */
 .ap-member-selected{font-size:13px;color:var(--mint);margin-top:-4px;overflow-wrap:anywhere}
-.ap-member-options{display:grid;grid-auto-rows:max-content;gap:2px;max-height:200px;overflow:auto;margin-top:-4px;
+.ap-member-options{display:grid;grid-auto-rows:max-content;gap:2px;max-height:min(200px,var(--member-viewport,200px));overflow:auto;margin-top:-4px;
   border:1px solid var(--ap-line,var(--hair));border-radius:8px;padding:4px;min-width:0}
 .ap-member-option{display:grid;gap:2px;min-height:44px;padding:7px 9px;cursor:pointer;overflow-wrap:anywhere;border-radius:5px}
 .ap-member-option span{font-size:12px;color:var(--muted)}

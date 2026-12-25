@@ -1,11 +1,8 @@
 """Paired, scoped review of synthetic Spanish cohorts under real project permissions."""
-import json
-from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
 
-from studio import cloud_learning, org_experiments, org_learning, org_store as store
-from tests import test_org_experiments as agents, test_org_exposure as fixture, test_org_learning
+from studio import cloud_learning, org_learning, org_store as store
+from tests import test_org_exposure as fixture, test_org_learning
 from tests import seeded_roster
 
 
@@ -37,16 +34,17 @@ class Comparison(TestCase):
             row=t.trial.action("owner","observe",row,cost_micros=cost,source_ref=f"private-ledger-{row['id']}")
         return row
 
-    def request(self,db,row,who="coordinator",**other):
-        data=dict(messages=[dict(sender="owner",body=f"Compare experiment #{row['id']} with its baseline.")])
-        return agents.packet(db,self.f.now,who,**dict(data,**other))[0]
+    def comparison(self,db,row,who="coordinator"):
+        # Retained historical reports are explicit reads, not central inference
+        # packets. Check the actor's current study access before comparing.
+        report=org_learning.get(db,self.f.now,row["id"],who)
+        return org_learning.comparison(db,self.f.now,report,who)
 
     def test_lead_aster_reviewers_and_owner_compare_identical_counts_without_private_posts(self):
         t,f=self.group,self.f
         row=self.finish(self.start())
         with store.database(f.path) as db:
-            lead=self.request(db,row,"editorial")
-            panel=lead["experiments"]["requested"]["comparison"]
+            panel=self.comparison(db,row,"editorial")
             self.assertIsNone(panel["baseline_study"])
             self.assertEqual(panel["differences"],["tutorial text"])
             for side,n,repeats,returns,cost in (("baseline",2,4,1,None),("observed",5,1,3,0)):
@@ -60,51 +58,22 @@ class Comparison(TestCase):
                 self.assertNotIn(secret,str(panel))
         for reviewer in row["assigned_reviewers"]:
             with store.database(f.path) as db:
-                task=agents.packet(db,f.now,reviewer)[0]["experiments"]["task"]
-                self.assertEqual(task["comparison"],panel)
-                self.assertNotIn("meets_threshold",task)
+                self.assertEqual(self.comparison(db,row,reviewer),panel)
+                self.assertNotIn("meets_threshold",panel)
             row=t.trial.action(reviewer,"review",row,decision="verify",receipt=row["receipt"],
                                evidence_ref="checked-"+reviewer,reason="Counted return visits.")
         with store.database(f.path) as db:
-            task=agents.packet(db,f.now,"coordinator")[0]["experiments"]["task"]
-            self.assertEqual(task["comparison"],panel)
+            self.assertEqual(self.comparison(db,row,"coordinator"),panel)
         row=t.trial.action("coordinator","decide",row,**test_org_learning.LEARN)
         seeded_roster.init(f.path,f.now)
         with store.database(f.path) as db:
-            for actor in ("editorial","coordinator"):
-                ctx=self.request(db,row,actor)
-                self.assertEqual(ctx["experiments"]["requested"]["comparison"],panel)
-                self.assertTrue(org_experiments.current(db,f.now,ctx))
-            for shared in (dict(group_request=True),dict(meet={"active":True}),
-                           dict(voice_request={"source":"Meet","request":"Experiment #1"}),
-                           dict(voice_followup={"source":"Meet","request":"Experiment #1"})):
-                self.assertNotIn("experiments",self.request(db,row,**shared))
-            # With a colleague's answer the original spoken request may be the
-            # only reference. A newer written question still takes precedence.
-            question=f"Experiment #{row['id']}"
-            for channel in ("Meet","Google Meet"):
-                packet=self.request(db,row,messages=[],voice_followup={"source":channel,"request":question})
-                self.assertNotIn("experiments",packet)
-            private=self.request(db,row,messages=[],voice_followup={"source":"Studio call","request":question})
-            self.assertEqual(private["experiments"]["requested"]["comparison"],panel)
-            newer=self.request(db,row,voice_followup={"source":"Studio call","request":"Experiment #999"})
-            self.assertEqual(newer["experiments"]["requested"]["id"],row["id"])
-            linked=dict(voice_followup={"source":"Studio call","request":question},
-                        team_result={"answer":7,"other_answers":[{"answer":8}]},
-                        messages=[dict(sender="marketing",kind="handoff",id=i,body="Try study #999.") for i in (7,8)])
-            returned=self.request(db,row,**linked)
-            self.assertEqual(returned["experiments"]["requested"]["comparison"],panel)
-            self.assertNotIn("outcome_costs",returned)
-            linked["messages"].append(dict(sender="marketing",kind="handoff",id=9,body=question))
-            separate=self.request(db,row,**linked)
-            self.assertNotIn("comparison",separate["experiments"]["requested"])
-            for other in ("marketing","auxpow",*row["assigned_reviewers"]):
-                self.assertNotIn("comparison",self.request(db,row,other)["experiments"]["requested"])
+            for actor in ("editorial","coordinator","owner"):
+                self.assertEqual(self.comparison(db,row,actor),panel)
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         f.submit(t.people[0],"withdraw")
         seeded_roster.init(f.path,f.now)
         with store.database(f.path) as db:
-            self.assertFalse(org_experiments.current(db,f.now,ctx))
-            self.assertNotIn("comparison",self.request(db,row)["experiments"]["requested"])
+            self.assertIsNone(self.comparison(db,row))
             self.assertNotIn("comparison",cloud_learning.view(db,f.now)["studies"][0])
 
     def test_comparable_cost_and_input_differences_require_a_current_matching_finding(self):
@@ -115,18 +84,15 @@ class Comparison(TestCase):
         newer=self.finish(self.start(method="Select the chain and check its block.",
                                      tools=["explorer"],cases=["Menu","Explorer"]),cost=0)
         with store.database(f.path) as db:
-            ctx=self.request(db,newer,"editorial")
-            panel=ctx["experiments"]["requested"]["comparison"]
+            panel=self.comparison(db,newer,"editorial")
             self.assertEqual(panel["differences"],["method description","tools","cases"])
             self.assertEqual(panel["baseline_study"],older["id"])
             self.assertEqual(panel["baseline"]["cost_micros"],375_000)
             self.assertEqual(panel["observed"]["cost_micros"],0)
-            self.assertTrue(org_experiments.current(db,f.now,ctx))
         t.trial.action("owner","stop_study",older,reason="Withdraw the prior study.")
         seeded_roster.init(f.path,f.now)
         with store.database(f.path) as db:
-            self.assertFalse(org_experiments.current(db,f.now,ctx))
-            now=self.request(db,newer,"editorial")["experiments"]["requested"]["comparison"]
+            now=self.comparison(db,newer,"editorial")
             self.assertEqual(now["differences"],[])
             self.assertIsNone(now["baseline_study"])
             self.assertIsNone(now["baseline"]["cost_micros"])
@@ -138,11 +104,11 @@ class Comparison(TestCase):
         t,f=self.group,self.f
         study=self.start()
         with store.database(f.path) as db:
-            self.assertNotIn("comparison",self.request(db,study)["experiments"]["requested"])
+            self.assertIsNone(self.comparison(db,study))
         row=self.finish(study,people=4,cost=None)
         self.assertEqual(row["status"],"inconclusive")
         with store.database(f.path) as db:
-            panel=self.request(db,row)["experiments"]["requested"]["comparison"]
+            panel=self.comparison(db,row)
             self.assertEqual(panel["baseline"]["attempts"],6)
             self.assertTrue(all(x is None for x in panel["observed"].values()))
             self.assertEqual(panel,cloud_learning.view(db,f.now)["studies"][0]["comparison"])
@@ -159,7 +125,7 @@ class Comparison(TestCase):
                 f.submit(user,"outcome",step="completed")
         f.now+=2*fixture.WEEK
         with store.database(f.path) as db:
-            panel=self.request(db,study)["experiments"]["requested"]["comparison"]
+            panel=self.comparison(db,study)
             self.assertEqual(panel["observed"]["attempts"],6)
             self.assertIsNone(panel["observed"]["onboarding_completion"])
             self.assertEqual(panel,cloud_learning.view(db,f.now)["studies"][0]["comparison"])
@@ -172,7 +138,7 @@ class Comparison(TestCase):
         t.next_cohort()
         newer=self.finish(self.start())
         with store.database(f.path) as db:
-            panel=self.request(db,newer,"editorial")["experiments"]["requested"]["comparison"]
+            panel=self.comparison(db,newer,"editorial")
             self.assertIsNone(panel["baseline_study"])
             self.assertIsNone(panel["baseline"]["cost_micros"])
 
@@ -194,26 +160,21 @@ class Comparison(TestCase):
             f.submit(user,"reopen",post=post)
         f.now+=2*fixture.WEEK
         with store.database(f.path) as db:
-            panel=self.request(db,study)["experiments"]["requested"]["comparison"]
+            panel=self.comparison(db,study)
             self.assertIsNone(panel["observed"]["repeat_questions"])
             self.assertEqual(panel["observed"]["return_7d"],dict(numerator=0,denominator=6,missing=0))
             self.assertEqual(panel,cloud_learning.view(db,f.now)["studies"][0]["comparison"])
 
-    def test_cold_historical_comparison_private_scope_only(self):
+    def test_cold_historical_comparison_is_an_explicit_aggregate_read(self):
         row=self.group.keep(self.finish(self.start()))
-        question=f"Compare experiment #{row['id']} with its baseline."
-        for shared in (dict(group_request=True),dict(voice_request=dict(source="Meet",request=question)),
-                       dict(voice_followup=dict(source="Meet",request=question))):
-            seeded_roster.init(self.f.path,self.f.now)
-            with store.database(self.f.path) as db:
-                ctx=self.request(db,row,**shared)
-                self.assertNotIn("experiments",ctx)
-                self.assertNotIn("outcome_costs",ctx)
-                for text in (row["subject"],"private-ledger","1/6 → 3/6"):
-                    self.assertNotIn(text,str(ctx))
-        # An explicit authorized owner request can still read the existing
-        # aggregate; no live call or hosted turn is needed for historical data.
+        seeded_roster.init(self.f.path,self.f.now)
+        # Historical aggregate reads survive restart without creating a
+        # hosted turn, attaching a private message, or expanding raw records.
         with store.database(self.f.path) as db:
-            panel=self.request(db,row)["experiments"]["requested"]["comparison"]
+            panel=self.comparison(db,row,"owner")
             self.assertEqual(panel["observed"]["return_7d"]["numerator"],3)
+            self.assertEqual(panel,cloud_learning.view(db,self.f.now)["studies"][0]["comparison"])
+            for secret in ("Private name","private-ledger","Private question","Private guidance",
+                           fixture.GUIDE,"@example.invalid"):
+                self.assertNotIn(secret,str(panel))
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())

@@ -168,15 +168,18 @@ def _tasks(db, now, rooms, members, before):
     if len(cards)>_TASK_PAGE:
         at,key = cards[_TASK_PAGE-1][0]
         cursor = f"{at}:{key}"
-    if tasks and org_peer_access.installed(db,"org_task_threads"):
+    if tasks and rooms and org_peer_access.installed(db,"org_task_threads"):
         # Seek the newest explicit links in (task,event) order. Never resolve
         # their text, an owner DM or the history of an uninvited room.
         allowed = store.compact(list(rooms))
+        # No link at or before the earliest current stay can be visible.
+        # Rooms with later stays also retain their own exact cutoff.
+        floor = min(room.after for room in rooms.values())
         for task in tasks:
             for thread,event in db.execute("""SELECT thread,event FROM org_task_threads
-                    WHERE task=? AND thread IN (SELECT value FROM json_each(?)) ORDER BY event DESC""",
-                    (task["key"],allowed)):
-                if event in rooms[thread].discussion.visible([event]):
+                    WHERE task=? AND event>? AND thread IN (SELECT value FROM json_each(?)) ORDER BY event DESC""",
+                    (task["key"],floor,allowed)):
+                if event>rooms[thread].after and event in rooms[thread].discussion.visible([event]):
                     task["links"].append(dict(thread=thread,id=event))
                     if len(task["links"])==3:
                         break

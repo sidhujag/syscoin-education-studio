@@ -297,6 +297,10 @@
 .ap-card .ap-hint{font-size:12px}
 .ap-card .ap-foot{border-top:1px solid var(--ap-line);padding-top:8px;margin-bottom:-6px}
 .ap-foot small{font-size:12px}
+/* Keep a localized saved date readable beside Open. When the intrinsic
+   timestamp and button no longer fit, give each its own reading line. */
+.ap-card:has(>.ap-card-head>.ap-snapshot)>.ap-foot:has(>small+.ap-open){flex-wrap:wrap;justify-content:flex-end}
+.ap-card:has(>.ap-card-head>.ap-snapshot)>.ap-foot>small:has(+.ap-open){margin-inline-end:auto}
 .ap-blank{justify-self:start}
 .ap-inline{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);border-top:1px solid var(--ap-line);padding-top:12px}
 .ap-inline .ap-form{grid-template-columns:minmax(0,1fr);gap:10px}

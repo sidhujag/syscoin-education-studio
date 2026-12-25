@@ -244,3 +244,25 @@ class Apps(TestCase):
         f.worker = first
         self.assertEqual(client.receipt(app, key)["state"], "withheld")
         self.assertEqual([(name, args) for name, args, _ in peer.calls], [("lookup", {"id": 3})])
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
+class AppFollowRanges(TestCase):
+    def qualify(self, fixture, method):
+        from studio import pg_workspace
+        from tests.pg_fixture import pg_pool
+        f=fixture(method)
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        pool=self.enterContext(pg_pool())
+        with patch.object(pg_workspace,"_initial_image",return_value=f.p.path.read_bytes()):
+            f.p.path=f.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        getattr(f,method)()
+
+    def test_uneven_follow_floor_scale(self):
+        from tests.test_app_chat import AppChat
+        self.qualify(AppChat,"test_updates_seek_each_follow_floor_without_scanning_old_cards")
+
+    def test_signed_multiple_follow_authority(self):
+        from tests.test_studio_apps import Apps
+        self.qualify(Apps,"test_signed_updates_multiple_follow_floors_and_current_grants")

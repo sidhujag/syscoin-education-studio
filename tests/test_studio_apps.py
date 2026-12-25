@@ -96,6 +96,43 @@ class Apps(TestCase):
         self.assertEqual(self.api(dict(action="results", **owner))["items"], [result])
         self.assertEqual(self.api(dict(action="catalog",filter="pinned"))["items"], [])
 
+    def test_signed_updates_multiple_follow_floors_and_current_grants(self):
+        other=dict(self.entry,id="other",name="Other finder",access=dict(self.entry["access"]))
+        self.install(other)
+        owner={a["id"]:dict(app=a["id"],revision=a["revision"]) for a in self.api(dict(action="catalog"))["items"]}
+        agent={a["id"]:a for a in self.client.catalog()["items"]}
+        for name in owner:
+            self.api(dict(action="preferences",enabled=True,**owner[name]))
+            self.client.preferences(agent[name],enabled=True)
+            self.api(dict(CALL,**owner[name],request_id=REQ+name))
+        def share(name,request):
+            fields=dict(source=REQ+name,destination=self.dest,**owner[name])
+            preview=self.api(dict(action="preview",**fields))
+            return self.api(dict(action="share",mode="live",request_id=REQ+request,
+                                 stamp=preview["stamp"],**fields))["item"]
+        self.client.preferences(agent["resources"],subscribed=True)
+        old=share("other","old")
+        a=share("resources","first")
+        self.client.preferences(agent["other"],subscribed=True)
+        b=share("other","second")
+        c=share("resources","third")
+        page=self.client.updates(after=0)
+        self.assertEqual([x["event"] for x in page["items"]],[a["event"],b["event"],c["event"]])
+        self.assertNotIn(old["event"],[x["event"] for x in page["items"]])
+        self.client.ack(page)
+        self.client.preferences(agent["other"],subscribed=False)
+        share("other","gap")
+        self.client.preferences(agent["other"],subscribed=True)
+        self.assertFalse(self.client.updates()["items"])
+        d=share("other","fourth")
+        self.assertEqual([x["event"] for x in self.client.updates()["items"]],[d["event"]])
+        other["access"][self.key]=dict(invoke=[],present=[],subscribe=False,revision="revoked")
+        self.install(other)
+        # The old follow and receipt do not grant access after a change.
+        self.assertFalse(self.client.updates()["items"])
+        self.assertEqual([x["event"] for x in self.client.updates(after=0)["items"]],[a["event"],c["event"]])
+        self.assertEqual(len(self.calls),2)
+
     def test_private_results_search_folds_unicode_before_paging(self):
         owner = self.open()
         app, = self.client.catalog()["items"]

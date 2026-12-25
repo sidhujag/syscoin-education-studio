@@ -744,6 +744,7 @@ function directory(){
     if(!hasRail()||!p.assignment?.key)return person;
     const row=node("div","directory-contact");
     const task=node("button","task-jump",p.assignment.title);
+    task.dataset.taskKey=p.assignment.key;
     task.title=task.ariaLabel=(p.assignment.active?"Assigned to ":"Last task for ")+p.name+" · "+p.assignment.title;
     task.onclick=()=>{
       if(!hasRail()||!roster.has(p.id))return;
@@ -791,18 +792,21 @@ function sharedRows(id,rows,empty){
 // A refresh can replace the member buttons. The same person can appear in
 // the org chart, directory and shared Work, so restore the original row too.
 let returnMemberFocus=null,teamRendered=null,directoryRendered=null;
-function memberFocus(){
+function memberFocus(passive=false){
   const button=document.activeElement,section=button?.closest("#root,#branches,#people,#filters,#timeline,#jobs");
-  if(button===$("directory-clear"))return {clear:true};
-  if(!section)return;
+  const clear=button===$("directory-clear");
+  if(!clear&&!section)return;
+  const bounds=passive&&button.getBoundingClientRect();
+  const prior=passive?{focused:button,fullyVisible:bounds.top>=0&&bounds.bottom<=innerHeight}:{};
+  if(clear)return {clear:true,...prior};
   if(button.dataset.sharedRow&&button.dataset.member)return {section,row:button.dataset.sharedRow,id:button.dataset.member,top:button.getBoundingClientRect().top};
-  if(section.id==="filters")return {section,group:button.dataset.group};
-  if(button.dataset.reportBranch)return {section,id:button.dataset.reportBranch,disclosure:true};
+  if(section.id==="filters")return {section,group:button.dataset.group,...prior};
+  if(button.dataset.reportBranch)return {section,id:button.dataset.reportBranch,disclosure:true,...prior};
   const task=button.classList.contains("task-jump");
   const id=(task?button.previousElementSibling:button)?.dataset.member;
-  if(id)return {section,id,task};
+  if(id)return {section,id,task,taskKey:task?button.dataset.taskKey:null,...prior};
 }
-function restoreMemberFocus(anchor){
+function restoreMemberFocus(anchor,passive=false){
   if(!anchor||$("detail").open)return;
   if(anchor.thread){
     if(view!=="activity"||$("briefing").inert)return;
@@ -827,26 +831,42 @@ function restoreMemberFocus(anchor){
     return;
   }
   if(view!=="team"||$("directory").hidden)return;
+  // A passive render can replace the focused element but has no authority
+  // to override another control the reader deliberately reached.
+  if(passive&&document.activeElement!==document.body&&document.activeElement!==anchor.focused)return;
+  const available=control=>control&&!control.disabled&&control.getClientRects().length;
+  function restore(target,same,explicitReveal=false){
+    target.focus({preventScroll:true});
+    // Reveal a formerly fully visible same control only when displaced.
+    // A clipped control the reader scrolled past must not pull them back.
+    let reveal=explicitReveal||passive&&!same;
+    if(!reveal&&passive&&anchor.fullyVisible){
+      const bounds=target.getBoundingClientRect();
+      reveal=bounds.top<0||bounds.bottom>innerHeight;
+    }
+    if(reveal)target.scrollIntoView({block:"nearest",behavior:"instant"});
+  }
   if(anchor.clear){
     if($("directory-clear").hidden)focusDirectory();
     return;
   }
   if(anchor.section.id==="filters"){
-    const rows=[...anchor.section.children],same=rows.find(b=>b.dataset.group===anchor.group);
-    const target=same||rows.find(b=>b.dataset.group===filter)||$("find");
-    target.focus({preventScroll:true});
-    if(!same)target.scrollIntoView({block:"nearest"});
+    const rows=[...anchor.section.children],same=rows.find(b=>b.dataset.group===anchor.group&&available(b));
+    const target=same||rows.find(b=>b.dataset.group===filter&&available(b))||$("find");
+    restore(target,!!same,!same);
     return;
   }
   const person=[...anchor.section.querySelectorAll("[data-member]")].find(b=>b.dataset.member===anchor.id);
   const task=anchor.task&&person?.closest(".directory-contact")?.querySelector(".task-jump");
-  const disclosure=anchor.disclosure&&[...anchor.section.querySelectorAll("[data-report-branch]")].find(b=>b.dataset.reportBranch===anchor.id);
-  const target=disclosure||task||person;
-  if(target)target.focus({preventScroll:true});
+  const sameTask=task&&task.dataset.taskKey===anchor.taskKey&&available(task)?task:null;
+  const disclosure=anchor.disclosure&&[...anchor.section.querySelectorAll("[data-report-branch]")].find(b=>b.dataset.reportBranch===anchor.id&&available(b));
+  const same=anchor.disclosure?disclosure:anchor.task?sameTask:available(person)&&person;
+  const target=same||available(person)&&person;
+  if(target)restore(target,!!same);
   else focusDirectory();
 }
 function render(){
-  const active=memberFocus();
+  const active=memberFocus(view==="team");
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   const onboarding=owner()&&state.founder_pending===true;
   text("members",roster.size);
@@ -921,7 +941,7 @@ function render(){
       }
     }
   }
-  if(teamChanged)restoreMemberFocus(active);
+  if(teamChanged)restoreMemberFocus(active,true);
 }
 function waitForSettings(){
   delete $("settings").dataset.ready;

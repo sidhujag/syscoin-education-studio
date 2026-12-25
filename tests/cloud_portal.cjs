@@ -20682,10 +20682,12 @@ for(const mode of ["outer raw","outer wheel","inner wheel","inner raw","inner to
 async function assertRelocatedKnowledgeReader(box,chosen,relocated,field="results",reflow=false){
   const raw=Math.min(chosen[field],relocated.max),marker=chosen.marker;
   if(!marker){assert.equal(relocated[field],raw);assert.deepEqual(relocated.marker,marker);return;}
-  const desired=await box.evaluate((el,{marker,clipTop})=>{
+  const {desired,offset}=await box.evaluate((el,{marker,clipTop,clipBottom})=>{
     const row=Array.from(el.querySelectorAll("[data-item]")).find(b=>b.dataset.item===marker.key).closest(".kb-entry");
-    return el.querySelector("#knowledge-results").scrollTop+row.getBoundingClientRect().top-clipTop-marker.offset;
-  },{marker,clipTop:relocated.clipTop});
+    const rect=row.getBoundingClientRect();
+    const offset=Math.max(1-rect.height,Math.min(marker.offset,clipBottom-clipTop-1));
+    return {offset,desired:el.querySelector("#knowledge-results").scrollTop+rect.top-clipTop-offset};
+  },{marker,clipTop:relocated.clipTop,clipBottom:relocated.clipBottom});
   const changed=Math.abs(desired-chosen[field])>.5;
   if(reflow)assert.ok(changed,JSON.stringify({chosen,relocated,desired}));
   if(!changed){
@@ -20696,7 +20698,7 @@ async function assertRelocatedKnowledgeReader(box,chosen,relocated,field="result
     assert.ok(Math.abs(relocated[field]-expected)<=1,JSON.stringify({chosen,relocated,desired}));
     if(Math.abs(expected-desired)<=1){
       assert.equal(relocated.marker?.key,marker.key,JSON.stringify({chosen,relocated}));
-      assert.ok(Math.abs(relocated.marker.offset-marker.offset)<=1,JSON.stringify({chosen,relocated}));
+      assert.ok(Math.abs(relocated.marker.offset-offset)<=1,JSON.stringify({chosen,relocated}));
     }
   }
 }

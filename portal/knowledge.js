@@ -413,7 +413,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       const top=Math.max(p.rect.top+scroll.clientTop,p.clip.top),
         bottom=Math.min(p.rect.top+scroll.clientTop+scroll.clientHeight,p.clip.bottom);
       if(top>=bottom)return;
-      if(row&&list.contains(row))return {row,offset:row.getBoundingClientRect().top-top};
+      if(row&&list.contains(row)){
+        const r=row.getBoundingClientRect();
+        return {row,offset:r.top-top,height:r.height,clipHeight:bottom-top};
+      }
       for(const entry of list.children){
         const r=entry.getBoundingClientRect();
         if(r.bottom>top&&r.top<bottom)return {row:entry,offset:r.top-top};
@@ -451,7 +454,14 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
             // A narrower modal can wrap retained results differently. Keep
             // the actual previously readable row, not just its raw offset.
             const restored=readingAnchor?.row.isConnected&&resultPosition(readingAnchor.row);
-            if(restored&&restored.row===readingAnchor.row)scroll.scrollTop+=restored.offset-readingAnchor.offset;
+            if(restored&&restored.row===readingAnchor.row){
+              // A row can also shrink. In that case its old intra-row
+              // offset may hide the row entirely; retain its nearest visible point.
+              const offset=readingAnchor.offset;
+              const visibleOffset=offset+restored.height<=1?1-restored.height:
+                offset>=restored.clipHeight-1?restored.clipHeight-1:offset;
+              scroll.scrollTop+=restored.offset-visibleOffset;
+            }
           }else if(!elementPlacement(status)?.full)status.scrollIntoView({block:"nearest",behavior:"instant"});
           prior=sample();
         }

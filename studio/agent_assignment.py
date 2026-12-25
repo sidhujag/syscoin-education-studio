@@ -110,6 +110,19 @@ def hold(db,agent,run,reason,*,expired=None):
     return _hold(db,agent.actor,run and run.get("work_offer"),reason,expired=expired)
 
 
+def _settled_unknown(db,actor,goal):
+    """Prove the original model step, not merely the absence of unknown calls."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_steps'").fetchone():
+        return False
+    row=db.execute("""SELECT g.step,p.identity FROM goals g,person p
+        WHERE g.id=? AND g.state='unknown' AND g.phase='iterate' AND p.actor=?""",
+        (goal,actor)).fetchone()
+    return bool(row and db.execute("""SELECT 1 FROM agent_model_runs r
+        JOIN agent_model_steps s USING(actor,usage_ref)
+        WHERE r.actor=? AND r.request_id=? AND s.goal=? AND r.state IN ('completed','failed')""",
+        (actor,agent_local.decision_key(row["identity"],goal,row["step"]),goal)).fetchone())
+
+
 def _hold(db,actor,offer,reason,*,expired=None,settled=False):
     goal=_goal(db,offer)
     if not goal or not _bound(db,offer,goal) or _counts(db,actor,goal)[1]:
@@ -121,16 +134,16 @@ def _hold(db,actor,offer,reason,*,expired=None,settled=False):
         return
     return bool(db.execute("""UPDATE goals SET state='held',reason=?,lease='',deadline=0
                   WHERE id=? AND (state=? OR (? AND state='unknown')) AND (lease='' OR deadline<=?)""",
-                  (reason,goal,agent_iterative.READY,settled,expired)).rowcount)
+                  (reason,goal,agent_iterative.READY,settled and _settled_unknown(db,actor,goal),expired)).rowcount)
 
 
-def hold_retired(db,agent,operation,run):
+def hold_retired(db,agent,operation,run,*,settled=False):
     """The exact initiative retirement is durable even before a worker returns."""
     active=db.execute("SELECT state,run FROM peer_initiative WHERE operation=?",(operation,)).fetchone()
     if active and (active["state"]!="active" or active["run"]!=encode(run)):
         reason=("The initiative approval was stopped." if active["state"]=="stopped"
                 else "The original assigned work is no longer active.")
-        return hold(db,agent,run,reason)
+        return _hold(db,agent.actor,run.get("work_offer"),reason,settled=settled)
 
 
 def recover_retired(db,agent,now,*,release_all=False):
@@ -159,6 +172,25 @@ def recover_retired(db,agent,now,*,release_all=False):
         AND o.operation GLOB 'task-work-*' AND json_type(l.config,'$.assignment')='object'
         AND json_extract(l.config,'$.identity')=?""",(cutoff,agent.identity)))
     _retire_rows(db,agent.actor,rows,cutoff)
+
+
+def recover_released(db,agent,goals):
+    """Explicit recovery has just released these exact local unknown leases."""
+    if not goals or db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
+                  ('peer_initiative','goal_operations','reserved_goals','agent_goal_loops')""").fetchone()[0]!=4:
+        return
+    rows=[]
+    for goal in goals:
+        row=db.execute("""SELECT g.id,o.operation,l.config FROM goals g
+            CROSS JOIN reserved_goals r ON r.goal=g.id
+            CROSS JOIN goal_operations o ON o.goal=g.id
+            CROSS JOIN agent_goal_loops l ON l.goal=g.id
+            WHERE g.id=? AND g.state='unknown' AND g.lease='' AND o.operation GLOB 'task-work-*'
+            AND json_type(l.config,'$.assignment')='object'
+            AND json_extract(l.config,'$.identity')=?""",(goal,agent.identity)).fetchone()
+        if row:
+            rows.append(row)
+    _retire_rows(db,agent.actor,rows,agent_local.now(),settled=True)
 
 
 def recover_settled(db,actor,usage_ref):
@@ -279,7 +311,9 @@ def advance(agent,client,cfg,run,*,current,ready,source_current,initiative):
         retired=False
         def after_release(db):
             nonlocal retired
-            retired=hold_retired(db,agent,initiative,run) or retired
+            # The terminal model receipt may have committed during the
+            # durable wait, before this worker actually released its lease.
+            retired=hold_retired(db,agent,initiative,run,settled=True) or retired
         result=agent_local.run(agent,goal=goal,route="",effort="",steps=1,selection=selected,
                                after_release=after_release)
         if retired:

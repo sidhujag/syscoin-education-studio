@@ -144,6 +144,106 @@ class ReceiptCases:
             self.assertEqual(ai.receipt(db,cold.actor,request)["state"],"completed")
             self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],"completed")
 
+    def settle_before_release(self, *, recover=False, unresolved=False, stop=True, deferred=False):
+        f=self.f
+        f.prepare();goal=f.start()
+        cold=f.w.reopen(0)
+        original=type(f.agent).store
+        seen=[]
+        if deferred:
+            other=cold.goal("Unrelated deferred local work",text="A separate observation.")
+            with cold.store(write=True) as db:
+                db.execute("UPDATE goals SET deadline=? WHERE id=?",(agent_local.now()+3600,other))
+                other_state=db.execute("SELECT state FROM goals WHERE id=?",(other,)).fetchone()[0]
+        def provider(*args,**kwargs):
+            if stop:
+                self.assertEqual(f.status(stop=True)["work"]["state"],"unknown")
+            raise TimeoutError("Original provider acknowledgment lost.")
+        f.model.side_effect=provider
+        class WatchWait:
+            def __init__(self,db,changed):
+                self.db,self.changed=db,changed
+            def __getattr__(self,name):
+                return getattr(self.db,name)
+            def execute(self,sql,*args,**kwargs):
+                result=self.db.execute(sql,*args,**kwargs)
+                if ("UPDATE goals SET state=?,reason=? WHERE lease=?" in sql
+                        and args[0][0]=="unknown" and result.rowcount):
+                    self.changed.append(True)
+                return result
+        @contextmanager
+        def store(agent,write=False):
+            changed=[]
+            with original(agent,write=write) as db:
+                yield WatchWait(db,changed) if write else db
+            if changed:
+                # The real unknown state is durable but the original
+                # worker's lease has not yet reached its finally release.
+                with original(cold,write=True) as db:
+                    state,lease,deadline=db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()
+                    self.assertEqual(state,"unknown")
+                    self.assertTrue(lease and deadline>agent_local.now())
+                    request=agent_local.decision_key(cold.identity,goal,0)
+                    self.assertEqual(ai.receipt(db,cold.actor,request)["state"],"unknown")
+                    if not unresolved:
+                        receipt=ai.reconcile(db,cold.actor,request,now=agent_local.now(),
+                            evidence="confirmed-before-worker-release",spent_micros=0,
+                            text="The original provider returned an answer.")
+                        self.assertEqual(receipt["state"],"completed")
+                    self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?",(goal,)).fetchone()),
+                                     ("unknown",lease))
+                    seen.append(request)
+                if recover:
+                    cold.resume(recover=True)
+                    if deferred:
+                        with original(cold) as db:
+                            self.assertEqual(tuple(db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",(other,)).fetchone()),
+                                             (other_state,"",0))
+        with patch.object(type(f.agent),"store",store):
+            f.wake()
+        self.assertEqual(len(seen),1)
+        self.assertEqual(f.model.call_count,3)
+        return cold,goal,seen[0]
+
+    def test_known_receipt_before_normal_lease_release_retires_stopped_assignment(self):
+        cold,goal,request=self.settle_before_release()
+        self.f.held_assignment(goal,"The initiative approval was stopped.")
+        self.assertEqual(self.f.wake(),"idle")
+        self.assertEqual(self.f.model.call_count,3)
+
+    def test_known_receipt_before_explicit_lease_recovery_retires_stopped_assignment(self):
+        cold,goal,request=self.settle_before_release(recover=True)
+        self.f.held_assignment(goal,"The initiative approval was stopped.")
+        self.assertEqual(self.f.wake(),"idle")
+        self.assertEqual(self.f.model.call_count,3)
+
+    def test_unknown_receipt_before_normal_release_stays_unresolved(self):
+        cold,goal,request=self.settle_before_release(unresolved=True)
+        with cold.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?",(goal,)).fetchone()),
+                             ("unknown",""))
+            self.assertEqual(ai.receipt(db,cold.actor,request)["state"],"unknown")
+        self.assertEqual(self.f.wake(),"idle")
+        self.assertEqual(self.f.model.call_count,3)
+
+    def test_explicit_release_keeps_active_assignment_and_clears_deferred_deadline(self):
+        cold,goal,request=self.settle_before_release(recover=True,stop=False,deferred=True)
+        with cold.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?",(goal,)).fetchone()),
+                             ("unknown",""))
+            self.assertEqual(ai.receipt(db,cold.actor,request)["state"],"completed")
+        self.assertEqual(self.f.status()["state"],"active")
+        self.assertEqual(self.f.model.call_count,3)
+
+    def test_unknown_receipt_before_explicit_release_stays_unresolved(self):
+        cold,goal,request=self.settle_before_release(recover=True,unresolved=True)
+        with cold.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?",(goal,)).fetchone()),
+                             ("unknown",""))
+            self.assertEqual(ai.receipt(db,cold.actor,request)["state"],"unknown")
+        self.assertEqual(self.f.wake(),"idle")
+        self.assertEqual(self.f.model.call_count,3)
+
     def test_stopped_assignment_settles_after_explicit_recovery(self):
         cold,goal,lease,deadline,request = self.interrupted()
         self.assertEqual(self.f.status(stop=True)["work"]["state"],"unknown")

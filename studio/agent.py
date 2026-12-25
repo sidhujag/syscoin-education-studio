@@ -94,7 +94,11 @@ class Agent:
                     # This explicit recovery already fences every lease. Preserve
                     # retired assignments before removing their recovery key.
                     agent_assignment.recover_retired(db,self,agent_local.now(),release_all=True)
-                db.execute("UPDATE goals SET lease='',deadline=0")
+                    released=db.execute("""UPDATE goals SET lease='',deadline=0
+                        WHERE lease!='' OR deadline!=0 RETURNING id,state""")
+                    agent_assignment.recover_released(db,self,[row[0] for row in released if row[1]=="unknown"])
+                else:
+                    db.execute("UPDATE goals SET lease='',deadline=0")
         return {"paused": paused}
 
     def pause(self):

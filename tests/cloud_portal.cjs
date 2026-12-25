@@ -1741,6 +1741,67 @@ test("Viewer can browse and search at phone width, with no private fetch, Google
   assert.deepEqual([...posts,...scripts],[]);
 });
 
+
+for(const [width,height,scale,long] of [[320,340,1,false],[320,340,2,false],[568,320,1,false],[568,320,2,false],
+  [1180,340,1,false],[1180,340,2,false],[320,240,2,true],[568,220,2,true]])test("Viewer profile identity · full name and reachable public content at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,open,handlers,reads,posts,scripts}=await portal(t,{role:"viewer",width});
+  await p.setViewportSize({width,height});
+  const roster=handlers.snapshot().members,id=long?"coordinator":"dev-1",member=roster.find(row=>row.id===id);
+  const name="Alexandra María Rivera Fernández"+(long?" de la Educación Pública":""),role="Scientific documentation reviewer";
+  Object.assign(member,{name,role,independent:true});
+  if(long)for(let i=0;i<20;i++)roster.push({id:"reader-"+i,manager_id:id,sector:"engineering",name:"Educational reviewer "+i,role:"Reviewer",independent:true});
+  await open();await p.locator("#team-people").press("Enter");
+  const opener=p.locator('#people [data-member="'+id+'"]');await opener.press("Enter");await p.waitForSelector("#detail[open].view-only");
+  const dialog=p.locator("#detail"),title=dialog.locator("#person"),close=dialog.locator("#close"),body=dialog.locator("#person-more");
+  if(scale===2)await dialog.evaluate(box=>{
+    const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
+  });
+  const checkName=await title.evaluate(el=>{
+    const r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+    const pieces=[...range.getClientRects()].filter(box=>box.width&&box.height);
+    return {name:el.textContent,contained:pieces.every(b=>b.left>=r.left-.5&&b.right<=r.right+.5&&b.top>=r.top-.5&&b.bottom<=r.bottom+.5),
+      scroll:el.scrollWidth,client:el.clientWidth,doc:document.documentElement.scrollWidth};
+  });
+  assert.equal(checkName.name,name);
+  assert.ok(checkName.contained&&checkName.scroll<=checkName.client&&checkName.doc===width,JSON.stringify(checkName));
+  const hit=el=>{const r=el.getBoundingClientRect();return {visible:r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,
+    hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),height:r.height};};
+  const first=await close.evaluate(hit);assert.ok(first.visible&&first.hit,JSON.stringify(first));
+  await body.getByText(new RegExp(role)).waitFor();
+  if(long){
+    // Read the last word of a name taller than the short viewer, without
+    // sacrificing its scrollable public reports or the existing close path.
+    const lastWord=await title.evaluate(el=>{
+      const dialog=el.closest("dialog"),text=el.firstChild,range=document.createRange();
+      range.setStart(text,text.length-el.textContent.split(" ").at(-1).length);range.setEnd(text,text.length);
+      const bounds=()=>{const r=dialog.getBoundingClientRect();return {top:Math.max(0,r.top+dialog.clientTop),bottom:Math.min(innerHeight,r.top+dialog.clientTop+dialog.clientHeight)};};
+      let r=range.getBoundingClientRect(),b=bounds();
+      if(r.bottom>b.bottom)dialog.scrollBy({top:Math.ceil(r.bottom-b.bottom),behavior:"instant"});
+      r=range.getBoundingClientRect();b=bounds();
+      return r.top>=b.top-.5&&r.bottom<=b.bottom+.5;
+    });assert.ok(lastWord);
+    const end=body.getByRole("button",{name:"Educational reviewer 19",exact:true});
+    await end.scrollIntoViewIfNeeded();
+    const visible=await end.evaluate(el=>{
+      const r=el.getBoundingClientRect(),pane=el.closest("#person-more"),b=pane.getBoundingClientRect(),
+        dialog=el.closest("dialog"),d=dialog.getBoundingClientRect();
+      return {visible:r.top>=Math.max(0,b.top,d.top)-.5&&r.bottom<=Math.min(innerHeight,b.bottom,d.bottom)+.5,
+        hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};
+    });assert.ok(visible.visible&&visible.hit,JSON.stringify(visible));
+  }else{
+    const description=body.locator("#description");
+    await description.scrollIntoViewIfNeeded();
+    const visible=await description.evaluate(el=>{
+      const pane=el.closest("#person-more"),r=el.getBoundingClientRect(),b=pane.getBoundingClientRect();
+      return r.bottom>Math.max(0,b.top)&&r.top<Math.min(innerHeight,b.bottom)&&pane.clientHeight>0;
+    });assert.ok(visible);
+  }
+  await close.focus();const returned=await close.evaluate(hit);assert.ok(returned.visible&&returned.hit,JSON.stringify(returned));
+  await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});assert.ok(await opener.evaluate(el=>document.activeElement===el));
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
+});
+
 for(const width of [320,1180])test("Viewer profile fits its public content and scrolls long reports at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;

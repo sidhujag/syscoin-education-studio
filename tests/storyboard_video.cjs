@@ -5,7 +5,9 @@ const path=require("node:path");
 const {chromium}=require("playwright-core");
 
 test("Video paints the opaque scene once and preserves each progress sample",async t=>{
-  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH});
+  // Keep reference and production canvases on the deterministic software
+  // raster path; accelerated antialiasing can vary with the canvas backend.
+  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,args:["--disable-gpu"]});
   t.after(()=>browser.close());
   const p=await browser.newPage({offline:true,serviceWorkers:"block"});
   await p.route("**/*",route=>{

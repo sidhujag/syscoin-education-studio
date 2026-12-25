@@ -205,7 +205,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const reference=item=>item.citation||line(item.key,item.title,revision(item)).replaceAll("@","＠");
   function source(item){
     const box=node("div","kb-source");
-    if(item.source)box.append(citation(item.source,"Open source")||node("span","","Source · "+item.source));
+    if(item.source)box.append(item.scope==="Field report"?node("span","","Topic · "+item.source):
+      citation(item.source,"Open source")||node("span","","Source · "+item.source));
     if(item.checked)box.append(node("span","kb-meta","Checked "+item.checked));
     return box;
   }
@@ -325,7 +326,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       control.prepend(icon(symbol));row.append(control);
     }
     if(item.status!=="reference")action("Evidence","down","evidence");
-    action(item.task_key||item.source?"Source":"Details","source","source");
+    action(item.scope==="Field report"?(item.source?"Topic":"Details"):
+      item.task_key||item.source?"Source":"Details","source","source");
     action(session?"Cite":"Copy","cite",session?"cite":"copy");
     return entry;
   }

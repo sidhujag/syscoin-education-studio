@@ -176,7 +176,9 @@ function resultBody(result,choose){
       if(typeof fields[key]!=="string")continue;
       if(fields[key].trim()){
         if(key==="key"&&duplicate)continue;
-        details[key]=fields[key];
+        // A field report carries its topic in the reference's source field.
+        // Rename only the displayed detail; the original receipt stays intact.
+        details[key==="source"&&item.scope==="Field report"?"topic":key]=fields[key];
       }
       delete fields[key];
     }
@@ -1303,7 +1305,7 @@ export function createApps(host){
       main.append(node("span","ap-kind",sourceLabel({...item,kind})),heading(item.title),
         node("p","ap-reading",item.body));
       if(item.example)main.append(node("p","ap-reading",item.example));
-      if(item.source)main.append(hint(item.source));
+      if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
       if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
       return;
     }

@@ -662,6 +662,87 @@ test("Inbox labels each decision once and keeps its status",async t=>{
   assert.deepEqual(await p.locator("#inbox-items .copy small").allTextContents(),
     ["Decision needed · Action unconfirmed","Decision needed","Decision needed · Release review"]);
 });
+for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass15 passive Inbox · long list labels, close and empty keyboard at "+width+"x"+height,async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const title="Reference review — "+"教育資料の比較".repeat(9);
+  let latest=[{thread:"group:1",id:21,title,sender:"eng",count:1,kind:"mention"}];
+  handlers.inbox=()=>({unread:latest.length,latest});
+  await open("/#activity");await p.click("#open-inbox");
+  const dialog=p.locator("#chat-inbox"),row=p.locator("#inbox-items button"),close=p.locator("#inbox-close");
+  assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.ok(await row.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.match(await row.innerText(),new RegExp(title));
+  await p.keyboard.press("Tab");assert.ok(await row.evaluate(el=>el===document.activeElement));
+  latest=[];await p.clock.fastForward(5500);
+  await dialog.getByText("You’re caught up.",{exact:true}).waitFor();
+  const fallback=await close.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right};});
+  assert.ok(fallback.focus&&fallback.top>=0&&fallback.bottom<=height&&fallback.left>=0&&fallback.right<=width,JSON.stringify(fallback));
+  await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass15 passive Inbox · deliberate nested read scroll survives row refresh at "+width+"x"+height,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const latest=Array.from({length:24},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Reference review "+(i+1),sender:"eng",count:1,kind:"mention"}));
+  handlers.inbox=()=>({unread:latest.reduce((sum,row)=>sum+row.count,0),latest});
+  await open("/#activity");await p.click("#open-inbox");
+  const list=p.locator("#inbox-items"),focused=list.getByText("Mentioned you in Reference review 16",{exact:true}).locator("../..");
+  await focused.focus();
+  const initial=await list.evaluate(el=>el.scrollTop);
+  assert.ok(initial>100,JSON.stringify({initial}));
+  await list.evaluate(el=>el.scrollTo({top:0,behavior:"instant"}));
+  const before=await focused.evaluate(el=>{const box=el.closest("#inbox-items"),r=el.getBoundingClientRect(),clip=box.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,clipBottom:clip.bottom,y:box.scrollTop};});
+  assert.ok(before.focus&&before.top>before.clipBottom&&before.y===0,JSON.stringify(before));
+  latest[0].count=2;
+  await p.clock.fastForward(5500);await p.waitForSelector('#inbox-items [data-thread="group:1"] .count:text-is("2")');
+  const after=await focused.evaluate(el=>{const box=el.closest("#inbox-items");return {focus:el===document.activeElement,y:box.scrollTop};});
+  console.log(JSON.stringify({width,height,before,after}));
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+  assert.ok(after.focus&&after.y===before.y,JSON.stringify({before,after}));
+});
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of ["visible","clipped","outside","removed","removed-clipped","status-only"])test("Pass15 passive Inbox · "+mode+" owned row across passive refresh at "+width+"x"+height,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const latest=Array.from({length:24},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Reference review "+(i+1),sender:"eng",count:1,kind:"mention"}));
+  let extra=0;
+  handlers.inbox=()=>({unread:latest.reduce((sum,row)=>sum+row.count,0)+extra,latest});
+  await open("/#activity");await p.click("#open-inbox");
+  const list=p.locator("#inbox-items"),row=list.locator('[data-thread="group:16"]'),close=p.locator("#inbox-close");
+  const state=el=>{const r=el.getBoundingClientRect(),list=document.getElementById("inbox-items"),box=list.getBoundingClientRect(),dialog=document.getElementById("chat-inbox"),d=dialog.getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:Math.max(0,box.top,d.top+dialog.clientTop),clipBottom:Math.min(innerHeight,box.bottom,d.bottom-dialog.clientTop),y:list.scrollTop,outer:dialog.scrollTop};};
+  const fullyVisible=r=>r.top>=r.clipTop&&r.bottom<=r.clipBottom;
+  await row.evaluate((el,mode)=>{
+    const list=el.closest("#inbox-items"),box=list.getBoundingClientRect(),r=el.getBoundingClientRect();
+    list.scrollTop+=mode.includes("clipped")?r.bottom-box.top-8:(r.top+r.bottom-box.top-box.bottom)/2;
+    el.focus({preventScroll:true});
+  },mode);
+  const before=await row.evaluate(state);
+  assert.ok(before.focus&&(mode.includes("clipped")?before.top<before.clipTop&&before.bottom>before.clipTop:fullyVisible(before)),JSON.stringify(before));
+  if(mode==="outside")await close.evaluate(el=>el.focus({preventScroll:true}));
+  const original=await row.elementHandle();
+  if(mode.startsWith("removed"))latest.splice(15,1);
+  else if(mode==="status-only")extra=5;
+  else if(mode==="visible")for(let i=0;i<4;i++)latest.unshift({thread:"group:"+(51+i),id:201+i,title:"New reference "+i,sender:"eng",count:1,kind:"mention"});
+  else latest[0].count=2;
+  await p.clock.fastForward(5500);
+  if(mode.startsWith("removed")){
+    await row.waitFor({state:"detached"});
+    const result=await close.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,h:innerHeight};});
+    assert.ok(result.focus&&result.top>=0&&result.bottom<=result.h,JSON.stringify(result));
+    if(mode==="removed-clipped")assert.equal(await list.evaluate(el=>el.scrollTop),before.y);
+  }else{
+    if(mode==="visible")await list.locator('[data-thread="group:54"]').waitFor();
+    else if(mode==="status-only")await p.getByText("5 unread messages in other conversations are not shown in this list.",{exact:true}).waitFor();
+    else await p.waitForSelector('#inbox-items [data-thread="group:1"] .count:text-is("2")');
+    const after=await row.evaluate(state);
+    if(mode==="outside"){
+      assert.ok(await close.evaluate(el=>el===document.activeElement));
+      assert.equal(after.y,before.y);
+    }else if(mode==="status-only"){
+      assert.ok(await original.evaluate(el=>el.isConnected&&document.activeElement===el));
+      assert.ok(fullyVisible(after),JSON.stringify({before,after}));
+    }else if(mode==="clipped")assert.ok(after.focus&&after.y===before.y&&after.outer===before.outer,JSON.stringify({before,after}));
+    else assert.ok(after.focus&&fullyVisible(after),JSON.stringify({before,after}));
+  }
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
 
 for(const width of [320,1180])test("Owner decision stays in Inbox and Work until answered at "+width,async t=>{
   const {p,open,handlers,posts,items,receipt,dialog}=await decisionFixture(t,width);
@@ -5770,6 +5851,134 @@ test("Peer work · changing goals, unavailable data and retry never mix snapshot
   assert.deepEqual(posts,[]);
 });
 
+
+for(const [width,height] of [[320,240],[568,280],[1180,340]])for(const [imageWidth,imageHeight] of [[8,8],[120,12],[12,120],[160,90]])test("Photo viewer layout · natural image keeps close reachable at "+width+"x"+height+" image "+imageWidth+"x"+imageHeight,async t=>{
+  const {p,page,handlers,posts}=await previewDM(t,width);
+  await p.setViewportSize({width,height});
+  const data=await p.evaluate(([w,h])=>{
+    const canvas=document.createElement("canvas");canvas.width=w;canvas.height=h;
+    const ctx=canvas.getContext("2d");ctx.fillStyle="#45a981";ctx.fillRect(0,0,w,h);
+    return {original:canvas.toDataURL("image/png").split(",")[1],preview:canvas.toDataURL("image/jpeg").split(",")[1]};
+  },[imageWidth,imageHeight]);
+  handlers.media=body=>({data:body.part===-1?data.preview:data.original});
+  page.items.push({id:81,member_id:"owner",body:"Previously shared fixture image",created_at:now,
+    media:[{id:"fixture-photo",mime:"image/png",size:Buffer.from(data.original,"base64").length}]});
+  await p.clock.fastForward(4100);await p.waitForSelector("#messages .preview img[src]");
+  await p.click("#messages .preview");
+  await p.waitForFunction(([w,h])=>{const image=document.querySelector("#photo-full");return image.naturalWidth===w&&image.naturalHeight===h;},[imageWidth,imageHeight]);
+  const dialog=p.locator("#photo-view"),close=p.locator("#photo-close");await dialog.waitFor();
+  const bounds=await close.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();
+    return {width:r.width,height:r.height,left:r.left,right:r.right,top:r.top,bottom:r.bottom,dialogLeft:d.left,dialogRight:d.right,dialogTop:d.top,dialogBottom:d.bottom,
+      hits:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))};
+  });
+  assert.ok(bounds.width>=44&&bounds.height>=44&&bounds.hits&&bounds.left>=Math.max(0,bounds.dialogLeft)&&bounds.right<=Math.min(width,bounds.dialogRight)&&bounds.top>=Math.max(0,bounds.dialogTop)&&bounds.bottom<=Math.min(height,bounds.dialogBottom),JSON.stringify(bounds));
+  const image=await p.locator("#photo-full").boundingBox();
+  assert.ok(image.width<=imageWidth+1&&image.height<=imageHeight+1&&Math.abs(image.width/image.height-imageWidth/imageHeight)<.02,JSON.stringify(image));
+  assert.ok(image.x>=bounds.dialogLeft&&image.y>=bounds.dialogTop&&image.x+image.width<=bounds.dialogRight+1&&image.y+image.height<=bounds.dialogBottom+1,JSON.stringify(image));
+  await close.focus();assert.ok(await close.evaluate(el=>el===document.activeElement));
+  if(width===320)await close.tap();else await close.click();
+  await dialog.waitFor({state:"hidden"});
+  assert.ok(posts.length>=1&&posts.every(row=>row.op==="media"));assert.equal(posts.filter(row=>row.body.part===0).length,1);
+});
+
+async function ordinaryPeerFixture(t,width){
+ const page=await portal(t,{width}),{p,open,handlers}=page,data=peerPage();
+ const earlier={...data,before:0,records:[{...data.records[0],id:3,title:"Older ordinary note",body:"Synthetic public summary."}]};
+ const fresh=(_member,before,_job,q)=>q?.get("resource")==="attention"?{...data,before:0,records:[{...data.records[0],title:"Flagged ordinary note"}]}:before?earlier:data;
+ handlers.peers=fresh;await open("/#activity");await p.click("#peers > summary");await p.getByText("Try a smaller sample",{exact:true}).waitFor();
+ return {...page,data,earlier,fresh,panel:p.locator("#peers"),refresh:p.locator("#peer-refresh")};
+}
+for(const width of [320,1180])for(const mode of ["success","failure","empty"])test("Peer work keyboard · read-only Refresh retains visible keyboard context after "+mode+" at "+width,async t=>{
+ const {p,refresh,handlers,data,panel,posts,reads}=await ordinaryPeerFixture(t,width),pending=Promise.withResolvers(),started=Promise.withResolvers();const n=reads.filter(op=>op==="peers").length;
+ handlers.peers=()=>{started.resolve();return pending.promise;};await refresh.focus();await p.keyboard.press("Enter");await started.promise;assert.ok(await refresh.isDisabled());
+ assert.ok(await p.locator("#peer-status").evaluate(el=>el===document.activeElement));
+ pending.resolve(mode==="failure"?{status:503,error:"Private backend text"}:mode==="empty"?{...data,before:0,records:[],counts:{open:0,active:0,checked:0,uses:0,attention:0}}:data);
+ if(mode==="failure")await panel.getByText(/Couldn’t load peer work/).waitFor();else if(mode==="empty")await panel.getByText(/No one has shared work/).waitFor();else await panel.getByText("Try a smaller sample",{exact:true}).waitFor();
+ await p.waitForSelector("#peer-refresh:enabled");assert.equal(reads.filter(op=>op==="peers").length,n+1);
+ assert.ok(await refresh.evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight),await p.evaluate(()=>document.activeElement.tagName));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const dir of ["older","newer"])test("Peer work keyboard · read-only removed "+dir+" cursor returns safe visible keyboard context at "+width,async t=>{
+ const {p,panel,posts}=await ordinaryPeerFixture(t,width);
+ if(dir==="newer"){await p.click("#peer-older");await panel.getByText("Older ordinary note",{exact:true}).waitFor();}
+ const action=p.locator("#peer-"+dir);await action.focus();await p.keyboard.press("Enter");await action.waitFor({state:"hidden"});
+ const current=dir==="older"?"Older ordinary note":"Try a smaller sample";await panel.getByText(current,{exact:true}).waitFor();
+ const focus=await p.evaluate(()=>{const e=document.activeElement,r=e.getBoundingClientRect();return {id:e.id,tag:e.tagName,visible:r.top>=0&&r.bottom<=innerHeight};});
+ const choices=dir==="older"?["peer-refresh","peer-newer"]:["peer-refresh","peer-older"];
+ assert.ok(choices.includes(focus.id)&&focus.visible,JSON.stringify(focus));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Peer work keyboard · attention snapshot replacement retains safe keyboard context at "+width,async t=>{
+ const {p,panel,posts}=await ordinaryPeerFixture(t,width);const flag=panel.getByRole("button",{name:"1 needs attention",exact:true});await flag.focus();await p.keyboard.press("Enter");
+ await panel.getByText("Flagged ordinary note",{exact:true}).waitFor();const next=panel.getByRole("button",{name:"Show all records",exact:true});
+ const focus=await p.evaluate(()=>({id:document.activeElement.id,tag:document.activeElement.tagName,text:document.activeElement.textContent?.slice(0,40)}));
+ assert.ok(await next.evaluate(el=>el===document.activeElement)||focus.id==="peer-refresh",JSON.stringify(focus));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Peer work keyboard · delayed read respects deliberately moved focus at "+width,async t=>{
+ const {p,refresh,handlers,data,panel,posts}=await ordinaryPeerFixture(t,width),pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.peers=()=>{started.resolve();return pending.promise;};
+ await refresh.focus();await p.keyboard.press("Enter");await started.promise;const outside=p.locator("#work-back");await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));pending.resolve(data);await panel.getByText("Try a smaller sample",{exact:true}).waitFor();
+ assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Peer work keyboard · empty counts and disabled paging retain clean read-only status at "+width,async t=>{
+ const {p,handlers,data,panel,refresh,posts,reads}=await ordinaryPeerFixture(t,width);
+ handlers.peers=()=>({...data,before:0,records:[],counts:{open:0,active:0,checked:0,uses:0,attention:0}});await refresh.click();await panel.getByText(/No one has shared work/).waitFor();
+ assert.match(await p.textContent("#peer-status"),/Stopped · As of/);assert.equal(await p.textContent("#peer-counts"),"0 open · 0 active · 0 checked by peers · 0 uses");
+ assert.ok(await p.isHidden("#peer-older")&&await p.isHidden("#peer-newer"));assert.equal(await panel.locator("#peer-records details").count(),0);
+ const checked=reads.filter(op=>op==="peers").length;await p.clock.fastForward(16000);assert.equal(reads.filter(op=>op==="peers").length,checked);
+ handlers.peers=()=>({available:false,records:[]});await refresh.click();await panel.getByText(/once the team is formed/).waitFor();assert.equal(await p.textContent("#peer-counts"),"");assert.equal(await p.textContent("#peer-records"),"");assert.ok(await refresh.isEnabled());
+ assert.doesNotMatch(await panel.innerText(),/undefined|null|private digest/);assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["goal changed","unavailable"])test("Peer work keyboard · terminal "+mode+" reset returns to visible refresh at "+width,async t=>{
+ const {p,refresh,handlers,data,panel,posts}=await ordinaryPeerFixture(t,width);
+ const action=mode==="goal changed"?p.locator("#peer-older"):refresh;
+ handlers.peers=()=>mode==="goal changed"?{...data,goal:"goal:changed"}:{available:false,records:[]};
+ await action.focus();await p.keyboard.press("Enter");await panel.getByText(mode==="goal changed"?/The goal changed/:/once the team is formed/).waitFor();
+ assert.ok(await refresh.evaluate(el=>el===document.activeElement&&!el.disabled&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+ assert.equal(await p.textContent("#peer-records"),"");assert.ok(await p.isHidden("#peer-older")&&await p.isHidden("#peer-newer"));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Peer work keyboard · deliberate move back to loading status is newer focus at "+width,async t=>{
+ const {p,refresh,handlers,data,panel,posts}=await ordinaryPeerFixture(t,width),pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.peers=()=>{started.resolve();return pending.promise;};
+ await refresh.focus();await p.keyboard.press("Enter");await started.promise;const status=p.locator("#peer-status");assert.ok(await status.evaluate(el=>el===document.activeElement));
+ const outside=p.locator("#work-back");await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));await status.focus();assert.ok(await status.evaluate(el=>el===document.activeElement));pending.resolve(data);await panel.getByText("Try a smaller sample",{exact:true}).waitFor();
+ assert.ok(await status.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Peer work keyboard · retained paging control and vanished attention toggle have safe targets at "+width,async t=>{
+ const {p,handlers,data,earlier,panel,refresh,posts}=await ordinaryPeerFixture(t,width);
+ handlers.peers=(_member,before,_job,q)=>q?.get("resource")==="attention"?{...data,before:0,records:[],counts:{...data.counts,attention:0}}:
+    before?{...earlier,before:3}: {...data,counts:{...data.counts,attention:0}};
+ const older=p.locator("#peer-older");await older.focus();await p.keyboard.press("Enter");await panel.getByText("Older ordinary note",{exact:true}).waitFor();
+ assert.ok(await older.evaluate(el=>el===document.activeElement&&!el.disabled));
+ const flag=panel.getByRole("button",{name:"1 needs attention",exact:true});await flag.focus();await p.keyboard.press("Enter");await panel.getByText("Nothing needs attention right now.",{exact:true}).waitFor();
+ const showAll=panel.getByRole("button",{name:"Show all records",exact:true});assert.ok(await showAll.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");
+ await panel.getByText("Try a smaller sample",{exact:true}).waitFor();assert.equal(await showAll.count(),0);assert.ok(await refresh.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,340],[1180,280]])test("Peer work keyboard · deliberate offscreen pager keeps scroll when cursor disappears at "+width+"x"+height,async t=>{
+ const {p,handlers,earlier,panel,refresh,posts}=await ordinaryPeerFixture(t,width);await p.setViewportSize({width,height});
+ const older=p.locator("#peer-older"),status=p.locator("#peer-status");await older.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const original=await older.boundingBox();assert.ok(original.y>=0&&original.y+original.height<=height,JSON.stringify(original));
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.peers=()=>{started.resolve();return pending.promise;};await p.keyboard.press("Enter");await started.promise;
+ assert.ok(await status.evaluate(el=>el===document.activeElement));
+ const before=await status.evaluate(el=>{window.scrollTo(0,0);let r=el.getBoundingClientRect();if(r.top<innerHeight&&r.bottom>0){window.scrollBy(0,r.bottom+20);r=el.getBoundingClientRect();}return {y:scrollY,top:r.top,bottom:r.bottom};});
+ assert.ok(before.top>=height||before.bottom<=0,JSON.stringify(before));assert.ok(await status.evaluate(el=>el===document.activeElement));
+ pending.resolve(earlier);await panel.getByText("Older ordinary note",{exact:true}).waitFor();await p.waitForSelector("#peer-refresh:enabled");
+ const after=await refresh.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:el===document.activeElement}));
+ assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,340],[1180,280]])test("Peer work keyboard · deliberate partly clipped filter keeps scroll when toggle disappears at "+width+"x"+height,async t=>{
+ const {p,handlers,data,panel,refresh,posts}=await ordinaryPeerFixture(t,width);await p.setViewportSize({width,height});
+ handlers.peers=()=>({...data,before:0,records:[],counts:{...data.counts,attention:0}});await panel.getByRole("button",{name:"1 needs attention",exact:true}).click();
+ await panel.getByText("Nothing needs attention right now.",{exact:true}).waitFor();const showAll=panel.getByRole("button",{name:"Show all records",exact:true}),status=p.locator("#peer-status");
+ await showAll.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const original=await showAll.boundingBox();assert.ok(original.y>=0&&original.y+original.height<=height,JSON.stringify(original));
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.peers=()=>{started.resolve();return pending.promise;};await p.keyboard.press("Enter");await started.promise;
+ assert.ok(await status.evaluate(el=>el===document.activeElement));
+ const before=await status.evaluate(el=>{let r=el.getBoundingClientRect();window.scrollBy(0,r.bottom-8);r=el.getBoundingClientRect();if(!(r.top<0&&r.bottom>0)){window.scrollBy(0,r.top-(innerHeight-8));r=el.getBoundingClientRect();}return {y:scrollY,top:r.top,bottom:r.bottom};});
+ assert.ok(before.top<0&&before.bottom>0||before.top<height&&before.bottom>height,JSON.stringify(before));assert.ok(await status.evaluate(el=>el===document.activeElement));
+ pending.resolve({...data,counts:{...data.counts,attention:0}});await panel.getByText("Try a smaller sample",{exact:true}).waitFor();await p.waitForSelector("#peer-refresh:enabled");
+ const after=await refresh.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:el===document.activeElement}));
+ assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
 async function learningPage(t,width,view,configure=()=>{}){
   const page=await portal(t,{width}),{p,user,posts,handlers,open,reads,config}=page;
   await pauseBeforeOpen(p,2);
@@ -13248,6 +13457,47 @@ async function libraryDesk(t,width,previews=false){
   const row=p.locator("#knowledge-list .kb-entry").filter({has:p.locator('[data-item="method:2"]')});
   return {...desk,row,item,terms,config};
 }
+for(const width of [320,1180])test("Knowledge · field-report topic is not source evidence at "+width,async t=>{
+  const {p,posts,handlers,item}=await libraryDesk(t,width);
+  const url="https://example.invalid/lesson-topic";
+  const topic={...item,key:"report:7",kind:"note",title:"URL-shaped topic",scope:"Field report",
+    source:url,task_key:"",revision:0,status:"reference",evidence:[]};
+  const empty={...topic,key:"report:8",title:"No recorded topic",source:""};
+  const guide={...topic,key:"starter:0123456789abcdef01234567",title:"Guide",kind:"guide",scope:"Public guide"};
+  const rows=[topic,empty,guide],reads=[];
+  handlers.knowledge=(_member,_before,_job,q)=>{
+    reads.push(q.get("item"));
+    return q.has("item")?{item:rows.find(row=>row.key===q.get("item"))}:
+      {items:rows,before:"",total:rows.length,disputed:0};
+  };
+  await p.fill("#draft","Keep this draft.");
+  await p.click("#top-knowledge");
+  const row=key=>p.locator(".kb-entry").filter({has:p.locator('[data-item="'+key+'"]')});
+  const details=p.locator("#knowledge-detail");
+  const topicRow=row(topic.key);
+  const action=topicRow.getByRole("button",{name:"Topic",exact:true});
+  await action.focus();await action.press("Enter");
+  await topicRow.getByText("Topic · "+url,{exact:true}).waitFor();
+  assert.equal(await topicRow.locator("a").count(),0);
+  await topicRow.locator(".kb-card").click();
+  await details.getByText("Topic · "+url,{exact:true}).waitFor();
+  assert.equal(await details.locator("a").count(),0);
+  await p.click("#knowledge-back");
+  const emptyRow=row(empty.key);
+  await emptyRow.getByRole("button",{name:"Details",exact:true}).click();
+  await details.getByText(empty.title,{exact:true}).waitFor();
+  assert.equal(await details.locator(".kb-source").count(),0);
+  await p.click("#knowledge-back");
+  const guideRow=row(guide.key);
+  await guideRow.getByRole("button",{name:"Source",exact:true}).click();
+  const link=guideRow.getByRole("link",{name:"Open source · example.invalid",exact:true});
+  await link.waitFor();
+  assert.equal(await link.getAttribute("href"),url);
+  await p.click("#knowledge-close");
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+  assert.deepEqual(posts,[]);
+  assert.deepEqual(reads.filter(Boolean),[topic.key,topic.key,empty.key,empty.key,guide.key]);
+});
 for(const width of [320,1180])test("Knowledge · removed inline reference returns keyboard focus at "+width,async t=>{
   const {p,row,config,posts,terms}=await libraryDesk(t,width);
   await p.fill("#draft","Keep this draft.");

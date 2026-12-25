@@ -83,7 +83,7 @@ def _view(db, actor, now, *, standing=False, deployment=None):
                     continue
                 seen.add(category)
             seat = scope.seat(member)
-            if not seat or seat.reader or not any(r["id"]==actor for r in org_roster._lineage(db,member)[1:]):
+            if not seat or seat.reader or not any(r["id"]==actor for r in org_roster._lineage(db,member,members=scope._members)[1:]):
                 continue
             if standing and kind=="grant":
                 # A changing gauge or polling timestamp is not another incident.

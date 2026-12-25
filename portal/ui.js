@@ -72,7 +72,9 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   let intent=null,motion=null,touch=null,viewport=position();
   const confirm=()=>{
     const y=position();
-    if(intent&&performance.now()-intent.at>500)intent=null;
+    // A slow keydown handler can delay native scrolling. Keep a bounded
+    // keyboard-only window, but never retain a canceled default action.
+    if(intent&&(intent.keyEvent?.defaultPrevented||performance.now()-intent.at>(intent.keyEvent?1500:500)))intent=null;
     if(intent&&focused()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
     viewport=y;
   };
@@ -82,7 +84,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     const y=position(),end=limit();
     if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
     // The compositor may move before delivery of the passive input event.
-    intent={row,dir,y:from,at:performance.now()};confirm();
+    intent={row,dir,y:from,at:performance.now(),keyEvent:e.type==="keydown"?e:null};confirm();
   };
   const direction={ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
   const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(e.deltaY));};
@@ -90,8 +92,12 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     // Home/End may be modified by Ctrl or Meta on the native platform.
     // Only actual scroll motion grants ownership; other shortcuts do not.
     const edge=e.key==="Home"||e.key==="End";
-    if(e.target===focused()&&!e.altKey&&(edge||!e.ctrlKey&&!e.metaKey)&&Object.hasOwn(direction,e.key))
-      begin(e,direction[e.key]);
+    if(e.isTrusted&&e.target===focused()&&!e.altKey&&(edge||!e.ctrlKey&&!e.metaKey)&&Object.hasOwn(direction,e.key)){
+      // Native keydown precedes default scrolling. Earlier layout or capture
+      // listeners may already have moved the viewport; sample it now while
+      // retaining any actual motion from a preceding reader gesture.
+      confirm();begin(e,direction[e.key]);
+    }
   };
   const startTouch=e=>{
     const row=focused();
@@ -110,7 +116,12 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     ["touchend",endTouch],["touchcancel",endTouch],["focusin",moved],["focusout",left]])
     events.addEventListener(type,fn,options);
   scrollEvents.addEventListener("scroll",confirm,options);
-  return {focused(){confirm();return focused()===motion?motion:null;},close(){guard.abort();}};
+  const currentMotion=()=>{confirm();return focused()===motion?motion:null;};
+  return {focused:currentMotion,
+    // A response may reflow the page. Confirm real input before rendering,
+    // then discard its transient intent without erasing the focus lifetime.
+    snapshot(){const row=currentMotion();intent=null;if(touch)touch.scroll=viewport;return row;},
+    reset(){intent=motion=touch=null;viewport=position();},close(){guard.abort();}};
 }
 
 // These are display-only fallback glyphs, not member identifiers.

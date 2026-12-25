@@ -1,6 +1,7 @@
 """Signed native capabilities chosen from an ordinary private continuation."""
 import json
-from unittest import TestCase
+import os
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_inference, agent_local, agent_models, agent_studio_turn, app_native, org_apps, org_store
@@ -323,6 +324,163 @@ class Turn(TestCase):
         self.assertFalse([p for p in self.f.sent if p["action"]=="chat"])
 
 
+class MetadataRecovery(TestCase):
+    def setUp(self):
+        self.turn=Turn()
+        self.addCleanup(self.turn.doCleanups)
+        self.turn.setUp()
+        self.agent=self.turn.agent
+
+    def cold(self):
+        return Agent(self.agent.path)
+
+    def choose(self,goal,name):
+        self.turn.model.side_effect=self.turn.select(name)
+        self.assertEqual(self.cold().run(goal=goal,steps=1)["state"],"ready")
+
+    def outage(self):
+        sent=[]
+        def offline(packet):
+            sent.append(packet["data"]["action"])
+            raise TimeoutError("Synthetic Studio read outage")
+        offline.studio_origin=ORIGIN
+        self.turn.wire.return_value=offline
+        return sent
+
+    def run_at(self,now,*,goal=None):
+        with patch.object(agent_local,"now",return_value=now):
+            return self.cold().run(goal=goal,steps=1)
+
+    def attempt(self,goal):
+        with self.agent.store() as db:
+            return tuple(db.execute("SELECT state,value FROM agent_studio_turn WHERE goal=? ORDER BY rowid DESC LIMIT 1",
+                                    (goal,)).fetchone())
+
+    def test_prepared_metadata_reconnect_resumes_original_read_without_new_inference(self):
+        goal=self.turn.app_goal()
+        self.choose(goal,"catalog")
+        sent=self.outage()
+        now=agent_local.now()
+        first=self.run_at(now)
+        self.assertEqual((first["state"],first["retry_at"]),("ready",now+30))
+        self.assertEqual(self.attempt(goal),("prepared",'{"read_checks":1}'))
+        # Another unrelated local goal can run while this read waits.
+        other=self.agent.goal("Finish a private calculation")
+        self.turn.model.side_effect=lambda *a,**kw:(json.dumps(dict(action="answer",text="7",next="keep")),(25,8))
+        self.assertEqual(self.run_at(now+1)["text"],"7")
+        self.assertEqual(self.cold().run(goal=other)["text"],"7")
+        self.assertEqual(sent,["catalog"])
+        second=self.run_at(now+30)
+        self.assertEqual((second["state"],second["retry_at"]),("ready",now+90))
+        self.assertEqual(sent,["catalog","catalog"])
+        self.assertEqual(self.attempt(goal),("prepared",'{"read_checks":2}'))
+        self.assertEqual(self.run_at(now+31)["state"],"idle")
+        self.turn.wire.return_value=self.turn.f.exchange
+        self.assertEqual(self.run_at(now+90)["state"],"ready")
+        self.assertEqual(self.attempt(goal)[0],"completed")
+        self.assertEqual(self.turn.model.call_count,2)
+        self.assertEqual([p["data"]["action"] for p in self.turn.f.sent if p["action"]=="apps"],["catalog"])
+        self.assertFalse(self.turn.calls)
+        self.assertFalse(self.turn.f.calls)
+
+    def test_prepared_metadata_exhausts_bounded_delay_then_needs_named_recovery(self):
+        goal=self.turn.app_goal()
+        self.choose(goal,"catalog")
+        sent=self.outage()
+        now=agent_local.now()
+        for count,(offset,delay) in enumerate(((0,30),(30,60),(90,120),(210,240)),1):
+            result=self.run_at(now+offset)
+            self.assertEqual((result["state"],result["retry_at"]),("ready",now+offset+delay))
+            self.assertEqual(self.attempt(goal),("prepared",json.dumps({"read_checks":count},separators=(",",":"))))
+            self.assertEqual(self.run_at(now+offset+1)["state"],"idle")
+        self.assertEqual(self.run_at(now+450)["state"],"held")
+        self.assertEqual(sent,["catalog"]*5)
+        self.assertEqual(self.attempt(goal),("prepared",'{"read_checks":5}'))
+        self.turn.wire.return_value=self.turn.f.exchange
+        self.assertEqual(self.run_at(now+900)["state"],"idle")
+        self.assertEqual(self.run_at(now+900,goal=goal)["state"],"ready")
+        self.turn.model.assert_called_once()
+        self.assertFalse(self.turn.calls)
+        self.assertFalse(self.turn.f.calls)
+
+    def test_prepared_metadata_revoked_during_backoff_cannot_resume(self):
+        goal=self.turn.app_goal()
+        self.choose(goal,"catalog")
+        sent=self.outage()
+        now=agent_local.now()
+        self.assertEqual(self.run_at(now)["state"],"ready")
+        self.agent.continuation(False)
+        self.turn.wire.return_value=self.turn.f.exchange
+        self.assertEqual(self.run_at(now+30)["state"],"idle")
+        self.assertEqual(self.run_at(now+30,goal=goal)["state"],"held")
+        self.assertEqual(sent,["catalog"])
+        self.assertEqual(self.attempt(goal),("prepared",'{"read_checks":1}'))
+        self.turn.model.assert_called_once()
+        self.assertFalse(self.turn.f.sent)
+
+    def test_invalid_signed_metadata_reply_stays_held_without_automatic_retry(self):
+        goal=self.turn.app_goal()
+        self.choose(goal,"catalog")
+        def invalid(packet):
+            self.turn.f.exchange(packet)
+            return {}
+        invalid.studio_origin=ORIGIN
+        self.turn.wire.return_value=invalid
+        now=agent_local.now()
+        self.assertEqual(self.run_at(now)["state"],"held")
+        self.turn.wire.return_value=self.turn.f.exchange
+        self.assertEqual(self.run_at(now+900)["state"],"idle")
+        self.assertEqual(self.attempt(goal),("prepared",""))
+        self.turn.model.assert_called_once()
+
+    def test_native_invocation_preflight_outage_does_not_schedule_effect_retry(self):
+        goal=self.turn.app_goal()
+        for name in ("catalog","inspect_app","inspect_operation"):
+            self.choose(goal,name)
+            self.assertEqual(self.cold().run(goal=goal,steps=1)["state"],"ready")
+        self.choose(goal,"count_oaks")
+        sent=self.outage()
+        now=agent_local.now()
+        self.assertEqual(self.run_at(now)["state"],"held")
+        self.assertEqual(sent,["describe"])
+        self.assertEqual(self.attempt(goal),("prepared",""))
+        self.turn.wire.return_value=self.turn.f.exchange
+        self.assertEqual(self.run_at(now+900)["state"],"idle")
+        self.assertEqual(self.turn.model.call_count,4)
+        self.assertFalse(self.turn.calls)
+        self.assertFalse(self.turn.f.calls)
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+class PostgresMetadataRecovery(MetadataRecovery):
+    def setUp(self):
+        from studio.agent_postgres import Postgres
+        from studio import pg_workspace
+        from tests.pg_fixture import pg_pool
+        self.pool=self.enterContext(pg_pool())
+        with self.pool.connection() as pg:
+            self.schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        self.secret=os.urandom(32)
+        original=Agent.create
+        # The ordinary signed fixture creates its personal agent in the
+        # actual encrypted slot; its Studio server remains disposable.
+        with patch.object(Agent,"create",side_effect=lambda path,name,**kw:
+                          original(Postgres(self.pool,"read-backoff",self.secret),name,**kw)):
+            super().setUp()
+        # Also commit the signed Studio side in real PostgreSQL. Use the
+        # fixture's exact already-placed workspace, not a replacement identity.
+        f=self.turn.f
+        with patch.object(pg_workspace,"_initial_image",return_value=f.path.read_bytes()):
+            f.path=f.service.swarm.db_path=pg_workspace.Workspace(self.pool,None)
+
+    def cold(self):
+        from studio.agent_postgres import Postgres
+        from studio.pg_store import Pool
+        pool=Pool(self.pool.fixture_dsn,schema=self.schema)
+        self.addCleanup(pool.close)
+        return Agent(Postgres(pool,"read-backoff",self.secret))
+
+
 class ChannelCard(TestCase):
     def test_explicit_card_response_is_selected_from_current_card_in_a_normal_goal(self):
         from studio import agent_arrival, agent_chat, agent_messages
@@ -361,7 +519,27 @@ class ChannelCard(TestCase):
             answer=dict(action=chosen or "answer",text="" if chosen else "Responded.",next="keep")
             return json.dumps(answer),(40,12)
         provider=self.enterContext(patch.object(agent_models,"complete",side_effect=select))
-        for _ in range(4):
+        self.assertEqual(Agent(bob.path).run(goal=goal,steps=1)["state"],"ready")
+        # A card inspection is an unpaid read even if this goal authorizes
+        # a later exact response. Lose the read answer after Studio handled it.
+        sent=len(team.sent)
+        def lost(packet):
+            result=team.exchange(packet)
+            if packet["action"]=="chat" and packet["data"]["action"]=="card":
+                raise TimeoutError("Synthetic lost card read")
+            return result
+        lost.studio_origin=ORIGIN
+        now=agent_local.now()
+        with patch.object(agent_studio_turn,"transport",return_value=lost),patch.object(agent_local,"now",return_value=now):
+            retry=Agent(bob.path).run(steps=1)
+        self.assertEqual((retry["state"],retry["retry_at"]),("ready",now+30))
+        with patch.object(agent_local,"now",return_value=now+30):
+            self.assertEqual(Agent(bob.path).run(steps=1)["state"],"ready")
+        self.assertEqual([p["data"]["action"] for p in team.sent[sent:] if p["action"]=="chat"],["card","card"])
+        provider.assert_called_once()
+        with team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_coord_events WHERE json_extract(payload,'$.type')='card.response'").fetchone())
+        for _ in range(2):
             self.assertEqual(Agent(bob.path).run(goal=goal,steps=1)["state"],"ready")
         self.assertEqual(Agent(bob.path).run(goal=goal,steps=1)["text"],"Responded.")
         self.assertEqual(provider.call_count,3)

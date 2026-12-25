@@ -399,7 +399,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }));
     section("Members",members.map(memberButton));
     if(q)section("Tasks",tasks.map(taskButton));
-    if(!rows.length)rows.push(node("p","ph-empty",q?"No matches":"No channels or members to show."));
+    if(!rows.length)rows.push(node("p","ph-empty",q?(pages.length||overview.before?"No matches on this page.":"No matches"):"No channels or members to show."));
     if(q&&(pages.length||overview.before))rows.push(taskPager(true));
     replaceDirectory(list,rows,input);
   }

@@ -2511,7 +2511,7 @@ export function createApps(host){
     const box=div("card",header,resultBody(c),hint(c.audience));
     box.setAttribute("role","group");box.ariaLabel=line(c.name,"Shared by "+c.author);
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
-    let sent=c.sent===true;
+    let sent=c.sent===true,editing=null;
     if(interactive)box.append(actions,editor,notice);
     if(!full)box.append(button("Open",e=>openCard(c,false,e.currentTarget),"ap-open"));
     slot.replaceChildren(box);
@@ -2531,10 +2531,19 @@ export function createApps(host){
     function choose(action,trigger){
       const job=votes.get(c.event),context=host.origin(slot);
       if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done)return;
+      if(editing?.action===action.id&&editing.fields.form.isConnected){
+        focus(editing.fields.form.querySelector("input,select,textarea")||editing.fields.run);
+        return;
+      }
+      if(editing?.draft.size&&editing.fields.form.isConnected){
+        notice.textContent="Finish or cancel this response before choosing another.";
+        if(document.activeElement===trigger)focus(editing.cancel);
+        return;
+      }
       if(job?.done)votes.delete(c.event);
       notice.textContent="";
-      const fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
-        new Map(),values=>{
+      const draft=new Map(),fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
+        draft,values=>{
           if(!fields.form.isConnected||!mounted())return;
           // Match the signed response bound before removing the editable form.
           if(new TextEncoder().encode(JSON.stringify(values)).length>2000){
@@ -2542,10 +2551,13 @@ export function createApps(host){
           }
           send({action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
         },null,{author:c.author,again:sent});
+      const cancel=button("Cancel",()=>{
+        const owned=editor.contains(document.activeElement);editing=null;editor.replaceChildren();render();if(owned)focus(trigger);
+      },"ap-link");
+      editing={action:action.id,draft,fields,cancel};
       editor.replaceChildren(fields.form);
-      if(fields.run)editor.append(fields.run,button("Cancel",()=>{
-        const owned=editor.contains(document.activeElement);editor.replaceChildren();render();if(owned)focus(trigger);
-      },"ap-link"));
+      if(fields.run)editor.append(fields.run);
+      editor.append(cancel);
       if(document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
     }
     function render(attempt,item,error){
@@ -2561,7 +2573,7 @@ export function createApps(host){
         return;
       }
       if(job.done)sent=true;
-      editor.replaceChildren();
+      editing=null;editor.replaceChildren();
       notice.textContent=job.done?"Sent privately.":job.pending?"Sending privately…":"Delivery unconfirmed.";
       let retry;
       if(!job.done&&!job.pending){

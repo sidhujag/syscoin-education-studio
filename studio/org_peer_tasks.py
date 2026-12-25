@@ -113,9 +113,9 @@ def attach(board, *, opportunities=None):
             continue
         if row["target"] in board.records:
             board.task_log[row["target"]].append(row)
-    for entry in board.records.values():
-        if entry["kind"]=="opportunity":
-            entry["task"] = _project(board,entry)
+    for key in roots:
+        entry = board.records[key]
+        entry["task"] = _project(board,entry)
 
 
 def _timeline(events, outputs):

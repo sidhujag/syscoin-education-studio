@@ -187,10 +187,14 @@ def _can_review(db, scope, row):
                 org_roster._lineage(db,row["actor"])[1:]})
 
 
-def _reviewer(db, now, actor):
+def _reviewer(db, now, actor, *, scope=None):
     if actor is None:
         return seats.Scope(db,now,"owner",owner=True)
-    view=_scope(db,now,actor)
+    # A signed read may reuse its full, already validated transaction scope.
+    if scope is not None and (scope.db is not db or scope.now!=now or scope.actor!=actor
+                              or scope.owner or not getattr(scope,"grant",None)):
+        raise ValueError("Use the current resource scope.")
+    view=scope if scope is not None else _scope(db,now,actor)
     if view and view.seat(actor).rank!="staff":
         return view
 
@@ -279,12 +283,12 @@ def _current_overview(db, view, members):
     return dict(events=sorted(rows,key=lambda r:r["id"],reverse=True),before=0)
 
 
-def overview(db, actor, now, *, before=0, current=None):
+def overview(db, actor, now, *, before=0, current=None, scope=None):
     if current is not None:
         view, members = current
         return _current_overview(db, view, members)
     before=store.integer(before,0,2**53-1,"page")
-    if not seats.installed(db,"org_peer_use") or not (view:=_reviewer(db,now,actor)):
+    if not seats.installed(db,"org_peer_use") or not (view:=_reviewer(db,now,actor,scope=scope)):
         return dict(events=[],before=0)
     entries,active=[],{}
     where, args = ("id<?", [before]) if before else ("1", [])
@@ -321,8 +325,8 @@ def overview(db, actor, now, *, before=0, current=None):
     return dict(events=entries,before=0)
 
 
-def inspect(db, now, actor, event):
-    view=_reviewer(db,now,actor)
+def inspect(db, now, actor, event, *, scope=None):
+    view=_reviewer(db,now,actor,scope=scope)
     row=_event(db,view,event)
     request=json.loads(row["request"])
     # Do not disclose general service arguments to a manager. The resolved
@@ -421,9 +425,9 @@ def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
         from . import org_peer_review
         return org_peer_review.notice(db,actor,now,deployment=deployment)
     if action=="overview" and set(data)<={"action","before"}:
-        return overview(db,actor,now,before=data.get("before",0))
+        return overview(db,actor,now,before=data.get("before",0),scope=scope)
     if action=="inspect" and set(data)=={"action","id"}:
-        return inspect(db,now,actor,data["id"])
+        return inspect(db,now,actor,data["id"],scope=scope)
     if action=="restrict" and set(data)=={"action","id","operation","reason"}:
         return restrict(db,actor,now,data["id"],data["operation"],data["reason"])
     raise ValueError("Select a shared resource or review an exact receipt.")

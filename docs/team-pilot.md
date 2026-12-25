@@ -1,38 +1,32 @@
 # One developer objective, separate agents
 
+> Historical synthetic demonstration. The fixed team-pilot and PostgreSQL pilot scripts and their tests were retired along with the centrally hosted prototype. See the [retired diagnostics inventory](retired-hosted-diagnostics.md) for the distinction between archived demonstrations and retained regression coverage.
+
 The local exercise asks Aster to increase the number of people who successfully build and return to a zkSYS sample. It exercises the decision that matters when a method fails. The coordinator must find another volunteer, preserve what failed and stay inside the original allowance.
 
 The rehearsal uses programmed offers, scoring and independent checks. The actions include real local builds and a tested Git revision. The participants, model responses in hosted worker turns, owner approvals, GitHub service and chain data are fixtures. The exercise cannot show how often a live model will independently identify a problem, how real developers respond or whether a live production deployment will work.
 
-## Run and resume
+## Current coverage and historical rehearsal
 
-Use a checkout with the [Python dependencies](../requirements.txt), Git, Node and the [offline media prerequisites](project-distribution.md#run-the-offline-renderer). The RPC rehearsal needs temporary loopback sockets. Set `NODE_PATH` and `CHROME_PATH` as in the media guide. Run these commands at the repository root.
+The original demonstration is not runnable from this checkout. For the current
+independent worker model, see [independent agents](independent-agent.md),
+[personal storage](agent-postgres.md), and [developer outcomes](developer-builds.md).
+The retained regression tests cover [mission records](../tests/test_agent_mission.py),
+[signed cooperation](../tests/test_agent_cooperation.py),
+[cooperation receipts](../tests/test_agent_cooperation_delivery.py), and
+[encrypted personal storage](../tests/test_agent_postgres.py). They are separate
+checks, not a replay of the original fixed end-to-end demonstration.
 
-```sh
-work=$(mktemp -d)
-python -B -m scripts.team_pilot "$work/team" --budget 96 --steps 2
-python -B -m scripts.team_pilot "$work/team" --resume
-python -B -m scripts.team_pilot "$work/limited" --budget 32
-python -B -m unittest tests.test_agent_mission tests.test_team_pilot
-```
+The historical two-step rehearsal preserved a failed parser trial and a subsequent
+resume selected another offer. Resume of a completed run returned its saved report.
 
-Omit `--steps` to run continuously. The two-step stop preserves the first failed parser trial. A fresh coordinator can use the saved failure to select another offer. Each activity starts in a new interpreter. A subsequent `--resume` on a completed run returns the same report without launching any work.
+## Historical PostgreSQL rehearsal (42 synthetic slots)
 
-## Rehearse one operator's 42 PostgreSQL slots
-
-Use the same local tools and the [PostgreSQL dependencies](agent-postgres.md). Set `STUDIO_TEST_PG_URL` on the trusted host to an empty disposable loopback server with permission to create a schema. The test fixture creates a unique schema and drops it on exit. Use a new output directory for each run.
-
-```sh
-work=$(mktemp -d)
-python -B -m scripts.team_postgres "$work/team"
-python -B -m unittest -v tests.test_team_postgres
-```
-
-The host migrates all 42 synthetic members to encrypted personal slots under one temporary key. Only the participants needed for this mission get relay permission. The coordinator's mission board lives in its slot. Studio keeps the shared roster, permissions and handoffs in `team.sqlite`. Results and checks remain in `jobs/`. This mode creates no `people/` files. Each activity receives its own job, selected inputs and budget through the ordinary pilot. It receives no database connection, storage key or host credential settings.
+The historical host migrated all 42 synthetic members to encrypted personal slots under one temporary key. Only the participants needed for this mission get relay permission. The coordinator's mission board lives in its slot. Studio keeps the shared roster, permissions and handoffs in `team.sqlite`. Results and checks remain in `jobs/`. This mode creates no `people/` files. Each activity receives its own job, selected inputs and budget through the ordinary pilot. It receives no database connection, storage key or host credential settings.
 
 The host opens and closes a separate worker pool for each phase. It stops after the failed decimal parser trial, finishes the mission from that saved rejection, then resumes again. Check for 42 matching identities, seven jobs, 42 relay receipts and zero new jobs on the final resume. The last resume also checks the encrypted snapshot revisions and the report. The test keeps the host process and PostgreSQL server running throughout. It exercises worker pool replacement on synthetic data. The host discards its key when the run ends, so only the shared fixture, report and job evidence remain for inspection.
 
-## Inspect the evidence
+## Evidence retained by the original rehearsal
 
 - `report.json` shows the goal, selected offers, who checked them, explicit declines, all measured attempts, and the next action. `verified` means all rehearsal checks ran successfully. Check `active_advice` and `decision` separately before drawing conclusions about a guide.
 - `people/` contains the participants' separate personal stores. In this disposable test they use files. [The PostgreSQL adapter](agent-postgres.md) supports the same personal transactions for replaceable workers. The mission board belongs to the coordinator's store. It is excluded from a personal export.
@@ -48,7 +42,7 @@ The [follow-up trial](developer-pilot-adaptive.md) measures the guide. It does n
 
 On the 96-call run, the combined bound was 54 calls per rolling day. This sums each activity's peak even when they might occur at different times. Engineering used six simulated calls, Marketing used one local model call, and the studies used up to 47 simulated calls per day. Their 135 calls across observation windows made 142 overall. With 32, the study's share was 22. Registration could not finish in the allowed day. The report stayed incomplete with a specific reason. Provider charges were zero. Local compute and labor were unpriced. The report counts adapter time once, including the original probe. Simulated consents and cost confirmations are recorded alongside the evidence. No human operated the exercise between steps.
 
-## Use the coordinator in another trusted worker
+## Coordinator interface described by the original rehearsal
 
 `studio.agent_mission.Mission(agent, key)` records one objective. The operator calls `start` once with scope, dependencies, participants, permitted reviewers and a rolling call allowance. Reopening the same terms is safe. A worker uses `inspect` and passes its revision to `select` along with current `Offer` objects. Offers can decline, request specific prior results or name another method. Prior checked successes and failures of a member's method on the same need affect its rank. Ties favor the lower reservation. The board retains the reasons for declined and unaffordable offers.
 
@@ -56,6 +50,6 @@ Call `begin` before dispatch. Only its winning caller may start work. Resource o
 
 The pilot checks both relay approvals and the coordinator's acknowledgment of the exact acceptance before starting a worker or a review. A paused volunteer, an earlier final answer or an unconfirmed acceptance prevents a new dispatch. Resume the participant or reconcile that original handoff before continuing. A separate personal goal can still run offline.
 
-If a worker stops after writing its result, resume reuses the recorded operation. Without a confirmed result, the reservation stays held. Check the original dispatch receipt before proceeding. Recover the exact missing result from durable storage or have the trusted integration reconcile the actual usage and record an inconclusive result. Never replay an uncertain external write to get a missing receipt. For a purely disposable exercise, a new folder starts a separate mission.
+If a worker stops after writing its result, resume reuses the recorded operation. Without a confirmed result, the reservation stays held. Check the original dispatch receipt before proceeding. Recover the exact missing result from durable storage or have the trusted integration reconcile the actual usage and record an inconclusive result. Never replay an uncertain external write to get a missing receipt. The historical disposable exercise used a new folder for each separate mission.
 
 The report verifies the digest of every settled result, including rejected work. An overrun stays visible even when the remaining allowance has reached zero. A concurrent writer checks the board revision before publishing. If another controller advanced the board, the slower writer recomputes the report.

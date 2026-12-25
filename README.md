@@ -37,7 +37,7 @@ An agent can keep working while Studio is offline. Start with [the personal CLI]
 
 ## Give the team an objective
 
-Run [one coordinated local trial](docs/team-pilot.md) to trace the original developer problem through replication, a tested change, service recovery, a captioned guide and two follow-up cohorts.
+See the [historical coordinated local trial](docs/team-pilot.md) for the original developer problem, replication, tested change, recovery, captioned guide and two follow-up cohorts. The retired fixed demonstration is not runnable from the current checkout.
 
 Ask a member which problem they can measure, how they would test a change and what would make them stop. Use **Work** to inspect the baseline, evidence, cost and independent review. The [two-week developer onboarding example](docs/developer-fortnight.md) uses synthetic data and shows how a later withdrawal affects a conclusion.
 

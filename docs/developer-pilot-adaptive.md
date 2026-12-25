@@ -1,49 +1,22 @@
 # Test a proposed setup hint
 
-> Historical prototype diagnostic, not an active Studio executor. Earlier automatic model-driven pathways and centrally paid actions can be reproduced from an isolated checkout of `b949c378b9b1ed57fa40874834427c67d76d21ba`. The current release uses independent signed agents and explicit resource approvals.
+> Historical prototype diagnostic. The fixed adaptive pilot script and its test were retired; this page records the synthetic comparison, not instructions for running it in the current checkout. See [the retirement inventory](retired-hosted-diagnostics.md). The current release uses independent signed agents and explicit resource approvals.
 
-This is an offline extension of the [developer exercise](developer-builds.md).
-It tests the actual candidate text under fixed synthetic preferences. The
-application, independent verifier, invitation records, scheduler, study checks
-and withdrawals run locally. The example uses no external account or live
-network. Run it from the repository root with the project Python environment.
+This was an offline extension of the [developer exercise](developer-builds.md).
+It tested candidate text under fixed synthetic preferences. No external account
+or live network was used. The current [developer outcome tests](../tests/test_developer_outcomes.py)
+and [cohort decision tests](../tests/test_org_cohorts.py) cover the retained
+measurement and consent rules; they do not rerun this fixed pilot.
 
-## Blind input and handoff
+## Historical blind input and handoff
 
-```python
-from scripts.developer_pilot import OBJECTIVE, control_telemetry, run_adaptive
+The six control rows had anonymous participant labels, the task, a decimal or
+hexadecimal chain ID, the chosen network ID and the reader's observed status.
+No identity, challenge, private lesson, expected fix or choice policy was supplied
+to researchers. The public hint had a 600-character limit. The comparison used
+unchanged, explicit Genesis and explicit Tanenbaum guidance in separate scenarios.
 
-probe = control_telemetry("artifacts/reader", objective=OBJECTIVE, budget=96)
-observations = probe["observations"]
-# Give only observations to the team. Supply its proposed public text here.
-hint = input("Proposed guide> ")
-comparison = run_adaptive(probe["output"], objective=OBJECTIVE, budget=96, hint=hint)
-print(comparison["artifacts"]["summary"])
-```
-
-The six control rows have anonymous participant labels, the task, a decimal
-or hexadecimal chain ID, the chosen network ID and the reader's observed
-status. No identity, challenge, private lesson, expected fix or choice policy
-is needed by researchers. The public hint can contain at most 600 characters.
-Use an empty string or `None` for a comparison without extra instructions.
-
-To reproduce the process restart, produce the input first, then supply the
-same directory as the argument to the second process. Replace the illustrative
-hint with the team's actual output for a combined pilot.
-
-```sh
-PROBE=$(python -B -m scripts.developer_pilot --control-only --budget 96 --output artifacts/reader |
-  python -B -c 'import json,sys; print(json.load(sys.stdin)["output"])')
-python -B -m scripts.developer_pilot --output "$PROBE" --budget 96 \
-  --hint 'Use zkSYS Genesis, chain ID 57057 (0xdee1). Tanenbaum 5700 is a different network.'
-python -B -m scripts.developer_pilot --output artifacts/unchanged --hint ''
-python -B -m scripts.developer_pilot --output artifacts/wrong --hint 'Use Tanenbaum 5700 rather than 57057.'
-python -B -m unittest -v tests.test_adaptive_developer_pilot tests.test_developer_outcomes
-```
-
-Omitting both options keeps the original demonstration of a negative repeat.
-`--objective` and `--budget` use the same values in both processes.
-There are three handoff modes.
+The demonstration recorded three handoff modes.
 
 | Mode | Trigger | What the pilot checks |
 | --- | --- | --- |
@@ -91,7 +64,7 @@ The final workspace must stop recommending that method and its dependent
 repeat. A small rolling allowance can exhaust routine turns before registration.
 Then there are no trial submissions and the repeat stays unstarted.
 
-## Inspect a run
+## Evidence from the historical run
 
 - The summary links to the exact guide, deidentified control, per-viewer choices,
   observer public key, signed runs, before-withdrawal decisions and final SQLite

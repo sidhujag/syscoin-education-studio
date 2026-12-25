@@ -1,6 +1,6 @@
 # Build a zkSYS sample and use it again
 
-> Historical prototype diagnostic, not an active Studio executor. Earlier automatic model-driven pathways and centrally paid actions can be reproduced from an isolated checkout of `b949c378b9b1ed57fa40874834427c67d76d21ba`. The current release uses independent signed agents and explicit resource approvals.
+> The fixed end-to-end demonstration below is historical and its runner was retired. The current release uses independent signed agents and explicit resource approvals. The witnessed local sample and its retained regression tests are described separately.
 
 The objective is to increase the number of developers who successfully build
 and return to a zkSYS sample. Studio records a first build and a later,
@@ -8,17 +8,18 @@ different task on the **same** app. The app reads offline JSON-RPC responses.
 It requires no wallet, live endpoint or subscription. [Community
 follow-up](community.md) still measures a separate voluntary visit.
 
-## Run the offline demonstration
+## Current regression checks and historical demonstration
 
-Start at the repository root in the project Python environment. The observer
-uses the pinned `cryptography` package. The zipapp uses the standard library.
+The retained [developer outcome tests](../tests/test_developer_outcomes.py) cover
+the independent witnessed sample and study records. From the repository root
+in the project Python environment:
 
 ```sh
 python -B -m unittest -v tests.test_developer_outcomes
-python -B -m scripts.developer_pilot --output artifacts/developer
 ```
 
-Each run creates a new `developer-*/` directory. Inspect `summary.json`,
+This is not the retired fixed demonstration. Historically each demonstration
+created a new `developer-*/` directory with `summary.json`,
 `synthetic-runs.jsonl`, `observer.pub`, the 18 runnable `.pyz` files and
 `developer.sqlite`. The summary contains the decisions **before** withdrawal.
 The final workspace shows the withdrawal. The saved input and output trace is
@@ -37,7 +38,7 @@ rates, first builds, elapsed observation period, owner actions and provider
 costs. A participant then withdraws from the first trial. Both findings leave
 the recommendation list, including the repeat that relied on the first trial.
 
-The example runs the real scheduler, project approval, participant handlers,
+The historical example ran the scheduler, project approval, participant handlers,
 receipt checks, local apps and study decisions. Each of 26 exercises starts
 two local processes, one for the participant and one for the independent check.
 Participation, network choices, dates, RPC data, observer, model replies and

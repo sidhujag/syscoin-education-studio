@@ -1,4 +1,5 @@
 """Load the versioned Syscoin reading list included in a deployment."""
+import codecs
 import json
 import re
 import urllib.parse
@@ -52,7 +53,15 @@ def _load_catalog(source_dir):
             if not excerpt_path.is_relative_to(directory) or not excerpt_path.is_file():
                 raise ValueError("Source excerpts must be files within the source directory.")
             with excerpt_path.open("rb") as excerpt:
-                source["excerpt"] = excerpt.read(MAX_SOURCE_BYTES).decode("utf-8", errors="replace")
+                raw = excerpt.read(MAX_SOURCE_BYTES + 1)
+            # A bounded excerpt must remain literal source text. If the byte
+            # limit cuts a UTF-8 character, omit that incomplete final character
+            # instead of inventing a replacement glyph and exceeding the limit.
+            try:
+                source["excerpt"] = codecs.getincrementaldecoder("utf-8")().decode(
+                    raw[:MAX_SOURCE_BYTES], final=len(raw) <= MAX_SOURCE_BYTES)
+            except UnicodeDecodeError as error:
+                raise ValueError("Source excerpts must contain valid UTF-8 text.") from error
             if len(source["excerpt"].strip()) < MIN_EVIDENCE_QUOTE:
                 raise ValueError("Source excerpt is too short.")
             sources[source["id"]] = source

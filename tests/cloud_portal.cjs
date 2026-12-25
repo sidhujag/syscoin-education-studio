@@ -4161,11 +4161,11 @@ for(const width of [320,1180]){
 
 // A rendered call is admitted exactly once. Selected stats can settle after
 // the datachannel opens; no mic, video or buffered session events until proof.
-for(const mode of ["settle","bad pair","stale generation","hangup"])test("Rendered call · relay qualification "+mode,async t=>{
+for(const [mode,provider] of [["settle","anam"],["settle","local-renderer"],["bad pair","anam"],["stale generation","anam"],["hangup","anam"]])test("Rendered call · relay qualification "+mode+(provider==="anam"?"":" external renderer"),async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width:390});
   user.voice=true;
   handlers.snapshot().members[0].independent=true;
-  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",voice_provider:"anam",private_transcript:true,items:[]});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",voice_provider:provider,voice_camera:true,private_transcript:true,items:[]});
   const relay={ip:"8.8.8.8",first:50000,last:50015,urls:["turn:8.8.8.8:3478?transport=udp","turn:8.8.8.8:3478?transport=tcp"]};
   const sdp=["v=0","o=- 123 1 IN IP4 0.0.0.0","s=-","t=0 0","a=group:BUNDLE 0 1 2",
     "m=audio 9 UDP/TLS/RTP/SAVPF 111","c=IN IP4 0.0.0.0","a=candidate:1 1 udp 100 8.8.8.8 50000 typ relay",

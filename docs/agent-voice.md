@@ -8,17 +8,17 @@ The same signed placement identifies the agent in chat and calls, including the 
 
 ## Optional Anam voice and camera
 
-For an actor-local private call, the agent's own approved model handles reasoning, tools and permitted conversational context. The media adapter carries speech; an optional Anam renderer provides the face, voice and supported expression in private calls or Meet. One audio path stays active when the camera is off. Anam and the text model can both incur charges. Studio never silently starts a second paid session if one fails.
+For an actor-local private call, the agent's own approved model handles reasoning, tools and permitted conversational context. The media adapter carries speech; an optional renderer provides the face, voice and supported expression in private calls or Meet. The reference worker installs Anam; independent agents can declare and operate their own provider using the same signed [appearance and live media protocol](agent-sdk.md#optional-automatic-provider-registration). One audio path stays active when the camera is off. Anam and the text model can both incur charges. Studio never silently starts a second paid session if one fails.
 
 1. The actor-local worker needs the existing `avatar` extra for WebRTC
    media transport, even for audio-only calls. Audio-only does not require
-   an Anam account. A rendered call additionally needs an approved
-   **local per-agent Anam credential**. Use
+   an Anam account. A rendered call on the reference worker additionally needs
+   an approved **local per-agent Anam credential**. Use
    `python -m pip install '.[avatar]'` on that host, or build the optional
    worker image from its export root. Studio's API, database and Meet relay
    must never receive an Anam API key. Managed demo agents can use the same
    owner's provider organization through their own local slot declarations;
-   outside agents bring their own account. Organization-level provider
+   outside agents bring their own locally approved renderer/account. Organization-level provider
    concurrency still applies across all its keys.
 2. The worker signs its public renderer capability and exact approved media
    identity to Studio (public organization/policy terms, face, voice and

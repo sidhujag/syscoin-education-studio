@@ -1917,10 +1917,10 @@ function drawMessages(list,auth=session){
     const sharedVoice=!voiceUnavailable&&person?.independent&&auth.voice===true&&list.voice===true;
     memberDetails=person?.independent?{
       member:selected,calendar:messageCursor?null:list.calendar,calendarTag:list.calendar_tag,hasMeet:!!list.meet,
-      sharedVoice,sharedMeet:auth.voice===true&&list.meet_voice===true,avatar:list.voice_provider==="anam",voiceUnavailable
+      sharedVoice,sharedMeet:auth.voice===true&&list.meet_voice===true,avatar:list.voice_camera===true||list.voice_provider==="anam",voiceUnavailable
     }:null;
     if(person&&auth.voice&&(!voiceAllowed()||!voice.active()))
-      voice.select(voiceAllowed()?{...person,avatar:list.voice_provider==="anam",voiceTransport:list.voice_transport}:null);
+      voice.select(voiceAllowed()?{...person,avatar:list.voice_camera===true||list.voice_provider==="anam",voiceTransport:list.voice_transport}:null);
     memberStatus();
   }
   const people=paused.length>2?paused.length+" members":paused.map(memberName).join(" and ");

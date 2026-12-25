@@ -36,7 +36,7 @@ def begin_direct(db,record,session):
     if (not call or call["binding"]!=digest(record) or call["session"]!=digest(session)
             or call["channel"]!=record["channel"] or call["channel"] not in _CHANNELS
             or not (call["model"]==client_live.MODEL
-                    or call["model"].startswith("anam-")) or call["state"]!="open"):
+                    or client_live.rendered_id(call["model"])) or call["state"]!="open"):
         raise ValueError("Check the original local call receipt.")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_direct_observers(
         ticket TEXT PRIMARY KEY REFERENCES agent_live_calls(ticket), session TEXT NOT NULL,
@@ -69,7 +69,7 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
     late=bool(admitted and observer and observer["session"]==digest(session) and observer["state"]=="unknown")
     if (not call or call["binding"]!=digest(record) or call["session"]!=digest(session)
             or call["channel"]!=channel
-            or not (call["model"].startswith("anam-") or call["model"]==client_live.MODEL)
+            or not (client_live.rendered_id(call["model"]) or call["model"]==client_live.MODEL)
             or (channel=="Studio call" or observer) and not (_direct_current(db,record["ticket"],session) or late)
             or call["state"] not in ("open","ended")):
         raise ValueError("Check the original local call receipt.")
@@ -94,10 +94,10 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
             raise ValueError("Forwarded text is not timed speech.")
         if late and kind not in ("session.input_transcript.delta",INPUT_COMPLETE,INPUT_PARTIAL):
             continue  # The actual previously admitted input survives an unknown end.
-        if kind in (INPUT_COMPLETE,INPUT_PARTIAL) and not call["model"].startswith("anam-"):
+        if kind in (INPUT_COMPLETE,INPUT_PARTIAL) and not client_live.rendered_id(call["model"]):
             raise ValueError("Check the original completed provider message.")
         if kind==INPUT_PARTIAL and (start or end):
-            raise ValueError("Anam stream fragments have no provider timing.")
+            raise ValueError("Renderer stream fragments have no provider timing.")
         if kind=="session.input_transcript.delta" and start==end:
             continue  # A zero-duration native provider echo is not received audio.
         try:

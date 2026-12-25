@@ -40,33 +40,34 @@ function rounded(value){
 const lossless=()=>JSON.rawJSON&&JSON.isRawJSON&&JSON.parse("0",(_,v,context)=>context?.source==="0");
 const lostDigits=r=>!lossless()&&rounded(r.data);
 const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCase());
+// Compare visible text without rewriting the source labels or identifiers.
+// Canonical equivalence and invisible characters can make names look alike.
+const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
 // Keep readable labels for ordinary facts, but don't turn two different
 // saved keys into the same visible name (or an empty-looking field name).
 function factNames(entries){
   const names=entries.map(([key])=>[key,label(key)]);
-  // Canonically equivalent text and default-ignorable characters can
-  // produce indistinguishable labels. Keep the raw keys in the data and
-  // use visible JSON escapes only when an exact quoted label is needed.
-  const visible=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
+  // Keep raw keys in the data and use visible JSON escapes only when
+  // an exact quoted label is needed.
   // Space is escaped in exact labels too: accessible names collapse
   // repeated spaces even when the visible quoted text differs.
   const exactName=key=>JSON.stringify(key).replace(/[^\x21-\x7e]/g,ch=>
     "\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"));
   const counts=new Map(),quoted=new Set(),used=new Set();
   for(const [,name] of names){
-    const text=visible(name);counts.set(text,(counts.get(text)||0)+1);
+    const text=visibleName(name);counts.set(text,(counts.get(text)||0)+1);
   }
   for(const [key,name] of names){
-    const text=visible(name);
-    if(!text||counts.get(text)>1){quoted.add(key);used.add(visible(exactName(key)));}
+    const text=visibleName(name);
+    if(!text||counts.get(text)>1){quoted.add(key);used.add(visibleName(exactName(key)));}
   }
   // Literal quotation marks can themselves appear in a key. Don't let a
   // humanized label collide with one of the newly explicit exact names.
   let changed;
   do{
     changed=false;
-    for(const [key,name] of names)if(!quoted.has(key)&&used.has(visible(name))){
-      quoted.add(key);used.add(visible(exactName(key)));changed=true;
+    for(const [key,name] of names)if(!quoted.has(key)&&used.has(visibleName(name))){
+      quoted.add(key);used.add(visibleName(exactName(key)));changed=true;
     }
   }while(changed);
   return new Map(names.map(([key,name])=>[key,quoted.has(key)?{name:exactName(key),exact:true}:{name,exact:false}]));
@@ -2701,14 +2702,16 @@ export function createApps(host){
     // The signed IDs select the responses. Keep authored labels unless two
     // choices look alike; then make their exact IDs visible in both places.
     const names=choices.map(a=>a.label),marked=new Set();
-    const visible=name=>name.normalize("NFC").replace(/\s+/g," ").trim().toLowerCase();
+    const visible=name=>visibleName(name).toLowerCase();
     for(;;){
-      const keys=names.map(visible),collisions=keys.map((key,i)=>keys.indexOf(key)!==keys.lastIndexOf(key)?i:-1).filter(i=>i>=0);
+      const keys=names.map(visible),collisions=keys.map((key,i)=>!key||keys.indexOf(key)!==keys.lastIndexOf(key)?i:-1).filter(i=>i>=0);
       if(!collisions.length)break;
       for(const i of collisions){
         // An authored label can also collide with a new suffix, or two
         // exact IDs differ only by case. Distinguish those too.
-        names[i]=line(names[i],marked.has(i)?"Option "+(i+1):choices[i].id);
+        // Remove invisible formatting from the ambiguous label before
+        // appending its identity; a bidi override must not reorder the ID.
+        names[i]=keys[i]?line(visibleName(names[i]),marked.has(i)?"Option "+(i+1):choices[i].id):choices[i].id;
         marked.add(i);
       }
     }

@@ -139,7 +139,7 @@
 .kb-tally strong{font-weight:500;color:var(--accent)}
 #knowledge .kb-report{margin-top:12px;background:#101b17;padding:13px 15px;border-radius:12px}
 #knowledge .kb-report .kb-text{font-size:14px;margin:6px 0}
-#knowledge .kb-reason{margin-top:8px;font-weight:500}
+#knowledge .kb-reason{margin-top:8px;font-weight:500;unicode-bidi:plaintext}
 #knowledge .kb-info{margin-bottom:12px}
 #knowledge .kb-inline:not(:empty){padding:6px 0 8px;font-size:13px;color:#cdddd6}
 #knowledge .kb-inline .kb-evidence{margin:0;padding:8px 0 0}

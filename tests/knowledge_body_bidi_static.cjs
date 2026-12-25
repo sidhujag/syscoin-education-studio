@@ -36,7 +36,7 @@ for(const width of [320,1180])for(const scale of [1,2])test("Knowledge mixed par
         }
         records.push({text:p.textContent,whiteSpace:getComputedStyle(p).whiteSpace,samples});
       }
-      const untouched=["h3",".kb-example",".kb-reason"].map(sel=>{
+      const untouched=["h3",".kb-example"].map(sel=>{
         const e=document.querySelector(sel);return {text:e.textContent,direction:getComputedStyle(e).direction,bidi:getComputedStyle(e).unicodeBidi};
       });
       return {records,untouched};
@@ -51,8 +51,29 @@ for(const width of [320,1180])for(const scale of [1,2])test("Knowledge mixed par
         assert.equal(sample.actual.order,sample.control.order,"each paragraph follows its own base direction");
       }
     }
-    assert.deepEqual(result.untouched.map(x=>x.text),["Reference","Example!","Report context"]);
+    assert.deepEqual(result.untouched.map(x=>x.text),["Reference","Example!"]);
     assert.ok(result.untouched.every(x=>x.direction==="ltr"&&x.bidi!=="plaintext"));
     assert.deepEqual(requests,[]);
   }finally{await page.close();}
+});
+
+// Report titles are separate authored text, including when a report is shown inline.
+for(const width of [280,320])for(const scale of [1,2])for(const inline of [false,true])
+for(const sample of [{text:"Hello!",rtl:false},{text:"مرحبا!",rtl:true},{text:"שלום!",rtl:true}])
+test(`Knowledge report title ${width}px ${scale}x ${inline?"inline":"detail"} ${sample.text}`,async t=>{
+  const page=await browser.newPage({viewport:{width,height:760},offline:true,serviceWorkers:"block"});t.after(()=>page.close());
+  const requests=[];await page.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
+  await page.setContent('<!doctype html><html lang="en" dir="ltr"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><div id="knowledge" class="kb-selected" style="position:static;display:block;width:100%;height:auto;max-height:none;overflow:visible"><section id="knowledge-detail"><div id="fixture"><div class="kb-report"><p class="kb-reason" id="title"></p><p class="kb-text">Fictional report text.</p></div></div></section></div>');
+  const r=await page.evaluate(({sample,scale,inline})=>{
+    if(inline)document.getElementById("fixture").classList.add("kb-inline");
+    const p=document.getElementById("title");p.textContent=sample.text;
+    if(scale===2)p.style.fontSize=parseFloat(getComputedStyle(p).fontSize)*2+"px";
+    function measure(e){const n=e.firstChild,a=new Range(),b=new Range();a.setStart(n,0);a.setEnd(n,1);b.setStart(n,n.length-1);b.setEnd(n,n.length);const first=a.getBoundingClientRect(),last=b.getBoundingClientRect(),box=e.getBoundingClientRect();return {order:Math.sign(last.left+last.right-first.left-first.right),sameLine:Math.min(first.bottom,last.bottom)>Math.max(first.top,last.top)+.5,contained:[first,last].every(x=>x.left>=box.left-.5&&x.right<=box.right+.5),text:e.textContent};}
+    const actual=measure(p),control=p.cloneNode(true);control.removeAttribute("id");control.dir=sample.rtl?"rtl":"ltr";control.style.unicodeBidi="normal";p.after(control);const expected=measure(control);control.remove();return {actual,expected};
+  },{sample,scale,inline});
+  assert.equal(r.actual.text,sample.text);assert.equal(r.expected.text,sample.text);
+  assert.ok(r.actual.sameLine&&r.expected.sameLine&&r.actual.contained&&r.expected.contained);
+  assert.equal(r.expected.order,sample.rtl?-1:1,"explicit native direction control");
+  assert.equal(r.actual.order,r.expected.order,"non-mirrored terminal punctuation follows the authored title direction");
+  assert.deepEqual(requests,[]);
 });

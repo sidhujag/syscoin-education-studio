@@ -761,7 +761,7 @@ def lessons(db, now: int, *, limit: int=8, actor=None) -> list[dict]:
     return result
 
 
-def summary(db, now: int, *, on_started=None, bills=None) -> dict:
+def summary(db, now: int, *, on_started=None, bills=None, owner_page=()) -> dict:
     """Do not pool heterogeneous denominators, unconfirmed dollars or private simulations."""
     counts={}
     verified=unknown=exercises=known=0
@@ -769,9 +769,16 @@ def summary(db, now: int, *, on_started=None, bills=None) -> dict:
         bills=org_study_expenses.rollup(db)
     billed,unresolved=org_study_expenses.exposure(bills)
     if installed(db):
-        evidence=_evidence(db,now)
+        # The owner desk already projects its bounded current page from this
+        # same snapshot. Reuse only those owner reports, not the full history.
+        page={report["id"]:report for report in owner_page}
+        evidence=None
         for row in db.execute("SELECT * FROM org_studies"):
-            report=_report(db,now,row,evidence,"owner")
+            report=page.get(row["id"])
+            if report is None:
+                if evidence is None:
+                    evidence=_evidence(db,now)
+                report=_report(db,now,row,evidence,"owner")
             if report["simulated"]:
                 exercises+=1
                 continue

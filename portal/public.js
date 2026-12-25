@@ -42,7 +42,21 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     if(section.open)$("project-result").scrollIntoView({block:"nearest"});
   }
 
+  function focusedChannel(){
+    const summary=document.activeElement;
+    if(summary?.matches("#project-receipts details[data-channel-receipt] > summary"))
+      return {key:summary.parentElement.dataset.channelReceipt,bounds:summary.getBoundingClientRect()};
+  }
+  function showReceiptFocus(target,same=false,bounds=null){
+    if(document.activeElement!==document.body||!target?.getClientRects().length)return;
+    target.focus({preventScroll:true});
+    if(same&&bounds.bottom>0&&bounds.top<innerHeight&&scrollY)scrollBy(0,target.getBoundingClientRect().top-bounds.top);
+    const after=target.getBoundingClientRect();
+    if(!same||bounds.top>=0&&bounds.bottom<=innerHeight&&(after.top<0||after.bottom>innerHeight))
+      target.scrollIntoView({block:"nearest",behavior:"instant"});
+  }
   function reset(){
+    const follow=visible()&&focusedChannel();
     ++epoch;uncertain=false;state=history=readOnlyMark=null;
     section.open=false;
     section.hidden=true;
@@ -50,6 +64,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     $("project-receipts").replaceChildren();
     $("project-totals").open=false;$("project-measures").replaceChildren();
     text("project-current","");text("project-result","");text("project-next","");
+    if(follow)showReceiptFocus($("resources").querySelector(":scope > summary"));
   }
   function lock(value=locked){
     locked=value;
@@ -192,7 +207,9 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       JSON.stringify([state,provider(),(state.channels||[]).map(r=>[name(r.author||r.operator),r.reviewer&&name(r.reviewer)])]):null;
     if(mark!==null&&mark===readOnlyMark)return;
     readOnlyMark=null;
+    const focused=focusedChannel();
     const expanded=new Set([...list.querySelectorAll("details[open]")].map(b=>b.dataset.ref));
+    const expandedChannels=new Set([...list.querySelectorAll("details[data-channel-receipt][open]")].map(b=>b.dataset.channelReceipt));
     list.replaceChildren();
     const account=selected();
     function item(row,ref,status){
@@ -206,6 +223,10 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       const title=(local?"Local feed":"Mastodon")+" · @"+r.handle+(r.id?" · "+r.mode+" #"+r.id:"");
       const delivery=r.state||r.account_state;
       const block=item({},title,delivery==="verified"?(local?"local file verified":"status verified"):delivery);
+      // Use the read-only account/job identity, not a human-readable label or
+      // destination. Account revisions and other jobs cannot inherit focus.
+      const key=JSON.stringify([r.provider,r.account_id||null,r.account_id?null:r.handle,r.revision,r.id??null,r.mode??null]);
+      block.dataset.channelReceipt=key;block.open=expandedChannels.has(key);
       block.append(node("p","",[r.destination,r.account_id&&"Account "+r.account_id,r.revision&&"v"+r.revision,
         "By "+name(r.author||r.operator),r.reviewer&&"Reviewer "+name(r.reviewer),
         r.remote&&"Receipt "+r.remote,r.media&&"Attachment "+r.media].filter(Boolean).join(" · ")));
@@ -293,6 +314,11 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       list.append(block);
     }
     readOnlyMark=mark;
+    if(focused&&visible()&&section.open){
+      const matches=[...list.querySelectorAll("details[data-channel-receipt]")].filter(row=>row.dataset.channelReceipt===focused.key);
+      const same=matches.length===1&&matches[0].querySelector(":scope > summary");
+      showReceiptFocus(same||section.querySelector(":scope > summary"),!!same,focused.bounds);
+    }
   }
   function draw(data,refreshed=false){
     if(!data){reset();return;}

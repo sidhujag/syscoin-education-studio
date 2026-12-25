@@ -31,6 +31,11 @@ export function communityPanel(api){
   const info=node("p"),readInfo=node("p");
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
   readInfo.dataset.communityRead="true";
+  const refreshControl=()=>panel.querySelector("[data-community-refresh]");
+  function restoreFocus(target){
+    if(document.activeElement!==document.body||!target?.getClientRects().length||target.disabled)return;
+    target.focus({preventScroll:true});target.scrollIntoView({block:"nearest",behavior:"instant"});
+  }
   function clear(){
     account=null;seq++;busy=false;last="";retry=null;checked=0;
     root.hidden=true;root.open=false;panel.replaceChildren();
@@ -52,14 +57,18 @@ export function communityPanel(api){
         p.members.some(m=>m.first_action&&data.now>=m.first_action+86400)]);
       const tag=JSON.stringify([data.can_invite,data.projects,phase]);
       // Both successful read and contribution responses contain the fresh
-      // projects view. Clear only the obsolete read warning.
+      // projects view. Clear only the obsolete read warning. If its
+      // confirmation was the focused control, return to the read launcher.
+      const restoreRead=readInfo.contains(document.activeElement);
       readInfo.replaceChildren();readInfo.remove();
       if(payload||tag!==last||!passive){
         last=tag;draw(data,payload);
       }
+      if(restoreRead)restoreFocus(refreshControl());
     }catch(e){
       if(call!==seq||!account)return;
       const feedback=payload?info:readInfo;
+      const restoreRead=!payload&&readInfo.contains(document.activeElement);
       if(e.status===428){
         const login=node("a","","Confirm with Google");
         login.href="/signin.html?confirm=1#activity";
@@ -76,6 +85,7 @@ export function communityPanel(api){
           "Could not confirm the update. Try again or refresh.";
       }
       if(!feedback.isConnected)panel.prepend(feedback);
+      if(restoreRead)restoreFocus(readInfo.querySelector("a")||refreshControl());
     }finally{
       if(seq===call){busy=false;panel.inert=false;}
     }
@@ -297,7 +307,9 @@ export function communityPanel(api){
     root.querySelector("summary").textContent=spanish?"Proyectos comunitarios":"Community projects";
     // A refreshed list is not a receipt for a pending submission.
     if(sent||!retry)info.textContent=sent?.action==="invite"?"Invitation saved in Studio.":sent?.action==="answer"?"Reply shared with the contributor.":"";
-    panel.replaceChildren(info,button(spanish?"Actualizar proyectos":"Refresh projects",()=>update(),"quiet"));
+    const refresh=button(spanish?"Actualizar proyectos":"Refresh projects",()=>update(),"quiet");
+    refresh.dataset.communityRefresh="true";
+    panel.replaceChildren(info,refresh);
     if(readInfo.textContent)panel.prepend(readInfo);
     if(can_invite)panel.append(invitation(null,projects,now));
     for(const p of projects){
@@ -341,8 +353,13 @@ export function communityPanel(api){
       const current=box.querySelectorAll(fields);
       old.querySelectorAll(fields).forEach((field,i)=>{
         if(current[i]?.name!==field.name)return;
-        if(field.name==="baseline"&&![...current[i].options].some(o=>o.value===field.value))return;
         const replacement=current[i];
+        if(field.name==="baseline"&&![...replacement.options].some(o=>o.value===field.value)){
+          // A retired cohort is no longer selectable. Keep the replacement
+          // selector only if visible; otherwise return to the project kind.
+          if(field===focused)restoreFocus(replacement.getClientRects().length?replacement:box.querySelector('[name="kind"]'));
+          return;
+        }
         replacement.value=field.name==="kind"&&!Array.from(replacement.options).some(o=>o.value===field.value)?"general":field.value;
         // Only the invitation's project kind repopulates a baseline list.
         if(field.name==="kind")replacement.onchange?.();

@@ -25,6 +25,19 @@ class Vectors:
         return [vector(text) for text in texts]
 
 
+class SQLiteThreshold(TestCase):
+    def test_statement_failure_requests_full_screen(self):
+        import sqlite3
+        from unittest.mock import Mock
+        db = Mock()
+        db.vectors = None
+        db.execute.side_effect = sqlite3.OperationalError("temporary fixture failure")
+        with self.assertLogs(semantic.LOG):
+            self.assertIsNone(semantic.possible_notes(
+                db, "n.id=?", (7,), ("fixture", pack("=ff", 1, 0))))
+        db.execute.assert_called_once()
+
+
 class NativeThreshold(TestCase):
     def test_opaque_links_return_only_a_superset_and_prefilter_failure_is_retryable(self):
         from contextlib import nullcontext

@@ -226,6 +226,29 @@ class Library(TestCase):
             self.assertEqual([row["id"] for row in library._notes(db, self.actor, "shoreline", vector, 10, ids=ids)],
                              list(reversed(dense)))
 
+    def test_malformed_excluded_cache_row_cannot_break_public_semantic_lookup(self):
+        from struct import pack
+        vector = ("fixture-corrupt-cache-projection", pack("=ff", 1, 0))
+        with self.p.db() as db:
+            valid = self.note(db, "The public package passed.", title="Build evidence", source="Build log")
+            hidden = self.note(db, "Confidential budget note.", title="Budget review", source="Build log")
+            malformed = self.note(db, "A public cache note.", title="Cache inspection", source="Build log")
+            # SQLite's BLOB affinity permits non-BLOB cache rows. The
+            # prefilter sees the malformed hidden row before public screening.
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,?,?,?)",
+                           [(valid, "0", *vector), (hidden, "0", vector[0], 47),
+                            (malformed, "0", vector[0], b"short")])
+        with store.database(self.p.path) as db:
+            with self.assertLogs(org_semantic.LOG):
+                rows = list(library._notes(db, self.actor, "glacier", vector, 4,
+                                           ids=[valid, hidden, malformed]))
+            self.assertEqual([row["id"] for row in rows], [valid])
+        # An ordinary wrong-size eligible vector remains ineligible, as in
+        # exact ranking before the optimization.
+        with store.database(self.p.path) as db:
+            self.assertEqual(list(library._notes(db, self.actor, "glacier", vector,
+                                                 4, ids=[malformed])), [])
+
     def test_only_live_studio_methods_with_current_evidence_no_artifacts(self):
         ref = self.tool()
         self.tool(target=self.t.post(self.f.ada, need(audience="team")), title="Team compiler")

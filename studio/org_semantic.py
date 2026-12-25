@@ -9,6 +9,7 @@ import heapq
 import logging
 import math
 import operator
+import sqlite3
 
 from . import org_knowledge as knowledge
 
@@ -297,8 +298,16 @@ def possible_notes(db, active, args, vector):
     if native := getattr(db, "vectors", None):
         prefilter = getattr(native, "possible", None)
         return prefilter(db, "note", select, args, vector, threshold) if prefilter else None
-    return {ident for ident, _, blob in db.execute(select, (model, *args))
-            if _similarity(raw, blob) >= threshold}
+    try:
+        return {ident for ident, _, blob in db.execute(select, (model, *args))
+                if _similarity(raw, blob) >= threshold}
+    except (sqlite3.Error, TypeError, ValueError, OverflowError):
+        # This derived-cache scan runs before the public text screen. A
+        # malformed or unavailable cache row may belong to a note the
+        # caller would exclude. Never let an optional prefilter deny that
+        # caller's eligible results; rank the fully screened batch normally.
+        LOG.warning("Local meaning prefilter unavailable. Checking references normally.")
+        return None
 
 
 def notes(db, active, args, vector, limit):

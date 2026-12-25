@@ -855,3 +855,35 @@ for(const width of [320,1180])for(const move of ["scroll","focus"])test("Find ·
   assert.equal(calls.filter(d=>d.action==="discover"&&d.query==="sam").length,1);
   assert.ok(!await p.isVisible("#detail"));
 });
+
+for(const [width,height] of [[320,340],[320,240],[1180,300]])for(const mode of ["owned","reader scroll","clipped","newer focus"])test("Independent passive contact withdrawal at "+width+"x"+height+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,state,calls}=await mount(t,width,height,false,true);
+ await p.addStyleTag({content:".ap-panel .ap-hint{font-size:26px!important}.ap-panel .ap-reading{font-size:30px!important;min-height:360px}.ap-panel .ap-btn{font-size:28px!important}"});
+ await directory();await find();await pick("Release helper").press("Enter");
+ await panel.getByText("Current text for tool:1").waitFor();
+ const contact=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");
+ await contact.focus();await contact.evaluate(e=>{const b=e.closest(".ap-scroll");b.scrollTop+=e.getBoundingClientRect().bottom-b.getBoundingClientRect().bottom+2;});
+ const placement=el=>el.evaluate(async e=>(await import("/ui.js")).elementPlacement(e));
+ assert.ok((await placement(contact)).full,JSON.stringify(await placement(contact)));
+ if(mode==="reader scroll"||mode==="clipped"){
+   const scroll=await pane.evaluate(e=>e.scrollTop),b=await pane.boundingBox();
+   await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,mode==="clipped"?-24:-10000);
+   await p.waitForFunction(scroll=>document.querySelector(".ap-scroll").scrollTop<scroll,scroll);
+   await p.waitForTimeout(350);const reader=await placement(contact);
+   assert.equal(reader.full,false);
+   assert.equal(reader.visible,mode==="clipped");
+ }
+ const newer=button("Open in Knowledge");
+ if(mode==="newer focus")await newer.focus();
+ const oldScroll=await pane.evaluate(e=>e.scrollTop);
+ const before=calls.filter(c=>["knowledge","discover"].includes(c.action)).length;
+ state.members.splice(state.members.findIndex(m=>m.id==="sam"),1);await p.clock.fastForward(16000);
+ const notice=panel.getByText("This contact changed. Refresh results.",{exact:true});
+ await notice.waitFor();assert.ok(!await contact.isVisible());assert.equal(calls.filter(c=>["knowledge","discover"].includes(c.action)).length,before);
+ const geo=await notice.evaluate(e=>{const b=e.closest(".ap-scroll").getBoundingClientRect(),r=e.getBoundingClientRect(),range=document.createRange();range.setStart(e.firstChild,e.firstChild.length-1);range.setEnd(e.firstChild,e.firstChild.length);const last=range.getBoundingClientRect();return {height:r.height,available:b.height,visible:Math.min(b.bottom,r.bottom)-Math.max(b.top,r.top),last:last.bottom,bottom:b.bottom,hit:e.contains(document.elementFromPoint((last.left+last.right)/2,(last.top+last.bottom)/2)),focus:e===document.activeElement};});
+ if(process.env.STUDIO_TEST_GEOMETRY)console.log("PASSIVE_CONTACT",JSON.stringify({width,height,mode,geo,oldScroll,newScroll:await pane.evaluate(e=>e.scrollTop)}));
+ if(mode==="owned"){assert.ok(geo.focus&&geo.hit&&geo.visible>=Math.min(geo.height,geo.available)-1,JSON.stringify(geo));}
+ if(mode==="reader scroll"||mode==="clipped"){assert.ok(geo.focus);assert.equal(await pane.evaluate(e=>e.scrollTop),oldScroll);}
+ if(mode==="newer focus")assert.ok(await newer.evaluate(e=>e===document.activeElement));
+ assert.ok(!await p.isVisible("#detail"));assert.ok(!calls.some(c=>["call","share","vote","respond","describe","resolve"].includes(c.action)));
+});

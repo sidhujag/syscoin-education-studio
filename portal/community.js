@@ -34,7 +34,17 @@ export function communityPanel(api){
   const refreshControl=()=>panel.querySelector("[data-community-refresh]");
   function restoreFocus(target,from=document.body,reveal=true){
     if(document.activeElement!==from||!target?.getClientRects().length||target.disabled)return;
-    target.focus({preventScroll:true});if(reveal)target.scrollIntoView({block:"nearest",behavior:"instant"});
+    target.focus({preventScroll:true});
+    if(!reveal)return;
+    target.scrollIntoView({block:"nearest",behavior:"instant"});
+    // Nearest scrolling may round to a CSS pixel. Finish only an intended
+    // reveal of the actual focused control if it still has a clipped edge.
+    if(document.activeElement!==target)return;
+    const bounds=target.getBoundingClientRect();
+    if(bounds.height<=innerHeight){
+      const correction=bounds.top<0?Math.floor(bounds.top):bounds.bottom>innerHeight?Math.ceil(bounds.bottom-innerHeight):0;
+      if(correction)scrollBy({top:correction,behavior:"instant"});
+    }
   }
   function clear(){
     account=null;seq++;busy=false;last="";retry=null;checked=0;

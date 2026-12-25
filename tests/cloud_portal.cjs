@@ -15539,3 +15539,33 @@ for(const width of [320,1180])for(const passive of [false,true])for(const moved 
  assert.ok(await (moved?outside:heading).evaluate(el=>el===document.activeElement&&el.getClientRects().length>0),await p.evaluate(()=>document.activeElement.tagName));
  assert.equal(reads.filter(op=>op==="community").length,calls+1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Community focus · fractional Refresh return after read failure at "+width,async t=>{
+  const {p,open,handlers,user,posts,reads}=await portal(t,{width});user.community=true;
+  const base=handlers.snapshot();base.members[1].independent=true;
+  handlers.snapshot=()=>({...base,shared_work:{enabled:false}});
+  handlers.community=()=>({owner:true,can_invite:true,now,projects:[]});
+  await open("/#activity");await p.click("#community > summary");
+  const panel=p.locator("#community-panel"),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});
+  await refresh.waitFor();
+  const pending=Promise.withResolvers(),started=Promise.withResolvers(),calls=reads.filter(op=>op==="community").length;
+  handlers.community=()=>{started.resolve();return pending.promise;};
+  await refresh.evaluate(el=>{el.scrollIntoView({block:"end",behavior:"instant"});const r=el.getBoundingClientRect();scrollBy({top:Math.ceil(r.bottom-innerHeight)+1,behavior:"instant"});el.focus({preventScroll:true});});
+  const bounds=()=>refresh.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:el===document.activeElement,y:scrollY}));
+  const before=await bounds();assert.ok(before.focus&&before.top>=0&&before.bottom<=760,JSON.stringify(before));
+  await p.keyboard.press("Enter");await started.promise;
+  pending.resolve({status:503,error:"Unavailable"});await panel.getByText(/Could not refresh projects/).waitFor();
+  await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+  const after=await bounds();assert.ok(after.focus&&after.top>=0&&after.bottom<=760,JSON.stringify({before,after}));
+  assert.equal(reads.filter(op=>op==="community").length,calls+1);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Community focus · passive redraw leaves deliberately clipped Refresh scroll alone at "+width,async t=>{
+  const {p,refresh,projects,panel,posts}=await communityRefreshFixture(t,width);
+  await p.setViewportSize({width,height:340});await pauseAfterSetup(p);await refresh.focus();
+  const before=await refresh.evaluate(el=>{scrollBy(0,el.getBoundingClientRect().bottom-10);const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,y:scrollY,focus:el===document.activeElement};});
+  assert.ok(before.focus&&before.top<0&&before.bottom>0,JSON.stringify(before));
+  projects.push({id:"other",kind:"general",label:"Unrelated cohort",brief:"Ordinary feedback.",start:now-5,initial_end:now+50,end:now+100,members:[],evidence:[]});
+  await p.clock.fastForward(23000);await panel.getByText("Unrelated cohort",{exact:true}).waitFor();
+  const after=await refresh.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,y:scrollY,focus:el===document.activeElement}));
+  assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});

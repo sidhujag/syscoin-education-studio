@@ -25064,3 +25064,60 @@ test("Shared download · coarse paired tile controls stay hittable at 320",async
  assert.equal(count(),1);assert.ok(posts.every(r=>r.op==="media"));
  assert.ok(await p.locator("#side-shared").evaluate(el=>el.scrollWidth<=el.clientWidth));
 });
+async function projectReceiptFocusPage(t,width){
+ const scope=await resourcesPage(t,{width}),{p,inventory,reads}=scope;
+ inventory.servers.sequencer.configured=true;
+ const post={id:71,provider:"x",account_id:"42",state:"sent",digest:"old",text:"A published guide.",stage:"guide",author:"eng",reviewer:"coordinator",samples:[],url:"https://x.com/StudioMember/status/111"};
+ const question={case_id:16,provider:"x",account_id:"42",revision:2,status:"drafted",draft:"A local answer.",citation:"https://syscoin.org/learn",url:"https://x.com/i/web/status/550"};
+ const report=inventory.public={accounts:[projectAccount({state:"ready"})],posts:[post],questions:[question]};
+ await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+ await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
+ return {...scope,post,question,report,count:()=>reads.filter(op=>op==="resources").length};
+}
+async function projectReceiptGeometry(target){return target.evaluate(e=>{const r=e.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {focus:document.activeElement===e,active:document.activeElement.tagName,hit:e===h||e.contains(h),top:r.top,bottom:r.bottom,height:innerHeight,scroll:scrollY,open:e.parentElement.open};});}
+for(const width of [320,1180])for(const kind of ["Post #71","Question #16"])test("Pass22 historical project receipt summary keeps keyboard focus through ordinary report "+kind+" "+width,async t=>{
+ const {p,post,question,report,count,posts}=await projectReceiptFocusPage(t,width);
+ const target=p.locator('#project-receipts details[data-ref="'+kind+'"] > summary');
+ await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
+ const prior=await projectReceiptGeometry(target),old=await target.elementHandle(),calls=count();assert.ok(prior.focus&&prior.hit&&prior.top>=0&&prior.bottom<=prior.height&&prior.open,JSON.stringify(prior));
+ post.issue="Observation updated";
+ await p.clock.fastForward(31000);await p.waitForFunction(n=>document.querySelector('#project-receipts').textContent.includes("Observation updated")&&document.querySelector('#resource-refresh:enabled'),calls);
+ const after=await projectReceiptGeometry(target);console.log("PASS22 RECEIPT READ",JSON.stringify({width,kind,prior,after,oldConnected:await old.evaluate(el=>el.isConnected),calls:[calls,count()],posts}));
+ assert.equal(count(),calls+1);assert.deepEqual(posts,[]);assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.height&&after.open,JSON.stringify(after));
+});
+for(const width of [320,1180])for(const kind of ["Post #71","Question #16"])for(const mode of ["changed identity","removed","same clipped","changed offscreen","newer focus","unchanged"])test("Pass22 historical project receipt "+mode+" "+kind+" "+width,async t=>{
+ const {p,post,question,report,count,posts,handlers,inventory}=await projectReceiptFocusPage(t,width);
+ const target=p.locator('#project-receipts details[data-ref="'+kind+'"] > summary'),heading=p.locator('#project-accounts > summary');
+ await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
+ const initial=await projectReceiptGeometry(target);assert.ok(initial.focus&&initial.hit&&initial.top>=0&&initial.bottom<=initial.height&&initial.open,JSON.stringify(initial));
+ if(mode==="same clipped")await target.evaluate(el=>scrollBy({top:el.getBoundingClientRect().top+8,behavior:"instant"}));
+ if(mode==="changed offscreen")await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+ const prior=await projectReceiptGeometry(target),old=await target.elementHandle(),calls=count();assert.ok(prior.focus);
+ if(mode==="same clipped")assert.ok(prior.top<0&&prior.bottom>0,JSON.stringify(prior));
+ if(mode==="changed offscreen")assert.ok(prior.top>=prior.height,JSON.stringify(prior));
+ const moved=mode==="newer focus",outside=p.locator("#resources > summary");
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(inventory));handlers.resources=()=>{started.resolve();return held.promise;};
+ const tick=p.clock.fastForward(31000);await started.promise;
+ if(moved)await outside.focus();
+ if(mode.startsWith("changed")){
+   if(kind.startsWith("Post"))post.digest="new-digest";else question.revision++;
+ }else if(mode==="removed"){
+   if(kind.startsWith("Post"))report.posts=[];else report.questions=[];
+ }else if(mode!=="unchanged")post.issue="Updated observation";
+ held.resolve(inventory);await tick;await p.waitForFunction(el=>!el.isConnected,old);await p.waitForSelector("#resource-refresh:enabled");
+ const expected=moved?outside:mode.startsWith("changed")||mode==="removed"?heading:target,after=await projectReceiptGeometry(expected);
+ console.log("PASS22 RECEIPT OWNERSHIP",JSON.stringify({width,kind,mode,prior,after,calls:[calls,count()],posts}));
+ assert.ok(after.focus,JSON.stringify(after));
+ if(mode==="same clipped"||mode==="changed offscreen")assert.equal(after.scroll,prior.scroll,"passive redraw should not reveal a deliberately clipped/offscreen focus");
+ else assert.ok(after.hit&&after.top>=0&&after.bottom<=after.height,JSON.stringify(after));
+ if(mode==="same clipped"||mode==="unchanged")assert.ok(after.open);
+ assert.equal(count(),calls+1);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Pass22 historical project receipt read failure retires current summary safely "+width,async t=>{
+ const {p,count,posts,handlers}=await projectReceiptFocusPage(t,width),target=p.locator('#project-receipts details[data-ref="Post #71"] > summary');
+ await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const prior=await projectReceiptGeometry(target),calls=count();assert.ok(prior.focus&&prior.hit&&prior.top>=0&&prior.bottom<=prior.height);
+ handlers.resources=()=>({status:503,error:"Synthetic report unavailable"});await p.clock.fastForward(31000);await p.waitForSelector("#project-accounts",{state:"hidden"});
+ await p.waitForSelector("#resource-refresh:enabled");const after=await projectReceiptGeometry(p.locator("#resources > summary"));
+ assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.height,JSON.stringify(after));assert.equal(count(),calls+1);assert.deepEqual(posts,[]);
+});

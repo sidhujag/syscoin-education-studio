@@ -14057,6 +14057,9 @@ for(const width of [320,1180])test("Pass24 diagnostic · changed public member r
  await open();await p.click("#team-people");await p.locator('#people [data-member="eng"]').click();
  const description=p.locator("#description"),close=p.locator("#close");await description.waitFor();await p.waitForSelector("#person-more");
  const original=await description.evaluateHandle(el=>el.firstChild);
+ const manager=await description.locator("[data-manager]").elementHandle();
+ assert.equal(await manager.evaluate(el=>el.dataset.manager),"coordinator");
+ assert.equal(await manager.evaluate(el=>el.dataset.from),"eng");
  const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.snapshot=()=>{started.resolve();return pending.promise;};
  const count=reads.length,tick=p.clock.fastForward(5200);await started.promise;
  await close.focus();assert.ok(await close.evaluate(el=>el===document.activeElement));
@@ -14064,7 +14067,14 @@ for(const width of [320,1180])test("Pass24 diagnostic · changed public member r
  members.find(m=>m.id==="coordinator").name="Updated manager";
  handlers.snapshot=snap;pending.resolve(snap());await tick;
  await description.getByText(/Reviewer.*Reports to Updated manager.*Shared/i).waitFor();
- assert.doesNotMatch(await description.textContent(),/Working now/);assert.ok(!await original.evaluate(el=>el.isConnected));
+ assert.doesNotMatch(await description.textContent(),/Working now/);
+ // The exact reporting relationship is unchanged: update its current visible
+ // label and description in place, without discarding nodes or newer focus.
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===el.parentElement.firstChild));
+ assert.match(await original.evaluate(el=>el.data),/^Reviewer\b.*Reports to $/);
+ assert.deepEqual(await manager.evaluate(el=>({same:el.isConnected&&el===document.querySelector("#description [data-manager]"),
+   manager:el.dataset.manager,from:el.dataset.from,text:el.textContent,label:el.getAttribute("aria-label")})),
+   {same:true,manager:"coordinator",from:"eng",text:"Updated manager",label:"Open manager profile Updated manager"});
  assert.ok(await close.evaluate(el=>el===document.activeElement));assert.deepEqual(reads.slice(count),["session","snapshot"]);
  const current=await description.evaluateHandle(el=>el.firstChild),selected=await description.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);return getSelection().toString();});
  const stamp=await p.textContent("#sync"),nextCount=reads.length;members.find(m=>m.id==="dev-1").name="Other display name";

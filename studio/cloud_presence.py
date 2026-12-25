@@ -50,21 +50,27 @@ def read(db, now):
         active.setdefault(actor,[]).append(item)
     objects = {r[0] for r in db.execute("""SELECT name FROM sqlite_master
                WHERE type='table' OR (type='index' AND name='org_calls_presence')""")}
-    marks = {}
-    if "org_activity_now" in objects:
-        marks = {(src,key):(phase,json.loads(detail)) for src,key,phase,detail in
-                 db.execute("SELECT source,ref,phase,detail FROM org_activity_now")}
+    # Each marker belongs to the latest exact call or turn of its actor.
+    # Join those current rows by the existing primary key; never load or
+    # parse an archive of retired markers during an owner dashboard poll.
+    marked = "org_activity_now" in objects
+    marker_fields = "m.phase,m.detail" if marked else "NULL AS phase,NULL AS detail"
+
+    def marker_join(actor, source, key):
+        return (f" LEFT JOIN org_activity_now m ON m.actor={actor} AND m.source='{source}' AND m.ref={key}"
+                if marked else "")
+
     if "org_calls" in objects:
         # The planner can prefer a full rowid scan to avoid the tiny current
         # result's sort. Require the expiry seek once the writer installs it.
-        # Older read-only snapshots still use the original call query.
+        # Older read-only snapshots keep the unindexed call fallback.
         seek = " INDEXED BY org_calls_presence" if "org_calls_presence" in objects else ""
-        for call in db.execute(f"""SELECT id,actor,channel,status,last_ping FROM org_calls{seek}
-                   WHERE status IN ('opening','live') AND expires>? AND
-                   ((status='opening' AND start>?-CASE WHEN room='' THEN 120 ELSE 320 END)
-                    OR (status='live' AND coalesce(last_ping,start)>?)) ORDER BY id""",(now,now,now-45)):
-            marker = marks.get(("call",call["id"]))
-            speaking_now = marker and marker[0] and marker[1].get("at",0)>now-6
+        for call in db.execute(f"""SELECT c.id,c.actor,c.channel,c.status,c.last_ping,{marker_fields}
+                   FROM org_calls c{seek}{marker_join('c.actor','call','c.id')}
+                   WHERE c.status IN ('opening','live') AND c.expires>? AND
+                   ((c.status='opening' AND c.start>?-CASE WHEN c.room='' THEN 120 ELSE 320 END)
+                    OR (c.status='live' AND coalesce(c.last_ping,c.start)>?)) ORDER BY c.id""",(now,now,now-45)):
+            speaking_now = call["phase"] and json.loads(call["detail"]).get("at",0)>now-6
             label = "Connecting" if call["status"]=="opening" else "In Meet" if call["channel"]=="Meet" else "On a call"
             add(call["actor"],"Speaking" if speaking_now else label)
     # Keep presence tied to active leases even when a worker has thousands of
@@ -87,12 +93,12 @@ def read(db, now):
     if org_compute.installed(db):
         for row in db.execute("SELECT DISTINCT actor FROM org_compute WHERE epoch=(SELECT epoch FROM org_control WHERE enabled) AND state='running' AND deadline>?",(now,)):
             add(row[0],"Running a job")
-    for actor,key in db.execute("""SELECT t.member_id,t.id FROM org_turns t
-            JOIN org_control c ON c.id=1 AND c.epoch=t.epoch
+    for actor,phase,detail in db.execute(f"""SELECT t.member_id,{marker_fields} FROM org_turns t
+            JOIN org_control c ON c.id=1 AND c.epoch=t.epoch{marker_join('t.member_id','turn','t.id')}
             WHERE c.enabled AND t.status IN ('preparing','working')
                 AND t.status='working' AND t.deadline>?""",(now,)):
-        if ("turn",key) in marks:
-            phase,detail = marks["turn",key]
+        if detail is not None:
+            detail = json.loads(detail)
             if all(db.execute("""SELECT 1 FROM org_chat_members m JOIN org_chat_groups g ON m.group_id=g.id
                      WHERE g.id=? AND g.revision=? AND m.member_id=?""",(group,rev,actor)).fetchone()
                    for group,rev in detail.get("groups",[])):

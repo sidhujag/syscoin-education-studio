@@ -271,6 +271,109 @@ class Review(TestCase):
         self.assertLessEqual(empty_work, small_empty_work + 20)
         self.assertEqual(self.send(self.other, "overview"), empty)
 
+    def test_passive_deep_review_reuses_the_current_strict_lineage(self):
+        from studio import org_peer_access, org_roster
+
+        self.search("Original current worker evidence.")
+        strict=org_roster._lineage
+        def previous(db,actor,*,members=None):
+            return strict(db,actor)
+
+        def measure(db):
+            statements=[]
+            prior=db.total_changes
+            db.set_trace_callback(statements.append)
+            try:
+                result=(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),
+                        resources.overview(db,self.lead,self.p.now))
+            finally:
+                db.set_trace_callback(None)
+            self.assertEqual(db.total_changes,prior)
+            return result,sum(sql.startswith("SELECT * FROM org_members WHERE id=") for sql in statements)
+
+        def compare(db):
+            with patch.object(org_roster,"_lineage",previous):
+                expected,old=measure(db)
+            actual,new=measure(db)
+            self.assertEqual(actual,expected)
+            self.assertLessEqual(new,old)
+            return actual,old,new
+
+        with self.p.db() as db:
+            small,old,new=compare(db)
+            self.assertEqual(len(small[0][0]["events"]),1)
+            self.assertEqual(new,0)
+            # Preserve valid depth and fanout with the same placement/receipt
+            # shapes as the signed fixture, but no additional inference.
+            sample=dict(db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(self.actor,)).fetchone())
+            fields=[k for k in sample if k!="id"]
+            parent=self.lead
+            leaves=[]
+            lineage=[]
+            for level in range(14):
+                parent=org_roster.add(db,parent,"manager",f"Deep manager {level}","Manager","Global",self.p.now)
+                lineage.append(parent)
+                for j in range(5):
+                    leaves.append(org_roster.add(db,parent,"staff",f"Deep worker {level}-{j}","Researcher","Global",self.p.now))
+            for member in lineage+leaves:
+                row=dict(sample,member=member,identity=member,public_key=member,reference="fixture-"+member)
+                db.execute(f"INSERT INTO org_arrivals({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                           tuple(row[k] for k in fields))
+                scope=org_peer_access.Scope(db,self.p.now,member)
+                resources._record(db,scope,"knowledge",dict(action="fixture"),"Check references",
+                                  "Review summary",[],operation="fixture")
+            dense,old,new=compare(db)
+            self.assertGreater(old,1000)
+            self.assertEqual(new,0)
+            self.assertEqual(len(dense[0][0]["events"]),3)
+            self.assertEqual(len(dense[1]["events"]),16)
+            leaf=leaves[-1]
+            def path():
+                scope=org_peer_access.Scope(db,self.p.now,self.lead)
+                return scope._members
+            self.assertEqual([r["id"] for r in strict(db,leaf)],
+                             [r["id"] for r in strict(db,leaf,members=path())])
+            # A fresh snapshot after a new role has the new seat pin, so
+            # existing receipts are never presented as current authority.
+            db.execute("UPDATE org_members SET role='Different current role' WHERE id=?",(lineage[-1],))
+            changed,_,_=compare(db)
+            self.assertNotEqual(dense[0],changed[0])
+            # Keep the strict invalid-parent/sector checks, not merely
+            # Scope.seat's digest or a generic ancestor-membership test.
+            for column,value in (("parent_id",leaf),("sector","different")):
+                db.execute("SAVEPOINT invalid_lineage")
+                try:
+                    db.execute(f"UPDATE org_members SET {column}=? WHERE id=?",(value,lineage[-1]))
+                    members=path()
+                    for supplied in (None,members):
+                        with self.assertRaisesRegex(ValueError,"reporting chain"):
+                            strict(db,leaf,members=supplied)
+                finally:
+                    db.execute("ROLLBACK TO invalid_lineage")
+                    db.execute("RELEASE invalid_lineage")
+            # Reader eligibility and retirement/rejoin continue to be bound
+            # to the actual current seat and the original receipt author.
+            reader=leaves[-6]
+            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(reader,))
+            after_reader,_,_=compare(db)
+            self.assertNotIn(reader,[r["actor"] for r in after_reader[0][0]["events"]])
+            former=leaves[-7]
+            old_use=db.execute("SELECT id FROM org_peer_use WHERE actor=?",(former,)).fetchone()[0]
+            old_row=dict(db.execute("SELECT * FROM org_arrivals WHERE member=?",(former,)).fetchone())
+            org_roster.retire(db,former,"Left",self.p.now)
+            db.execute("UPDATE org_arrivals SET state='left' WHERE member=?",(former,))
+            replacement=org_roster.add(db,lineage[-2],"staff","Rejoined worker",
+                                       "Researcher","Global",self.p.now)
+            row=dict(old_row,member=replacement,reference="rejoined-"+replacement)
+            db.execute(f"INSERT INTO org_arrivals({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                       tuple(row[k] for k in fields))
+            final,_,_=compare(db)
+            self.assertNotIn(old_use,[r["id"] for r in final[1]["events"]])
+            with self.assertRaises(store.Conflict):
+                resources.inspect(db,self.p.now,self.lead,old_use)
+        signed=self.notice()["page"]
+        self.assertEqual(signed,final[0][0])
+
     def test_current_category_latest_id_seek_and_time_fallback(self):
         first = self.search("Current category use.")["use"]
         now = self.p.now

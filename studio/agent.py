@@ -54,7 +54,7 @@ class Agent:
             if action=="chat" and data.get("action") in ("preference","receipt"):
                 agent_messages.observe_preference(db,message["reference"],data,reply["result"])
             if action=="chat" and data.get("action")=="contacts":
-                agent_messages.observe_contact_preferences(db,message["reference"],reply["result"])
+                agent_messages.observe_contact_preferences(db,message["reference"],reply["result"],ids=data.get("ids"))
         if (action=="voice" and data.get("enabled") is False and reply["state"]=="placed"
                 and reply["result"].get("enabled") is False):
             from . import agent_live

@@ -60,8 +60,10 @@ rolling caps, and unresolved sends follow the provider inbox ID even if its veri
 email address changes. An unidentified older pending send holds new sends, and
 unidentified accepted IDs cannot be reused until the original inbox is established.
 Recovery under a renamed
-address must match the original sender and message; it never places old outgoing
-content into the new address's history. The provider receipt means API acceptance,
+address must match the original sender and message. Recovery settles the original
+receipt without placing its outgoing content into another address or permission's
+history, even when the address stays the same. Older receipts without proof of
+the original permission can still be settled but do not add recovered plaintext. The provider receipt means API acceptance,
 not delivery. No Studio event, shared resource receipt,
 worker transcript, or automatic model inference is created by this adapter.
 

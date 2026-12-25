@@ -516,6 +516,70 @@ class Mailbox(TestCase):
         self.assertEqual(self.send("later",text="A new report.")["state"],"unknown")
         self.assertEqual(len(self.sent),2)
 
+    def test_same_address_recovery_cannot_rebind_original_permission_history(self):
+        self.configure(daily=3)
+        self.lost=True
+        text="An outgoing synthetic spruce report."
+        self.assertEqual(self.send(text=text)["state"],"unknown")
+        with self.agent.store() as db:
+            original=local._policy(db)["permission"]
+        self.configure(replace=True,daily=3)
+        with self.agent.store() as db:
+            self.assertNotEqual(local._policy(db)["permission"],original)
+        self.candidate=dict(inbox_id=INBOX,message_id="sent-lost",labels=["sent"],to=[CONTACT],subject="Build",
+                            text=text,timestamp=self.f.now,**{"from":INBOX})
+        fields=dict(purpose=PURPOSE,to=CONTACT,subject="Build",text=text,candidate="sent-lost",confirmed=True)
+        self.assertEqual(self.agent.mailbox.recover("first",**fields)["state"],"accepted")
+        self.assertEqual(self.agent.mailbox.recover("first",**fields)["state"],"accepted")
+        self.assertEqual(self.send(text=text)["state"],"accepted")
+        self.assertNotIn(text,str(self.agent.history("spruce")))
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT origin_permission FROM personal_mail_receipts").fetchone()[0],original)
+            self.assertFalse(db.execute("SELECT 1 FROM personal_mail_observations").fetchone())
+        self.assertEqual(len(self.sent),1)
+        self.lost=False
+        self.assertEqual(self.send("later",text="A new generation report.")["state"],"accepted")
+        self.assertEqual(len(self.sent),2)
+
+    def test_legacy_recovery_settles_receipt_without_assuming_current_history_permission(self):
+        self.configure(daily=3)
+        self.lost=True
+        text="An outgoing historical cedar report."
+        self.assertEqual(self.send(text=text)["state"],"unknown")
+        # Simulate an upgraded receipt that has native-inbox scope but lacks
+        # proof of the permission which originally authorized that send.
+        with self.agent.store(write=True) as db:
+            db.execute("ALTER TABLE personal_mail_receipts DROP COLUMN origin_permission")
+        self.candidate=dict(inbox_id=INBOX,message_id="sent-lost",labels=["sent"],to=[CONTACT],subject="Build",
+                            text=text,timestamp=self.f.now,**{"from":INBOX})
+        fields=dict(purpose=PURPOSE,to=CONTACT,subject="Build",text=text,candidate="sent-lost",confirmed=True)
+        self.assertEqual(self.agent.mailbox.recover("first",**fields)["state"],"accepted")
+        self.assertEqual(self.send(text=text)["state"],"accepted")
+        self.assertNotIn(text,str(self.agent.history("cedar")))
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT origin_permission FROM personal_mail_receipts").fetchone()[0],"")
+            self.assertFalse(db.execute("SELECT 1 FROM personal_mail_observations").fetchone())
+        self.assertEqual(len(self.sent),1)
+
+    def test_recovery_requires_typed_exact_sent_label(self):
+        self.configure(daily=3)
+        self.lost=True
+        self.assertEqual(self.send()["state"],"unknown")
+        self.candidate=dict(inbox_id=INBOX,message_id="sent-lost",labels=[],to=[CONTACT],subject="Build",
+                            text="The build passed.",timestamp=self.f.now,**{"from":INBOX})
+        fields=dict(purpose=PURPOSE,to=CONTACT,subject="Build",text="The build passed.",candidate="sent-lost",confirmed=True)
+        for labels in ("not-sent", "sent", {"sent":True}, ["sent",123], ["not-sent"]):
+            self.candidate["labels"]=labels
+            with self.subTest(labels=labels), self.assertRaises(ValueError):
+                self.agent.mailbox.recover("first",**fields)
+            self.assertEqual(self.agent.mailbox.receipt("first"),dict(state="unknown",remote=None))
+            with self.assertRaises(ValueError):
+                self.send("later")
+            self.assertEqual(len(self.sent),1)
+        self.candidate["labels"]=["sent"]
+        self.assertEqual(self.agent.mailbox.recover("first",**fields)["state"],"accepted")
+        self.assertEqual(len(self.sent),1)
+
     def test_native_recovery_rechecks_current_permission_before_adopting(self):
         self.configure()
         self.lost=True

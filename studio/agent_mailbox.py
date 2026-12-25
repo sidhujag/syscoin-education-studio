@@ -41,7 +41,7 @@ def _install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_receipts(
         operation TEXT PRIMARY KEY, binding TEXT NOT NULL, mailbox TEXT NOT NULL,
         created INTEGER NOT NULL, state TEXT NOT NULL, remote TEXT,
-        inbox_scope TEXT NOT NULL DEFAULT '')""")
+        inbox_scope TEXT NOT NULL DEFAULT '', origin_permission TEXT NOT NULL DEFAULT '')""")
     db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_optouts(digest TEXT PRIMARY KEY)""")
     db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_poll(
         mailbox TEXT PRIMARY KEY, cursor INTEGER NOT NULL,
@@ -96,8 +96,13 @@ def _receipt_scope(db,p):
     email. Backfill only the exact known mailbox; older unidentified rows
     remain conservative holds until a verified original inbox is established.
     """
-    if not any(c[1]=="inbox_scope" for c in db.execute("PRAGMA table_info(personal_mail_receipts)")):
+    columns={c[1] for c in db.execute("PRAGMA table_info(personal_mail_receipts)")}
+    if "inbox_scope" not in columns:
         db.execute("ALTER TABLE personal_mail_receipts ADD COLUMN inbox_scope TEXT NOT NULL DEFAULT ''")
+    if "origin_permission" not in columns:
+        # Older rows cannot establish which permission authorized the send.
+        # Leave that proof empty rather than adopting the current permission.
+        db.execute("ALTER TABLE personal_mail_receipts ADD COLUMN origin_permission TEXT NOT NULL DEFAULT ''")
     db.execute("CREATE INDEX IF NOT EXISTS personal_mail_receipt_native ON personal_mail_receipts(inbox_scope,remote)")
     scope=store.digest([_PROVIDER,p["inbox"]])
     db.execute("UPDATE personal_mail_receipts SET inbox_scope=? WHERE mailbox=? AND inbox_scope=''",
@@ -531,8 +536,8 @@ class Tools:
             used=db.execute("""SELECT count(*) FROM personal_mail_receipts
                 WHERE inbox_scope IN (?, '') AND created>=? AND state!='refused'""",(scope,now-86400)).fetchone()[0]
             _require(used<p["daily"])
-            db.execute("""INSERT INTO personal_mail_receipts(operation,binding,mailbox,created,state,remote,inbox_scope)
-                VALUES(?,?,?,?,'reserved',NULL,?)""",(request,binding,mailbox,now,scope))
+            db.execute("""INSERT INTO personal_mail_receipts(operation,binding,mailbox,created,state,remote,inbox_scope,origin_permission)
+                VALUES(?,?,?,?,'reserved',NULL,?,?)""",(request,binding,mailbox,now,scope,p["permission"]))
         def dispatch():
             with self.agent.store(write=True) as db:
                 authorized(db)
@@ -665,8 +670,11 @@ class Tools:
         # candidate is never permission to retry. No recipient/body is logged.
         data=org_mail._request(org_mail.HOST,key,"/v0/inboxes/"+quote(p["inbox"],safe="")+
                                "/messages/"+quote(candidate,safe=""))
+        _require(isinstance(data,dict))
+        labels=data.get("labels")
         _require(data.get("inbox_id")==p["inbox"] and data.get("message_id")==candidate
-                 and "sent" in data.get("labels",[]) and not data.get("cc") and not data.get("bcc")
+                 and isinstance(labels,list) and all(isinstance(label,str) for label in labels)
+                 and "sent" in labels and not data.get("cc") and not data.get("bcc")
                  and store.digest([p["inbox"],org_outbound._mailbox(data.get("from"))])==original["mailbox"]
                  and org_outbound._one(data.get("to"),to)
                  and (org_outbound._hash(p["inbox"],org_mail._id(data.get("thread_id")))==reply_plan[1]
@@ -685,7 +693,10 @@ class Tools:
                     WHERE operation=? AND binding=? AND mailbox=? AND inbox_scope IN (?, '')
                     AND state IN ('reserved','unknown')""",
                     (candidate,scope,request,binding,original["mailbox"],scope)).rowcount==1)
-                if original["mailbox"]==mailbox:
+                # Settlement belongs to the durable original operation. An
+                # identical mailbox address is not the same private permission
+                # after reconfiguration, and a legacy row cannot prove one.
+                if original["mailbox"]==mailbox and original["origin_permission"]==p["permission"]:
                     _observe_sent(db,p,key,candidate,to,subject,text,org_mail._at(data["timestamp"]))
         return dict(state="accepted",remote=candidate)
 

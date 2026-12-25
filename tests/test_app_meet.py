@@ -58,6 +58,35 @@ class Calendar(TestCase):
         f.api.assert_not_called()
         t.service.swarm.org_api_request.assert_not_called()
 
+    def test_calendar_follow_uses_connector_health_only_for_current_invitations(self):
+        # Local workspace and real native read/projection; only the hosted
+        # snapshot boundary is synthetic here (covered by the PG integration).
+        t,f=self.team,self.f
+        snapshot=f.publish([tags.event(self.tag)])
+        pg=t.service.pool.connection.return_value.__enter__.return_value
+        with t.db() as db:
+            c=owner(t.service,db,t.now)
+            read=tools(c)["invitations"]
+            name=store.member(db,tags.ACTOR)["name"]
+            checked=app_meet.changes(c)
+            self.assertEqual(read.handler(c,{"member":name}).data["calendar"]["meet_connector"],"checked")
+            pg.execute.return_value.fetchone.return_value=(t.now,"checked",snapshot,"failed")
+            self.assertEqual(read.handler(c,{"member":name}).data["calendar"]["meet_connector"],"failed")
+            failed=app_meet.changes(c)
+            self.assertNotEqual(failed,checked)
+            self.assertEqual(app_meet.changes(c),failed)
+            guest=replace(c,actor="human-guest")
+            self.assertIsNone(app_meet.changes(guest))
+            self.assertFalse(tools(guest))
+        f.consent(False)
+        with t.db() as db:
+            c=owner(t.service,db,t.now)
+            self.assertIsNone(read.handler(c,{"member":name}).data["calendar"])
+            empty=app_meet.changes(c)
+            pg.execute.return_value.fetchone.return_value=(t.now,"checked",snapshot,"checked")
+            self.assertEqual(app_meet.changes(c),empty)
+        f.api.assert_not_called()
+
     def test_history_keeps_current_controls_without_another_calendar_read(self):
         from unittest.mock import patch
         f, t = self.f, self.team

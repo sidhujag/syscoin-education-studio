@@ -347,37 +347,10 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),labe
     }
   }
 }
-// Compare what the reader can actually distinguish, rather than the raw
-// authored string. Keep the raw title as the navigation identity.
-export const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
-  .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
 // Equivalence is not a rendering transform: joiners, variation selectors
 // and decomposed script text can be meaningful. Omit only a wholly blank
 // visual name when an exact identity is available beside it.
 export const authoredDisplayName=text=>visibleName(text)?text:"";
-// Check the complete rendered labels too: an authored title may be identical
-// to another title plus its generated identity. Add a suffix only to the
-// still-ambiguous entries until every label is distinct.
-export function identitySuffixes(items,nameOf,identityOf){
-  const current=[...items],suffixes=new Map();
-  for(;;){
-    const groups=new Map();
-    current.forEach((item,i)=>{
-      const key=visibleName([visibleName(nameOf(item)),suffixes.get(item.id)].filter(Boolean).join(" · ")).toLowerCase();
-      if(!groups.has(key))groups.set(key,[]);
-      groups.get(key).push(i);
-    });
-    const collisions=[...groups].filter(([key,indices])=>!key||indices.length>1);
-    if(!collisions.length)return suffixes;
-    for(const [,indices] of collisions){
-      const plain=indices.filter(i=>!suffixes.has(current[i].id));
-      for(const i of plain.length?plain:indices){
-        const item=current[i],prior=suffixes.get(item.id);
-        suffixes.set(item.id,prior?prior+" · Option "+(i+1):identityOf(item));
-      }
-    }
-  }
-}
 // Display labels stay unchanged. Discovery tolerates accent, apostrophe and
 // word-order differences. Match the apostrophe aliases in client_roster._name_key
 // without rewriting an independent member's displayed name or a channel query.

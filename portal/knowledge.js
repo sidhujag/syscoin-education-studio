@@ -43,7 +43,8 @@ function badge(item){
 }
 function facts(item){
   const official=item.scope==="Public guide";
-  const box=node("span","kb-meta",line(item.byline,calendarDate(item.timestamp,official)));
+  const date=calendarDate(item.timestamp,official);
+  const box=node("span","kb-meta",line(item.byline,official?(date?"Checked "+date:"Check date unknown"):date));
   if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
   return box;
 }
@@ -260,7 +261,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   function draw(item){
     const title=node("h3","",item.title),intro=node("div","kb-intro");
-    intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,revision(item),item.key)));
+    const version=item.scope==="Public guide"?"Version "+(item.version||"unknown"):revision(item);
+    intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,version,item.key)));
     const actions=node("div","kb-actions"),feedback=node("small","kb-feedback");
     feedback.setAttribute("role","status");
     const act=(label,run)=>actions.append(button(label,()=>{

@@ -1468,12 +1468,13 @@ for(const width of [320,1180])test("Public guide review dates stay on the record
   const p=await mount(t,width,width===320?568:844,false,"America/Los_Angeles");
   await p.evaluate(()=>{
     const {app,read}=fx,stamp=1797465600; // 2026-12-17 UTC midnight (a date, not an observation time).
+    app.id="studio.knowledge";app.name="Tools and Knowledge";
     read.inputSchema.properties.ref={type:"string"};
     const starter={key:"starter:"+"a".repeat(24),kind:"guide",title:"Starter instructions",
       summary:"Read the original instructions.",byline:"Starter library",scope:"Public guide",timestamp:stamp,
       source:"https://manual.example.invalid/starter",task_key:"",status:"reference",published:false};
     const member={...starter,key:"guide:42:1",title:"Member instructions",byline:"Lab",scope:"Studio"};
-    fx.items=[starter,member];
+    fx.items=[starter,member,{...starter,key:"starter:"+"b".repeat(24),title:"No review date",timestamp:0}];
     fx.detail={...starter,body:starter.summary,checked:"2026-12-17",version:"Example",revision:0,example:"",
       evidence:[],checks:0,uses:0,local_checks:0,local_uses:0};
     fx.hook=d=>{
@@ -1483,7 +1484,7 @@ for(const width of [320,1180])test("Public guide review dates stay on the record
       if(d.arguments.ref===starter.key)return {item:{...record,data:fx.detail,summary:starter.title+" · reference"}};
       const actions=fx.items.map(({key,title},i)=>({tool:{name:read.name,title:read.title,version:read.version,
         effect:read.effect,fresh:false},label:"Read article",target:title+" · "+key,arguments:{ref:key},row:i,group:"items"}));
-      return {item:{...record,data:{items:fx.items},summary:"Two guides",actions}};
+      return {item:{...record,data:{items:fx.items},summary:"Three guides",actions}};
     };
     fx.open();
   });
@@ -1494,24 +1495,101 @@ for(const width of [320,1180])test("Public guide review dates stay on the record
   });
   assert.notEqual(expected.utc,expected.localDate);
   await text(p,"Check availability").click();await click(p,"View privately");
-  const rows=p.locator(".ap-records>li"),timestamp=row=>row.locator("dt").filter({hasText:/^Timestamp$/}).locator("xpath=following-sibling::dd[1]");
+  const rows=p.locator(".ap-records>li"),field=(row,name)=>row.locator("dt").filter({hasText:new RegExp("^"+name+"$")}).locator("xpath=following-sibling::dd[1]");
+  const timestamp=row=>field(row,"Timestamp"),review=row=>field(row,"Check date");
   await rows.nth(1).waitFor();
-  for(const row of [rows.first(),rows.nth(1)]){
+  for(const row of [rows.first(),rows.nth(1),rows.nth(2)]){
     await row.locator("summary").focus();await p.keyboard.press("Enter");
   }
-  const first=await timestamp(rows.first()).innerText(),second=await timestamp(rows.nth(1)).innerText();
+  const first=await review(rows.first()).innerText(),second=await timestamp(rows.nth(1)).innerText();
   assert.equal(first,expected.utc,JSON.stringify({first,second,expected}));
   assert.equal(second,expected.timed);
+  assert.equal(await review(rows.nth(2)).innerText(),"Unknown");
+  assert.equal(await timestamp(rows.nth(2)).count(),0);
+  assert.equal(await timestamp(rows.first()).count(),0);
+  assert.equal(await review(rows.nth(1)).count(),0);
   await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
   assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),{items:await p.evaluate(()=>fx.items)});
   await rows.first().getByRole("button",{name:/^Read article/}).click();
   const article=p.locator(".ap-article");await article.waitFor();
   await article.locator("summary").focus();await p.keyboard.press("Enter");
-  assert.equal(await timestamp(article).innerText(),expected.utc);
+  assert.equal(await review(article).innerText(),expected.utc);
   await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
   assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),await p.evaluate(()=>fx.detail));
   assert.deepEqual((await calls(p,"call")).map(c=>c.arguments),[{}, {ref:"starter:"+"a".repeat(24)}]);
   await check(p,"guide-review-date-"+width);
+});
+for(const width of [320,1180])for(const full of [false,true])test("Public guide missing review date without timestamp hint · "+(full?"article":"list")+" at "+width,async t=>{
+  const p=await mount(t,width,844);
+  const starter={key:"starter:"+"a".repeat(24),kind:"guide",title:"Starter instructions",
+    summary:"Read the original instructions.",byline:"Starter library",scope:"Public guide",timestamp:0,
+    source:"https://manual.example.invalid/starter",status:"reference",version:"unknown",checked:""};
+  const data=full?{...starter,body:starter.summary}:{items:[starter]};
+  // The actual native lookup omits the timestamp hint for all-unknown results.
+  await p.evaluate(()=>{fx.app.id="studio.knowledge";fx.app.name="Tools and Knowledge";});
+  await readReply(p,data);
+  const row=full?p.locator(".ap-article"):p.locator(".ap-records>li");
+  const toggle=row.getByLabel("Details · "+starter.title,{exact:true});
+  await toggle.focus();await toggle.press("Enter");
+  const review=row.locator("dt").filter({hasText:/^Check date$/});
+  await review.waitFor();
+  assert.equal(await review.evaluate(el=>el.nextElementSibling.innerText),"Unknown");
+  assert.equal(await row.locator("dt").filter({hasText:/^Timestamp$/}).count(),0);
+  assert.equal(await row.locator("a").count(),0);
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
+  assert.equal((await calls(p,"call")).length,1);
+});
+for(const width of [320,1180])test("Saved provider receipt keeps a zero timestamp as provider data at "+width,async t=>{
+  const p=await mount(t,width,844);
+  const data={key:"starter:"+"a".repeat(24),kind:"guide",title:"Provider report",
+    summary:"Provider-defined value.",body:"Provider-defined value.",scope:"Public guide",timestamp:0};
+  await p.evaluate(data=>{
+    Object.assign(fx.app,{id:"test/Reports",name:"Reports",native:false,provider:"Test"});
+    const request_id="c".repeat(32);
+    fx.receipts.set(request_id,{app:fx.app.id,revision:fx.app.revision,request_id,native:false,
+      present:false,effect:"read",tool:fx.read.name,updated:1800000000,state:"succeeded",
+      summary:data.title,data});
+    fx.open();
+  },data);
+  await click(p,"My results");
+  await p.locator(".ap-row").filter({hasText:"Provider report"}).click();
+  const article=p.locator(".ap-article");
+  await article.waitFor();
+  const timestamp=article.locator("dt").filter({hasText:/^Timestamp$/});
+  await timestamp.waitFor();
+  assert.equal(await timestamp.evaluate(el=>el.nextElementSibling.innerText),"0");
+  assert.equal(await article.locator("dt").filter({hasText:/^Check date$/}).count(),0);
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+for(const width of [320,1180])test("Saved provider receipt keeps field report source as provider data at "+width,async t=>{
+  const p=await mount(t,width,844);
+  const url="https://example.invalid/provider-source";
+  const data={key:"report:7",kind:"note",title:"Provider field report",
+    summary:"Provider-defined source.",body:"Provider-defined source.",scope:"Field report",source:url};
+  await p.evaluate(data=>{
+    Object.assign(fx.app,{id:"test/Reports",name:"Reports",native:false,provider:"Test"});
+    const request_id="d".repeat(32);
+    fx.receipts.set(request_id,{app:fx.app.id,revision:fx.app.revision,request_id,native:false,
+      present:false,effect:"read",tool:fx.read.name,updated:1800000000,state:"succeeded",
+      summary:data.title,data});
+    fx.open();
+  },data);
+  await click(p,"My results");
+  await p.locator(".ap-row").filter({hasText:data.title}).click();
+  const article=p.locator(".ap-article");
+  await article.waitFor();
+  await article.getByLabel("Details · "+data.title,{exact:true}).press("Enter");
+  const source=article.locator("dt").filter({hasText:/^Source$/});
+  await source.waitFor();
+  assert.equal(await source.evaluate(el=>el.nextElementSibling.innerText),url);
+  assert.equal(await article.locator("dt").filter({hasText:/^Topic$/}).count(),0);
+  assert.equal(await article.locator("a").count(),0);
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
+  assert.deepEqual(await calls(p,"call"),[]);
 });
 test("Titled results distinguish two entries with the same name before choosing",async t=>{
   const p=await publications(t,390,true);
@@ -1647,6 +1725,7 @@ for(const width of [320,1180])for(const full of [false,true])test("Native refere
     kind:"note",scope:"Field report",source:url,status:"reference",byline:"Studio"};
   const note={...report,title:"Shared note",scope:"Studio",key:"knowledge:2"};
   const data=full?{...report,body:report.summary}:{items:[report,note]};
+  await p.evaluate(()=>{fx.app.id="studio.knowledge";fx.app.name="Tools and Knowledge";});
   await readReply(p,data);
   const rows=full?p.locator(".ap-article"):p.locator(".ap-articles>li");
   const row=rows.nth(0),toggle=row.getByLabel("Details · "+report.title,{exact:true});

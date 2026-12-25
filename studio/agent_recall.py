@@ -448,11 +448,12 @@ def restore_page(db,agent,selector,pin):
         current=model_page(db,agent,dict(query="",cursor="",open=ids)) if ids else dict(items=[])
     else:
         current=page(db,selector["query"],limit=max(1,len(ids)),agent=agent,only=set(ids))
-    if [item["id"] for item in current["items"]]!=ids:
+    by_id={item["id"]:item for item in current["items"]}
+    if set(by_id)!=set(ids):
         raise ValueError("A selected local memory changed.")
-    result=dict(items=current["items"],truncated=pin["truncated"])
+    result=dict(items=[by_id[key] for key in ids],truncated=pin["truncated"])
     if pin["cursor"]:
-        _before(pin["binding"],pin["cursor"])
+        _before(pin["binding"],pin["cursor"],legacy=True)
         result["cursor"]=pin["cursor"]
     return result
 
@@ -485,16 +486,17 @@ def _history_binding(db, query, exclude):
     return agent_store.digest([identity,actor,list(seat) if seat else None,mail,query.strip(),exclude])
 
 
-def _cursor(binding,rank):
-    return "mem1_"+base64.urlsafe_b64encode(agent_store.encode([binding,list(rank)]).encode()).decode().rstrip("=")
+def _cursor(binding,rank,*,version=2):
+    return f"mem{version}_"+base64.urlsafe_b64encode(agent_store.encode([binding,list(rank)]).encode()).decode().rstrip("=")
 
 
-def _before(binding,cursor):
+def _before(binding,cursor,*,legacy=False):
     if not cursor:
         return None
     try:
-        if (type(cursor)is not str or not cursor.startswith("mem1_") or len(cursor)>900
-                or not re.fullmatch(r"mem1_[A-Za-z0-9_-]+",cursor)):
+        if (type(cursor)is not str or len(cursor)>900
+                or not re.fullmatch(r"mem[12]_[A-Za-z0-9_-]+",cursor)
+                or cursor.startswith("mem1_") and not legacy):
             raise ValueError
         raw=cursor[5:]
         saved,rank=json.loads(base64.b64decode(raw+"="*(-len(raw)%4),altchars=b"-_",validate=True))
@@ -502,7 +504,7 @@ def _before(binding,cursor):
                 or any(type(rank[i]) is not int or rank[i]<0 for i in (0,3))
                 or type(rank[1]) is not int or type(rank[2]) is not bool
                 or not all(type(rank[i]) is str and 0<len(rank[i])<=128 for i in (4,5))
-                or _cursor(binding,rank)!=cursor):
+                or _cursor(binding,rank,version=int(cursor[3]))!=cursor):
             raise ValueError
         return tuple(rank)
     except (ValueError,TypeError,KeyError,binascii.Error,UnicodeError):

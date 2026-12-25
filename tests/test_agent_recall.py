@@ -1,6 +1,7 @@
 """Private recall on real personal stores. No external models or services."""
 from importlib.util import find_spec
 from pathlib import Path
+import os
 import sqlite3
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
@@ -44,6 +45,30 @@ class Recall(TestCase):
         self.assertFalse(self.lookup("lanzamiento")["items"])
         self.assertEqual(self.lookup("minin"), {"items": [], "truncated": False})
         self.assertFalse(self.lookup("the")["items"])
+
+    def test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens(self):
+        import base64,json
+        a=self.agent
+        for i in range(8):
+            a.remember(f"Syscoin Core build check {i}")
+        selector=dict(query="Syscoin Core",cursor="",open=[])
+        with a.store() as db:
+            old,pin=agent_recall.capture_page(db,a,selector)
+            raw=old["cursor"][5:]
+            binding,rank=json.loads(base64.urlsafe_b64decode(raw+"="*(-len(raw)%4)))
+            # Earlier concept-token ranking counted this phrase as one.
+            rank[0]=1
+            legacy="mem1_"+base64.urlsafe_b64encode(agent_store.encode([binding,rank]).encode()).decode().rstrip("=")
+            with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
+                agent_recall.page(db,"Syscoin Core",agent=a,cursor=legacy,limit=6)
+            self.assertTrue(old["cursor"].startswith("mem2_"))
+            more=agent_recall.page(db,"Syscoin Core",agent=a,cursor=old["cursor"],limit=6)
+            self.assertEqual(len(more["items"]),2)
+            self.assertEqual(agent_recall.restore_page(db,a,selector,dict(pin,cursor=legacy)),dict(old,cursor=legacy))
+        with a.store(write=True) as db:
+            db.execute("DELETE FROM memories WHERE id=?",(pin["rows"][0][0],))
+        with a.store() as db,self.assertRaises(ValueError):
+            agent_recall.restore_page(db,a,selector,dict(pin,cursor=legacy))
 
     def test_old_relevant_evidence_then_newer_correction_same_second(self):
         a = self.agent
@@ -260,3 +285,13 @@ class Recall(TestCase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL.")
+class PostgresRecallUpgrade(TestCase):
+    def setUp(self):
+        from studio import agent_cloud
+        from tests.pg_fixture import pg_pool
+        self.agent=Agent.create(agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32)).slot("worker"),"Dan")
+
+    test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens=Recall.test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens

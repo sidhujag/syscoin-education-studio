@@ -456,15 +456,27 @@ def perspectives_current(db, scope, keys):
     return all(k in active and not active[k]["revised"] for k in keys)
 
 
+def _opaque_source_tags(draft, indexed, origins):
+    # An old source-only pointer deliberately retained no source prose. Its
+    # opaque tags are navigation hints, not proof of a word in the source.
+    # Never carry a previous unverified vocabulary into ordinary learned text.
+    # Actual recall must still reopen its exact authorized source.
+    pointer = (not (draft["insight"] or draft["summary"]) or origins.get("apps"))
+    backed = any(origins.get(k) for k in ("events","work","notes","observations","local_records"))
+    return [tag for tag in indexed if tag.startswith("#") or
+            pointer and backed and re.fullmatch(r"[0-9a-f]{16}",tag)]
+
+
 def _literal_tags(db, row, indexed):
     # Rebuild the disposable vocabulary, never the actual lesson or source links.
     # Explicit structured references retain their original identity hashes.
     tags = _terms(" ".join(row[k] for k in ("topic","insight","summary")))
-    work = json.loads(row["origins"]).get("work",[])
+    origins=json.loads(row["origins"])
+    work = origins.get("work",[])
     if row["scope"]=="personal" and work and (prior:=_work(db,work[0])):
         tags.update(_terms(_subject(prior[0])) | _labels(prior[1][:1000]))
-    refs = sorted(t for t in indexed if t.startswith("#"))
-    return refs[:64] + sorted(tags-set(refs))[:max(0,64-len(refs))]
+    hints = _opaque_source_tags(row,indexed,origins)
+    return list(dict.fromkeys([*hints,*sorted(tags)]))[:64]
 
 
 def _refresh_terms(db):
@@ -1480,7 +1492,10 @@ def _remember(db, key, scope, draft, now):
     if same:
         db.execute("UPDATE agent_insights SET last_used=max(last_used,?) WHERE id=?", (now,same[0]))
         return
-    terms = draft.get("terms") if draft.get("literal_terms") else None
+    terms = draft.get("terms") or []
+    if not draft.get("literal_terms"):
+        hints=_opaque_source_tags(draft,terms,draft["origins"])
+        terms=list(dict.fromkeys([*hints,*sorted(_terms(topic+" "+body))[:36]]))[:64]
     terms = terms or sorted(_terms(topic + " " + body))[:36]
     work = draft["origins"].get("work", [])
     if scope == "personal" and work and (prior := _work(db, work[0])):

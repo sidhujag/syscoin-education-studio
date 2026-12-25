@@ -1,4 +1,4 @@
-import { $, node, button } from "./ui.js";
+import { $, node, button, elementPlacement, watchReaderScroll } from "./ui.js";
 
 const checks={observe:"Observe results",equal_output:"Match outputs",target:"Numeric target",
   meet_target:"Meet benchmark",miss_target:"Miss benchmark"};
@@ -147,14 +147,13 @@ function evidenceEditor(fields,item,amend,benchmarks,registry){
   // the compute controls. Discard the message with the old draft.
   fields.addEventListener("input",()=>{warning.hidden=true;});
   group.append(warning);fields.append(group);
-  function explain(message,field){
+  function explain(message,field,reveal=true){
     warning.textContent=message;warning.hidden=false;
     const minimum=!count.disabled&&field==="minimum_executions";
     const control=field==="criterion"&&amend?fields.elements.namedItem(field):
       field==="benchmark_minimums"&&minima.length?minima[0][1]:minimum?count:check;
     control.after(warning);
-    control.focus();
-    control.parentElement.scrollIntoView({block:"nearest"});
+    if(reveal){control.focus();control.parentElement.scrollIntoView({block:"nearest"});}
     return false;
   }
   return {group,explain,apply(body){
@@ -209,11 +208,30 @@ function runPreview({api,form,fields,evidence,item,decision,registry,current,cha
     }
     Object.assign(draft,{member_id:item.author,scope_id:item.scope_id,scope_revision:item.scope_revision});
     if(!evidence.apply(draft))return;
-    const job=request=new AbortController();
+    const job=request=new AbortController(),owner=document.activeElement,pane=fields.closest(".review-body");
+    let follow=owner!==check||elementPlacement(check)?.full,reveal=false;
     // Keep keyboard focus on the control. The request guard also covers
     // repeated Enter/Space events until this check ends or the draft changes.
     check.setAttribute("aria-disabled","true");
     check.textContent="Checking…";
+    const layout=()=>[innerWidth,innerHeight,pane.clientWidth,pane.clientHeight].join(":");
+    const limit=()=>Math.max(0,pane.scrollHeight-pane.clientHeight);
+    let scroll=pane.scrollTop,size=layout(),end=limit();
+    const guard=new AbortController(),options={passive:true,signal:guard.signal};
+    document.addEventListener("focusin",()=>{follow=false;},options);
+    const reader=watchReaderScroll({events:form,scrollEvents:pane,
+      focused:()=>follow&&document.activeElement===owner?owner:null,position:()=>pane.scrollTop,limit});
+    const remember=()=>{
+      const y=pane.scrollTop,next=layout(),max=limit();
+      const boundary=next!==size&&Math.abs(y-max)<=1&&(scroll>max||Math.abs(scroll-end)<=1);
+      follow=follow&&(y===scroll||boundary)&&!reader.snapshot();
+      scroll=y;size=next;end=max;
+    };
+    window.addEventListener("resize",()=>{if(layout()!==size)remember();},options);
+    pane.addEventListener("scroll",()=>{if(layout()===size&&pane.scrollTop!==scroll)remember();},options);
+    const stop=()=>{guard.abort();reader.close();};
+    job.signal.addEventListener("abort",stop,{once:true});
+    const canReveal=()=>{remember();return follow&&document.activeElement===owner;};
     try{
       const reading=await api("research-preview",draft,"",false,job.signal);
       if(request!==job||!current())return;
@@ -223,10 +241,12 @@ function runPreview({api,form,fields,evidence,item,decision,registry,current,cha
             !Number.isInteger(rule?.minimum_executions)||rule.minimum_executions<1))||
          (rule===null&&Object.keys(split).length)||
          Object.values(split).some(n=>!Number.isInteger(n)||n<1))throw Error();
+      reveal=canReveal();
       researchEvidence(result,reading,registry);
     }catch(error){
       if(request!==job||!current())return;
-      if(error.code==="trial_rule")return evidence.explain(error.message,error.field);
+      reveal=canReveal();
+      if(error.code==="trial_rule")return evidence.explain(error.message,error.field,reveal);
       if(error.status===409&&item){
         stale=true;
         changed();
@@ -236,6 +256,7 @@ function runPreview({api,form,fields,evidence,item,decision,registry,current,cha
         error.status===409?"The assignment changed. Close this form and review the latest version on the board.":
         "Couldn’t check the required runs. Your draft hasn’t been saved.";
     }finally{
+      stop();
       if(request===job){
         request=null;
         check.removeAttribute("aria-disabled");
@@ -243,7 +264,18 @@ function runPreview({api,form,fields,evidence,item,decision,registry,current,cha
       }
     }
     result.hidden=false;
-    result.scrollIntoView({block:"nearest"});
+    if(reveal){
+      result.scrollIntoView({block:"nearest",behavior:"instant"});
+      // If both fit after a compact resize, retain the visible keyboard
+      // launcher as well as its requested result. Prefer the result when
+      // the complete pair needs more than the available reading pane.
+      const place=owner===check&&document.activeElement===check?elementPlacement(check):null;
+      if(place&&place.rect.top<place.clip.top){
+        const delta=Math.floor(place.rect.top-place.clip.top);
+        if(result.getBoundingClientRect().bottom-delta<=place.clip.bottom)
+          pane.scrollBy({top:delta,behavior:"instant"});
+      }
+    }
   });
   let request,stale=false;
   function clear(){

@@ -25683,7 +25683,7 @@ for(const width of [320,1180])test("Team profile · duplicate direct reports rem
  await p.click("#profile-toggle");const reports=p.locator("#reports button");await reports.first().waitFor();assert.equal(await reports.count(),2);
  const names=await reports.allTextContents();assert.notEqual(names[0],names[1],JSON.stringify(names));
  await reports.filter({hasText:"dev-2"}).click();await p.waitForSelector("#messages:has-text('Hello from dev-2')");
- assert.match(await p.locator("#sector").innerText(),/dev-2/);assert.deepEqual(posts,[]);
+ assert.equal(await p.locator("#chat-member-key").innerText(),"dev-2");assert.match(await p.locator("#sector").innerText(),/Researcher · Engineering/);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const sameRole of [false,true])test("Chats header · current same-name identity survives hidden rail and exact draft switch at "+width+" sameRole="+sameRole,async t=>{

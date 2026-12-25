@@ -1179,8 +1179,15 @@ def export_state(db, actor):
     tables = _PORTABLE + (agent_outcomes.TABLES if agent_outcomes.installed(db) else ())
     if agent_outcomes.has_awards(db):
         tables += (agent_outcomes.AWARDS,)
-    return {table: [{k: row[k] for k in row.keys() if k != "id"} for row in db.execute(
-            f"SELECT * FROM {table} WHERE actor=? ORDER BY rowid", (actor,))] for table in tables}
+    data = {}
+    for table in tables:
+        rows = db.execute(f"SELECT * FROM {table} WHERE actor=? ORDER BY rowid", (actor,))
+        columns = tuple(c[0] for c in rows.description)
+        data[table] = [dict(zip(columns, row)) for row in rows]
+        if "id" in columns:
+            for row in data[table]:
+                del row["id"]
+    return data
 
 
 def restore_state(db, actor, data):

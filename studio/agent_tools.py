@@ -782,10 +782,10 @@ def discover(db, actor, query="", *, shared_only=False, now=None, reader_metadat
                          WHERE v.tool=t.id AND v.version IN (
                              t.shared,CASE WHEN t.author=? AND NOT ? THEN t.personal END)
                          ORDER BY v.created DESC,v.version DESC,t.id""", (actor, shared_only))
-    return _discover_rows(db, actor, rows, terms, shared_only, now)
+    return _discover_rows(db, actor, rows, terms, shared_only, now, reader_metadata=reader_metadata)
 
 
-def _discover_rows(db, actor, rows, terms, shared_only, now):
+def _discover_rows(db, actor, rows, terms, shared_only, now, *, reader_metadata=True):
     """Apply the same version, availability and card checks to selected rows."""
     matches = []
     for item in rows:

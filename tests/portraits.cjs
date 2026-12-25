@@ -273,3 +273,85 @@ for(const width of [320,1180])for(const mode of ["removed","managed","same","mov
   assert.equal(await p.locator(".portrait-picker").count(),0);
   assert.ok(await fits(p));
 });
+
+
+for(const width of [320,1180])for(const role of ["owner","participant"])for(const mode of ["success","before","after","conflict","newer"])test("Portraits · held self save retains modal status and current action "+role+" "+mode+" at "+width,async t=>{
+  const {p,state,writes,reads,owner,guest}=await fixture(t,{role,width,height:mode==="newer"&&width===1180?300:340});
+  const held=Promise.withResolvers(),checking=Promise.withResolvers(),readStarted=Promise.withResolvers();
+  t.after(()=>{held.resolve();checking.resolve();});
+  if(role==="owner"){
+    await p.click("#prefs");await p.click("#portraits summary");
+  }else{
+    await p.waitForSelector('.ph-main [data-message="2"]');
+    await p.fill(".ph-main textarea","My open draft");
+    if(width<500)await p.click(".ph-main button.ph-mobile");
+  }
+  const launcher=role==="owner"?p.locator("#portraits button"):p.locator(".portrait-self");
+  await launcher.click();
+  if(["after","conflict","newer"].includes(mode))await p.evaluate(()=>{
+    const elements=[...document.querySelectorAll(".portrait-picker h2,.portrait-picker small,.portrait-picker button,.portrait-picker label")];
+    const sizes=elements.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    elements.forEach((el,i)=>el.style.fontSize=(sizes[i]*2)+"px");
+  });
+  const modal=p.locator(".portrait-picker"),note=modal.locator(".portrait-note"),cancel=modal.getByRole("button",{name:"Cancel",exact:true});
+  assert.ok(await radio(p,"").evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("ArrowRight");
+  assert.ok(await radio(p,"p01").isChecked());
+  await p.keyboard.press("Tab");await p.keyboard.press("Tab");
+  assert.ok(await commit(p).evaluate(el=>el===document.activeElement));
+  const priorReads=reads.length;
+  state.failure=mode==="success"?null:mode==="newer"?"before":mode;state.wait=held.promise;
+  if(width===320&&mode==="success")await commit(p).tap();else await p.keyboard.press("Enter");
+  await note.filter({hasText:"Saving"}).waitFor();
+  const active=()=>p.evaluate(()=>document.activeElement===document.querySelector(".portrait-note"));
+  const statusBounds=()=>note.evaluate(el=>{const r=el.getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();return {top:r.top,bottom:r.bottom,clipTop:Math.max(0,d.top),clipBottom:Math.min(innerHeight,d.bottom)};});
+  const pending=await statusBounds();
+  assert.ok(await active(),"The current modal status owns disabled Save focus");
+  assert.ok(pending.top>=pending.clipTop&&pending.bottom<=pending.clipBottom,JSON.stringify(pending));
+  assert.equal(await note.getAttribute("tabindex"),"0");
+  assert.ok(await commit(p).isDisabled()&&await cancel.isDisabled());
+  assert.ok(await modal.locator(".portrait-options").evaluate(el=>el.inert));
+  await p.keyboard.press("Escape");await p.keyboard.press("Enter");assert.ok(await modal.isVisible());
+  const tabTrace=[];
+  for(let i=0;i<6;i++){
+    await p.keyboard.press("Tab");
+    tabTrace.push(await p.evaluate(()=>[document.activeElement.tagName,document.activeElement.className]));
+    if(await active())break;
+  }
+  assert.ok(await active(),JSON.stringify(tabTrace));
+  if(mode==="newer"){
+    // At enlarged text the native scrollable dialog is also a Tab stop.
+    // A reader who moves there while waiting owns that later focus.
+    for(let i=0;i<4&&!await modal.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
+    assert.ok(await modal.evaluate(el=>el===document.activeElement&&el.scrollHeight>el.clientHeight));
+    await p.keyboard.press("Home");
+    await p.waitForFunction(()=>document.querySelector(".portrait-picker").scrollTop===0);
+  }
+  assert.deepEqual(writes,[{member_id:role==="owner"?owner.id:guest.id,portrait:"p01",previous:""}]);
+  if(mode!=="success"&&role==="owner"){
+    state.snapshot_wait=checking.promise;state.snapshot_started=readStarted.resolve;
+  }
+  held.resolve();
+  if(mode!=="success"&&role==="owner"){
+    await note.filter({hasText:"Checking saved portrait"}).waitFor();await readStarted.promise;
+    assert.ok(mode==="newer"?await modal.evaluate(el=>el===document.activeElement):await active());assert.ok(await commit(p).isDisabled()&&await cancel.isDisabled());
+    checking.resolve();
+  }
+  if(mode==="success"||mode==="after"){
+    await modal.waitFor({state:"detached"});
+    assert.ok(await launcher.evaluate(el=>el===document.activeElement));
+    assert.equal(await (role==="owner"?p.locator("#portraits [data-portrait]"):p.locator(".portrait-self [data-portrait]")).getAttribute("data-portrait"),"p01");
+  }else{
+    await note.filter({hasText:["before","newer"].includes(mode)?"unconfirmed":"changed"}).waitFor();
+    assert.equal(await note.getAttribute("tabindex"),null);
+    if(mode==="newer")assert.ok(await modal.evaluate(el=>el===document.activeElement&&el.scrollTop===0));
+    else assert.ok(await (mode==="before"?commit(p):modal.getByRole("button",{name:"Close",exact:true})).evaluate(el=>el===document.activeElement));
+    assert.ok(await radio(p,"p01").isChecked());
+    assert.equal(await commit(p).isDisabled(),mode==="conflict");
+    await p.keyboard.press("Escape");await modal.waitFor({state:"detached"});
+    assert.ok(await launcher.evaluate(el=>el===document.activeElement));
+  }
+  if(role==="participant")assert.equal(await p.inputValue(".ph-main textarea"),"My open draft");
+  assert.equal(writes.length,1);
+  assert.ok(reads.slice(priorReads).every(op=>role==="owner"?["session","snapshot","settings"].includes(op):["channel-list","channel-read","session"].includes(op)));
+});

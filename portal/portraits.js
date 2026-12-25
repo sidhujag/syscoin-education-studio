@@ -97,8 +97,12 @@ export function portraitPicker({api,refresh,person,members}){
         note.textContent="Portrait changed. Close and reopen to review.";
         cancel.textContent="Close";cancel.focus();return;
       }
-      pending=save.disabled=cancel.disabled=options.inert=true;
       note.textContent="Saving…";
+      // Pending leaves no enabled control. Keep the current modal status
+      // reachable until the receipt or read-back restores the next action.
+      note.tabIndex=0;
+      if(document.activeElement===save)note.focus({preventScroll:true});
+      pending=save.disabled=cancel.disabled=options.inert=true;
       let status;
       try{
         const receipt=await api("portrait",{member_id:id,portrait:chosen,previous});
@@ -112,14 +116,16 @@ export function portraitPicker({api,refresh,person,members}){
       if(active!==modal)return;
       const now=person(id)?.portrait;
       if(now===chosen){close();return;}
+      const restoreFocus=[note,document.body].includes(document.activeElement);
+      note.removeAttribute("tabindex");
       cancel.disabled=pending=false;
       if(status===409||now!==previous||[401,403,404].includes(status)){
         note.textContent="The profile changed. Close and reopen to review.";
-        cancel.textContent="Close";cancel.focus();
+        cancel.textContent="Close";if(restoreFocus)cancel.focus();
       }else{
         options.inert=save.disabled=false;
         note.textContent="Save unconfirmed. Review your choice and try again.";
-        save.focus();
+        if(restoreFocus)save.focus();
       }
     }
   }

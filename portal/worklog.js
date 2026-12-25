@@ -265,9 +265,18 @@ function browser({root,api,name,openChat,current,changed}){
     paginator(box,"links",links.before);
     if(data.commitments?.length){
       box.append(node("h4","","Participation"));
+      // This packet already defines the authorized names and current
+      // participation judgment. Never resolve a missing reviewer or
+      // handoff sender through the wider roster (or expose an opaque ID).
+      const known=id=>typeof id==="string"&&names&&Object.hasOwn(names,id)&&typeof names[id]==="string"&&names[id];
       for(const c of data.commitments){
         const by=node("div","task-byline");
-        by.append(node("span","",display(names,c.member)),node("span","",label(c.state)));
+        const reviewer=["approved","changes"].includes(c.state)&&known(c.reviewer);
+        const sender=c.state==="offered"&&known(c.from_member);
+        const context=reviewer?" · Reviewed by "+reviewer:sender?" · Handoff from "+sender:"";
+        by.append(node("span","",display(names,c.member)),node("span","",label(c.state)+context));
+        if(Number.isSafeInteger(c.at)&&c.at>0&&Number.isFinite(new Date(c.at*1000).getTime()))
+          by.append(time(c.at,now));
         box.append(by);
       }
     }

@@ -96,6 +96,43 @@ class Apps(TestCase):
         self.assertEqual(self.api(dict(action="results", **owner))["items"], [result])
         self.assertEqual(self.api(dict(action="catalog",filter="pinned"))["items"], [])
 
+    def test_signed_updates_multiple_follow_floors_and_current_grants(self):
+        other=dict(self.entry,id="other",name="Other finder",access=dict(self.entry["access"]))
+        self.install(other)
+        owner={a["id"]:dict(app=a["id"],revision=a["revision"]) for a in self.api(dict(action="catalog"))["items"]}
+        agent={a["id"]:a for a in self.client.catalog()["items"]}
+        for name in owner:
+            self.api(dict(action="preferences",enabled=True,**owner[name]))
+            self.client.preferences(agent[name],enabled=True)
+            self.api(dict(CALL,**owner[name],request_id=REQ+name))
+        def share(name,request):
+            fields=dict(source=REQ+name,destination=self.dest,**owner[name])
+            preview=self.api(dict(action="preview",**fields))
+            return self.api(dict(action="share",mode="live",request_id=REQ+request,
+                                 stamp=preview["stamp"],**fields))["item"]
+        self.client.preferences(agent["resources"],subscribed=True)
+        old=share("other","old")
+        a=share("resources","first")
+        self.client.preferences(agent["other"],subscribed=True)
+        b=share("other","second")
+        c=share("resources","third")
+        page=self.client.updates(after=0)
+        self.assertEqual([x["event"] for x in page["items"]],[a["event"],b["event"],c["event"]])
+        self.assertNotIn(old["event"],[x["event"] for x in page["items"]])
+        self.client.ack(page)
+        self.client.preferences(agent["other"],subscribed=False)
+        share("other","gap")
+        self.client.preferences(agent["other"],subscribed=True)
+        self.assertFalse(self.client.updates()["items"])
+        d=share("other","fourth")
+        self.assertEqual([x["event"] for x in self.client.updates()["items"]],[d["event"]])
+        other["access"][self.key]=dict(invoke=[],present=[],subscribe=False,revision="revoked")
+        self.install(other)
+        # The old follow and receipt do not grant access after a change.
+        self.assertFalse(self.client.updates()["items"])
+        self.assertEqual([x["event"] for x in self.client.updates(after=0)["items"]],[a["event"],c["event"]])
+        self.assertEqual(len(self.calls),2)
+
     def test_private_results_search_folds_unicode_before_paging(self):
         owner = self.open()
         app, = self.client.catalog()["items"]
@@ -420,6 +457,62 @@ class Apps(TestCase):
                           enabled=True, from_event=card["event"]+1)
         self.assertTrue(self.client.preferences(app, enabled=True, from_event=card["event"])["enabled"])
         self.assertEqual(len(self.calls), 1)
+
+    def test_channel_list_reuses_one_app_policy_and_current_room_grants(self):
+        from studio import org_app_chat
+        target = self.open()
+        self.api(dict(CALL, **target))
+        rooms = [self.room.room]
+        for i in range(8):
+            group = self.room.create(f"Room {i+2}")
+            self.assertEqual(self.room.add(group, 1), self.room.actor)
+            rooms.append(group)
+        uninvited = self.room.create("Unrelated room")
+        counts = []
+
+        def stamps():
+            policy = org_apps.Directory.policy
+            with patch.object(org_apps.Directory, "policy", autospec=True, side_effect=policy) as calls:
+                page = cloud_people.route(self.service, self.guest, "channel-list", {}, "")
+                counts.append(calls.call_count)
+            current = {c["id"]: c["app_revision"] for c in page["channels"]}
+            with store.database(self.p.path) as db:
+                hub = self.service.apps.read()
+                self.assertEqual(current, {room:org_app_chat.stamp(db, self.p.now, hub, self.room.actor, room)
+                                           for room in current})
+            self.assertNotIn(uninvited, current)
+            return current
+
+        def publish(group):
+            share = dict(source=REQ, destination=dict(thread=f"group:{group}", root=0), **target)
+            review = self.api(dict(action="preview", **share))
+            return self.api(dict(action="share", mode="snapshot", request_id=review["post_id"],
+                                 stamp=review["stamp"], **share))["item"]
+
+        empty = stamps()
+        self.assertEqual(set(empty), set(rooms))
+        self.assertEqual(len(set(empty.values())), 1)
+        for room in (rooms[0], rooms[2], uninvited):
+            publish(room)
+        mixed = stamps()
+        self.assertNotEqual(mixed[rooms[0]], empty[rooms[0]])
+        self.assertNotEqual(mixed[rooms[0]], mixed[rooms[2]])
+        self.assertEqual(mixed[rooms[1]], empty[rooms[1]])
+        self.room.change(rooms[0], 2, action="remove", id=self.room.actor)
+        self.assertNotIn(rooms[0], stamps())
+        self.assertEqual(self.room.add(rooms[0], 3), self.room.actor)
+        self.assertEqual(stamps()[rooms[0]], empty[rooms[0]])
+        publish(rooms[0])
+        restored = stamps()
+        self.assertNotEqual(restored[rooms[0]], mixed[rooms[0]])
+        self.entry["access"]["owner"] = dict(GRANT, present=[])
+        self.install()
+        self.assertEqual(len(set(stamps().values())), 1)
+        self.entry["access"]["owner"] = GRANT
+        self.install()
+        self.assertEqual(stamps(), restored)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(counts, [1]*len(counts))
 
     def test_inline_live_card_and_backfill_only_from_subscription(self):
         target = self.open()

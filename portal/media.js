@@ -188,21 +188,39 @@ function evidence(rows,name){
   const descriptions={pending:"Waiting for a reply",expired:"Permission expired",processing:"Reading",
     audio_sent:"Audio sent inline · no timeline receipt",unconfirmed:"Analysis unconfirmed",
     unavailable:"Original unavailable",unknown:"Coverage unknown",sampled:"Samples returned"};
+  const validTime=n=>typeof n==="number"&&Number.isFinite(n)&&n>=0;
   const stamp=n=>Number(n.toFixed(3))+"s";
   for(const row of rows){
     const lines=[name(row.actor)+" · "+(descriptions[row.state]||"Unknown")];
     if(row.state==="unavailable"&&row.reason)lines.push(row.reason);
-    if(row.duration!=null)lines.push(stamp(row.duration)+(row.has_audio?" · audio track":" · no audio track"));
-    for(const sample of row.samples||[]){
-      const pics=sample.frames.map(stamp);
-      if(pics.length<sample.count)pics.push("+"+(sample.count-pics.length));
-      lines.push(pics.length?"Frames at "+pics.join(", "):"No observed frames");
-      if(row.has_audio!==false||sample.audio_start!=null)
-        lines.push(sample.audio_start==null?"No audio confirmed":"Audio starts at "+stamp(sample.audio_start));
+    // A retained receipt can omit or contain unreadable timing fields. Do
+    // not let them hide the conversation or invent observations/deletion.
+    let incomplete=false;
+    if(row.duration!=null){
+      if(validTime(row.duration))lines.push(stamp(row.duration)+(row.has_audio===true?" · audio track":
+        row.has_audio===false?" · no audio track":" · audio track unknown"));
+      else incomplete=true;
     }
+    const samples=Array.isArray(row.samples)?row.samples:[];
+    if(row.samples!=null&&!Array.isArray(row.samples))incomplete=true;
+    for(const sample of samples){
+      if(!sample||typeof sample!=="object"){incomplete=true;continue;}
+      if(Array.isArray(sample.frames)&&sample.frames.every(validTime)){
+        const pics=sample.frames.map(stamp);
+        if(sample.count!=null&&(!Number.isSafeInteger(sample.count)||sample.count<pics.length))incomplete=true;
+        else if(pics.length<sample.count)pics.push("+"+(sample.count-pics.length));
+        lines.push(pics.length?"Frames at "+pics.join(", "):"No observed frames");
+      }else incomplete=true;
+      if(row.has_audio!==false||sample.audio_start!=null){
+        if(sample.audio_start==null)lines.push("No audio confirmed");
+        else if(validTime(sample.audio_start))lines.push("Audio starts at "+stamp(sample.audio_start));
+        else incomplete=true;
+      }
+    }
+    if(incomplete)lines.push("Recorded timing details unavailable.");
     if(row.gaps)lines.push("Some requested coverage could not be verified.");
-    if(row.cleanup)lines.push(row.cleanup==="removed"?"Temporary file deleted":
-      "Deletion unconfirmed · 1-hour file expiry requested");
+    if(row.cleanup)lines.push(row.cleanup==="removed"?"Temporary file deleted":row.cleanup==="expiry_requested"?
+      "Deletion unconfirmed · 1-hour file expiry requested":"Deletion status unknown");
     detail.append(node("p","",lines.join("\n")));
   }
   return detail;

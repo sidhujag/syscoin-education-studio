@@ -15173,3 +15173,22 @@ for(const activation of ["tap","keyboard"])test("Chat launcher · mobile "+activ
   await p.waitForSelector("#show-chats:focus");
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Historical recording receipt · invalid timing remains readable without media reads at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Lesson",preview:"Notes",created_at:now}],retired:[]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","dev-1"]},
+    items:[{id:9,body:"Recorded lesson metadata.",member_id:"owner",created_at:now,
+      media:[{id:"clip",mime:"audio/wav",size:100,analysis:[
+        {actor:"eng",state:"sampled",duration:"unknown",samples:[{frames:null,count:1,audio_start:"missing"},{frames:[.125,.25],count:2,audio_start:"missing"}],cleanup:"unknown"},
+        {actor:"dev-1",state:"audio_sent"}]}]}]});
+  await open("/#activity");await p.click("#conversations button");
+  const analysis=p.locator(".analysis");await analysis.waitFor();await analysis.locator("summary").click();
+  const copy=await analysis.innerText();assert.match(copy,/Sam.*Samples returned/);assert.match(copy,/Recorded timing details unavailable/);assert.match(copy,/Frames at 0.125s, 0.25s/);
+  assert.match(copy,/Deletion status unknown/);assert.match(copy,/Alex Reed.*Audio sent inline/);
+  assert.doesNotMatch(copy,/NaN|missing s|Deletion unconfirmed · 1-hour file expiry requested/);
+  assert.ok(await p.getByText("Recorded lesson metadata.",{exact:true}).isVisible());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});

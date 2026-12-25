@@ -203,6 +203,84 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Will stop", str(self.live.history))
         self.assertEqual((await self.session.mic.get())[1],dict(sample_rate=24000,num_channels=1))
 
+    async def test_provider_interruption_stops_active_model_before_separate_signal(self):
+        import anam
+        from unittest.mock import AsyncMock
+        await self.start()
+        previous=None
+        for i,complete in enumerate((False,True)):
+            with self.subTest(complete=complete):
+                release=asyncio.Event()
+                sends=[]
+                class Signals:
+                    def register_talk_stream(self,key,talk):
+                        self.talk=talk
+                    async def send_talk_stream_input(self,**kw):
+                        if kw["admitted"]():
+                            sends.append(kw["content"])
+                signal=Signals()
+                def open_talk(correlation_id):
+                    stream=anam.TalkMessageStream(correlation_id,signal,self.session.client)
+                    self.session.speech.append(stream)
+                    return stream
+                class Response:
+                    async def __aenter__(self):return self
+                    async def __aexit__(self,*args):return None
+                    async def __aiter__(self):
+                        yield NS(type="response.output_text.delta",delta="Larch initial ")
+                        await release.wait()
+                        yield NS(type="response.output_text.delta",delta="unheard tail")
+                invoke=AsyncMock(return_value=Response())
+                with patch.object(self.session,"create_talk_stream",side_effect=open_talk),patch.object(
+                        self.live.client.responses,"create",new=invoke):
+                    await self.hear(key=f"interruption-{i}")
+                    await until(lambda:sends==["Larch initial "])
+                    talk=self.session.speech[-1]
+                    self.assertTrue(talk.is_active)
+                    if previous:
+                        await self.session.data("speechText",message_id="stale-interrupt",role="persona",
+                            content="Larch initial ",content_index=0,end_of_speech=True,
+                            interrupted=True,utterance_id=previous)
+                        self.assertIs(self.live.stream,talk)
+                        self.assertFalse(self.live.reply.done())
+                        # The older engine's identical delayed echo is genuine
+                        # provider text, but cannot cancel this newer speech.
+                        await self.session.data("speechText",message_id="stale-legacy",role="persona",
+                            content="Larch initial ",content_index=0,end_of_speech=True,
+                            interrupted=True)
+                        self.assertIs(self.live.stream,talk)
+                        self.assertEqual(self.live.playback,talk.correlation_id)
+                        self.assertFalse(self.live.reply.done())
+                        await self.wait_for(agent_call_memory.INPUT_COMPLETE)
+                        legacy=await self.live.recv()
+                        self.assertEqual((legacy.type,legacy.start_ms,legacy.end_ms),
+                                         (agent_call_memory.OUTPUT_INTERRUPTED,0,0))
+                        self.assertEqual(sends,["Larch initial "])
+                    previous=talk.correlation_id
+                    # A complete-only exact provider utterance and a correlated
+                    # streaming fragment are both authenticated interruptions.
+                    if complete:
+                        await self.session.client._emit(anam.AnamEvent.MESSAGE_RECEIVED,
+                            anam.Message(f"persona::output-{i}",anam.MessageRole.ASSISTANT,
+                                         "Larch initial ",interrupted=True,
+                                         utterances=[anam.MessageUtterance(talk.correlation_id,"Larch initial ")]))
+                    else:
+                        await self.session.data("speechText",message_id=f"output-{i}",role="persona",
+                            content="Larch initial ",content_index=0,end_of_speech=False,
+                            interrupted=True,utterance_id=talk.correlation_id)
+                        await self.wait_for(agent_call_memory.INPUT_COMPLETE)
+                    observed=await self.live.recv()
+                    self.assertEqual((observed.type,observed.delta),
+                                     (agent_call_memory.OUTPUT_INTERRUPTED,"Larch initial"))
+                    release.set()
+                    await until(lambda:self.live.reply.done())
+                    self.assertTrue(self.live.reply.cancelled())
+                    self.assertEqual(sends,["Larch initial "])
+                    await self.session.client._handle_talk_stream_interrupted(talk.correlation_id)
+                    self.assertEqual(sends,["Larch initial "])
+                    self.assertNotIn("Larch initial",str(self.live.history))
+                    invoke.assert_awaited_once()
+
     async def test_camera_start_and_stop_use_approved_call_result(self):
         await self.start()
         self.replies.extend([[tool()], ["Hello."], [tool("t1",False)],["Off."]])

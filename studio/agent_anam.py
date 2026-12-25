@@ -224,7 +224,7 @@ class Conversation:
                 output=agent_call_memory.OUTPUT_PARTIAL
             final=_caption(output,key,value,start,end)
         self.turn += 1
-        if self.reply and not self.reply.done():
+        if self.reply and not self.reply.done() and self.reply is not asyncio.current_task():
             self.reply.cancel()
         self.stream = self.playback = self.image = None
         self.said = self.caption = None
@@ -338,8 +338,10 @@ class Conversation:
             self.output_partial=(key,spoken)
         if event.interrupted:
             self.seen.add(key)
-            self.stream=self.playback=self.said=self.caption=self.output_partial=None
-            self.output_chunks.clear()
+            # The provider transcript may report interruption before the
+            # separate stream signal. Stop this exact turn now; merely
+            # clearing playback would let an active model send another chunk.
+            self._cancel()
         if spoken:
             kind=agent_call_memory.OUTPUT_INTERRUPTED if event.interrupted else agent_call_memory.OUTPUT_PARTIAL
             await self._enqueue(_caption(kind,key,spoken,start,end))
@@ -409,8 +411,14 @@ class Conversation:
                         return
             start,end=self.said or (0,0)
             if msg.interrupted:
-                self.stream = self.playback = self.said = self.caption = self.output_partial = None
-                self.output_chunks.clear()
+                if chunks or msg.utterances:
+                    self._cancel()
+                else:
+                    # An older renderer can emit a delayed identical echo
+                    # without an utterance ID. Its text is unconfirmed, but
+                    # neither this turn's timing nor cancellation follows
+                    # from that match. Keep the exact playback signal live.
+                    start=end=0
                 await self._enqueue(_caption(agent_call_memory.OUTPUT_INTERRUPTED,msg.id,value,start,end))
                 return
             self.output_partial=None

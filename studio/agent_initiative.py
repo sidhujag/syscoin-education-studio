@@ -1010,6 +1010,17 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         outcome=agent_assignment.advance(agent,client,cfg,run,current=ready,ready=ready,
                                             source_current=source_current)
         if outcome["state"]!="done":
+            if outcome["state"] in ("ready","interrupted"):
+                # Stop or retirement can commit after a checkpoint but before
+                # its worker releases the lease. Recheck the exact run now,
+                # without fencing a still-active worker or changing receipts.
+                with agent.store(write=True) as db:
+                    active=db.execute("SELECT state,run FROM peer_initiative WHERE operation=?",(operation,)).fetchone()
+                    if active and (active["state"]!="active" or active["run"]!=encode(run)):
+                        reason=("The initiative approval was stopped." if active["state"]=="stopped"
+                                else "The original assigned work is no longer active.")
+                        if agent_assignment.hold(db,agent,run,reason):
+                            return "held"
             return outcome["state"]
         decision=outcome["decision"]
         with agent.store() as db:

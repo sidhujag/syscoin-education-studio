@@ -111,8 +111,8 @@ def hold(db,agent,run,reason):
     if (db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_studio_turn'").fetchone()
             and db.execute("SELECT 1 FROM agent_studio_turn WHERE goal=? AND state='unknown'",(goal,)).fetchone()):
         return
-    db.execute("""UPDATE goals SET state='held',reason=?,deadline=0
-                  WHERE id=? AND state=? AND lease=''""",(reason,goal,agent_iterative.READY))
+    return bool(db.execute("""UPDATE goals SET state='held',reason=?,deadline=0
+                  WHERE id=? AND state=? AND lease=''""",(reason,goal,agent_iterative.READY)).rowcount)
 
 
 def _terminal(db,agent,offer,goal):

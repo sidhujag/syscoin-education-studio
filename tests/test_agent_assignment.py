@@ -389,6 +389,35 @@ class Assigned(TestCase):
         self.assertEqual(self.wake(),"idle")
         self.assertEqual(self.model.call_count,3)
 
+    def retire_during_checkpoint(self,goal,retire):
+        original=agent_iterative.Iterative._commit
+        def after_commit(driver,*args,**kw):
+            result=original(driver,*args,**kw)
+            with self.agent.store() as db:
+                row=db.execute("SELECT state,lease FROM goals WHERE id=?",(goal,)).fetchone()
+                self.assertEqual(row["state"],agent_iterative.READY)
+                self.assertTrue(row["lease"])
+            retire()
+            return result
+        with patch.object(agent_iterative.Iterative,"_commit",after_commit):
+            self.assertEqual(self.wake(),"held")
+
+    def test_stop_after_checkpoint_commit_before_lease_release_holds_goal(self):
+        self.prepare();self.tools();goal=self.start()
+        self.retire_during_checkpoint(goal,lambda: self.assertEqual(self.status(stop=True)["state"],"stopped"))
+        self.assertEqual(self.status()["work"]["state"],"held")
+        self.held_assignment(goal,"The initiative approval was stopped.")
+        self.assertEqual(self.wake(),"idle")
+
+    def test_competing_worker_retires_assignment_before_lease_release(self):
+        self.prepare();self.tools();goal=self.start()
+        def retire():
+            self.manage(1,"duplicate")
+            self.assertEqual(self.wake(),"ready")  # stale reservation settled by the sibling
+            self.assertEqual(self.status()["last"],"stale")
+        self.retire_during_checkpoint(goal,retire)
+        self.held_assignment(goal,"The original assigned work is no longer active.")
+
     def test_stop_preserves_completed_goal_and_lost_submission_receipt(self):
         self.prepare();self.tools();goal=self.start()
         self.model.side_effect=lambda *a,**k: (json.dumps(dict(action="answer",text="Checked.",

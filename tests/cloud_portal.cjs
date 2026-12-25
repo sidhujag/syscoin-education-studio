@@ -1187,6 +1187,41 @@ async function passiveCommunityRead(t,width,single=false,kind="general"){
   assert.equal(await panel.locator("form,input,textarea,select").count(),0);
   return {...f,projects,project,panel,summary};
 }
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const spanish of [false,true])test("Content52 passive archived project localized closure at "+width+"x"+height+" spanish="+spanish,async t=>{
+ const f=await portal(t,{role:"viewer",width}),{p,user,handlers,open,posts,reads}=f;user.community=true;
+ const project={id:"reading-fixture",label:spanish?"Lectura pública":"Public reading",kind:spanish?"es-zksys":"general",brief:spanish?"Material de lectura histórica: unidades m² y observaciones.":"Historical reading material: units m² and observations.",start:now-1209600,initial_end:now-604800,end:now-10,members:[],evidence:[],archived:true};
+ handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+ await p.setViewportSize({width,height});await p.emulateMedia({forcedColors:"active"});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),box=panel.locator('[data-project="reading-fixture"]'),summary=box.locator(":scope > summary");
+ await summary.waitFor();assert.ok(await box.evaluate(el=>el.open));assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+ await box.evaluate(root=>{const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");});
+ await panel.locator("[data-community-refresh]").focus();await p.keyboard.press("Tab");
+ assert.ok(await summary.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ assert.equal(await p.locator("#community > summary").textContent(),spanish?"Proyectos comunitarios":"Community projects");
+ assert.equal(await summary.textContent(),project.label+(spanish?" · zkSYS en español":""));
+ assert.equal(await box.locator(":scope > p.answer").textContent(),project.brief);
+ const labels=await box.locator(":scope > small").allTextContents();
+ assert.ok(labels[0].startsWith(spanish?"Primera semana · ":"Initial week · "));
+ assert.ok(labels[1].startsWith(spanish?"Seguimiento · ":"Follow-up · "));
+ const read=await box.evaluate(el=>{
+  for(const n of el.querySelectorAll(":scope > summary,:scope > p.answer,:scope > small")){
+   const range=document.createRange();range.selectNodeContents(n);
+   const rects=()=>[...range.getClientRects()].filter(b=>b.width&&b.height);
+   for(let i=0;i<rects().length;i++){
+    const r=rects()[i],delta=r.top<0?Math.floor(r.top-8):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight+8):0;
+    if(delta)scrollBy({top:delta,behavior:"instant"});
+    const x=rects()[i];
+    if(x.top<-.5||x.bottom>innerHeight+.5||x.left<-.5||x.right>innerWidth+.5||!n.contains(document.elementFromPoint((x.left+x.right)/2,(x.top+x.bottom)/2)))return {text:n.textContent,rect:{top:x.top,bottom:x.bottom,left:x.left,right:x.right}};
+   }
+  }
+  return null;
+ });
+ assert.equal(read,null,JSON.stringify(read));assert.ok(await summary.evaluate(el=>el===document.activeElement));assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
+ assert.equal(reads.filter(x=>x==="community").length,1);assert.deepEqual(posts,[]);
+ console.log("CONTENT52_CLOSURE",JSON.stringify({width,height,spanish,labels}));
+ assert.equal(labels[2],spanish?"Esta muestra o invitación cambió. Ya no se aceptan nuevos envíos.":"This sample or invitation changed. New submissions are closed.");
+});
+
 async function passiveCommunityPulse(p){
   const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="community");await p.clock.fastForward(23000);await (await response).finished();
   await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);

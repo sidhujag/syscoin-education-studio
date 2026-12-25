@@ -144,6 +144,73 @@ class Worklog(TestCase):
         self.assertEqual(actual[self.person]["key"],f"peer:{output_root}")
         self.assertEqual(actual[t.ada.sync()["actor"]]["key"],f"peer:{exclusive}")
 
+    def test_exact_signed_worklog_projects_only_requested_branches(self):
+        self._exact_branches(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_exact_signed_worklog_branches_on_postgres(self):
+        self._exact_branches(postgres=True)
+
+    def _exact_branches(self, *, postgres):
+        from studio import agent_arrival, org_peer_tasks, org_peers
+        from tests.test_peer_records import evidence
+        from tests.test_event_replay_scale import instruction_count
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool = self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
+                self.p.path = self.p.service.swarm.db_path = pg_workspace.Workspace(pool,None)
+        t=self.t
+        t.act(t.dan,"volunteer")
+        prior=t.post(t.dan,recipe(t.key))
+        output=t.post(t.dan,recipe(t.key,replaces=prior))
+        t.post(t.bob,evidence(output,"fail","Another runner"))
+        hidden="peer:"+str(t.post(t.bob,dict(need(audience="team"),title="Private branch")))
+        event=self.send()
+        for i,key in enumerate((self.key,hidden)):
+            card=self.owner(item=key)["card"]
+            self.owner(op="task-link",key=key,event=event,thread=self.thread,stamp=card["stamp"],
+                       operation=f"branch-link-{i}",link=True)
+        self.assertRaises(ValueError,self.dan.worklog,item=hidden)
+        # Exact visibility, full evidence/versions, and current supervisor
+        # grants must agree with a complete board for each selected root.
+        def sample():
+            return (self.bob.worklog(item=self.key), self.bob.worklog(item=hidden),
+                    self.aster.worklog(item=hidden), self.bob.worklog(thread=self.thread,events=[event]))
+        expected=sample()
+        with patch.object(log.View,"_selection",lambda view,keys:view.board):
+            self.assertEqual(sample(),expected)
+        self.assertTrue(expected[0]["outputs"][0]["contested"])
+        self.assertEqual({r["key"] for r in expected[-1]["tasks"][str(event)]},{self.key,hidden})
+        # Retired participant's history and current negative evidence still
+        # resolve from the same selected branch, never an unrelated task.
+        agent_arrival.call(self.dan.agent,"leave",{},self.p.exchange)
+        expected=sample()
+        with patch.object(log.View,"_selection",lambda view,keys:view.board):
+            self.assertEqual(sample(),expected)
+        def direct(db):
+            return log.View(db,self.p.now,self.person).detail(self.key)
+        with self.p.db() as db:
+            ordinary,ticks=instruction_count(db,lambda:direct(db))
+            row=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?",(t.key,)).fetchone())
+            cols=[k for k in row if k!="id"]
+            db.executemany("INSERT INTO org_peer_entries("+",".join(cols)+") VALUES("+",".join("?" for _ in cols)+")",
+                           (tuple(row[k] for k in cols) for _ in range(12000)))
+            current,large=instruction_count(db,lambda:direct(db))
+            self.assertEqual(current,ordinary)
+            self.assertLess(large,ticks+100)
+        with patch.object(org_peer_tasks,"_project",wraps=org_peer_tasks._project) as project:
+            self.assertEqual(sample(),expected)
+            self.assertEqual(project.call_count,5)
+        self.assertRaises(ValueError,self.cam.worklog,item=hidden)
+        # A full list still enumerates all currently visible roots, and the
+        # exact branch remains accessible when reached through its own link.
+        with self.p.db() as db:
+            view=log.View(db,self.p.now,self.person)
+            self.assertGreater(len(view.board.records),12000)
+            self.assertEqual(view.detail(self.key),ordinary)
+
     def test_long_multilingual_discussions_remain_pageable_on_signed_channel(self):
         # Simulate a full page of long messages on the storage boundary.
         # Exercise both the actual signed exchange and the next cursor.

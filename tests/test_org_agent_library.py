@@ -889,6 +889,66 @@ class QueryPaging(TestCase):
                          f"knowledge:{rare}")
 
 
+class MarkerTitleCoverage(TestCase):
+    def test_rendered_title_cannot_protect_redundant_query_hit(self):
+        self._check(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_rendered_title_cannot_protect_redundant_query_hit_postgres(self):
+        self._check(postgres=True)
+
+    def _check(self, *, postgres):
+        from studio import agent_apps, app_native, org_apps
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
+            app_native.App("studio.fixture","Fixture","Test",lambda ctx:iter(())),))
+        w.service.swarm.org_index=object()
+        query="Proof [link omitted] of work"
+        def note(db,title,body):
+            return knowledge.remember(db,sector="engineering",kind="note",title=title,body=body,
+                                      source="Build log",now=w.now,shared=True)
+        def masked(db,index):
+            return note(db,f"Proof https://docs.example.org/input?code=opaqueMarker{index} of work",
+                        f"Check the verified package {index}.")
+        with w.db(write=True) as db:
+            rare=note(db,"Operations finding","A link was omitted deliberately.")
+            first=masked(db,0)
+            top=note(db,"Proof work evidence","A separate public check.")
+        def history(topic):
+            return f.a.agent.history(topic,transport=w.transport,limit=2)["studio"]["library"]["notes"]
+        rows=history(query)
+        self.assertEqual([row["id"] for row in rows],[top,rare])
+        self.assertTrue(all(not any(k.startswith("_") for k in row) for row in rows))
+        card,=history(f"knowledge:{first}")
+        self.assertEqual(card["title"],query)  # Keep the visible omission label.
+        with w.db(write=True) as db:
+            authored=note(db,query,"The literal title of my report.")
+        self.assertEqual(history(query)[0]["id"],authored)
+        with w.db(write=True) as db:
+            knowledge.withdraw(db,authored,now=w.now)
+            for i in range(1,108):
+                masked(db,i)
+        with w.db() as db:
+            rows=list(library._notes(db,w.members[0],query,None,100))
+            ids=[row["id"] for row in rows]
+            self.assertEqual(len(ids),101)
+            self.assertIn(rare,ids[:100])
+            self.assertTrue(all(not any(k.startswith("_") for k in row) for row in rows))
+        reader=agent_apps.Client(f.a.agent,w.transport)
+        pages,cursor=[],0
+        while cursor is not None:
+            page=reader.discover(query,kinds=["note"],cursor=cursor)
+            pages.extend(row["id"] for row in page["items"])
+            cursor=page["next"]
+            self.assertNotIn("opaqueMarker",encode(page))
+            self.assertTrue(all(not any(k.startswith("_") for k in row) for row in page["items"]))
+        self.assertEqual(len(pages),len(set(pages)))
+        self.assertEqual(set(pages),{f"knowledge:{ident}" for ident in ids})
+
+
 class HybridCoverage(TestCase):
     def test_weighted_hybrid_candidate_survives_lexical_shortlist(self):
         self._check(postgres=False)

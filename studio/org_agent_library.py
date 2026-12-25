@@ -107,7 +107,7 @@ def _safe(text):
                 or org_delivery.REFERENCE.search(text) or org_peer_dialogue.reference_confidential(text))
 
 
-def _item(row, fields):
+def _item(row, fields, *, search=None):
     item = {k: row[k] for k in fields}
     for key in ("title", "body", "source", "name"):
         text = item.get(key)
@@ -117,10 +117,12 @@ def _item(row, fields):
         if not _safe(_LINK.sub("link", text)):
             return None
         item[key] = _LINK.sub(_public, text)
+        if search is not None and item[key]!=text:
+            search[key]=_search_field(text)
     return item
 
 
-def public_guide(scope, row):
+def public_guide(scope, row, *, search=None):
     """A qualified call in a public example is code. Still screen its arguments."""
     if row.get("audience") != "Studio" or row["source_note"]:
         return None
@@ -128,7 +130,7 @@ def public_guide(scope, row):
     item = dict(title=row["title"], body=row["summary"], source=row["url"],
                 name=author["name"] if author else "Studio")
     check = re.sub(r"\b[A-Za-z_]\w*(?:\.\w+)+(?=\s*\()", lambda m: m[0].replace(".", " "), row["example"])
-    return _item(item, tuple(item)) if not check or _safe(check) else None
+    return _item(item, tuple(item), search=search) if not check or _safe(check) else None
 
 
 def _guides(scope, cards):
@@ -181,7 +183,7 @@ def _visible_score(fields, terms, *, matched=None):
     return score
 
 
-def _notes(db, actor, query, vector, limit, *, ids=None):
+def _notes(db, actor, query, vector, limit, *, ids=None, search=None):
     # The private owner's term index contains original (possibly omitted)
     # links. Even using it only for ordering lets hidden words change which
     # public record appears first. Rank the screened projection instead.
@@ -195,7 +197,10 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
     if not query.strip():
         # Browsing does not require a ranking pass or an embedding lookup.
         for row in rows:
-            if item := _item(row, _NOTE):
+            fields={} if search is not None else None
+            if item := _item(row, _NOTE, search=fields):
+                if fields:
+                    search[item["id"]]=fields
                 yield item
         return
 
@@ -221,6 +226,7 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
         return (exact, len(hits), score, created, ident), (score, created, ident, exact)
 
     def retain(item, exact, score, hits, semantic=None):
+        item["_exact_title"] = exact
         title_rank, score_rank = ranks(item, exact, score, hits, semantic)
         entry = (title_rank, item, hits)
         keep(by_title, entry)
@@ -277,6 +283,9 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
                     continue
             if not (item := _item(row, _NOTE)):
                 continue
+            if search is not None:
+                item["_search"]={k:field for k,field in zip(("title","body","source"),fields)
+                                 if field!=item[k]}
             if meaning and all(item[k] == row[k] for k in ("title", "body")):
                 eligible.append((item, exact, score, hits))
             elif exact or score:
@@ -301,16 +310,21 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
     representatives = best_weighted if hybrid else best_terms
     candidates = [(item,hits) for _,item,hits in sorted(representatives.values(),reverse=True)]
     page = knowledge.covered_page(ordered,candidates,limit,
-                                  exact=lambda item: title_key(item["title"]) == topic)
-    yield from (item for item,_ in page)
+                                  exact=lambda item: item["_exact_title"])
+    def projected(item):
+        item.pop("_exact_title",None)
+        if search is not None and (fields:=item.pop("_search",{})):
+            search[item["id"]]=fields
+        return item
+    yield from (projected(item) for item,_ in page)
     # Preserve one genuine lookahead even when the last page slot was
     # replaced by a word absent from the ordinary top-ranked results.
     shown = {item["id"] for item,_ in page}
     if extra := next((item for item,_ in ordered if item["id"] not in shown),None):
-        yield extra
+        yield projected(extra)
 
 
-def _board(scope, grants, query, *, reference=None, author=None, adopters=None):
+def _board(scope, grants, query, *, reference=None, author=None, adopters=None, search=None):
     terms = set(islice(dict.fromkeys(knowledge._terms(query)), knowledge.MAX_TERMS))
     topic = title_key(query)
     found = {"tools": [], "contributions": []}
@@ -333,12 +347,17 @@ def _board(scope, grants, query, *, reference=None, author=None, adopters=None):
             category, fields = "contributions", _CONTRIBUTION
         else:
             continue
-        item = _item(row, fields)
+        rank={} if query or search is not None else None
+        item = _item(row, fields, search=rank)
         if item:
-            text = " ".join(item[k] for k in ("title", "body", "source", "name"))
-            score = len(terms.intersection(knowledge._terms(text))) if terms else 0
-            exact = bool(topic and title_key(item["title"]) == topic)
+            rank=rank or {}
+            text = " ".join(rank.get(k,item[k]) for k in ("title", "body", "source", "name"))
+            score = len(terms.intersection(_projected_terms(text))) if terms else 0
+            title=rank.get("title",item["title"])
+            exact = bool(topic and "\0" not in title and title_key(title) == topic)
             if exact or score or not query:
+                if rank and search is not None:
+                    search[row["id"]]=rank
                 if adopters is not None:
                     adopters[row["id"]]=board.independent_adopters(row)
                 found[category].append((exact, exact and not item["contested"], score,

@@ -251,13 +251,6 @@ def volunteer(agent, *, operation, objective, focus, calls, transport=None, allo
     return operation
 
 
-def _preference(db, actor, goal):
-    row = db.execute("""SELECT id FROM agent_model_preferences WHERE actor=?
-        AND objective IN ('',?) AND undone=0 ORDER BY objective!='' DESC,id DESC LIMIT 1""",
-        (actor,goal)).fetchone()
-    return row[0] if row else 0
-
-
 def _start(agent, transport, calls, paid, oversee):
     """First approval only. Never rearm a stopped operation or renew a spent allowance."""
     client = work._worker(agent,transport)
@@ -277,7 +270,7 @@ def _start(agent, transport, calls, paid, oversee):
         client._guard(db)
         if _present(db):
             return "busy"
-        preference = _preference(db,agent.actor,page["goal"])
+        preference = ai.preference_id(db,agent.actor,page["goal"])
         route = ""
         if not preference:
             # The default extractive reader cannot choose an action. Use
@@ -841,7 +834,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                     (operation,row["spent"],row["approval"],encode(run) if run else None,
                      epoch,agent.identity)).fetchone() is not None
                 and work._link(db)==cfg["link"]
-                and (not binding or _preference(db,agent.actor,cfg["goal"])==binding["preference"])
+                and (not binding or ai.preference_id(db,agent.actor,cfg["goal"])==binding["preference"])
                 and (not destination or destination.startswith("llama:") or cfg["allow_paid"]))
 
     def authorized(db, destination=None):

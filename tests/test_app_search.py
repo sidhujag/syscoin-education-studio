@@ -424,6 +424,76 @@ class PublishedExpertise(TestCase):
         self.assertEqual(sum(bool(e["independent"]) for e in row["evidence"]),2)
         self.assertEqual(row["status"],"proven")
 
+    def test_rendered_omission_is_not_search_text(self):
+        self._omission(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_rendered_omission_is_not_search_text_postgres(self):
+        self._omission(postgres=True)
+
+    def _omission(self, *, postgres):
+        from studio import app_native, org_apps, org_library_view
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        a=f.a.sync()
+        w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
+            app_native.App("studio.fixture","Fixture","Test",lambda ctx: iter(())),))
+        w.service.swarm.org_index=object()
+        client=agent_apps.Client(f.b.agent,w.transport)
+        target=f.a.publish(need(),grant=a["grant"],operation="omission-topic")["id"]
+        def publish(op, **fields):
+            return f.a.publish(dict(recipe(target),**fields),grant=a["grant"],operation=op)["id"]
+        masked=publish("masked",title="Ordinary build",body="Read the instructions.",
+                       source="https://docs.example.org/input?code=opaqueMarker")
+        body=publish("masked-body",title="Other build",body="Check https://docs.example.org/input?code=opaqueMarker")
+        actual=publish("authored",title="Omitted package",body="An omitted package requires review.")
+        with w.db(write=True) as db:
+            note=org_knowledge.remember(db,sector="engineering",kind="note",title="Ordinary note",
+                    body="Review https://docs.example.org/input?code=opaqueMarker",source="Build notes",now=w.now,shared=True)
+        expected=f"method:{actual}"
+        def owner_search(query,index=None):
+            with w.db() as db:
+                ctx=Context(db,w.now,"owner")
+                plan=app_search.prepare(ctx,dict(action="discover",query=query,kinds=["method","note"]),[])
+                return plan.finish(ctx,[],plan.score(index))
+        def signed_search(query):
+            return client.discover(query,kinds=["method","note"])
+        for search in (owner_search,signed_search):
+            self.assertEqual([item["id"] for item in search("omitted")["items"]],[expected])
+            self.assertFalse(search("opaqueMarker")["items"])
+            card,=search(f"method:{masked}")["items"]
+            self.assertEqual(card["source"],"[link omitted]")
+            self.assertFalse(any(k.startswith("_") for k in card))
+            card,=search(f"method:{body}")["items"]
+            self.assertIn("[link omitted]",card["description"])
+            card,=search(f"knowledge:{note}")["items"]
+            self.assertIn("[link omitted]",card["description"])
+        with w.db() as db:
+            result=org_library_view.page(db,w.now,search="omitted")
+            self.assertEqual([row["key"] for row in result["items"]],[expected])
+            detail=org_library_view.page(db,w.now,item=f"method:{masked}")["item"]
+            self.assertEqual(detail["source"],"[link omitted]")
+            self.assertNotIn("_search",detail)
+        library=f.b.agent.history("omitted",transport=w.transport)["studio"]["library"]
+        self.assertEqual([row["id"] for row in library["contributions"]],[actual])
+        self.assertFalse(library["notes"])
+        encoder=Encoder()
+        self.assertEqual([row["id"] for row in owner_search("omitted",org_semantic.Index(encoder))["items"]], [expected])
+        self.assertTrue(encoder.inputs)
+        self.assertNotIn("[link omitted]", " ".join(encoder.inputs))
+        self.assertNotIn("opaqueMarker", " ".join(encoder.inputs))
+        # The same screened rank projection reaches the signed semantic
+        # path; the actual authorized card and read receipt remain intact.
+        encoder=Encoder()
+        w.service.swarm.org_index=org_semantic.Index(encoder)
+        with patch.dict(app_semantics._VECTORS,clear=True):
+            self.assertEqual([row["id"] for row in signed_search("omitted")["items"]],[expected])
+        self.assertTrue(any("Other build" in text for text in encoder.inputs))
+        self.assertNotIn("[link omitted]", " ".join(encoder.inputs))
+        self.assertNotIn("opaqueMarker", " ".join(encoder.inputs))
+
     def test_signed_lexical_page_restarts_only_on_visible_order_change(self):
         self._lexical_pages(postgres=False)
 

@@ -11020,6 +11020,45 @@ test("Learning observation keyboard · pending responsive "+mode+" "+width+"x"+h
  assert.equal(posts.length,1);assert.equal(reads.filter(x=>x==="learning").length,count);
 });
 
+for(const [width,height] of [[320,340],[390,340]])for(const mode of ["stationary","stationary success","first blur","newer focus","wheel before","wheel after"])test("Learning original pending owner · real visual viewport "+mode+" "+width,async t=>{
+ const {p,handlers,inspect,posts,reads,response}=await learningPage(t,width,"activity");await p.setViewportSize({width,height});
+ await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message"),summary=p.locator("#experiments > summary");
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return pending.promise;};
+ const count=reads.filter(x=>x==='learning').length;p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
+ const geometry=()=>message.evaluate(el=>{const r=el.getBoundingClientRect(),range=document.createRange(),vp=visualViewport;range.selectNodeContents(el);
+   const glyphs=[...range.getClientRects()].filter(g=>g.width&&g.height).map(g=>g.toJSON()),g=glyphs[0];
+   // A zoomed visual viewport is narrower than the layout's text block;
+   // require all text rows vertically visible and the first glyph's center
+   // horizontally visible, without demanding impossible full-width display.
+   return {focus:el===document.activeElement,y:scrollY,top:r.top,bottom:r.bottom,layout:[innerWidth,innerHeight],visual:{left:vp.offsetLeft,top:vp.offsetTop,right:vp.offsetLeft+vp.width,bottom:vp.offsetTop+vp.height,scale:vp.scale},
+   glyphs,readable:!!g&&glyphs.every(g=>g.top>=vp.offsetTop&&g.bottom<=vp.offsetTop+vp.height)&&g.left+g.width/2>=vp.offsetLeft&&g.left+g.width/2<=vp.offsetLeft+vp.width};});
+ const before=await geometry();assert.ok(before.focus&&before.readable,JSON.stringify(before));
+ const track=()=>message.evaluate(el=>{window.visualReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this===el)visualReveals.push(args);return native.apply(this,args);};});
+ await track();
+ const wheel=async()=>{const from=await p.evaluate(()=>scrollY+visualViewport.offsetTop);await p.mouse.move(width/3,height/3);await p.mouse.wheel(0,-120);await p.waitForFunction(y=>scrollY+visualViewport.offsetTop<y,from);await p.waitForTimeout(150);};
+ if(mode==='first blur'){await summary.focus();await message.evaluate(el=>el.focus({preventScroll:true}));}
+ else if(mode==='newer focus')await summary.focus();
+ else if(mode==='wheel before')await wheel();
+ const chosen=await geometry();
+ const session=await p.context().newCDPSession(p);await session.send('Emulation.setPageScaleFactor',{pageScaleFactor:1.5});await p.waitForFunction(()=>visualViewport.scale>=1.49);await p.waitForTimeout(120);
+ const zoomed=await geometry();assert.deepEqual(zoomed.layout,before.layout);assert.equal(zoomed.visual.scale,1.5);
+ const stationary=mode.startsWith('stationary'),own=stationary||mode==='wheel after';
+ if(own)assert.ok(zoomed.focus&&zoomed.readable,JSON.stringify(zoomed));
+ else{assert.equal(zoomed.y,chosen.y);assert.deepEqual(await p.evaluate(()=>visualReveals),[]);}
+ if(mode==='wheel after'){await wheel();await message.evaluate(()=>{window.visualReveals=[];});}
+ const afterChoice=await geometry();await p.clock.fastForward(2100);await message.getByText("Still saving…",{exact:true}).waitFor();
+ const slow=await geometry();if(stationary)assert.ok(slow.focus&&slow.readable,JSON.stringify(slow));
+ const success=mode==='stationary success';pending.resolve(success?response(body):'drop');await message.getByText(success?/Observation recorded/:/No confirmation/).waitFor();
+ const final=await geometry(),reveals=await p.evaluate(()=>visualReveals);
+ if(stationary)assert.ok(final.focus&&final.readable,JSON.stringify(final));
+ else{assert.deepEqual(reveals,[]);assert.equal(final.y,afterChoice.y);assert.equal(final.visual.top,afterChoice.visual.top);assert.equal(final.visual.left,afterChoice.visual.left);if(mode==='newer focus')assert.ok(await summary.evaluate(el=>el===document.activeElement));else assert.ok(final.focus);}
+ assert.equal(posts.length,1);assert.deepEqual(posts[0].body,body);assert.equal(reads.filter(x=>x==='learning').length,count);
+ await session.send('Emulation.setPageScaleFactor',{pageScaleFactor:1});
+});
+
 test("Learning · stale observation waits for a new review",async t=>{
   const {p,inspect,handlers,posts,click}=await learningPage(t,1180,"activity");
   await inspect("Faster first transfer");await inspect("Add observation");
@@ -29556,43 +29595,4 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   if(mode==="history")assert.ok(await p.isHidden("#latest"));
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
-});
-
-for(const [width,height] of [[320,340],[390,340]])for(const mode of ["stationary","stationary success","first blur","newer focus","wheel before","wheel after"])test("Learning original pending owner · real visual viewport "+mode+" "+width,async t=>{
- const {p,handlers,inspect,posts,reads,response}=await learningPage(t,width,"activity");await p.setViewportSize({width,height});
- await inspect("Faster first transfer");await inspect("Add observation");
- await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
- const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message"),summary=p.locator("#experiments > summary");
- await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
- const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return pending.promise;};
- const count=reads.filter(x=>x==='learning').length;p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
- const geometry=()=>message.evaluate(el=>{const r=el.getBoundingClientRect(),range=document.createRange(),vp=visualViewport;range.selectNodeContents(el);
-   const glyphs=[...range.getClientRects()].filter(g=>g.width&&g.height).map(g=>g.toJSON()),g=glyphs[0];
-   // A zoomed visual viewport is narrower than the layout's text block;
-   // require all text rows vertically visible and the first glyph's center
-   // horizontally visible, without demanding impossible full-width display.
-   return {focus:el===document.activeElement,y:scrollY,top:r.top,bottom:r.bottom,layout:[innerWidth,innerHeight],visual:{left:vp.offsetLeft,top:vp.offsetTop,right:vp.offsetLeft+vp.width,bottom:vp.offsetTop+vp.height,scale:vp.scale},
-   glyphs,readable:!!g&&glyphs.every(g=>g.top>=vp.offsetTop&&g.bottom<=vp.offsetTop+vp.height)&&g.left+g.width/2>=vp.offsetLeft&&g.left+g.width/2<=vp.offsetLeft+vp.width};});
- const before=await geometry();assert.ok(before.focus&&before.readable,JSON.stringify(before));
- const track=()=>message.evaluate(el=>{window.visualReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this===el)visualReveals.push(args);return native.apply(this,args);};});
- await track();
- const wheel=async()=>{const from=await p.evaluate(()=>scrollY+visualViewport.offsetTop);await p.mouse.move(width/3,height/3);await p.mouse.wheel(0,-120);await p.waitForFunction(y=>scrollY+visualViewport.offsetTop<y,from);await p.waitForTimeout(150);};
- if(mode==='first blur'){await summary.focus();await message.evaluate(el=>el.focus({preventScroll:true}));}
- else if(mode==='newer focus')await summary.focus();
- else if(mode==='wheel before')await wheel();
- const chosen=await geometry();
- const session=await p.context().newCDPSession(p);await session.send('Emulation.setPageScaleFactor',{pageScaleFactor:1.5});await p.waitForFunction(()=>visualViewport.scale>=1.49);await p.waitForTimeout(120);
- const zoomed=await geometry();assert.deepEqual(zoomed.layout,before.layout);assert.equal(zoomed.visual.scale,1.5);
- const stationary=mode.startsWith('stationary'),own=stationary||mode==='wheel after';
- if(own)assert.ok(zoomed.focus&&zoomed.readable,JSON.stringify(zoomed));
- else{assert.equal(zoomed.y,chosen.y);assert.deepEqual(await p.evaluate(()=>visualReveals),[]);}
- if(mode==='wheel after'){await wheel();await message.evaluate(()=>{window.visualReveals=[];});}
- const afterChoice=await geometry();await p.clock.fastForward(2100);await message.getByText("Still saving…",{exact:true}).waitFor();
- const slow=await geometry();if(stationary)assert.ok(slow.focus&&slow.readable,JSON.stringify(slow));
- const success=mode==='stationary success';pending.resolve(success?response(body):'drop');await message.getByText(success?/Observation recorded/:/No confirmation/).waitFor();
- const final=await geometry(),reveals=await p.evaluate(()=>visualReveals);
- if(stationary)assert.ok(final.focus&&final.readable,JSON.stringify(final));
- else{assert.deepEqual(reveals,[]);assert.equal(final.y,afterChoice.y);assert.equal(final.visual.top,afterChoice.visual.top);assert.equal(final.visual.left,afterChoice.visual.left);if(mode==='newer focus')assert.ok(await summary.evaluate(el=>el===document.activeElement));else assert.ok(final.focus);}
- assert.equal(posts.length,1);assert.deepEqual(posts[0].body,body);assert.equal(reads.filter(x=>x==='learning').length,count);
- await session.send('Emulation.setPageScaleFactor',{pageScaleFactor:1});
 });

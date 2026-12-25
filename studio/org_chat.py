@@ -277,8 +277,9 @@ def index(db, now, *, kind="", page=1):
 def _group(db, group_id):
     from . import org_chat_cleanup
     store.integer(group_id,1,2**63-1,"group")
-    row = db.execute("SELECT * FROM org_chat_groups WHERE id=?", (group_id,)).fetchone()
-    if not row or group_id in org_chat_cleanup.rooms(db):
+    row = db.execute("SELECT * FROM org_chat_groups g WHERE g.id=?"
+                     + org_chat_cleanup.exclude_closed(db,"g.id"), (group_id,)).fetchone()
+    if not row:
         raise store.Conflict("This group does not exist.")
     return dict(row)
 

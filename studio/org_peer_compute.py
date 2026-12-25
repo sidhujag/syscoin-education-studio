@@ -482,14 +482,19 @@ def expire(db, now):
     # Signed status already settles expirations in a write transaction. Upgrade
     # older CPU ledgers here without changing their read-only views or receipts.
     db.execute(_PERMISSIONS_INDEX)
-    view = _View(db,now)
+    # Idle sweeps and elapsed deadlines need no current roster or host view.
+    view = None
     for job in db.execute("""SELECT * FROM org_peer_cpu_jobs
             WHERE state IN ('queued','claimed') OR (state='running' AND deadline<=?)""",(now,)).fetchall():
         if job["state"]=="running":
             _end(db,job["id"],now,"unknown")
-        elif ((job["deadline"] and job["deadline"]<=now) or job["created"]<=now-1800
-              or view.state(_grant(db,job["grant_id"])) not in ("active","exhausted")):
+        elif (job["deadline"] and job["deadline"]<=now) or job["created"]<=now-1800:
             _end(db,job["id"],now,"cancelled")
+        else:
+            if view is None:
+                view = _View(db,now)
+            if view.state(_grant(db,job["grant_id"])) not in ("active","exhausted"):
+                _end(db,job["id"],now,"cancelled")
 
 
 def busy(db, now, slot, *, exclude=0):

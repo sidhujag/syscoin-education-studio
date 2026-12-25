@@ -20,7 +20,7 @@ function capacity(host){
 }
 
 // The host panel owns authentication and serializes these actions with other assembly changes.
-export function peerCompute({ready,canView,send,freshUntil,settings}){
+export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}){
   const box=node("details","learn learn-item"),description=node("p"),form=node("form"),fields=node("fieldset");
   const agent=node("select"),machine=node("select"),limit=number(1),minutes=number(15),load=node("small");
   const grant=node("button","primary","Grant CPU access"),list=node("div"),detail=node("div");
@@ -30,13 +30,59 @@ export function peerCompute({ready,canView,send,freshUntil,settings}){
   fields.append(field("Independent agent",agent),field("Approved CPU host",machine),load,limits,grant);
   form.append(fields);
   detail.id="peer-inspection";detail.tabIndex=-1;
-  box.append(node("summary","","Independent CPU jobs"),description,form,list,detail);
+  const summary=node("summary","","Independent CPU jobs");
+  box.append(summary,description,form,list,detail);
+  const actions=new WeakMap();
+  const actionKey=(kind,item)=>JSON.stringify(kind==="inspect"?
+    [kind,item.id,item.grant_id,item.actor,item.program_sha256,item.state]:
+    [kind,item.id,item.actor,item.slot,item.revision,item.state]);
+  const findAction=key=>[...list.querySelectorAll("button")].find(b=>actions.get(b)===key);
+  // A pointer or keyboard operation may disable the actual focused control.
+  // Never move someone's newer focus or replay a private receipt read.
+  const owns=prior=>[prior,document.body].includes(document.activeElement);
+  function focusTarget(target,reveal=true){
+    if(!target?.getClientRects().length||target.matches(":disabled"))return false;
+    target.focus({preventScroll:true});
+    if(reveal){
+      target.scrollIntoView({block:"nearest",behavior:"instant"});
+      const r=target.getBoundingClientRect();
+      if(document.activeElement===target&&r.height<=innerHeight){
+        const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+        if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+      }
+    }
+    return document.activeElement===target;
+  }
+  function fallback(target,reveal=true){
+    focusTarget(target,reveal)||focusTarget(summary,reveal)||
+      focusTarget($("hosting-refresh"),reveal)||focusTarget($("hosting").querySelector(":scope > summary"),reveal);
+  }
+  const inView=r=>r.top>=0&&r.bottom<=innerHeight;
+  const selectedField=el=>JSON.stringify([agent.value,person()?.scope,machine.value,host()?.revision,el.value]);
+  function captureFocus(){
+    const prior=document.activeElement,key=actions.get(prior);
+    const field=form.contains(prior)&&prior.matches("input,select,button");
+    if(!key&&!field)return ()=>{};
+    const bounds=prior.getBoundingClientRect(),at=field?selectedField(prior):scope(),y=scrollY,stayed=followFocus(prior);
+    return current=>{
+      if(!stayed()||!current||!canView()||!owns(prior))return;
+      // A server replacement can keep the selector node but invalidate the
+      // actual reviewed actor/host selection. Don't follow that stale field.
+      const target=field?(at===selectedField(prior)?prior:null):at===scope()?findAction(key):null;
+      fallback(target,inView(bounds)&&Math.abs(scrollY-y)<2);
+    };
+  }
   let data,batch,serial=0,expiry,shown;
   const scope=()=>JSON.stringify([batch,settings()?.version,settings()?.key?.revision,freshUntil(),data?.enabled,agent.value,machine.value,
     data?.actors.map(a=>[a.actor,a.scope]),data?.hosts.map(h=>[h.slot,h.revision]),
     data?.grants.map(g=>[g.id,g.state,g.actor,g.slot,g.revision,g.expires,g.limit]),settings()?.shared_work?.revision]);
-  function clear(){
+  function clear(restore=true,explicit=false){
+    const active=document.activeElement,focused=detail.contains(active);
+    const reveal=explicit||focused&&inView(active.getBoundingClientRect());
+    const same=shown&&shown.scope===scope()&&shown.job===JSON.stringify(data?.jobs.find(job=>job.id===shown.id));
+    const target=same&&ready()?findAction(shown.action):null;
     serial++;clearTimeout(expiry);shown=null;detail.replaceChildren();
+    if(restore&&focused)fallback(target,reveal);
   }
   box.ontoggle=()=>{if(!box.open)clear();};
   const allowed=()=>data&&box.open&&ready();
@@ -66,18 +112,24 @@ export function peerCompute({ready,canView,send,freshUntil,settings}){
   };
   async function inspect(job){
     clear();
-    const key=serial,at=scope();
-    const item=await send({action:"compute_inspect",id:job.id});
-    if(key!==serial||!allowed()||!item)return;
+    const key=serial,at=scope(),prior=document.activeElement,stayed=followFocus(prior);
+    let item,follow;
+    try{item=await send({action:"compute_inspect",id:job.id});}
+    finally{follow=stayed()&&owns(prior);}
+    if(key!==serial||!allowed()||!item){
+      if(follow)fallback(box.isConnected?findAction(actionKey("inspect",job)):$("hosting-refresh"));
+      return;
+    }
     if(at!==scope()||item.id!==job.id||item.actor!==job.actor||item.grant_id!==job.grant_id||
        item.program_sha256!==job.program_sha256||!item.request?.signature||!item.proof?.signature){
       detail.textContent="The job or its scope changed. Review the updated list.";
+      if(follow)focusTarget(detail);
       return;
     }
-    shown={scope:at,id:item.id,job:JSON.stringify(job)};
+    shown={scope:at,id:item.id,job:JSON.stringify(job),action:actionKey("inspect",job)};
     const close=node("button","","Hide details"),facts=node("dl","learn-facts");
     const {cores,cpu_seconds,memory_mib}=item.proof;
-    close.onclick=clear;
+    close.onclick=()=>clear(true,true);
     for(const [label,value] of [
       ["Permission","#"+item.grant_id+(item.grant_state?" · "+item.grant_state:"")],
       ["Submitted",item.created&&stamp(item.created)],
@@ -94,7 +146,7 @@ export function peerCompute({ready,canView,send,freshUntil,settings}){
     }
     detail.append(close);
     expiry=setTimeout(clear,Math.max(0,freshUntil()-Date.now()));
-    detail.focus();
+    if(follow)focusTarget(detail);
   }
   function draw(team){
     if(!shown&&detail.hasChildNodes())clear();
@@ -103,8 +155,10 @@ export function peerCompute({ready,canView,send,freshUntil,settings}){
     data=next;batch=team?.batch;
     if(!data||![data.actors,data.hosts,data.grants,data.jobs].every(Array.isArray)||
        !data.enabled&&!data.grants.length&&!data.jobs.length){
+      const active=document.activeElement,focused=box.contains(active),reveal=focused&&inView(active.getBoundingClientRect());
       data=null;
-      clear();box.open=false;box.remove();list.replaceChildren();agent.replaceChildren();machine.replaceChildren();
+      clear(false);box.open=false;box.remove();list.replaceChildren();agent.replaceChildren();machine.replaceChildren();
+      if(focused)fallback($("hosting-refresh"),reveal);
       return;
     }
     if(!previous){clear();box.open=false;limit.value=1;minutes.value=Math.min(15,data.max_minutes);}
@@ -126,9 +180,9 @@ export function peerCompute({ready,canView,send,freshUntil,settings}){
       "Each isolated job gets one core, "+data.cpu_seconds+" CPU seconds and "+data.memory_mib+
       " MiB. Jobs can run while hosted work is stopped. You and the agent’s managers can revoke access and inspect the signed request, program and numeric result. No server login is granted.";
     list.replaceChildren();
-    function action(title,run){
+    function action(title,key,run){
       const button=node("button","",title);
-      button.type="button";
+      actions.set(button,key);button.type="button";
       button.onclick=()=>{if(allowed()&&list.contains(button))run();};
       return button;
     }
@@ -137,7 +191,7 @@ export function peerCompute({ready,canView,send,freshUntil,settings}){
       const server=data.hosts.find(h=>h.slot===g.slot&&h.revision===g.revision);
       const row=node("div","buttons");
       row.append(node("strong","","#"+g.id+" · "+g.name+" · "+g.state));
-      if(positive(g.id)&&current(g))row.append(action("Revoke",()=>{
+      if(positive(g.id)&&current(g))row.append(action("Revoke",actionKey("revoke",g),()=>{
         if(confirm("Revoke CPU access #"+g.id+" for "+g.name+"? This blocks new jobs and further result retrieval. Jobs already running may finish.")&&
            allowed()&&data.grants.includes(g))
           send({action:"compute_revoke",id:g.id,operation:crypto.randomUUID()});
@@ -151,10 +205,10 @@ export function peerCompute({ready,canView,send,freshUntil,settings}){
     for(const job of data.jobs){
       const row=node("div","buttons");
       row.append(node("span","",job.name+" · "+job.purpose+" · "+job.state),
-        action("Inspect #"+job.id,()=>inspect(job)));
+        action("Inspect #"+job.id,actionKey("inspect",job),()=>inspect(job)));
       list.append(row);
     }
     lock();
   }
-  return {draw,lock,clear};
+  return {draw,lock,clear,captureFocus};
 }

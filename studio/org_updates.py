@@ -193,11 +193,11 @@ def _group_state(db, now, rooms, placed):
                 yield actor
 
 
-def _draft_recipients(db, key, row):
+def _draft_recipients(db, goal, key, row):
     """Only the author and exact private review audience, including a handoff."""
     if not row["draft"]:
         return None
-    from . import org_peer_methods as methods, org_tool_review
+    from . import org_peer_methods as methods, org_peers, org_tool_review
     details = json.loads(row["draft"])
     if methods.published(db, key, details):
         return None
@@ -208,13 +208,9 @@ def _draft_recipients(db, key, row):
     state = row["state"] if row["state"] in ("pending", "checked") else prior
     if state in ("pending", "checked"):
         try:
-            # Board also requires the original author's exact current seat.
-            # A later cancellation of a held draft has no reviewer to remove.
-            lineage = org_roster._lineage(db, row["actor"])
-            scope = org_peer_access.Scope(db, 0, row["actor"], owner=True, _lineage=lineage)
-            if not scope.current(row["actor"], row["seat"]):
-                return actors
-            review = methods.status(db, key, row["actor"], details, state)
+            # A held draft no longer has a reviewer to remove. Use the
+            # same parent, author and predecessor projection as Board.
+            review = org_peers.draft_review(db, goal, key, row["actor"], row["seat"], row["root"], details, state)
             if review:
                 awaiting = review["awaiting"]
                 actors.add(awaiting)
@@ -242,7 +238,7 @@ def _board(db, keys, placed):
             ON e.kind='evidence' AND p.id=e.target AND p.goal=e.goal AND p.kind='contribution'
             WHERE e.id=? AND e.goal=?""", (key,goal)).fetchone()
         if row and row["audience"]=="studio":
-            private = _draft_recipients(db, key, row)
+            private = _draft_recipients(db, goal, key, row)
             if private is not None:
                 yield from private & placed.keys()
                 continue

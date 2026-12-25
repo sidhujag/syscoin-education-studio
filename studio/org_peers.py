@@ -59,6 +59,63 @@ def _current(db, actor, now):
     return access.Scope(db,int(now),actor)
 
 
+def _entry_state(state, present, target, parent):
+    if state in ("active", "open", "pending", "checked") and (not present or target and
+            (not parent or parent["state"] in ("withdrawn", "held", "superseded"))):
+        return "held"
+    return state
+
+
+def _tool_review(db, item, author, details, state, previous):
+    if state in ("pending", "checked") and "replaces" in details:
+        if not previous or previous["state"] != "active":
+            state = "held"
+    review = None
+    if state in ("pending", "checked", "active"):
+        try:
+            review = methods.status(db, item, author, details, state)
+        except ValueError:
+            state = "held"
+    return state, review
+
+
+def draft_review(db, goal, item, author, seat, target, details, state):
+    """Resolve a current private review (or its retirement), not a whole branch."""
+    def entry(key, kind):
+        return db.execute("""SELECT actor,seat,state,target,audience,details FROM org_peer_entries
+            WHERE id=? AND goal=? AND kind=?""", (key, goal, kind)).fetchone()
+
+    parent = entry(target, "opportunity")
+    if not parent or parent["target"] or parent["audience"] != "studio":
+        return None
+    previous = entry(details["replaces"], "contribution") if "replaces" in details else None
+    # This is the same selected author/parent/predecessor lineage a Board
+    # resolves; a claim may change open to claimed, neither blocks review.
+    members = {}
+    for actor in {author, parent["actor"], *([previous["actor"]] if previous else [])}:
+        try:
+            members.update((r["id"], r) for r in org_roster._lineage(db, actor))
+        except ValueError:
+            pass
+    scope = access.Scope(db, 0, author, owner=True, _lineage=members.values())
+    parent_state = dict(state=_entry_state(parent["state"],
+        scope.current(parent["actor"], parent["seat"]), 0, None))
+    state = _entry_state(state, scope.current(author, seat), target, parent_state)
+    if state not in ("pending", "checked"):
+        return None
+    prior = None
+    if previous and previous["target"] == target and previous["audience"] == "studio":
+        previous_state = _entry_state(previous["state"], scope.current(previous["actor"], previous["seat"]),
+                                      target, parent_state)
+        if previous_state == "active":
+            previous_details = json.loads(previous["details"])
+            if previous_details.get("format") == "tool":
+                previous_state, _ = _tool_review(db, details["replaces"], previous["actor"],
+                                                  previous_details, previous_state, None)
+        prior = dict(state=previous_state)
+    return _tool_review(db, item, author, details, state, prior)[1]
+
+
 class Board:
     """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
     def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None):
@@ -125,20 +182,10 @@ class Board:
             d = self.details[item] = json.loads(row["details"])
             if kind=="opportunity" and not present:
                 self._stale_authors.add(item)
-            if state in ("active","open","pending","checked") and (not present or target and
-                    (not parent or parent["state"] in ("withdrawn","held","superseded"))):
-                state = "held"
+            state = _entry_state(state, present, target, parent)
             review = None
             if d.get("format")=="tool" and row["audience"]=="studio":
-                if state in ("pending","checked") and "replaces" in d:
-                    previous = self.records.get(d["replaces"])
-                    if not previous or previous["state"]!="active":
-                        state = "held"
-                if state in ("pending","checked","active"):
-                    try:
-                        review = methods.status(scope.db,item,author,d,state)
-                    except ValueError:
-                        state = "held"
+                state, review = _tool_review(scope.db, item, author, d, state, self.records.get(d.get("replaces")))
                 # Publication changes the shared history. A private review
                 # or its cancellation must not change anyone's assignment.
                 if state!="active" and not methods.published(scope.db,item,d):

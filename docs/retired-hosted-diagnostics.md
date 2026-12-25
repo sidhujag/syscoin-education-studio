@@ -213,3 +213,17 @@ central keyword classifier, provider polling, offered copy, or generation
 of a new central brief. No stored records or database schemas are removed.
 Current actor-local external tools and signed Community remain independent;
 no provider is called by the historical test fixtures.
+
+
+The central private reminder writer and hosted revisit scheduler
+(`org_agenda.schema/describe/apply`) are retired; the original historical
+reminder table and index remain unchanged. Historical Trash restore, exact
+stored reminder rows and their source lineage are still tested via explicit
+archived fixtures in `test_org_chat_cleanup`, `test_empty_archives`,
+`test_org_agenda` and `test_org_skill_discovery`. No actor-local scheduler,
+goal/attention timing, or signed event wake behavior is changed. The nine
+retired `AgendaTests` methods listed in `retired-python-methods.md` tested
+the old hosted revisit delay/schema, reminder create/move/clear/complete
+and recurrence/overdue scheduling, hosted stale response and reader passing,
+not a current SDK or HTTP operation. The scoped historical packet case and
+withdrawal/source check are retained.

@@ -20,6 +20,7 @@ from . import org_expenses, org_peer_access, org_shared_work
 _WATCH = {
     "chat_log": ("event_id", ""),
     "chat_groups": ("id", "revision"),
+    "group_actions": ("id", ""),
     "coord_audience": ("event", ""),
     "people_channels": ("person", ""),
     "turns": ("member_id", "status"),
@@ -46,7 +47,7 @@ _WATCH = {
     "peer_cpu_jobs": ("id", "state"),
     "service_requests": ("id", "state"),
 }
-_CHAT = {"chat_log", "chat_groups", "people_channels", "coord_audience"}
+_CHAT = {"chat_log", "chat_groups", "group_actions", "people_channels", "coord_audience"}
 
 
 def _tables(db):
@@ -170,6 +171,19 @@ def _chat(db, now, key):
         recipients = db.execute("""SELECT member_id,joined_after FROM org_chat_members
             WHERE group_id=? AND joined_after<? AND member_id!=?""", (room,key,sender))
         yield from _visible_stays(db,now,room,parent if org_agent_chat.native(db,room) else None,recipients)
+
+
+def _group_state(db, now, rooms, placed):
+    """Refresh only presently authorized room members, including a paused workspace."""
+    from . import org_chat_cleanup, org_coord_events
+    actors = [r[0] for r in db.execute("""SELECT DISTINCT c.member_id FROM org_chat_members c
+        WHERE c.group_id IN (SELECT value FROM json_each(?))""" +
+        org_chat_cleanup.exclude_closed(db,"c.group_id"), (json.dumps(sorted(rooms)),)) if r[0] in placed]
+    if actors:
+        scope = org_peer_access.Scope(db,now,None,owner=True)
+        for actor,row in org_coord_events.placements(db,actors,scope,capture=True).items():
+            if placed.get(actor)==row["id"]:
+                yield actor
 
 
 def _board(db, keys, placed):
@@ -315,6 +329,16 @@ def _permission_changes(db, now, changes, placed):
 def collect(db, watched):
     """Resolve recipient IDs from the final image, after per-action rollback."""
     changes = _changed(db, watched)
+    # Administrative channel state is visible to current members. Private
+    # supervisor check markers are not a group refresh (nor a new message).
+    if keys := changes.get("group_actions"):
+        rooms = {r[0] for r in db.execute("""SELECT DISTINCT room FROM org_group_actions
+            WHERE id IN (SELECT value FROM json_each(?))
+            AND action IN ('archived','restored','agreed','concluded')""", (json.dumps(sorted(keys)),))}
+        if rooms:
+            changes["group_actions"] = rooms
+        else:
+            del changes["group_actions"]
     if not changes:
         return "", {}
     owner = ("chat" if changes.keys() <= _CHAT else
@@ -330,7 +354,7 @@ def collect(db, watched):
     if org_peer_access.installed(db, "org_people_channels"):
         for person in changes["people_channels"]:
             members[person] = "chat"
-        rooms = set(changes["chat_groups"])
+        rooms = changes["chat_groups"] | changes["group_actions"]
         cards = changes["chat_log"] and org_peer_access.installed(db, "org_app_cards")
         for key in changes["chat_log"]:
             row = db.execute("""SELECT l.thread,e.reply_to FROM org_chat_log l
@@ -368,6 +392,9 @@ def collect(db, watched):
         for key in changes["chat_log"]:
             for actor in _chat(db, now, key):
                 add(actor, "chat")
+        if changes["group_actions"]:
+            for actor in _group_state(db,now,changes["group_actions"],placed):
+                add(actor,"chat")
         if changes["coord_audience"]:
             from . import org_coord_events
             for event in changes["coord_audience"]:

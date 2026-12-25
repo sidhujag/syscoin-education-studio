@@ -39,7 +39,7 @@ async function mount(t,width=390,height=844,guest=false,controlledClock=false){
     switch(op){
     case "session":return {role:guest?"participant":"owner",channels:guest,conversations:true,apps:true,
       email:"person@example.invalid",expires_at:now+3600};
-    case "snapshot":return {now,members,version:1,usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[],
+    case "snapshot":if(state.snapshotHook)await state.snapshotHook();return {now,members,version:1,usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[],
       ...(state.appRevision==null?{}:{app_revision:state.appRevision})};
     case "messages":return {member:u.get("member"),items:history};
     case "conversations":return {channels:[channel]};
@@ -1486,4 +1486,87 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[320,260,2],[320,261,
   await p.keyboard.press("Enter");await p.locator("#knowledge-detail").getByText("The first release",{exact:true}).waitFor();
   assert.deepEqual(calls.filter(c=>c.action==="knowledge").map(c=>c.key),["report:7","report:7","report:7"]);
   assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+for(const width of [320,1180])for(const sameRole of [false,true])test("Find current people · exact collision label and direct contact at "+width+" same role="+sameRole,async t=>{
+  const {p,panel,directory,find,button,state,rows,calls}=await mount(t,width,640,false,true);
+  const first=state.members.find(m=>m.id==="sam"),hit=rows.find(r=>r.id==="sam");
+  await directory();await find();const old=button("Message Sam Ray"),oldNode=await old.elementHandle();assert.ok(await old.isVisible());
+  const second={...first,id:"sam-2",...(sameRole?{}:{role:"Reviewer"})};
+  state.members.push(second);rows.push({...hit,id:second.id,evidence:[],description:second.role});
+  const prior=calls.length;await p.clock.fastForward(16000);
+  const label1=sameRole?"Sam Ray · sam":"Sam Ray · Engineering · Engineering",label2=sameRole?"Sam Ray · sam-2":"Sam Ray · Reviewer · Engineering";
+  const direct1=button("Message "+label1),direct2=button("Message "+label2);
+  await direct1.waitFor();assert.ok(await oldNode.evaluate(el=>el.isConnected&&el.ariaLabel!=="Message Sam Ray"));
+  assert.equal(calls.length,prior,"Passive roster label change requires no new discovery read");
+  await find();await direct2.waitFor();assert.ok(await direct1.isVisible());
+  for(const [label,id] of [[label1,"sam"],[label2,"sam-2"]]){
+    const labels=await panel.locator(".ap-row[data-return-key]").evaluateAll((rows,id)=>rows.filter(r=>r.dataset.returnKey===JSON.stringify(["person",id])).map(r=>r.querySelector("strong").textContent),id);
+    assert.deepEqual(labels,[label]);
+  }
+  await direct2.focus();await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
+  assert.equal(await p.innerText("#person"),"Sam Ray");
+  assert.deepEqual(calls.filter(d=>d.action==="discover"&&d.query==="sam-2").at(-1),{action:"discover",query:"sam-2",kinds:["person"],cursor:0});
+  assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+});
+
+for(const width of [320,1180])test("Find current people · enlarged long identity remains readable and exact at "+width,async t=>{
+ const {p,panel,directory,find,button,state,rows,calls,shot}=await mount(t,width,340,false,true);
+ const name="Cristina Alexandra Fernández de la Vega",first=state.members.find(m=>m.id==="sam"),hit=rows.find(r=>r.id==="sam");
+ Object.assign(first,{name,id:"education-curriculum-research-001",role:"Independent curriculum researcher"});Object.assign(hit,{id:first.id,title:name,description:first.role});
+ const second={...first,id:"education-curriculum-research-002"};state.members.push(second);rows.push({...hit,id:second.id,evidence:[]});
+ await p.clock.fastForward(16000);await p.click("#team-people");await p.waitForSelector('#people [data-member="'+second.id+'"]');
+ await directory();await find();const label=name+" · "+second.id,row=panel.locator(".ap-person-result").filter({hasText:second.id});await row.waitFor();
+ await panel.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ await shot("long-person");const title=row.locator("strong");assert.equal(await title.textContent(),label);
+ const rangeState=()=>title.evaluate(el=>{const text=el.firstChild,r=document.createRange();r.setStart(text,text.length-3);r.setEnd(text,text.length);const g=r.getBoundingClientRect(),pane=el.closest(".ap-scroll"),b=pane.getBoundingClientRect();return {top:g.top,bottom:g.bottom,clipTop:b.top+pane.clientTop,clipBottom:b.top+pane.clientTop+pane.clientHeight,hit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)),y:pane.scrollTop};});
+ const open=button("Message "+label);await open.focus();
+ for(let i=0;i<12;i++){
+   const g=await rangeState();if(g.hit&&g.top>=g.clipTop-.5&&g.bottom<=g.clipBottom+.5)break;
+   const bounds=await panel.locator(".ap-scroll").boundingBox();await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,g.bottom>g.clipBottom?55:-55);await p.waitForTimeout(130);
+ }
+ const g=await rangeState();assert.ok(g.hit&&g.top>=g.clipTop-.5&&g.bottom<=g.clipBottom+.5,JSON.stringify(g));
+ assert.ok(await open.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
+ assert.equal(await p.innerText("#person"),name);assert.ok(calls.some(d=>d.action==="discover"&&d.query===second.id));
+ assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+});
+
+for(const width of [320,1180])for(const mode of ["stationary","wheel","wheel return","raw","clipped","newer","blur refocus"])test("Find current people · focused contact reader after passive collision at "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,button,state,rows,calls}=await mount(t,width,340,false,true);
+ const first=state.members.find(m=>m.id==="sam"),hit=rows.find(r=>r.id==="sam");first.id=hit.id="education-curriculum-research-001";
+ await p.clock.fastForward(16000);await p.click("#team-people");await p.waitForSelector('#people [data-member="'+first.id+'"]');await directory();await find();
+ const direct=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");await direct.waitFor();
+ await panel.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const placement=()=>direct.evaluate(el=>{const r=el.getBoundingClientRect(),pane=el.closest(".ap-scroll"),b=pane.getBoundingClientRect();return {top:r.top,bottom:r.bottom,clipTop:b.top+pane.clientTop,clipBottom:b.top+pane.clientTop+pane.clientHeight,focused:el===document.activeElement,y:pane.scrollTop};});
+ const handle=await direct.elementHandle();await handle.evaluate(el=>{const pane=el.closest(".ap-scroll"),b=pane.getBoundingClientRect();pane.scrollTop+=Math.ceil(el.getBoundingClientRect().bottom-b.top-pane.clientTop-pane.clientHeight);el.focus({preventScroll:true});});
+ if(mode==="clipped")await pane.evaluate(el=>el.scrollTop+=220);
+ const before=await placement();const full=before.top>=before.clipTop-.5&&before.bottom<=before.clipBottom+.5;
+ assert.ok(before.focused&&(mode==="clipped"?!full:full),JSON.stringify(before));
+ const waiting=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());state.snapshotHook=()=>{waiting.resolve();return release.promise;};
+ const prior=calls.length;await p.clock.fastForward(16000);await waiting.promise;
+ if(mode.startsWith("wheel")){
+   const bounds=await pane.boundingBox();await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,12);
+   await p.waitForFunction(y=>document.querySelector(".apps-host .ap-scroll").scrollTop>y,before.y);await p.waitForTimeout(180);
+   if(mode.endsWith("return")){const y=await pane.evaluate(el=>el.scrollTop);await p.mouse.wheel(0,before.y-y);await p.waitForFunction(y=>document.querySelector(".apps-host .ap-scroll").scrollTop===y,before.y);await p.waitForTimeout(180);}
+ }
+ if(mode==="raw")await pane.evaluate(el=>el.scrollTop+=12);
+ if(mode==="newer"||mode==="blur refocus"){
+   await panel.getByLabel("Find in Studio").focus();if(mode==="blur refocus")await handle.evaluate(el=>el.focus({preventScroll:true}));
+ }
+ const readerMarker=()=>pane.evaluate(el=>{const b=el.getBoundingClientRect(),top=b.top+el.clientTop,bottom=top+el.clientHeight;
+   const rows=[...el.querySelectorAll(".ap-row:not(.ap-person-result>.ap-row)")];
+   const row=rows.find(r=>{const q=r.getBoundingClientRect();return q.top>=top-.5&&q.top<bottom;})||rows.find(r=>{const q=r.getBoundingClientRect();return q.bottom>top&&q.top<bottom;});
+   return row&&{key:row.dataset.returnKey,offset:row.getBoundingClientRect().top-top};});
+ const chosen=await placement(),marker=await readerMarker();state.members.push({...first,id:"education-curriculum-research-002"});state.snapshotHook=null;release.resolve();await button("Message Sam Ray · "+first.id).waitFor();
+ const after=await handle.evaluate(el=>{const r=el.getBoundingClientRect(),pane=el.closest(".ap-scroll"),b=pane.getBoundingClientRect();return {top:r.top,bottom:r.bottom,clipTop:b.top+pane.clientTop,clipBottom:b.top+pane.clientTop+pane.clientHeight,focused:el===document.activeElement,y:pane.scrollTop};});
+ console.log("FIND_PASSIVE_COLLISION",JSON.stringify({width,mode,before,chosen,after}));
+ if(mode==="stationary")assert.ok(after.focused&&after.top>=after.clipTop-.5&&after.bottom<=after.clipBottom+.5,JSON.stringify({before,after}));
+ else if(mode==="clipped"){
+   // Native scroll anchoring may move the raw coordinate when the changed
+   // row lies above the reader. Preserve the actual retained reading row.
+   const settled=await readerMarker();assert.ok(marker&&settled&&settled.key===marker.key&&Math.abs(settled.offset-marker.offset)<=1,JSON.stringify({marker,settled,before,chosen,after}));
+   assert.ok(after.focused&&after.top<after.clipTop);
+ }else{assert.equal(after.y,chosen.y,JSON.stringify({before,chosen,after}));if(mode==="newer")assert.ok(await panel.getByLabel("Find in Studio").evaluate(el=>el===document.activeElement));else assert.ok(after.focused);}
+ assert.equal(calls.length,prior);
 });

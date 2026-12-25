@@ -18,7 +18,7 @@ function glyph(kind){
   }[kind]||"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z");
 }
 
-export function appShell({owner,allowed,api,target,changed,knowledge,openReference,openPerson,members}){
+export function appShell({owner,allowed,api,target,changed,knowledge,openReference,openPerson,members,memberLabel}){
   const chat=$("detail"),root=node("dialog","apps-host"),menu=node("dialog","apps-chooser");
   const nav=node("div","apps-nav"),sources=new WeakMap(),projections=new WeakMap();
   let epoch=0,retired=false,returnTo,active,picker,guest,expanded=false,leaving=false;
@@ -43,7 +43,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       now.revision===o.revision&&now.readOnly===o.readOnly;
   }
   const panel=createApps({root,origin,current,show,hide,pins,changed,revision:()=>revision,
-    owner,knowledge,openReference,openPerson,rememberApp,members,
+    owner,knowledge,openReference,openPerson,rememberApp,members,memberLabel,
     api:data=>alive()?api(data):Promise.reject(Error("Session ended."))});
 
   // One directory and one shortcut per explicit pin. Move this same row
@@ -390,10 +390,11 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     },
     // A workspace with no preferences yet omits its revision. Keep that
     // first snapshot distinct from a shell that has never had a snapshot.
-    changed(value=null){
+    watchContacts:panel.watchContacts,
+    changed(value=null,reader){
       const stale=revision!==undefined&&revision!==value;
       revision=value;
-      check();panel.refreshMembers();
+      check();panel.refreshMembers(reader);
       if(stale){
         panel.refresh(value,!picker);
         picker?.refresh();

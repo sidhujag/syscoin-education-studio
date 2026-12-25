@@ -103,6 +103,7 @@ function syncApps(){
     if(load!==appLoad||!allowed())return;
     apps=appShell({allowed,api:data=>api("apps",data),owner:owner(),
       members:()=>allowed()&&owner()&&state?roster:null,
+      memberLabel:(id,name)=>memberContact.label(id,name),
       knowledge:owner()&&session.conversations?key=>api("knowledge",null,"&item="+encodeURIComponent(key)):null,
       openReference(key){
         if(!hasRail())return "Knowledge isn’t available in this view.";
@@ -2353,6 +2354,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
   const seq=++refreshNumber, v=version, member=selected;
   const archiveReader=owner()&&view==="engineering"?issues.watchReading():null;
   const contactReader=owner()&&view==="activity"?(tools.watchWorkContacts()||peers.watchContacts()):null;
+  const findReader=owner()?apps?.watchContacts():null;
   // An overview hint must not postpone the periodic session and Meet checks.
   if(!overview){clearTimeout(tick);tick=null;}
   try{
@@ -2398,7 +2400,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     const archiveFocus=archiveReader?.focused();
     stream.start();
     if(!early)adoptRoster(next);
-    if(owner()&&apps?.changed(next.app_revision)&&overview&&selected)requestHistory();
+    if(owner()&&apps?.changed(next.app_revision,findReader)&&overview&&selected)requestHistory();
     community.sync(view==="activity"&&user.community?user:null);
     if(member){
       if(!thread&&owner()&&!roster.has(member))setFormer(true);
@@ -2464,7 +2466,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       $("workspace-notice").append(" ",retry);returnWorkRetry(retryFocus,retry);
     }
   }finally{
-    sharedScroll?.close();contactReader?.close();
+    sharedScroll?.close();contactReader?.close();findReader?.close();
     pending=false;
     if(seq===refreshNumber&&!retired){
       if(member)chat.showDelivery();

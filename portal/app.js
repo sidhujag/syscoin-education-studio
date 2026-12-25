@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, departmentName, memberRole, matchesMember, avatarInitials, rememberPosition, watchReaderScroll } from "./ui.js";
+import { $, node, text, showProgress, departmentName, memberRole, memberDisambiguators, matchesMember, avatarInitials, rememberPosition, watchReaderScroll } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -22,9 +22,11 @@ const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
 let tick,viewRead,version=0,refreshNumber=0,pendingPost=null;
 let sessionTimer;
-let roster=new Map(), reportsByManager=new Map();
+let roster=new Map(), reportsByManager=new Map(), rosterLabels=new Map();
 const expandedBranches=new Set();
 const directReports=id=>reportsByManager.get(id)||[];
+const rosterRole=p=>rosterLabels.get(p.id)||memberRole(p);
+const rosterContact=p=>[p.name,rosterLabels.get(p.id)].filter(Boolean).join(" · ");
 const coordinatorId=()=>[...roster.values()].find(p=>p.rank==="coordinator")?.id;
 let messageCursor=null,pageTrail=[];
 // Unsent plain root drafts live only in this authorized page/session.
@@ -199,7 +201,7 @@ const voice=voicePanel(api,(id,ended)=>{
   }
   chat.speaker(id);
   if(ended)rail.recheck();
-  if(selected)chat.presence(roster,selected,thread);
+  if(selected)chat.presence(roster,selected,thread,rosterLabels);
 },()=>session?.expires_at,id=>roster.get(id)?.portrait);
 let inboxTarget=null;
 // A history read can finish after the owner has returned to a draft or
@@ -546,7 +548,7 @@ function clean(){
   for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
   notice();
   returnMemberFocus=null;
-  expandedBranches.clear();reportsByManager.clear();rosterMode="hierarchy";teamRendered=directoryRendered=null;sharedRowsRendered.clear();
+  expandedBranches.clear();reportsByManager.clear();rosterLabels.clear();rosterMode="hierarchy";teamRendered=directoryRendered=null;sharedRowsRendered.clear();
   viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
   decisions.close();
@@ -671,7 +673,7 @@ function workingNow(p){
 // timestamps and unrelated snapshot fields are not display state.
 function cardState(p){
   const reports=directReports(p.id).length,manager=roster.get(p.manager_id);
-  return {id:p.id,name:p.name,sector:p.sector,role:memberRole(p),manager:p.manager_id,
+  return {id:p.id,name:p.name,sector:p.sector,role:rosterRole(p),manager:p.manager_id,
     managerName:manager?.name,portrait:p.portrait,reports,detail:activityLabel(p)||lastActivity(p),
     active:workingNow(p),phase:p.live?.[0]?.label,
     status:p.live?.length?"live":p.working?"working":reportedActivity(p)||"history",
@@ -1438,6 +1440,7 @@ function adoptRoster(next){
   // A reserved seat in an older snapshot is not a person the owner can contact.
   state=next.founder_pending?{...next,members:[]}:next;
   roster=new Map(state.members.map(p=>[p.id,p]));
+  rosterLabels=memberDisambiguators(roster.values());
   for(const key of plainDrafts.keys())if(key.startsWith("dm:")&&!roster.has(key.slice(3)))forgetPlain(key);
   reportsByManager=new Map();
   for(const p of roster.values()){
@@ -1840,20 +1843,22 @@ function openRelatedMember(from,id,name,manager=false){
 }
 function drawMemberDescription(person){
   const box=$("description"),manager=roster.get(person.manager_id);
-  const prefix=memberRole(person)+(manager?" · Reports to ":"");
+  const prefix=rosterRole(person)+(manager?" · Reports to ":"");
   const suffix=" · "+(activityLabel(person)||lastActivity(person));
   const prior=box.querySelector("[data-manager]");
-  if(manager&&prior?.dataset.manager===manager.id&&prior.textContent===manager.name&&prior.dataset.from===person.id){
+  if(manager&&prior?.dataset.manager===manager.id&&prior.dataset.from===person.id){
+    if(prior.textContent!==rosterContact(manager))prior.textContent=rosterContact(manager);
     if(box.firstChild.data!==prefix)box.firstChild.data=prefix;
     if(box.lastChild.data!==suffix)box.lastChild.data=suffix;
-    prior.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+manager.name;
+    prior.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+rosterContact(manager);
+    prior.onclick=()=>openRelatedMember(person.id,manager.id,manager.name,true);
     return;
   }
   const focused=document.activeElement===prior&&!!prior;
   if(manager){
-    const contact=node("button","quiet manager-contact",manager.name);
+    const contact=node("button","quiet manager-contact",rosterContact(manager));
     contact.type="button";contact.dataset.manager=manager.id;contact.dataset.from=person.id;
-    contact.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+manager.name;
+    contact.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+rosterContact(manager);
     contact.onclick=()=>openRelatedMember(person.id,manager.id,manager.name,true);
     box.replaceChildren(prefix,contact,suffix);
   }else if(prior||box.textContent!==prefix+suffix)box.textContent=prefix+suffix;
@@ -1862,12 +1867,19 @@ function drawMemberDescription(person){
 function drawReports(id){
   const reports=directReports(id);
   const shown=$("reports").querySelectorAll("button");
-  if(shown.length===reports.length&&reports.every((p,i)=>shown[i].dataset.report===p.id&&shown[i].textContent===p.name))return;
+  if(shown.length===reports.length&&reports.every((p,i)=>shown[i].dataset.report===p.id)){
+    reports.forEach((p,i)=>{
+      const b=shown[i],label=rosterContact(p);
+      if(b.textContent!==label)b.textContent=label;
+      b.onclick=()=>openRelatedMember(id,p.id,p.name);
+    });
+    return;
+  }
   $("reports").replaceChildren();
   if(reports.length){
     $("reports").append(node("h3","","Direct reports"));
     for(const m of reports) {
-      const b=node("button","sub",m.name);
+      const b=node("button","sub",rosterContact(m));
       b.dataset.report=m.id;
       b.onclick=()=>openRelatedMember(id,m.id,m.name);
       $("reports").append(b);
@@ -1879,9 +1891,9 @@ function inspect(id,cursor=null){
   returnHistory=null;
   resetThread();
   selected=id; version++;pendingPost=null;messageCursor=cursor;$("pages").hidden=true;
-  chat.begin({title:p.name,sub:memberRole(p),person:true,owner:owner(),independent:p.independent});
+  chat.begin({title:p.name,sub:rosterRole(p),person:true,owner:owner(),independent:p.independent});
   tools.begin();
-  chat.presence(roster,selected,thread);
+  chat.presence(roster,selected,thread,rosterLabels);
   memberStatus();
   drawReports(id);
   $("draft").value="";$("chat").hidden=!owner();
@@ -2103,7 +2115,7 @@ function drawMessages(list,auth=session){
   if(!thread)drawMeet(list.meet);
   chat.previews(person?.independent&&list.media_previews);
   refreshComposer();
-  chat.presence(roster,selected,thread);
+  chat.presence(roster,selected,thread,rosterLabels);
   $("pages").hidden=hidePages;$("pages").inert=false;
   $("older").hidden=!list.before;
   $("latest").hidden=!messageCursor;
@@ -2191,7 +2203,7 @@ function staleMember(){
     // A failed read blocks new starts, but is not a revocation of a live call.
     voice.prepareTransfer();
     if(voice.active())voice.meeting("loading");else voice.select(null);
-    chat.presence(roster,selected,thread);
+    chat.presence(roster,selected,thread,rosterLabels);
   }
   if(lastMeet)drawMeet(lastMeet,true);
 }
@@ -2358,7 +2370,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       }
     }
     if(member&&waitingRoster)drawMessages(waitingRoster);
-    if(member)chat.presence(roster,member,thread);
+    if(member)chat.presence(roster,member,thread,rosterLabels);
     if(returnChannel&&view==="team"&&!selected&&owner())showConversation({thread:returnChannel,title:"Channel"});
     if(returnMember){
       const id=returnMember;returnMember=null;

@@ -493,11 +493,17 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       active.anchor.focus({preventScroll:true});
     }
   }
+  function identifyContact(id){
+    text("chat-member-key",id);$("chat-member-key").hidden=!id;
+    if(id)$("profile-toggle").setAttribute("aria-describedby","chat-member-key");
+    else $("profile-toggle").removeAttribute("aria-describedby");
+  }
   function begin({title,sub,group=false,person=false,owner=true,independent=false,channel=false}){
     active={title,group,owner,independent,channel};
     media.setMode(channel?"channel":"none");
     $("attach").hidden=!media.available();
-    text("person",title);text("sector",sub);
+    text("person",title);text("sector",sub);$("sector").removeAttribute("title");
+    identifyContact("");
     paintPortrait($("chat-avatar"),null);
     text("chat-avatar",group?"#":avatarInitials(title));
     $("detail").classList.toggle("channel-chat",group);
@@ -859,7 +865,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       }
     };
   }
-  function presence(roster,selected,thread){
+  function presence(roster,selected,thread,memberLabels){
     if(!active)return;
     const p=roster.get(selected);
     const relevant=thread||"dm:"+selected;
@@ -880,12 +886,16 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     if(p)$("chat-avatar").dataset.hue=avatarHue(selected);
     paintPortrait($("chat-avatar"),p?.portrait);
     repaintFaces();
-    if(p?.independent)text("sector",sharedVoice()?"Independent worker · Studio voice":
-      sharedMeet()?"Independent worker · Meet":
-      media.available()?"Independent worker · Previews":
-      sharedVoice()===false?"Independent worker · Text only":"Independent worker");
-    else if(p)text("sector",phase||(!p.live&&p.working?"Working now":memberRole(p)));
-    else if(active.independent)text("sector","Former member");
+    const detail=!thread&&p?memberLabels?.get(p.id)||"":"";
+    if(p){
+      const status=p.independent?(sharedVoice()?"Independent worker · Studio voice":
+        sharedMeet()?"Independent worker · Meet":
+        media.available()?"Independent worker · Previews":
+        sharedVoice()===false?"Independent worker · Text only":"Independent worker"):
+        phase||(!p.live&&p.working?"Working now":memberRole(p));
+      text("sector",status);$("sector").title=status;
+    }else if(active.independent){text("sector","Former member");$("sector").removeAttribute("title");}
+    identifyContact(detail?p.id:"");
     $("sector").classList.toggle("independent",!!p?.independent);
     $("sector").classList.toggle("live",!!phase);
     const activity=$("typing");

@@ -78,11 +78,49 @@ export function engineeringPanel({api,access,notice}){
       if(locked&&b===active&&$("job").open)$("close-job").focus();
     }
   }
-  function drawEngineering(next){
+  // One pending archive read can retain a reader's actual viewport intent.
+  // A trusted scroll gesture without motion, or a newer focus choice, is
+  // not permission to suppress the normal reveal of a visible selection.
+  function watchReading(){
+    if(!board||!access.visible()||$("job").open)return;
+    const reader=()=>access.visible()&&!$("job").open&&[...rows.values()].some(row=>row.button===document.activeElement)?document.activeElement:null;
+    let intent=null,motion=null,touch=null,viewport=scrollY;
+    const confirm=()=>{
+      const y=scrollY;
+      if(intent&&performance.now()-intent.at>500)intent=null;
+      if(intent&&reader()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
+      viewport=y;
+    };
+    const begin=(e,dir,from=viewport)=>{
+      const row=reader();
+      if(!e.isTrusted||!dir||!row)return;
+      const y=scrollY,end=Math.max(0,document.scrollingElement.scrollHeight-innerHeight);
+      if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
+      // Passive wheel/touch input may reach the DOM just after compositor
+      // motion. Compare with the last observed viewport, not the event's y.
+      intent={row,dir,y:from,at:performance.now()};confirm();
+    };
+    const direction={ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
+    const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(e.deltaY));};
+    const key=e=>{if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&Object.hasOwn(direction,e.key))begin(e,direction[e.key]);};
+    const startTouch=e=>{const row=reader();touch=e.isTrusted&&e.touches.length===1&&row?{row,y:e.touches[0].clientY,scroll:viewport}:null;};
+    const moveTouch=e=>{
+      if(!e.isTrusted||!touch||e.touches.length!==1||reader()!==touch.row){touch=null;return;}
+      const y=e.touches[0].clientY;begin(e,Math.sign(touch.y-y),touch.scroll);touch.y=y;touch.scroll=scrollY;
+    };
+    const endTouch=()=>{touch=null;};
+    const moved=e=>{if(e.target!==(motion||intent?.row||touch?.row)){intent=motion=touch=null;}viewport=scrollY;};
+    const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
+    for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],["touchend",endTouch],["touchcancel",endTouch],["focusin",moved]])
+      document.addEventListener(type,fn,options);
+    window.addEventListener("scroll",confirm,options);
+    return {focused(){confirm();return reader()===motion?motion:null;},close(){guard.abort();}};
+  }
+  function drawEngineering(next,readerFocus){
     const active=document.activeElement;
     const sectionFocus=[sectionHeading,emptyHeading,...pagers].includes(active);
     const focused=[...rows.values()].find(row=>row.button===active);
-    const focusVisible=(focused||sectionFocus)&&inView(active);
+    const focusVisible=(focused||sectionFocus)&&inView(active)&&active!==readerFocus;
     $("setup").hidden=!!next?.jobs?.length||!!beforeJob;
     if(!next)return;
     // Keep the archive's unchanged list projection and row identity in place.
@@ -207,9 +245,9 @@ export function engineeringPanel({api,access,notice}){
   }
   $("older-jobs").onclick=()=>pageJobs(board?.before);
   $("latest-jobs").onclick=()=>pageJobs(null);
-  return {clear:clearEngineering,before:()=>beforeJob?"&before="+beforeJob:"",
-    select(id){beforeJob=id+1;},show(next,focus){
-      drawEngineering(next);
+  return {clear:clearEngineering,before:()=>beforeJob?"&before="+beforeJob:"",watchReading,
+    select(id){beforeJob=id+1;},show(next,focus,readerFocus){
+      drawEngineering(next,readerFocus);
       if(focus&&next){const job=jobOnPage(focus);if(job)openJob(job);else notice("The review changed. Check the latest work.");}
     },offline(){board=null;updateEngineering();},leave(){
       closeJob();board=null;$("setup").hidden=$("engineering-board").hidden=true;

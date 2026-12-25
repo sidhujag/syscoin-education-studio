@@ -2083,6 +2083,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
   if(retired||document.hidden)return;
   let pending=true;
   const seq=++refreshNumber, v=version, member=selected;
+  const archiveReader=owner()&&view==="engineering"?issues.watchReading():null;
   // An overview hint must not postpone the periodic session and Meet checks.
   if(!overview){clearTimeout(tick);tick=null;}
   try{
@@ -2123,6 +2124,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
         (historyOpen()&&chatPage>1?"&page="+chatPage:"")+(projectPage>1||historyOpen()&&chatPage>1?"&project_page="+projectPage:"")):null,early]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(!currentSession(user))return;
+    const archiveFocus=archiveReader?.focused();
     stream.start();
     if(!early)adoptRoster(next);
     if(owner()&&apps?.changed(next.app_revision)&&overview&&selected)requestHistory();
@@ -2164,7 +2166,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       if(owner()&&session.voice&&view==="team"&&!selected&&roster.has(id))inspect(id);
     }
     if(view==="engineering"&&owner()){
-      issues.show(engineering,focusJob);
+      issues.show(engineering,focusJob,archiveFocus);
       if(engineering)focusJob=0;
     }
   }catch(e){
@@ -2186,7 +2188,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       $("workspace-notice").append(" ",retry);
     }
   }finally{
-    pending=false;
+    pending=false;archiveReader?.close();
     if(seq===refreshNumber&&!retired){
       if(member)chat.showDelivery();
       const slower=stream.live()&&view!=="settings"&&view!=="engineering";

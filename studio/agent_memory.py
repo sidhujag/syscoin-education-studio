@@ -1184,8 +1184,8 @@ def personal(db, goal, now):
     cfg = settings(db)
     if not cfg or not goal:
         return None
-    row = db.execute(f"""SELECT * FROM goals WHERE id=? AND context='private'
-        AND phase IN ('answer','iterate') AND memories='[]' AND id IN ({agent_recall._local_goals(db)})""",
+    row = db.execute(f"""SELECT g.* FROM goals g WHERE g.id=? AND context='private'
+        AND phase IN ('answer','iterate') AND memories='[]' AND g.id IN ({agent_recall._local_goals(db, exact=True)})""",
                      (goal,)).fetchone()
     if not row or row["phase"]=="iterate" and not agent_recall.iteration_current(db,goal):
         return None

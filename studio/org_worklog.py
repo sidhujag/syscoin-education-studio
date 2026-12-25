@@ -133,7 +133,6 @@ class View:
                 self._board = org_peers.Board(self._scope)
         self.projects = None
         self.names = {"owner":"Owner", "studio":"Studio"}
-        self.names.update(db.execute("SELECT id,name FROM org_members"))
 
     @property
     def board(self):
@@ -147,9 +146,15 @@ class View:
         members.update(e.get("member") for e in events)
         authors = {link["member_id"] for link in links}
         members.update(authors)
-        self.names.update(org_people.names(self.db, authors - self.names.keys()))
         members.update(m["member"] for m in commitments)
         members.update(m.get("reviewer") for m in commitments)
+        # The page has already resolved its audience. Look up only the exact
+        # member IDs it references, including retired authors of visible history.
+        missing = sorted(k for k in members - self.names.keys() if isinstance(k, str) and k)
+        if missing:
+            self.names.update(self.db.execute("""SELECT id,name FROM org_members
+                WHERE id IN (SELECT value FROM json_each(?))""", (store.compact(missing),)))
+        self.names.update(org_people.names(self.db, authors - self.names.keys()))
         return {k:self.names[k] for k in sorted(members & self.names.keys()) if k}
 
     def _projects(self):

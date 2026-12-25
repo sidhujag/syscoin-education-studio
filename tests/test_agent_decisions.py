@@ -594,6 +594,91 @@ class Decisions(TestCase):
         self.assertEqual(chosen(OBJECTIVE)["route"], "local:extractive")
         self.llama.request.assert_called_once()
 
+    def test_current_preference_and_anchor_seek_retained_choices(self):
+        from studio import client_expenses
+        target=client_expenses.objective_id(OBJECTIVE)
+        self.a.prefer("local:extractive",effort="high")
+        self.reply("answer","stdio",next="bm25:passages/medium")
+        self.decide(self.a.goal(OBJECTIVE,text=LOG))
+
+        def read(objective=target):
+            with self.a.store() as db:
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    value=(tuple(ai.preference(db,self.a.actor,objective)),
+                           ai.preference_id(db,self.a.actor,objective),
+                           tuple(ai.preference_anchor(db,self.a.actor,objective)),
+                           ai.choose(db,self.a.actor,objective=objective,input_bound=200,output_limit=32,now=10))
+                finally:
+                    db.set_progress_handler(None,0)
+                return value,len(ticks)
+
+        def installed():
+            with self.a.store() as db:
+                return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_preference_current'").fetchone())
+
+        original,small=read()
+        fallback,_=read("goal:unrelated")
+        self.assertEqual(original[0][:2],("bm25:passages","medium"))
+        self.assertEqual(fallback[0][:2],("local:extractive","high"))
+        with self.a.store(write=True) as db:
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_preference_current'").fetchone())
+            db.execute("DROP INDEX agent_model_preference_current")
+            db.executemany("""INSERT INTO agent_model_preferences(actor,objective,route,effort,policy,at)
+                VALUES(?,?,?,?,?,?)""",((self.a.actor,client_expenses.objective_id(f"Older goal {i}"),
+                "local:extractive","low","fixed",i) for i in range(12000)))
+            db.execute("""INSERT INTO agent_model_preferences(actor,objective,route,effort,policy,at)
+                VALUES('another-actor',?,'local:extractive','low','fixed',1)""",(target,))
+        old,archive=read()
+        self.assertEqual(old,original)
+        self.assertGreater(archive,1000)
+        self.assertFalse(installed()) # Legacy reads do not create schema.
+        with self.assertRaisesRegex(RuntimeError,"rollback"):
+            with self.a.store(write=True) as db:
+                ai.prefer(db,self.a.actor,route="local:extractive",objective="goal:migrate",now=1)
+                raise RuntimeError("rollback")
+        self.assertFalse(installed())
+        with self.a.store() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM agent_model_preferences WHERE objective='goal:migrate'").fetchone())
+        self.a.prefer("local:extractive",objective="New preference")
+        self.assertTrue(installed())
+        current,work=read()
+        self.assertEqual(current,original)
+        self.assertLess(work,small+20)
+        self.assertEqual(read("goal:unrelated")[0],fallback)
+        with self.a.store(write=True) as db:
+            db.executemany("""INSERT INTO agent_model_preferences(actor,objective,route,effort,policy,at)
+                VALUES(?,?,?,?,?,?)""",((self.a.actor,target,"bm25:passages" if i%2 else "local:extractive",
+                "medium" if i%2 else "low","fixed",i) for i in range(12000)))
+        latest,dense=read()
+        self.assertEqual(latest[0],original[0])
+        self.assertGreater(latest[1],original[1])
+        self.assertLess(dense,small+20)
+        with self.a.store(write=True) as db:
+            db.execute("DROP INDEX agent_model_preference_current")
+        with self.assertRaisesRegex(RuntimeError,"rollback"):
+            with self.a.store(write=True) as db:
+                self.assertTrue(ai.undo(db,self.a.actor,objective=target,now=1))
+                raise RuntimeError("rollback")
+        self.assertFalse(installed())
+        self.assertEqual(read()[0],latest)
+        self.assertTrue(self.a.undo_preference(objective=OBJECTIVE))
+        self.assertTrue(installed())
+        previous,_=read()
+        self.assertEqual(previous[1],latest[1]-1)
+        self.assertEqual(previous[0][:2],("local:extractive","low"))
+        # Grant replacement/retirement changes the exact parallel anchor,
+        # not the saved preference ID or its objective precedence.
+        with self.a.store(write=True) as db:
+            ai.revoke(db,self.a.actor,"local:extractive")
+            self.assertEqual(tuple(ai.preference_anchor(db,self.a.actor,target)),(previous[1],None))
+            ai.grant(db,self.a.actor,route="local:extractive")
+            self.assertNotEqual(tuple(ai.preference_anchor(db,self.a.actor,target)),previous[2])
+            db.execute("UPDATE agent_model_preferences SET undone=1 WHERE actor=? AND objective=?",(self.a.actor,target))
+        self.assertEqual(read()[0][:2],fallback[:2])
+        self.llama.request.assert_called_once()
+
     def test_unsupported_next_route_never_switches_or_resends(self):
         self.grant(route="llama:other", payer="someone-else")
         self.reply("answer", "stdio", next="llama:other/low")
@@ -1272,3 +1357,19 @@ class PostgresAutomaticHandoffs(AutomaticHandoffs):
             fixture.team=Workspace(self.pool,None)
         fixture.reader=Studio(fixture.team,"engineering",clock=lambda:fixture.now)
         fixture.agent.connect(fixture.reader,reconcile=False)
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+class PostgresPreferences(TestCase):
+    def test_current_preference_and_anchor_seek_retained_choices(self):
+        from studio.agent_postgres import Postgres
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        method="test_current_preference_and_anchor_seek_retained_choices"
+        fixture=Decisions(method)
+        self.addCleanup(fixture.doCleanups)
+        create=Agent.create
+        slot=Postgres(pool,"preferences",os.urandom(32))
+        with patch.object(Agent,"create",side_effect=lambda path,name,**kw:create(slot,name,**kw)):
+            fixture.setUp()
+        getattr(fixture,method)()

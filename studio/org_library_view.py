@@ -13,9 +13,7 @@ _CARD = ("key", "kind", "title", "summary", "byline", "scope", "timestamp", "sou
 _TEXT = ("title", "body", "source", "name")
 
 
-def _entry(key, kind, text, at, *, scope="Studio", status="reference", task_key="",
-           version="", checked="", revision=0, example="", published=False):
-    body = text["body"]
+def _summary(body):
     # A 180-codepoint preview needs at most 91 complete words: even
     # one-codepoint words separated by spaces then occupy 181 codepoints.
     # split's last part is the unprocessed remainder, not another full word.
@@ -23,12 +21,20 @@ def _entry(key, kind, text, at, *, scope="Studio", status="reference", task_key=
     if len(words) > 91:
         words.pop()
     summary = " ".join(words)
-    return dict(key=key, kind=kind, title=text["title"], byline=text["name"],
-                summary=summary if len(summary)<=180 else summary[:179].rstrip()+"…",
+    return summary if len(summary)<=180 else summary[:179].rstrip()+"…"
+
+
+def _entry(key, kind, text, at, *, scope="Studio", status="reference", task_key="",
+           version="", checked="", revision=0, example="", published=False, search=None):
+    item = dict(key=key, kind=kind, title=text["title"], byline=text["name"],
+                summary=_summary(text["body"]),
                 body=text["body"], source=text["source"], scope=scope, timestamp=int(at),
                 status=status, task_key=task_key, version=version, revision=revision,
                 published=published, checked=checked, example=example, evidence=[], checks=0, uses=0,
                 local_checks=0, local_uses=0)
+    if search:
+        item["_search"]={("byline" if k=="name" else k):v for k,v in search.items()}
+    return item
 
 
 def _evidence(board, row, item):
@@ -84,11 +90,12 @@ def _contributions(scope, kind, detail, ref, *, author=None):
         if (not parent or parent["kind"]!="opportunity" or parent["state"] not in ("open","claimed","closed")
                 or any(r["audience"]!="studio" or board.circles[r["id"]] for r in (row, parent))):
             continue
-        text = library._item(row, _TEXT)
+        search={}
+        text = library._item(row, _TEXT, search=search)
         if not text:
             continue
         item = _entry(key, category, text, row["created"], status=method_status(row), task_key=f"peer:{row['target']}",
-                      revision=row["version"], version=str(row["version"]), published=row.get("published", False))
+                      revision=row["version"], version=str(row["version"]), published=row.get("published", False), search=search)
         item.update(author=row["actor"], checks=row["checks"], uses=row["uses"])
         if detail:
             _evidence(board, row, item)
@@ -108,16 +115,18 @@ def _notes(db, family, ref):
             FROM org_notes n LEFT JOIN org_authors a ON a.note_id=n.id
             LEFT JOIN org_members m ON m.id=a.author
             WHERE n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND {where}""", args):
-            if text := library._item(row, _TEXT):
-                yield _entry(library.reference_key("notes", row), "note", text, row["created_at"])
+            search={}
+            if text := library._item(row, _TEXT, search=search):
+                yield _entry(library.reference_key("notes", row), "note", text, row["created_at"], search=search)
     if family!="knowledge" and access.installed(db, "org_field_reports"):
         # Explicitly published field reports outlive a goal change.
         for row in db.execute("""SELECT f.id,f.title,f.body,f.topic AS source,e.name,f.created
                 FROM org_field_reports f JOIN org_peer_entries e ON e.id=f.id
                 WHERE f.withdrawn IS NULL AND e.state='active' AND e.kind='lesson'
                 AND e.audience='studio' AND e.circle='{}'""" + (" AND f.id=?" if ref else ""), (ref,) if ref else ()):
-            if text := library._item(row, _TEXT):
-                yield _entry(library.reference_key("lessons", row), "note", text, row["created"], scope="Field report")
+            search={}
+            if text := library._item(row, _TEXT, search=search):
+                yield _entry(library.reference_key("lessons", row), "note", text, row["created"], scope="Field report", search=search)
 
 
 def _guides(db, now, scope, ref):
@@ -131,11 +140,15 @@ def _guides(db, now, scope, ref):
             at = datetime.fromisoformat(checked).replace(tzinfo=timezone.utc).timestamp() if checked else 0
             yield _entry(library.reference_key("guides", row), "guide", text, at,
                          scope="Public guide", version=row["version"], checked=checked, example=row["example"])
-        elif text := library.public_guide(scope, row):
+        else:
+            search={}
+            text=library.public_guide(scope,row,search=search)
+            if not text:
+                continue
             # Member guide edits reuse the same row. Pin a citation to
             # the published revision, including a still-approved fallback.
             yield _entry(library.reference_key("guides", row), "guide", text, row["updated"],
-                         revision=row["revision"], example=row["example"])
+                         revision=row["revision"], example=row["example"], search=search)
 
 
 def _entries(db, now, scope, kind, detail):
@@ -161,12 +174,13 @@ def _ranker(query):
     def rank(item):
         exact = score = 0
         if query:
-            title = library.title_key(item["title"])
-            exact = title==query
+            search=item.get("_search",{})
+            title = library.title_key(search.get("title",item["title"]))
+            exact = "\0" not in title and title==query
             for field, weight in (("title", 4), ("byline", 3), ("source", 2), ("body", 1), ("example", 1)):
-                text = item[field]
+                text = search.get(field,item[field])
                 if text:
-                    score += weight * len(terms.intersection(knowledge._terms(text)))
+                    score += weight * len(terms.intersection(library._projected_terms(text)))
             if not exact and not score and query not in title:
                 return None
         return exact, score, item["timestamp"], item["key"]
@@ -196,6 +210,7 @@ def _detail(db, now, scope, key):
                 # Keep the visible title on one line without creating a tag.
                 parts = (key, row["title"], revision)
                 line = " · ".join(" ".join(p.split()) for p in parts if p)
+                row.pop("_search",None)
                 return dict(row, citation=line.replace("@", "＠"))
     raise store.Conflict("This reference is no longer available.")
 

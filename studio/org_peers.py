@@ -75,8 +75,6 @@ class Board:
         params = dict(goal=scope.goal)
         branch = ""
         if opportunities is not None:
-            if not scope.owner:
-                raise ValueError("Only owner summaries can select task branches.")
             params["roots"] = store.compact(opportunities)
             branch = """AND e.id IN (
                 WITH roots(id) AS (SELECT value FROM json_each(:roots)), outputs(id) AS (
@@ -404,6 +402,11 @@ class Board:
         else:
             raise ValueError("Check the kind and referenced work.")
         db, seat = self.scope.db, self.scope.seat(actor)
+        if kind=="contribution":
+            # A member's standing review needs only their own active branches.
+            # Upgrade on a genuine contribution write, never on a board poll.
+            db.execute("""CREATE INDEX IF NOT EXISTS org_peer_contribution_author
+                ON org_peer_entries(goal,actor,target) WHERE kind='contribution' AND state='active'""")
         entry = db.execute("""INSERT INTO org_peer_entries(
             goal,actor,seat,name,created,kind,target,audience,circle,details,state)
             VALUES(?,?,?,?,?,?,?,?,?,?,?)""",

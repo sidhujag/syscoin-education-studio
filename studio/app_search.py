@@ -103,9 +103,8 @@ def _directory(ctx, listings, kinds, *, scope=None):
 def _card(key, title, body, source="", byline="", status="reference"):
     family = key.partition(":")[0]
     kind = {"knowledge": "note", "report": "solution", "starter": "guide"}.get(family, family)
-    text = " ".join(body.split())
     return dict(kind=kind, id=key, reference=key, title=title, source=source, byline=byline,
-                description=text if len(text) <= 180 else text[:179].rstrip()+"…",
+                description=owner._summary(body),
                 status="unverified" if kind == "solution" else status)
 
 
@@ -131,6 +130,20 @@ def _worker_card(group, row, scope):
                                owner.method_status(row)), row)
 
 
+def _rank_projection(card, fields):
+    # Display and receipt keep the human-readable omissions. Rank only the
+    # screened source text, before the renderer inserts its own words.
+    if "title" in fields or "body" in fields:
+        card["_search"]={"title":fields["title"]} if "title" in fields else {}
+        if "body" in fields:
+            card["_search"]["description"]=owner._summary(fields["body"])
+    return card
+
+
+def _rank_card(card):
+    return dict(card,**card["_search"]) if card.get("_search") else card
+
+
 def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adopters=None, access=None):
     """Use current library projections. Do not open history, speech or a tool artifact."""
     db, now, actor = ctx.db, ctx.now, ctx.actor
@@ -142,9 +155,11 @@ def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adop
             if not key or row["key"] == key:
                 card = _card(row["key"], row["title"], row["summary"], row["source"], row["byline"], row["status"])
                 if card["kind"] in kinds:
-                    yield _contribution(card, row), None, row
+                    fields=row.get("_search",{})
+                    yield _rank_projection(_contribution(card,row),fields), None, row, fields
     elif ctx.agent:
         scope, grants = access if access is not None else library._access(db, now, actor)
+        board_search, note_search={},{}
         if key:
             groups = library.cited(db, now, actor, scope, grants, key)
         else:
@@ -152,9 +167,9 @@ def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adop
             # titles without loading a conversation or sending full bodies.
             groups = {}
             if kinds.intersection(("method", "note", "tool")):
-                groups = library._board(scope, grants, "", author=author, adopters=adopters)
+                groups = library._board(scope, grants, "", author=author, adopters=adopters, search=board_search)
             if not board_only and grants["knowledge"] and "note" in kinds:
-                groups["notes"] = library._notes(db, actor, query, vector, 100)
+                groups["notes"] = library._notes(db, actor, query, vector, 100, search=note_search)
             if not board_only and grants["knowledge"] and "solution" in kinds:
                 groups["lessons"] = org_field_reports.matches(scope, query, 100, vector=vector)
             if not board_only and "guide" in kinds:
@@ -163,7 +178,12 @@ def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adop
             for row in rows:
                 card = _worker_card(group, row, scope)
                 if card and card["kind"] in kinds:
-                    yield card, group, row
+                    fields=(note_search if group=="notes" else board_search).get(row.get("id"),{}) if group in ("notes","tools","contributions") else {}
+                    if group=="guides" and not row["url"].startswith("https://"):
+                        # A validated guide URL always has this scheme; a
+                        # rendered omission cannot stand for a source word.
+                        fields={"source":""}
+                    yield _rank_projection(card,fields), group, row, fields
 
 
 def _sources(ctx, listings, kinds, query, author, vector=None):
@@ -181,14 +201,15 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
     if refs or find_people:
         rank = owner._ranker(library.title_key(query))
         exact_author = owner._ranker("")
-        for card, group, raw in _published(ctx, query, refs | (_BOARD if find_people else set()),
+        for card, group, raw, rank_fields in _published(ctx, query, refs | (_BOARD if find_people else set()),
                                           vector, board_only=not refs or bool(author), author=author,
                                           adopters=adopters if ctx.agent and find_people else None, access=access):
             if author and card.get("author") != author:
                 continue
             if group:
                 receipts[card["id"]] = group, raw
-            entry = dict(card, key=card["id"], body=raw.get("body", ""), example=raw.get("example", ""), timestamp=0)
+            entry = dict(card, key=card["id"], body=raw.get("body", ""), example=raw.get("example", ""), timestamp=0,
+                         _search={("byline" if k=="name" else k):v for k,v in rank_fields.items()})
             matched = rank(entry) if group not in counts else None
             if card["kind"] in refs:
                 rows.append(card)
@@ -240,9 +261,9 @@ def _metadata(ctx, listings, kinds, query, author):
         yield from _directory(ctx, listings, kinds)
     refs = kinds & (_BOARD if author else _REFERENCES)
     if refs:
-        for card, _, _ in _published(ctx, query, refs, None, board_only=bool(author), author=author):
+        for card, _, _, _ in _published(ctx, query, refs, None, board_only=bool(author), author=author):
             if not author or card.get("author") == author:
-                yield card
+                yield _rank_card(card)
 
 
 def _exact(row, query, title):
@@ -253,15 +274,17 @@ def _exact(row, query, title):
 def _matches(rows, query, semantic, fallback):
     """Keep exact names first, then show one operation per app before its siblings."""
     title = library.title_key(query)
-    exact = (r for r in rows if _exact(r, query, title))
+    exact = (r for r in rows if _exact(_rank_card(r), query, title))
     ids = (r for r in rows if r["id"] == query)
     names = (r for r in rows if r.get("operation") == query)
     distinct, siblings, seen = {}, {}, set()
     for source in (ids, names, exact):
         for row in source:
             distinct[row["kind"], row["id"]] = row
-    for row in app_discovery._rank(rows, query, semantic, ()):
-        key = row["kind"], row["id"]
+    ranked_rows=(dict(_rank_card(row),_display=row) if row.get("_search") else row for row in rows)
+    for ranked in app_discovery._rank(ranked_rows, query, semantic, ()):
+        key = ranked["kind"], ranked["id"]
+        row=ranked.get("_display",ranked)
         if key in distinct:
             continue
         if row["kind"] == "operation":

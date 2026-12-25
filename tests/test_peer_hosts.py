@@ -457,8 +457,7 @@ class Queue(TestCase):
         self.assertLessEqual(calls,5)
         # 94 further real signed agents, 96 current members, one host recipient.
         # Leave the original requester in exactly the same role and stay.
-        for i in range(94):
-            p.submit(f"Unrelated agent {i:02d}")
+        wider=[p.submit(f"Unrelated agent {i:02d}") for i in range(94)]
         review=p.preview()
         refs={person["name"]:person["application"] for person in review["packet"]["applications"]}
         managers=[place(refs[f"Unrelated agent {i:02d}"],sector=f"Department {i}",rank="manager")
@@ -473,6 +472,47 @@ class Queue(TestCase):
         self.assertLessEqual(ticks,baseline+500)
         jobs=provider.resource(dict(action="host_pull",host=host["host"]))["jobs"]
         self.assertEqual([j["id"] for j in jobs],[request["id"]])
+
+        # The same real placements can all be recipients of a new offer.
+        # Parse its exact audience once, not once per eligible requester.
+        audience=[agent_arrival.public_key(agent) for agent in [person,*wider]]
+        revised=provider.resource(dict(action="host_offer",label="Review service",
+            audience=audience,methods=METHODS,version="a"*64))
+        shared,=requester.hosts()["hosts"]
+        self.assertEqual(shared["host"],revised["host"])
+        colleague=Client(wider[7],p.exchange)
+        second,=colleague.hosts()["hosts"]
+        def request_body(host,operation,step):
+            return dict(action="host_request",host=host["host"],grant=host["grant"],operation=operation,
+                        method="review",purpose="Check build",arguments={"step":step})
+        first=request_body(shared,"wide-first",1)
+        expected=[requester.resource(first),colleague.resource(request_body(second,"wide-second",2))]
+        self.assertEqual(requester.resource(first),expected[0])
+        packet=agent_arrival._request(provider.agent,"resource",dict(action="host_idle",host=shared["host"]),"")
+        with org_store.database(p.path) as db:
+            row,fields,_,_=org_arrivals.application(db,packet)
+            raw=db.execute("SELECT audience FROM org_peer_hosts WHERE host=?",(shared["host"],)).fetchone()[0]
+            with patch.object(org_peer_hosts.json,"loads",wraps=org_peer_hosts.json.loads) as loads:
+                result=org_peer_hosts.exchange(db,p.now,row,fields["data"],packet)
+            self.assertEqual(result,{"idle":False})
+            # The admitted job retains its independent exact recheck.
+            self.assertEqual(sum(c.args[0]==raw for c in loads.call_args_list),2)
+        def pull():
+            return provider.resource(dict(action="host_pull",host=shared["host"]))["jobs"]
+        self.assertEqual([(j["id"],j["arguments"]["step"]) for j in pull()],
+                         [(j["id"],i+1) for i,j in enumerate(expected)])
+        with p.db() as db:
+            actor=db.execute("SELECT member FROM org_arrivals WHERE public_key=?",(audience[8],)).fetchone()[0]
+            db.execute("UPDATE org_members SET role='New assignment' WHERE id=?",(actor,))
+        self.assertFalse(provider.resource(dict(action="host_check",host=shared["host"],id=expected[1]["id"]))["current"])
+        self.assertEqual([j["id"] for j in pull()],[expected[0]["id"]])
+        self.assertEqual(requester.resource(first),expected[0])
+        self.assertEqual(provider.resource(dict(action="host_finish",host=shared["host"],id=expected[0]["id"],
+                                              state="succeeded",response={"checked":True})),
+                         dict(id=expected[0]["id"],state="succeeded"))
+        self.assertEqual(requester.resource(first),dict(id=expected[0]["id"],state="succeeded",response={"checked":True}))
+        self.assertEqual(pull(),[])
+        self.assertEqual(provider.resource(dict(action="host_idle",host=shared["host"])),{"idle":True})
 
     def test_current_queue_ignores_obsolete_requester_generations(self):
         self._queue(postgres=False)

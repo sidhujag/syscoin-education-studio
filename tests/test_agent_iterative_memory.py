@@ -9,6 +9,112 @@ from studio.agent import Agent
 from tests import test_agent_iterative as loops, test_agent_personal_reflections as memories
 
 
+def receipt_scale(test, agent, goal):
+    """Grow unrelated personal work without manufacturing provider receipts."""
+    from studio import agent_discovery, agent_store
+    from tests.test_event_replay_scale import instruction_count
+    with agent.store(write=True) as db:
+        def read():
+            return agent_recall.iteration_receipt(db, goal)
+        expected, small = instruction_count(db, read)
+        test.assertTrue(expected)
+        reflection="reflection:"+db.execute("SELECT id FROM agent_insights").fetchone()[0]
+        def sources():
+            return (agent_recall.exact_record(db,goal),agent_recall.exact_record(db,reflection),
+                    agent_recall.record_pin(db,reflection))
+        original,source_small=instruction_count(db,sources)
+        test.assertTrue(all(original))
+        row = dict(db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone())
+        row.update(state="ready", phase="iterate")
+        cols = list(row)
+        ids = [f"archive-{i}" for i in range(12000)]
+        db.executemany("INSERT INTO goals("+",".join(cols)+") VALUES("+",".join("?" for _ in cols)+")",
+            (tuple(key if c=="id" else row[c] for c in cols) for key in ids))
+        db.executemany("INSERT INTO originated VALUES(?)", ((key,) for key in ids))
+        actual, large = instruction_count(db, read)
+        test.assertEqual(actual, expected)
+        test.assertLess(large, small+100)
+        current,source_large=instruction_count(db,sources)
+        test.assertEqual(current,original)
+        test.assertLess(source_large,source_small+100)
+        # The exact set predicate must not relax any existing ownership or
+        # exclusion, including optional stores absent from a fresh device.
+        def excluded(sql, args, undo):
+            db.execute(sql, args)
+            test.assertIsNone(read())
+            test.assertEqual(sources(),(None,None,None))
+            db.execute(undo, (goal,))
+            test.assertEqual(read(), expected)
+            test.assertEqual(sources(),original)
+        db.execute("DELETE FROM originated WHERE goal=?", (goal,))
+        test.assertIsNone(read())
+        test.assertEqual(sources(),(None,None,None))
+        db.execute("INSERT INTO originated VALUES(?)", (goal,))
+        agent_store.reserve_goal(db, goal)
+        test.assertIsNone(read())
+        test.assertEqual(sources(),(None,None,None))
+        db.execute("DELETE FROM reserved_goals WHERE goal=?", (goal,))
+        test.assertEqual(read(), expected)
+        agent_discovery._install(db)
+        excluded("INSERT INTO goal_collaboration VALUES(?,'foreign','actor',1,1,'[]',0)",
+                 (goal,), "DELETE FROM goal_collaboration WHERE goal=?")
+        db.execute("INSERT INTO goal_collaboration VALUES(?,'','actor',1,0,'[]',0)",(goal,))
+        test.assertEqual(read(), expected)
+        db.execute("DELETE FROM goal_collaboration WHERE goal=?", (goal,))
+        db.execute("""CREATE TABLE IF NOT EXISTS goal_operations(operation TEXT PRIMARY KEY,
+            signature TEXT NOT NULL, goal TEXT UNIQUE NOT NULL REFERENCES goals(id))""")
+        excluded("INSERT INTO goal_operations VALUES('mail:fixture','signature',?)",
+                 (goal,), "DELETE FROM goal_operations WHERE goal=?")
+        db.execute("INSERT INTO goal_operations VALUES('ordinary:fixture','signature',?)",(goal,))
+        test.assertEqual(read(), expected)
+        excluded("INSERT INTO selected VALUES('fixture-selection','result',?,1,'digest','workspace',1,'withdrawing','',1)",
+                 (goal,), "DELETE FROM selected WHERE ref=?")
+        test.assertEqual(read(), expected)
+    with agent.store() as db:
+        test.assertEqual(agent_recall.iteration_receipt(db, goal), expected)
+
+
+def progress_scale(test, agent, goal):
+    """A current signed seat's status reads its scoped goals, not personal history."""
+    from tests.test_event_replay_scale import instruction_count
+    with agent.store(write=True) as db:
+        scope=agent_memory.owner(db)
+        test.assertTrue(scope)
+        def read():
+            return agent_memory.progress(db,scope)
+        expected,small=instruction_count(db,read)
+        test.assertEqual(expected["counts"],{"completed":1})
+        db.execute("SAVEPOINT progress_scale")
+        try:
+            row=dict(db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone())
+            row.update(state="ready",phase="iterate")
+            cols=list(row)
+            ids=[f"progress-archive-{i}" for i in range(12000)]
+            db.executemany("INSERT INTO goals("+",".join(cols)+") VALUES("+",".join("?" for _ in cols)+")",
+                (tuple(key if c=="id" else row[c] for c in cols) for key in ids))
+            db.executemany("INSERT INTO originated VALUES(?)",((key,) for key in ids))
+            db.execute("ANALYZE")
+            current,large=instruction_count(db,read)
+            test.assertEqual(current,expected)
+            test.assertLess(large,small+100)
+            # A dense current scope with many withdrawal receipts must remain a
+            # set selection, not one scan of the receipt ledger per current goal.
+            db.executemany("INSERT INTO agent_goal_scope VALUES(?,?)",((key,scope) for key in ids[:1000]))
+            db.executemany("INSERT INTO selected VALUES(?,'result',?,1,'digest','workspace',1,'withdrawn','',1)",
+                           ((f"progress-selected-{key}",key) for key in ids[:1000:2]))
+            db.executemany("INSERT INTO agent_goal_scope VALUES(?,?)",
+                           ((key,"owner:former-placement") for key in ids[1000:1100]))
+            db.execute("ANALYZE")
+            dense,ticks=instruction_count(db,read)
+            test.assertEqual(dense["counts"],{"completed":1,"ready":500})
+            test.assertLess(ticks,small+1500)
+            test.assertFalse(any(key in str(dense) for key in (goal,ids[0],"Quartz")))
+        finally:
+            db.execute("ROLLBACK TO progress_scale")
+            db.execute("RELEASE progress_scale")
+        test.assertEqual(read(),expected)
+
+
 class IterativeMemory(TestCase):
     def setUp(self):
         f=self.f=loops.Loops()
@@ -281,6 +387,13 @@ class IterativeMemory(TestCase):
         self.assertEqual(Agent(self.f.path).run(goal=goal)["text"],"Cedar conclusion.")
         self.assertEqual(self.provider.call_count,3)
 
+    def test_exact_receipt_does_not_materialize_unrelated_personal_goals(self):
+        goal = self.a.goal("Quartz current work",loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+        self.provider.return_value = self.choice("answer", "Quartz exact result.", memories.lesson("Quartz","Recheck the result."))
+        self.assertEqual(self.a.run(goal=goal)["state"], "completed")
+        receipt_scale(self,self.a,goal)
+        self.assertEqual(self.provider.call_count,1)
+
     def test_exact_terminal_receipt_reopening_and_invalidation(self):
         goal=self.a.goal("Unique Magnolia schedule",text="Review the observation.",
              loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
@@ -430,6 +543,7 @@ class Boundaries(TestCase):
         self.assertEqual(view["counts"],{"completed":1})
         self.assertEqual(model.call_count,2)
         self.assertNotIn("Private result.",str(view))
+        progress_scale(self,a,goal)
         with a.store(write=True) as db:
             db.execute("UPDATE checkpoints SET value='{}' WHERE goal=? AND step=1",(goal,))
             self.assertEqual(agent_memory.progress(db,agent_memory.owner(db)),{})
@@ -438,6 +552,32 @@ class Boundaries(TestCase):
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL")
 class EncryptedMemory(TestCase):
+    def test_exact_receipt_does_not_materialize_unrelated_personal_goals(self):
+        from tests.pg_fixture import pg_pool
+        from studio.agent_postgres import Postgres
+        pool = self.enterContext(pg_pool())
+        a = Agent.create(Postgres(pool,"receipt-scale",os.urandom(32)),"Builder")
+        from studio import agent_arrival, org_arrivals
+        from tests.test_peer_placement import Placement, PROFILE
+        p=Placement()
+        self.addCleanup(p.doCleanups)
+        p.setUp()
+        with p.db() as db:
+            token=org_arrivals.invite(db,p.now,batch=p.batch)
+        self.assertEqual(agent_arrival.join(a,token,dict(PROFILE,name=a.name),p.exchange)["state"],"submitted")
+        p.call(p.decision())
+        self.assertEqual(agent_arrival.call(a,"status",{},p.exchange)["state"],"placed")
+        with a.store(write=True) as db:
+            ai.grant(db,a.actor,route=loops.A,payer="own",calls=2,private=True)
+        a.memory(enabled=True)
+        goal = a.goal("Quartz current work",loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+        model = self.enterContext(patch("studio.agent_models.complete",return_value=(json.dumps(dict(
+            action="answer",text="Quartz exact result.",next="keep",reflection=memories.lesson("Quartz","Recheck the result."))),(20,5))))
+        self.assertEqual(a.run(goal=goal)["state"],"completed")
+        progress_scale(self,a,goal)
+        receipt_scale(self,a,goal)
+        self.assertEqual(model.call_count,1)
+
     def test_terminal_reflection_and_receipt_reopen_new_encrypted_pool(self):
         from tests.pg_fixture import pg_pool
         from studio.agent_postgres import Postgres

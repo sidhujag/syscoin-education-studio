@@ -683,23 +683,72 @@ for(const width of [320,1180])test("Independent passive Find delayed appended Re
  assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
 });
 
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],[320,240,2],[568,220,2]])test("Pass42 passive Find guides · distinguish exact published source title endings at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,panel,directory,find,pick,rows,calls}=await mount(t,width,height);
+  const titles=["Reading public educational references in English","Reading public educational references in Spanish"];
+  rows.splice(0,rows.length,...titles.map((title,i)=>({id:"guide:"+(41+i)+":1",reference:"guide:"+(41+i)+":1",kind:"guide",title,
+    description:"Introductory educational notes.",source:"Public guide",author:"lin",byline:"Lin",status:"reference"})),
+    {id:"guide:43:1",reference:"guide:43:1",kind:"guide",title:"Reference checklist",description:"Ordinary reading notes.",source:"Public guide",author:"lin",byline:"Lin",status:"reference"},
+    {id:"knowledge:44",reference:"knowledge:44",kind:"note",title:"Ordinary reference note",description:"Ordinary reading notes.",source:"Public reference",author:"lin",byline:"Lin",status:"reference"});
+  await directory();await find("release");for(const title of [...titles,"Reference checklist","Ordinary reference note"])await pick(title).waitFor();
+  const list=panel.locator(".ap-list");
+  if(scale===2)await list.evaluate(box=>{const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");});
+  const results=[];
+  for(const title of [...titles,"Reference checklist"]){
+    const row=pick(title),name=row.locator("strong");await row.focus();
+    const seen=await name.evaluate(el=>{
+      const row=el.closest("button"),body=row.closest(".ap-scroll"),text=el.firstChild,word=el.textContent.split(" ").at(-1),range=document.createRange();
+      range.setStart(text,text.length-word.length);range.setEnd(text,text.length);
+      const pieces=()=>[...range.getClientRects()].filter(r=>r.width&&r.height),rect=el.getBoundingClientRect();
+      const preRects=pieces().map(r=>({left:r.left-rect.left,right:r.right-rect.left,top:r.top-rect.top,bottom:r.bottom-rect.top}));
+      const complete=pieces().length>0&&pieces().every(r=>r.top>=rect.top-.5&&r.bottom<=rect.bottom+.5&&r.left>=rect.left-.5&&r.right<=rect.right+.5);
+      for(let i=0;i<pieces().length;i++){
+        const r=pieces()[i],b=body.getBoundingClientRect(),top=b.top+body.clientTop,bottom=top+body.clientHeight;
+        const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+        if(delta)body.scrollBy({top:delta,behavior:"instant"});
+      }
+      const bounds=body.getBoundingClientRect(),top=Math.max(0,bounds.top+body.clientTop),bottom=Math.min(innerHeight,bounds.top+body.clientTop+body.clientHeight);
+      return {title:el.textContent,complete,visible:pieces().every(r=>r.top>=top-.5&&r.bottom<=bottom+.5&&row.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))),
+        focused:row===document.activeElement,horizontal:body.scrollWidth<=body.clientWidth&&document.documentElement.scrollWidth<=innerWidth,clamp:getComputedStyle(el).webkitLineClamp,
+        titleHeight:rect.height,lineHeight:parseFloat(getComputedStyle(el).lineHeight),titleWidth:rect.width,copyWidth:el.parentElement.getBoundingClientRect().width,copyFont:parseFloat(getComputedStyle(el.parentElement).fontSize),preRects};
+    });
+    assert.equal(seen.title,title);assert.equal(await row.locator(".ap-copy small").evaluate(el=>getComputedStyle(el).webkitLineClamp),"3");results.push(seen);
+  }
+  if(process.env.STUDIO_PASS42_GEOMETRY)console.log("PASS42 GUIDE "+JSON.stringify({width,height,scale,results}));
+  // Keep ordinary notes and all descriptions compact. Only the actual
+  // constrained text column of a Guide (like a Lesson) reveals full titles.
+  assert.equal(await pick("Ordinary reference note").locator("strong").evaluate(el=>getComputedStyle(el).webkitLineClamp),"2");
+  assert.ok(results.slice(0,2).every(row=>row.complete&&row.visible&&row.focused&&row.horizontal),JSON.stringify(results));
+  for(const row of results)assert.equal(row.clamp,row.copyWidth<=16*row.copyFont?"none":"2",JSON.stringify(row));
+  const short=results[2];assert.ok(short.titleHeight<=2*short.lineHeight&&short.visible&&short.focused&&short.horizontal&&
+    short.preRects.every(r=>r.bottom<=short.titleHeight+.5&&r.left>=0&&r.right<=short.titleWidth+.5),JSON.stringify(short));
+  assert.ok(calls.every(row=>["catalog","discover"].includes(row.action)),JSON.stringify(calls));assert.equal(calls.filter(row=>row.action==="discover").length,1);
+});
+
 for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],
   [320,240,2],[568,220,2]])test("Find lessons · distinguish exact educational title endings at "+width+"x"+height+" text="+scale,async t=>{
   const {p,panel,directory,find,pick,rows,calls}=await mount(t,width,height);
   const titles=["Reading public educational references in English","Reading public educational references in Spanish"];
   rows.splice(0,rows.length,...titles.map((title,i)=>({id:"report:"+(20+i),reference:"report:"+(20+i),kind:"solution",title,
     description:"Introductory educational notes.",source:"Public educational topic",author:"lin",byline:"Lin",status:"reference"})),
-    {id:"guide:21:1",reference:"guide:21:1",kind:"guide",title:"Reference checklist",description:"Ordinary reading notes.",source:"Public guide",author:"lin",byline:"Lin",status:"reference"});
+    {id:"guide:21:1",reference:"guide:21:1",kind:"guide",title:"Reference checklist",description:"Ordinary reading notes.",source:"Public guide",author:"lin",byline:"Lin",status:"reference"},
+    {id:"knowledge:21",reference:"knowledge:21",kind:"note",title:"Ordinary reference note",description:"Ordinary reading notes.",source:"Public reference",author:"lin",byline:"Lin",status:"reference"});
   await directory();await find("release");
-  await pick(titles[0]).waitFor();await pick(titles[1]).waitFor();await pick("Reference checklist").waitFor();
+  await pick(titles[0]).waitFor();await pick(titles[1]).waitFor();await pick("Reference checklist").waitFor();await pick("Ordinary reference note").waitFor();
   const list=panel.locator(".ap-list");
   if(scale===2)await list.evaluate(box=>{
     const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
     for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
   });
-  // Keep the existing title and description preview behavior of other
-  // discovery kinds; only the constrained static lesson title may expand.
-  assert.equal(await pick("Reference checklist").locator("strong").evaluate(el=>getComputedStyle(el).webkitLineClamp),"2");
+  // Guides now share the narrow educational-title breakpoint. A short
+  // Guide still fits within its previous two-line visual budget, and an
+  // ordinary note retains its existing title cap at every width.
+  const short=await pick("Reference checklist").locator("strong").evaluate(el=>({
+    clamp:getComputedStyle(el).webkitLineClamp,height:el.getBoundingClientRect().height,line:parseFloat(getComputedStyle(el).lineHeight),
+    constrained:el.parentElement.getBoundingClientRect().width<=16*parseFloat(getComputedStyle(el.parentElement).fontSize)
+  }));
+  assert.equal(short.clamp,short.constrained?"none":"2");assert.ok(short.height<=2*short.line,JSON.stringify(short));
+  assert.equal(await pick("Ordinary reference note").locator("strong").evaluate(el=>getComputedStyle(el).webkitLineClamp),"2");
   for(const title of titles){
     const row=pick(title),name=row.locator("strong");await row.focus();
     const seen=await name.evaluate(el=>{
@@ -1049,6 +1098,167 @@ for(const width of [320,1180])for(const mode of ["native changes","withdrawn","d
   assert.equal(await panel.getByLabel("Project").count(),0);
   assert.ok(!calls.some(d=>["call","describe","tools"].includes(d.action)));
 });
+for(const width of [320,1180])for(const mode of ["native app Close","native operation Close","native operation Back","native operation expand","native ordinary","native pointer","native retry Close","remote operation Close","remote ordinary status","remote deliberate status","native copy"])test("Native Open ownership · "+mode+" at "+width,async t=>{
+ const {p,panel,directory,find,pick,state,rows,calls,button,search}=await mount(t,width,340);
+ const operation=rows.find(r=>r.kind==="operation"),app=rows.find(r=>r.kind==="app"),remote=mode.startsWith("remote"),isApp=mode==="native app Close";
+ state.app.native=operation.native=app.native=!remote;
+ state.tool.effect="read";operation.version="v1";
+ await directory();await find();
+ const target=pick(isApp?app.title:operation.title);await target.waitFor();
+ let entered,release,fail=mode==="native retry Close";
+ const started=new Promise(resolve=>entered=resolve);
+ state.hook=d=>{
+  if(isApp?d.action==="catalog"&&d.query===app.id:d.action==="resolve"){
+   if(fail){fail=false;return {syntheticReadFailure:true};}
+   return new Promise(resolve=>{
+    release=()=>resolve(["remote ordinary status","remote deliberate status"].includes(mode)?{syntheticReadFailure:true}:isApp?{items:[state.app],next:null,pins:[],discover:true}:{app:state.app,item:state.tool});
+    entered();
+   });
+  }
+  return null;
+ };
+ t.after(()=>release?.());
+ if(mode==="native pointer"){if(width===320)await target.tap();else await target.click();}
+ else await target.press("Enter");
+ if(remote)await button("Open operation").press("Enter");
+ if(mode==="native retry Close"){const retry=button("Try again");await retry.waitFor();await retry.press("Enter");}
+ await started;
+ const pendingActive=await p.evaluate(()=>({label:document.activeElement.getAttribute("aria-label")||document.activeElement.textContent,tag:document.activeElement.tagName}));
+ const status=panel.locator(".ap-bar [role=status]");
+ let expected;
+ if(mode.endsWith("Close")){expected=button("Close Apps");await expected.focus();}
+ else if(mode.endsWith("Back")){expected=button("Back");await expected.focus();}
+ else if(mode.endsWith("expand")){await button("Expand app").press("Enter");expected=button("Return to panel");await expected.focus();}
+ else if(mode==="remote deliberate status"){
+  assert.ok(await status.evaluate(el=>el===document.activeElement));
+  await button("Close Apps").focus();await status.focus();expected=status;
+ }else if(mode==="remote ordinary status"){assert.ok(await status.evaluate(el=>el===document.activeElement));expected=status;
+ }else if(mode==="native copy"){
+  // A reader can deliberately leave the heading without choosing another action.
+  await panel.locator(".ap-content .ap-hint").first().click();
+  assert.ok(await panel.evaluate(el=>el===document.activeElement));
+ }else expected=panel.locator(".ap-heading");
+ if(expected)assert.ok(await expected.evaluate(el=>el===document.activeElement));
+ release();
+ if(["remote ordinary status","remote deliberate status"].includes(mode)){await status.getByText(/Couldn’t load this right now/).waitFor();if(mode==="remote ordinary status")expected=button("Open operation");}
+ else if(isApp)await panel.getByLabel("Find an operation").waitFor();
+ else await panel.getByLabel("Project").waitFor();
+ const actual=await p.evaluate(()=>({label:document.activeElement.getAttribute("aria-label")||document.activeElement.textContent,tag:document.activeElement.tagName}));
+ if(mode==="native copy")assert.ok(await panel.evaluate(el=>el===document.activeElement),JSON.stringify(actual));
+ else assert.ok(await expected.evaluate(el=>el===document.activeElement),JSON.stringify({mode,pendingActive,actual}));
+ if(mode.endsWith("Close")||mode.endsWith("Back")||mode.endsWith("expand")){
+  const geometry=await expected.evaluate(el=>{const r=el.getBoundingClientRect(),b=el.closest(".apps-host").getBoundingClientRect();return {
+   width:r.width,height:r.height,full:r.left>=Math.max(0,b.left)-.5&&r.right<=Math.min(innerWidth,b.right)+.5&&r.top>=Math.max(0,b.top)-.5&&r.bottom<=Math.min(innerHeight,b.bottom)+.5,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  assert.ok(geometry.width>=44&&geometry.height>=44&&geometry.full&&geometry.hit,JSON.stringify(geometry));
+ }
+ assert.deepEqual(calls.filter(d=>["call","preferences","share","vote","respond","describe"].includes(d.action)),[]);
+ assert.equal(calls.filter(d=>isApp?d.action==="catalog"&&d.query===app.id:d.action==="resolve").length,mode==="native retry Close"?2:1);
+ if(mode.endsWith("Close")){await p.keyboard.press("Enter");await panel.waitFor({state:"hidden"});}
+ else if(mode.endsWith("Back")){await p.keyboard.press("Enter");await target.waitFor();assert.equal(await search.inputValue(),"release");assert.ok(await target.evaluate(el=>el===document.activeElement));}
+ else if(mode.endsWith("expand")){assert.ok(await panel.evaluate(el=>el.classList.contains("apps-expanded")));await p.keyboard.press("Enter");await button("Expand app").waitFor();}
+});
+
+test("Native Open ownership · newer exact docked chat draft is not followed",async t=>{
+ const {p,panel,find,pick,state,rows,calls}=await mount(t,1320,856);
+ const operation=rows.find(r=>r.kind==="operation");operation.native=state.app.native=true;operation.version="v1";state.tool.effect="read";
+ await p.locator('#branches [data-member="sam"]').click();await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+ await find();const target=pick(operation.title);await target.waitFor();
+ let release,entered;const held=new Promise(r=>entered=r);
+ state.hook=d=>d.action==="resolve"?new Promise(r=>{release=()=>r({app:state.app,item:state.tool});entered();}):null;t.after(()=>release?.());
+ await target.press("Enter");await held;
+ const draft=p.locator("#draft");await draft.fill("Keep the newer private message.");await draft.focus();
+ release();await panel.getByLabel("Project").waitFor();assert.ok(await draft.evaluate(el=>el===document.activeElement));
+ await p.keyboard.type(" Still here.");assert.equal(await draft.inputValue(),"Keep the newer private message. Still here.");
+ assert.equal(calls.filter(d=>d.action==="resolve").length,1);assert.ok(!calls.some(d=>["call","describe","preferences"].includes(d.action)));
+});
+
+for(const width of [320,1180])for(const cancel of ["Close Apps","Back"])test("Native Open ownership · late resolver cannot revisit a deliberate "+cancel+" at "+width,async t=>{
+ const {p,panel,directory,find,pick,state,rows,calls,button,search}=await mount(t,width,340);
+ const operation=rows.find(r=>r.kind==="operation");operation.native=state.app.native=true;operation.version="v1";state.tool.effect="read";
+ await directory();await find();const target=pick(operation.title);await target.waitFor();
+ let release,entered;const started=new Promise(r=>entered=r);
+ state.hook=d=>d.action==="resolve"?new Promise(r=>{release=()=>r({app:state.app,item:state.tool});entered();}):null;
+ t.after(()=>release?.());
+ await target.press("Enter");await started;await button(cancel).press("Enter");
+ if(cancel==="Back"){await target.waitFor();await search.fill("A newer search");await search.focus();}
+ else await panel.waitFor({state:"hidden"});
+ const settled=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().action==="resolve");
+ release();await settled;await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ if(cancel==="Back"){assert.equal(await search.inputValue(),"A newer search");assert.ok(await search.evaluate(el=>el===document.activeElement));}
+ else assert.ok(await panel.isHidden());
+ assert.equal(await panel.getByLabel("Project").count(),0);assert.equal(calls.filter(d=>d.action==="resolve").length,1);
+ assert.ok(!calls.some(d=>["call","describe","preferences"].includes(d.action)));
+});
+
+for(const width of [320,1180])for(const mode of ["Close","Back","Expand","owned title","copy","denied","remote Close","remote status"])test("Native Open passive authorization · "+mode+" at "+width,async t=>{
+ const {p,panel,directory,find,pick,state,rows,calls,button,search}=await mount(t,width,340,false,true);
+ const op=rows.find(r=>r.kind==="operation"),remote=mode.startsWith("remote");
+ op.native=state.app.native=!remote;op.version="v1";state.tool.effect="read";
+ await directory();await find();const target=pick(op.title);await target.waitFor();
+ const releases=[];state.hook=d=>d.action==="resolve"?new Promise(resolve=>releases.push(()=>resolve({app:state.app,item:state.tool}))):null;
+ t.after(()=>releases.forEach(resolve=>resolve()));
+ await target.press("Enter");if(remote)await button("Open operation").press("Enter");
+ for(let i=0;releases.length<1&&i<40;i++)await p.waitForTimeout(25);assert.equal(releases.length,1);
+ const title=panel.locator(".ap-heading"),status=panel.locator(".ap-bar [role=status]");
+ let expected=button("Close Apps");
+ if(mode==="Back")expected=button("Back");
+ if(mode==="Expand"){await button("Expand app").press("Enter");expected=button("Return to panel");}
+ if(mode==="owned title")expected=title;
+ if(mode==="copy"){await panel.locator(".ap-content .ap-hint").first().click();expected=panel;}
+ else if(mode==="remote status"){assert.ok(await status.evaluate(el=>el===document.activeElement));await button("Close Apps").focus();await status.focus();expected=status;}
+ else await expected.focus();
+ assert.ok(await expected.evaluate(el=>el===document.activeElement));
+ const oldOpen=remote?await button("Open operation").elementHandle():null;
+ if(mode==="denied")op.version="v2";
+ state.appRevision++;await p.clock.fastForward(16000);
+ if(mode==="denied")await button("Back to results").waitFor();
+ else if(remote){
+  await p.waitForFunction(el=>!el.isConnected,oldOpen);
+  await p.waitForFunction(()=>[...document.querySelectorAll(".ap-bar button")].some(b=>b.textContent==="Open operation"&&!b.disabled));
+ }
+ else {for(let i=0;releases.length<2&&i<40;i++)await p.waitForTimeout(25);assert.equal(releases.length,2);}
+ if(mode==="remote status")expected=title; // the retired loading status no longer has a current action
+ assert.ok(await expected.evaluate(el=>el===document.activeElement));
+ const oldDone=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().action==="resolve");
+ releases[0]();await oldDone;await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ assert.equal(await panel.getByLabel("Project").count(),0,"An older authorized result cannot beat the required current authorization");
+ assert.ok(await expected.evaluate(el=>el===document.activeElement));
+ if(remote||mode==="denied"){
+  assert.equal(calls.filter(d=>d.action==="resolve").length,1);
+  if(mode==="denied")assert.ok(await button("Back to results").isVisible());else assert.ok(await button("Open operation").isVisible());
+ }else{
+  releases[1]();await panel.getByLabel("Project").waitFor();
+  assert.ok(await expected.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(calls.filter(d=>d.action==="resolve"),[
+   {action:"resolve",app:"north",revision:"r1",tool:"Read:Dates",reference:"opaque-ID",version:"v1"},
+   {action:"resolve",app:"north",revision:"r1",tool:"Read:Dates",reference:"opaque-ID",version:"v1"}
+  ]);
+ }
+ assert.ok(!calls.some(d=>["call","describe","preferences"].includes(d.action)));
+ if(mode==="Back"){await p.keyboard.press("Enter");await target.waitFor();assert.equal(await search.inputValue(),"release");}
+});
+
+test("Native Open passive authorization · exact newer docked chat draft remains focused",async t=>{
+ const {p,panel,find,pick,state,rows,calls}=await mount(t,1320,856,false,true);
+ const op=rows.find(r=>r.kind==="operation");op.native=state.app.native=true;op.version="v1";state.tool.effect="read";
+ await p.locator('#branches [data-member="sam"]').click();await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+ await find();const target=pick(op.title);await target.waitFor();
+ const releases=[];state.hook=d=>d.action==="resolve"?new Promise(resolve=>releases.push(()=>resolve({app:state.app,item:state.tool}))):null;
+ t.after(()=>releases.forEach(resolve=>resolve()));
+ await target.press("Enter");for(let i=0;releases.length<1&&i<40;i++)await p.waitForTimeout(25);assert.equal(releases.length,1);
+ const draft=p.locator("#draft");await draft.fill("The newer private chat draft.");await draft.focus();
+ state.appRevision++;await p.clock.fastForward(16000);
+ for(let i=0;releases.length<2&&i<40;i++)await p.waitForTimeout(25);assert.equal(releases.length,2);
+ assert.ok(await draft.evaluate(el=>el===document.activeElement));
+ const settled=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().action==="resolve");
+ releases[0]();await settled;await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ assert.equal(await panel.getByLabel("Project").count(),0);
+ releases[1]();await panel.getByLabel("Project").waitFor();
+ assert.ok(await draft.evaluate(el=>el===document.activeElement));await p.keyboard.type(" Still here.");
+ assert.equal(await draft.inputValue(),"The newer private chat draft. Still here.");
+ assert.equal(calls.filter(d=>d.action==="resolve").length,2);assert.ok(!calls.some(d=>["call","describe","preferences"].includes(d.action)));
+});
 
 for(const [width,scale] of [
   [320,1],[390,1],[568,1],[1180,1],[320,2],[390,2],[480,2],[520,2],[540,2],[568,2],[1180,2]
@@ -1097,4 +1307,37 @@ for(const [width,scale] of [
  assert.ok(await filter.evaluate(el=>el===document.activeElement));
  assert.equal(await search.inputValue(),"");
  assert.ok(calls.every(c=>c.action==="catalog"),"Only existing synthetic catalog reads; never an operation or contact action");
+});
+
+for(const width of [320,1180])for(const scale of [1,2])test("Pass43 passive lesson detail · each paragraph keeps its own direction at "+width+" text="+scale,async t=>{
+  const {p,panel,directory,find,pick,button,state,calls}=await mount(t,width,340);
+  const body="English 123.\nעברית 12 פשוטה.\n  https://x.test";
+  const example="Example 45.\nעברית פשוטה.\n  Keep the spaces.";
+  state.knowledgeDetails={"report:7":{body,example,source:"Public educational topic"}};
+  await directory();await find();await pick("The first release").press("Enter");
+  const reading=panel.locator(".ap-content .ap-reading");
+  await reading.first().waitFor();assert.equal(await reading.count(),2);
+  if(scale===2)await reading.evaluateAll(nodes=>{
+    for(const el of nodes)el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important");
+  });
+  for(const [i,expected] of [body,example].entries()){
+    const measured=await reading.nth(i).evaluate(el=>{
+      const text=el.firstChild,lines=text.data.split("\n"),offset=lines[0].length+1;
+      const x=i=>{const r=document.createRange();r.setStart(text,i);r.setEnd(text,i+1);return r.getBoundingClientRect().x;};
+      const end=offset+lines[1].length-1;
+      const digit=lines[1].indexOf("12"),url=text.data.indexOf("https://");
+      const urlLtr=url<0||x(url)<x(text.data.length-1);
+      return {value:text.data,first:x(0),firstStop:x(lines[0].length-1),last:x(end-1),stop:x(end),
+        digits:digit<0||x(offset+digit)<x(offset+digit+1),urlLtr,whitespace:getComputedStyle(el).whiteSpace,
+        horizontal:el.scrollWidth<=el.clientWidth+1};
+    });
+    assert.equal(measured.value,expected);
+    assert.equal(measured.whitespace,"pre-wrap");
+    assert.ok(measured.first<measured.firstStop&&measured.stop<measured.last&&measured.digits&&measured.urlLtr&&measured.horizontal,JSON.stringify(measured));
+  }
+  assert.equal(await panel.locator("a").count(),0);
+  assert.equal(await button("Back").count(),1);
+  assert.equal(await panel.getByText("Topic · Public educational topic",{exact:true}).count(),1);
+  assert.deepEqual(calls.filter(d=>d.action==="knowledge"),[{action:"knowledge",key:"report:7"}]);
+  assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)),JSON.stringify(calls));
 });

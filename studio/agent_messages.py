@@ -39,7 +39,7 @@ def _remember(db, reference, messages):
         ((reference, item["id"], item["source"]) for item in messages))
 
 
-def deliver(agent, event, body, transport, *, source=None, supersedes=None):
+def deliver(agent, event, body, transport, *, source=None, supersedes=None, delivery=None):
     """Reply to one event or acknowledge an eligible delivery without posting."""
     with agent.store() as db:
         row = None
@@ -59,6 +59,8 @@ def deliver(agent, event, body, transport, *, source=None, supersedes=None):
     data = dict(event=event, body=body, source=source)
     if supersedes is not None:
         data["supersedes"]=supersedes
+    if delivery is not None:
+        data["delivery"]=delivery
     return agent_arrival.call(agent, "deliver", data, agent_arrival._bound(transport, row))
 
 

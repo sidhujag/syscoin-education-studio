@@ -104,7 +104,11 @@ test("The active line stays visible when a draft takes space",async t=>{
 for(const width of [320,390,1040]){
   test("Screen "+width+" · no picker or timeline, hide survives replacements, same draft",async t=>{
     const p=await mount(t,width);
-    await p.clock.install();
+    // Only explicit clock jumps advance this timeline. The running mock clock
+    // can rewind performance.now() after fastForward when input is dispatched.
+    const start=Date.UTC(2026,0,1);
+    await p.clock.install({time:start});
+    await p.clock.pauseAt(start+1000);
     await p.locator("textarea").fill("Keep typing");
     assert.equal(await p.getByRole("button").count(),0);
     await p.evaluate(d=>player.offer(d),deck);
@@ -122,8 +126,12 @@ for(const width of [320,390,1040]){
     await button(p,"Show Mika’s screen").click();
     assert.equal(await p.locator("article strong").textContent(),deck.steps[1].title);
     await button(p,"Hide Mika’s screen").click();
+    await p.locator("#stage").waitFor({state:"hidden"});
+    assert.equal(await p.locator("#stage canvas,#stage article").count(),0);
+    const hiddenAt=await p.evaluate(()=>performance.now());
     await p.clock.fastForward(18000);
     await button(p,"Show Mika’s screen").click();
+    assert.equal(await p.evaluate(()=>performance.now()),hiddenAt+18000);
     assert.equal(await p.locator("article strong").textContent(),deck.steps[2].title);
     await button(p,"Hide Mika’s screen").click();
     await p.evaluate(d=>player.offer({...d,title:"Changed"}),deck);

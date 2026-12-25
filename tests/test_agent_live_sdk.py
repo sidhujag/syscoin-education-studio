@@ -304,6 +304,7 @@ class Live(TestCase):
         self.exercise(self.packet())
         self.assertEqual((len(self.posts),len(self.urls)),(0,1))
         self.assertEqual(getattr(self.grant,"receipts",[]),[])
+        self.assertEqual(self.grant.pauses,[60])
         self.assertEqual(self.out,[dict(type="error",status="unknown")])
 
     def test_meet_start_audio_and_terminal_receipt(self):

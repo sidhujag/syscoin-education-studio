@@ -60,7 +60,7 @@ def _contract(cards, scope=None):
     return guide, dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
 
-def _recent(db,route):
+def _recent(db,route,*,exclude_events=(),exclude=()):
     """Same generic signed/local observation timeline, bounded current context."""
     from types import SimpleNamespace
     from . import agent_call_memory,agent_observation_turn as attention,agent_recall
@@ -72,8 +72,15 @@ def _recent(db,route):
     if not approval:
         return None
     records=[]; pins={}
-    sources=[source for source in approval[1] if source in ("studio_calls","meet_calls")]
-    for item in sorted(attention.observations(db,agent,sources,limit=memory.RECENT_OBSERVATIONS,received_only=True),key=attention._chronological):
+    # All currently authorized source adapters feed the same private brain.
+    # Include received speech and receipt-qualified own drafts with playback
+    # uncertainty. Forwarded context is already a communication source; an
+    # external reply draft keeps its stricter separate contract.
+    limit=min(128,memory.RECENT_OBSERVATIONS+len(exclude_events)+len(exclude))
+    rows=attention.observations(db,agent,approval[1],limit=limit,speech_only=True)
+    rows=[item for item in rows if item["id"] not in exclude and not (
+        item["source"] in ("studio_chat","studio_callbacks") and item["source_id"] in exclude_events)]
+    for item in sorted(rows[:memory.RECENT_OBSERVATIONS],key=attention._chronological):
         body=item["body"]
         if body.get("withheld") or body.get("superseded"):
             continue
@@ -101,7 +108,20 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         return prompt, instructions, schema, None
     if not preview:
         memory.compact(db, now)
-    recent=_recent(db,route) if not preview and not getattr(decision,"local_ids",()) else None
+    recent=None
+    if not preview and not getattr(decision,"local_ids",()):
+        # A message's exact current receipt (and any signed recalled event
+        # page) is already in its original prompt, never another recent item.
+        events=set(frame.recall) if frame else set()
+        if event:=getattr(decision,"event",None):
+            events.add(event)
+        excluded=set()
+        if decision:
+            body=json.loads(prompt)
+            events.update(line["id"] for name in ("recent_dialogue","your_previous_replies")
+                for line in body.get("your_memory",{}).get(name,()) if type(line.get("id")) is int)
+            excluded.update(item["id"] for item in body.get("local_history",{}).get("items",()))
+        recent=_recent(db,route,exclude_events=events,exclude=excluded)
     # Eligibility uses the frozen private goal scope, not this turn's menu.
     if frame is None and goal:
         # Local attention receives a private optional lesson in the same paid
@@ -125,7 +145,10 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 view=dict(kind="history",source_kind=row["source"],source_id=ident,
                           origin="internal" if row["source"] in ("reflection","note","transferred note","practice","work") else "external",
                           who=row.get("who",row.get("name",row.get("role","self" if row["source"] in ("reflection","note","work") else "correspondent"))),
-                          at=row["at"],audience=row.get("audience","agent_private"),record=row)
+                          at=row["at"],audience=row.get("audience","agent_private"),record=row,
+                          **{k:row[k] for k in ("direction","speech","timing") if k in row})
+                if row.get("direction")=="outgoing":
+                    view["who"]="self"
                 cards.append(dict(view=view,origins=dict(local_records={ident:pin})))
             frame=replace(frame,cards=tuple([*cards,*frame.cards][:7]))
             body["local_history"]={k:v for k,v in page.items() if k!="items"}
@@ -156,7 +179,12 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
     if not frame:
         return prompt, instructions, schema, None
     if recent:
-        frame=replace(frame,recent_observations=recent[0],recent_pins=recent[1])
+        # A relevant source or explicit history page can already be present
+        # in reminders. Keep each exact source only once in this model input.
+        already={card["view"].get("source_id") for card in frame.cards}
+        added=tuple(item for item in recent[0] if item["id"] not in already)
+        if added:
+            frame=replace(frame,recent_observations=added,recent_pins={item["id"]:recent[1][item["id"]] for item in added})
     if frame.draft_context:
         body=json.loads(prompt)
         # Exact scope-labeled cards are model-only. The message action schema

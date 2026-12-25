@@ -644,7 +644,7 @@ class Appearance(TestCase):
             if result["accepted"]:
                 reports.append(state)
             return result
-        def lost(*args):
+        def lost(*args,**kwargs):
             active=agent_activity._current.get()
             local=active.reporter.sessions[active]
             deadline=time.monotonic()+2

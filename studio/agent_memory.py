@@ -842,6 +842,8 @@ def _work(db, key):
 
 
 def _source_who(body):
+    if body.get("direction")=="outgoing":
+        return "self"
     return body.get("name") or body.get("role") or body.get("sender") or "correspondent"
 
 
@@ -872,7 +874,8 @@ def _observation_detail(db, origins, focus, links, terms):
                 details.append(dict(id=opened["id"],source=opened["source"],origin="external",
                                     who=_source_who(opened["body"]),
                                     at=opened["body"].get("at",opened["observed"]),
-                                    audience=opened["body"].get("audience","private"),text=excerpt))
+                                    audience=opened["body"].get("audience","private"),text=excerpt,
+                                    **{k:opened["body"][k] for k in ("direction","speech","timing") if k in opened["body"]}))
     # Provide the strongest matching passages first and keep the same small
     # per-reminder detail budget. No new copy is persisted.
     return sorted(details,key=lambda d:(len(terms & agent_recall._terms(d["text"])),d["at"]),
@@ -910,7 +913,8 @@ def _retained_sources(db, query, focus, links, terms, origins, count):
         view=dict(kind="observation",source_kind=item["source"],origin="external",
                   who=_source_who(item["body"]),at=item["body"].get("at",item["observed"]),
                   source_id=item["id"],thought=excerpt,tentative=True,
-                  audience=item["body"].get("audience","private"))
+                  audience=item["body"].get("audience","private"),
+                  **{k:item["body"][k] for k in ("direction","speech","timing") if k in item["body"]})
         cards.append(dict(view=view,origins=dict(observations={digest(page):page})))
         if len(cards)>=min(count,OBSERVATION_PAGES-len(origins.get("observations",{}))):
             break

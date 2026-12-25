@@ -253,7 +253,11 @@ class ActorAudio(IsolatedAsyncioTestCase):
                     break
         # Provider-own reasoning receives current context, but browser and
         # Studio never get the actor's memory/transcript payloads.
-        await until(lambda: UPDATE in str(self.provider.commands),duration=8)
+        # Live context is intentionally byte-bounded and may split a word
+        # across adjacent provider commands. Assert the ordered wire text,
+        # not Python's string representation of packet boundaries.
+        await until(lambda: UPDATE in "".join(p["content"] for p in self.provider.commands
+                                             if p["type"]=="session.thinking.append"),duration=8)
         self.assertEqual(self.calls,1)
         # The next actual text decision while the call is still open must
         # access speech from the same local memory. Timed native fragments
@@ -270,6 +274,10 @@ class ActorAudio(IsolatedAsyncioTestCase):
             visible=prompt+" "+str(kw.get("instructions",""))
             self.assertIn(USER,visible)
             self.assertIn(USER_NEXT,visible)
+            draft,=[row for row in json.loads(prompt)["your_memory"]["recent_observations"]
+                    if row.get("text")==HEARD]
+            self.assertEqual((draft["direction"],draft["speech"],draft["audience"]),
+                             ("outgoing","playback_unconfirmed","private_call"))
             self.assertIn("I check sources before giving conclusions.",visible)
             self.assertIn(NOTE,visible)
             self.assertIn("Maple previous review direction.",visible)
@@ -324,6 +332,15 @@ class ActorAudio(IsolatedAsyncioTestCase):
         self.assertEqual(item["speech"],"fragment")
         return rows[0]["id"]
 
+    def draft(self):
+        rows=[row for row in Agent(self.agent.path).history("Synthetic")["personal"]["items"]
+              if row["source"]=="studio_calls" and HEARD in row["text"]]
+        if rows:
+            item,=self.agent.open_observations([rows[0]["id"]])["items"]
+            self.assertEqual(item["speech"],"playback_unconfirmed")
+            self.assertEqual(item["role"],"draft")
+            return item["id"]
+
     async def test_provider_loss_retains_received_input_and_stays_single_session(self):
         await self.open()
         await self.provider.transcript("actual-fragment",USER)
@@ -333,6 +350,19 @@ class ActorAudio(IsolatedAsyncioTestCase):
         await until(lambda:self.speech(USER),duration=6)
         source=self.speech(USER)
         self.assertIsNotNone(source)
+        await until(self.draft,duration=6)
+        output=self.draft()
+        from studio import agent_recall
+        with self.agent.store(write=True) as db:
+            self.assertTrue(agent_recall.record_pin(db,output,self.agent))
+            state,expiry=db.execute("SELECT state,expires FROM agent_live_calls WHERE ticket=?",(self.grant.ticket,)).fetchone()
+            self.assertEqual(state,"open")
+            # Query the exact original source after its admission expiry,
+            # without changing the live external session or other receipts.
+            db.execute("UPDATE agent_live_calls SET expires=? WHERE ticket=?",(self.live_fixture.now,self.grant.ticket))
+            self.assertIsNone(agent_recall.record_pin(db,output,self.agent))
+            self.assertTrue(agent_recall.record_pin(db,source,self.agent))
+            db.execute("UPDATE agent_live_calls SET expires=? WHERE ticket=?",(expiry,self.grant.ticket))
         self.assertNotIn(CONTEXT_ECHO,str(self.agent.history("Maple")))
         self.provider.lost=True
         await self.close()
@@ -343,6 +373,8 @@ class ActorAudio(IsolatedAsyncioTestCase):
             self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls WHERE ticket=?",(self.grant.ticket,)).fetchone()),(None,0))
         self.assertEqual(self.speech(USER),source)
         self.assertNotIn(HEARD,str(self.agent.history("Synthetic")))
+        with self.agent.store() as db:
+            self.assertIsNone(agent_recall.record_pin(db,output,self.agent))
         self.assertNotIn(USER,str(self.received))
         self.assertNotIn(USER,str(self.hiring.sent))
         with self.assertRaises(ValueError):
@@ -354,6 +386,9 @@ class ActorAudio(IsolatedAsyncioTestCase):
         await self.provider.transcript("before-revoke",USER)
         await until(lambda:self.speech(USER),duration=6)
         source=self.speech(USER)
+        await self.provider.draft()
+        await until(self.draft,duration=6)
+        self.assertIsNotNone(self.draft())
         for attempt in range(3):
             try:
                 decision=agent_arrival.voice(self.agent,self.hiring.send,enabled=False)
@@ -362,6 +397,7 @@ class ActorAudio(IsolatedAsyncioTestCase):
                 if attempt==2: raise
                 await asyncio.sleep(.05)
         self.assertFalse(decision["enabled"])
+        self.assertIsNone(self.draft())  # Exact local withdrawal fences active output immediately.
         # This is the same local signer, which has now received an exact
         # acknowledged withdrawal. It must fence capture before heartbeat.
         await self.provider.transcript("after-revoke","Alder late unqualified speech.")

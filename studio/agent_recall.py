@@ -231,7 +231,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             if type(at) is not int:
                 continue
             meta=dict(pending=item["pending"],audience=body.get("audience","private"))
-            meta.update({k:body[k] for k in ("speech","timing") if k in body})
+            meta.update({k:body[k] for k in ("speech","timing","direction") if k in body})
             if body.get("superseded"):
                 meta["superseded"]=True
             yield item["id"],item["source"],at,item["source_id"],(line,),meta
@@ -361,6 +361,12 @@ def exact_record(db,ident,agent=None,memo=None):
     return {k:v for k,v in raw.items() if k not in ("reply_allowed","reply_purpose")}
 
 
+def _record_stamp(record):
+    # Pending is disposition, direction is a deterministic label of the
+    # existing observation source. Neither changes original source evidence.
+    return agent_store.digest({k:v for k,v in record.items() if k not in ("pending","direction")})
+
+
 def record_pin(db,ident,agent=None,memo=None):
     memo={} if memo is None else memo
     key=("local-record",ident)
@@ -370,7 +376,7 @@ def record_pin(db,ident,agent=None,memo=None):
     memo[key]=None
     try:
         if record:=exact_record(db,ident,agent,memo):
-            memo[key]=agent_store.digest({k:v for k,v in record.items() if k!="pending"})
+            memo[key]=_record_stamp(record)
     except (ValueError,RecursionError):
         pass
     return memo[key]
@@ -402,7 +408,7 @@ def _page_source_stamp(db,agent,ident):
         raise ValueError("A selected local memory is no longer available.")
     # Retaining an unchanged previously pending observation does not rewrite
     # its original content. Discard, correction or authorization loss does.
-    return agent_store.digest({k:v for k,v in record.items() if k!="pending"})
+    return _record_stamp(record)
 
 
 def capture_page(db,agent,selector):

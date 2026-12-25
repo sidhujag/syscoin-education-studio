@@ -105,7 +105,7 @@ def _normalize(raw, size):
     return result
 
 
-def _provider(profile, prompt, key, source=None):
+def _provider(profile, prompt, key, source=None, *, before_send=None):
     """One fixed endpoint; no redirects, retry, external URLs or remote edit state."""
     from http.client import HTTPSConnection
     from contextlib import closing
@@ -122,6 +122,12 @@ def _provider(profile, prompt, key, source=None):
                        store=False)
     with closing(HTTPSConnection("api.openai.com",timeout=120)) as connection:
         connection.set_debuglevel(0)
+        # Finish connection setup before checking the exact original local
+        # authority; DNS/TLS can outlast a grant, source or pause transition.
+        pools.connect(connection)
+        connection.auto_open=False
+        if before_send is not None and not before_send():
+            raise pools.Refused("Image authority changed before dispatch.")
         connection.request("POST",path,body=agent_store.encode(request).encode(),
             headers={"Authorization":"Bearer "+key,"Content-Type":"application/json",
                      "Accept":"application/json","Accept-Encoding":"identity"})
@@ -412,16 +418,18 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
             still_current=still_current and scoped
         except (ValueError,OSError,KeyError,TypeError):
             still_current=False
-    with agent.store() as db:
-        valid=still_current and current(db) and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
-            AND digest=? AND state='unknown' AND ended IS NULL""",(agent.actor,operation,stamp)).fetchone()
+    def before_provider():
+        with agent.store() as db:
+            return bool(current(db) and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
+                AND digest=? AND state='unknown' AND ended IS NULL""",(agent.actor,operation,stamp)).fetchone())
+    valid=still_current and before_provider()
     if not valid:
         state,reason,counts="failed","Image authority changed before dispatch.",(0,0)
     else:
         try:
             from . import agent_activity
             with agent_activity.working(agent.actor):
-                raw,counts=(_provider(capability,prompt,key,source=original) if source else _provider(capability,prompt,key))
+                raw,counts=_provider(capability,prompt,key,source=original,before_send=before_provider)
             if (not isinstance(counts,tuple) or len(counts)!=(3 if source else 2)
                     or any(type(v) is not int or not 0<=v<=client_expenses.MAX for v in counts)):
                 counts=None
@@ -443,6 +451,11 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
                 state,reason="failed","The image response did not match the approved format."
             else:
                 state,reason="completed",""
+        except pools.Refused:
+            # This adapter raises Refused only before POST. No paid attempt
+            # was made, so release its reservation without ever retrying it.
+            valid=False
+            state,reason,counts="failed","Image request did not dispatch.",(0,0)
         except Exception:
             # Lack of a usable result or charge confirmation never invites an
             # implicit retry. Even a successful HTTP response can be unusable.

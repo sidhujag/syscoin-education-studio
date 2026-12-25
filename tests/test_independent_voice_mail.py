@@ -71,6 +71,7 @@ class VoiceMail(TestCase):
                     version=version, request_id="dm-"+str(self.p.now), **extra)
         response = cloud.Service.owner_action(self.service, "message", data, self.actor)
         self.assertEqual(response.status_code, 200)
+        self._meet_requested=bool(self.chat()["items"][-1].get("meet_delivery"))
         return json.loads(response.body)["event_id"]
 
     def join(self):
@@ -92,6 +93,8 @@ class VoiceMail(TestCase):
             self.assertNotIn(value, str((views,self.p.sent,self.frames)))
 
     def reply(self, text, **fields):
+        fields.setdefault("action","answer_meet" if getattr(self,"_meet_requested",False) else "answer")
+        self._meet_requested=False
         self.model.return_value = mail.offer(text, **fields)
         self.worker.wake()
         packet = str(self.worker.packet())
@@ -102,6 +105,13 @@ class VoiceMail(TestCase):
         self.assertEqual(answer["member_id"], self.actor)
         self.check_separate(self.chat())
         return answer
+
+    def assert_recent(self, text, event=None):
+        rows=[row for row in self.worker.packet()["your_memory"]["recent_observations"] if text in row["text"]]
+        self.assertTrue(rows)
+        self.assertTrue(all((row["source"],row["audience"])==("studio_chat","direct") for row in rows))
+        if event is not None:
+            self.assertTrue(any(row["id"].startswith(f"studio_chat:{event}:") for row in rows))
 
     def test_live_owner_question_and_cold_signed_reply_have_distinct_receipts(self):
         self.join()
@@ -131,13 +141,65 @@ class VoiceMail(TestCase):
         key = self.dm(request, reply_to=first)
         self.pump()
         row = self.reply("I can discuss that privately in Studio.")
-        self.assertNotIn("Magnolia", str(self.worker.packet()))
+        self.assert_recent("Magnolia")
         self.assertEqual(row["answers"], [key])
         self.pump()
         frame, = self.frames
         self.assertTrue(frame["content"].endswith(request))
         self.assertNotIn("Magnolia", str(self.frames))
         self.check_separate()
+
+    def test_meet_route_is_explicit_and_private_answer_never_mirrors(self):
+        prior = self.worker.ask("The compiler target is Magnolia.")
+        self.reply("Understood.")
+        self.join()
+        question = "What is the compiler target?"
+        self.dm(question)
+        self.pump()
+        private = self.reply("The private target is Magnolia.",action="answer")
+        self.assert_recent("Magnolia",event=prior)
+        packet=self.worker.packet()
+        audience=packet["reply_audience"]
+        self.assertEqual(audience,dict(channel="Meet",reference=self.chat()["meet"]["reference"]))
+        self.assertIn("answer_meet",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
+        self.assertNotIn("delivery",self.worker.c.requests("deliver")[-1])
+        with self.p.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_meet_chat WHERE message=?",(private["id"],)).fetchone())
+        self.pump()
+        self.assertEqual(len(self.frames),1)
+        self.assertNotIn("Magnolia",str(self.frames))
+        self.dm("Please provide a public update.")
+        self.pump()
+        self.reply("The release is proceeding.",action="answer_meet")
+        data=self.worker.c.requests("deliver")[-1]
+        self.assertEqual(data["delivery"],audience)
+        self.assertNotIn("Magnolia",str(data))
+        self.pump()
+        self.assertTrue(self.frames[-1]["content"].endswith("The release is proceeding."))
+        self.assertNotIn("Magnolia",str(self.frames))
+        self.assertEqual(self.model.call_count,3)
+
+    def test_explicit_sdk_delivery_cannot_retarget_a_visit(self):
+        from studio import agent_messages
+        self.join()
+        key=self.dm("Please tell the room the schedule.")
+        message,=agent_messages.poll(self.f.a,self.p.exchange)["result"]["messages"]
+        self.assertEqual(message["id"],key)
+        destination=message["reply_audience"]
+        for bad in (dict(channel="Meet",reference="0"*20),dict(channel="private",reference=destination["reference"])):
+            with self.assertRaises(ValueError):
+                agent_messages.deliver(self.f.a,key,"Tomorrow.",self.p.exchange,source=message["source"],delivery=bad)
+        self.assertFalse(self.voice(False)["enabled"])
+        self.assertTrue(self.voice(True)["enabled"])
+        with self.assertRaises(ValueError):
+            agent_messages.deliver(self.f.a,key,"Tomorrow.",self.p.exchange,source=message["source"],delivery=destination)
+        current,=agent_messages.poll(self.f.a,self.p.exchange)["result"]["messages"]
+        self.assertNotIn("reply_audience",current)
+        result=agent_messages.deliver(self.f.a,key,"Tomorrow, privately.",self.p.exchange,source=current["source"])["result"]
+        self.assertEqual(result["state"],"delivered")
+        self.pump()
+        self.assertEqual(self.frames,[])
+        self.assertFalse(self.model.called)
 
     def test_same_meet_quoted_dm_and_reply_can_cross(self):
         self.join()
@@ -202,7 +264,7 @@ class VoiceMail(TestCase):
         answer = "I will ask at the next pause."
         self.dm(question)
         self.reply(answer)
-        self.assertNotIn("Magnolia", str(self.worker.packet()))
+        self.assert_recent("Magnolia")
         # Queue the same-visit text answer before the voice provider sees either frame.
         self.pump()
         self.pump()
@@ -217,7 +279,7 @@ class VoiceMail(TestCase):
         self.join()
         self.dm("What is the compiler target?",reply_to=old)
         row = self.reply("I can reopen that in private Studio chat.")
-        self.assertNotIn("Magnolia", str(self.worker.packet()))
+        self.assert_recent("Magnolia")
         with self.p.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_meet_chat WHERE message=?",(row["id"],)).fetchone())
         self.pump()
@@ -300,7 +362,7 @@ class VoiceMail(TestCase):
             if packet["action"] == "deliver":
                 raise TimeoutError
             return result
-        self.model.return_value = mail.offer("Yes, after the break.", lesson="Try Balsam.")
+        self.model.return_value = mail.offer("Yes, after the break.", lesson="Try Balsam.",action="answer_meet")
         self.worker.wake("check slot", lose)
         self.assertFalse(self.f.a.reflections())
         self.worker.wake("idle")
@@ -332,7 +394,7 @@ class VoiceMail(TestCase):
         self.join()
         self.dm("Check the launch schedule.")
         self.assertFalse(self.voice(False)["enabled"])
-        self.reply("I will review it.")
+        self.reply("I will review it.",action="answer")
         self.pump()
         self.assertEqual(self.frames, [])
 
@@ -445,7 +507,7 @@ class VoiceMail(TestCase):
         self.pump()
         self.reply("The Cypress report arrived; the speaker needs confirmation.")
         memory = self.worker.packet()["your_memory"]
-        self.assertNotIn("Emma",str(memory))
+        self.assert_recent("Emma",event=old)
         self.assertIn("Cypress report", str(memory["reminders"]))
         self.pump()
         self.assertEqual(len(self.frames),1)
@@ -586,7 +648,7 @@ class VoiceMail(TestCase):
         self.dm("Can you greet everyone?")
         self.pump()
         self.reply("Hello everyone.")
-        self.assertNotIn("Magnolia",str(self.worker.packet()))
+        self.assert_recent("Magnolia",event=source)
         self.pump()
         self.assertEqual(len(self.frames),9)
         self.assertIn("Hello everyone",str(self.frames[-1]))

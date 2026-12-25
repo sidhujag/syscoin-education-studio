@@ -141,7 +141,7 @@ def _shared_source(source):
     return card if source=="studio_callbacks" else "NOT ("+card+")"
 
 
-def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,received_only=False,exclude_ticket=None,count_only=False):
+def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,speech_only=False,exclude_ticket=None,count_only=False):
     from . import agent_messages as events
     if source=="personal_mail":
         from . import agent_mailbox
@@ -156,7 +156,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,rec
     elif source in _CALL_CHANNELS:
         from . import agent_call_memory as calls
         rows=calls._select(db,agent,_CALL_CHANNELS[source],pending_only=pending is True,key=exact,
-                            recent=recent,retained_only=pending is False,received_only=received_only,
+                            recent=recent,retained_only=pending is False,speech_only=speech_only,
                             exclude_ticket=exclude_ticket,all_pending=True,count_only=count_only)
         if count_only:
             yield rows
@@ -198,8 +198,28 @@ def _audience(original,source):
         return "mailbox"
     if source in _CALL_CHANNELS:
         return "private_call" if source=="studio_calls" else "meeting"
+    if original.get("coordination",{}).get("type") in ("card.response","work.lease"):
+        # Signed receipt audience is the exact author/holder placement,
+        # not a public message in the room or board that originated it.
+        return "direct"
     thread=original.get("thread","")
     return "group" if thread.startswith("group:") else "direct" if thread.startswith(("dm:","pair:")) else "studio"
+
+
+def _direction(original,source,scope):
+    """Presentation only: exact existing actor/source attribution, not inferred prose."""
+    if source=="personal_mail":
+        return "incoming"
+    if source in _CALL_CHANNELS:
+        role=original["role"]
+        if role in ("user","user_complete","user_partial"):
+            return "incoming"
+        if role in ("draft","assistant"):
+            return "outgoing"
+        return "context"  # Forwarded context is not an authored/played utterance.
+    if original.get("kind")=="coordination":
+        return "observed"
+    return "outgoing" if original.get("sender")==scope[2] else "incoming"
 
 
 def _item(source,scope,key,original,observed):
@@ -215,6 +235,9 @@ def _item(source,scope,key,original,observed):
         body={k:body[k] for k in ("id","source","at","observed","audience")}
         body["withheld"]=True
         item.update(body=body,body_stamp=agent_store.digest(body))
+    # Direction is derived entirely from the authenticated original and scope
+    # above, not additional evidence. Keep valid older content/source pins.
+    body["direction"]=_direction(original,source,scope)
     return item
 
 
@@ -222,13 +245,13 @@ def _chronological(item):
     return (item["body"]["at"],item["observed"],item["source"],item["source_id"],item["id"])
 
 
-def _items(db,agent,config,*,pending=True,exact=None,recent=None,received_only=False,exclude_ticket=None,only_source=None):
+def _items(db,agent,config,*,pending=True,exact=None,recent=None,speech_only=False,exclude_ticket=None,only_source=None):
     for source in sources(config):
         if only_source is not None and source!=only_source:
             continue
         if not (binding:=_source_scope(db,agent,source)):
             continue
-        for key,original,observed,is_pending in _source_rows(db,agent,binding,source,pending=pending,exact=exact,recent=recent,received_only=received_only,exclude_ticket=exclude_ticket):
+        for key,original,observed,is_pending in _source_rows(db,agent,binding,source,pending=pending,exact=exact,recent=recent,speech_only=speech_only,exclude_ticket=exclude_ticket):
             yield dict(_item(source,binding,key,original,observed),pending=is_pending)
 
 
@@ -382,13 +405,13 @@ def _dispose(db,agent,item,retain,*,discard_retained=False):
             (*item["scope"],event))
 
 
-def iter_observations(db,agent,approved,*,retained=None,recent=None,received_only=False,exclude_ticket=None):
+def iter_observations(db,agent,approved,*,retained=None,recent=None,speech_only=False,exclude_ticket=None):
     """One current-source iterator; do not silently cap old searchable history."""
     return _items(db,agent,dict(observation_sources=list(approved)),
-                  pending=None if retained is None else not retained,recent=recent,received_only=received_only,exclude_ticket=exclude_ticket)
+                  pending=None if retained is None else not retained,recent=recent,speech_only=speech_only,exclude_ticket=exclude_ticket)
 
 
-def observations(db,agent,approved,query="",limit=20,retained=None,*,received_only=False,exclude_ticket=None):
+def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only=False,exclude_ticket=None):
     """Generic source-labelled local recall. No provider, network or shared projection."""
     from heapq import nlargest
     from . import client_terms
@@ -406,7 +429,7 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,received_on
                        *(str(v) for v in values.values() if type(v) in (str,int,float,bool))])
         words=terms_of(text,index=True)
         return len(terms & words)
-    items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,received_only=received_only,exclude_ticket=exclude_ticket)
+    items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,speech_only=speech_only,exclude_ticket=exclude_ticket)
     if not terms:
         return nlargest(limit,items,key=_chronological)
     scored=((score,item) for item in items if not item["body"].get("withheld") and (score:=relevance(item)))

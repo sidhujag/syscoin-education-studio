@@ -46,6 +46,43 @@ class Scenarios:
         invitation=next(x for x in target.chat.invitations()["items"] if x["id"]==result["invitation"])
         return target.chat.accept(invitation,operation=operation+"-accept")
 
+    def test_scope_projects_only_current_members_without_reviving_old_placements(self):
+        from studio import org_peer_access as access, org_roster
+        before=self.lead.work.sync()
+        with self.team.db() as db:
+            archived="historical-seat"
+            db.execute(org_roster._INSERT,(archived,"coordinator","studio","staff","Previous agent",
+                       "Former role","Global","","",self.team.now))
+            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?",(self.team.now,archived))
+            db.execute("""INSERT INTO org_arrivals(batch,identity,state,member,reference,invite_hash,expires)
+                VALUES(?,'retired-fixture','placed',?,'old-reference','fixture',0)""",(self.team.batch,archived))
+            db.execute("INSERT INTO org_peer_operators VALUES('retired-fixture',?)",("a"*64,))
+            scope=access.Scope(db,self.team.now,"coordinator")
+            active=set(scope._members)
+            # Compare the former two independent scans, including all states
+            # and historical rows, restricted only at the active-seat boundary.
+            prior={member:(identity,ref,state) for member,identity,ref,state in db.execute(
+                "SELECT member,identity,reference,state FROM org_arrivals WHERE member!='' ORDER BY id")}
+            operators={member:("hosted" if sponsor else tag if tag and tag!="0"*64 else "unattributed")
+                       for member,sponsor,tag in db.execute("""SELECT a.member,a.sponsor,o.operator
+                        FROM org_arrivals a LEFT JOIN org_peer_operators o ON o.identity=a.identity
+                        WHERE a.member!='' ORDER BY a.id""")}
+            self.assertEqual(scope._arrivals,{k:v for k,v in prior.items() if k in active})
+            self.assertEqual(scope._ops,{k:v for k,v in operators.items() if k in active})
+            self.assertIsNone(scope.seat(archived))
+        self.assertEqual(self.lead.work.sync(),before)
+        with self.team.db() as db:
+            # A more recent non-placed row for a current member must still
+            # disqualify the previous active arrival, not be filtered away.
+            actor=self.ids["Ada"]
+            db.execute("""INSERT INTO org_arrivals(batch,identity,state,member,reference,invite_hash,expires)
+                VALUES(?,'replacement-fixture','left',?,'later-reference','fixture',0)""",(self.team.batch,actor))
+            scope=access.Scope(db,self.team.now,"coordinator")
+            self.assertEqual(scope._arrivals[actor],("replacement-fixture","later-reference","left"))
+            self.assertIsNone(scope.seat(actor))
+        with self.assertRaises(ValueError):
+            self.ada.work.sync()
+
     def test_contact_directory_reads_one_current_relationship_snapshot(self):
         from studio import org_arrival_mail
         from tests.independent_fixtures import place
@@ -704,7 +741,9 @@ class Scenarios:
         item,=page["items"]
         self.assertEqual(item["body"]["coordination"],event["coordination"])
         self.assertEqual(item["stamp"],agent_store.digest(event))
-        self.assertEqual(item["body_stamp"],agent_store.digest(item["body"]))
+        self.assertEqual(item["body"]["direction"],"observed")
+        # Direction is derived from the signed source/scope, not new evidence.
+        self.assertEqual(item["body_stamp"],agent_store.digest({k:v for k,v in item["body"].items() if k!="direction"}))
         unknown=dict(event,coordination=dict(type="resource.health",object="grant:1",revision=1,
                                              facts={"state":"private-data"},expires=0))
         self.assertEqual(agent_observation_turn._body(unknown),dict(id=event["id"],withheld=True))

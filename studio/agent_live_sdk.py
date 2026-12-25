@@ -773,9 +773,9 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
         attached=False
         try:
             await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
+            await asyncio.to_thread(grant.begin_observer,sid)
+            attached=True
             if private:
-                await asyncio.to_thread(grant.begin_observer,sid)
-                attached=True
                 grant = relay.grant = await _context(grant, receive, send)
                 # The ordinary signed event stream updates the private cache
                 # before natural responses, independently of speech generation.
@@ -819,6 +819,15 @@ class _PCM:
         pass  # Natural native Live speech; no second response request or model.
 
 
+async def _native_started(grant,first):
+    # Same native Live startup receipt and account cooldown on either
+    # transport. An error event is not proof the paid session was unused.
+    if first.type=="error" and getattr(first.error,"code",None) in ("rate_limit_exceeded","rate_limit_error"):
+        await asyncio.to_thread(grant.cooldown,60)
+    _require(first.type=="session.started" and first.session.model==client_live.MODEL)
+    return _id(first.session.id)
+
+
 async def _worker_audio(grant,config,packet,names,receive,send,dispatch,*,transport):
     from . import agent_camera,client_turn
     # _profile already made this an isolated provider config. Keep the
@@ -833,8 +842,7 @@ async def _worker_audio(grant,config,packet,names,receive,send,dispatch,*,transp
                 await dispatch()
                 await live.send(dict(type="session.start",session=config))
                 first=await live.recv()
-            _require(first.type=="session.started" and first.session.model==client_live.MODEL)
-            sid=_id(first.session.id)
+            sid=await _native_started(grant,first)
             relay=_Relay(grant,_PCM(live),speaker.send,names,sid,worker=speaker)
             attached=False
             try:
@@ -954,19 +962,22 @@ async def run(grant,receive,send):
                 dispatched = True
                 await live.send(dict(type="session.start",session=config))
                 first = await live.recv()
-            if first.type=="error" and getattr(first.error,"code",None) in ("rate_limit_exceeded","rate_limit_error"):
-                await asyncio.to_thread(grant.cooldown,60)
-            _require(first.type=="session.started" and first.session.model==client_live.MODEL)
-            sid = _id(first.session.id)
+            sid=await _native_started(grant,first)
             _require(grant.api_key not in sid)
             relay = _Relay(grant,live,send,names,sid)
+            attached=False
             try:
                 await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
+                await asyncio.to_thread(grant.begin_observer,sid)
+                attached=True
                 _require(await asyncio.to_thread(grant.current))
                 await send(dict(type="session.started",session=dict(id=sid)))
                 await relay.pump(receive)
             finally:
-                await relay.abort()
+                if attached:
+                    await relay.finish_observer()
+                else:
+                    await relay.abort()
     except asyncio.CancelledError:
         if not dispatched:
             with contextlib.suppress(Exception):

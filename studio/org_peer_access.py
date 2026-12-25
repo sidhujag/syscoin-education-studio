@@ -36,19 +36,23 @@ def register(db, applicant, tag):
         raise store.Conflict("Check the original operator binding.")
 
 
-def operators(db):
-    """The workspace is the common operator for sponsored seats.
+def _placements(db):
+    """Current roster bindings and custody hints from the same arrival row.
 
-    For outside hosts this is evidence of common custody only, not proof that
-    two unrelated keys are controlled by different people.
+    A hint can disqualify independence, never authorize it. Keep every state
+    for current members: a later non-placed row must not revive an old seat.
+    Historical root attribution has its own exact receipt path.
     """
-    if not installed(db,"org_arrivals"):
-        return {}
     query = ("LEFT JOIN org_peer_operators o ON o.identity=a.identity"
              if installed(db, "org_peer_operators") else "LEFT JOIN (SELECT NULL operator) o ON 1")
-    return {member: ("hosted" if sponsor else tag if tag and tag!="0"*64 else "unattributed")
-            for member, sponsor, tag in db.execute(
-                f"SELECT member,sponsor,o.operator FROM org_arrivals a {query} WHERE a.member!='' ORDER BY a.id")}
+    arrivals, operators = {}, {}
+    for member, identity, ref, state, sponsor, tag in db.execute(
+            f"""SELECT a.member,a.identity,a.reference,a.state,a.sponsor,o.operator
+                FROM org_arrivals a JOIN org_members m ON m.id=a.member AND m.active
+                {query} WHERE a.member!='' ORDER BY a.id"""):
+        arrivals[member] = identity,ref,state
+        operators[member] = "hosted" if sponsor else tag if tag and tag!="0"*64 else "unattributed"
+    return arrivals, operators
 
 
 def active(db):
@@ -92,11 +96,9 @@ class Scope:
         self._retired_roots = (set(map(tuple,db.execute("""SELECT a.member,s.previous_key
             FROM org_founder_successions s JOIN org_arrivals a ON a.id=s.previous
             WHERE s.state='placed'"""))) if installed(db,"org_founder_successions") else set())
-        self._ops = operators(db)
+        self._arrivals, self._ops = _placements(db)
         self._changes = (dict(db.execute("SELECT actor,revision FROM org_peer_positions"))
                          if installed(db, "org_peer_positions") else {})
-        self._arrivals = {member:(identity,ref,state) for member,identity,ref,state in db.execute(
-            "SELECT member,identity,reference,state FROM org_arrivals WHERE member!='' ORDER BY id")}
         self._readers = {r[0] for r in db.execute("SELECT member_id FROM org_reading")}
         self._members = {r["id"]:r for r in db.execute(
             "SELECT id,name,rank,role,parent_id,sector,created_at FROM org_members WHERE active")}

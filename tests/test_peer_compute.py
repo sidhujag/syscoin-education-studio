@@ -276,6 +276,47 @@ class Queue(TestCase):
             with self.assertRaises(store.Conflict):
                 self.pull(db,NOW+2)
 
+    def test_supervisor_history_limit_counts_only_current_visible_grants(self):
+        import os
+        if os.getenv("STUDIO_TEST_PG_URL"):
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool = self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=self.path.read_bytes()):
+                self.path = pg_workspace.Workspace(pool,None)
+        with self.write() as db:
+            manager = Applicant(db,NOW,"protocol")
+            Applicant(db,NOW,"spanish-examples")
+        self.grant(limit=1)
+        with self.write() as db:
+            def signed(**data):
+                packet = manager.sign(**data)
+                return wire._verify(manager.workspace,b"reply",org_arrivals.exchange(
+                    db,NOW+3,packet,handler=True,deployment="fixture"))["result"]
+            self.submit(db)
+            job = self.claim(db,NOW)
+            self.assertTrue(self.start(db,job,NOW+1))
+            self.assertTrue(cpu.finish(db,NOW+2,SLOT,1,job,"[10,4]"))
+            signed(action="revoke",id=1,operation="done",reason="Completed sample.")
+            before = signed(action="overview")
+            self.assertEqual([j["id"] for j in before["jobs"]],[1])
+            # A different reporting chain can issue and close many permissions
+            # without making this manager's own reviewed receipt disappear.
+            for i in range(65):
+                view=authorize(db,NOW+3,actor="spanish-examples",operation=f"other-{i}",limit=1)
+                grant=next(r for r in view["grants"] if r["actor"]=="spanish-examples")
+                cpu.decide(db,NOW+3,dict(action="revoke",id=grant["id"],operation=f"close-other-{i}"),
+                           deployment="fixture")
+            self.assertEqual(signed(action="overview"),before)
+            self.assertEqual(signed(action="inspect",id=1)["state"],"completed")
+            owner=cpu.owner(db,NOW+3,deployment="fixture")
+            self.assertEqual(len(owner["grants"]),64)  # owner's global history unchanged
+            self.assertNotIn(1,{g["id"] for g in owner["grants"]})
+            db.execute("UPDATE org_members SET role='Changed role' WHERE id='auxpow'")
+            self.assertEqual(signed(action="overview"),dict(grants=[],jobs=[]))
+            with self.assertRaises(store.Conflict):
+                signed(action="inspect",id=1)
+
     def test_signed_external_supervisor_audits_and_revokes_without_power_to_grant(self):
         with self.write() as db:
             manager = Applicant(db,NOW,"protocol")

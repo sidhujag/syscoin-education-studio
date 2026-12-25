@@ -65,6 +65,11 @@ class QuotedPost(TypedDict):
     text: str
 
 
+class ReplyAudience(TypedDict):
+    channel: Literal["Meet"]
+    reference: str
+
+
 class Message(TypedDict):
     id: int
     source: str
@@ -73,6 +78,7 @@ class Message(TypedDict):
     subject: str
     body: str
     can_reply: bool
+    reply_audience: NotRequired[ReplyAudience]
     reply_to: NotRequired[int | None]
     quote: NotRequired[QuotedPost]
     manual_only: NotRequired[bool]
@@ -279,9 +285,9 @@ class Client:
         """Persist the acknowledged position after your own application commits the page."""
         return agent_messages.acknowledge_events(self,cursor)
 
-    def reply(self, event: int, body: str, *, source: str | None = None, supersedes: int | None = None) -> Receipt[Delivery]:
-        """Keep the inbox item's source with the draft, including on retries."""
-        return agent_messages.deliver(self, event, body, self.transport, source=source, supersedes=supersedes)
+    def reply(self, event: int, body: str, *, source: str | None = None, supersedes: int | None = None, delivery: ReplyAudience | None = None) -> Receipt[Delivery]:
+        """Reply privately by default; pass the exact offered reply_audience to also deliver to Meet."""
+        return agent_messages.deliver(self, event, body, self.transport, source=source, supersedes=supersedes, delivery=delivery)
 
     def acknowledge(self, event: int, *, source: str | None = None) -> Receipt[Delivery]:
         """Mark one eligible delivery read without sending a message."""

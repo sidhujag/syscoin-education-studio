@@ -2,7 +2,7 @@
 import json
 import os
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from studio.agent import Agent
 from studio.agent_cloud import Fleet, grant_pool
@@ -13,6 +13,32 @@ from tests.test_appearance import png
 
 
 class ImagePool(TestCase):
+    def test_sealed_key_revoked_during_connect_never_dispatches_or_retries(self):
+        from studio import agent_cloud
+        with pg_pool() as pg:
+            fleet=Fleet(pg,os.urandom(32))
+            a=Agent.create(fleet.slot("pictures"),"Test")
+            with patch.dict(os.environ,{"AGENT_IMAGE_GENERATION":json.dumps([PROFILE])}):
+                agent_cloud.grant_model(a,"picture-key",ROUTE,value="synthetic-local-image-key",private=True,
+                    calls=4,budget_micros=100000,input_rate=1000,output_rate=1000,
+                    payer="own",tools=("image_generation",))
+                cap,=a.images.discover()
+                conn=MagicMock()
+                def revoke():
+                    b=Agent(fleet.slot("pictures"))
+                    self.assertTrue(agent_cloud.forget_secret(b,"picture-key","openai"))
+                conn.connect.side_effect=revoke
+                def invoke(agent):
+                    return agent.images.generate("Fictional portrait.",operation="revoked",objective="picture",capability=cap)
+                with patch("http.client.HTTPSConnection",return_value=conn):
+                    result=invoke(a)
+                    self.assertEqual((result["state"],result["cost_micros"]),("failed",0))
+                    self.assertEqual(invoke(Agent(fleet.slot("pictures"))),result)
+                conn.connect.assert_called_once()
+                conn.request.assert_not_called()
+                with a.store() as db:
+                    self.assertEqual(tuple(ai._window(db,"own",agent_local.now())),(1,0,0))
+
     def test_four_keys_one_payer_and_no_unknown_retry(self):
         with pg_pool() as pg:
             fleet=Fleet(pg,os.urandom(32))

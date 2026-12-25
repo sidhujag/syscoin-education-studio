@@ -105,7 +105,7 @@ class ImageTool(TestCase):
 
     def test_pause_resume_during_generation_discards_result(self):
         cap,=self.options()
-        def provider(*args):
+        def provider(*args,**kwargs):
             self.agent.pause()
             self.agent.resume()
             return png((1,2,3)),(2,100)
@@ -114,6 +114,33 @@ class ImageTool(TestCase):
             self.assertEqual(receipt["state"],"failed")
             with self.assertRaises(ValueError):
                 self.agent.images.read(receipt)
+
+    def test_image_transport_rechecks_authority_after_connect_without_post(self):
+        cap,=self.options()
+        conn=MagicMock()
+        def revoke():
+            with self.agent.store(write=True) as db:
+                ai.revoke(db,self.agent.actor,ROUTE)
+        conn.connect.side_effect=revoke
+        with patch("http.client.HTTPSConnection",return_value=conn):
+            receipt=self.generate("connect-revoke",capability=cap)
+            self.assertEqual((receipt["state"],receipt["cost_micros"]),("failed",0))
+            self.assertEqual(self.generate("connect-revoke",capability=cap),receipt)
+        conn.connect.assert_called_once()
+        conn.request.assert_not_called()
+        conn.close.assert_called_once()
+
+    def test_image_transport_attempted_post_stays_unknown_after_loss(self):
+        cap,=self.options()
+        conn=MagicMock()
+        conn.request.side_effect=OSError("Synthetic transmission lost")
+        with patch("http.client.HTTPSConnection",return_value=conn):
+            receipt=self.generate("post-lost",capability=cap)
+            self.assertEqual((receipt["state"],receipt["cost_micros"]),("unknown",None))
+            self.assertEqual(self.generate("post-lost",capability=cap),receipt)
+        conn.connect.assert_called_once()
+        conn.request.assert_called_once()
+        self.assertFalse(conn.auto_open)
 
     def test_wire_has_fixed_endpoint_one_image_no_remote_fetch(self):
         cap,=self.options()
@@ -189,6 +216,21 @@ class ImageEdit(TestCase):
             provider.assert_called_once()
         with self.agent.store() as db:
             self.assertEqual(tuple(ai._window(db,"personal",agent_local.now())),(2,100000,0))
+
+    def test_discarded_local_source_after_connect_never_leaves_actor(self):
+        first,source=self.original()
+        capability=self.edit_capability()
+        conn=MagicMock()
+        conn.connect.side_effect=lambda:self.agent.images.discard(first)
+        def invoke():
+            return self.agent.images.edit("Change the attire only.",operation="withdrawn-source",
+                objective="picture",capability=capability,source=source)
+        with patch("http.client.HTTPSConnection",return_value=conn):
+            receipt=invoke()
+            self.assertEqual((receipt["state"],receipt["cost_micros"]),("failed",0))
+            self.assertEqual(invoke(),receipt)
+        conn.connect.assert_called_once()
+        conn.request.assert_not_called()
 
     def test_callback_cannot_change_the_pinned_input_or_profile(self):
         with self.agent.store(write=True) as db:

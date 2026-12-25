@@ -88,9 +88,9 @@ class CrossProvider(TestCase):
         return organization.act(self.call.service.swarm, dict(action="message", version=version,
             request_id=uuid4().hex, member_id=member, body=body, **fields), now=self.call.clock)["event_id"]
 
-    def reply(self, text, *, lesson="", slot=hire.PARENT, local=False, expected="completed"):
+    def reply(self, text, *, lesson="", slot=hire.PARENT, local=False, expected="completed", action="answer"):
         """Wake a new worker against the existing encrypted store and capture its HTTP payload."""
-        content, _ = mail.offer(text, lesson=lesson)
+        content, _ = mail.offer(text, lesson=lesson,action=action)
         if local:
             client = self.local
             data = dict(model="local", choices=[dict(finish_reason="stop",

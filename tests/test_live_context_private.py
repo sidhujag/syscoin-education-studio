@@ -247,7 +247,7 @@ class Context(TestCase):
             agent_inference.revoke(db,self.agent.actor,self.route)
         self.assertEqual(agent_call_memory.live_context(self.grant,"Cedar"),"")
 
-    def test_received_only_exact_current_seat_and_stable_history_without_terminal(self):
+    def test_streamed_input_and_unconfirmed_output_exact_current_seat_without_terminal(self):
         import time
         from studio import agent_store,client_live,agent_observation_turn as attention,agent_recall
         now=int(time.time())
@@ -267,8 +267,11 @@ class Context(TestCase):
                 caption("session.input_transcript.delta","heard",1,10,"Real received input"),
                 caption(client_live.OUTPUT_DRAFT,"draft",1,10,"Unconfirmed answer"),
                 caption("session.input_transcript.delta","hint",0,0,"Not received speech")],now=now,keys=())
-            item,=attention.observations(db,self.agent,["studio_calls"])
-            self.assertEqual(item["body"]["speech"],"fragment")
+            items={item["body"]["speech"]:item for item in attention.observations(db,self.agent,["studio_calls"])}
+            self.assertEqual(set(items),{"fragment","playback_unconfirmed"})
+            item=items["fragment"]
+            draft=items["playback_unconfirmed"]["id"]
+            self.assertTrue(agent_recall.record_pin(db,draft,self.agent))
             self.assertIn("Real received input",str(item))
             key=item["id"]
             pin=agent_recall.record_pin(db,key,self.agent)
@@ -277,12 +280,13 @@ class Context(TestCase):
             self.assertEqual(agent_recall.record_pin(db,key,self.agent),pin)
             for i in range(20):
                 agent_call_memory.remember(db,record,session,[caption("session.input_transcript.delta",f"event-{i}-{j}",10,20,"New fragment") for j in range(16)],now=now,keys=())
-            self.assertEqual(len(list(attention.iter_observations(db,self.agent,["studio_calls"]))),321)
+            self.assertEqual(len(list(attention.iter_observations(db,self.agent,["studio_calls"]))),322)
             self.assertIn("New fragment",str(attention.observations(db,self.agent,["studio_calls"],limit=1)))
             self.assertEqual(agent_recall.record_pin(db,key,self.agent),pin)
             agent_call_memory.end_direct(db,record,session,closed=False)
             self.assertEqual(agent_recall.record_pin(db,key,self.agent),pin)
             self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE role='draft'").fetchone())
+            self.assertIsNone(agent_recall.record_pin(db,draft,self.agent))
             agent_call_memory.consider(db,self.agent,"Studio call",item["source_id"],False,discard_retained=True)
             self.assertIsNone(agent_recall.record_pin(db,key,self.agent))
 

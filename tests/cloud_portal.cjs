@@ -17714,6 +17714,303 @@ test("Work opening · failed reads replace progress with a retry, returning to c
   assert.equal(await p.locator("#activity[aria-busy]").count(),0);
 });
 
+// Read-only Work architecture triage. No decision, agent, link, or message activation.
+async function passiveCurrentBriefing(t,width){
+  const f=await portal(t,{width}),{p,open,user,handlers}=f;
+  Object.assign(user,{briefing:true,conversations:false});
+  const first={category:"Project",id:17,title:"Documentation",lead_id:"eng",status:"active",updated_at:now-59};
+  const second={...first,category:"Case",id:18,title:"Previous support",updated_at:now-3599};
+  const items=[first,second],threads=[{thread:"dm:eng",title:"Release notes",preview:"Review",created_at:now-59},
+    {thread:"dm:dev-1",title:"Design",preview:"Ready",created_at:now-3599},
+    {thread:"dm:coordinator",title:"New conversation",preview:""}];
+  const data={items,retired:[],threads};handlers.briefing=()=>data;
+  const snap=handlers.snapshot,clock={now};handlers.snapshot=()=>({...snap(),now:clock.now});
+  await open("/#activity");await p.locator('#initiatives [data-key="Project-17"]').waitFor();await pauseAfterSetup(p);
+  return {...f,clock,items,threads,data,snap,first,second,project:p.locator('#initiatives [data-key="Project-17"]'),support:p.locator('#initiatives [data-key="Case-18"]')};
+}
+async function passiveBriefingTick(p){const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing");await p.clock.fastForward(16000);await (await response).finished();await p.clock.fastForward(100);}
+for(const width of [320,1180])test("Work passive · stable neutral Work cards age in place at "+width,async t=>{
+  const {p,clock,project,support,posts,reads}=await passiveCurrentBriefing(t,width);
+  const summary=project.locator("details > summary");await summary.focus();assert.ok(await summary.evaluate(el=>el===document.activeElement));
+  assert.match(await project.innerText(),/Just now/);assert.match(await support.innerText(),/59m ago/);
+  const old=await project.elementHandle(),stamp=await project.locator(":scope > small").last().elementHandle(),before=reads.filter(op=>op==="briefing").length;
+  clock.now=now+2;await passiveBriefingTick(p);
+  assert.ok(await old.evaluate(el=>el.isConnected&&el.contains(document.activeElement)));assert.ok(await stamp.evaluate(el=>el.isConnected));
+  assert.equal(reads.filter(op=>op==="briefing").length,before+1);assert.deepEqual(posts,[]);
+  const labels=[await project.innerText(),await support.innerText()];assert.ok(/1m ago/.test(labels[0])&&/1h ago/.test(labels[1]),JSON.stringify(labels));
+});
+for(const width of [320,1180])test("Work passive · open history ages same focused receipt in place at "+width,async t=>{
+  const {p,clock,reads,posts}=await passiveCurrentBriefing(t,width);await enterHistory(p);
+  const row=p.locator('#conversations [data-thread="dm:eng"]'),label=row.locator(":scope > small");
+  const second=p.locator('#conversations [data-thread="dm:dev-1"] > small'),undated=p.locator('#conversations [data-thread="dm:coordinator"] > small');
+  await row.waitFor();await row.focus();assert.ok(await row.evaluate(el=>el===document.activeElement));
+  assert.deepEqual([await label.textContent(),await second.textContent(),await undated.textContent()],["Just now","59m ago","New"]);
+  const old=await row.elementHandle(),stamp=await label.elementHandle(),privateReads=()=>reads.filter(op=>["messages","conversation","channel-read"].includes(op)),prior=privateReads();
+  clock.now=now+2;await passiveBriefingTick(p);
+  assert.ok(await old.evaluate(el=>el.isConnected&&document.activeElement===el));assert.ok(await stamp.evaluate(el=>el.isConnected));
+  assert.deepEqual(privateReads(),prior);assert.deepEqual(posts,[]);
+  assert.deepEqual([await label.textContent(),await second.textContent(),await undated.textContent()],["1m ago","1h ago","New"]);
+});
+for(const width of [320,1180])for(const mode of ["same","removed"])test("Work passive · "+mode+" passive initiative summary focus at "+width,async t=>{
+  const {p,items,project,support,posts}=await passiveCurrentBriefing(t,width);
+  const summary=project.locator("details > summary");await summary.focus();
+  const before=await summary.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,h:innerHeight};});
+  assert.ok(before.focus&&before.top>=0&&before.bottom<=before.h,JSON.stringify(before));
+  if(mode==="same")items[1]={...items[1],title:"Other read-only item changed"};else items.shift();
+  await passiveBriefingTick(p);
+  if(mode==="same")await support.getByText("Other read-only item changed",{exact:true}).waitFor();else await project.waitFor({state:"detached"});
+  assert.deepEqual(posts,[]);const after=await p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {id:a.id,tag:a.tagName,key:a.closest("[data-key]")?.dataset.key,top:r.top,bottom:r.bottom,h:innerHeight};});
+  assert.ok((mode==="same"?after.key==="Project-17"&&after.tag==="SUMMARY":after.id==="initiatives-title")&&after.top>=0&&after.bottom<=after.h,JSON.stringify({before,after}));
+});
+for(const width of [320,1180])test("Work passive · Work opening retry returns to safe visible context at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);const base=handlers.briefing;
+  handlers.briefing=()=>({status:503,error:"Unavailable"});await open();await p.click("#workspace-work");
+  const retry=p.locator("#alert button");await retry.waitFor();await retry.focus();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  handlers.briefing=base;await p.keyboard.press("Enter");await p.waitForSelector("#activity:not([aria-busy])");
+  assert.ok(await p.isHidden("#alert"));assert.deepEqual(posts,[]);
+  const after=await p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {id:a.id,tag:a.tagName,top:r.top,bottom:r.bottom,h:innerHeight};});
+  assert.ok(after.id==="initiatives-title"&&after.top>=0&&after.bottom<=after.h,JSON.stringify(after));
+});
+async function passiveCurrentWorklog(t,width,{clockMode=null,evidence=false,extras=0,height=760}={}){
+  const f=await chatDesk(t,width),{p,open,handlers}=f,base=handlers.worklog;
+  const state={now:now+(clockMode==="within"?1:clockMode==="across"?59:0),failure:false};
+  const outputs=[{id:61,title:"Checked Android output",name:"Sam",version:2,body:"Observed result",source:"https://example.invalid/evidence",checks:2,uses:1,recommended:true},
+    {id:62,title:"Other output",name:"Sam",version:1,body:"Other result",source:"https://example.invalid/other",checks:1,uses:0}];
+  for(let i=0;i<extras;i++)outputs.push({id:63+i,title:"Extra evidence "+i,name:"Sam",version:1,body:"Extra evidence summary ".repeat(8),checks:0,uses:0});
+  const fresh=(...args)=>{if(state.failure)return {status:503,error:"Temporarily unavailable."};const data=base(...args);if(data.card&&evidence)data.outputs=outputs;return {...data,now:state.now};};
+  handlers.worklog=fresh;await p.setViewportSize({width,height});await open();await p.click("#workspace-work");
+  const root=p.locator("#directory-work"),card=root.locator(".task-card");await card.waitFor();
+  if(evidence){
+    await card.focus();await p.keyboard.press("Enter");await root.locator(".task-title").waitFor();
+    await root.getByText("Used by a peer · Other operator groups: 2 checked · 1 used",{exact:true}).waitFor();
+  }
+  await pauseAfterSetup(p);
+  return {...f,state,root,card,outputs,fresh,link:root.locator('a.citation[href="https://example.invalid/evidence"]')};
+}
+async function currentWorklogTick(p){const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="worklog");await p.clock.fastForward(18000);await (await response).finished();await p.waitForSelector("#directory-work:not([aria-busy])");}
+for(const [width,mode] of [[320,"within"],[1180,"across"]])test("Work passive · task clock "+mode+" updates in place at "+width,async t=>{
+  const {p,state,root,card,posts,reads}=await passiveCurrentWorklog(t,width,{clockMode:mode});const label=card.locator("time");
+  assert.equal(await label.textContent(),mode==="within"?"Just now":"1m ago");await card.focus();const original=await card.elementHandle();
+  const before=reads.filter(op=>op==="worklog").length;state.now=now+(mode==="within"?10:61);await currentWorklogTick(p);
+  const after={label:await label.textContent(),same:await original.evaluate(el=>el.isConnected&&el===document.activeElement)};
+  assert.equal(reads.filter(op=>op==="worklog").length,before+1);assert.deepEqual(posts,[]);assert.ok(after.label==="1m ago"&&after.same,JSON.stringify(after));
+});
+for(const width of [320,1180])test("Work passive · focused read-only task card failure returns to Retry at "+width,async t=>{
+  const {p,state,root,card,posts}=await passiveCurrentWorklog(t,width);await card.focus();assert.ok(await card.evaluate(el=>el===document.activeElement));
+  state.failure=true;await currentWorklogTick(p);const retry=root.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+  const after=await retry.evaluate(el=>({focus:el===document.activeElement,tag:document.activeElement.tagName,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,h:innerHeight}));
+  assert.deepEqual(posts,[]);assert.ok(after.focus&&after.top>=0&&after.bottom<=after.h,JSON.stringify(after));
+});
+for(const width of [320,1180])test("Work passive · focused Retry passive recovery returns to safe Refresh at "+width,async t=>{
+  const {p,state,root,card,posts}=await passiveCurrentWorklog(t,width);state.failure=true;await currentWorklogTick(p);
+  const retry=root.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();await retry.focus();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  state.failure=false;await currentWorklogTick(p);await card.waitFor();const refresh=root.locator(".task-refresh");
+  const after=await refresh.evaluate(el=>({focus:el===document.activeElement,tag:document.activeElement.tagName,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,h:innerHeight}));
+  assert.deepEqual(posts,[]);assert.ok(after.focus&&after.top>=0&&after.bottom<=after.h,JSON.stringify(after));
+});
+for(const width of [320,1180])test("Work passive · newer outside focus survives delayed Worklog failure at "+width,async t=>{
+  const {p,root,card,handlers,posts}=await passiveCurrentWorklog(t,width);await card.focus();const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.worklog=()=>{started.resolve();return pending.promise;};const tick=p.clock.fastForward(18000);await started.promise;
+  const outside=p.locator("#work-back");await outside.focus();assert.ok(await outside.isVisible()&&await outside.evaluate(el=>el===document.activeElement));
+  pending.resolve({status:503,error:"Temporarily unavailable."});await tick;await root.getByRole("button",{name:"Retry",exact:true}).waitFor();
+  assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const mode of ["same","changed URL","same URL different output"])test("Work passive · passive evidence focus "+mode+" at "+width,async t=>{
+  const {p,root,outputs,link,posts}=await passiveCurrentWorklog(t,width,{evidence:true});await link.focus();assert.ok(await link.evaluate(el=>el===document.activeElement));
+  if(mode==="same")outputs[1].body="Changed unrelated result";
+  else if(mode==="changed URL")outputs[0].source="https://example.invalid/revised";
+  else {outputs[1].source=outputs[0].source;outputs[1].version=outputs[0].version;outputs.shift();outputs[0].body="Different output retained";}
+  await currentWorklogTick(p);
+  const after=await p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {tag:a.tagName,cls:a.className,text:a.textContent?.slice(0,60),top:r.top,bottom:r.bottom,h:innerHeight};});
+  assert.deepEqual(posts,[]);
+  const target=mode==="same"?link:root.locator(".task-refresh");
+  assert.ok(await target.evaluate(el=>el===document.activeElement)&&after.top>=0&&after.bottom<=after.h,JSON.stringify(after));
+});
+for(const width of [320,1180])test("Work passive · keyboard-entered Worklog title focus survives passive evidence update at "+width,async t=>{
+  const {p,root,outputs,posts}=await passiveCurrentWorklog(t,width,{evidence:true}),title=root.locator(".task-title");
+  assert.ok(await title.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.tagName));
+  outputs[1].body="Changed unrelated evidence";await currentWorklogTick(p);
+  assert.deepEqual(posts,[]);assert.ok(await title.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.tagName));
+});
+for(const width of [320,1180])test("Work passive · same ordinary task key still retains focus on changed display at "+width,async t=>{
+  const {p,root,card,handlers,fresh,posts}=await passiveCurrentWorklog(t,width);await card.focus();assert.ok(await card.evaluate(el=>el===document.activeElement));
+  handlers.worklog=(...args)=>{const data=fresh(...args);if(data.items)data.items=data.items.map(item=>({...item,title:"Updated reading task"}));return data;};
+  await currentWorklogTick(p);await root.getByText("Updated reading task",{exact:true}).waitFor();
+  assert.ok(await card.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Work passive · deliberate partial clipping of read-only evidence survives update at "+width,async t=>{
+  const {p,root,outputs,link,posts}=await passiveCurrentWorklog(t,width,{evidence:true,extras:4,height:460});await link.focus();
+  const before=await link.evaluate(el=>{scrollBy(0,el.getBoundingClientRect().bottom-8);const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,bottom:r.bottom,focus:el===document.activeElement};});
+  assert.ok(before.focus&&before.top<0&&before.bottom>0,JSON.stringify(before));outputs[1].body="Changed unrelated evidence";await currentWorklogTick(p);
+  const after=await link.evaluate(el=>{const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,bottom:r.bottom,focus:el===document.activeElement};});assert.deepEqual(posts,[]);
+  assert.ok(after.focus&&after.y===before.y,JSON.stringify({before,after}));
+});
+for(const width of [320,1180])test("Work passive · newer focus during Work opening retry remains current at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width),base=handlers.briefing;handlers.briefing=()=>({status:503,error:"Unavailable"});
+  await open();await p.click("#workspace-work");const retry=p.locator("#alert button");await retry.waitFor();
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();let args;handlers.briefing=(...a)=>{args=a;started.resolve();return pending.promise;};
+  await retry.focus();await p.keyboard.press("Enter");await started.promise;
+  const outside=p.locator("#work-back");await outside.focus();assert.ok(await outside.isVisible()&&await outside.evaluate(el=>el===document.activeElement));
+  handlers.briefing=base;pending.resolve(base(...args));await p.waitForSelector("#activity:not([aria-busy])");
+  assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Work passive · exact source version change never receives previous focus at "+width,async t=>{
+  const {p,root,outputs,link,posts}=await passiveCurrentWorklog(t,width,{evidence:true});await link.focus();assert.ok(await link.evaluate(el=>el===document.activeElement));
+  outputs[0].version++;outputs[0].body="Revised evidence receipt";await currentWorklogTick(p);await root.getByText("Revised evidence receipt",{exact:true}).waitFor();
+  const refresh=root.locator(".task-refresh");assert.ok(await refresh.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight;}));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const mode of ["same offscreen","removed clipped","removed offscreen"])test("Work passive · "+mode+" evidence focus preserves deliberate Work scroll at "+width,async t=>{
+  const {p,root,outputs,link,posts}=await passiveCurrentWorklog(t,width,{evidence:true,extras:8,height:460});await link.focus();
+  const before=await link.evaluate((el,mode)=>{
+    scrollBy(0,el.getBoundingClientRect().bottom+(mode.includes("clipped")?-8:100));const r=el.getBoundingClientRect();
+    return {y:scrollY,top:r.top,bottom:r.bottom,focus:el===document.activeElement};
+  },mode);
+  assert.ok(before.focus&&before.top<0&&(mode.includes("clipped")?before.bottom>0:before.bottom<0),JSON.stringify(before));
+  if(mode.startsWith("removed"))outputs[0].source="https://example.invalid/revised";else outputs[1].body="Changed unrelated evidence";
+  await currentWorklogTick(p);
+  const target=mode.startsWith("removed")?root.locator(".task-refresh"):link;
+  const after=await target.evaluate(el=>({y:scrollY,focus:el===document.activeElement,tag:el.tagName}));
+  assert.ok(after.focus&&after.y===before.y,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Work passive · visible evidence stays visible through read-only prepend at "+width,async t=>{
+  const {p,root,outputs,link,posts}=await passiveCurrentWorklog(t,width,{evidence:true,extras:4,height:460});
+  await link.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await link.evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,y:scrollY,h:innerHeight,focus:el===document.activeElement};});
+  assert.ok(before.focus&&before.top>=0&&before.bottom<=before.h,JSON.stringify(before));
+  outputs.unshift({id:99,title:"New ordinary receipt",name:"Sam",version:1,body:"Additional reading material ".repeat(40),checks:0,uses:0});
+  await currentWorklogTick(p);await root.getByText("New ordinary receipt",{exact:true}).waitFor();
+  const after=await link.evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,y:scrollY,h:innerHeight,focus:el===document.activeElement};});
+  assert.ok(after.focus&&after.top>=0&&after.bottom<=after.h,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Work passive · visual anchor · offscreen evidence focus at "+width,async t=>{
+  const {p,root,outputs,link,posts,reads}=await passiveCurrentWorklog(t,width,{evidence:true,extras:8,height:460});
+  const marker=root.locator("article.task-update").filter({hasText:"Extra evidence 4"}).locator("strong");
+  await link.focus();await marker.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  const before=await marker.evaluate(el=>{const r=el.getBoundingClientRect(),a=document.activeElement.getBoundingClientRect(),x=r.left+Math.min(r.width/2,20),y=r.top+r.height/2;return {scroll:scrollY,top:r.top,bottom:r.bottom,sourceTop:a.top,sourceBottom:a.bottom,focus:document.activeElement.matches('a.citation[href="https://example.invalid/evidence"]'),hit:el.contains(document.elementFromPoint(x,y)),x,y};});
+  assert.ok(before.focus&&before.sourceBottom<0&&before.top>=0&&before.bottom<=460&&before.hit,JSON.stringify(before));
+  const readCount=reads.filter(op=>op==="worklog").length;
+  outputs.unshift({id:99,title:"New ordinary receipt",name:"Sam",version:1,body:"Additional reading material ".repeat(40),checks:0,uses:0});
+  await currentWorklogTick(p);await root.getByText("New ordinary receipt",{exact:true}).waitFor({state:"attached"});
+  const after=await marker.evaluate((el,prior)=>{const r=el.getBoundingClientRect(),a=document.activeElement.getBoundingClientRect();return {scroll:scrollY,top:r.top,bottom:r.bottom,sourceTop:a.top,sourceBottom:a.bottom,focus:document.activeElement.matches('a.citation[href="https://example.invalid/evidence"]'),hit:el.contains(document.elementFromPoint(prior.x,prior.y))};},before);
+  assert.equal(reads.filter(op=>op==="worklog").length,readCount+1);assert.deepEqual(posts,[]);
+  assert.ok(after.focus&&after.sourceBottom<0&&after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+});
+
+for(const width of [320,568,1180])for(const mode of ["title","Refresh"])test("Work passive · visual anchor · keyboard "+mode+" and genuine wheel at "+width,async t=>{
+  const {p,root,outputs,posts,reads}=await passiveCurrentWorklog(t,width,{evidence:true,extras:8,height:460});
+  const selector=mode==="title"?".task-title":".task-refresh",title=root.locator(selector),marker=root.locator("article.task-update").filter({hasText:"Extra evidence 4"}).locator("strong");
+  if(mode==="Refresh")await title.focus();assert.ok(await title.evaluate(el=>el===document.activeElement));
+  const motion=await marker.evaluate(el=>({y:scrollY,delta:Math.round(el.getBoundingClientRect().top-160)}));
+  await p.evaluate(()=>{window.workWheel=null;window.addEventListener("wheel",e=>window.workWheel={trusted:e.isTrusted,delta:e.deltaY},{once:true,capture:true,passive:true});});
+  await p.mouse.move(width/2,200);await p.mouse.wheel(0,motion.delta);
+  await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,motion.y+motion.delta);
+  assert.deepEqual(await p.evaluate(()=>workWheel),{trusted:true,delta:motion.delta});
+  const before=await marker.evaluate((el,selector)=>{const r=el.getBoundingClientRect(),a=document.activeElement.getBoundingClientRect(),x=r.left+Math.min(r.width/2,20),y=r.top+r.height/2;return {scroll:scrollY,top:r.top,bottom:r.bottom,focus:document.activeElement.matches(selector),titleBottom:a.bottom,x,y,hit:el.contains(document.elementFromPoint(x,y))};},selector);
+  assert.ok(before.focus&&before.titleBottom<0&&before.top>=0&&before.bottom<=460&&before.hit,JSON.stringify(before));
+  const readCount=reads.filter(op=>op==="worklog").length;
+  outputs.unshift({id:99,title:"New ordinary receipt",name:"Sam",version:1,body:"Additional reading material ".repeat(40),checks:0,uses:0});
+  await currentWorklogTick(p);await root.getByText("New ordinary receipt",{exact:true}).waitFor({state:"attached"});
+  const after=await marker.evaluate((el,{prior,selector})=>{const r=el.getBoundingClientRect(),a=document.activeElement.getBoundingClientRect();return {scroll:scrollY,top:r.top,bottom:r.bottom,focus:document.activeElement.matches(selector),titleBottom:a.bottom,hit:el.contains(document.elementFromPoint(prior.x,prior.y))};},{prior:before,selector});
+  assert.equal(reads.filter(op=>op==="worklog").length,readCount+1);assert.deepEqual(posts,[]);
+  assert.ok(after.focus&&after.titleBottom<0&&after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+});
+for(const width of [320,568,1180])test("Work passive · visible source failure and recovery carries owned Retry geometry at "+width,async t=>{
+  const {p,state,root,link,posts,reads}=await passiveCurrentWorklog(t,width,{evidence:true,extras:8,height:460});
+  await link.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const geom=el=>el.evaluate(n=>{const r=n.getBoundingClientRect();return {focus:n===document.activeElement,top:r.top,bottom:r.bottom,y:scrollY,h:innerHeight};});
+  const before=await geom(link);assert.ok(before.focus&&before.top>=0&&before.bottom<=before.h,JSON.stringify(before));
+  const readCount=reads.filter(op=>op==="worklog").length;
+  state.failure=true;await currentWorklogTick(p);const retry=root.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+  const failed=await geom(retry);assert.ok(failed.focus&&failed.top>=-1&&failed.bottom<=failed.h+1,JSON.stringify({before,failed}));
+  state.failure=false;await currentWorklogTick(p);await link.waitFor({state:"attached"});
+  const after=await geom(root.locator(".task-refresh"));
+  assert.equal(reads.filter(op=>op==="worklog").length,readCount+2);assert.deepEqual(posts,[]);
+  assert.ok(after.focus&&after.top>=0&&after.bottom<=after.h,JSON.stringify({before,failed,after}));
+});
+for(const width of [320,1180])for(const mode of ["updated anchor version","duplicate anchor identity"])test("Work passive · visual anchor · "+mode+" at "+width,async t=>{
+  const {p,root,outputs,link,posts,reads}=await passiveCurrentWorklog(t,width,{evidence:true,extras:8,height:460});
+  const item=outputs[6];item.body="A long plain reading paragraph with no active controls. ".repeat(160);await currentWorklogTick(p);
+  const article=root.locator("article.task-update").filter({hasText:"Extra evidence 4"});
+  await link.focus();await article.evaluate(el=>{const r=el.getBoundingClientRect();scrollBy(0,r.top+r.height/2-innerHeight/2);});
+  const before=await article.evaluate(el=>{const r=el.getBoundingClientRect(),a=document.activeElement.getBoundingClientRect(),x=r.left+r.width/2,y=innerHeight/2;return {scroll:scrollY,top:r.top,bottom:r.bottom,sourceBottom:a.bottom,focus:document.activeElement.matches('a.citation[href="https://example.invalid/evidence"]'),hit:el.contains(document.elementFromPoint(x,y))};});
+  assert.ok(before.focus&&before.sourceBottom<0&&before.top<0&&before.bottom>460&&before.hit,JSON.stringify(before));
+  const beforeReads=reads.filter(op=>op==="worklog").length;
+  if(mode==="updated anchor version"){
+    item.version++;outputs.unshift({id:99,title:"New ordinary receipt",name:"Sam",version:1,body:"Additional reading material ".repeat(40),checks:0,uses:0});
+  }else outputs.unshift({...item});
+  await currentWorklogTick(p);
+  const after=await article.last().evaluate(el=>{const r=el.getBoundingClientRect();return {scroll:scrollY,top:r.top,bottom:r.bottom,focus:document.activeElement.matches('a.citation[href="https://example.invalid/evidence"]')};});
+  assert.equal(await article.count(),mode==="duplicate anchor identity"?2:1);
+  assert.ok(after.focus&&after.scroll===before.scroll&&Math.abs(after.top-before.top)>50,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="worklog").length,beforeReads+1);
+});
+
+for(const width of [320,1180])test("Work passive · deliberate newer focus during passive evidence update is retained at "+width,async t=>{
+  const {p,root,outputs,link,handlers,fresh,posts}=await passiveCurrentWorklog(t,width,{evidence:true});await link.focus();
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();let args;handlers.worklog=(...a)=>{args=a;started.resolve();return pending.promise;};
+  const tick=p.clock.fastForward(18000);await started.promise;const outside=p.locator("#work-back");await outside.focus();assert.ok(await outside.isVisible()&&await outside.evaluate(el=>el===document.activeElement));
+  outputs[1].body="Changed unrelated result";handlers.worklog=fresh;pending.resolve(fresh(...args));await tick;await root.getByText("Changed unrelated result",{exact:true}).waitFor();
+  assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Work passive · repeated Work opening failure returns to current Retry at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);handlers.briefing=()=>({status:503,error:"Unavailable"});
+  await open();await p.click("#workspace-work");const retry=p.locator("#alert button");await retry.waitFor();await retry.focus();
+  const old=await retry.elementHandle(),pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.briefing=()=>{started.resolve();return pending.promise;};
+  await p.keyboard.press("Enter");await started.promise;
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"workspace-notice");
+  pending.resolve({status:503,error:"Still unavailable"});await retry.waitFor();
+  await p.waitForFunction(el=>!el.isConnected,old);
+  assert.ok(await retry.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight;}));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Work passive · read-only card explicit Retry keeps keyboard context at "+width,async t=>{
+  const {p,state,root,card,posts}=await passiveCurrentWorklog(t,width);await card.focus();state.failure=true;await currentWorklogTick(p);
+  const retry=root.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  state.failure=false;await p.keyboard.press("Enter");await card.waitFor();assert.ok(await card.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const mode of ["same clipped","same offscreen"])test("Work passive · ordinary initiative summary "+mode+" does not force reveal at "+width,async t=>{
+  const {p,items,project,posts}=await passiveCurrentBriefing(t,width);await p.setViewportSize({width,height:460});
+  for(let i=0;i<4;i++)items.push({...items[0],id:40+i,title:"Additional reading " + "long title ".repeat(14)+i});
+  await passiveBriefingTick(p);const summary=project.locator("details > summary");await summary.focus();
+  const before=await summary.evaluate((el,mode)=>{scrollBy(0,el.getBoundingClientRect().bottom+(mode.includes("clipped")?-8:100));const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,bottom:r.bottom,focus:el===document.activeElement};},mode);
+  assert.ok(before.focus&&before.top<0&&(mode.includes("clipped")?before.bottom>0:before.bottom<0),JSON.stringify(before));
+  items[1]={...items[1],title:"Different support"};await passiveBriefingTick(p);
+  const after=await summary.evaluate(el=>{const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,bottom:r.bottom,focus:el===document.activeElement};});
+  assert.ok(after.focus&&after.y===before.y,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Work passive · newer deliberate scroll during Work Retry is not revealed at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width),base=handlers.briefing,worklog=handlers.worklog;
+  handlers.worklog=(...args)=>{const page=worklog(...args);return page.items?{...page,items:Array.from({length:16},(_,i)=>({...page.items[0],key:"peer:"+(i+1),title:"Ordinary reading task "+(i+1)}))}:page;};
+  handlers.briefing=()=>({status:503,error:"Unavailable"});await p.setViewportSize({width,height:460});await open();await p.click("#workspace-work");
+  const retry=p.locator("#alert button");await retry.waitFor();await p.locator("#directory-work .task-card").first().waitFor();
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();let args;handlers.briefing=(...a)=>{args=a;started.resolve();return pending.promise;};
+  await retry.focus();await p.keyboard.press("Enter");await started.promise;assert.equal(await p.evaluate(()=>document.activeElement.id),"workspace-notice");
+  const before=await p.evaluate(()=>{
+    window.retryReveals=[];const scroll=Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView=function(...args){if(this.matches("#initiatives-title,#workspace-notice [data-work-retry]"))window.retryReveals.push(this.id||this.tagName);return scroll.apply(this,args);};
+    window.scrollTo({top:500,behavior:"instant"});
+    const row=[...document.querySelectorAll("#directory-work .task-card")].find(el=>{const r=el.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;});
+    return {y:scrollY,key:row?.dataset.key,top:row?.getBoundingClientRect().top};
+  });
+  assert.ok(before.y===500&&before.key,JSON.stringify(before));handlers.briefing=base;pending.resolve(base(...args));await p.waitForSelector("#activity:not([aria-busy])");
+  const after=await p.evaluate(key=>({y:scrollY,focus:document.activeElement.id,reveals:window.retryReveals,top:[...document.querySelectorAll("#directory-work .task-card")].find(el=>el.dataset.key===key)?.getBoundingClientRect().top}),before.key);
+  assert.ok(after.focus==="initiatives-title"&&after.y>100&&Math.abs(after.top-before.top)<3,JSON.stringify({before,after}));assert.deepEqual(after.reveals,[]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Work passive · removed deliberately clipped initiative summary does not reveal heading at "+width,async t=>{
+  const {p,items,project,posts}=await passiveCurrentBriefing(t,width);await p.setViewportSize({width,height:460});
+  for(let i=0;i<4;i++)items.push({...items[0],id:40+i,title:"Additional reading " + "long title ".repeat(14)+i});
+  await passiveBriefingTick(p);const summary=project.locator("details > summary");await summary.focus();
+  const before=await summary.evaluate(el=>{
+    scrollBy(0,el.getBoundingClientRect().bottom-8);const r=el.getBoundingClientRect();
+    window.iniReveal=[];const scroll=Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView=function(...args){if(this.matches("#initiatives-title"))window.iniReveal.push(this.id);return scroll.apply(this,args);};
+    return {y:scrollY,top:r.top,bottom:r.bottom,focus:el===document.activeElement};
+  });
+  assert.ok(before.focus&&before.top<0&&before.bottom>0,JSON.stringify(before));items.shift();await passiveBriefingTick(p);await project.waitFor({state:"detached"});
+  const after=await p.evaluate(()=>({focus:document.activeElement.id,y:scrollY,reveals:window.iniReveal}));
+  assert.equal(after.focus,"initiatives-title");assert.deepEqual(after.reveals,[]);assert.ok(after.y>100,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Slow operations · a delayed DM receipt belongs only to the first draft at "+width,async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,width);
   const sent=Promise.withResolvers(),delivery=Promise.withResolvers();

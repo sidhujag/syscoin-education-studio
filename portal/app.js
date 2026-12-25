@@ -6,7 +6,7 @@ import { chatPanel, roleGuidance } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
-import { drawWork, expandedWork, decisionWait, decisionPrompt } from "./work.js";
+import { drawWork, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, decisionWait, decisionPrompt } from "./work.js";
 import { voicePanel } from "./voice.js";
 import { meetVideoSettings } from "./call-media.js";
 import { learningPanel } from "./learning.js";
@@ -1466,8 +1466,10 @@ function drawBriefing(next){
   const same=briefing&&briefingCoordinator===coordinator&&JSON.stringify(briefing)===JSON.stringify(next);
   briefingCoordinator=coordinator;
   briefing=next;
-  if(view==="activity"&&same&&$("initiatives").childNodes.length)decisionWait(next.owner_wait,state.now,memberName,true);
-  else if(view==="activity"){
+  if(view==="activity"&&same&&$("initiatives").childNodes.length){
+    refreshWorkTimes(elapsed);
+    decisionWait(next.owner_wait,state.now,memberName,true);
+  }else if(view==="activity"){
   text("initiatives-title",projectPage===1?"Work updates":"Work updates · page "+projectPage);
   research.draw(next.research,next.benchmarks,next.measurements);
   drawWork(cards.slice(0,maxWork),{
@@ -1495,7 +1497,14 @@ function drawBriefing(next){
     $("initiatives-title").scrollIntoView({block:"start"});
   }
   }
-  if(!historyOpen()||same&&!revealChats&&$("conversations").childElementCount)return;
+  if(!historyOpen())return;
+  if(same&&!revealChats&&$("conversations").childElementCount){
+    for(const stamp of $("conversations").querySelectorAll("[data-work-conversation-at]")){
+      const age=elapsed(Number(stamp.dataset.workConversationAt));
+      if(stamp.textContent!==age)stamp.textContent=age;
+    }
+    return;
+  }
   const dialog=$("chat-history"),focused=document.activeElement,keep=dialog.contains(focused)&&!revealChats;
   const rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect(),scroll=dialog.scrollTop;
   const top=keep&&rect.top,visible=rect.top>=bounds.top&&rect.bottom<=bounds.bottom;
@@ -1517,7 +1526,9 @@ function drawBriefing(next){
     for(const kind of ["stale","concluded","archived"]){
       if(row[kind])copy.append(node("span","chat-state "+kind,kind[0].toUpperCase()+kind.slice(1)));
     }
-    btn.append(copy,node("small","",row.created_at?elapsed(row.created_at):"New"));
+    const stamp=node("small","",row.created_at?elapsed(row.created_at):"New");
+    if(row.created_at)stamp.dataset.workConversationAt=row.created_at;
+    btn.append(copy,stamp);
     btn.onclick=e=>{
       if(!historyOpen())return;
       if(conversation()===row.thread){closeHistory();return;}
@@ -2115,6 +2126,33 @@ function watchReply(member,id,responders){
   schedule();
 }
 
+// Only this actually focused Work opening Retry owns its replacement.
+// A reader moving away (even back later) releases that ownership.
+let workRetryOwner=null;
+function clearWorkRetryOwner(){
+  if(workRetryOwner)$("workspace-notice").removeEventListener("blur",workRetryOwner.moved);
+  workRetryOwner=null;
+}
+function parkWorkRetry(retry){
+  if(document.activeElement!==retry)return;
+  clearWorkRetryOwner();
+  const status=$("workspace-notice"),held={reveal:visibleWorkRead(retry),scroll:scrollY,version,
+    moved:()=>{if(workRetryOwner===held)clearWorkRetryOwner();}};
+  status.tabIndex=-1;status.focus({preventScroll:true});
+  if(document.activeElement===status){workRetryOwner=held;status.addEventListener("blur",held.moved);}
+}
+function takeWorkRetry(){
+  if(view!=="activity"||!$("activity").hasAttribute("aria-busy")){clearWorkRetryOwner();return null;}
+  const active=document.activeElement;
+  if(active.matches("#workspace-notice [data-work-retry]"))parkWorkRetry(active);
+  const held=workRetryOwner;
+  const owned=held&&held.version===version&&document.activeElement===$("workspace-notice");
+  clearWorkRetryOwner();
+  return owned?{reveal:held.reveal&&scrollY===held.scroll}:null;
+}
+function returnWorkRetry(owned,target){
+  if(owned&&[document.body,$("workspace-notice")].includes(document.activeElement))focusWorkRead(target,owned.reveal);
+}
 async function refresh(verified,overview=false,signal,skipMessages=false){
   if(retired||document.hidden)return;
   let pending=true;
@@ -2183,6 +2221,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     }
     decisions.check(next.inbox,brief?.items);
     showWorkspace(user);
+    const retryFocus=takeWorkRetry();
     if($("alert").querySelector(".opening-workspace"))notice();
     if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
     render();
@@ -2193,6 +2232,9 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       $("activity").removeAttribute("aria-busy");
       $("activity").classList.remove("awaiting-knowledge");
       $("briefing").inert=false;
+      if(retryFocus&&!$("briefing").hidden){
+        const title=$("initiatives-title");title.tabIndex=-1;returnWorkRetry(retryFocus,title);
+      }
     }
     if(member&&waitingRoster)drawMessages(waitingRoster);
     if(member)chat.presence(roster,member,thread);
@@ -2213,15 +2255,16 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     if(view==="settings")waitForSettings();
     if(view==="engineering"){issues.offline();}
     if($("sync").firstElementChild)text("sync","Reconnecting…");
+    const retryFocus=takeWorkRetry();
     $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
     if(state?.members.some(p=>p.activity_status?.source==="reported")){
       render();
       if(selected&&!thread)memberStatus();
     }
     if(view==="activity"&&$("activity").hasAttribute("aria-busy")){
-      const retry=node("button","quiet","Retry now");
-      retry.onclick=()=>{retry.disabled=true;refresh();};
-      $("workspace-notice").append(" ",retry);
+      const retry=node("button","quiet","Retry now");retry.dataset.workRetry="true";
+      retry.onclick=()=>{parkWorkRetry(retry);retry.disabled=true;refresh();};
+      $("workspace-notice").append(" ",retry);returnWorkRetry(retryFocus,retry);
     }
   }finally{
     pending=false;

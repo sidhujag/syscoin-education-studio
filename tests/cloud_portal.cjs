@@ -916,6 +916,95 @@ for(const width of [320,1180])test("Public receipts · delayed final removal pre
  await p.waitForSelector("#project-accounts",{state:"hidden"});assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
 });
 
+async function passiveCommunityRead(t,width,single=false){
+  const f=await portal(t,{role:"viewer",width}),{p,user,handlers,open}=f;user.community=true;
+  const project=(i)=>({id:"reading-"+i,label:"Educational project "+i,kind:"general",brief:"Ordinary reading notes "+i,start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[]});
+  const projects=Array.from({length:single?1:16},(_,i)=>project(i));
+  handlers.community=()=>({owner:false,can_invite:false,now,projects});
+  await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+  const panel=p.locator("#community-panel"),summary=i=>panel.locator(`[data-project="reading-${i}"] > summary`);
+  await summary(single?0:15).waitFor({state:"attached"});
+  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+  return {...f,projects,project,panel,summary};
+}
+async function passiveCommunityPulse(p){
+  const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="community");await p.clock.fastForward(23000);await (await response).finished();
+  await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+}
+async function passiveProjectGeometry(summary){return summary.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,open:el.parentElement.open,top:r.top,bottom:r.bottom,y:scrollY,h:innerHeight};});}
+for(const width of [320,1180])for(const mode of ["same visible","removed visible","same clipped","same offscreen","unchanged","single deliberately closed","newer focus"])test("Ultra23 passive Community reading · "+mode+" at "+width,async t=>{
+  const single=mode.startsWith("single"),{p,project,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width,single);
+  const target=summary(single?0:5),marker=single?target:summary(12);
+  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const initial=await passiveProjectGeometry(target);assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=initial.h,JSON.stringify(initial));
+  await p.keyboard.press("Enter");const state=await passiveProjectGeometry(target);assert.equal(state.open,!single,JSON.stringify(state));
+  if(mode==="same clipped")await target.evaluate(el=>scrollBy({top:el.getBoundingClientRect().bottom-8,behavior:"instant"}));
+  if(mode==="same offscreen")await marker.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  const before=await passiveProjectGeometry(target),old=await target.elementHandle();
+  const markerBefore=await passiveProjectGeometry(marker);
+  if(mode==="same clipped")assert.ok(before.top<0&&before.bottom>0,JSON.stringify(before));
+  if(mode==="same offscreen")assert.ok(before.bottom<0&&markerBefore.top>=0&&markerBefore.bottom<=340,JSON.stringify({before,markerBefore}));
+  const calls=reads.filter(op=>op==="community").length;
+  if(mode==="newer focus"){
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.community=()=>{started.resolve();return pending.promise;};
+    const tick=p.clock.fastForward(23000);await started.promise;
+    const other=p.locator("#work-back");await other.focus();assert.ok(await other.evaluate(el=>el===document.activeElement));
+    projects[0].brief="Fresh reading note";pending.resolve({owner:false,can_invite:false,now,projects});await tick;
+    await panel.getByText("Fresh reading note",{exact:true}).waitFor({state:"attached"});
+    assert.ok(await other.evaluate(el=>el===document.activeElement));
+  }else{
+    if(mode==="removed visible")projects.splice(5,1);
+    else if(mode==="same offscreen")projects.unshift(project(99));
+    else if(mode!=="unchanged")projects[0].brief="Fresh reading note";
+    await passiveCommunityPulse(p);
+    if(mode==="removed visible")await target.waitFor({state:"detached"});
+    else if(mode==="same offscreen")await summary(99).waitFor({state:"attached"});
+    else if(mode!=="unchanged")await panel.getByText("Fresh reading note",{exact:true}).waitFor({state:"attached"});
+    const focus=await p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {tag:a.tagName,project:a.parentElement?.dataset.project||"",text:a.textContent?.slice(0,45),top:r.top,bottom:r.bottom,y:scrollY};});
+    const after=mode==="removed visible"?null:await passiveProjectGeometry(target);
+    const markerAfter=await passiveProjectGeometry(marker);console.log("ULTRA23_COMMUNITY",JSON.stringify({width,mode,before,focus,after,markerBefore,markerAfter}));
+    if(mode==="removed visible")assert.ok((focus.text==="Refresh projects"||focus.text==="Community projects")&&focus.top>=0&&focus.bottom<=340,JSON.stringify(focus));
+    else{
+      assert.ok(after.focus&&after.open===!single,JSON.stringify({before,focus,after}));
+      if(mode==="same clipped")assert.equal(after.y,before.y,JSON.stringify({before,after}));
+      else if(mode==="same offscreen")assert.ok(Math.abs(markerAfter.top-markerBefore.top)<=1&&markerAfter.top>=0&&markerAfter.bottom<=340,JSON.stringify({markerBefore,markerAfter}));
+      else assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify(after));
+      if(mode==="unchanged")assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));
+    }
+  }
+  assert.equal(reads.filter(op=>op==="community").length,calls+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["removed clipped","removed offscreen","duplicate focused ID","duplicate visible anchor"])test("Community passive reading · "+mode+" preserves safe context at "+width,async t=>{
+  const {p,project,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width);
+  const target=summary(5),marker=summary(12);
+  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  if(mode==="removed clipped")await target.evaluate(el=>scrollBy({top:el.getBoundingClientRect().bottom-8,behavior:"instant"}));
+  if(mode==="removed offscreen"||mode==="duplicate visible anchor")await marker.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  const before=await passiveProjectGeometry(target),markerBefore=await passiveProjectGeometry(marker);
+  assert.ok(before.focus);
+  if(mode==="removed clipped")assert.ok(before.top<0&&before.bottom>0,JSON.stringify(before));
+  if(mode==="removed offscreen"||mode==="duplicate visible anchor")assert.ok(before.bottom<0&&markerBefore.top>=0&&markerBefore.bottom<=340,JSON.stringify({before,markerBefore}));
+  const calls=reads.filter(op=>op==="community").length;
+  if(mode.startsWith("removed"))projects.splice(5,1);
+  else if(mode==="duplicate focused ID")projects.splice(5,0,{...projects[5],label:"Duplicate project identity"});
+  else projects.unshift(project(99)),projects.push(...projects.filter(row=>row.id!=="reading-5").map(row=>({...row})));
+  await passiveCommunityPulse(p);
+  if(mode.startsWith("removed"))await target.waitFor({state:"detached"});
+  else if(mode==="duplicate focused ID")await panel.getByText("Duplicate project identity",{exact:true}).waitFor({state:"attached"});
+  else await summary(99).first().waitFor({state:"attached"});
+  const after=await p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {id:a.parentElement?.dataset.project||"",text:a.textContent,top:r.top,bottom:r.bottom,y:scrollY};});
+  if(mode==="duplicate visible anchor"){
+    const markerAfter=await passiveProjectGeometry(marker.first());
+    assert.ok(after.id==="reading-5"&&after.y===before.y&&Math.abs(markerAfter.top-markerBefore.top)>1,JSON.stringify({before,after,markerBefore,markerAfter}));
+  }else{
+    assert.equal(after.text,"Refresh projects");
+    if(mode==="duplicate focused ID")assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify(after));
+    else assert.equal(after.y,before.y,JSON.stringify({before,after}));
+  }
+  assert.equal(reads.filter(op=>op==="community").length,calls+1);assert.deepEqual(posts,[]);
+  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});
 for(const width of [320,1180])for(const passive of [false,true])for(const moved of [false,true])test("Community focus · final project removed during "+(passive?"passive":"manual")+" Refresh at "+width+" moved="+moved,async t=>{
  const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
  const project={id:"trial",label:"Feedback",brief:"Share feedback.",kind:"general",start:now-5,initial_end:now+604795,end:now+1209595,members:[{id:9,revision:1,state:"active",posts:[]}]};

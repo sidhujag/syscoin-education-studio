@@ -28,6 +28,7 @@ function form(title,save){
 export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
   let account,seq=0,busy=false,last="",retry=null,checked=0;
+  const readingProjects=new WeakSet();
   const info=node("p"),readInfo=node("p");
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
   readInfo.dataset.communityRead="true";
@@ -45,6 +46,42 @@ export function communityPanel(api){
       const correction=bounds.top<0?Math.floor(bounds.top):bounds.bottom>innerHeight?Math.ceil(bounds.bottom-innerHeight):0;
       if(correction)scrollBy({top:correction,behavior:"instant"});
     }
+  }
+  const projectBoxes=()=>[...panel.querySelectorAll(":scope > [data-project]")];
+  const projectSummary=box=>box.querySelector(":scope > summary");
+  function uniqueProject(boxes,id){
+    const matches=boxes.filter(box=>box.dataset.project===id);
+    return matches.length===1&&readingProjects.has(matches[0])?matches[0]:null;
+  }
+  function projectReading(boxes,focused){
+    const box=boxes.find(box=>readingProjects.has(box)&&projectSummary(box)===focused);
+    if(!box)return null;
+    const r=focused.getBoundingClientRect(),reveal=r.top>=0&&r.bottom<=innerHeight;
+    let marker;
+    if(r.bottom<=0||r.top>=innerHeight){
+      for(const candidate of boxes){
+        if(uniqueProject(boxes,candidate.dataset.project)!==candidate)continue;
+        const summary=projectSummary(candidate),bounds=summary.getBoundingClientRect();
+        if(bounds.top<0||bounds.bottom>innerHeight||bounds.width<=0||bounds.height<=0)continue;
+        if(!summary.contains(document.elementFromPoint(bounds.left+bounds.width/2,bounds.top+bounds.height/2)))continue;
+        marker={id:candidate.dataset.project,text:summary.textContent,top:bounds.top};
+        break;
+      }
+    }
+    return {id:box.dataset.project,unique:uniqueProject(boxes,box.dataset.project)===box,reveal,scroll:scrollY,marker};
+  }
+  function restoreProjectReading(reading){
+    if(!reading||root.hidden||!root.open||document.activeElement!==document.body)return;
+    const boxes=projectBoxes(),box=reading.unique&&uniqueProject(boxes,reading.id);
+    const target=box?projectSummary(box):refreshControl();
+    restoreFocus(target,document.body,reading.reveal);
+    if(document.activeElement!==target||reading.reveal)return;
+    const marker=box&&reading.marker&&uniqueProject(boxes,reading.marker.id);
+    const summary=marker&&projectSummary(marker);
+    if(summary&&summary.textContent===reading.marker.text){
+      const delta=summary.getBoundingClientRect().top-reading.marker.top;
+      if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
+    }else if(scrollY!==reading.scroll)scrollTo({top:reading.scroll,behavior:"instant"});
   }
   function clear(){
     account=null;seq++;busy=false;last="";retry=null;checked=0;
@@ -93,7 +130,7 @@ export function communityPanel(api){
          root.contains(document.activeElement))hiddenOwned=document.activeElement;
       readInfo.replaceChildren();readInfo.remove();
       if(redraw){
-        last=tag;draw(data,payload);
+        last=tag;draw(data,payload,!payload&&passive);
       }
       if(restoreRead)restoreFocus(refreshControl());
       else if(restoreRefresh)restoreFocus(refreshControl(),document.body,bounds.top>=0&&bounds.bottom<=innerHeight);
@@ -331,8 +368,11 @@ export function communityPanel(api){
       },"quiet"));
     return box;
   }
-  function draw({owner,can_invite,projects,now},sent){
+  function draw({owner,can_invite,projects,now},sent,passive=false){
     root.hidden=!can_invite&&!projects.length;
+    const passiveReader=passive&&!owner&&!can_invite;
+    const previous=passiveReader?projectBoxes():[];
+    const reading=passiveReader&&!root.hidden?projectReading(previous,document.activeElement):null;
     // Carry a draft only to the same form, topic and audience. The account's
     // whole panel is cleared when the user or permission changes.
     const forms=new Map(),focused=document.activeElement;
@@ -354,7 +394,11 @@ export function communityPanel(api){
     for(const p of projects){
       const es=p.kind==="es-zksys",box=section(p.label+(es?" · zkSYS en español":""));
       box.dataset.project=p.id;
-      box.open=open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
+      const readOnly=!owner&&!can_invite&&!p.members.length;
+      if(readOnly)readingProjects.add(box);
+      const prior=passiveReader&&readOnly&&projects.filter(item=>String(item.id)===box.dataset.project).length===1&&
+        uniqueProject(previous,box.dataset.project);
+      box.open=prior?prior.open:open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
       box.append(node("p","answer",p.brief));
       if(p.kind==="zksys-build")box.append(
         node("small","",p.protocol.sample+" · Enrollment closes "+date(p.enroll_until)),
@@ -409,6 +453,7 @@ export function communityPanel(api){
         }
       });
     }
+    restoreProjectReading(reading);
   }
   function sync(user){
     if(!user){if(account)clear();return;}

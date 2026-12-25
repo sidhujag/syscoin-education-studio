@@ -410,10 +410,15 @@ def linked(db, now, actor, key, before=0):
         rows = ()
         if "org_task_threads" in _tables(db):
             bound = " AND t.event<?" if before else ""
+            args = (key,before) if before else (key,)
+            if actor != "owner":
+                # _messages never exposes another member's direct thread,
+                # including to a coordinator. Keep every other visibility check.
+                bound += " AND (t.thread NOT GLOB 'dm:*' OR t.thread=?)"
+                args += ("dm:"+actor,)
             rows = db.execute("""SELECT t.event FROM org_task_threads t
                 JOIN org_chat_log l ON l.event_id=t.event AND l.thread=t.thread
-                WHERE t.task=?"""+bound+" ORDER BY t.event DESC",
-                (key,before) if before else (key,))
+                WHERE t.task=?"""+bound+" ORDER BY t.event DESC",args)
         ids = (row[0] for row in rows)
     else:
         records = _records(db,now,actor,key=key)

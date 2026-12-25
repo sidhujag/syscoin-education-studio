@@ -7,8 +7,9 @@ from functools import lru_cache
 from itertools import islice
 from operator import itemgetter
 import re
+from unicodedata import normalize
 
-from . import client_terms
+from . import client_terms, text_rules
 
 
 # Ordinary search vocabulary, independent of any installation or protocol.
@@ -61,7 +62,8 @@ def _terms(value):
 
 
 def _analyse(ident="", name="", title="", provider="", description=""):
-    headings = (ident.casefold(), name.casefold(), title.casefold(), provider.casefold())
+    headings = (ident.casefold(), name.casefold(), title.casefold(), provider.casefold(),
+                text_rules.canonical_casefold(title or name))
     labels = _terms(" ".join((ident, name, title, provider))) if any(headings) else frozenset()
     return headings, labels, (labels | _terms(description) if description else labels)
 
@@ -97,8 +99,10 @@ def _long_terms(fields, size):
 def exact(items, query):
     """A literal public label needs no language model or schema lookup."""
     query = query.strip() if isinstance(query, str) else ""
+    display = normalize("NFC", query)
     return bool(query) and any(
         query in (row.get("id"), row.get("name"), row.get("title")) or query in row.get("_operations", ())
+        or isinstance(label := row.get("title") or row.get("name"), str) and normalize("NFC", label) == display
         for row in items)
 
 
@@ -116,6 +120,7 @@ def _fit(item, inputs):
 
 def _rank(items, query, semantic, inputs):
     lower = query.casefold()
+    display = text_rules.canonical_casefold(query)
     concepts = _terms(query)
     subjects = concepts - _REQUEST or concepts
     words = client_terms._words(query)
@@ -147,10 +152,15 @@ def _rank(items, query, semantic, inputs):
         # A literal operation name beats another operation using it as a
         # display title. Keep case-sensitive MCP identifiers intact.
         exact = 3 if query == ident else 2 if query == name else int(query == title)
-        lower_id, lower_name, lower_title, provider = headings
+        lower_id, lower_name, lower_title, provider, lower_display = headings
         folded = 3 if lower == lower_id else 2 if lower == lower_name else int(lower == lower_title)
+        # Canonical spellings of a human label are equivalent, never aliases
+        # of an opaque operation name or a replacement for a literal ID.
+        if display == lower_display:
+            folded = max(folded, 1 if fields[2] else 2)
         prefix = (lower_id.startswith(lower) or lower_name.startswith(lower)
-                  or lower_title.startswith(lower) or provider.startswith(lower))
+                  or lower_title.startswith(lower) or provider.startswith(lower)
+                  or lower_display.startswith(display))
         found = subjects & all_terms
         # Authorized names let a user find the provider by operation without
         # contacting each one or transferring their schemas to the client.

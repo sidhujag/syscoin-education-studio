@@ -88,7 +88,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor;
-  let sourceFocus;
+  let sourceFocus,pagingTransfer;
   function sourcePosition(){
     const link=document.activeElement;
     if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
@@ -210,8 +210,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   function undock(){
     if(!isDocked())return;
     const focused=document.activeElement;
-    closeBox();home.append(box);dismiss();box.showModal();
-    if(box.contains(focused))focused.focus({preventScroll:true});
+    const move=()=>{
+      closeBox();home.append(box);dismiss();box.showModal();
+      if(box.contains(focused))focused.focus({preventScroll:true});
+    };
+    if(focused===status&&pagingTransfer)pagingTransfer(move);else move();
   }
   function offsetOf(card){
     if(card?.isConnected&&card.getClientRects().length)
@@ -372,7 +375,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const firstRetry=!append&&active===retryFrom;
     let pagingFocus=active===retryFrom||append&&active===more;
     const paging=append&&pagingFocus,wasVisible=paging&&elementPlacement(active)?.full;
-    const releasePaging=()=>{pagingFocus=false;};
+    let relocating=false;
+    const releasePaging=()=>{
+      if(relocating)return;
+      pagingFocus=false;status.removeEventListener("blur",releasePaging);
+    };
     if(!append){reset();scroll.scrollTop=0;}
     const request=read=new AbortController(),params={};
     const term=search.value.trim();
@@ -388,7 +395,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       status.tabIndex=-1;status.focus({preventScroll:true});
       // Once the reader leaves the temporary focus, returning to read the
       // status is a new choice, not renewed ownership of the old action.
-      status.addEventListener("blur",releasePaging,{once:true,signal:request.signal});
+      status.addEventListener("blur",releasePaging,{signal:request.signal});
     }
     const ownsFocus=()=>pagingFocus&&oldKey===key&&document.activeElement===status;
     // The standalone compact browser has two nested reading scrollports.
@@ -413,6 +420,25 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       const motion=reader?.snapshot()===status;
       return paging?ownsFocus()&&(!wasVisible||motion||moved):motion;
     };
+    // Native dialog close clears scroll and briefly blurs this same status
+    // before it is reopened as a modal. Transfer only an owned pending page.
+    const transfer=paging?setup=>{
+      if(request!==read||!valid()||!ownsFocus())return setup();
+      const keep=preserveViewport(),position=sample();relocating=true;
+      try{return setup();}
+      finally{
+        relocating=false;
+        if(request!==read||!valid()||!ownsFocus())releasePaging();
+        else{
+          reader?.reset();
+          if(keep){
+            moved=true;browser.scrollTop=position.browser;scroll.scrollTop=position.results;
+          }else if(!elementPlacement(status)?.full)status.scrollIntoView({block:"nearest",behavior:"instant"});
+          prior=sample();
+        }
+      }
+    }:null;
+    if(transfer)pagingTransfer=transfer;
     try{
       const known=new Set([...list.querySelectorAll("[data-item]")].map(b=>b.dataset.item)),rows=[];
       let data;
@@ -469,6 +495,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       }
     }finally{
       reader?.close();status.removeEventListener("blur",releasePaging);
+      if(pagingTransfer===transfer)pagingTransfer=null;
       if(paging){box.removeEventListener("scroll",observe,true);window.removeEventListener("resize",observe);}
     }
   }

@@ -32284,3 +32284,256 @@ for(const width of [320,1180])for(const mode of ["agent","human","ordinary"])tes
  p.once("dialog",d=>d.accept());await p.click("#discussion-send");assert.equal(await p.textContent("#discussion-send"),"Reply");
  assert.equal(await p.inputValue("#discussion-draft"),"Keep this exact thread draft");assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
 });
+
+for(const width of [320,1180])for(const mode of ["same name","ordinary"])test("Channel audience review · previously confirmed agent retires "+mode+" at "+width,async t=>{
+ const {p,start,channel,aster,rail,handlers,posts,reads}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),same=mode==="same name";
+ Object.assign(eng,{name:"Alex Reed",role:"Researcher",sector:"engineering"});
+ Object.assign(dev,{name:same?"Alex Reed":"Morgan Reed",role:"Researcher",sector:"engineering"});
+ const room=handlers.conversation("group:7").group;room.members=["eng"];
+ await start();await p.click(channel);await p.waitForSelector("#messages article");
+ const before=await p.textContent("#description");
+ await p.fill("#draft","Keep this exact parked audience draft");await p.locator("#draft").evaluate(e=>e.setSelectionRange(5,12));
+ await rail();await p.click(aster);await p.waitForSelector("#messages article");
+ const briefing=handlers.briefing;handlers.briefing=(...args)=>({...briefing(...args),retired:[{id:"eng",name:"Alex Reed"}]});
+ roster.splice(roster.indexOf(eng),1);room.revision++;room.members=["dev-1"];
+ await p.clock.fastForward(16000);await rail();
+ await p.waitForSelector('#rail-dms [data-thread="dm:eng"]',{state:"detached"});
+ await p.click(channel);await p.waitForSelector("#audience:visible");
+ const current=await p.textContent("#description"),dialog=Promise.withResolvers(),readCount=reads.length;
+ p.once("dialog",d=>{dialog.resolve(d.message());d.dismiss();});await p.click("#audience");const message=await dialog.promise;
+ const expected=same?"Alex Reed · Researcher · Engineering · dev-1":"Morgan Reed";
+ console.log("RETIRED_AUDIENCE_ROOT",JSON.stringify({width,mode,before,current,message,revision:room.revision,posts,reads:reads.length-readCount}));
+ assert.equal(before,same?"Alex Reed · Researcher · Engineering · eng":"Alex Reed");
+ assert.equal(current,expected);assert.equal(message,"Use this audience?\n"+expected);
+ assert.equal(await p.inputValue("#draft"),"Keep this exact parked audience draft");assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[5,12]);
+ assert.ok(await p.isDisabled("#post"));assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
+ p.once("dialog",d=>d.accept());await p.click("#audience");assert.ok(await p.isEnabled("#post"));assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
+});
+for(const width of [320,1180])for(const mode of ["same name","ordinary"])test("Discussion audience review · previously confirmed agent retires "+mode+" at "+width,async t=>{
+ const {p,enter,state,handlers,posts,reads}=await channelFixture(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),same=mode==="same name";
+ Object.assign(eng,{name:"Alex Reed",role:"Researcher",sector:"engineering"});
+ Object.assign(dev,{name:same?"Alex Reed":"Morgan Reed",role:"Researcher",sector:"engineering"});
+ state.group.members=["eng"];await enter();await p.click("#messages .thread-summary");await p.waitForSelector(".discussion-list [data-message='12']");
+ await p.fill("#discussion-draft","Keep this exact thread draft");
+ const briefing=handlers.briefing;handlers.briefing=(...args)=>({...briefing(...args),retired:[{id:"eng",name:"Alex Reed"}]});
+ roster.splice(roster.indexOf(eng),1);state.group.revision++;state.group.members=["dev-1"];
+ await p.clock.fastForward(16000);await p.waitForSelector('#discussion-send:enabled:has-text("Review")');
+ const dialog=Promise.withResolvers(),readCount=reads.length;p.once("dialog",d=>{dialog.resolve(d.message());d.dismiss();});
+ await p.click("#discussion-send");const message=await dialog.promise;
+ console.log("RETIRED_AUDIENCE_THREAD",JSON.stringify({width,mode,message,reads:reads.length-readCount,posts}));
+ assert.equal(message,"Use these channel members?\n"+(same?"Alex Reed · Researcher · Engineering · dev-1":"Morgan Reed"));
+ assert.equal(await p.inputValue("#discussion-draft"),"Keep this exact thread draft");assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
+ p.once("dialog",d=>d.accept());await p.click("#discussion-send");assert.equal(await p.textContent("#discussion-send"),"Reply");assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
+});
+
+for(const width of [320,1180])test("Channel audience review · accepted replacement repins parked draft without retired labels "+width,async t=>{
+ const {p,start,channel,aster,rail,handlers,posts,reads}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Alex Reed",role:"Researcher",sector:"engineering"});
+ Object.assign(dev,{name:"Alex Reed",role:"Researcher",sector:"engineering"});
+ const room=handlers.conversation("group:7").group;room.members=["eng"];
+ await start();await p.click(channel);await p.waitForSelector("#messages article");
+ const draft="Keep this same parked draft over two audience changes.";await p.fill("#draft",draft);await p.locator("#draft").evaluate(e=>e.setSelectionRange(6,15));
+ async function replace(old,next){
+   await rail();await p.click(aster);await p.waitForSelector("#messages article");
+   roster.splice(roster.indexOf(old),1);if(!roster.includes(next))roster.push(next);
+   room.revision++;room.members=[next.id];await p.clock.fastForward(16000);await rail();
+   await p.waitForSelector('#rail-dms [data-thread="dm:'+old.id+'"]',{state:"detached"});
+   await p.click(channel);await p.waitForSelector("#audience:visible");
+   const expected="Alex Reed · Researcher · Engineering · "+next.id,dialog=Promise.withResolvers(),count=reads.length;
+   assert.equal(await p.textContent("#description"),expected);
+   p.once("dialog",d=>{dialog.resolve(d.message());d.accept();});await p.click("#audience");
+   assert.equal(await dialog.promise,"Use this audience?\n"+expected);assert.ok(await p.isEnabled("#post"));
+   assert.equal(await p.inputValue("#draft"),draft);assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[6,15]);
+   assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+ }
+ await replace(eng,dev);const third={...dev,id:"dev-2"};await replace(dev,third);
+ await p.fill("#draft","");await p.clock.fastForward(16000);
+ await p.locator("#description").getByText("Alex Reed",{exact:true}).waitFor();
+ assert.equal(await p.textContent("#description"),"Alex Reed");assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Discussion audience review · accepted replacement repins exact thread draft "+width,async t=>{
+ const {p,enter,state,handlers,posts,reads}=await channelFixture(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Alex Reed",role:"Researcher",sector:"engineering"});
+ Object.assign(dev,{name:"Alex Reed",role:"Researcher",sector:"engineering"});
+ state.group.members=["eng"];await enter();await p.click("#messages .thread-summary");await p.waitForSelector(".discussion-list [data-message='12']");
+ const draft="Keep this exact thread draft over two audience changes.";await p.fill("#discussion-draft",draft);
+ async function replace(old,next){
+   roster.splice(roster.indexOf(old),1);if(!roster.includes(next))roster.push(next);state.group.revision++;state.group.members=[next.id];
+   await p.clock.fastForward(16000);await p.waitForSelector('#discussion-send:enabled:has-text("Review")');
+   const dialogue=Promise.withResolvers(),count=reads.length;p.once("dialog",d=>{dialogue.resolve(d.message());d.accept();});await p.click("#discussion-send");
+   assert.equal(await dialogue.promise,"Use these channel members?\nAlex Reed · Researcher · Engineering · "+next.id);
+   assert.equal(await p.textContent("#discussion-send"),"Reply");assert.equal(await p.inputValue("#discussion-draft"),draft);
+   assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+ }
+ await replace(eng,dev);await replace(dev,{...dev,id:"dev-2"});
+ await p.fill("#discussion-draft","");assert.ok(await p.isDisabled("#discussion-send"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["same name"])test("Channel audience review · previously confirmed agent renamed "+mode+" at "+width,async t=>{
+ const {p,start,channel,aster,rail,handlers,posts,reads}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),same=mode==="same name";
+ Object.assign(eng,{name:"Alex Reed",role:"Researcher",sector:"engineering"});
+ Object.assign(dev,{name:same?"Alex Reed":"Morgan Reed",role:"Researcher",sector:"engineering"});
+ const room=handlers.conversation("group:7").group;room.members=["eng"];
+ await start();await p.click(channel);await p.waitForSelector("#messages article");
+ const before=await p.textContent("#description");
+ await p.fill("#draft","Keep this exact parked audience draft");await p.locator("#draft").evaluate(e=>e.setSelectionRange(5,12));
+ await rail();await p.click(aster);await p.waitForSelector("#messages article");
+ eng.name="Other Reed";room.revision++;room.members=["dev-1"];
+ await p.clock.fastForward(16000);await rail();
+ await p.waitForSelector('#rail-dms [data-thread="dm:eng"]:has-text("Other Reed")');
+ await p.click(channel);await p.waitForSelector("#audience:visible");
+ const current=await p.textContent("#description"),dialog=Promise.withResolvers(),readCount=reads.length;
+ p.once("dialog",d=>{dialog.resolve(d.message());d.dismiss();});await p.click("#audience");const message=await dialog.promise;
+ const expected=same?"Alex Reed · Researcher · Engineering · dev-1":"Morgan Reed";
+ console.log("RETIRED_AUDIENCE_ROOT",JSON.stringify({width,mode,before,current,message,revision:room.revision,posts,reads:reads.length-readCount}));
+ assert.equal(before,same?"Alex Reed · Researcher · Engineering · eng":"Alex Reed");
+ assert.equal(current,expected);assert.equal(message,"Use this audience?\n"+expected);
+ assert.equal(await p.inputValue("#draft"),"Keep this exact parked audience draft");assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[5,12]);
+ assert.ok(await p.isDisabled("#post"));assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
+ p.once("dialog",d=>d.accept());await p.click("#audience");assert.ok(await p.isEnabled("#post"));assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
+});
+for(const width of [320,1180])for(const mode of ["same name"])test("Discussion audience review · previously confirmed agent renamed "+mode+" at "+width,async t=>{
+ const {p,enter,state,handlers,posts,reads}=await channelFixture(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),same=mode==="same name";
+ Object.assign(eng,{name:"Alex Reed",role:"Researcher",sector:"engineering"});
+ Object.assign(dev,{name:same?"Alex Reed":"Morgan Reed",role:"Researcher",sector:"engineering"});
+ state.group.members=["eng"];await enter();await p.click("#messages .thread-summary");await p.waitForSelector(".discussion-list [data-message='12']");
+ await p.fill("#discussion-draft","Keep this exact thread draft");
+ eng.name="Other Reed";state.group.revision++;state.group.members=["dev-1"];
+ await p.clock.fastForward(16000);await p.waitForSelector('#discussion-send:enabled:has-text("Review")');
+ const dialog=Promise.withResolvers(),readCount=reads.length;p.once("dialog",d=>{dialog.resolve(d.message());d.dismiss();});
+ await p.click("#discussion-send");const message=await dialog.promise;
+ console.log("RETIRED_AUDIENCE_THREAD",JSON.stringify({width,mode,message,reads:reads.length-readCount,posts}));
+ assert.equal(message,"Use these channel members?\n"+(same?"Alex Reed · Researcher · Engineering · dev-1":"Morgan Reed"));
+ assert.equal(await p.inputValue("#discussion-draft"),"Keep this exact thread draft");assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
+ p.once("dialog",d=>d.accept());await p.click("#discussion-send");assert.equal(await p.textContent("#discussion-send"),"Reply");assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
+});
+
+for(const width of [320,1180])for(const mode of ["rename","role"])test("Channel audience review · same exact prior identity remains ordinary "+mode+" at "+width,async t=>{
+ const {p,start,channel,aster,rail,handlers,posts,reads}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Alex Reed",role:"Researcher",sector:"engineering"});Object.assign(dev,{name:"Morgan Reed",role:"Researcher",sector:"engineering"});
+ const room=handlers.conversation("group:7").group;room.members=["eng"];
+ await start();await p.click(channel);await p.waitForSelector("#messages article");
+ assert.equal(await p.textContent("#description"),"Alex Reed");await p.fill("#draft","Keep this exact parked note");
+ await rail();await p.click(aster);await p.waitForSelector("#messages article");
+ if(mode==="rename")eng.name="Other Reed";else eng.role="Reviewer";
+ room.revision++;room.members.push("coordinator");await p.clock.fastForward(16000);await rail();await p.click(channel);await p.waitForSelector("#audience:visible");
+ const expected=(mode==="rename"?"Other Reed":"Alex Reed")+", Aster",dialog=Promise.withResolvers(),count=reads.length;
+ p.once("dialog",d=>{dialog.resolve(d.message());d.accept();});await p.click("#audience");
+ assert.equal(await dialog.promise,"Use this audience?\n"+expected);assert.equal(await p.textContent("#description"),expected.replace(", "," · "));
+ assert.ok(await p.isEnabled("#post"));assert.equal(await p.inputValue("#draft"),"Keep this exact parked note");assert.deepEqual(posts,[]);assert.equal(reads.length,count);
+});
+for(const width of [320,1180])for(const mode of ["rename","role"])test("Discussion audience review · same exact prior identity remains ordinary "+mode+" at "+width,async t=>{
+ const {p,enter,state,handlers,posts,reads}=await channelFixture(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Alex Reed",role:"Researcher",sector:"engineering"});Object.assign(dev,{name:"Morgan Reed",role:"Researcher",sector:"engineering"});
+ state.group.members=["eng"];await enter();await p.click("#messages .thread-summary");await p.waitForSelector(".discussion-list [data-message='12']");
+ await p.fill("#discussion-draft","Keep this exact reply");
+ if(mode==="rename")eng.name="Other Reed";else eng.role="Reviewer";
+ state.group.revision++;state.group.members.push("coordinator");await p.clock.fastForward(16000);await p.waitForSelector('#discussion-send:enabled:has-text("Review")');
+ const expected=(mode==="rename"?"Other Reed":"Alex Reed")+", Aster",dialog=Promise.withResolvers(),count=reads.length;
+ p.once("dialog",d=>{dialog.resolve(d.message());d.accept();});await p.click("#discussion-send");
+ assert.equal(await dialog.promise,"Use these channel members?\n"+expected);assert.equal(await p.textContent("#discussion-send"),"Reply");
+ assert.equal(await p.inputValue("#discussion-draft"),"Keep this exact reply");assert.deepEqual(posts,[]);assert.equal(reads.length,count);
+});
+
+for(const width of [320,1180])for(const mode of ["literal","nested","human"])test("Channel audience review · prior complete label reserves exact current identity "+mode+" at "+width,async t=>{
+ const {p,start,channel,aster,rail,handlers,posts,reads}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),literal="Alex Reed · Researcher · Engineering · dev-1",nested=literal+" · Option 2";
+ Object.assign(eng,{name:mode==="human"?"Sam":literal,role:"Researcher",sector:"engineering"});Object.assign(dev,{name:"Morgan Reed",role:"Researcher",sector:"engineering"});
+ const room=handlers.conversation("group:7").group,old2={...eng,id:"old-2",name:nested};
+ room.members=mode==="human"?["coordinator"]:["eng"];
+ if(mode==="nested"){roster.push(old2);room.members.push(old2.id);}
+ if(mode==="human")room.people=[{id:"human-"+"a".repeat(32),name:literal}];
+ await start();await p.click(channel);await p.waitForSelector("#messages article");
+ const before=await p.textContent("#description"),prior=mode==="nested"?[literal,nested]:[literal];
+ assert.equal(before,mode==="nested"?prior.join(" · "):mode==="human"?"Aster · "+literal:literal);
+ const draft="Preserve the previous exact audience draft";await p.fill("#draft",draft);await rail();await p.click(aster);await p.waitForSelector("#messages article");
+ roster.splice(roster.indexOf(eng),1);if(mode==="nested")roster.splice(roster.indexOf(old2),1);
+ dev.name="Alex Reed";dev.manager_id="coordinator";roster.push({...dev,id:"dev-2"});room.members=["dev-1","dev-2"];room.people=[];room.revision++;
+ await p.clock.fastForward(16000);await rail();await p.click(channel);await p.waitForSelector("#audience:visible");
+ const current=await p.textContent("#description"),dialog=Promise.withResolvers(),count=reads.length;
+ p.once("dialog",d=>{dialog.resolve(d.message());d.dismiss();});await p.click("#audience");const message=await dialog.promise,labels=message.split("\n")[1].split(", ");
+ console.log("COMPLETE_AUDIENCE_ROOT",JSON.stringify({width,mode,before,current,message,prior,labels,posts,reads:reads.length-count}));
+ assert.equal(labels.length,2);assert.equal(new Set(labels).size,2);assert.ok(labels.every(label=>!prior.includes(label)));assert.match(labels[0],/dev-1/);assert.match(labels[1],/dev-2/);
+ assert.equal(current,labels.join(" · "));assert.equal(await p.inputValue("#draft"),draft);assert.ok(await p.isDisabled("#post"));assert.deepEqual(posts,[]);assert.equal(reads.length,count);
+ p.once("dialog",d=>d.accept());await p.click("#audience");assert.ok(await p.isEnabled("#post"));assert.deepEqual(posts,[]);assert.equal(reads.length,count);
+});
+for(const width of [320,1180])for(const mode of ["literal","nested","human"])test("Discussion audience review · prior complete label reserves exact current identity "+mode+" at "+width,async t=>{
+ const {p,enter,state,handlers,posts,reads}=await channelFixture(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),literal="Alex Reed · Researcher · Engineering · dev-1",nested=literal+" · Option 2";
+ Object.assign(eng,{name:mode==="human"?"Sam":literal,role:"Researcher",sector:"engineering"});Object.assign(dev,{name:"Morgan Reed",role:"Researcher",sector:"engineering"});
+ const old2={...eng,id:"old-2",name:nested};state.group.members=mode==="human"?["coordinator"]:["eng"];
+ if(mode==="nested"){roster.push(old2);state.group.members.push(old2.id);}
+ if(mode==="human")state.group.people=[{id:"human-"+"a".repeat(32),name:literal}];
+ await enter();await p.click("#messages .thread-summary");await p.waitForSelector(".discussion-list [data-message='12']");
+ const draft="Maintain this exact discussion draft";await p.fill("#discussion-draft",draft);
+ roster.splice(roster.indexOf(eng),1);if(mode==="nested")roster.splice(roster.indexOf(old2),1);
+ dev.name="Alex Reed";dev.manager_id="coordinator";roster.push({...dev,id:"dev-2"});state.group.members=["dev-1","dev-2"];state.group.people=[];state.group.revision++;
+ await p.clock.fastForward(16000);await p.waitForSelector('#discussion-send:enabled:has-text("Review")');
+ const dialog=Promise.withResolvers(),count=reads.length,prior=mode==="nested"?[literal,nested]:[literal];
+ p.once("dialog",d=>{dialog.resolve(d.message());d.dismiss();});await p.click("#discussion-send");
+ const message=await dialog.promise,labels=message.split("\n")[1].split(", ");
+ console.log("COMPLETE_AUDIENCE_THREAD",JSON.stringify({width,mode,message,prior,labels,posts,reads:reads.length-count}));
+ assert.equal(labels.length,2);assert.equal(new Set(labels).size,2);assert.ok(labels.every(label=>!prior.includes(label)));assert.match(labels[0],/dev-1/);assert.match(labels[1],/dev-2/);
+ assert.equal(await p.inputValue("#discussion-draft"),draft);assert.deepEqual(posts,[]);assert.equal(reads.length,count);
+ p.once("dialog",d=>d.accept());await p.click("#discussion-send");assert.equal(await p.textContent("#discussion-send"),"Reply");assert.deepEqual(posts,[]);assert.equal(reads.length,count);
+});
+
+for(const width of [320,1180])test("Channel audience review · preserve confirmed complete label over same revision refresh "+width,async t=>{
+ const {p,start,channel,aster,rail,handlers,posts,reads}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),literal="Alex Reed · Researcher · Engineering · dev-1";
+ Object.assign(eng,{name:literal,role:"Researcher",sector:"engineering"});Object.assign(dev,{name:"Morgan Reed",role:"Researcher",sector:"engineering"});
+ const room=handlers.conversation("group:7").group;room.members=["eng"];
+ await start();await p.click(channel);await p.waitForSelector("#messages article");
+ const draft="Preserve this draft through the confirmed label change";await p.fill("#draft",draft);await p.locator("#draft").evaluate(e=>e.setSelectionRange(5,13));
+ await rail();await p.click(aster);await p.waitForSelector("#messages article");
+ roster.splice(roster.indexOf(eng),1);dev.name="Alex Reed";dev.manager_id="coordinator";const second={...dev,id:"dev-2"};roster.push(second);
+ room.members=["dev-1","dev-2"];room.revision++;await p.clock.fastForward(16000);await rail();await p.click(channel);await p.waitForSelector("#audience:visible");
+ let d=Promise.withResolvers(),count=reads.length;p.once("dialog",v=>{d.resolve(v.message());v.accept();});await p.click("#audience");
+ const confirmed=(await d.promise).split("\n")[1].split(", ")[0];assert.notEqual(confirmed,literal);assert.match(confirmed,/dev-1/);
+ assert.ok(await p.isEnabled("#post"));assert.equal(reads.length,count);
+ // The visible current label may now simplify, but the exact label that
+ // was confirmed for the still-held draft is the next review's context.
+ await p.clock.fastForward(16000);assert.equal(await p.inputValue("#draft"),draft);
+ await rail();await p.click(aster);await p.waitForSelector("#messages article");
+ roster.splice(roster.indexOf(dev),1);roster.splice(roster.indexOf(second),1);roster.push({...second,id:"dev-3",name:confirmed});
+ room.members=["dev-3"];room.revision++;await p.clock.fastForward(16000);await rail();await p.click(channel);await p.waitForSelector("#audience:visible");
+ d=Promise.withResolvers();count=reads.length;p.once("dialog",v=>{d.resolve(v.message());v.dismiss();});await p.click("#audience");
+ const final=(await d.promise).split("\n")[1];console.log("COMPLETE_AUDIENCE_REPIN",JSON.stringify({width,confirmed,final,posts}));
+ assert.notEqual(final,confirmed);assert.match(final,/dev-3/);assert.equal(await p.inputValue("#draft"),draft);assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[5,13]);assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Discussion audience review · preserve confirmed complete label over same revision refresh "+width,async t=>{
+ const {p,enter,state,handlers,posts,reads}=await channelFixture(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),literal="Alex Reed · Researcher · Engineering · dev-1";
+ Object.assign(eng,{name:literal,role:"Researcher",sector:"engineering"});Object.assign(dev,{name:"Morgan Reed",role:"Researcher",sector:"engineering"});
+ state.group.members=["eng"];await enter();await p.click("#messages .thread-summary");await p.waitForSelector(".discussion-list [data-message='12']");
+ const draft="Preserve the same exact reply";await p.fill("#discussion-draft",draft);
+ roster.splice(roster.indexOf(eng),1);dev.name="Alex Reed";dev.manager_id="coordinator";const second={...dev,id:"dev-2"};roster.push(second);
+ state.group.members=["dev-1","dev-2"];state.group.revision++;await p.clock.fastForward(16000);await p.waitForSelector('#discussion-send:enabled:has-text("Review")');
+ let d=Promise.withResolvers(),count=reads.length;p.once("dialog",v=>{d.resolve(v.message());v.accept();});await p.click("#discussion-send");
+ const confirmed=(await d.promise).split("\n")[1].split(", ")[0];assert.notEqual(confirmed,literal);assert.match(confirmed,/dev-1/);assert.equal(reads.length,count);
+ await p.clock.fastForward(16000);assert.equal(await p.inputValue("#discussion-draft"),draft);
+ roster.splice(roster.indexOf(dev),1);roster.splice(roster.indexOf(second),1);roster.push({...second,id:"dev-3",name:confirmed});
+ state.group.members=["dev-3"];state.group.revision++;await p.clock.fastForward(16000);await p.waitForSelector('#discussion-send:enabled:has-text("Review")');
+ d=Promise.withResolvers();count=reads.length;p.once("dialog",v=>{d.resolve(v.message());v.dismiss();});await p.click("#discussion-send");
+ const final=(await d.promise).split("\n")[1];console.log("COMPLETE_THREAD_REPIN",JSON.stringify({width,confirmed,final,posts}));
+ assert.notEqual(final,confirmed);assert.match(final,/dev-3/);assert.equal(await p.inputValue("#discussion-draft"),draft);assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Channel audience review · same exact complete confirmed identity needs no extra suffix "+width,async t=>{
+ const {p,start,channel,aster,rail,handlers,posts,reads}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Alex Reed",role:"Researcher",sector:"engineering"});Object.assign(dev,{name:"Alex Reed",role:"Researcher",sector:"engineering"});
+ const room=handlers.conversation("group:7").group;room.members=["dev-1"];
+ await start();await p.click(channel);await p.waitForSelector("#messages article");const before=await p.textContent("#description");
+ await p.fill("#draft","Keep same exact identity");await rail();await p.click(aster);await p.waitForSelector("#messages article");room.members.push("coordinator");room.revision++;
+ await rail();await p.click(channel);await p.waitForSelector("#audience:visible");const d=Promise.withResolvers(),count=reads.length;
+ p.once("dialog",v=>{d.resolve(v.message());v.accept();});await p.click("#audience");
+ assert.equal(await d.promise,"Use this audience?\n"+before+", Aster");assert.ok(await p.isEnabled("#post"));assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});

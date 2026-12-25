@@ -561,7 +561,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
 
 // Keep the channel's draft, inline quote, reading position and delivery
 // receipt independent from those in the open thread.
-function discussionPanel({pane,api,name,recipientLabels,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,focusMessage,seen,validate,decorate,removed,apps}){
+function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,focusMessage,seen,validate,decorate,removed,apps}){
   const log=node("div","discussion-list"),form=node("form","discussion-compose"),input=node("textarea");
   const submit=node("button","primary","Reply"),status=node("p","discussion-status");
   log.setAttribute("role","log");log.ariaLabel="Thread replies";log.tabIndex=0;
@@ -577,7 +577,7 @@ function discussionPanel({pane,api,name,recipientLabels,thread,current,ready,bus
   const mentions=mentionPicker({input,menu,members:()=>[...(group?.members||[]),...(group?.people||[]).map(p=>p.id)],
     author:id=>group?.people?.find(p=>p.id===id)?.name||name(id),
     ready:()=>current()&&ready()&&!input.readOnly&&!pending&&group?.revision===page?.group.revision,
-    changed:()=>{reviewed=reviewed??group;notice="";controls();}});
+    changed:()=>{reviewed=reviewed??rememberAudience(group);notice="";controls();}});
   function remove(box,event,id){
     for(const file of box.querySelectorAll('article[data-message="'+Number(event)+'"] .chat-file')){
       if(file.dataset.file===String(id)){file.release();file.remove();}
@@ -703,7 +703,7 @@ function discussionPanel({pane,api,name,recipientLabels,thread,current,ready,bus
   }
   input.onbeforeinput=e=>mentions.before(e);
   input.oninput=()=>{
-    mentions.update();reviewed=input.value?reviewed??group:null;
+    mentions.update();reviewed=input.value?reviewed??rememberAudience(group):null;
     notice="";controls();mentions.suggest();
   };
   input.onclick=mentions.suggest;
@@ -723,8 +723,9 @@ function discussionPanel({pane,api,name,recipientLabels,thread,current,ready,bus
     if(!retry){
       if(!ready()||page?.group.revision!==group?.revision||!hasRecipients()||page.root.held)return;
       if(reviewed?.revision!==group.revision){
-        if(confirm("Use these channel members?\n"+recipientLabels(group,reviewed).join(", "))){
-          reviewed=group;notice="Members reviewed. Send when ready.";controls();
+        const recipients=recipientLabels(group,reviewed);
+        if(confirm("Use these channel members?\n"+recipients.join(", "))){
+          reviewed=rememberAudience(group,recipients);notice="Members reviewed. Send when ready.";controls();
         }
         return;
       }
@@ -833,7 +834,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
   return box;
 }
 
-export function conversationTools({api,name,recipientLabels,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
+export function conversationTools({api,name,recipientLabels,rememberAudience,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
   version,busy,ready,renderPost,focusMessage,seen,validate,assignment,apps,workContact}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
@@ -933,7 +934,7 @@ export function conversationTools({api,name,recipientLabels,thread,session,openC
   const all=browser({...service,contact:workContact,root:$("directory-work"),current:()=>current()&&directory.open&&!directory.hidden});
   const board=browser({...service,root:$("rail-board"),current:()=>current()&&modal.open&&!thread()&&!$("rail-start").hidden});
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
-  const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,thread,ready,busy,version,changed,posted,settled,renderPost,focusMessage,apps,
+  const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,focusMessage,apps,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion")});
   const {syncSize,restoreDock}=sizeChat({resize});
   // On a narrow screen a sheet temporarily takes the log's place. A poll may

@@ -107,7 +107,7 @@ def _money(data):
             for k,v in data.items()}
 
 
-def _bills(ledger,objective,reports,bills,group,people):
+def _bills(ledger,owners,objective,reports,bills,group,people):
     """One charge per invoice. Never guess at cross-member or cross-goal splits."""
     unallocated=set()
     for charge,total,shares,unsettled in bills:
@@ -122,7 +122,7 @@ def _bills(ledger,objective,reports,bills,group,people):
             group["unknown"]=max(group["unknown"],1)
         # Linking a portable bill to one study does not establish that its
         # lead owns the entire expense. Honor explicit study shares as usual.
-        shared=len({x[1] for x in lines})>1 or ledger.portable_owners.get(charge,"") is None
+        shared=len({x[1] for x in lines})>1 or owners.get(charge,"") is None
         if len(lines)>1 or shared:
             group["shared_invoices"]=group.get("shared_invoices",0)+1
         split=lines[0][2] is not None
@@ -149,8 +149,9 @@ def _bills(ledger,objective,reports,bills,group,people):
         if not split and len(by_goal)>1:
             by_goal={org_expenses.LEGACY:total}
         if external:
-            for key,amount in by_goal.items():
-                ledger.add(key,"studies",charge,amount,attempts=0)
+            if ledger is not None:
+                for key,amount in by_goal.items():
+                    ledger.add(key,"studies",charge,amount,attempts=0)
         else:
             # The original usage ledger owns this price. Its late reports
             # stay authoritative even after the study review has closed.
@@ -185,7 +186,10 @@ def snapshot(db, now, *, members=False, objectives=None, receipts=None, owner_pa
                 values=dict(values,reported_micros=0,unknown=True,unallocated_attempts=1)
             accumulate(people.setdefault(key,{}).setdefault(actor,{}),values)
 
-    ledger=org_expenses.Ledger(db)
+    # A category-only read still requires complete cross-member invoice
+    # ownership, but no one consumes an objective accumulator from it.
+    ledger=org_expenses.Ledger(db) if objectives is not None else None
+    owners=ledger.portable_owners if ledger is not None else org_expenses._portable_owners(db)
     refs=org_cost_sources.identities(db) if receipts is not None else org_expenses.identities(db)
     def objective(ref):
         return refs[ref][0] if ref in refs else org_expenses.LEGACY
@@ -206,10 +210,11 @@ def snapshot(db, now, *, members=False, objectives=None, receipts=None, owner_pa
         add("studies",actor,values)
         ref=f"study:{ident}"
         missing=values["unknown"] and ident not in billed
-        ledger.add(objective(ref),"studies",ref if missing else None,None,
-                   outcomes=values["outcomes"],failed=values["failed"],pending=values["pending"])
+        if ledger is not None:
+            ledger.add(objective(ref),"studies",ref if missing else None,None,
+                       outcomes=values["outcomes"],failed=values["failed"],pending=values["pending"])
     if reports:
-        _bills(ledger,objective,reports,bills,groups["studies"],people.get("studies",{}))
+        _bills(ledger,owners,objective,reports,bills,groups["studies"],people.get("studies",{}))
 
     for source in (_sessions(db,now),_operations(db),_tools(db),org_cost_sources.measured(db,now,refs)):
         for ref,key,actor,values in source:
@@ -222,17 +227,18 @@ def snapshot(db, now, *, members=False, objectives=None, receipts=None, owner_pa
                 continue
             if receipts is not None:
                 receipts.add(refs,ref,key,actor,values)
-            data={k:values[k] for k in ("pending","failed","inputs","outputs","held_micros","seconds",
-                                         "missing_usage") if k in values}
-            amount=values["reported_micros"]
-            ledger.add(objective(ref),key,ref,amount if amount or not values["unknown"] else None,
-                       unknown=values["unknown"],outcomes=values["outcomes"] if key=="tasks" else 0,**data)
+            if ledger is not None:
+                data={k:values[k] for k in ("pending","failed","inputs","outputs","held_micros","seconds",
+                                             "missing_usage") if k in values}
+                amount=values["reported_micros"]
+                ledger.add(objective(ref),key,ref,amount if amount or not values["unknown"] else None,
+                           unknown=values["unknown"],outcomes=values["outcomes"] if key=="tasks" else 0,**data)
     # Standalone agents can import the same opaque usage identity repeatedly.
     # Charge each category once, but decide member attribution from the
     # entire receipt. An explicit zero leaves no amount to divide.
     seen=set()
     for goal,kind,actor,usage,charge,price,state,inputs,outputs in org_expenses.portable(db):
-        owner=ledger.portable_owners[charge]
+        owner=owners[charge]
         if kind=="tools":
             kind="tool_runs"
             if (receipts is not None and usage==charge and usage.startswith("wasm:")

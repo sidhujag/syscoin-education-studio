@@ -27,25 +27,34 @@ def _membership(db, room, actor, *, joined=False):
             ORDER BY c.revision DESC LIMIT 1""",(room,int(joined),actor)).fetchone()
 
 
-def _stay(db, room, actor):
+def _member_after(db, room, actor):
     row = db.execute("""SELECT c.joined_after FROM org_chat_members c
         JOIN org_members m ON m.id=c.member_id AND m.active
         WHERE c.group_id=? AND c.member_id=?""",(room,actor)).fetchone()
-    if not row:
+    return row[0] if row else None
+
+
+def _stay_stamp(room,actor,after,revision):
+    return digest([room,actor,after,revision])
+
+
+def _stay(db, room, actor):
+    after = _member_after(db,room,actor)
+    if after is None:
         return ""
     # A remove/add with no intervening chat message can reuse joined_after.
     # The existing membership markers preserve its separate generation.
     joined = _membership(db,room,actor,joined=True)
-    return digest([room,actor,row[0],joined["revision"] if joined else 0])
+    return _stay_stamp(room,actor,after,joined["revision"] if joined else 0)
 
 
 _placed = org_coord_events.placement
 
-def _admin(db, room, applicant, scope):
+def _admin(db, room, applicant, scope, *, stay=None):
     row = native(db,room)
     return bool(row and row["admin"]==applicant["id"]
                 and scope.eligible_seat(applicant["member"])
-                and row["stay"]==_stay(db,room,applicant["member"]))
+                and row["stay"]==(stay if stay is not None else _stay(db,room,applicant["member"])))
 
 
 def _room(db, now, room):
@@ -56,17 +65,35 @@ def _room(db, now, room):
     return group
 
 
+def _member_stays(db, room, rows):
+    """Read the latest join marker per current member in one descending stream."""
+    pending = {row["id"]:row["joined_after"] for row in rows}
+    stays = {}
+    if pending and org_peer_access.installed(db,"org_chat_changes"):
+        for revision,actor in db.execute("""SELECT c.revision,m.value FROM org_chat_changes c
+                CROSS JOIN json_each(c.members) m WHERE c.room=? AND c.action IN ('created','added')
+                AND m.value IN (SELECT value FROM json_each(?)) ORDER BY c.revision DESC""",
+                (room,store.compact(sorted(pending)))):
+            if actor in pending:
+                stays[actor] = _stay_stamp(room,actor,pending.pop(actor),revision)
+                if not pending:
+                    break
+    stays.update((actor,_stay_stamp(room,actor,after,0)) for actor,after in pending.items())
+    return stays
+
+
 def _members(db, room, scope, *, capture=False):
     members = []
     rows=list(db.execute("""SELECT c.member_id id,c.joined_after,m.name,m.role
         FROM org_chat_members c JOIN org_members m ON m.id=c.member_id AND m.active
         WHERE c.group_id=? ORDER BY c.member_id""",(room,)))
     placements=org_coord_events.placements(db,(r["id"] for r in rows),scope,capture=capture or not scope.enabled)
+    stays = _member_stays(db,room,rows)
     for r in rows:
         a = placements.get(r["id"])
         seat = scope.seat(r["id"])
         members.append(dict(id=r["id"],name=r["name"],role=r["role"],
-                            stay=_stay(db,room,r["id"]), after=r["joined_after"],
+                            stay=stays[r["id"]], after=r["joined_after"],
                             placement=a["id"] if a else 0, seat=seat.key if seat else ""))
     return members
 
@@ -76,15 +103,16 @@ def _people(db, room):
         WHERE group_id=? AND person=?""",(room,p["id"])).fetchone()[0]) for p in org_people.people(db,room)]
 
 
-def _view(db, now, group, applicant, scope):
+def _view(db, now, group, applicant, scope, *, participants=None):
     room = group["id"]
-    members, people = _members(db,room,scope), _people(db,room)
+    members, people = participants if participants is not None else (_members(db,room,scope), _people(db,room))
+    stay = next((m["stay"] for m in members if m["id"]==applicant["member"]), "")
     status = group["status"]
     # Include the current shared-work generation, occupied seats and humans;
     # a change of role, audience or access never silently rebases a draft.
     audience = digest([room,group["revision"],group["archive_serial"],scope.epoch,members,people])
     return dict(group_id=room,title=group["title"],revision=group["revision"],audience=audience,
-                admin=_admin(db,room,applicant,scope), owner_visible=True,
+                admin=_admin(db,room,applicant,scope,stay=stay), owner_visible=True,
                 members=[{k:m[k] for k in ("id","name","role")} for m in members],
                 people=[{k:p[k] for k in ("id","name")} for p in people],
                 checkpoint=status["checkpoint"],concluded=status["concluded"],archived=status["archived"])
@@ -92,13 +120,15 @@ def _view(db, now, group, applicant, scope):
 
 def _current(db, now, applicant, scope, data, *, allow_invited=False):
     group = _room(db,now,data["group_id"])
-    if not allow_invited and not _stay(db,group["id"],applicant["member"]):
+    if not allow_invited and _member_after(db,group["id"],applicant["member"]) is None:
         raise store.Conflict(_CHANGED)
-    view = _view(db,now,group,applicant,scope)
+    # Capture the exact checked audience before any mutation.
+    participants = _members(db,group["id"],scope), _people(db,group["id"])
+    view = _view(db,now,group,applicant,scope,participants=participants)
     if (type(data["revision"]) is not int or data["revision"]!=view["revision"]
             or data["audience"]!=view["audience"]):
         raise store.Conflict(_CHANGED)
-    return group,view
+    return group,view,participants
 
 
 def _open(view):
@@ -219,7 +249,7 @@ def _read(db, now, applicant, scope, data):
         return org_interactive.current(db,now,actor,data["event"])[1]
     if action=="get" and set(data)=={"action","group_id"}:
         group_id=store.integer(data["group_id"],1,_MAX,"group")
-        if not _stay(db,group_id,actor):
+        if _member_after(db,group_id,actor) is None:
             raise store.Conflict(_CHANGED)
         view = _view(db,now,_room(db,now,group_id),applicant,scope)
         if view["admin"] and _invitations(db):
@@ -347,7 +377,7 @@ def _mutation(db, now, applicant, scope, data):
         if action=="accept":
             if data["group_id"]!=room:
                 raise store.Conflict(_CHANGED)
-            group,view=_current(db,now,applicant,scope,data,allow_invited=True)
+            group,view,_=_current(db,now,applicant,scope,data,allow_invited=True)
             if len(view["members"])>=64:
                 raise ValueError("This channel has reached its member limit.")
             _join(db,room,actor)
@@ -361,7 +391,7 @@ def _mutation(db, now, applicant, scope, data):
                               dict(invitation=key,state=state),{row["issuer"]:"invite-result",row["target"]:"invite-result"})
         return dict(group_id=room,invitation=key,state=state)
     if action=="invite" and set(data)==room_fields|{"member","seat"}:
-        group,view=_current(db,now,applicant,scope,data)
+        group,view,_=_current(db,now,applicant,scope,data)
         _open(view)
         target=_contact(db,scope,actor,identifier(data["member"]))
         room=group["id"]
@@ -390,7 +420,7 @@ def _mutation(db, now, applicant, scope, data):
                    (event,room,applicant["id"],target[0]["id"],scope.seat(actor).grant,target[1],expires))
         return dict(invitation=event,group_id=room,expires=expires,state="pending")
     if action in ("remove","leave") and set(data)==room_fields|({"member"} if action=="remove" else set()):
-        group,view=_current(db,now,applicant,scope,data)
+        group,view,_=_current(db,now,applicant,scope,data)
         room=group["id"]
         member=identifier(data["member"]) if action=="remove" else actor
         if action=="remove" and (not view["admin"] or member==actor or not _stay(db,room,member)):
@@ -401,7 +431,7 @@ def _mutation(db, now, applicant, scope, data):
         org_chat.membership(db,now,room,actor,"removed" if action=="remove" else "left",[member])
         return dict(group_id=room,revision=view["revision"]+1)
     if action=="post" and room_fields|{"body"}<=data.keys()<=room_fields|{"body","reply_to","attachment","mentions","supersedes"}:
-        group,view=_current(db,now,applicant,scope,data)
+        group,view,(members,people)=_current(db,now,applicant,scope,data)
         _open(view)
         room=group["id"]
         if len(view["members"])<2 and not view["people"]:
@@ -415,7 +445,7 @@ def _mutation(db, now, applicant, scope, data):
         send=dict(group_id=room,revision=view["revision"],body=body)
         if "reply_to" in data:
             target=store.integer(data["reply_to"],1,_MAX,"message")
-            all_members=_members(db,room,scope)+_people(db,room)
+            all_members=members+people
             if not org_replies.visible_parent(db,now,room,target,max(m["after"] for m in all_members)):
                 raise store.Conflict("Choose a message visible to the whole current audience.")
             send["reply_to"]=target
@@ -430,7 +460,7 @@ def _mutation(db, now, applicant, scope, data):
                     or any(type(m) is not str for m in requested) or len(set(requested))!=len(requested)
                     or actor in requested or "attachment" in data):
                 raise ValueError("Choose distinct current channel members for attention.")
-            audience={m["id"]:m for m in _members(db,room,scope)}
+            audience={m["id"]:m for m in members}
             send["mentions"]=requested
             for member in requested:
                 if not (target:=audience.get(identifier(member))) or not target["placement"]:
@@ -445,7 +475,7 @@ def _mutation(db, now, applicant, scope, data):
                                   dict(message=result["event_id"]),mentions)
         return result
     if action=="conclude" and set(data)==room_fields|{"checkpoint"}:
-        group,view=_current(db,now,applicant,scope,data)
+        group,view,_=_current(db,now,applicant,scope,data)
         _open(view)
         if (data["checkpoint"]!=view["checkpoint"] or not group["last"]
                 or not org_replies.visible_parent(db,now,group["id"],group["last"],

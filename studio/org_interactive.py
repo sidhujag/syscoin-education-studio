@@ -140,7 +140,9 @@ def project(view, row, audience, *, scope=None):
         can_respond=bool(body["actions"] and actor=="owner" and body["expires"]>now)
     else:
         from . import org_app_chat as cards
-        if not cards.signed_visible(db,now,row["actor"],row["thread"],[row["event"]]):
+        # _author_source already proved this exact latest independent
+        # placement against the current scope; reuse its original cutoff.
+        if not cards.signed_visible(db,now,row["actor"],row["thread"],[row["event"]],author["placed"]):
             return
         group=channels._room(db,now,room)
         view=channels._view(db,now,group,author,scope)

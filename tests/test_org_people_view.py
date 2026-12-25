@@ -70,6 +70,20 @@ class Channel(TestCase):
             self.assertEqual(page["items"][-1]["reply"]["id"],child)
             self.assertNotIn("earlier",str(page))
 
+    def test_read_only_participant_view_without_optional_active_index(self):
+        with store.database(self.path,write=True) as db:
+            post(db,self.g,"Visible note.",author="engineering")
+        def projection():
+            with store.database(self.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                return view.overview(db,NOW,self.sam),view.conversation(db,NOW,self.sam,self.g)
+        before=projection()
+        with store.database(self.path,write=True) as db:
+            db.execute("DROP INDEX org_active_role")
+        self.assertEqual(projection(),before)
+        with store.database(self.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+
     def test_no_group_authority_by_name_viewer_or_other_channel(self):
         with store.database(self.path,write=True) as db:
             other = create(db,"Second room")

@@ -107,14 +107,11 @@ class Scope:
             FROM org_founder_successions s JOIN org_arrivals a ON a.id=s.previous
             WHERE s.state='placed'"""))) if not narrow and installed(db,"org_founder_successions") else set())
         # Every current seat decision uses the active reporting roster, not
-        # departed members. Restore the original rowid order on older images
-        # where the active partial index has not been installed.
-        hint = (" INDEXED BY org_active_role" if not narrow and db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='org_active_role'").fetchone() else "")
+        # departed members. The shared helper also handles read-only old images.
         self._members = ({r["id"]:r for r in _lineage} if narrow else
                          {r["id"]:r for r in db.execute(
-                             "SELECT id,name,rank,role,parent_id,sector,created_at FROM org_members"+
-                             hint+" WHERE active=1 ORDER BY rowid")})
+                             f"SELECT id,name,rank,role,parent_id,sector,created_at FROM {org_roster.active_source(db)}"
+                             " WHERE active=1 ORDER BY rowid")})
         self._arrivals, self._ops = _placements(db, self._members)
         where = " WHERE {} IN (SELECT value FROM json_each(?))"
         params = (store.compact(list(self._members)),)

@@ -64,6 +64,25 @@ class Scenarios:
             self.assertLessEqual(work,baseline+10)
         self.assertEqual({c["id"] for c in self.dan.chat.contacts()["items"]},set(initial))
 
+    def test_signed_contacts_and_replay_without_optional_active_index(self):
+        self.bob.post(self.ids["Dan"],"A current private DM.",operation="legacy-index-dm")
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.ada.chat.post(self.ada.chat.get(room),"A private group post.",operation="legacy-index-group")
+        clients=(self.ada,self.bob,self.cam,self.dan)
+        def snapshot():
+            return [(c.chat.contacts(),c.events(after=0)) for c in clients]
+        before=snapshot()
+        self.assertIn("A current private DM.",[e["text"] for e in before[3][1]["events"]])
+        self.assertNotIn("A current private DM.",[e["text"] for e in before[2][1]["events"]])
+        self.assertIn("A private group post.",[e["text"] for e in before[1][1]["events"]])
+        self.assertNotIn("A private group post.",[e["text"] for e in before[3][1]["events"]])
+        with self.team.db() as db:
+            db.execute("DROP INDEX org_active_role")
+        self.assertEqual(snapshot(),before)
+        with store.database(self.team.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+
     def test_resource_pages_keep_exact_original_and_current_supervision(self):
         from studio import org_peer_resources, org_peer_access
         from studio.agent_store import encode
@@ -652,6 +671,56 @@ class Scenarios:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         self.team.share(True)
         self.assertEqual(self.bob.inbox()["result"]["messages"],[])
+
+    def test_interactive_pages_reuse_only_the_current_transaction_scope(self):
+        from studio import org_app_chat as cards, org_peer_access as access, org_agent_history
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.join(room,self.ada,self.cam,"cam")
+        ids={}
+        for i in range(14):
+            author,client=("Ada",self.ada) if i%2 else ("Cam",self.cam)
+            snapshot=client.chat.get(room)
+            ids[client.chat.interactive(snapshot,self.attachment(author),operation=f"scope-card-{i}")["event_id"]]=author
+        destination=dict(thread=f"group:{room}",root=0)
+        data=dict(action="shared",destination=destination)
+        def read(actor):
+            with store.database(self.team.path) as db:
+                view=cards._View(db,self.team.now,None,actor)
+                with patch.object(access,"Scope",wraps=access.Scope) as used:
+                    page=cards._page(view,data)
+                    # Exactly one shared authority view; the signed member
+                    # constructor checks its own placement before rendering.
+                    self.assertLessEqual(used.call_count,1)
+                independent=cards._View(db,self.team.now,None,actor)
+                rows=list(cards._rows(db,"c.thread=? AND c.root=0",(destination["thread"],),"ORDER BY c.event DESC"))
+                fresh=[]
+                for row in rows:
+                    single=independent.card(row,interactive_scope=access.Scope(db,self.team.now,None,owner=True))
+                    if single:
+                        # The original cutoff is the same exact current
+                        # signed placement used by the independent reader.
+                        placed=org_agent_history._placement(db,self.team.now,row["actor"])
+                        self.assertTrue(cards.signed_visible(db,self.team.now,row["actor"],destination["thread"],[row["event"]],placed))
+                        fresh.append(single)
+                self.assertEqual(page["items"],fresh[:12])
+                return page
+        owner=read("owner")
+        member=read(self.ids["Bob"])
+        self.assertEqual(len(owner["items"]),12)
+        self.assertEqual([c["event"] for c in member["items"]],[c["event"] for c in owner["items"]])
+        self.assertTrue(all(c["can_respond"] for c in member["items"]))
+        self.cam.chat.leave(self.cam.chat.get(room),operation="scope-card-leave")
+        # A fresh transaction must not reuse a departed author's seat or
+        # revive its old source, even though the stored cards are unchanged.
+        current=read("owner")
+        self.assertEqual({ids[c["event"]] for c in current["items"]},{"Ada"})
+        self.join(room,self.ada,self.cam,"scope-card-rejoin")
+        self.assertEqual({ids[c["event"]] for c in read("owner")["items"]},{"Ada"})
+        self.team.share(False)
+        self.assertEqual(read("owner")["items"],[])
+        self.team.share(True)
+        self.assertEqual(read("owner")["items"],[])
 
     def test_interactive_exact_lost_post_and_private_callback_cold_replay(self):
         from studio import org_app_chat,agent_messages,agent_observation_turn

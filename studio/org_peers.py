@@ -493,7 +493,7 @@ def summary(db, actor, now, *, limit=12):
 
 def owner(db, now, *, before=0, limit=16, attention=False):
     if access.active(db):
-        return Board(access.Scope(db,int(now),"owner",owner=True)).page(before,limit,attention=attention)
+        return Board(access.Scope(db,int(now),"owner",owner=True,read_only=True)).page(before,limit,attention=attention)
 
 
 def _receipt(db, principal, operation, checksum):

@@ -508,6 +508,106 @@ class Live(TestCase):
             self.assertFalse(call.observer_current(ended=True))
         self.assertEqual(wire.call(self.agent,"voice",dict(ticket=call.ticket),self.f.send)["result"]["seconds"],38)
 
+    def test_read_only_observer_never_supersedes_signed_live_tool(self):
+        from functools import partial
+        from studio import org_arrival_mail, org_store
+        import json
+
+        self.assertTrue(wire.voice(self.agent,self.f.send,enabled=True,worker=True)["worker"])
+        call=self.open()
+        self.outside(call.ticket,state="live",seconds=0)
+        with self.f.db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS org_private_voice_calls(call INTEGER PRIMARY KEY REFERENCES org_calls(id))")
+            db.execute("INSERT INTO org_private_voice_calls SELECT id FROM org_calls WHERE ticket=?",(call.ticket,))
+            db.execute("UPDATE org_calls SET sector=? WHERE ticket=?",(org_store.member(db,call._record["member"])["sector"],call.ticket))
+        service=SimpleNamespace(config=SimpleNamespace(deployment="test-build"),
+                                vault=SimpleNamespace(metadata=lambda:dict(revision=1)))
+        observer=dict(ticket=call.ticket,observer=True)
+        packets=[]
+        def exchange(packet):
+            packets.append(packet)
+            readonly=org_arrivals.read_only(packet)
+            with org_store.database(self.f.path,write=not readonly) as db:
+                if readonly:db.execute("PRAGMA query_only=ON")
+                return org_arrivals.exchange(db,self.now,packet,deployment="test-build",
+                    handler=partial(org_arrival_mail.handle,service=service))
+        exchange.studio_origin=self.f.send.studio_origin
+        def serial():
+            with self.agent.store() as db:
+                local=wire._link(db)["serial"]
+            with self.f.db() as db:
+                remote=db.execute("SELECT serial FROM org_arrivals WHERE member=?",(call._record["member"],)).fetchone()[0]
+            return local,remote
+        def action(ident):
+            return call.live_tool("send_studio_message",ident,json.dumps({"body":"Synthetic call "+ident}))
+
+        # Hold the exact committed tool reply while a watchdog reads. The
+        # observer must neither advance the signed placement serial nor
+        # prevent the original worker from receiving its own result.
+        def tool_first(packet):
+            result=exchange(packet)
+            if "tool" in packet["data"]:
+                before=serial()
+                with patch.object(wire,"https",return_value=exchange):
+                    self.assertTrue(call.observer_current())
+                self.assertEqual(serial(),before)
+            return result
+        tool_first.studio_origin=exchange.studio_origin
+        with patch.object(wire,"https",return_value=tool_first):
+            result=action("first")
+        self.assertTrue(result["result"]["sent"],result)
+        tool_packet,probe_packet=packets[-2:]
+        self.assertEqual(tool_packet["serial"],probe_packet["serial"])
+        self.assertTrue(org_arrivals.read_only(probe_packet))
+        self.assertFalse(org_arrivals.read_only(tool_packet))
+
+        # Reverse the order: a delayed observer cannot bless an old serial
+        # after a new action. It is safe to reject the stale observation.
+        results=[]
+        def probe_first(packet):
+            reply=exchange(packet)
+            with patch.object(wire,"https",return_value=exchange):
+                results.append(action("second"))
+            return reply
+        probe_first.studio_origin=exchange.studio_origin
+        with patch.object(wire,"https",return_value=probe_first):
+            with self.assertRaises(wire.Superseded):
+                call.observer_current()
+        self.assertTrue(results[0]["result"]["sent"],results[0])
+        self.assertNotEqual(results[0]["result"]["message_id"],result["result"]["message_id"])
+        with patch.object(wire,"https",return_value=exchange):
+            self.assertTrue(call.observer_current())
+        with self.f.db() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT request FROM org_voice_tools ORDER BY request")],
+                             ["first","second"])
+
+        stale=wire._request(self.agent,"voice",observer,"",exchange.studio_origin)
+        with patch.object(wire,"https",return_value=exchange):
+            repeated=action("second")
+        self.assertEqual(repeated,results[0])
+        with self.assertRaises(ValueError):
+            exchange(stale)
+        for invalid in (dict(observer,observer=False),dict(observer,observer=1),
+                        dict(observer,ticket="short"),dict(observer,tool={})):
+            self.assertFalse(wire.host_probe("voice",invalid))
+        with self.assertRaises(ValueError):
+            wire.call(self.agent,"voice",dict(observer,ticket="a"*36),exchange)
+        signed=wire._request(self.agent,"voice",observer,"",exchange.studio_origin)
+        with self.assertRaises(ValueError):
+            exchange(dict(signed,nonce=token_hex(16)))
+        child=self.f.invite(self.cfg)
+        self.f.place()
+        self.assertEqual(wire.call(child,"status",{},self.f.send)["state"],"placed")
+        with self.assertRaises(ValueError):
+            wire.call(child,"voice",observer,exchange)
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_voice_tools").fetchone()[0],2)
+        wire.voice(self.agent,self.f.send,enabled=False)
+        before=serial()
+        revoked=wire.call(self.agent,"voice",observer,exchange)
+        self.assertFalse(revoked["result"]["authorized"])
+        self.assertEqual(serial(),before)
+
     def test_private_poll_near_expiry_then_cold_terminal_settlement(self):
         call = self.open()
         self.outside(call.ticket, state="live", seconds=37)

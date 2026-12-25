@@ -1,9 +1,8 @@
-import { $, node, text, citation, showProgress, evidenceLabels, button, line, pathIcon } from "./ui.js";
+import { $, node, text, citation, showProgress, evidenceLabels, button, line, pathIcon, calendarDate } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
-const date=(t,guide)=>t?new Date(t*1000).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric",timeZone:guide?"UTC":undefined}):"";
 
 const icons={
   check:"m5 12 4 4 10-10",question:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4 2.8c-.9.4-1 1-1 2.2m0 3h.01",
@@ -44,7 +43,7 @@ function badge(item){
 }
 function facts(item){
   const official=item.scope==="Public guide";
-  const box=node("span","kb-meta",line(item.byline,date(item.timestamp,official)));
+  const box=node("span","kb-meta",line(item.byline,calendarDate(item.timestamp,official)));
   if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
   return box;
 }

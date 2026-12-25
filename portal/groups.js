@@ -10,10 +10,10 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   const controls=()=>Array.from($("group-form").querySelectorAll("input,button"));
   const editing=()=>panel&&!panel.hidden;
   const expired=()=>!(session?.()?.fresh_until*1000>Date.now());
-  function clearPeople(){
+  function clearPeople(message=""){
     if(!panel)return;
     panel.reset();roster.replaceChildren();
-    text("people-status","");copy.hidden=confirm.hidden=true;
+    text("people-status",message);copy.hidden=confirm.hidden=true;
   }
   function switchPanel(show){
     if(!panel)return;
@@ -44,6 +44,36 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     if(!confirm.hidden)confirm.focus();
     else if(!person.disabled)person.focus();
   }
+  function peopleHandoff(){
+    const status=$("people-status"),active=document.activeElement;
+    const visible=el=>{
+      const r=el.getBoundingClientRect(),pane=panel.contains(el)?panel:dialog,b=pane.getBoundingClientRect();
+      const top=b.top+pane.clientTop,bottom=top+pane.clientHeight;
+      return r.height>0&&r.top>=Math.max(0,top)&&r.bottom<=Math.min(innerHeight,bottom);
+    };
+    let owned=panel.contains(active)&&active.matches("input,button"),reveal=owned&&visible(active);
+    const focus=el=>{
+      el.focus({preventScroll:true});
+      if(reveal&&document.activeElement===el&&!visible(el))el.scrollIntoView({block:"center",behavior:"instant"});
+    };
+    const moved=()=>{owned=false;};
+    text("people-status","Updating access…");
+    if(owned){
+      status.tabIndex=-1;focus(status);
+      owned=document.activeElement===status;
+      if(owned)status.addEventListener("blur",moved,{once:true});
+    }
+    let scroll=panel.scrollTop;
+    return {
+      // Compare before changing the result; a rebuilt roster may clamp scroll.
+      check(){reveal=reveal&&Math.abs(panel.scrollTop-scroll)<1;},
+      drawn(){scroll=panel.scrollTop;},
+      finish(target){
+        status.removeEventListener("blur",moved);
+        if(owned&&document.activeElement===status&&target&&!target.disabled&&!target.hidden)focus(target);
+      }
+    };
+  }
   async function savePerson(remove){
     if(!dialog.open||!editing()||!allowed()||saving||group.status?.archived||$("people-add").disabled)return;
     if(expired()){showPeople("",true);confirm.focus();return;}
@@ -52,13 +82,14 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       {action:"add",name:person.value.trim(),email:email.value.trim()})};
     const current=()=>here===epoch&&dialog.open&&editing();
     saving=true;
+    const handoff=peopleHandoff();
     controls().forEach(el=>el.disabled=true);
     panel.querySelectorAll("input,button").forEach(el=>el.disabled=true);
-    text("people-status","Updating access…");
     let receipt,status;
     try{receipt=await api("channel-people",data);}
     catch(error){status=error.status;}
-    if(!current())return;
+    if(!current()){handoff.finish();return;}
+    handoff.check();
     function unlock(){
       saving=false;
       controls().forEach(el=>el.disabled=false);
@@ -67,24 +98,24 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     if(status===400||status===428){
       unlock();
       showPeople("Check the Google email and choose a distinct display name.",status===428||expired());
-      (confirm.hidden?person:confirm).focus();
+      handoff.finish(confirm.hidden?person:confirm);
       return;
     }
     // An interrupted write may have committed. Never infer a receipt from a
     // name, reuse the address, or retry against a different group revision.
-    clearPeople();
+    clearPeople("Checking current access…");handoff.drawn();
     const verified=receipt?.group_id===id&&receipt.revision===revision+1&&
       (remove?receipt.id===remove.id:/^human-[a-f0-9]{32}$/.test(receipt.id));
-    text("people-status","Checking current access…");
     let latest;
     try{latest=(await api("conversation",null,"&member="+encodeURIComponent("group:"+id))).group;}
     catch{}
-    if(!current())return;
+    if(!current()){handoff.finish();return;}
+    handoff.check();
     if(latest?.id!==id||!Array.isArray(latest.members)||!Number.isSafeInteger(latest.revision)||
         latest.revision<(verified?receipt.revision:revision)||latest.members.some(id=>!people.some(p=>p.id===id))){
       saving=false;$("group-close").disabled=false;
       text("people-status","Could not check current access. Close and reopen Members to review.");
-      $("group-close").focus();updated();return;
+      handoff.finish($("group-close"));updated();return;
     }
     group=latest;pending=null;search.value="";selected.clear();expanded.clear();
     unlock();list();
@@ -96,9 +127,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     if(confirmed&&remove&&!saved)note=remove.name+" no longer has access to this channel.";
     if(saved&&!remove)note=saved.name+" added. Share the Studio link so they can sign in.";
     showPeople(note);
-    if(!confirm.hidden)confirm.focus();
-    else if(saved&&!remove&&!copy.hidden)copy.focus();
-    else person.focus();
+    handoff.finish(!confirm.hidden?confirm:saved&&!remove&&!copy.hidden?copy:person);
     updated();
   }
   if(panel){

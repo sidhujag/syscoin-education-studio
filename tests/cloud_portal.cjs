@@ -17097,8 +17097,8 @@ for(const width of [320,1180])for(const mode of ["historical","closed","withdraw
   assert.equal(reads.filter(op=>op==="messages").length,count);
 });
 
-test("Work contact · long duplicate current identity remains reachable on a short enlarged phone",async t=>{
-  const f=await taskChat(t,320),{p,card,handlers,posts}=f;
+for(const [width,height] of [[320,340],[320,240],[568,240],[1180,340]])test("Work contact · long duplicate current identity remains reachable on a short enlarged viewport at "+width+"x"+height,async t=>{
+  const f=await taskChat(t,width===568?390:width),{p,card,handlers,posts}=f;
   const exact="education-curriculum-research-001",other="education-curriculum-research-002";
   const name="Cristina Alexandra Fernández de la Vega",role="Independent curriculum researcher for source validation";
   const members=handlers.snapshot().members,alex=members.find(m=>m.id==="dev-1");
@@ -17109,15 +17109,32 @@ test("Work contact · long duplicate current identity remains reachable on a sho
   p.once("dialog",d=>d.accept());await p.click("#close");
   await p.click('[data-view="activity"]');await p.click("#task-directory > summary");await p.click("#directory-work .task-card");
   const scope=p.locator("#directory-work"),target=scope.locator('[data-work-control="detail:contact:responsible:'+exact+'"]');await target.waitFor();
-  await p.setViewportSize({width:320,height:340});await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
+  await p.setViewportSize({width,height});await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
   const cdp=await p.context().newCDPSession(p);await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
   await scope.locator(".task-facts,.task-facts *").evaluateAll(nodes=>{const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
-  assert.match(await target.getAttribute("aria-label"),new RegExp(exact+"$"));
-  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
-  const measured=await target.evaluate(el=>{const r=el.getBoundingClientRect(),t=el.firstChild,range=new Range();range.setStart(t,t.length-3);range.setEnd(t,t.length);
-    return {focus:el===document.activeElement,width:r.width,height:r.height,top:r.top,bottom:r.bottom,viewport:innerHeight,wide:document.scrollingElement.scrollWidth,
-      glyphs:[...range.getClientRects()].map(g=>({top:g.top,bottom:g.bottom,left:g.left,right:g.right,hit:el.contains(document.elementFromPoint((g.left+g.right)/2,(g.top+g.bottom)/2))}))};});
-  assert.ok(measured.focus&&measured.width>=44&&measured.height>=44&&measured.wide<=320&&measured.glyphs.every(g=>g.hit&&g.top>=0&&g.bottom<=340&&g.left>=0&&g.right<=320),JSON.stringify(measured));
+  assert.equal(await target.innerText(),name+" · "+exact);
+  assert.equal(await target.getAttribute("aria-label"),"Message "+name+" · "+exact);
+  // Use actual keyboard traversal to the exact choice. A wrapped label need
+  // not all fit simultaneously, but its distinguishing suffix must be readable.
+  await scope.locator('[data-work-control="detail:contact:responsible:eng"]').focus();
+  await p.keyboard.press("Tab");
+  const geometry=()=>target.evaluate((el,key)=>{const r=el.getBoundingClientRect(),t=el.firstChild,range=new Range();
+    const rectangles=()=>[...range.getClientRects()].map(g=>({top:g.top,bottom:g.bottom,left:g.left,right:g.right,hit:el.contains(document.elementFromPoint((g.left+g.right)/2,(g.top+g.bottom)/2))}));
+    range.selectNodeContents(el);const all=rectangles();range.setStart(t,t.length-key.length);range.setEnd(t,t.length);
+    return {focus:el===document.activeElement,width:r.width,height:r.height,top:r.top,bottom:r.bottom,viewport:innerHeight,viewWidth:innerWidth,wide:document.scrollingElement.scrollWidth,all,glyphs:rectangles()};},exact);
+  const required=m=>m.height<=m.viewport?m.all:m.glyphs;
+  const readable=m=>required(m).every(g=>g.hit&&g.top>=0&&g.bottom<=m.viewport&&g.left>=0&&g.right<=m.viewWidth);
+  const initial=await geometry();let measured=initial;
+  // If native focus alignment varies, reach the suffix with genuine keys,
+  // not a scripted scroll or a smaller font. Keep the exact control focused.
+  for(let i=0;!readable(measured)&&i<12;i++){
+    const direction=required(measured).some(g=>g.bottom>measured.viewport)?"ArrowDown":"ArrowUp",y=await p.evaluate(()=>scrollY);
+    await p.keyboard.press(direction);
+    await p.waitForFunction(({y,direction})=>direction==="ArrowDown"?scrollY>y:scrollY<y,{y,direction});
+    await p.waitForTimeout(120);measured=await geometry();
+  }
+  console.log("WORK_CONTACT_COMPACT",JSON.stringify({initial,measured}));
+  assert.ok(measured.focus&&measured.width>=44&&measured.height>=44&&measured.wide<=measured.viewWidth&&readable(measured),JSON.stringify(measured));
   await p.keyboard.press("Enter");await p.waitForSelector("#messages:has-text('No new questions.')");
   assert.equal(await p.locator("#chat-member-key").innerText(),exact);assert.deepEqual(posts,[]);
 });

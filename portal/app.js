@@ -216,7 +216,14 @@ const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>
   focusMessage:post=>focusMessage(post,undefined,document.activeElement===tools.reading()),
   assignment:id=>roster.get(id)?.assignment,
   workContact:{
-    label(id,expected){const person=roster.get(id);return owner()&&!retired&&person&&person.name===expected?rosterContact(person):null;},
+    label(id,expected){
+      const person=roster.get(id);
+      if(!owner()||retired||!person||person.name!==expected)return null;
+      const detail=rosterLabels.get(id);
+      // As in the chat header, the exact key is enough when even the role
+      // collides. Keep the full name, not a second long, ambiguous role.
+      return [person.name,detail&&detail!==memberRole(person)?id:detail].filter(Boolean).join(" · ");
+    },
     open(id,expected){
       if(!owner()||retired||roster.get(id)?.name!==expected)return "This person is no longer available.";
       return openMemberContact(id,false);

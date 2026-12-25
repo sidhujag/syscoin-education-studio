@@ -156,49 +156,27 @@ def _search_field(text):
     return _LINK.sub(link, text)
 
 
-def _projected_terms(text, *, index=False):
+def _projected_terms(text):
     for part in text.split("\0"):
-        yield from knowledge._terms(part, index=index)
+        yield from knowledge._terms(part)
 
 
-def _query_words(terms):
-    # Every indexed concept has at least one literal word from the authored
-    # field: its normalized word, or the first word of one of its aliases.
-    # Include concepts that can contribute a related-concept weight as well.
-    concepts = terms | {term for term, related in knowledge._RELATED.items()
-                        if terms.intersection(related)}
-    # Ordinary terms are already normalized by the tokenizer. Don't fold
-    # them a second time: compatibility decomposition can introduce a new
-    # uppercase token (℉ -> F) *after* casefolding the original field.
-    words = set(concepts)
-    words.update(phrase[0] for phrase, term in client_terms._ALIASES.items() if term in concepts)
-    return words
-
-
-def _visible_score(fields, terms, words, *, matched=None):
-    """Equivalent to summing _weights for queried terms, without indexing unused terms."""
-    missing, related, score = set(terms), set(), 0
+def _visible_score(fields, terms, *, matched=None):
+    """Equivalent to summing _weights for queried terms on screened fields."""
+    missing, score = set(terms), 0
     for field, weight in zip(fields, (12, 8, 4)):
         if not missing:
             break
         normalized = client_terms._normalized(field)
-        # This is an overinclusive literal test on the screened projection,
-        # not term-index membership. Token/alias matching still decides score.
-        if not any(word in normalized for word in words):
+        if not any(word in normalized for word in missing):
             continue
-        for term in _projected_terms(field, index=True):
+        for term in _projected_terms(field):
             if term in missing:
                 missing.remove(term)
                 if matched is not None:
                     matched.add(term)
                 score += weight
-                if not missing:
-                    return score
-            related.update(knowledge._RELATED.get(term, ()))
-    inferred = missing.intersection(related)
-    if matched is not None:
-        matched.update(inferred)
-    return score + 2 * len(inferred)
+    return score
 
 
 def _notes(db, actor, query, vector, limit, *, ids=None):
@@ -221,7 +199,6 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
 
     topic = title_key(query[:knowledge.MAX_QUERY])
     terms = set(islice(dict.fromkeys(knowledge._terms(query[:knowledge.MAX_QUERY])), knowledge.MAX_TERMS))
-    words = _query_words(terms)
     count = limit + 1
     by_title, by_score = [], []
     best_terms, best_weighted = {}, {}
@@ -280,7 +257,7 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
             # A title with an omitted link has a gap, not a new exact name.
             exact = bool(topic and "\0" not in fields[0] and title_key(fields[0]) == topic)
             hits = set()
-            score = _visible_score(fields, terms, words, matched=hits)
+            score = _visible_score(fields, terms, matched=hits)
             meaning = row["id"] in possible
             if not (exact or score or meaning):
                 continue
@@ -357,7 +334,7 @@ def _board(scope, grants, query, *, reference=None, author=None, adopters=None):
         item = _item(row, fields)
         if item:
             text = " ".join(item[k] for k in ("title", "body", "source", "name"))
-            score = len(terms.intersection(knowledge._terms(text, index=True, subphrases=True))) if terms else 0
+            score = len(terms.intersection(knowledge._terms(text))) if terms else 0
             exact = bool(topic and title_key(item["title"]) == topic)
             if exact or score or not query:
                 if adopters is not None:

@@ -51,8 +51,10 @@ const findKind={person:"Person",method:"Method",tool:"Tool",guide:"Guide",note:"
   solution:"Lesson",app:"App",operation:"Operation"};
 const findKinds={people:["person"],methods:["method"],knowledge:["note","guide","tool"],
   lessons:["solution"],apps:["app"],operations:["operation"]};
-function sourceLabel(item){
-  return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidenceLabels[item.status],
+function sourceLabel(item,exactKnowledge=false){
+  // Only the exact Knowledge detail includes release publication evidence.
+  const evidence=exactKnowledge?evidenceLabel(item):evidenceLabels[item.status];
+  return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidence,
     item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline,
     item.kind==="app"?appPreference(item):"");
 }
@@ -1118,15 +1120,16 @@ export function createApps(host){
       notice.textContent=Array.from(out.children).some(el=>!el.hidden)?"":term?"No matching updates on this page.":empty;
     }
     function retryRead(append,event){
-      if(v.kind!=="directory"||document.activeElement!==event.currentTarget)return load(append);
+      if(!["directory","shared"].includes(v.kind)||document.activeElement!==event.currentTarget)return load(append);
       const r=event.currentTarget.getBoundingClientRect(),b=body.getBoundingClientRect();
       const park={scroll:body.scrollTop,reveal:r.top>=Math.max(0,b.top+body.clientTop)&&
         r.bottom<=Math.min(innerHeight,b.top+body.clientTop+body.clientHeight),guard:new AbortController()};
       if(!notice.textContent)notice.textContent="Loading…";
       notice.tabIndex=-1;notice.focus({preventScroll:true});
       if(document.activeElement!==notice)return load(append);
-      document.addEventListener("focusin",e=>{if(e.target!==notice&&e.target!==document.body)park.moved=true;},
-        {signal:park.guard.signal});
+      // Losing the actual parked control releases ownership, even when the
+      // reader clicks non-focusable copy or deliberately returns later.
+      notice.addEventListener("blur",()=>{park.moved=true;},{once:true,signal:park.guard.signal});
       body.addEventListener("wheel",()=>{park.reveal=false;},{signal:park.guard.signal});
       return load(append,park);
     }
@@ -1432,7 +1435,7 @@ export function createApps(host){
       const {item}=await host.knowledge(id);
       if(!live(token))return;
       if(item?.key!==id||(id.startsWith("report:")?"solution":item.kind)!==kind)throw changed();
-      main.append(node("span","ap-kind",sourceLabel({...item,kind})),heading(item.title),
+      main.append(node("span","ap-kind",sourceLabel({...item,kind},true)),heading(item.title),
         node("p","ap-reading",item.body));
       if(item.example)main.append(node("p","ap-reading",item.example));
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
@@ -2090,12 +2093,21 @@ export function createApps(host){
     else container.append(link);
   }
   function providerStopped(view,text,retry=false){
+    const prior=document.activeElement,owned=current()===view&&live(serial)&&(main.contains(prior)||bar.contains(prior));
+    const reveal=owned&&elementPlacement(prior)?.full;
     ++serial;
     view.opened=false;
     stopProvider();
     main.replaceChildren(status(text));
-    bar.replaceChildren(button("Back to Studio",back));
+    const exit=button("Back to Studio",back);
+    bar.replaceChildren(exit);
     if(retry)bar.append(button("Open again",()=>paint()));
+    // Never take over a different conversation or an external editor when
+    // retiring a private view. Only its actual removed focus needs a fallback.
+    if(owned&&[prior,document.body].includes(document.activeElement)&&!prior.getClientRects().length){
+      exit.focus({preventScroll:true});
+      if(reveal&&!elementPlacement(exit)?.full)exit.scrollIntoView({block:"nearest",behavior:"instant"});
+    }
   }
   function providerReceipt(v){
     const record=v.submission,token=serial;
@@ -2384,7 +2396,7 @@ export function createApps(host){
 
   function formButton(c,box,notice,open){
     const toggle=button("Fill privately",fill,"ap-open");
-    toggle.ariaExpanded="false";
+    toggle.dataset.returnKey="fill-card";toggle.ariaExpanded="false";
     open.addEventListener("click",hide);
     function hide(){
       toggle.ariaExpanded="false";toggle.textContent="Fill privately";
@@ -2491,7 +2503,7 @@ export function createApps(host){
     }else if(livePoll)notice.textContent="Only the shared summary is available.";
     if(!full){
       const open=button("Open",e=>{if(session===entry)openCard(c,false,e.currentTarget);},"ap-open");
-      open.ariaDescription=source;
+      open.dataset.returnKey="open-card";open.ariaDescription=source;
       if(blank&&c.can_fill)box.append(div("foot",formButton(c,box,notice,open),open));
       else box.append(div("foot",time,open));
     }
@@ -2586,12 +2598,16 @@ export function createApps(host){
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
     let sent=c.sent===true,editing=null;
     if(interactive)box.append(actions,editor,notice);
-    if(!full)box.append(button("Open",e=>openCard(c,false,e.currentTarget),"ap-open"));
+    if(!full){
+      const open=button("Open",e=>openCard(c,false,e.currentTarget),"ap-open");
+      open.dataset.returnKey="open-card";box.append(open);
+    }
     slot.replaceChildren(box);
     const bound=host.origin(slot);
     const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&valid(bound);
     for(const action of c.actions||[]){
-      const b=button(action.label,()=>choose(action,b),"ap-choice");buttons.push(b);actions.append(b);
+      const b=button(action.label,()=>choose(action,b),"ap-choice");
+      b.dataset.returnKey="response:"+action.id;buttons.push(b);actions.append(b);
     }
     cards.set(slot,render);
     render();

@@ -938,3 +938,309 @@ test("A missing sandbox policy cannot receive a provider document",async t=>{
   assert.equal(state.frames,1);assert.equal(p.frames().length,1);
   assert.deepEqual(log("call"),[]);
 });
+
+const recheckGeometry=target=>target.evaluate(el=>{
+ const r=el.getBoundingClientRect(),a=document.activeElement,host=el.closest(".apps-host"),
+  area=el.closest(".ap-scroll,.ap-bar")?.getBoundingClientRect(),dialog=host.getBoundingClientRect();
+ const top=Math.max(0,dialog.top,area?.top??0),bottom=Math.min(innerHeight,dialog.bottom,area?.bottom??innerHeight);
+ const left=Math.max(0,dialog.left,area?.left??0),right=Math.min(innerWidth,dialog.right,area?.right??innerWidth);
+ return {active:a.tagName+":"+a.textContent.slice(0,48),focus:a===el,focusVisible:el.matches(":focus-visible"),
+   top:r.top,bottom:r.bottom,areaTop:top,areaBottom:bottom,full:r.top>=top&&r.bottom<=bottom&&r.left>=left&&r.right<=right,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+   visibleHit:Math.min(r.bottom,bottom)>Math.max(r.top,top)&&el.contains(document.elementFromPoint(r.x+r.width/2,(Math.max(r.top,top)+Math.min(r.bottom,bottom))/2)),disabled:!!el.disabled,
+   appScroll:host.querySelector(".ap-scroll").scrollTop,barScroll:host.querySelector(".ap-bar").scrollTop};
+});
+for(const role of ["owner","participant"])for(const width of [320,1180])for(const failure of [true,false])test("Independent interactive access retry · "+role+" "+width+" "+(failure?"failed":"restored"),async t=>{
+ const {p,state,frame,log,start}=await interactive(t,role,width,true);
+ await start();await p.setViewportSize({width,height:340});
+ await frame.locator("input").fill("854");await frame.locator("#ask").click();
+ state.fail="shared";await button(p,"Run privately").press("Enter");
+ const retry=button(p,"Try again"),message=p.locator(".ap-recheck [role=status]");
+ await retry.waitFor();await message.filter({hasText:"Couldn’t check access"}).waitFor();
+ await retry.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await recheckGeometry(retry);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ let release;state.wait="view_check";state.fail=failure?"view_check":null;state.gate=new Promise(ok=>{release=ok;});t.after(release);
+ const count=log("view_check").length,request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="view_check");
+ await p.keyboard.press("Enter");await request;
+ await message.filter({hasText:"Checking access"}).waitFor();const pending=await recheckGeometry(message);
+ release();
+ if(failure){await message.filter({hasText:"Couldn’t check access"}).waitFor();await retry.waitFor();await p.waitForFunction(()=>!Array.from(document.querySelectorAll(".ap-bar button")).find(b=>b.textContent==="Try again").disabled);}
+ else await p.locator(".ap-view-review:visible").waitFor();
+ const target=failure?retry:p.locator(".ap-view-review strong").first(),after=await recheckGeometry(target);
+ console.log("APP-RECHECK",JSON.stringify({role,width,failure,before,pending,after}));
+ assert.equal(await frame.locator("input").inputValue(),"854");assert.equal(state.frames,1);assert.equal(log("view").length,1);
+ assert.equal(log("view_check").length,count+1);assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+ assert.ok(pending.focus&&pending.full&&pending.hit,JSON.stringify(pending));
+ assert.ok(after.focus&&after.full&&after.hit&&!after.disabled,JSON.stringify(after));
+});
+
+async function enlargeApp(p){
+ await p.evaluate(()=>{
+  const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/apps.css"));
+  const reviewTitle=document.querySelector(".ap-panel .ap-view-review .ap-title");
+  const titleSize=reviewTitle?parseFloat(getComputedStyle(reviewTitle).fontSize):16;
+  // The actual computed sizes are doubled, including when compact rules
+  // changed them. Future paused elements use the same native style values.
+  const selectors=[
+   [".ap-panel .ap-btn",14],[".ap-panel .ap-top h2",17],[".ap-panel .ap-view-identity .ap-title",13],
+   [".ap-panel .ap-view-identity .ap-hint",13],[".ap-panel .ap-view-review .ap-title",titleSize],
+   [".ap-panel .ap-view-review .ap-hint",13],[".ap-panel .ap-view-fields dt",13],[".ap-panel .ap-view-fields dd",15],
+   [".ap-panel .ap-view-summary .ap-title",titleSize],[".ap-panel .ap-view-summary p",15],[".ap-panel .ap-view-banner",14]
+  ];
+  const sizes=selectors.map(([selector,fallback])=>{
+   const element=document.querySelector(selector);return [selector,element?parseFloat(getComputedStyle(element).fontSize):fallback];
+  });
+  for(const [selector,size] of sizes)sheet.insertRule(selector+"{font-size:"+size*2+"px!important}",sheet.cssRules.length);
+ });
+}
+for(const [width,height] of [[320,240],[320,340],[568,300]])test("Independent interactive enlarged pause · initial launcher "+width+"×"+height,async t=>{
+ const {p,state,frame,log,start}=await interactive(t,"participant",width===568?390:width,true);
+ await start();await p.setViewportSize({width,height});await frame.locator("input").fill("854");await frame.locator("#ask").click();
+ await enlargeApp(p);const run=button(p,"Run privately"),retry=button(p,"Try again");
+ await run.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});const before=await recheckGeometry(run);
+ state.fail="shared";await p.keyboard.press("Enter");await retry.waitFor();
+ const after=await recheckGeometry(retry);console.log("APP-ENLARGED-INITIAL",JSON.stringify({width,height,before,after}));
+ if(process.env.STUDIO_TEST_SHOTS)await shot(p,"independent-enlarged-"+width+"x"+height);
+ assert.equal(await frame.locator("input").inputValue(),"854");assert.equal(log("view").length,1);assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+ assert.ok(before.focus&&before.hit&&before.full,JSON.stringify(before));
+ assert.ok(after.focus&&after.hit&&after.full,JSON.stringify(after));
+});
+
+async function pausedApp(t,role,width,height,large=false){
+ const f=await interactive(t,role,width===568?390:width,true),{p,state,frame,log,start}=f;
+ await start();await p.setViewportSize({width,height});await frame.locator("input").fill("854");await frame.locator("#ask").click();
+ if(large)await enlargeApp(p);
+ const run=button(p,"Run privately");await run.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await recheckGeometry(run);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ state.fail="shared";await p.keyboard.press("Enter");
+ const retry=button(p,"Try again"),message=p.locator(".ap-recheck [role=status]");
+ await retry.waitFor();await message.filter({hasText:"Couldn’t check access"}).waitFor();
+ return {...f,retry,message};
+}
+for(const [width,height] of [[320,240],[320,340],[568,300]])for(const failure of [true,false])test("Independent interactive enlarged access retry · "+width+"×"+height+" "+(failure?"failed":"restored"),async t=>{
+ const {p,state,frame,log,retry,message}=await pausedApp(t,"participant",width,height,true);
+ const initial=await recheckGeometry(retry);assert.ok(initial.focus&&initial.full&&initial.hit,JSON.stringify(initial));
+ // Real reverse/forward Tab reaches both footer actions even in the smallest
+ // enlarged panel, and native wheel reads all the long paused message.
+ await p.keyboard.press("Shift+Tab");const back=await recheckGeometry(button(p,"Back to Studio"));
+ assert.ok(back.focus&&back.full&&back.hit,JSON.stringify(back));
+ await p.keyboard.press("Tab");const again=await recheckGeometry(retry);assert.ok(again.focus&&again.full&&again.hit,JSON.stringify(again));
+ if(height===240){
+  await message.evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));
+  const word=last=>message.evaluate((el,last)=>{
+   const n=el.firstChild,len=n.textContent.length,range=document.createRange();range.setStart(n,last?len-7:0);range.setEnd(n,last?len:7);
+   const r=range.getBoundingClientRect(),area=el.closest(".ap-scroll").getBoundingClientRect();
+   return r.top>=area.top&&r.bottom<=area.bottom&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  },last);
+  assert.ok(await word(false),"First error word is readable");
+  const pane=p.locator(".apps-host .ap-scroll"),r=await pane.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,3000);
+  await p.waitForFunction(()=>{const el=document.querySelector(".apps-host .ap-scroll");return Math.abs(el.scrollTop-(el.scrollHeight-el.clientHeight))<=1;});
+  assert.ok(await word(true),"Last error word is readable");assert.ok(await retry.evaluate(el=>el===document.activeElement));
+ }
+ let release;state.wait="view_check";state.fail=failure?"view_check":null;state.gate=new Promise(ok=>{release=ok;});t.after(release);
+ const count=log("view_check").length,request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="view_check");
+ await p.keyboard.press("Enter");await request;await message.filter({hasText:"Checking access"}).waitFor();
+ const pending=await recheckGeometry(message);release();
+ if(failure){await message.filter({hasText:"Couldn’t check access"}).waitFor();await p.waitForFunction(()=>!Array.from(document.querySelectorAll(".ap-bar button")).find(b=>b.textContent==="Try again").disabled);}
+ else await p.locator(".ap-view-review:visible").waitFor();
+ const target=failure?retry:p.locator(".ap-view-review strong").first(),after=await recheckGeometry(target);
+ console.log("APP-ENLARGED-RETRY",JSON.stringify({width,height,failure,pending,after}));
+ assert.equal(log("view_check").length,count+1);assert.equal(await frame.locator("input").inputValue(),"854");
+ assert.equal(state.frames,1);assert.equal(log("view").length,1);assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+ const readable=m=>m.focus&&(m.full&&m.hit||m.bottom-m.top>m.areaBottom-m.areaTop&&Math.min(m.bottom,m.areaBottom)-Math.max(m.top,m.areaTop)>20&&m.visibleHit);
+ assert.ok(readable(pending),JSON.stringify(pending));
+ if(failure)assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+ else{
+  const readableTitle=await target.evaluate(el=>{
+   const range=document.createRange();range.selectNodeContents(el);const lines=[...range.getClientRects()],area=el.closest(".ap-scroll").getBoundingClientRect();
+   return lines.length>0&&lines.every(r=>r.top>=area.top&&r.bottom<=area.bottom&&r.left>=area.left&&r.right<=area.right&&
+     el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+  });
+  assert.ok(after.focus&&after.full&&readableTitle,JSON.stringify(after));
+ }
+ if(process.env.STUDIO_TEST_SHOTS)await shot(p,"independent-enlarged-retry-"+width+"x"+height+"-"+failure);
+ if(!failure){
+  await p.keyboard.press("Tab");const edit=await recheckGeometry(button(p,"Go back"));assert.ok(edit.focus&&edit.full&&edit.hit,JSON.stringify(edit));
+  await p.keyboard.press("Tab");const run=await recheckGeometry(button(p,"Run privately"));assert.ok(run.focus&&run.full&&run.hit,JSON.stringify(run));
+  await p.keyboard.press("Shift+Tab");assert.ok(await button(p,"Go back").evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await frame.getByText("Cancelled",{exact:true}).waitFor();assert.equal(await frame.locator("input").inputValue(),"854");
+  assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);
+ }
+});
+
+for(const [role,width] of [["owner",320],["participant",1180]])test("Independent interactive access retry · definite withdrawal "+role+" "+width,async t=>{
+ const {p,state,card,log,retry,message}=await pausedApp(t,role,width,340);
+ let release;state.wait="view_check";state.fail=null;state.gate=new Promise(ok=>{release=ok;});t.after(release);
+ const count=log("view_check").length,request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="view_check");
+ await retry.focus();await p.keyboard.press("Enter");await request;
+ card.can_fill=false;release();
+ await p.getByText(/Access changed/).waitFor();const back=await recheckGeometry(button(p,"Back to Studio"));
+ console.log("APP-RECHECK-WITHDRAWN",JSON.stringify({role,width,back}));
+ assert.equal(p.frames().length,1);assert.equal(await button(p,"Run privately").count(),0);
+ assert.equal(log("view_check").length,count+1);assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+ assert.ok(back.focus&&back.full&&back.hit,JSON.stringify(back));
+});
+
+for(const role of ["owner","participant"])for(const failure of [true,false])test("Independent interactive access retry guard · newer chat draft "+role+" "+failure,async t=>{
+ const {p,state,frame,log,retry,message}=await pausedApp(t,role,1320,760);
+ let release;state.wait="view_check";state.fail=failure?"view_check":null;state.gate=new Promise(ok=>{release=ok;});t.after(release);
+ const count=log("view_check").length,request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="view_check");
+ await retry.focus();await p.keyboard.press("Enter");await request;
+ assert.ok(await message.evaluate(el=>el===document.activeElement));
+ const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");await draft.fill("Keep this draft.");await draft.evaluate(el=>el.setSelectionRange(5,9));
+ release();
+ if(failure)await message.filter({hasText:"Couldn’t check access"}).waitFor();
+ else await p.locator(".ap-view-review:visible").waitFor();
+ assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.value,el.selectionStart,el.selectionEnd]),[true,"Keep this draft.",5,9]);
+ await p.keyboard.type("that");assert.equal(await draft.inputValue(),"Keep that draft.");
+ assert.equal(await frame.locator("input").inputValue(),"854");assert.equal(log("view_check").length,count+1);
+ assert.equal(state.frames,1);assert.equal(log("view").length,1);assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+});
+
+for(const failure of [true,false])test("Independent interactive access retry guard · deliberately refocused status "+failure,async t=>{
+ const {p,state,frame,log,retry,message}=await pausedApp(t,"participant",320,340);
+ let release;state.wait="view_check";state.fail=failure?"view_check":null;state.gate=new Promise(ok=>{release=ok;});t.after(release);
+ const request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="view_check");
+ await retry.focus();await p.keyboard.press("Enter");await request;assert.ok(await message.evaluate(el=>el===document.activeElement));
+ await button(p,"Back to Studio").focus();await message.focus();assert.ok(await message.evaluate(el=>el===document.activeElement));
+ release();
+ if(failure){await message.filter({hasText:"Couldn’t check access"}).waitFor();assert.ok(await message.evaluate(el=>el===document.activeElement));}
+ else{
+  await p.locator(".ap-view-review:visible").waitFor();
+  const title=await recheckGeometry(p.locator(".ap-view-review strong").first());
+  console.log("APP-RECHECK-REFOCUS",JSON.stringify(title));assert.ok(title.focus&&title.full&&title.hit,JSON.stringify(title));
+ }
+ assert.equal(await frame.locator("input").inputValue(),"854");assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+});
+for(const role of ["owner","participant"])test("Independent interactive access retry guard · close while pending "+role,async t=>{
+ const {p,state,log,retry,message}=await pausedApp(t,role,1320,760);
+ let release;state.wait="view_check";state.fail=null;state.gate=new Promise(ok=>{release=ok;});t.after(release);
+ const request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="view_check");
+ await retry.focus();await p.keyboard.press("Enter");await request;assert.ok(await message.evaluate(el=>el===document.activeElement));
+ const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");await draft.fill("Draft remains.");
+ await button(p,"Close Apps").click();await p.locator(".apps-host").waitFor({state:"hidden"});release();
+ assert.equal(await draft.inputValue(),"Draft remains.");assert.equal(await p.locator(".apps-host:visible").count(),0);
+ assert.equal(p.frames().length,1);assert.equal(log("view").length,1);assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+});
+
+for(const role of ["owner","participant"])test("Independent interactive access retry guard · passive frame retains input "+role,async t=>{
+ const {p,state,frame,log,start,room,poll}=await interactive(t,role,1320,true);
+ await start();await frame.locator("input").fill("958");await frame.locator("input").focus();
+ state.fail="view_check";room.app_revision++;await poll();
+ const retry=button(p,"Try again"),message=p.locator(".ap-recheck [role=status]");await retry.waitFor();
+ const before=await recheckGeometry(retry);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ let release;state.wait="view_check";state.fail=null;state.gate=new Promise(ok=>{release=ok;});t.after(release);
+ const request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="view_check");
+ await p.keyboard.press("Enter");await request;assert.ok(await message.evaluate(el=>el===document.activeElement));
+ release();await frame.locator("input").waitFor();await p.locator(".ap-view-frame:visible").waitFor();
+ assert.equal(await frame.locator("input").inputValue(),"958");
+ assert.ok(await p.locator(".ap-view-frame").evaluate(el=>el===document.activeElement));
+ assert.equal(state.frames,1);assert.equal(log("view").length,1);assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+});
+
+for(const role of ["owner","participant"])test("Independent interactive access retry guard · withdrawn with newer chat edit "+role,async t=>{
+ const {p,state,card,log,retry,message}=await pausedApp(t,role,1320,760);
+ let release;state.wait="view_check";state.fail=null;state.gate=new Promise(ok=>{release=ok;});t.after(release);
+ const request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="view_check");
+ await retry.focus();await p.keyboard.press("Enter");await request;
+ assert.ok(await message.evaluate(el=>el===document.activeElement));
+ const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");await draft.fill("Keep this draft.");await draft.evaluate(el=>el.setSelectionRange(5,9));
+ card.can_fill=false;release();await p.getByText(/Access changed/).waitFor();
+ assert.equal(p.frames().length,1);assert.equal(await button(p,"Run privately").count(),0);
+ assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.value,el.selectionStart,el.selectionEnd]),[true,"Keep this draft.",5,9]);
+ await p.keyboard.type("that");assert.equal(await draft.inputValue(),"Keep that draft.");
+ assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+});
+
+test("Independent interactive access retry guard · enlarged pending deliberate pane and footer scroll",async t=>{
+ const {p,state,frame,log,retry,message}=await pausedApp(t,"participant",320,240,true);
+ let release;state.wait="view_check";state.fail="view_check";state.gate=new Promise(ok=>{release=ok;});t.after(release);
+ const request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="view_check");
+ await p.keyboard.press("Enter");await request;const pending=await recheckGeometry(message);
+ assert.ok(pending.focus&&pending.full&&pending.hit,JSON.stringify(pending));
+ for(const selector of [".ap-scroll",".ap-bar"]){
+  const box=p.locator(".apps-host "+selector),r=await box.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-4000);
+  await p.waitForFunction(selector=>document.querySelector(".apps-host "+selector).scrollTop===0,selector);
+ }
+ const reading=await recheckGeometry(message);assert.ok(reading.focus&&reading.appScroll===0&&reading.barScroll===0,JSON.stringify(reading));
+ assert.ok(reading.appScroll!==pending.appScroll||reading.barScroll!==pending.barScroll);
+ release();await message.filter({hasText:"Couldn’t check access"}).waitFor();await p.waitForFunction(()=>!Array.from(document.querySelectorAll(".ap-bar button")).find(b=>b.textContent==="Try again").disabled);
+ const after=await recheckGeometry(retry);assert.ok(after.focus&&!after.full&&after.appScroll===0&&after.barScroll===0,JSON.stringify(after));
+ assert.equal(await frame.locator("input").inputValue(),"854");assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+});
+
+test("Independent interactive access retry guard · enlarged initial pending access respects deliberate footer reading",async t=>{
+ const {p,state,frame,log,start}=await interactive(t,"participant",320,true);
+ await start();await p.setViewportSize({width:320,height:240});await frame.locator("input").fill("854");await frame.locator("#ask").click();await enlargeApp(p);
+ const run=button(p,"Run privately"),banner=p.locator(".ap-view-banner"),retry=button(p,"Try again");
+ await run.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await recheckGeometry(run);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ let release;state.wait=state.fail="shared";state.gate=new Promise(ok=>{release=ok;});t.after(release);
+ const request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="shared");
+ await p.keyboard.press("Enter");await request;const pending=await recheckGeometry(banner);
+ assert.ok(pending.focus&&pending.full&&pending.hit,JSON.stringify(pending));
+ const box=p.locator(".apps-host .ap-bar"),r=await box.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-4000);
+ await p.waitForFunction(()=>document.querySelector(".apps-host .ap-bar").scrollTop===0);
+ const reading=await recheckGeometry(banner);assert.ok(reading.focus&&!reading.full&&reading.barScroll===0,JSON.stringify(reading));
+ release();await retry.waitFor();const after=await recheckGeometry(retry);assert.ok(after.focus&&!after.full&&after.barScroll===0,JSON.stringify(after));
+ assert.equal(await frame.locator("input").inputValue(),"854");assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+});
+
+for(const failure of [true,false])test("Independent interactive access retry guard · slow enlarged access feedback "+failure,async t=>{
+ const {p,state,frame,log,retry,message}=await pausedApp(t,"participant",320,240,true);
+ let release;state.wait="view_check";state.fail=failure?"view_check":null;state.gate=new Promise(ok=>{release=ok;});t.after(release);
+ const request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="view_check");
+ await p.keyboard.press("Enter");await request;assert.ok(await message.evaluate(el=>el===document.activeElement));
+ await p.clock.fastForward(2100);await message.filter({hasText:"Still checking access. Nothing will be sent."}).waitFor();
+ const slow=await recheckGeometry(message);assert.ok(slow.focus&&slow.visibleHit,JSON.stringify(slow));
+ release();
+ if(failure){
+  await message.filter({hasText:"Couldn’t check access"}).waitFor();await p.waitForFunction(()=>!Array.from(document.querySelectorAll(".ap-bar button")).find(b=>b.textContent==="Try again").disabled);
+  const after=await recheckGeometry(retry);assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+ }else{
+  const title=p.locator(".ap-view-review strong").first();await title.waitFor();
+  const after=await recheckGeometry(title);assert.ok(after.focus&&after.full,JSON.stringify(after));
+ }
+ assert.equal(await frame.locator("input").inputValue(),"854");assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+});
+for(const role of ["owner","participant"])for(const width of [320,1180])for(const target of ["second action","editor field","same exact action","changed stamp","newer chat focus","deliberate reader scroll"])test("Independent interactive expiry preserves current card reading focus "+role+" "+width+" "+target,async t=>{
+ const {p,card,row,log,poll,room}=await mount(t,role,width);
+ const action=(id,label)=>({id,label,inputSchema:{type:"object",additionalProperties:false,properties:{note:{type:"string",title:"Your note"}},required:["note"]}});
+ Object.assign(card,{app:"",mode:"interactive",revision:"fixed",name:"Review decision",summary:"Read the current options.",data:{status:"ready"},receiver:"eng",sent:false,
+   actions:[action("suggest","Suggest a check"),action("revise","Request a revision")],can_respond:true,stamp:"interactive-s1"});room.app_revision++;await poll();
+ const second=button(row,"Request a revision");await second.waitFor();
+ await button(row,"Suggest a check").focus();await p.keyboard.press("Tab");
+ assert.ok(await second.evaluate(el=>el===document.activeElement));
+ if(target==="editor field"){await p.keyboard.press("Enter");await row.getByLabel("Your note",{exact:true}).fill("An unsent suggestion");}
+ const prior=target==="editor field"?row.getByLabel("Your note",{exact:true}):second;
+ assert.ok(await prior.evaluate(el=>el===document.activeElement));
+ const geometry=el=>{const r=el.getBoundingClientRect(),pane=el.closest("#messages,.ph-feed"),b=pane?.getBoundingClientRect(),top=Math.max(0,b?.top??0),bottom=Math.min(innerHeight,b?.bottom??innerHeight);return {focus:document.activeElement===el,full:r.top>=top-.5&&r.bottom<=bottom+.5,hit:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),scroll:pane?.scrollTop};};
+ const feed=p.locator(role==="owner"?"#messages":".ph-main .ph-feed"),draft=p.locator(role==="owner"?"#draft":".ph-main .ph-compose textarea");
+ let deliberately;
+ if(target==="newer chat focus"){await draft.fill("A newer private chat draft");await draft.focus();}
+ if(target==="deliberate reader scroll"){
+   const box=await feed.boundingBox(),priorY=await feed.evaluate(el=>el.scrollTop);
+   await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,-3000);
+   await p.waitForFunction(({selector,y})=>document.querySelector(selector).scrollTop<y-100,{selector:role==="owner"?"#messages":".ph-main .ph-feed",y:priorY});
+   deliberately=await prior.evaluate(geometry);assert.ok(deliberately.focus&&!deliberately.full,JSON.stringify(deliberately));
+ }
+ const before=await prior.evaluate(geometry);
+ // Real projections keep the original event/checksum; expiry retires actions,
+ // a different audience changes the authorization stamp, and another signed
+ // response can set sent while the same exact action stays available.
+ if(target==="same exact action")card.sent=true;
+ else if(target==="changed stamp")card.stamp="interactive-s2";
+ else {card.can_respond=false;card.actions=[];}
+ room.app_revision++;await poll();
+ if(target==="same exact action")await row.getByText("You already sent a response.", {exact:true}).waitFor();
+ else if(target==="changed stamp")await p.waitForFunction(()=>document.querySelector('[data-message="39"] .apps-inline').dataset.appStamp==="interactive-s2");
+ else {await row.getByText("Read-only",{exact:true}).waitFor();assert.equal(await second.count(),0);assert.equal(await row.getByLabel("Your note",{exact:true}).count(),0);}
+ if(target==="newer chat focus")assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.value]),[true,"A newer private chat draft"]);
+ else {
+   const current=target==="same exact action"?second:button(row,"Open"),after=await current.evaluate(geometry);
+   assert.ok(after.focus,JSON.stringify({before,after}));
+   if(deliberately)assert.ok(Math.abs(after.scroll-deliberately.scroll)<=2&&!after.full,JSON.stringify({deliberately,after}));
+   else if(before.full)assert.ok(after.full&&after.hit,JSON.stringify({before,after}));
+ }
+ assert.equal(log("respond").length,0);assert.equal(log("call").length,0);
+});

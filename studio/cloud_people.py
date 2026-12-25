@@ -78,12 +78,8 @@ def route(service, user, op, data, member, *, current=None):
         now = int(time.time())
         authorize(now)
         if op == "channel-list" and not member and not (set(data) - {"before"}):
-            result = org_people_view.overview(db, now, who, before=data.get("before"))
-            if (apps := getattr(service, "apps", None)) and (getattr(apps, "path", True) or org_interactive.available(db)):
-                from . import org_app_chat
-                directory = apps.read()
-                for channel in result["channels"]:
-                    channel["app_revision"] = org_app_chat.stamp(db, now, directory, who, channel["id"])
+            result = org_people_view.overview(db, now, who, before=data.get("before"),
+                                              apps=getattr(service, "apps", None))
         elif op == "channel-post" and not member:
             result = org_people_chat.post(db, now, who, data)
             # Recheck before the writer commits, not after a successful post.

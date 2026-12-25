@@ -4,6 +4,7 @@ The caller authenticates the actor and owns the workspace transaction. A card
 points to a published receipt or a blank form, never a copy of private inputs.
 """
 import re
+from heapq import merge
 
 from . import org_agent_history, org_arrival_mail, org_channel_media, org_chat, org_discussions
 from . import org_founder, org_groups, org_peer_access, org_people, org_people_chat, org_people_view
@@ -432,8 +433,10 @@ class _View:
         return self.exact(event)
 
 
-def _rows(db, condition, args, order=""):
-    if org_peer_access.installed(db, "org_app_cards"):
+def _rows(db, condition, args, order="", *, installed=None):
+    if installed is None:
+        installed = org_peer_access.installed(db, "org_app_cards")
+    if installed:
         # A moved/removed post or an edited reply is no longer the share authorized here.
         yield from db.execute(f"""SELECT c.* FROM org_app_cards c
             CROSS JOIN org_chat_log l ON l.event_id=c.event AND NOT l.inferred
@@ -452,9 +455,18 @@ def _page(view, data):
     if updates:
         after = store.integer(data.get("after", 0), 0, _MAX, "update position")
         apps = view.hub.subscriptions(db, view.now, view.actor)
-        floor = max(after, min(apps.values(), default=0))
-        rows = _rows(db, "c.app IN (SELECT value FROM json_each(?)) AND c.seq>?",
-                     (store.compact(sorted(apps)), floor), "ORDER BY c.seq") if apps else ()
+        # Equal effective floors share the same indexed range and ordered
+        # cursor. Different floors must not backfill unrelated old cards.
+        floors = {max(after, value) for value in apps.values()}
+        if len(floors) == 1:
+            rows = _rows(db, "c.app IN (SELECT value FROM json_each(?)) AND c.seq>?",
+                         (store.compact(sorted(apps)), floors.pop()), "ORDER BY c.seq")
+        else:
+            live = db.execute("""SELECT key,max(?,value) FROM json_each(?) f WHERE EXISTS(
+                SELECT 1 FROM org_app_cards c WHERE c.app=f.key AND c.seq>max(?,f.value)) ORDER BY key""",
+                (after,store.compact(apps),after)) if apps and org_peer_access.installed(db,"org_app_cards") else ()
+            rows = merge(*(_rows(db,"c.app=? AND c.seq>?",(app,floor),"ORDER BY c.seq")
+                           for app,floor in live),key=lambda row:row["seq"])
         terms = []
     else:
         thread, root = _address(data["destination"])
@@ -587,11 +599,26 @@ def stamp(db, now, hub, actor, room_id):
     view = _View(db, now, hub, actor)
     policy = hub.policy(db, now, actor)
     if room_id is None and actor == "owner":
-        condition, args = "1", ()
+        rows = _rows(db, "1", (), "ORDER BY c.seq DESC")
     else:
         store.integer(room_id, 1, _MAX, "group")
-        condition, args = "c.thread=? AND c.event>?", (f"group:{room_id}", _stay(db, actor, room_id))
-    for row in _rows(db, condition, args, "ORDER BY c.seq DESC"):
-        if view.card(row):
-            return digest([policy, row["seq"]])
-    return digest([policy, 0])
+        rows = _channel_rows(db, room_id, _stay(db, actor, room_id))
+    return _stamp(view, policy, rows)
+
+
+def _channel_rows(db, room, after, *, installed=None):
+    return _rows(db, "c.thread=? AND c.event>?", (f"group:{room}", after),
+                 "ORDER BY c.seq DESC", installed=installed)
+
+
+def _stamp(view, policy, rows):
+    return digest([policy, next((row["seq"] for row in rows if view.card(row)), 0)])
+
+
+def channel_stamps(db, now, hub, actor, grants):
+    """Reuse the actor's channel grants from this overview's read transaction."""
+    view = _View(db, now, hub, actor)
+    policy = hub.policy(db, now, actor)
+    installed = org_peer_access.installed(db, "org_app_cards")
+    return {g["id"]: _stamp(view, policy, _channel_rows(
+                db, g["id"], g["joined_after"], installed=installed)) for g in grants}

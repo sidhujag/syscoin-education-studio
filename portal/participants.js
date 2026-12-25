@@ -39,7 +39,7 @@ function time(seconds){
   return el;
 }
 function warning(event){event.preventDefault();event.returnValue="";}
-const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric"});
+const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric"});
 const visual=/^(?:image\/(?:jpeg|gif|png|webp)|video\/(?:mp4|quicktime|webm))$/;
 function previews(post){
   if(post?.member_id!=="owner"||!Array.isArray(post.previews)||post.previews.length>4)return [];
@@ -651,8 +651,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       let day;
       for(const post of items){
         if(post.id===page.root?.id)continue;
-        const date=dayLabel.format(post.created_at*1000);
-        if(day!==date)keep("day:"+post.id,day=date,()=>node("div","ph-day",date));
+        const instant=new Date(post.created_at*1000),localDay=instant.toDateString();
+        if(day!==localDay){
+          day=localDay;const date=dayLabel.format(instant);
+          keep("day:"+post.id,date,()=>node("div","ph-day",date));
+        }
         display(post);
       }
       if(!items.length&&!thread)rows.push(node("p","ph-empty","No messages yet. Start the conversation."));

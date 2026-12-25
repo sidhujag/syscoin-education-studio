@@ -995,6 +995,23 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 at = now + (time.monotonic_ns() - start + 999_999_999) // 1_000_000_000
                 ticket.cooldown(tx, at + seconds)
 
+        def before_post():
+            # A committed reservation is not proof that request bytes left the worker.
+            # Reuse the original current-source/grant check after DNS/TLS, and
+            # never send on a receipt already settled while connecting.
+            try:
+                with _write(store) as tx:
+                    pending=tx.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
+                        AND usage_ref=? AND state='unknown' AND ended IS NULL AND reconciled IS NULL""",
+                        (actor,request_id,ref)).fetchone()
+                    current=pending and authorized(tx)
+                    if accounts:
+                        current=current and ticket.person==pools._person(tx,actor)
+            except Exception:
+                current=False
+            if not current:
+                raise pools.Refused("Authorization changed before dispatch.")
+
         def complete(credential):
             from . import agent_activity
             with agent_activity.working(actor):
@@ -1004,7 +1021,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                                        **({"grammar": grammar} if grammar else {}),
                                        **({"previews": previews} if previews else {}),
                                        **({"public_visuals": public_visuals} if public_visuals else {}),
-                                       **({"accounts": True, "on_throttle": throttle} if accounts else {}))
+                                       **({"accounts": True, "on_throttle": throttle} if accounts else {}),
+                                       **({"before_post": before_post} if target not in models.LOCAL else {}))
 
         try:
             answer, counts = complete(key)

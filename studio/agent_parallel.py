@@ -13,6 +13,7 @@ class Answer:
     def current(self, db, row):
         # Discovery excludes any pending request. Only rechecking an existing
         # selection inside its lease can reuse that request's exact route.
+        # The final connected check also applies to its one admitted alternate.
         choice = _offer(db, self.agent, row, recheck=True)
         return choice is not None and choice[0] == self
 
@@ -35,7 +36,7 @@ def _offer(db, agent, row, *, recheck=False):
     key = agent_local._step(agent.identity, row).key
     prior = agent_inference.receipt(db, agent.actor, key)
     if prior and not (recheck and row["lease"] and row["deadline"] > now
-                      and prior["state"] == "unknown" and prior["dispatches"] == 1):
+                      and prior["state"] == "unknown" and prior["dispatches"] in (1,2)):
         return None
     prompt = agent_local._prompt(db, row)
     external = bool(db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone())

@@ -97,7 +97,7 @@ def _issue(reason, counts=None):
 
 
 def generated(*, provider, name, key, port, instructions, prompt, effort, limit, timeout, schema=None, grammar=None,
-              accounts=False, on_throttle=None):
+              accounts=False, on_throttle=None, before_post=None):
     """One Messages or llama.cpp request. Both accept the same portable JSON contract."""
     from . import client_provider as errors
     # Studio's full work schema can exceed a provider's compiled grammar limits.
@@ -150,6 +150,8 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
         # Keep errors from request() or the response conservatively unknown.
         from .agent_model_pool import connect
         connect(client)
+        if before_post is not None:
+            before_post()
         client.request("POST", path, body=raw, headers=headers)
         with client.getresponse() as response:
             status = response.status
@@ -238,7 +240,7 @@ def visual_signature(visuals):
 
 
 def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions="", schema=None, grammar=None,
-             accounts=False, on_throttle=None, previews=(), public_visuals=(), defer_next=False):
+             accounts=False, on_throttle=None, previews=(), public_visuals=(), defer_next=False, before_post=None):
     if previews:
         if not route.startswith("openai:"):
             raise model.StepError("Choose a provider that supports previews.", unspent=True)
@@ -275,9 +277,10 @@ def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions=
             validation = dict(type="object", properties={}, required=[])
         result, counts = Provider(lambda: key)._send(payload, raw, validation, limit, 90, lambda: True,
                                                     plain=schema is None, accounts=accounts,
-                                                    on_throttle=on_throttle)
+                                                    on_throttle=on_throttle, before_post=before_post)
         return (_json(result) if schema else result), counts
     text, counts = generated(provider=provider, name=name, key=key, port=port,
                              instructions=instructions, prompt=prompt, effort=effort, limit=limit,
-                             timeout=90, schema=schema, grammar=grammar, accounts=accounts, on_throttle=on_throttle)
+                             timeout=90, schema=schema, grammar=grammar, accounts=accounts, on_throttle=on_throttle,
+                             before_post=before_post)
     return text, model._usage(counts)

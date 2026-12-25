@@ -1,6 +1,7 @@
 """Signed private owner lookups on an independent team, with no model or network."""
 from tests import historical_session_fixture as historical_sessions
-from unittest import TestCase
+import os
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -336,6 +337,90 @@ class Context(TestCase):
             history = org_chat.history(db, self.p.now, "dm:coordinator", owner=True)
             self.assertEqual(sum(bool(m.get("held")) for m in history["items"]), 2)
             self.assertNotIn(ANSWER, str(history))
+
+    def test_current_project_sources_ignore_historical_body_pins(self):
+        self._current_project_sources()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_current_project_sources_ignore_historical_body_pins_postgres(self):
+        self.p._large_chart_backend()
+        self._current_project_sources()
+
+    def _current_project_sources(self):
+        from contextlib import contextmanager
+        from studio import cloud_briefing, org_project_sources as sources
+        p=self.p;manager=self.ada.sync()['actor'];actor=self.b
+        with p.db() as db:
+            def source(label):
+                job,_=self.evidence(db)
+                note=store.remember(db,p.now,'owner','personal',store.member(db,actor),'core',
+                    'Finding '+label,'Checked synthetic source '+label,'Reviewed '+label)
+                db.execute('UPDATE org_sessions SET note=?,nonce=? WHERE id=?',(note,'history-'+label,job))
+                return job,note
+            title_job,title_note=source('original')
+            old_job,old_note=source('intermediate')
+            blocker_job,blocker_note=source('blocker')
+            latest_job,latest_note=source('latest')
+            project=org_projects.apply(db,store.member(db,manager),p.now,dict(action='create',id=0,title='Build revision',
+                body='Creation details.',status='active',lead_id=actor))
+            def pin(db,part,job):
+                entry=db.execute('SELECT last_update FROM org_projects WHERE id=?',(project,)).fetchone()[0]
+                sources._pin(db,entry,part,{job});return entry
+            def update(db,who,body,status,job):
+                org_projects.apply(db,store.member(db,who),p.now,dict(action='update',id=project,title='',body=body,status=status,lead_id=''))
+                return pin(db,'body',job)
+            pin(db,'title',title_job);pin(db,'body',title_job)
+            old=update(db,actor,'Intermediate historical progress.','',old_job)
+            update(db,manager,'Needs a second runner.','blocked',blocker_job)
+            update(db,actor,'Current independent progress.','',latest_job)
+        key='project:'+str(project)
+        def measured(read):
+            work=[];database=store.database
+            @contextmanager
+            def count(path,write=False):
+                with database(path,write=write) as db:
+                    db.set_progress_handler(lambda:work.append(1) or 0,100)
+                    try:yield db
+                    finally:db.set_progress_handler(None,0)
+            with patch.object(store,'database',count):page=read()
+            return page,len(work)
+        def direct():
+            with store.database(p.path) as db:
+                row=dict(db.execute("""SELECT p.id,p.title,p.body,p.blocker,u.body latest,u.body last_update,p.body goal
+                  FROM org_projects p JOIN org_project_updates u ON u.id=p.last_update WHERE p.id=?""",(project,)).fetchone())
+                watch=set();items=sources.visible(db,[row],watch);return items,watch
+        def owner():return cloud_briefing.details(p.service.swarm,key,p.now)
+        def signed():return self.bob.worklog(item=key)
+        small=direct();self.assertEqual(small[0][0]['blocker'],'Needs a second runner.')
+        self.assertEqual(signed()['summary'],'Creation details.')
+        with p.db() as db:
+            sample=dict(db.execute('SELECT * FROM org_project_updates WHERE id=?',(old,)).fetchone())
+            base=db.execute('SELECT max(id) FROM org_project_updates').fetchone()[0]
+            db.executemany('INSERT INTO org_project_updates('+','.join(sample)+') VALUES('+','.join(':'+k for k in sample)+')',
+                (dict(sample,id=base+i+1) for i in range(12000)))
+            db.executemany("INSERT INTO org_project_sources(entry,part,job,source) VALUES(?,'body',?,?)",((base+i+1,old_job,old_note) for i in range(12000)))
+            db.execute('UPDATE org_projects SET update_count=update_count+12000 WHERE id=?',(project,))
+            update(db,manager,'Needs a second runner.','blocked',blocker_job)
+            update(db,actor,'Current independent progress.','',latest_job)
+        (items,watch),source_work=measured(direct);current,owner_work=measured(owner);packet,signed_work=measured(signed)
+        self.assertEqual(items,small[0]);self.assertNotIn(old_job,{r[2] for r in watch})
+        self.assertEqual(current['latest'],'Current independent progress.');self.assertEqual(packet['summary'],'Creation details.')
+        self.assertLess(source_work,5000);self.assertLess(owner_work,8000);self.assertLess(signed_work,18000)
+        self.assertRaises(ValueError,self.dan.worklog,item=key)
+        with p.db() as db:
+            self.assertTrue(org_knowledge.withdraw(db,old_note,now=p.now+1));self.assertTrue(sources.current(db,watch))
+        p.now+=2
+        self.assertEqual(direct(),(items,watch));self.assertEqual(owner(),current)
+        self.assertFalse(any(e['body']=='Intermediate historical progress.' for e in signed()['events']))
+        source=self.ask(self.bob,'What is the current build plan?');_,pending=self.read(self.bob,source,dict(action='worklog',item=key))
+        with p.db() as db:
+            self.assertTrue(org_knowledge.withdraw(db,blocker_note,now=p.now+1));self.assertFalse(sources.current(db,watch))
+        p.now+=2;self.assertEqual(owner()['held_fields'],['blocker'])
+        with p.db() as db:self.assertTrue(org_knowledge.withdraw(db,title_note,now=p.now+1))
+        p.now+=2
+        after=owner();self.assertEqual((after['title'],after['body'],after['blocker'],after['latest']),('Project #'+str(project),'','','Current independent progress.'))
+        self.assertEqual(signed()['summary'],'');self.assertRaises(ValueError,self.call,self.bob,'deliver',pending)
+        fresh,reply=self.read(self.bob,source,dict(action='worklog',item=key));self.assertEqual(fresh['summary'],'');self.call(self.bob,'deliver',reply)
 
     def test_project_body_withdrawal_holds_details_but_not_a_titles_only_reply(self):
         lead = self.ada.sync()["actor"]

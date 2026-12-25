@@ -47,7 +47,8 @@ def _seat(db, row, route, mode=""):
         path = org_roster._lineage(db, actor)
     except ValueError:
         return ""
-    changes = dict(db.execute("SELECT actor,revision FROM org_peer_positions"))
+    changes = dict(db.execute("""SELECT actor,revision FROM org_peer_positions
+        WHERE actor IN (SELECT value FROM json_each(?))""", (store.compact([p["id"] for p in path]),)))
     chain = [(p["id"], p["rank"], p["role"], p["sector"], p["created_at"], changes.get(p["id"], 0))
              for p in path]
     fields = [row["batch"], row["reference"], row["identity"], row["public_key"], chain]

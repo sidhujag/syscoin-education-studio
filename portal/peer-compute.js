@@ -33,9 +33,16 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
   const summary=node("summary","","Independent CPU jobs");
   box.append(summary,description,form,list,detail);
   const actions=new WeakMap();
-  const actionKey=(kind,item)=>JSON.stringify(kind==="inspect"?
-    [kind,item.id,item.grant_id,item.actor,item.program_sha256,item.state]:
-    [kind,item.id,item.actor,item.slot,item.revision,item.state]);
+  function actionKey(kind,item){
+    const permission=kind==="inspect"?data?.grants.find(g=>g.id===item.grant_id):item;
+    const actor=data?.actors.find(a=>a.actor===item.actor);
+    const server=data?.hosts.find(h=>h.slot===permission?.slot);
+    // Bind focus to this exact action and its own authority, not unrelated
+    // grant/host updates. Inspection data still uses the full scope below.
+    return JSON.stringify([batch,kind,item.id,item.actor,actor?.scope,permission?.id??item.grant_id,
+      permission?.actor,permission?.slot,permission?.revision,permission?.state,permission?.expires,
+      permission?.limit,server?.revision,item.program_sha256,item.state]);
+  }
   const findAction=key=>[...list.querySelectorAll("button")].find(b=>actions.get(b)===key);
   // A pointer or keyboard operation may disable the actual focused control.
   // Never move someone's newer focus or replay a private receipt read.
@@ -63,13 +70,17 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
     const prior=document.activeElement,key=actions.get(prior);
     const field=form.contains(prior)&&prior.matches("input,select,button");
     if(!key&&!field)return ()=>{};
-    const bounds=prior.getBoundingClientRect(),at=field?selectedField(prior):scope(),y=scrollY,stayed=followFocus(prior);
+    const bounds=prior.getBoundingClientRect(),at=field&&selectedField(prior),y=scrollY,stayed=followFocus(prior);
     return current=>{
-      if(!stayed()||!current||!canView()||!owns(prior))return;
+      if(!stayed()||!current||!owns(prior))return;
+      const reveal=inView(bounds)&&Math.abs(scrollY-y)<2;
+      // Freshness may expire while the control is disabled. Hand off only
+      // to safe visible navigation, never an action that lost authority.
+      if(!canView()){fallback($("hosting-confirm").querySelector("a"),reveal);return;}
       // A server replacement can keep the selector node but invalidate the
       // actual reviewed actor/host selection. Don't follow that stale field.
-      const target=field?(at===selectedField(prior)?prior:null):at===scope()?findAction(key):null;
-      fallback(target,inView(bounds)&&Math.abs(scrollY-y)<2);
+      const target=field?(at===selectedField(prior)?prior:null):findAction(key);
+      fallback(target,reveal);
     };
   }
   let data,batch,serial=0,expiry,shown;
@@ -112,21 +123,24 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
   };
   async function inspect(job){
     clear();
-    const key=serial,at=scope(),prior=document.activeElement,stayed=followFocus(prior);
+    const key=serial,at=scope(),action=actionKey("inspect",job),prior=document.activeElement,y=scrollY,stayed=followFocus(prior);
     let item,follow;
     try{item=await send({action:"compute_inspect",id:job.id});}
     finally{follow=stayed()&&owns(prior);}
+    // Even an owned explicit inspection must not undo newer scrolling
+    // while its private read was pending.
+    const reveal=Math.abs(scrollY-y)<2;
     if(key!==serial||!allowed()||!item){
-      if(follow)fallback(box.isConnected?findAction(actionKey("inspect",job)):$("hosting-refresh"));
+      if(follow)fallback(box.isConnected?findAction(action):$("hosting-refresh"),reveal);
       return;
     }
     if(at!==scope()||item.id!==job.id||item.actor!==job.actor||item.grant_id!==job.grant_id||
        item.program_sha256!==job.program_sha256||!item.request?.signature||!item.proof?.signature){
       detail.textContent="The job or its scope changed. Review the updated list.";
-      if(follow)focusTarget(detail);
+      if(follow)focusTarget(detail,reveal);
       return;
     }
-    shown={scope:at,id:item.id,job:JSON.stringify(job),action:actionKey("inspect",job)};
+    shown={scope:at,id:item.id,job:JSON.stringify(job),action};
     const close=node("button","","Hide details"),facts=node("dl","learn-facts");
     const {cores,cpu_seconds,memory_mib}=item.proof;
     close.onclick=()=>clear(true,true);
@@ -146,7 +160,7 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
     }
     detail.append(close);
     expiry=setTimeout(clear,Math.max(0,freshUntil()-Date.now()));
-    if(follow)focusTarget(detail);
+    if(follow)focusTarget(detail,reveal);
   }
   function draw(team){
     if(!shown&&detail.hasChildNodes())clear();

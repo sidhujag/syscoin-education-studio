@@ -9502,6 +9502,113 @@ for(const width of [320,1180]){
   });
 }
 
+
+for(const width of [320,1180]){
+  test("Independent CPU pressure · late explicit inspection respects deliberate scroll "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts,reads}=f;
+    await p.setViewportSize({width,height:340});
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();
+    f.submit=()=>{started.resolve();return pending.promise;};
+    const inspect=box.getByText("Inspect #41",{exact:true});
+    await inspect.focus();await p.keyboard.press("Enter");await started.promise;
+    const before=await p.evaluate(()=>{const previous=scrollY;window.scrollTo(0,0);return {previous,y:scrollY};});
+    assert.ok(before.previous>before.y+10,JSON.stringify(before));
+    const count=reads.filter(r=>r==="assembly").length;
+    pending.resolve({...team,inspection});await p.locator("#peer-inspection").getByText("Signed request").waitFor();
+    await p.waitForSelector("#hosting-refresh:enabled");
+    const after=await p.evaluate(()=>({y:scrollY,focus:document.activeElement.id||document.activeElement.tagName}));
+    assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);assert.equal(reads.filter(r=>r==="assembly").length,count);
+    assert.ok(Math.abs(after.y-before.y)<4,JSON.stringify({before,after}));
+  });
+  test("Independent CPU pressure · unchanged open signed receipt preserves disclosure and focus "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts,reads}=f;
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+    f.submit=()=>({...team,inspection});
+    const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();await p.keyboard.press("Enter");
+    const detail=p.locator("#peer-inspection"),request=detail.getByText("Signed request");
+    await request.waitFor();await request.click();await request.focus();
+    const original=await request.elementHandle();
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+    const count=reads.filter(r=>r==="assembly").length;
+    const tick=p.clock.fastForward(16100);await started.promise;
+    team.email.invites[0].delivery="sent";pending.resolve(team);await tick;await p.waitForSelector("#hosting-refresh:enabled");
+    assert.ok(await original.evaluate(el=>el===document.activeElement&&el.isConnected&&el.parentNode.open));
+    assert.match(await detail.textContent(),/worker-signature/);assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);
+    assert.equal(reads.filter(r=>r==="assembly").length,count+1);
+  });
+  test("Independent CPU pressure · changed open signed receipt clears and respects offscreen focus "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,job,posts,reads}=f;
+    await p.setViewportSize({width,height:340});
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+    f.submit=()=>({...team,inspection});
+    await box.getByText("Inspect #41",{exact:true}).click();
+    const detail=p.locator("#peer-inspection"),hide=detail.getByRole("button",{name:"Hide details"});
+    await hide.waitFor();await hide.focus();const before=await hide.evaluate(el=>{window.scrollTo(0,0);const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,height:innerHeight,focus:el===document.activeElement};});
+    assert.ok(before.focus&&before.top>before.height,JSON.stringify(before));
+    const count=reads.filter(r=>r==="assembly").length;const pending=Promise.withResolvers(),started=Promise.withResolvers();
+    f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+    const tick=p.clock.fastForward(16100);await started.promise;job.program_sha256="d".repeat(64);team.email.invites[0].delivery="sent";
+    pending.resolve(team);await tick;await p.waitForSelector("#hosting-refresh:enabled");
+    assert.equal(await detail.textContent(),"");assert.ok(await box.locator(":scope > summary").evaluate(el=>el===document.activeElement));
+    assert.ok(Math.abs(await p.evaluate(()=>scrollY)-before.y)<4);assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);assert.equal(reads.filter(r=>r==="assembly").length,count+1);
+  });
+  test("Independent CPU pressure · another grant's revocation preserves unaffected Inspect identity "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,compute,grant,job,posts,reads}=f;
+    const other={actor:"external-two",name:"Oren",scope:"d".repeat(64)};
+    const otherGrant={...grant,...other,id:25,used:0,completed:0};
+    compute.actors.push(other);compute.grants.push(otherGrant);
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+    const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();
+    const original=await inspect.evaluate(el=>({text:el.textContent,previous:el===document.activeElement}));
+    assert.ok(original.previous);const count=reads.filter(r=>r==="assembly").length;
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+    const tick=p.clock.fastForward(16100);await started.promise;otherGrant.state="revoked";otherGrant.reason="Revoked by manager";team.email.invites[0].delivery="sent";
+    pending.resolve(team);await tick;await p.waitForSelector("#hosting-refresh:enabled");
+    assert.ok(await inspect.isEnabled());assert.deepEqual(posts,[]);assert.equal(reads.filter(r=>r==="assembly").length,count+1);
+    assert.ok(await inspect.evaluate(el=>el===document.activeElement),await p.evaluate(()=>({focus:document.activeElement.textContent?.slice(0,80),tag:document.activeElement.tagName})));
+  });
+}
+for(const width of [320,1180])test("Independent CPU expiry pressure · authority expiry during passive receipt read "+width,async t=>{
+ const f=await independentCPU(t,{width,existing:true,fresh:25}),{p,box,team,posts,reads}=f;
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+ await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+ const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();
+ assert.ok(await inspect.isEnabled());
+ const count=reads.filter(r=>r==="assembly").length;
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(16100);await started.promise;
+ await p.clock.setSystemTime(new Date((now+30)*1000));team.email.invites[0].delivery="sent";
+ pending.resolve(team);await tick;await p.waitForSelector("#hosting-refresh:enabled");
+ assert.ok(await inspect.isDisabled());assert.deepEqual(posts,[]);assert.equal(reads.filter(r=>r==="assembly").length,count+1);
+ const focus=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,text:document.activeElement.textContent?.slice(0,100)}));
+ assert.ok(await p.isVisible("#hosting-confirm a:focus"),JSON.stringify(focus));
+});
+for(const width of [320,1180])test("Independent CPU pressure · late failed inspection respects deliberate scroll "+width,async t=>{
+ const f=await independentCPU(t,{width,existing:true}),{p,box,posts,reads}=f;
+ await p.setViewportSize({width,height:340});
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();f.submit=()=>{started.resolve();return pending.promise;};
+ await box.getByText("Inspect #41",{exact:true}).focus();await p.keyboard.press("Enter");await started.promise;
+ const before=await p.evaluate(()=>{const previous=scrollY;window.scrollTo(0,0);return {previous,y:scrollY};});
+ assert.ok(before.previous>before.y+10,JSON.stringify(before));
+ const count=reads.filter(r=>r==="assembly").length;
+ pending.resolve({status:503,error:"Unavailable"});await p.waitForSelector("#assembly-message:has-text('No confirmation')");await p.waitForSelector("#hosting-refresh:enabled");
+ assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);assert.equal(reads.filter(r=>r==="assembly").length,count);
+ assert.ok(await p.isVisible("#hosting-refresh:focus"));assert.ok(Math.abs(await p.evaluate(()=>scrollY)-before.y)<4);
+});
+for(const width of [320,1180])test("Independent CPU pressure · own grant change returns focused Inspect to safe heading "+width,async t=>{
+ const f=await independentCPU(t,{width,existing:true}),{p,box,team,grant,posts,reads}=f;
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+ const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();
+ const count=reads.filter(r=>r==="assembly").length;
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(16100);await started.promise;grant.state="revoked";grant.reason="Revoked permission";pending.resolve(team);await tick;await p.waitForSelector("#hosting-refresh:enabled");
+ assert.ok(await inspect.isEnabled());assert.deepEqual(posts,[]);assert.equal(reads.filter(r=>r==="assembly").length,count+1);
+ assert.ok(await box.locator(":scope > summary").evaluate(el=>el===document.activeElement));
+});
+
 async function sharedUsePage(t,{width=390,fresh=300}={}){
   const f=await portal(t,{width}),{p,open,user,handlers}=f;
   user.fresh_until=now+fresh;

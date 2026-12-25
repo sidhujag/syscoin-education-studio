@@ -24360,3 +24360,69 @@ for(const [width,height,scale] of [
  }
  assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
 });
+
+for(const width of [320,1180])test("Team hierarchy · exact current assigned task opens directly and returns to the same control at "+width,async t=>{
+ const {p,open,posts,handlers}=await chatDesk(t,width);
+ await open();const member=p.locator('#branches [data-member="eng"]');await member.waitFor();
+ assert.equal(await p.locator("#team-hierarchy").getAttribute("aria-pressed"),"true");
+ const branch=member.locator("xpath=ancestor::div[contains(@class,'report-branch')][1]");
+ const initial=await branch.evaluate(el=>({height:el.getBoundingClientRect().height,text:el.innerText}));
+ if(process.env.STUDIO_TEST_GEOMETRY)console.log("HIERARCHY_DIRECT",JSON.stringify({width,initial}));
+ if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:require("node:path").join(process.env.STUDIO_TEST_SHOTS,"team-direct-task-"+width+".png")});
+ const task=p.getByRole("button",{name:"Assigned to Sam · Check the wallet upgrade",exact:true});
+ assert.equal(await task.count(),1,"The visible assignment has no direct action in the default hierarchy");
+ await task.focus();await task.press("Enter");
+ await p.waitForSelector("#side-work .task-title:has-text('Check the wallet upgrade')");
+ assert.equal(await p.textContent("#person"),"Sam");
+ assert.ok(await p.locator("#detail").evaluate(el=>el.scrollWidth<=el.clientWidth));
+ await p.click("#close");await task.waitFor();assert.ok(await task.evaluate(e=>e===document.activeElement));
+ assert.equal(await p.locator("#team-hierarchy").getAttribute("aria-pressed"),"true");
+ await p.click("#team-people");await task.waitFor();assert.equal(await task.count(),1);
+ await task.press("Enter");await p.waitForSelector("#side-work .task-title:has-text('Check the wallet upgrade')");
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team hierarchy · direct task return follows the current member when assignment changes at "+width,async t=>{
+ const {p,open,posts,handlers}=await chatDesk(t,width);
+ await open();const task=p.getByRole("button",{name:"Assigned to Sam · Check the wallet upgrade",exact:true});
+ await task.waitFor();await task.focus();await task.press("Enter");
+ await p.waitForSelector("#side-work .task-title:has-text('Check the wallet upgrade')");
+ const member=handlers.snapshot().members.find(m=>m.id==="eng");member.assignment={...member.assignment,key:"peer:new",title:"Read the newly assigned task"};
+ await p.clock.fastForward(5200);
+ await p.waitForFunction(()=>document.querySelector('#branches [data-task-key="peer:new"]'));
+ await p.click("#close");
+ assert.ok(await p.locator('#branches [data-member="eng"]').evaluate(e=>e===document.activeElement));
+ assert.equal(await task.count(),0);
+ assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Team hierarchy · passive viewer reads assignment without owner task controls at "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{role:"viewer",width});
+ const member=handlers.snapshot().members.find(m=>m.id==="eng");member.assignment={key:"peer:31",title:"Review exact compatibility",at:now-120,active:true};
+ await open();await p.locator('#branches [data-member="eng"] .person-task').waitFor();
+ assert.match(await p.locator('#branches [data-member="eng"] .person-task').innerText(),/Review exact compatibility/);
+ assert.equal(await p.locator("#branches .task-jump").count(),0);
+ assert.ok(!reads.includes("worklog"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team hierarchy · direct long assignment remains readable at enlarged text "+width,async t=>{
+ const {p,open,posts,handlers}=await chatDesk(t,width);
+ const member=handlers.snapshot().members.find(m=>m.id==="eng");
+ member.assignment.title="Review independent internationalization compatibility — 研究方法の検証";
+ await p.setViewportSize({width,height:568});await open();
+ const task=p.getByRole("button",{name:"Assigned to Sam · "+member.assignment.title,exact:true});await task.waitFor();
+ const row=task.locator("xpath=..");await row.evaluate(el=>{
+   const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+   nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ await task.scrollIntoViewIfNeeded();await task.focus();
+ const info=await task.evaluate(el=>{
+   const r=el.getBoundingClientRect(),pane=el.closest(".directory-contact");
+   return {width:r.width,height:r.height,coarse:matchMedia("(any-pointer:coarse)").matches,
+     overflow:[el,pane,...el.querySelectorAll("span")].some(x=>x.scrollWidth>x.clientWidth+1),
+     root:document.documentElement.scrollWidth,viewport:innerWidth,
+     hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),focus:document.activeElement===el};
+ });
+ assert.ok(!info.overflow&&info.root===info.viewport&&info.hit&&info.focus,JSON.stringify(info));
+ if(info.coarse)assert.ok(info.height>=44&&info.width>=44,JSON.stringify(info));
+ assert.match(await task.innerText(),/研究方法の検証/);assert.deepEqual(posts,[]);
+});

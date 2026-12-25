@@ -24820,3 +24820,50 @@ for(const width of [320,568,1180])for(const scale of [1,2])for(const key of ["En
  assert.equal(await actor.getAttribute("aria-expanded"),"false");
  assert.equal(reads.length,before);assert.deepEqual(posts,[]);
 });
+
+test("Agent permissions · duplicate long member IDs remain readable at 320x220 text=2",async t=>{
+ const {p,inspect,posts,reads}=await learningPage(t,320,"settings",data=>{
+  for(const n of ["001","002"]){const id="education-curriculum-research-"+n;data.roster.push({id,name:"Cristina Alexandra Fernández de la Vega",role:"Independent curriculum researcher",rank:"staff",manager_id:"eng",simulated:false});data.service_members.push(id);}
+ });
+ await p.setViewportSize({width:320,height:220});await inspect("New permission");
+ const actor=p.locator(grantForm+"[name=actor]");await actor.scrollIntoViewIfNeeded();await actor.focus();await actor.fill("cristina");
+ const picker=p.locator("#permissions [role=listbox]");await picker.waitFor();
+ await p.locator(grantForm).evaluate(el=>{
+  const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+  nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ const options=picker.getByRole("option");assert.equal(await options.count(),2);
+ const geometry=()=>options.evaluateAll(els=>els.map(el=>{
+  const r=el.getBoundingClientRect(),text=el.lastElementChild.firstChild,range=document.createRange();range.setStart(text,text.length-3);range.setEnd(text,text.length);
+  const glyph=range.getBoundingClientRect(),list=el.parentElement,b=list.getBoundingClientRect();
+  return {id:el.dataset.member,top:r.top,bottom:r.bottom,height:r.height,textBottom:el.lastElementChild.getBoundingClientRect().bottom,
+    glyphTop:glyph.top,glyphBottom:glyph.bottom,glyphHit:el.contains(document.elementFromPoint(glyph.x+glyph.width/2,glyph.y+glyph.height/2)),
+    listTop:b.top,listBottom:b.bottom,scroll:list.scrollTop,max:list.scrollHeight-list.clientHeight,contentHeight:list.clientHeight};
+ }));
+ const before=await geometry();
+ assert.ok(before.every(r=>r.textBottom<=r.bottom&&r.glyphBottom<=r.bottom)&&before[0].bottom<=before[1].top,JSON.stringify(before));
+ const priorReads=reads.length;await actor.press("ArrowDown");
+ assert.equal(await options.first().getAttribute("aria-selected"),"true");
+ const readable=r=>r.glyphHit&&r.glyphTop>=Math.max(0,r.listTop)&&r.glyphBottom<=Math.min(220,r.listBottom);
+ for(let i=0;i<6&&!readable((await geometry())[0]);i++)await actor.press("PageDown");
+ // The highlighted exact candidate must not change while the reader moves
+ // within its oversized description to distinguish the final ID characters.
+ const first=await geometry();assert.equal(await options.first().getAttribute("aria-selected"),"true");
+ assert.ok(readable(first[0]),JSON.stringify(first));
+ // Return within the same result, then demonstrate native wheel reaches
+ // the suffix too without changing the selected exact identity.
+ for(let i=0;i<6&&(await geometry())[0].scroll>6;i++)await actor.press("PageUp");
+ const earlier=(await geometry())[0];assert.ok(earlier.scroll<=6&&!readable(earlier),JSON.stringify(earlier));
+ const b=await picker.boundingBox(),delta=Math.ceil(earlier.glyphBottom-Math.min(220,earlier.listBottom)+5);
+ await p.mouse.move(b.x+b.width/2,Math.min(219,b.y+b.height/2));await p.mouse.wheel(0,delta);
+ await p.waitForFunction(y=>document.querySelector("#permissions [role=listbox]").scrollTop>y,earlier.scroll);
+ for(let i=0;i<20&&!readable((await geometry())[0]);i++)await p.waitForTimeout(25);
+ const wheeled=(await geometry())[0];assert.ok(readable(wheeled),JSON.stringify(wheeled));
+ assert.equal(await options.first().getAttribute("aria-selected"),"true");
+ await actor.press("ArrowDown");assert.equal(await options.last().getAttribute("aria-selected"),"true");
+ for(let i=0;i<6&&!readable((await geometry())[1]);i++)await actor.press("PageDown");
+ const second=await geometry();assert.ok(second[1].glyphHit&&second[1].glyphBottom<=Math.min(220,second[1].listBottom),JSON.stringify(second));
+ await actor.press("Enter");await picker.waitFor({state:"hidden"});assert.equal(await actor.inputValue(),"education-curriculum-research-002");
+ assert.ok(await actor.evaluate(async e=>e===document.activeElement&&(await import("/ui.js")).elementPlacement(e).full));
+ assert.equal(reads.length,priorReads);assert.deepEqual(posts,[]);assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});

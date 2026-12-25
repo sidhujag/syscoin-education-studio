@@ -217,6 +217,15 @@ export function memberLookup(input,members){
       e.preventDefault();if(list.hidden)show();
       if(options.length)highlight(index<0?(e.key==="ArrowDown"?0:options.length-1):
         (index+(e.key==="ArrowDown"?1:-1)+options.length)%options.length);
+    }else if((e.key==="PageDown"||e.key==="PageUp")&&!list.hidden){
+      // A single wrapped result may be taller than the popup; read it
+      // without changing the highlighted member or sending the form.
+      e.preventDefault();list.scrollIntoView({block:"nearest",inline:"nearest"});
+      const option=options[index],r=option?.getBoundingClientRect(),box=list.getBoundingClientRect();
+      const top=list.scrollTop+(r?r.top-box.top-list.clientTop:0);
+      const next=list.scrollTop+(e.key==="PageDown"?1:-1)*Math.max(1,Math.floor(list.clientHeight*.8));
+      const target=r&&r.height>list.clientHeight?Math.max(top,Math.min(next,top+r.height-list.clientHeight)):next;
+      list.scrollTo({top:target,behavior:"instant"});
     }else if(e.key==="Enter"&&!list.hidden&&index>=0){
       e.preventDefault();options[index].click();revealField();
     }

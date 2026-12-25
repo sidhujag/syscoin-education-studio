@@ -1,20 +1,13 @@
 """Real local engine tests of historical source-bound tool evidence."""
-import json
+import os
 from pathlib import Path
 import subprocess
-from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from tests.tool_signatures import sign_release
-from studio import agent_tools, agent_wasm, org_store as store
+from studio import agent_tools, agent_wasm, org_lineage, org_reference_sources as origins, org_store as store
 from tests import test_agent_tools as fixtures
-
-
-def action(op, **fields):
-    choice = dict(action=op, id="", version=0, name="", purpose="", input_type="", output_type="",
-                  source="", cases=[], value="", reason="")
-    return dict(choice, **fields)
 
 
 def allow_engine(self, popen):
@@ -27,21 +20,43 @@ def allow_engine(self, popen):
 
 
 class Evidence(TestCase):
+    postgres = False
+
+    def store_history(self, fixture):
+        if self.postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool = self._history_pool = self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=fixture.path.read_bytes()):
+                fixture.path=pg_workspace.Workspace(pool,None)
+            self.assertIsInstance(fixture.path,pg_workspace.Workspace)
+            fixture.restart()
+
+    def restart_history(self, fixture):
+        if self.postgres:
+            from studio import pg_workspace
+            fixture.path=pg_workspace.Workspace(self._history_pool,None)
+        fixture.restart()
+
     def synthesize(self, fixture, context, name, purpose, cases):
-        from studio import org_generated_tools as generated, org_lineage
+        # Explicit historical test preparation uses the real registry and
+        # source-copy binding, never a centrally hosted model turn.
         with store.database(fixture.f.path,write=True) as db:
-            who=store.member(db,"auxpow")
-            result=generated.apply(db,who,context,
-                dict(agent_tool=action("synthesize",name=name,purpose=purpose,cases=cases)),
-                fixture.f.now,1,org_lineage.Inputs())
-            self.assertIn("All local examples passed",result)
+            links=origins.copied(db,context,"wasm",None,name=name,purpose=purpose,
+                                 source="",examples=store.compact(cases))
+            result=agent_tools.synthesize(db,"auxpow",name,cases,purpose=purpose,
+                                           objective="historical-fixture",request_id="historical-"+name,
+                                           now=fixture.f.now)
+            self.assertTrue(result["ok"])
+            origins.bind(db,"wasm",result["id"],result["version"],links)
+
     def test_reviewed_training_data_is_private_but_still_invalidates_reuse(self):
-        from studio import org_lineage, org_generated_tools as generated
         from tests import test_org_guide_sources as sources, test_org_review_memory as reviews
         popen = subprocess.Popen
         evidence = sources.GuideSources()
         self.addCleanup(evidence.doCleanups)
         evidence.setUp()
+        self.store_history(evidence.f)
         allow_engine(self, popen)
         cases = [dict(fixtures.TRAIN[0], input=reviews.FACT + fixtures.TRAIN[0]["input"]), fixtures.TRAIN[1]]
         self.synthesize(evidence.t,evidence.context,"extract","Read the first bracket.",cases)
@@ -50,8 +65,11 @@ class Evidence(TestCase):
         with store.database(evidence.f.path, write=True) as db:
             item, = agent_tools.versions(db, "auxpow")
             key = item["id"]
-            info = generated.lookup(db, store.member(db, "auxpow"), f"@tools:source:{key}:1", {}, inputs, now)
-            self.assertIn(reviews.FACT, str(info))
+            info=agent_tools.implementation(db,"auxpow",key,1,now=now)
+            manifest=info["manifest"]
+            self.assertIn(reviews.FACT,str(manifest))
+            self.assertTrue(origins.observe(db,inputs,"wasm",[dict(id=key,revision=1,name=manifest["name"],
+                purpose=manifest["purpose"],source=manifest["source"],examples=store.compact(manifest["tests"]))]))
             self.assertTrue(inputs.reference_sources)
             agent_tools.submit(db, "auxpow", key, 1, now=now)
             agent_tools.evaluate(db, "protocol", key, 1, fixtures.BLIND, objective="local",
@@ -60,18 +78,19 @@ class Evidence(TestCase):
             release, = agent_tools.discover(db, "marketing")
             self.assertNotIn(reviews.FACT, str(release))
         evidence.t.withdraw(evidence.note)
-        evidence.f.restart()
+        self.restart_history(evidence.f)
         with store.database(evidence.f.path) as db:
             self.assertFalse(inputs.current(db, now+5))
             self.assertFalse(agent_tools.discover(db, "marketing"))
+            self.assertRaises(ValueError,agent_tools.implementation,db,"auxpow",key,1,now=now+5)
 
     def test_withdrawal_retires_only_recommendations_derived_from_the_review(self):
-        from studio import org_lineage, org_generated_tools
         from tests import test_org_guide_sources as sources, test_org_review_memory as reviews
         popen = subprocess.Popen
         evidence = sources.GuideSources()
         self.addCleanup(evidence.doCleanups)
         evidence.setUp()
+        self.store_history(evidence.f)
         allow_engine(self, popen)
         self.synthesize(evidence.t,evidence.context,"red_lookup",reviews.FACT,fixtures.TRAIN)
         now = evidence.f.now
@@ -85,12 +104,13 @@ class Evidence(TestCase):
             agent_tools.evaluate(db, "protocol", key, 1, fixtures.BLIND,
                                  objective="example", request_id="independent", now=now)
             sign_release(db, "protocol", key, 1, now=now, reason="Matches.")
-            visible = org_generated_tools.lookup(db, store.member(db, "marketing"), "@tools:red", {}, inputs, now)
-            self.assertIn(reviews.FACT, str(visible))
+            visible=agent_tools.discover(db,"marketing","red",now=now)
+            self.assertIn(reviews.FACT,str(visible))
+            self.assertTrue(origins.observe(db,inputs,"wasm",[dict(card,revision=card["version"]) for card in visible]))
             self.assertTrue(inputs.current(db, now))
             self.assertTrue(inputs.reference_sources)
         evidence.t.withdraw(evidence.note)
-        evidence.f.restart()
+        self.restart_history(evidence.f)
         with store.database(evidence.f.path) as db:
             self.assertFalse(inputs.current(db, now+5))
             self.assertFalse(agent_tools.discover(db, "marketing", "red"))
@@ -102,6 +122,7 @@ class Evidence(TestCase):
         evidence = reviews.ReviewMemory()
         self.addCleanup(evidence.doCleanups)
         evidence.setUp()
+        self.store_history(evidence.f)
         allow_engine(self, popen)
         job, note = evidence.result()
         context=evidence.reviewed(job)
@@ -111,23 +132,28 @@ class Evidence(TestCase):
             key = card["id"]
             reviewer = agent_tools.submit(db, "auxpow", key, 1, now=evidence.f.now)
         cases = [dict(fixtures.BLIND[0], input=reviews.FACT + fixtures.BLIND[0]["input"]), fixtures.BLIND[1]]
-        from studio import org_generated_tools as generated, org_lineage
         # Exact historical reviewer receipt binds the shown evidence to its
         # own independent check, without leaking training cases to the release.
         event=evidence.handoff(job,reviewer,reviews.FACT,context=context)
         seen=evidence.message(event,reviews.FACT)
         with store.database(evidence.f.path,write=True) as db:
-            who=store.member(db,reviewer)
-            inputs=org_lineage.Inputs()
-            offered=generated.lookup(db,who,"@tools:review",seen,inputs,evidence.f.now)
-            self.assertTrue(offered["tool_versions"])
-            receipt=generated.apply(db,who,seen,dict(agent_tool=action("evaluate",id=key,version=1,
-                                    cases=cases)),evidence.f.now,2,inputs)
-            self.assertIn("passed independent testing",receipt)
+            offered=agent_tools.versions(db,reviewer,review=True,now=evidence.f.now)
+            self.assertIn(key,[item["id"] for item in offered])
+            links=origins.copied(db,seen,"wasm-check",None,cases=store.compact(cases))
+            self.assertTrue(links)
+            receipt=agent_tools.evaluate(db,reviewer,key,1,cases,objective="historical-fixture",
+                                          request_id="historical-check",now=evidence.f.now)
+            self.assertTrue(receipt["ok"])
+            origins.bind(db,"wasm-check",key,1,links)
             sign_release(db,reviewer,key,1,now=evidence.f.now,reason="The two independent tests passed.")
             release, = agent_tools.discover(db,"marketing")
             self.assertNotIn(reviews.FACT,str(release))
         evidence.withdraw(note)
-        evidence.f.restart()
+        self.restart_history(evidence.f)
         with store.database(evidence.f.path) as db:
             self.assertFalse(agent_tools.discover(db, "marketing"))
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+class PostgresEvidence(Evidence):
+    postgres = True

@@ -799,6 +799,55 @@ class Platform(Checks):
         second = p.draft("A new synthetic report.")
         return p,first,second
 
+    def test_legacy_native_receipts_remain_quarantined_with_bounded_lookup(self):
+        p = self.authorize()
+        first = p.draft(TEXT)
+        second = p.draft("A contradictory historical receipt.")
+        fresh = p.draft("An independent current draft.")
+        # Model a large pre-upgrade store, including the contradictory IDs
+        # the old submission path could have accepted. Migration must not
+        # delete either receipt or make the store impossible to reopen.
+        def ident(i):
+            return sha256(f"legacy:{i}".encode()).hexdigest()
+        def work(db, key, remote, *, duplicate=False):
+            steps = []
+            db.set_progress_handler(lambda: steps.append(1) or 0,1)
+            try:
+                if duplicate:
+                    with self.assertRaises(ValueError):
+                        social._unique_remote(db,key,remote)
+                else:
+                    social._unique_remote(db,key,remote)
+            finally:
+                db.set_progress_handler(None,0)
+            return len(steps)
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE personal_post SET state='accepted',remote='222' WHERE digest IN (?,?)",
+                       (first,second))
+            db.executemany("""INSERT INTO personal_post(digest,operation,payload,state,remote)
+                VALUES(?,?,'{}','accepted',?)""",
+                ((ident(i),ident(i+12000),str(10000+i)) for i in range(12000)))
+            # Simulate the old schema even when creating the fixture on an
+            # updated worker. The original query did a full table scan.
+            db.execute("DROP INDEX IF EXISTS personal_post_remote")
+            baseline = work(db,fresh,"999999")
+            self.assertGreater(baseline,12000)
+            history = [tuple(row) for row in db.execute("SELECT digest,remote,state FROM personal_post ORDER BY digest")]
+        cold = self.open()
+        with self.agent.store() as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT digest,remote,state FROM personal_post ORDER BY digest")],history)
+            self.assertLess(work(db,fresh,"999999"),100)
+            self.assertLess(work(db,ident(11999),"21999"),100)
+            self.assertLess(work(db,fresh,"21999",duplicate=True),100)
+            self.assertLess(work(db,first,"222",duplicate=True),100)
+            self.assertLess(work(db,second,"222",duplicate=True),100)
+        requests = self.client.request.call_count
+        self.assertRaises(ValueError,cold.measure,first)
+        self.assertRaises(ValueError,cold.measure,second)
+        self.assertEqual(self.client.request.call_count,requests)
+        self.assertEqual((cold.status(first)["state"],cold.status(first)["remote"]),("accepted","222"))
+        self.assertEqual((cold.status(second)["state"],cold.status(second)["remote"]),("accepted","222"))
+
     def test_duplicate_native_submit_id_keeps_second_receipt_unknown(self):
         p,first,second = self._prior_and_new_draft()
         self.expect(PROFILE, RECEIPT)

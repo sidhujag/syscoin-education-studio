@@ -159,6 +159,11 @@ class Personal:
                 digest TEXT PRIMARY KEY, operation TEXT UNIQUE, payload TEXT, state TEXT,
                 started INTEGER, media TEXT DEFAULT '', polls INTEGER DEFAULT 0, attempted INTEGER,
                 remote TEXT, observed INTEGER, counters TEXT, closure TEXT)""")
+            # Existing stores can already contain contradictory native IDs.
+            # Keep those receipts for quarantine; index the exact lookup
+            # without imposing a uniqueness migration or scanning history.
+            db.execute("""CREATE INDEX IF NOT EXISTS personal_post_remote
+                ON personal_post(remote) WHERE remote IS NOT NULL""")
 
     def _register(self, handle, confirmed, *, login=False, **fields):
         _require(confirmed is True, "Confirm your own dedicated account, provider rules and included fees.")

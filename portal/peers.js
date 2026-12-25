@@ -1,4 +1,4 @@
-import { $, node, showProgress, evidenceLabels, button, operatorGroupEvidence, elementPlacement, countLabel as count, localTimestamp as stamp } from "./ui.js";
+import { $, node, showProgress, evidenceLabels, button, operatorGroupEvidence, elementPlacement, ownedReader, countLabel as count, localTimestamp as stamp } from "./ui.js";
 import { dollars } from "./learning.js";
 
 const results={pass:"Check passed",fail:"Check failed",used:"Used",rejected:"Rejected",stopped:"Stopped using"};
@@ -227,43 +227,34 @@ export function peerPanel({api,owner,library}){
     const origin=document.activeElement;
     const source=origin===reload?"refresh":origin===older?"older":origin===newer?"newer":
       origin&&origin===attentionControl()?"attention":null;
-    const fullyVisible=control=>{const r=control.getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight;};
-    const wasVisible=!!source&&fullyVisible(origin);
-    let follow=!!source,settled=false,reveal=false,parkedScroll=0,preserveScroll=null;
-    const moved=e=>{if(e.target!==status)follow=false;};
-    function rememberPosition(){
-      settled=true;
-      reveal=wasVisible&&document.activeElement===status&&(scrollY===parkedScroll||fullyVisible(status));
-      preserveScroll=!reveal&&follow&&document.activeElement===status?scrollY:null;
-    }
-    function restoreFocus(){
+    let settled=false,readingPosition;
+    // A terminal result may reset this very snapshot. Only an already
+    // sampled current response may return its owned keyboard launcher.
+    const owned=()=>{
       const who=owner();
-      if(!settled||!follow||document.activeElement!==status||!box.open||box.hidden||document.hidden||
-         who?.role!=="owner"||who.email!==user.email||who.expires_at!==user.expires_at)return;
+      return (settled||key===serial)&&box.open&&!box.hidden&&!document.hidden&&
+        who?.role==="owner"&&who.email===user.email&&who.expires_at===user.expires_at;
+    };
+    const reader=source?ownedReader(origin,{current:owned}):null;
+    const rememberPosition=()=>{reader?.beforeApply();readingPosition=scrollY;settled=true;};
+    function restoreFocus(){
       const control=source==="refresh"?reload:source==="older"?older:source==="newer"?newer:attentionControl();
-      const valid=control&&!control.disabled&&control.getClientRects().length;
-      const target=valid?control:reload;
-      if(target.disabled||!target.getClientRects().length)return;
-      target.focus({preventScroll:true});
-      if(reveal&&!fullyVisible(target))target.scrollIntoView({block:"nearest",behavior:"instant"});
-      // Replacing the snapshot can shift the document's automatic scroll
-      // anchor. Keep the reader's chosen position, not the newly focused row.
-      else if(preserveScroll!==null&&scrollY!==preserveScroll)scrollBy({top:preserveScroll-scrollY,behavior:"instant"});
+      const target=control&&!control.disabled&&control.getClientRects().length?control:reload;
+      // This board replaces the snapshot rather than keeping an article
+      // anchor. Retain the reader's chosen offset only on a non-reveal handoff.
+      if(settled)reader?.handoff(target,()=>{if(scrollY!==readingPosition)scrollBy({top:readingPosition-scrollY,behavior:"instant"});});
+      reader?.close();
     }
     receipts.hide();
     seen=user;
     clearTimeout(expiry);
     expiry=setTimeout(clear,user.expires_at*1000-Date.now());
     showProgress(status,"Loading peer work…","Still loading peer work…");
-    // Keep the actual read-only keyboard launcher while records and paging
-    // controls are replaced or disabled. Other focus is never taken over.
-    if(source){status.tabIndex=-1;status.focus({preventScroll:true});}
-    totals.textContent="";body.replaceChildren();
-    reload.disabled=older.disabled=newer.disabled=true;
-    if(source){
-      if(wasVisible&&!fullyVisible(status))status.scrollIntoView({block:"nearest",behavior:"instant"});
-      parkedScroll=scrollY;document.addEventListener("focusin",moved);
-    }
+    const begin=()=>{
+      totals.textContent="";body.replaceChildren();
+      reload.disabled=older.disabled=newer.disabled=true;
+    };
+    if(reader)reader.park(status,begin);else begin();
     try{
       const data=await api("peers",null,(flagged?"&resource=attention":"")+(before?"&before="+before:""));
       if(!current())return;
@@ -301,7 +292,6 @@ export function peerPanel({api,owner,library}){
       if(!current())return;
       rememberPosition();reset();status.textContent="Couldn’t load peer work. Refresh to try again.";
     }finally{
-      if(source)document.removeEventListener("focusin",moved);
       if(current())reload.disabled=older.disabled=newer.disabled=false;
       restoreFocus();
     }

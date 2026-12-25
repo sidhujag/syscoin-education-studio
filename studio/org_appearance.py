@@ -248,10 +248,13 @@ def performance(db,actor):
         return _performance(db,seat)["style"]
 
 
-def performance_offer(db,target):
-    active=_current(db,target["id"],active=True)
+def _performance_view(db,target,active):
     media=_media(db,active,target["member"]) if active else None
     return dict(_performance(db,target),capabilities=client_dialogue.performance_capabilities(media))
+
+
+def performance_offer(db,target):
+    return _performance_view(db,target,_current(db,target["id"],active=True))
 
 
 def _performance_change(db,caller,target,data):
@@ -299,13 +302,13 @@ def _queue(db, now, caller, after):
         if not _eligible(target, seats):
             continue
         latest=_current(db,target["id"])
-        old=_current(db,target["id"],active=True)
         if latest and latest["state"] not in ("pending","accepted","revision"):
             continue
-        ready = bool(latest and latest["state"]=="accepted" and target["state"]=="placed"
-                     and _can_activate(db,now,target,latest,old))
         if len(output)==12:
             return dict(candidates=output,after=output[-1]["application"])
+        old=_current(db,target["id"],active=True)
+        ready = bool(latest and latest["state"]=="accepted" and target["state"]=="placed"
+                     and _can_activate(db,now,target,latest,old))
         approved=rendering.inventory(db,target,1) if not latest and target["member"] else ()
         if approved and _installed(db):
             approved=tuple(opt for opt in approved if not (
@@ -316,7 +319,7 @@ def _queue(db, now, caller, after):
                            candidate=_view(db,latest,now),canonical=_view(db,old,now),anchor=_anchor(db,target["id"]),ready=ready,inventory=list(approved),
                            image_conflict=bool(latest and latest["state"]=="pending" and rendering._duplicate(db,target,latest)),
                            media_conflict=bool(latest and latest["state"]=="pending" and rendering._media_conflict(db,target,json.loads(latest["media"]))),
-                           render_options=options,performance=performance_offer(db,target),media_preference=_media_preference(bool(approved or options or
+                           render_options=options,performance=_performance_view(db,target,old),media_preference=_media_preference(bool(approved or options or
                                latest and _media(db,latest,target["member"])))))
     return dict(candidates=output,after=0)
 

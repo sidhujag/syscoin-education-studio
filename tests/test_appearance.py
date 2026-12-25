@@ -166,6 +166,61 @@ class Appearance(TestCase):
         self.assertEqual(self.aster.read(renewed,application=new_id),self.first)
         self.assertRaises(PermissionError,self.aster.read,first,application=self.application)
 
+    def test_queue_reads_canonical_only_for_returned_candidates(self):
+        self._queue_visible_pages(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_queue_reads_canonical_only_for_returned_candidates_postgres(self):
+        self._queue_visible_pages(postgres=True)
+
+    def _queue_visible_pages(self,*,postgres):
+        from collections import Counter
+        team=self.team
+        if postgres:
+            team._large_chart_backend()
+        people=[self.staff]+[team.submit(f"Reviewed candidate {i}") for i in range(11)]
+        team.call(team.decision("queue-chart"))
+        terminal=[]
+        for i,person in enumerate(people):
+            application=agent_arrival.call(person,"status",{},team.exchange)["id"]
+            client=agent_appearance.Client(person,team.exchange)
+            candidate=client.propose(png((40+i,60,80)),rights="synthetic",previous=0)
+            self.assertEqual(self.aster.review(candidate,application=application,decision="accept")["state"],"active")
+            terminal.append(application)
+        # The last reviewed member asks for a revision; its older active
+        # appearance remains canonical and still supplies performance metadata.
+        revised=terminal.pop()
+        original=client.status()["canonical"]
+        proposed=client.propose(png((100,110,120)),rights="synthetic",previous=original["revision"])
+        self.aster.review(proposed,application=revised,decision="revise",note="Synthetic review.")
+        # Additional current submitted applicants span two legitimate pages.
+        pending=[agent_arrival.call(team.submit(f"Waiting candidate {i}"),"status",{},team.exchange)["id"] for i in range(14)]
+        found=[]
+        after=0
+        for number in range(2):
+            with patch.object(org_appearance,"_current",wraps=org_appearance._current) as current, \
+                    patch.object(org_appearance.rendering,"_reserved_media",
+                                 wraps=org_appearance.rendering._reserved_media) as media, \
+                    patch.object(self.assets,"read",side_effect=AssertionError("Queue must not read image bytes.")):
+                page=self.aster.candidates(after=after)
+            rows=page["candidates"]
+            found.extend(rows)
+            with self.subTest(page=number):
+                active=[c.args[1] for c in current.call_args_list if c.kwargs.get("active")]
+                self.assertEqual(Counter(active),Counter(r["application"] for r in rows))
+                media.assert_not_called()  # None of these targets offered a renderer policy.
+                self.assertEqual(page["after"],rows[-1]["application"] if number==0 else 0)
+            after=page["after"]
+        keys=[r["application"] for r in found]
+        self.assertEqual(len(keys),len(set(keys)))
+        self.assertFalse(set(terminal)&set(keys))
+        self.assertTrue({revised,*pending}<=set(keys))
+        row=next(r for r in found if r["application"]==revised)
+        self.assertEqual(row["canonical"],original)
+        self.assertEqual(row["candidate"]["state"],"revision")
+        self.assertEqual(row["candidate"]["sha256"],proposed["sha256"])
+        self.assertEqual(row["performance"],self.aster.performance(application=revised))
+
     def test_target_owned_renderer_policy_is_discovered_not_centrally_configured(self):
         self.place()
         grant=dict(id="same-local-name",operator=agent_arrival.public_key(self.staff),

@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_decisions as decisions, agent_inference as ai, agent_models, agent_relay, client_provider
+from studio import agent_decisions as decisions, agent_local, agent_inference as ai, agent_models, agent_relay, client_provider
 from studio import source_ref
 from studio.agent import Agent
 from studio.agent_connector import Studio
@@ -768,6 +768,77 @@ class Decisions(TestCase):
         self.assertEqual(self.decide(goal)["state"], "unknown")
         self.llama.request.assert_called_once()
 
+    def test_unknown_receipt_status_survives_route_retirement_and_new_choice(self):
+        self.llama.getresponse.side_effect=TimeoutError("late response")
+        goal=self.a.goal(OBJECTIVE,text=LOG)
+        original=self.decide(goal)
+        self.assertEqual(original["state"],"unknown")
+        with self.a.store(write=True) as db:
+            ai.revoke(db,self.a.actor,LLAMA)
+        self.a=Agent(self.a.path)
+        self.assertEqual(self.decide(goal),original)
+        self.assertEqual(self.a.run(goal=goal,decide=True),original)
+        self.grant(route="llama:alternate",payer="another-payer")
+        self.assertEqual(decisions.decide(self.a,goal,route="llama:alternate"),original)
+        self.grant()
+        self.assertEqual(self.decide(goal),original)
+        # The uncertain request has no runnable automatic step. A different
+        # local objective can still proceed under its existing own grant.
+        self.assertEqual(self.a.run(decide=True)["state"],"idle")
+        other=self.a.goal(OBJECTIVE,text=LOG,local_only=True)
+        self.assertEqual(self.a.run(decide=True,route="local:extractive")["goal"],other)
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],"unknown")
+            receipt=ai.receipt(db,self.a.actor,original["request_id"])
+            self.assertEqual(receipt["state"],"unknown")
+            self.assertEqual(agent_local.decision_usage(receipt),original["receipt"])
+        self.llama.request.assert_called_once()
+        self.remote.request.assert_not_called()
+
+    def test_interrupted_automatic_decision_reports_original_unknown_after_route_revoke(self):
+        self.a.prefer(LLAMA)
+        goal=self.a.goal(OBJECTIVE,text=LOG)
+        self.llama.getresponse.side_effect=KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.a.run(decide=True)
+        with self.a.store(write=True) as db:
+            key=agent_local.decision_key(self.a.identity,goal)
+            prior=ai.receipt(db,self.a.actor,key)
+            self.assertEqual(prior["state"],"unknown")
+            self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],"deciding")
+            ai.revoke(db,self.a.actor,LLAMA)
+        self.a=Agent(self.a.path)
+        result=self.a.run(decide=True)
+        self.assertEqual(result,dict(goal=goal,state="unknown",reason=prior["reason"],
+            request_id=key,receipt=agent_local.decision_usage(prior)))
+        self.assertEqual(self.a.run(decide=True)["state"],"idle")
+        self.llama.request.assert_called_once()
+        self.remote.request.assert_not_called()
+
+    def test_unknown_paid_decision_status_survives_credential_rotation(self):
+        self.enterContext(patch.dict(os.environ,{"DECISION_MODEL":"synthetic-private-key-12345"}))
+        self.grant(route=OPENAI,key_env="DECISION_MODEL",payer="fixture-paid",
+                   budget_micros=100000,input_rate=10,output_rate=5,efforts=["low"])
+        self.remote.getresponse.side_effect=TimeoutError("late response")
+        goal=self.a.goal(OBJECTIVE,text=LOG)
+        original=decisions.decide(self.a,goal,route=OPENAI)
+        self.assertEqual(original["state"],"unknown")
+        self.assertIsNone(original["receipt"]["cost_micros"])
+        with self.a.store() as db:
+            window=tuple(ai._window(db,"fixture-paid",agent_local.now()))
+        self.assertEqual((window[0],window[2]),(1,1))
+        self.assertGreater(window[1],0)
+        os.environ["DECISION_MODEL"]="synthetic-replacement-key-67890"
+        self.a=Agent(self.a.path)
+        self.assertEqual(decisions.decide(self.a,goal,route=OPENAI),original)
+        self.grant(route=OPENAI,key_env="DECISION_MODEL",payer="fixture-paid",
+                   budget_micros=100000,input_rate=10,output_rate=5,efforts=["low"])
+        self.assertEqual(decisions.decide(self.a,goal,route=OPENAI),original)
+        with self.a.store() as db:
+            self.assertEqual(tuple(ai._window(db,"fixture-paid",agent_local.now())),window)
+        self.remote.request.assert_called_once()
+        self.llama.request.assert_not_called()
+
     def test_call_cap_and_inherited_goal(self):
         self.grant(calls=1)
         self.reply("answer", "stdio")
@@ -1425,6 +1496,27 @@ class PostgresAutomaticHandoffs(AutomaticHandoffs):
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
 class PostgresPreferences(TestCase):
+    def _decision_status(self,method):
+        from studio.agent_postgres import Postgres
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        fixture=Decisions(method)
+        self.addCleanup(fixture.doCleanups)
+        create=Agent.create
+        slot=Postgres(pool,"decision-status",os.urandom(32))
+        with patch.object(Agent,"create",side_effect=lambda path,name,**kw:create(slot,name,**kw)):
+            fixture.setUp()
+        getattr(fixture,method)()
+
+    def test_unknown_receipt_status_survives_route_retirement_and_new_choice(self):
+        self._decision_status("test_unknown_receipt_status_survives_route_retirement_and_new_choice")
+
+    def test_interrupted_automatic_decision_reports_original_unknown_after_route_revoke(self):
+        self._decision_status("test_interrupted_automatic_decision_reports_original_unknown_after_route_revoke")
+
+    def test_unknown_paid_decision_status_survives_credential_rotation(self):
+        self._decision_status("test_unknown_paid_decision_status_survives_credential_rotation")
+
     def test_current_preference_and_anchor_seek_retained_choices(self):
         from studio.agent_postgres import Postgres
         from tests.pg_fixture import pg_pool

@@ -26,7 +26,11 @@ let roster=new Map(), reportsByManager=new Map(), rosterLabels=new Map();
 const expandedBranches=new Set();
 const directReports=id=>reportsByManager.get(id)||[];
 const rosterRole=p=>rosterLabels.get(p.id)||memberRole(p);
-const rosterContact=p=>[p.name,rosterLabels.get(p.id)].filter(Boolean).join(" · ");
+const rosterContact=(p,compact=false)=>{
+  const detail=rosterLabels.get(p.id);
+  // The exact key is enough when even the role collides.
+  return [p.name,compact&&detail&&detail!==memberRole(p)?p.id:detail].filter(Boolean).join(" · ");
+};
 const coordinatorId=()=>[...roster.values()].find(p=>p.rank==="coordinator")?.id;
 let messageCursor=null,pageTrail=[];
 // Unsent plain root drafts live only in this authorized page/session.
@@ -165,10 +169,7 @@ const memberContact={
   label(id,expected,sourceVersion=state?.version){
     const person=roster.get(id);
     if(!owner()||retired||sourceVersion!==state?.version||Date.now()>=session.expires_at*1000||!person||person.name!==expected)return null;
-    const detail=rosterLabels.get(id);
-    // The exact key is enough when even the role collides. Keep the name,
-    // not a second long ambiguous role.
-    return [person.name,detail&&detail!==memberRole(person)?id:detail].filter(Boolean).join(" · ");
+    return rosterContact(person,true);
   },
   open(id,expected,restore,sourceVersion){
     if(!memberContact.label(id,expected,sourceVersion))return "This person is no longer available.";
@@ -321,7 +322,7 @@ function focusMessage(post,offset,takeFocus=true){
   post.classList.add("target-message");
   setTimeout(()=>post.classList.remove("target-message"),2600);
 }
-const inbox=inboxPanel({api,name:memberName,unread:rail.unread,owner:()=>owner()&&!retired,refresh,version:()=>state.version,
+const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id),true):memberName(id),unread:rail.unread,owner:()=>owner()&&!retired,refresh,version:()=>state.version,
   reading(latest=true){
     const side=tools.reading();
     if(side&&latest)return null;

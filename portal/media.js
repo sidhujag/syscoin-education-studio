@@ -350,10 +350,13 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
              (intent.touch?(dx||dy):dx&&Math.sign(dx)===intent.x||dy&&Math.sign(dy)===intent.y))abandon();
         };
         const motion=e=>{
-          if(!e.isTrusted||e.ctrlKey||e.metaKey||e.altKey||
+          // Home/End can use Ctrl or Meta on native keyboards. Only actual
+          // movement in that direction releases the pending reader.
+          const edge=e.type==="keydown"&&(e.key==="Home"||e.key==="End");
+          if(!e.isTrusted||e.altKey||!edge&&(e.ctrlKey||e.metaKey)||
              e.type==="wheel"&&!e.deltaX&&!e.deltaY||
              e.type==="touchmove"&&e.touches.length!==1||
-             e.type==="keydown"&&!Object.hasOwn(keys,e.key))return;
+             e.type==="keydown"&&(e.target!==prior||!Object.hasOwn(keys,e.key)))return;
           capture(e.target);
           intent={at:performance.now(),touch:e.type==="touchmove",x:Math.sign(e.deltaX||0),
             y:Math.sign(e.deltaY||0)||keys[e.key]};

@@ -23612,3 +23612,55 @@ for(const [width,height,scale] of [
  }
  assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
 });
+
+for(const width of [320,1180])for(const mode of ["Control+Home","Control+End","Home","End","boundary Control+Home","boundary Control+End","Meta+Home","Control wheel"])test("Photo pending reader keyboard gesture · "+mode+" at "+width,async t=>{
+ const {p,preview,photo,handlers,data,posts}=await privatePhotoFixture(t,width,340,true);
+ const started=Promise.withResolvers(),hold=Promise.withResolvers();t.after(()=>hold.resolve({data:data.original}));
+ handlers.media=body=>{if(body.part===-1)return {data:data.preview};started.resolve();return hold.promise;};
+ const feed=p.locator("#messages"),fromTop=["Control+End","End","boundary Control+Home"].includes(mode);
+ await preview.focus();if(fromTop)await feed.evaluate(el=>el.scrollTop=0);
+ // Focus may already be intentionally offscreen; this is a deliberate
+ // activation before the later navigation or boundary gesture.
+ await p.keyboard.press("Enter");await started.promise;
+ await feed.evaluate((el,top)=>el.scrollTop=top?0:el.scrollHeight,fromTop);
+ const before=await feed.evaluate(el=>el.scrollTop),maximum=await feed.evaluate(el=>el.scrollHeight-el.clientHeight);
+ assert.ok(maximum>100&&await preview.evaluate(el=>el===document.activeElement));assert.ok(fromTop?before<=1:before>=maximum-1);
+ await p.evaluate(()=>{window.modifiedPhotoGesture=null;
+  for(const type of ["keydown","wheel"])document.addEventListener(type,e=>{
+   if(type==="wheel"||["Home","End"].includes(e.key))
+    window.modifiedPhotoGesture={type,trusted:e.isTrusted,ctrl:e.ctrlKey,meta:e.metaKey,key:e.key||""};
+  },{capture:true,passive:true});
+ });
+ if(mode==="Control wheel"){
+  const b=await feed.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);
+  await p.keyboard.down("Control");await p.mouse.wheel(0,-120);await p.keyboard.up("Control");
+ }else await p.keyboard.press(mode.replace("boundary ",""));
+ await p.waitForFunction(()=>window.modifiedPhotoGesture!==null);
+ const key=await p.evaluate(()=>window.modifiedPhotoGesture);assert.ok(key.trusted);
+ if(mode.includes("Control"))assert.equal(key.ctrl,true);
+ if(mode==="Meta+Home")assert.equal(key.meta,true);
+ if(mode.endsWith("Home")||mode.endsWith("End"))assert.equal(key.key,mode.endsWith("Home")?"Home":"End");
+ const shouldMove=["Control+Home","Control+End","Home","End"].includes(mode);
+ if(shouldMove)await p.waitForFunction(({fromTop,maximum})=>fromTop?document.getElementById("messages").scrollTop>=maximum-1:document.getElementById("messages").scrollTop<=1,{fromTop,maximum});
+ // The browser may animate native keyboard scrolling; allow it to settle
+ // rather than treating its intermediate compositor position as final.
+ await p.waitForTimeout(250);
+ const after=await feed.evaluate(el=>el.scrollTop),moved=Math.abs(after-before)>1;
+ if(shouldMove)assert.ok(moved&&Math.abs(after-before)>100,JSON.stringify({mode,before,after,maximum}));
+ if(mode.startsWith("boundary"))assert.ok(!moved,JSON.stringify({mode,before,after,maximum}));
+ assert.ok(await preview.evaluate(el=>el===document.activeElement));
+ const read=p.waitForResponse(r=>r.url().includes("op=media")&&r.request().postDataJSON().part===0);
+ hold.resolve({data:data.original});await read;await p.waitForFunction(()=>!document.querySelector("#messages .preview").hasAttribute("aria-disabled"));
+ // Meta+Home on platforms that scroll is also reader motion; Ctrl+wheel
+ // is zoom rather than a decision to scroll the reader.
+ const suppress=shouldMove||mode==="Meta+Home"&&moved;
+ const actual=await p.evaluate(()=>({modal:document.getElementById("photo-view").open,active:document.activeElement.id||document.activeElement.tagName,scroll:document.getElementById("messages").scrollTop}));
+ assert.equal(actual.modal,!suppress,JSON.stringify({width,mode,before,after,key,actual}));
+ if(suppress){
+  assert.ok(await preview.evaluate(el=>el===document.activeElement));assert.ok(Math.abs(actual.scroll-after)<=1,JSON.stringify({mode,after,actual}));
+  await p.keyboard.press("Enter");
+ }
+ await photo.waitFor();await p.keyboard.press("Escape");await photo.waitFor({state:"hidden"});
+ assert.ok(await preview.evaluate(el=>el===document.activeElement));
+ assert.equal(posts.filter(r=>r.op==="media"&&r.body.part===0).length,1);assert.ok(posts.every(r=>r.op==="media"));
+});

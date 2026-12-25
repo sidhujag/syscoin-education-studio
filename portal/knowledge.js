@@ -1,4 +1,4 @@
-import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
@@ -75,7 +75,7 @@ function evidence(item){
 
 // Browse beside a conversation, or in its own dialog on a phone and from Work.
 // A trip to a task retains just the search and reference. Reopen from fresh data.
-export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCitation}){
+export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCitation,contact}){
   const box=$("knowledge"),home=box.parentElement,side=$("side-knowledge"),modal=$("detail");
   const top=$("top-knowledge"),counts=$("knowledge-counts"),issues=$("knowledge-issues");
   const search=$("knowledge-search"),filters=$("knowledge-filters"),list=$("knowledge-list");
@@ -88,7 +88,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor;
-  let sourceFocus,pagingTransfer;
+  let sourceFocus,readerTransfer,authorContact;
   function sourcePosition(){
     const link=document.activeElement;
     if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
@@ -192,7 +192,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     activeRow=null;
   }
   function resetDetail(){
-    sourceFocus=null;
+    sourceFocus=authorContact=null;
     resetInline();pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
     list.querySelector("[aria-current]")?.removeAttribute("aria-current");
@@ -228,7 +228,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       closeBox();home.append(box);dismiss();box.showModal();
       if(box.contains(focused))focused.focus({preventScroll:true});
     };
-    if(focused===status&&pagingTransfer)pagingTransfer(move);else move();
+    if(readerTransfer?.target===focused)readerTransfer.move(move);else move();
   }
   function offsetOf(card){
     if(card?.isConnected&&card.getClientRects().length)
@@ -280,7 +280,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       feedback.textContent="Reference copied.";
     }catch{feedback.textContent="Select and copy this reference — "+reference(item);}
   }
-  function draw(item){
+  function draw(item,sourceVersion){
     const title=node("h3","",item.title),intro=node("div","kb-intro");
     const version=item.scope==="Public guide"?"Version "+(item.version||"unknown"):revision(item);
     intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,version,item.key)));
@@ -290,6 +290,78 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       if(valid()&&key===item.key&&intro.isConnected)run(item,feedback,target);
     }));
     if(item.task_key)act("Open task",jump);
+    const label=sourceVersion!==undefined&&item.author&&contact?.label(item.author,item.byline,sourceVersion);
+    if(label){
+      const current=()=>valid()&&key===item.key&&intro.isConnected;
+      const eligible=()=>current()&&contact.label(item.author,item.byline,sourceVersion);
+      const message=button("Message "+label,async()=>{
+        if(!eligible()||message.disabled||message.hidden)return;
+        const focused=document.activeElement===message,reader=ownedReader(message,{port:detail,current});
+        const transfer=reader&&{target:feedback,move:reader.relocate};
+        if(transfer)readerTransfer=transfer;
+        feedback.textContent="Checking author…";
+        if(reader)reader.park(feedback,()=>{message.disabled=true;});
+        else message.disabled=true;
+        try{
+          const {item:latest}=await get({item:item.key},pick);
+          if(!current())return;
+          if(!eligible()||latest?.key!==item.key||latest.kind!==item.kind||latest.author!==item.author||
+             latest.byline!==item.byline||latest.revision!==item.revision||latest.version!==item.version){
+            feedback.textContent="This reference changed. Refresh it before contacting the author.";message.hidden=true;return;
+          }
+          // The shared reader accounts for a true first blur and an internal
+          // dock-to-modal transfer. Only its accepted handoff may navigate.
+          reader?.beforeApply();message.disabled=false;reader?.handoff(message);
+          if(reader?document.activeElement===message:!focused&&[message,document.body].includes(document.activeElement)){
+            const saved=position();
+            feedback.textContent=contact.open(item.author,item.byline,()=>show(saved),sourceVersion,()=>close(false))||"";
+          }else if(feedback.textContent==="Checking author…")feedback.textContent=
+            document.activeElement===feedback?"Author checked. Choose Message again to open the chat.":"";
+        }catch(e){
+          if(current()){
+            const lost=[403,404,409].includes(e.status);
+            feedback.textContent=lost?"This reference is no longer available.":"Couldn’t check the author. Try again.";
+            if(lost)message.hidden=true;
+          }
+        }finally{
+          if(readerTransfer===transfer)readerTransfer=null;
+          reader?.beforeApply();message.disabled=false;
+          if(current())reader?.handoff(message);
+          reader?.close();
+        }
+      });
+      const revealAuthor=control=>{
+        const placement=elementPlacement(control);
+        if(!placement||placement.full||placement.rect.height>placement.clip.bottom-placement.clip.top)return;
+        const {rect,clip}=placement,delta=rect.top<clip.top?Math.floor(rect.top-clip.top):Math.ceil(rect.bottom-clip.bottom);
+        if(delta)detail.scrollBy({top:delta,behavior:"instant"});
+      };
+      authorContact={
+        watch(){
+          if(current()&&document.activeElement===message&&elementPlacement(message)?.full)
+            return watchFocusedReader(message,{port:detail,current});
+        },
+        refresh(reader){
+          if(!current()||message.hidden)return;
+          const name=eligible(),focused=document.activeElement===message;
+          const visible=focused&&reader?.reveal()&&elementPlacement(message)?.full;
+          if(name){
+            if(message.textContent!=="Message "+name){
+              message.textContent="Message "+name;
+              if(visible)revealAuthor(message);
+            }
+            return;
+          }
+          if(focused){
+            feedback.textContent="This person is no longer available. Refresh this reference.";
+            feedback.tabIndex=-1;feedback.focus({preventScroll:true});
+          }
+          message.hidden=true;
+          if(visible&&document.activeElement===feedback)revealAuthor(feedback);
+        }
+      };
+      actions.append(message);
+    }
     if(session)act("Cite in draft",cite);
     act("Copy reference",copy);
     detail.replaceChildren(intro,actions,feedback,node("p","kb-text",item.body||item.summary));
@@ -304,7 +376,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(!valid())return;
     anchor=top??offsetOf(from);
     resetDetail();key=id;target=from;back.hidden=false;
-    const request=pick=new AbortController();
+    const request=pick=new AbortController(),sourceVersion=contact?.version();
     target?.setAttribute("aria-current","true");
     box.classList.add("kb-selected");
     detail.replaceChildren(showProgress(node("p","kb-info"),"Opening…","Still opening this record…"));
@@ -314,7 +386,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       if(!valid()||request!==pick||request.signal.aborted)return;
       if(!item||item.key!==id)throw Error();
       if(resolved(from,item))return;
-      present(from,item);draw(item);
+      present(from,item);draw(item,sourceVersion);
     }catch(e){
       if(!valid()||request!==pick||request.signal.aborted)return;
       const lost=[403,404,409].includes(e.status);
@@ -481,7 +553,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         }
       }
     }:null;
-    if(transfer)pagingTransfer=transfer;
+    if(transfer)readerTransfer={target:status,move:transfer};
     try{
       const known=new Set([...list.querySelectorAll("[data-item]")].map(b=>b.dataset.item)),rows=[];
       let data;
@@ -538,7 +610,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       }
     }finally{
       reader?.close();status.removeEventListener("blur",releasePaging);
-      if(pagingTransfer===transfer)pagingTransfer=null;
+      if(readerTransfer?.move===transfer)readerTransfer=null;
       if(paging){box.removeEventListener("scroll",observe,true);window.removeEventListener("resize",observe);}
     }
   }
@@ -617,6 +689,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   });
   return {
     find,reference:key=>show({key,term:key}),
+    watchContacts:()=>authorContact?.watch(),updateContact:reader=>authorContact?.refresh(reader),
     clear(){close(false);open.hidden=top.hidden=true;},
     chatChanged(){
       top.hidden=!thread()||!allowed();

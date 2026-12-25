@@ -106,6 +106,8 @@ def database(path, write=False):
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         if write:
             knowledge.refresh_terms(db)
+            from . import org_projects
+            org_projects.upgrade(db)
         elif knowledge.terms_stale(db):
             db.execute("PRAGMA query_only=ON")
         yield db

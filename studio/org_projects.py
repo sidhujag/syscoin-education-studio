@@ -5,7 +5,9 @@ from . import org_store as store
 
 STATUSES = ("proposed", "active", "blocked", "done", "paused")
 BOARD_LIMIT, UPDATE_LIMIT = 30, 12
-SCHEMA = """
+_OWNER_ORDER = """CREATE INDEX IF NOT EXISTS org_project_owner_order ON org_projects(
+ (status='blocked') DESC,(status IN ('done','paused')),updated_at DESC,id DESC)"""
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS org_projects (
  id INTEGER PRIMARY KEY,
  proposer_id TEXT NOT NULL REFERENCES org_members(id),
@@ -21,6 +23,7 @@ CREATE TABLE IF NOT EXISTS org_projects (
 );
 CREATE INDEX IF NOT EXISTS org_project_managers ON org_projects(manager_id,updated_at DESC);
 CREATE INDEX IF NOT EXISTS org_project_leads ON org_projects(lead_id,updated_at DESC);
+{_OWNER_ORDER};
 CREATE TABLE IF NOT EXISTS org_project_updates (
  id INTEGER PRIMARY KEY,
  project_id INTEGER NOT NULL REFERENCES org_projects(id),
@@ -35,6 +38,14 @@ CREATE INDEX IF NOT EXISTS org_project_history ON org_project_updates(project_id
 CREATE INDEX IF NOT EXISTS org_project_evidence ON org_project_updates(project_id,id DESC)
  WHERE work_id IS NOT NULL;
 """
+
+
+def upgrade(db):
+    # Keep legacy reads immutable; an ordinary workspace writer installs the
+    # ordered scan alongside its own transaction. Other databases may not
+    # contain the project table.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_projects'").fetchone():
+        db.execute(_OWNER_ORDER)
 
 
 def pin(db, kind, ref, work_id):

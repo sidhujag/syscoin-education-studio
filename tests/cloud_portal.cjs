@@ -1000,9 +1000,10 @@ for(const width of [320,1180])test("Public receipts · delayed final removal pre
  await p.waitForSelector("#project-accounts",{state:"hidden"});assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
 });
 
-async function passiveCommunityRead(t,width,single=false){
+async function passiveCommunityRead(t,width,single=false,kind="general"){
   const f=await portal(t,{role:"viewer",width}),{p,user,handlers,open}=f;user.community=true;
-  const project=(i)=>({id:"reading-"+i,label:"Educational project "+i,kind:"general",brief:"Ordinary reading notes "+i,start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[]});
+  const project=(i)=>({id:"reading-"+i,label:"Educational project "+i,kind,brief:"Ordinary reading notes "+i,start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[],
+    ...(kind==="zksys-build"?{protocol:{sample:"Synthetic educational example"},enroll_until:now+200,observer:"Example observer"}:{})});
   const projects=Array.from({length:single?1:16},(_,i)=>project(i));
   handlers.community=()=>({owner:false,can_invite:false,now,projects});
   await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
@@ -20137,4 +20138,45 @@ for(const width of [320,1180])test("Task filters · an error Back remains offscr
   assert.ok(recovered.focus&&recovered.bottom<=0);
   assert.ok(Math.abs(await position()-prior)<2);
   assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const kind of ["es-zksys","zksys-build"])for(const mode of ["unrelated","changed","removed","duplicate","reordered","newer selection"])test("Community passive selection · "+kind+" "+mode+" retains only exact reading DOM at "+width,async t=>{
+  const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width,false,kind);
+  await summary(5).press("Enter");await summary(8).press("Enter");
+  const select=async i=>{
+    const passage=panel.locator('[data-project="reading-'+i+'"] > .answer').first();await passage.waitFor();
+    const selected=await passage.evaluate(el=>{const text=el.firstChild;getSelection().setBaseAndExtent(text,0,text,el.textContent.length);return getSelection().toString();});
+    return {passage,selected,original:await passage.elementHandle()};
+  };
+  const first=await select(5),count=reads.filter(op=>op==="community").length;
+  if(mode==="newer selection"){
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.community=()=>{started.resolve();return pending.promise;};
+    const tick=p.clock.fastForward(23000);await started.promise;const newer=await select(8);
+    projects[5].brief="Changed former reading";pending.resolve({owner:false,can_invite:false,now,projects});await tick;
+    await panel.getByText("Changed former reading",{exact:true}).waitFor({state:"attached"});
+    assert.equal(await first.original.evaluate(el=>el.isConnected),false);
+    assert.ok(await newer.original.evaluate(el=>el.isConnected&&getSelection().anchorNode===el.firstChild));
+    assert.equal(await p.evaluate(()=>getSelection().toString()),newer.selected);
+  }else{
+    if(mode==="unrelated")projects[0].brief="Unrelated updated reading";
+    else if(mode==="changed")projects[5].brief="Changed current reading";
+    else if(mode==="removed")projects.splice(5,1);
+    else if(mode==="duplicate")projects.splice(5,0,{...projects[5]});
+    else projects.push(projects.splice(5,1)[0]);
+    await passiveCommunityPulse(p);
+    if(mode==="unrelated")await panel.getByText("Unrelated updated reading",{exact:true}).waitFor({state:"attached"});
+    else if(mode==="removed")await first.passage.waitFor({state:"detached"});
+    else if(mode==="changed")await panel.getByText("Changed current reading",{exact:true}).waitFor({state:"attached"});
+    else if(mode==="duplicate")assert.equal(await panel.locator('[data-project="reading-5"]').count(),2);
+    else assert.equal(await panel.locator(":scope > [data-project]").last().getAttribute("data-project"),"reading-5");
+    if(mode==="unrelated"||mode==="reordered"){
+      assert.ok(await first.original.evaluate(el=>el.isConnected&&getSelection().anchorNode===el.firstChild));
+      assert.equal(await p.evaluate(()=>getSelection().toString()),first.selected);
+    }else{
+      assert.equal(await first.original.evaluate(el=>el.isConnected),false);
+      assert.notEqual(await p.evaluate(()=>getSelection().toString()),first.selected);
+    }
+  }
+  assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
 });

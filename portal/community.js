@@ -518,7 +518,7 @@ export function communityPanel(api){
         }
       }
       for(const m of p.members)box.append(member(p,m,owner,now));
-      if(readOnly&&account?.role==="viewer"&&p.kind==="general"){
+      if(readOnly&&account?.role==="viewer"){
         const projection=JSON.stringify(p);
         readerRows.set(box,projection);
         if(prior&&readerRows.get(prior)===projection&&prior.isEqualNode(box)){children.push(prior);continue;}

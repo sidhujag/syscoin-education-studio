@@ -319,6 +319,8 @@ def status(agent, operation, *, stop=False):
         charge = ai.receipt(db,agent.actor,pending["key"]) if pending else None
         spec = json.loads(row["approval"])
         from . import agent_assignment
+        if stop and row["state"]=="stopped":
+            agent_assignment.hold(db,agent,pending,"The initiative approval was stopped.")
         work_calls=agent_assignment.counts(db,agent,pending)[0] if pending else 0
         result = dict(operation=operation,state=row["state"],calls=row["spent"]+int(bool(charge))+work_calls,
                       limit=spec["calls"],oversee=spec.get("oversee",False),last=row["last_result"],
@@ -1109,6 +1111,9 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                     "completed" if exhausted else "active",decision,
                     operation,encode(run))).rowcount
         if finished and receipt:
+            if decision in ("stale","work-held") and run.get("work_offer"):
+                from . import agent_assignment
+                agent_assignment.hold(db,agent,run,"The original assigned work is no longer active.")
             agent_memory.commit(db,key,now,accepted=False)
             if (public and not separate or exhausted) and _has_checks(db):
                 db.execute("DELETE FROM peer_revisit WHERE operation=?",(operation,))

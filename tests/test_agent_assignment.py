@@ -353,15 +353,60 @@ class Assigned(TestCase):
         self.assertFalse(self.agent.inspect()["goals"])
         self.assertEqual(self.status()["calls"],2)
 
+    def held_assignment(self, goal, reason):
+        cold=self.w.reopen(0)
+        item=next(g for g in cold.inspect()["goals"] if g["id"]==goal)
+        self.assertEqual((item["state"],item["reason"]),("held",reason))
+        self.assertEqual(cold.run()["state"],"idle")
+        self.assertEqual(cold.run(goal=goal)["state"],"held")
+        self.assertEqual(self.model.call_count,3)
+        with cold.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],0)
+
     def test_withdrawal_stops_original_work_before_next_provider_call(self):
-        self.prepare();self.tools();self.start()
+        self.prepare();self.tools();goal=self.start()
         self.assertEqual(self.wake(),"ready")  # choose pure tool
         self.manage(1,"duplicate")
         self.assertEqual(self.wake(),"ready")  # retire changed task; no execution
-        self.assertEqual(self.model.call_count,3)
-        with self.agent.store() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],0)
+        self.assertEqual(self.status()["last"],"stale")
+        self.held_assignment(goal,"The original assigned work is no longer active.")
         self.assertNotIn("Verified the local result",str(self.history()))
+
+    def test_author_withdrawal_holds_original_assignment(self):
+        self.prepare();self.tools();goal=self.start()
+        self.assertEqual(self.wake(),"ready")
+        self.b.withdraw(1,grant=self.b.sync()["grant"],operation="withdraw")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["last"],"stale")
+        self.held_assignment(goal,"The original assigned work is no longer active.")
+
+    def test_stopped_initiative_holds_original_assignment_without_execution(self):
+        self.prepare();self.tools();goal=self.start()
+        self.assertEqual(self.wake(),"ready")
+        stopped=self.status(stop=True)
+        self.assertEqual((stopped["state"],stopped["work"]["state"]),("stopped","held"))
+        self.held_assignment(goal,"The initiative approval was stopped.")
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.model.call_count,3)
+
+    def test_stop_preserves_completed_goal_and_lost_submission_receipt(self):
+        self.prepare();self.tools();goal=self.start()
+        self.model.side_effect=lambda *a,**k: (json.dumps(dict(action="answer",text="Checked.",
+                                                              next="keep",delivery="submit")),(93,17))
+        def lost(packet):
+            reply=self.w.transport(packet)
+            if packet["data"].get("step")=="submit":
+                raise TimeoutError("Lost committed submission reply.")
+            return reply
+        self.assertEqual(self.wake(transport=lost),"check slot")
+        before=self.w.reopen(0).inspect()["goals"]
+        self.assertEqual(next(g["state"] for g in before if g["id"]==goal),"completed")
+        self.assertEqual(self.history()["task"]["state"],"submitted")
+        stopped=self.status(stop=True)
+        self.assertEqual(stopped["work"]["state"],"completed")
+        self.assertEqual(self.w.reopen(0).inspect()["goals"],before)
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(len([e for e in self.history()["events"] if e["step"]=="submit"]),1)
 
     def test_lost_checkpoint_and_lost_submission_do_not_repeat_provider(self):
         self.prepare();self.tools();self.start()
@@ -394,3 +439,8 @@ class Assigned(TestCase):
         self.assertEqual(self.model.call_count,3)
         self.assertEqual(self.status()["calls"],3)
         self.assertEqual(self.history()["task"]["state"],"working")
+        before=self.w.reopen(0).inspect()["goals"]
+        stopped=self.status(stop=True)
+        self.assertEqual(stopped["work"]["state"],"unknown")
+        self.assertEqual(self.w.reopen(0).inspect()["goals"],before)
+        self.assertEqual(self.model.call_count,3)

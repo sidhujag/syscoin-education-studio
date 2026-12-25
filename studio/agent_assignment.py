@@ -100,6 +100,21 @@ def status(db,agent,run):
         return dict(goal=goal,state="unknown" if unknown else state,calls=used)
 
 
+def hold(db,agent,run,reason):
+    """Retire an idle exact assignment, without touching its execution receipts."""
+    offer=run and run.get("work_offer")
+    goal=_goal(db,offer)
+    if not goal or not _bound(db,offer,goal) or counts(db,agent,run)[1]:
+        return
+    # A worker with a lease owns its current checkpoint/receipt settlement.
+    # Terminal or unresolved goals retain their original status and evidence.
+    if (db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_studio_turn'").fetchone()
+            and db.execute("SELECT 1 FROM agent_studio_turn WHERE goal=? AND state='unknown'",(goal,)).fetchone()):
+        return
+    db.execute("""UPDATE goals SET state='held',reason=?,deadline=0
+                  WHERE id=? AND state=? AND lease=''""",(reason,goal,agent_iterative.READY))
+
+
 def _terminal(db,agent,offer,goal):
     """Only a committed, terminal model choice can authorize its exact text."""
     if not _bound(db,offer,goal):

@@ -42,7 +42,9 @@ const lostDigits=r=>!lossless()&&rounded(r.data);
 const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCase());
 // Compare visible text without rewriting the source labels or identifiers.
 // Canonical equivalence and invisible characters can make names look alike.
-const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
+// Preserve whitespace separators before removing other non-rendering controls.
+const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
+  .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
 // Keep readable labels for ordinary facts, but don't turn two different
 // saved keys into the same visible name (or an empty-looking field name).
 function factNames(entries){

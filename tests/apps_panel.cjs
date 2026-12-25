@@ -1172,10 +1172,14 @@ for(const width of [320,1180])for(const mode of ["same","equivalent","suffix col
  assert.equal(await p.evaluate(()=>fx.writes.size),1);assert.equal((await calls(p,"call")).length,0);assert.equal((await calls(p,"describe")).length,0);
 });
 
-for(const [width,mode] of [[320,"max"],[1180,"max"],[320,"ignorable"],[1180,"ignorable"],[320,"bidi"],[1180,"bidi"],[320,"blank"],[1180,"blank"],[320,"blank suffix collision"]])test("Independent bounded signed-card labels · "+mode+" at "+width,async t=>{
+for(const [width,mode] of [[320,"max"],[1180,"max"],[320,"ignorable"],[1180,"ignorable"],[320,"bidi"],[1180,"bidi"],[320,"blank"],[1180,"blank"],[320,"blank suffix collision"],[320,"control suffix"],[1180,"control suffix"],[320,"control blank"],[1180,"control blank"],[320,"control whitespace"],[1180,"control whitespace"],[320,"ignorable separator"],[1180,"ignorable separator"]])test("Independent bounded signed-card labels · "+mode+" at "+width,async t=>{
  const p=await mount(t,width,760,{guest:width===320});
  const actions=mode==="max"?Array.from({length:8},(_,i)=>({id:"release-"+"x".repeat(91)+i,label:"Approve ".repeat(10)})):
    mode==="ignorable"||mode==="bidi"?[{id:"staging",label:"Approve"},{id:"production",label:"Approve"+(mode==="bidi"?"\u202e":"\u200b")}]:
+   mode==="control suffix"?[{id:"staging",label:"Approve"},{id:"production",label:"Approve\u0080"}]:
+   mode==="control blank"?[{id:"first",label:"\u0080"},{id:"second",label:"\u009f"},{id:"ordinary",label:"Cancel"}]:
+   mode==="ignorable separator"?[{id:"staging",label:"Approve"},{id:"production",label:"App\ufeffrove"}]:
+   mode==="control whitespace"?[{id:"staging",label:"Approve now"},{id:"production",label:"Approve\t\u0080now"},{id:"ordinary",label:"Review\tnext"}]:
    [{id:"first",label:"\u200b"},{id:"ordinary",label:"Cancel"},...(mode==="blank suffix collision"?[{id:"later",label:"first"}]:[])];
  await p.evaluate(actions=>{
    const schema={type:"object",properties:{},required:[],additionalProperties:false};
@@ -1185,11 +1189,13 @@ for(const [width,mode] of [[320,"max"],[1180,"max"],[320,"ignorable"],[1180,"ign
    fx.hook=data=>{if(data.action==="respond"){fx.writes.set(data.request_id,{event:card.event,submitted:true});return fx.writes.get(data.request_id);}};
  },actions);
  const choices=p.locator("#chat .ap-choice"),names=await choices.allTextContents();
- const normalize=name=>name.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/g," ").trim().toLowerCase();
+ const normalize=name=>name.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ").replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim().toLowerCase();
  assert.ok(names.every(name=>normalize(name))&&new Set(names.map(normalize)).size===actions.length,JSON.stringify(names));
- if(mode==="ignorable"||mode==="bidi"){assert.deepEqual(names,["Approve · staging","Approve · production"]);}
+ if(["ignorable","bidi","control suffix","ignorable separator"].includes(mode)){assert.deepEqual(names,["Approve · staging","Approve · production"]);}
+ if(mode==="control blank")assert.deepEqual(names,["first","second","Cancel"]);
+ if(mode==="control whitespace")assert.deepEqual(names,["Approve now · staging","Approve now · production","Review\tnext"]);
  if(mode.startsWith("blank")){assert.ok(names[0].startsWith("first"));assert.equal(names[1],"Cancel");}
- const index=mode.startsWith("blank")?0:actions.length-1;
+ const index=mode.startsWith("blank")||mode==="control blank"?0:mode==="control whitespace"?1:actions.length-1;
  const selected=choices.nth(index);
  if(mode==="max"){
    assert.ok(names.every((n,i)=>n.endsWith(actions[i].id)),JSON.stringify(names));

@@ -19887,3 +19887,57 @@ for(const width of [320,1180])test("Task filters · an error Back remains offscr
   assert.ok(Math.abs(await position()-prior)<2);
   assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const role of ["owner","viewer"])test("Member profile · current reporting line is a direct authorized contact at "+width+" "+role,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{width,role});
+  if(role==="owner")handlers.messages=member=>({member,items:[{id:4,member_id:member,body:"Note from "+member,created_at:now}]});
+  await open();await p.click("#team-people");await p.click('#people [data-member="dev-1"]');
+  if(role==="owner"){await p.waitForSelector("#messages article");await p.click("#profile-toggle");}
+  await p.locator("#person-more").waitFor();
+  assert.match(await p.locator("#description").innerText(),/Reports to Sam/);
+  const manager=p.locator("#description").getByRole("button",{name:role==="owner"?"Message manager Sam":"Open manager profile Sam"});
+  await manager.waitFor();
+  if(role==="owner")await p.fill("#draft","Please review the current evidence.");
+  assert.ok((await manager.boundingBox()).height>=44);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await manager.press("Enter");
+  assert.equal(await p.locator("#person").innerText(),"Sam");
+  if(role==="owner"){
+    await p.waitForSelector("#messages article");
+    assert.ok(await p.locator("#draft").evaluate(e=>e===document.activeElement));
+    await p.click("#profile-toggle");
+  }else{
+    assert.ok(await p.isHidden("#chat"));
+    assert.ok(await p.locator("#close").evaluate(e=>e===document.activeElement));
+  }
+  await p.click("#reports button");
+  assert.equal(await p.locator("#person").innerText(),"Alex Reed");
+  if(role==="owner"){
+    await p.waitForFunction(()=>document.querySelector("#draft").value==="Please review the current evidence.");
+    assert.ok(await p.isHidden("#person-more"));
+  }else{
+    assert.ok(await p.isVisible("#person-more"));
+    assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);
+  }
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Member profile · manager changes retire exact old contact without retargeting at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width});
+  const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+  handlers.messages=member=>({member,items:[{id:4,member_id:member,body:"Note from "+member,created_at:now}]});
+  await open();await p.click("#team-people");await p.click('#people [data-member="dev-1"]');
+  await p.waitForSelector("#messages article");await p.click("#profile-toggle");
+  const manager=p.locator("#description [data-manager]");await manager.waitFor();await manager.focus();
+  const old=await manager.elementHandle();
+  snapshot.members.find(m=>m.id==="dev-1").manager_id="coordinator";
+  await p.clock.fastForward(5200);
+  await p.locator('#description [data-manager="coordinator"]').waitFor();
+  assert.equal(await old.evaluate(e=>e.isConnected),false);
+  assert.equal(await p.locator("#person").innerText(),"Alex Reed");
+  assert.ok(await p.locator("#description").evaluate(e=>document.activeElement===e));
+  await p.keyboard.press("Enter");assert.equal(await p.locator("#person").innerText(),"Alex Reed");
+  await p.locator('#description [data-manager="coordinator"]').press("Enter");
+  assert.equal(await p.locator("#person").innerText(),"Aster");
+  assert.deepEqual(posts,[]);
+});

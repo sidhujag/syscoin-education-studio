@@ -638,3 +638,70 @@ class Assigned(TestCase):
         self.assertEqual(self.wake(),"idle")
         self.assertEqual(self.w.reopen(0).inspect()["goals"],before)
         self.assertEqual(self.model.call_count,3)
+
+    def settled_assignment_retirement(self, terminal, *, transfer):
+        self.prepare(calls=8,model_calls=8);goal=self.start()
+        self.model.side_effect=TimeoutError("Lost original model reply.")
+        self.assertEqual(self.wake(),"unknown")
+        cold=self.w.reopen(0)
+        with cold.store() as db:
+            row=db.execute("SELECT step,state,lease FROM goals WHERE id=?",(goal,)).fetchone()
+            self.assertEqual((row["state"],row["lease"]),("unknown",""))
+            key=agent_local.decision_key(cold.identity,goal,row["step"])
+            self.assertEqual(ai.receipt(db,cold.actor,key)["state"],"unknown")
+        if transfer:
+            # The new assignee must actually accept the original task through
+            # signed operations; the old actor can no longer submit work.
+            for client,step,member in ((self.a,"transfer",self.w.members[1]),(self.b,"accept","")):
+                page=client.sync()
+                client.task(1,step,member=member,operation="settled-transfer-"+step,
+                    grant=page["grant"],stamp=page["records"][0]["task"]["stamp"],body="New assignee.")
+            task=self.history()["task"]
+            self.assertEqual({c["member"]:c["state"] for c in task["commitments"]},
+                             {self.w.members[0]:"transferred",self.w.members[1]:"working"})
+            self.assertNotIn("submit",task["offers"])
+        # Genuine uncertainty is preserved even after the transfer. A receipt
+        # settlement alone does not allow work to resume or make a new call.
+        self.assertEqual(self.wake(),"unknown")
+        self.assertEqual(self.model.call_count,3)
+        with cold.store(write=True) as db:
+            receipt=ai.reconcile(db,cold.actor,key,now=agent_local.now(),
+                evidence="verified:original-assignment",spent_micros=0,
+                text="Verified original answer." if terminal=="completed" else "")
+            self.assertEqual(receipt["state"],terminal)
+            self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],"unknown")
+        if transfer:
+            self.assertEqual(self.wake(),"ready")
+            self.assertEqual(self.status()["last"],"stale")
+            reason="The original assigned work is no longer active."
+            with cold.store() as db:
+                self.assertIsNone(db.execute("SELECT run FROM peer_initiative WHERE operation='build'").fetchone()[0])
+        else:
+            stopped=self.status(stop=True)
+            self.assertEqual(stopped["work"]["state"],"held")
+            self.assertEqual(self.wake(),"idle")
+            reason="The initiative approval was stopped."
+        # A passive cold worker, without an explicit run of the retired goal,
+        # must not keep asking to reconcile an already known exact receipt.
+        for _ in range(2):
+            cold=self.w.reopen(0)
+            self.assertEqual(cold.run()["state"],"idle")
+            view=next(g for g in cold.inspect()["goals"] if g["id"]==goal)
+            self.assertEqual((view["state"],view["reason"]),("held",reason))
+            with cold.store() as db:
+                self.assertEqual(tuple(db.execute("SELECT state,reason,lease,deadline FROM goals WHERE id=?",
+                    (goal,)).fetchone()),("held",reason,"",0))
+                self.assertEqual(ai.receipt(db,cold.actor,key),receipt)
+                self.assertEqual(db.execute("SELECT count(*) FROM checkpoints WHERE goal=?",(goal,)).fetchone()[0],0)
+        self.assertEqual(self.model.call_count,3)
+        self.assertFalse(any(e["step"]=="submit" for e in self.history()["events"]))
+        self.w.service.swarm.org_api_request.assert_not_called()
+
+    def test_transferred_assignment_retires_completed_exact_model_receipt(self):
+        self.settled_assignment_retirement("completed",transfer=True)
+
+    def test_transferred_assignment_retires_failed_exact_model_receipt(self):
+        self.settled_assignment_retirement("failed",transfer=True)
+
+    def test_stopped_assignment_retires_already_settled_model_receipt(self):
+        self.settled_assignment_retirement("completed",transfer=False)

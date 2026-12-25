@@ -325,11 +325,26 @@ class Study:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_outbox'").fetchone():
                 return {}
             pins = self._pins(db)
-            saved = list(db.execute("""SELECT operation,json_extract(result,'$.id'),
-                    json_extract(payload,'$.item.target'),json_extract(payload,'$.item.receipt')
-                    FROM peer_outbox WHERE workspace=? AND reference=?
-                    AND json_extract(payload,'$.grant')=? AND json_extract(payload,'$.item.result')='pass'""",
-                    (*self.binding["link"],self.binding["grant"])))
+            pairs = [[target,pins[target]] for target,entry in latest.items() if entry and target in pins]
+            if not pairs:
+                return {}
+            fields = """SELECT operation,json_extract(result,'$.id'),
+                    json_extract(payload,'$.item.target'),json_extract(payload,'$.item.receipt')"""
+            where = """WHERE workspace=? AND reference=?
+                    AND json_extract(payload,'$.grant')=? AND json_extract(payload,'$.item.result')='pass'"""
+            scope = (*self.binding["link"],self.binding["grant"])
+            index = agent_peers._PASS_INDEX
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",(index,)).fetchone():
+                # Reopen only exact pairs already supported by the current
+                # signed board and private validation. Seek each pair without
+                # scanning other historical outbox receipts under this grant.
+                saved = list(db.execute(f"""{fields} FROM json_each(?) p
+                    CROSS JOIN peer_outbox o INDEXED BY {index} {where}
+                    AND json_extract(payload,'$.item.target')=json_extract(p.value,'$[0]')
+                    AND json_extract(payload,'$.item.receipt')=json_extract(p.value,'$[1]')
+                    ORDER BY o.rowid""",(encode(pairs),*scope)))
+            else:
+                saved = list(db.execute(f"{fields} FROM peer_outbox {where}",scope))
         current = {}
         for operation,entry,target,proof in saved:
             if not latest.get(target) or pins.get(target)!=proof:

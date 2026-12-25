@@ -9,7 +9,7 @@ let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(()=>browser?.close());
 
-async function fixture(t,{role="owner",width=390,height=740,setup=false,managed=false}={}){
+async function fixture(t,{role="owner",width=390,height=740,setup=false,managed=false,selfOnly=false}={}){
   const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",
     isMobile:width<500,hasTouch:width<500});
   const now=Math.floor(Date.now()/1000),errors=[],writes=[],reads=[],state={};
@@ -36,6 +36,8 @@ async function fixture(t,{role="owner",width=390,height=740,setup=false,managed=
       assert.equal(url.origin,site);
       if(url.pathname!=="/api/studio"){
         assert.match(url.pathname,/^\/(?:[\w-]+\.(?:js|css|svg)|p01\.png|team\.png)?$/);
+        if(selfOnly&&request.resourceType()==="image")
+          return await route.fulfill({contentType:"image/svg+xml",body:'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'});
         return await route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(headers.filter(r=>new RegExp("^"+r.source+"$").test(url.pathname))
             .flatMap(r=>r.headers.map(h=>[h.key,h.value])))});
@@ -44,6 +46,7 @@ async function fixture(t,{role="owner",width=390,height=740,setup=false,managed=
       if(request.method()==="POST"){
         assert.equal(op,"portrait");
         const body=request.postDataJSON();writes.push(body);
+        if(selfOnly)assert.equal(body.member_id,role==="participant"?guest.id:owner.id);
         if(state.wait)await state.wait;
         const target=(role==="participant"?[guest]:[owner,...members]).find(a=>a.id===body.member_id);
         assert.ok(target);
@@ -276,7 +279,7 @@ for(const width of [320,1180])for(const mode of ["removed","managed","same","mov
 
 
 for(const width of [320,1180])for(const role of ["owner","participant"])for(const mode of ["success","before","after","conflict","newer"])test("Portraits · held self save retains modal status and current action "+role+" "+mode+" at "+width,async t=>{
-  const {p,state,writes,reads,owner,guest}=await fixture(t,{role,width,height:mode==="newer"&&width===1180?300:340});
+  const {p,state,writes,reads,owner,guest}=await fixture(t,{role,width,height:mode==="newer"&&width===1180?300:340,selfOnly:true});
   const held=Promise.withResolvers(),checking=Promise.withResolvers(),readStarted=Promise.withResolvers();
   t.after(()=>{held.resolve();checking.resolve();});
   if(role==="owner"){
@@ -359,7 +362,7 @@ for(const width of [320,1180])for(const role of ["owner","participant"])for(cons
 // Short native modal with real keyboard and wheel input. The owner and
 // participant use the same self-only picker and its exact synthetic receipt.
 async function heldSelfReader(t,width,role,{mode="before",height=300,scale=2}={}){
-  const f=await fixture(t,{role,width,height}),{p,state}=f;
+  const f=await fixture(t,{role,width,height,selfOnly:true}),{p,state}=f;
   if(role==="owner"){await p.click("#prefs");await p.click("#portraits summary");}
   else{
     await p.waitForSelector('.ph-main [data-message="2"]');
@@ -389,6 +392,30 @@ const selfReader=async p=>p.evaluate(()=>{
     clip:{top,bottom},note:bounds(dialog.querySelector(".portrait-note")),save:bounds(dialog.querySelector(".primary"))};
 });
 
+// Wheel the visible dialog itself, not the inner option scroller. After
+// resizing, native hit testing may move the footer or clip the old point.
+async function wheelSelfEndpoint(p,modal,direction){
+  const atEnd=()=>modal.evaluate((el,sign)=>sign<0?el.scrollTop===0:el.scrollHeight-el.clientHeight-el.scrollTop<2,direction);
+  for(let attempt=0;attempt<3&&(attempt===0||!await atEnd());attempt++){
+    const point=await modal.evaluate(el=>{
+      const r=el.getBoundingClientRect(),left=Math.max(0,r.left),right=Math.min(innerWidth,r.right),
+        top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom);
+      for(const x of [left+5,right-5,(left+right)/2])
+        for(const y of [bottom-5,top+5,(top+bottom)/2]){
+          const hit=document.elementFromPoint(x,y);
+          if(hit&&el.contains(hit)&&!hit.closest(".portrait-options"))return {x,y};
+        }
+      return null;
+    });
+    assert.ok(point,"A visible wheel target on the modal itself");
+    await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,direction*3000);
+    try{await p.waitForFunction(sign=>{const d=document.querySelector(".portrait-picker");
+      return sign<0?d.scrollTop===0:d.scrollHeight-d.clientHeight-d.scrollTop<2;},direction,{timeout:750});}
+    catch(error){if(error.name!=="TimeoutError")throw error;}
+  }
+  assert.ok(await atEnd(),"Native wheel reached the modal endpoint");
+}
+
 for(const width of [320,1180])for(const role of ["owner","participant"])for(const mode of ["before","conflict"])test("Portraits · self save respects native focus leaving the document "+role+" "+mode+" "+width,async t=>{
   const {p,modal,note,held,writes}=await heldSelfReader(t,width,role,{mode});
   await p.keyboard.press("Enter");await note.filter({hasText:"Saving"}).waitFor();
@@ -396,8 +423,17 @@ for(const width of [320,1180])for(const role of ["owner","participant"])for(cons
   for(let i=0;i<6&&!await modal.evaluate(el=>document.activeElement===el);i++)await p.keyboard.press("Tab");
   assert.ok(await modal.evaluate(el=>document.activeElement===el&&el.scrollHeight>el.clientHeight));
   await p.keyboard.press("Home");await p.waitForFunction(()=>document.querySelector(".portrait-picker").scrollTop===0);
-  await p.keyboard.press("Shift+Tab");
-  const away=await selfReader(p);
+  // Some native traversals revisit the current status before leaving the
+  // document. Walk real focus until the browser itself owns it, keeping
+  // the deliberate reading position rather than assuming one tab step.
+  let away=await selfReader(p);
+  for(let i=0;i<6&&away.focused;i++){
+    await p.keyboard.press("Shift+Tab");away=await selfReader(p);
+    if(away.focused){
+      assert.ok(await modal.evaluate(el=>el===document.activeElement||el.querySelector(".portrait-note")===document.activeElement));
+      if(away.scroll!==0){await wheelSelfEndpoint(p,modal,-1);away=await selfReader(p);}
+    }
+  }
   assert.equal(away.tag,"BODY");assert.equal(away.focused,false);assert.equal(away.scroll,0);
   held.resolve();await note.filter({hasText:mode==="before"?"unconfirmed":"changed"}).waitFor();
   const after=await selfReader(p);
@@ -409,9 +445,7 @@ for(const width of [320,1180])for(const role of ["owner","participant"])for(cons
 for(const width of [320,1180])for(const role of ["owner","participant"])test("Portraits · self save hands off visible focus to a visible status "+role+" "+width,async t=>{
   const {p,modal,note,held,writes,state}=await heldSelfReader(t,width,role,{height:width===320?300:230,scale:width===320?2:3});
   if(width===320)await p.setViewportSize({width,height:180});
-  const rect=await modal.boundingBox();
-  await p.mouse.move(rect.x+rect.width-20,rect.y+rect.height-20);await p.mouse.wheel(0,3000);
-  await p.waitForFunction(()=>{const d=document.querySelector(".portrait-picker");return d.scrollHeight-d.clientHeight-d.scrollTop<2;});
+  await wheelSelfEndpoint(p,modal,1);
   const before=await selfReader(p);assert.ok(before.save.visible&&!before.note.visible,JSON.stringify(before));
   assert.equal(before.tag,"BUTTON");
   await p.keyboard.press("Enter");await note.filter({hasText:"Saving"}).waitFor();
@@ -437,9 +471,7 @@ for(const width of [320,1180])for(const role of ["owner","participant"])test("Po
   const {p,modal,note,held,writes}=await heldSelfReader(t,width,role);
   await p.keyboard.press("Enter");await note.filter({hasText:"Saving"}).waitFor();
   const pending=await selfReader(p);assert.ok(pending.note.visible&&pending.scroll>0,JSON.stringify(pending));
-  const rect=await modal.boundingBox();
-  await p.mouse.move(rect.x+rect.width-20,rect.y+rect.height-20);await p.mouse.wheel(0,-3000);
-  await p.waitForFunction(()=>document.querySelector(".portrait-picker").scrollTop===0);
+  await wheelSelfEndpoint(p,modal,-1);
   assert.ok(await note.evaluate(el=>el===document.activeElement));
   held.resolve();await note.filter({hasText:"unconfirmed"}).waitFor();
   const after=await selfReader(p);

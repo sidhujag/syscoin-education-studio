@@ -595,11 +595,22 @@ class CpuTerminalUpdates(TestCase):
 
 
 class SignedServiceUpdates(TestCase):
-    def test_result_wakes_only_caller_once_dispatch_and_reads_do_not(self):
+    def _service(self, postgres=False):
         service = test_peer_services.SignedServices()
         self.addCleanup(service.doCleanups)
-        service.setUp()
+        service.setUp(postgres=postgres)
         service.prepare()
+        return service
+
+    def test_result_wakes_only_caller_once_dispatch_and_reads_do_not(self):
+        self._result()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
+    def test_result_wakes_only_caller_once_postgres(self):
+        self._result(postgres=True)
+
+    def _result(self, postgres=False):
+        service = self._service(postgres)
         with patch.object(cloud_updates,"publish") as publish:
             service.call(service.request)
             self.assertTrue(service.tick())
@@ -611,6 +622,72 @@ class SignedServiceUpdates(TestCase):
             self.assertEqual(service.call(service.lookup),complete)
             self.assertFalse(service.tick())
             publish.assert_not_called()
+
+    def _restricted(self, postgres=False):
+        service = self._service(postgres)
+        queued = service.call(service.request)
+        self.assertEqual(queued["state"], "queued")
+        manager = service.w.leads["engineering"]
+        event, = [e for e in manager.work.overview()["events"]
+                  if e["resource"]=="services" and e["actor"]==service.actor]
+        with patch.object(cloud_updates,"publish") as publish:
+            manager.work.restrict(event["id"],reason="Outside the shared objective",operation="block-terminal-service")
+            self.assertEqual([c.args[2:] for c in publish.call_args_list],[("work",{service.actor:"work"})])
+            service.denied(service.lookup)
+            self.assertNotIn("services",service.call(dict(action="catalog"))["resources"])
+            publish.reset_mock()
+            self.assertTrue(service.tick())
+            service.transport.assert_not_called()
+            # Owner audit changes; no second wake for the worker, which
+            # cannot read its service state while the category is restricted.
+            self.assertEqual([c.args[2:] for c in publish.call_args_list],[("work",{})])
+            publish.reset_mock()
+            service.denied(service.lookup)
+            self.assertNotIn("services",service.call(dict(action="catalog"))["resources"])
+            self.assertEqual(manager.work.inspect(event["id"])["state"],"held")
+            self.assertFalse(service.tick())
+            publish.assert_not_called()
+        with service.w.db() as db:
+            self.assertEqual(db.execute("SELECT state FROM org_service_requests WHERE id=?",(queued["id"],)).fetchone()[0],"held")
+
+    def test_restricted_service_terminal_keeps_audit_without_second_wake(self):
+        self._restricted()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
+    def test_restricted_service_terminal_keeps_audit_without_second_wake_postgres(self):
+        self._restricted(postgres=True)
+
+    def _moved(self, postgres=False):
+        service = self._service(postgres)
+        self.assertEqual(service.call(service.request)["state"],"queued")
+        w = service.w
+        w.now += 1
+        view = w.founder.work.placements()
+        plan = current(view["packet"])
+        plan[w.names[0]].update(role="Packaging checks")
+        self.assertEqual(w.founder.work.place(view,dict(placements=list(plan.values())),operation="move-service-user")["changed"],1)
+        service.denied(service.lookup)
+        grant = service.call(dict(action="catalog"))["resources"]["services"]
+        self.assertNotEqual(grant,service.lookup["grant"])
+        lookup = dict(service.lookup,grant=grant)
+        self.assertEqual(service.call(lookup)["state"],"queued")
+        with patch.object(cloud_updates,"publish") as publish:
+            self.assertTrue(service.tick())
+            service.transport.assert_not_called()
+            self.assertEqual([c.args[2:] for c in publish.call_args_list],[("work",{service.actor:"work"})])
+            publish.reset_mock()
+            result = service.call(lookup)
+            self.assertEqual(result["state"],"held")
+            self.assertNotIn("response",result)
+            self.assertFalse(service.tick())
+            publish.assert_not_called()
+
+    def test_changed_seat_current_token_can_read_original_service_state(self):
+        self._moved()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
+    def test_changed_seat_current_token_can_read_original_service_state_postgres(self):
+        self._moved(postgres=True)
 
 
 class PermissionUpdates(TestCase):

@@ -513,11 +513,25 @@ def collect(db, watched):
             elif placed.get(actor)==applicant:
                 add(actor)
     if changes["service_requests"] and org_peer_access.installed(db, "org_peer_service_jobs"):
-        for key in changes["service_requests"]:
-            for actor, in db.execute("""SELECT r.actor FROM org_service_requests r
-                JOIN org_peer_service_jobs j ON j.id=r.id WHERE r.id=?
-                AND r.state NOT IN ('queued','dispatch')""",(key,)):
-                add(actor)
+        # A service receipt can retain its audit metadata after a role move.
+        # Unlike dispatched host content, reading that state only requires
+        # the current service category token, not the original seat binding.
+        from . import org_coord_events, org_peer_services
+        rows = db.execute("""SELECT DISTINCT r.actor,p.deployment FROM org_service_requests r
+            JOIN org_peer_service_jobs j ON j.id=r.id
+            JOIN org_peer_service_grants p ON p.grant_id=j.grant_id
+            WHERE r.id IN (SELECT value FROM json_each(?))
+            AND r.state NOT IN ('queued','dispatch')""",
+            (json.dumps(sorted(changes["service_requests"])),)).fetchall()
+        actors = {row["actor"] for row in rows} & placed.keys()
+        if actors:
+            scope = org_peer_access.Scope(db,now,None,owner=True)
+            current = org_coord_events.placements(db,actors,scope)
+            for row in rows:
+                actor = row["actor"]
+                if (actor in current and placed[actor]==current[actor]["id"]
+                        and org_peer_services.binding(scope,row["deployment"],actor=actor)):
+                    add(actor)
     entries = changes["peer_entries"] | changes["peer_task_events"] | changes["peer_claims"]
     if entries:
         for actor in _board(db, entries, placed):

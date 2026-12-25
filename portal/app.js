@@ -965,27 +965,25 @@ function restoreMemberFocus(anchor){
     if(r.top<0||r.bottom>innerHeight)target.scrollIntoView({block:"center",behavior:"instant"});
   }
 }
-// Passive Team directory reads may reposition a visible selection but
+// Passive viewer directory reads may reposition a visible selection but
 // must not reclaim focus or scroll from a reader who moved elsewhere.
-function directoryFocusVisible(control){
+function viewerDirectoryVisible(control){
   const r=control.getBoundingClientRect(),strip=control.closest("#filters");
   const bounds=strip?.getBoundingClientRect();
   return r.height>0&&r.width>0&&r.top>=0&&r.bottom<=innerHeight&&
     r.left>=Math.max(0,bounds?.left??0)&&r.right<=Math.min(innerWidth,bounds?.right??innerWidth);
 }
-function teamDirectoryFocus(){
-  if(view!=="team"||$("directory").hidden)return;
+function viewerDirectoryFocus(){
+  if(view!=="team"||owner()||hasRail()||$("directory").hidden)return;
   const focused=document.activeElement;
   const group=focused.closest("#filters")&&focused.dataset.group;
-  // The same filters and Clear control are shared. Owner member/task
-  // controls still use their existing exact identity and return path.
-  const id=!owner()&&!hasRail()&&focused.closest("#people")&&focused.dataset.member;
+  const id=focused.closest("#people")&&focused.dataset.member;
   const clear=focused===$("directory-clear");
   if(group==null&&!id&&!clear)return;
-  return {focused,group,id,clear,visible:directoryFocusVisible(focused)};
+  return {focused,group,id,clear,visible:viewerDirectoryVisible(focused)};
 }
-function restoreTeamDirectoryFocus(anchor){
-  if(view!=="team"||$("directory").hidden||$("detail").open||anchor.id&&(owner()||hasRail()))return;
+function restoreViewerDirectoryFocus(anchor){
+  if(view!=="team"||owner()||hasRail()||$("directory").hidden||$("detail").open)return;
   if(document.activeElement!==document.body&&document.activeElement!==anchor.focused)return;
   const available=el=>el&&!el.disabled&&el.getClientRects().length;
   const same=anchor.clear?$("directory-clear"):anchor.group!=null
@@ -995,7 +993,7 @@ function restoreTeamDirectoryFocus(anchor){
   const target=available(same)?same:available(fallback)?fallback:$("find");
   if(!available(target))return;
   if(document.activeElement!==target)target.focus({preventScroll:true});
-  if(anchor.visible&&!directoryFocusVisible(target)){
+  if(anchor.visible&&!viewerDirectoryVisible(target)){
     target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     const b=target.getBoundingClientRect(),delta=b.top<0?Math.floor(b.top):b.bottom>innerHeight?Math.ceil(b.bottom-innerHeight):0;
     if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
@@ -1062,7 +1060,7 @@ function restoreViewerSharedFocus(anchor){
   }
 }
 function render(scrollFocus=null){
-  const directoryFocus=teamDirectoryFocus(),sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
+  const viewerFocus=viewerDirectoryFocus(),sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   const onboarding=owner()&&state.founder_pending===true;
   if($("members").textContent!==String(roster.size))text("members",roster.size);
@@ -1143,7 +1141,7 @@ function render(scrollFocus=null){
     else if(!sharedFocus&&active?.row&&active.section.id==="timeline"&&timeline)restoreMemberFocus(active);
   }
   if(teamChanged){
-    if(directoryFocus)restoreTeamDirectoryFocus(directoryFocus);
+    if(viewerFocus)restoreViewerDirectoryFocus(viewerFocus);
     else restoreMemberFocus(active);
   }
 }

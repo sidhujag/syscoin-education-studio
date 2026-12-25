@@ -101,18 +101,27 @@ function editor(title,save,commit,build){
   area.append(submit);form.append(area);box.append(form);valid();
   return box;
 }
+// Aggregate references are exact report/invoice identities. The backend
+// counts Unicode code points; native maxlength counts UTF-16 units and
+// can silently truncate a valid reference into a different one.
+function aggregateField(area,name,title){
+  const input=field(area,name,title);
+  input.removeAttribute("maxlength");
+  return input;
+}
+const validReference=value=>/^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(value)&&!value.includes("://");
 function referenceField(area,name="source_ref"){
-  const ref=field(area,name,"Report reference");
-  ref.placeholder="e.g. onboarding-es-07";ref.maxLength=100;
+  const ref=aggregateField(area,name,"Report reference");
+  ref.placeholder="e.g. onboarding-es-07";
   return ()=>{
     const value=ref.value.trim();
-    return /^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(value)&&!value.includes("://")?value:null;
+    return validReference(value)?value:null;
   };
 }
 function expenseFields(area){
   const shared=detail("Shared invoice or allocation");
-  const ref=field(shared,"expense_ref","Invoice reference (optional)");
-  ref.maxLength=100;ref.required=false;
+  const ref=aggregateField(shared,"expense_ref","Invoice reference (optional)");
+  ref.required=false;
   const share=field(shared,"allocation","This study’s share in USD (optional)","usd");share.required=false;
   shared.append(note("Enter the full invoice as cost. Use one invoice reference across reports. "+
     "Leave the share blank to count the invoice once across metrics. If splitting, specify a share on every report. "+
@@ -121,7 +130,7 @@ function expenseFields(area){
   return amount=>{
     const expense_ref=ref.value.trim(),allocation_micros=micros(share);
     if(!expense_ref&&allocation_micros==null)return {};
-    if(!/^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(expense_ref)||expense_ref.includes("://")||
+    if(!validReference(expense_ref)||
        (allocation_micros!=null&&(!Number.isSafeInteger(allocation_micros)||amount==null||allocation_micros>amount)))return;
     return allocation_micros==null?{expense_ref}:{expense_ref,allocation_micros};
   };
@@ -802,14 +811,19 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       if(follow){reveal(message);message.addEventListener("blur",moved);}
     }
     const park=document.activeElement,limit=()=>Math.max(0,document.documentElement.scrollHeight-innerHeight);
-    const viewport=()=>innerWidth+":"+innerHeight;
-    let scroll=scrollY,layout=viewport();
+    const visual=window.visualViewport;
+    // Pinch and software-keyboard changes can resize the visual viewport
+    // without changing the layout viewport. A same-size pan is still motion.
+    const viewport=()=>[innerWidth,innerHeight,visual?.width,visual?.height].join(":");
+    const position=()=>[scrollX,scrollY,visual?.offsetLeft,visual?.offsetTop].join(":");
+    let scroll=position(),layout=viewport();
     const reader=watchReaderScroll({events:document,scrollEvents:window,
       focused:()=>document.activeElement===park?park:null,position:()=>scrollY,limit});
     const rawScroll=()=>{
       // Record a chosen same-size offset before responsive layout can
       // anchor or clamp it away. Actual trusted motion also counts.
-      if(viewport()===layout&&scrollY!==scroll){show=false;scroll=scrollY;}
+      const at=position();
+      if(viewport()===layout&&at!==scroll){show=false;scroll=at;}
     };
     const resized=()=>{
       const next=viewport();
@@ -819,15 +833,18 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       // A viewport transition may move an otherwise still-owned status.
       // Keep it readable while the request is pending, not just at receipt.
       if(show&&here()&&!elementPlacement(message)?.full){reveal(message);reader.reset();}
-      scroll=scrollY;
+      scroll=position();
     };
     window.addEventListener("resize",resized);
     window.addEventListener("scroll",rawScroll,{passive:true});
+    visual?.addEventListener("resize",resized);
+    visual?.addEventListener("scroll",rawScroll,{passive:true});
     return {
       placeholder:message.firstChild,
-      beforeApply(){resized();show=show&&document.activeElement===park&&scrollY===scroll&&!reader.snapshot();},
+      beforeApply(){resized();show=show&&document.activeElement===park&&position()===scroll&&!reader.snapshot();},
       finish(target=message){
         window.removeEventListener("resize",resized);window.removeEventListener("scroll",rawScroll);reader.close();
+        visual?.removeEventListener("resize",resized);visual?.removeEventListener("scroll",rawScroll);
         const current=follow&&document.activeElement===message;
         message.removeEventListener("blur",moved);
         if(!target||!here())return;

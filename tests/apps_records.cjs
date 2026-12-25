@@ -366,6 +366,21 @@ for(const width of [320,1180])test("Pass184 passive report Unicode quotes distin
   await check(p,"pass184-unicode-keys-"+width);
 });
 
+for(const width of [320,1180])test("Passive report invisible control facts preserve raw keys at "+width,async t=>{
+  const data={plain:"Visible","plain\u0080":"Control suffix","\u0080":"First blank","\u009f":"Second blank",
+    "A B":"Visible space","A\t\u0080B":"Collapsed space","word":"Visible text","wo\ufeffrd":"Invisible separator",ordinary_label:"Ordinary label","日本語":"Ordinary Japanese"};
+  const p=await mount(t,width,{summary:"Saved report",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");
+  const facts=p.locator(".ap-result>.ap-values");await facts.waitFor();
+  const terms=facts.locator(":scope>dt");
+  assert.deepEqual(await terms.allTextContents(),['"plain"','"plain\\u0080"','"\\u0080"','"\\u009f"',
+    '"A\\u0020B"','"A\\t\\u0080B"','"word"','"wo\\ufeffrd"',"Ordinary label","日本語"]);
+  assert.deepEqual(await facts.locator(":scope>dd").allInnerTexts(),Object.values(data));
+  await p.locator(".ap-json summary").press("Enter");
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+});
+
 for(const width of [320,1180])test("Pass184 passive exact table names distinguish repeated ASCII spaces in accessibility at "+width,async t=>{
   const data={"A B":{columns:["Name","Count"],rows:[["First",1]]},
     "A  B":{columns:["Name","Count"],rows:[["Second",2]]},
@@ -389,6 +404,58 @@ for(const width of [320,1180])test("Pass184 passive exact table names distinguis
   assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
   assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
   await check(p,"pass184-ax-keys-"+width);
+});
+
+// Distinct saved summaries must not become indistinguishable disclosure names.
+for(const width of [320,1180])for(const [kind,records] of [
+  ["authored suffix",[["Design","a"],["Design","b"],["Design · a","c"]]],
+  ["nested suffix",[["Design","a"],["Design","b"],["Design · a","c"],["Design · a · Result 3","d"]]],
+  ["canonical titles",[["Café","a"],["Cafe\u0301","b"]]],
+  ["repeated keys",[["Design","a"],["Design","a"]]],
+  ["ordinary Unicode",[["👩‍💻 Guide","a"],["✈️ Travel","b"]]]
+])test("agent1 Details disclosures have distinct accessible names "+kind+" at "+width,async t=>{
+  const data={items:records.map(([title,key],i)=>({title,key,summary:"Fictional report "+i,source:"Synthetic reference "+i}))};
+  const p=await mount(t,width,{summary:"Saved educational summaries",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");
+  const articles=p.locator(".ap-articles"),details=articles.locator(".ap-info summary");
+  await details.first().waitFor();
+  assert.deepEqual(await articles.locator("h4").allTextContents(),records.map(([title])=>title));
+  const labels=await details.evaluateAll(els=>els.map(el=>el.ariaLabel));
+  assert.equal(labels.length,records.length);
+  const session=await p.context().newCDPSession(p);
+  const tree=await session.send("Accessibility.getFullAXTree");
+  await session.detach();
+  const names=tree.nodes.filter(n=>!n.ignored&&n.role?.value==="DisclosureTriangle"&&n.name?.value?.startsWith("Details · ")).map(n=>n.name.value);
+  assert.deepEqual(names,labels);
+  const key=name=>name.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ").replace(/\p{Cc}/gu,"").normalize("NFC").trim().toLowerCase();
+  assert.equal(new Set(names.map(key)).size,records.length,JSON.stringify(names));
+  if(kind==="ordinary Unicode")assert.deepEqual(labels,records.map(([title])=>"Details · "+title));
+  await p.locator(".ap-json summary").press("Enter");
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+});
+
+for(const width of [320,1180])for(const kind of ["cross-group","root-nested"])test("agent1 Details disclosures are distinct across result groups "+kind+" at "+width,async t=>{
+  const record=(key)=>({title:"Design",key,summary:"Fictional summary",source:"Synthetic source "+key});
+  const data=kind==="cross-group"?{first:[record("a")],second:[record("b")]}:
+    {...record("root"),body:"Fictional detailed report.",related:[record("nested")]};
+  const p=await mount(t,width,{summary:"Saved fictional report",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");
+  const details=p.locator(".ap-result .ap-info summary");
+  await details.first().waitFor();
+  const labels=await details.evaluateAll(els=>els.map(el=>el.ariaLabel));
+  assert.equal(labels.length,2);
+  const session=await p.context().newCDPSession(p);
+  const tree=await session.send("Accessibility.getFullAXTree");
+  await session.detach();
+  const names=tree.nodes.filter(n=>!n.ignored&&n.role?.value==="DisclosureTriangle"&&n.name?.value?.startsWith("Details · ")).map(n=>n.name.value);
+  // CDP tree enumeration is not DOM order for a root/nested pair.
+  assert.deepEqual([...names].sort(),[...labels].sort());
+  assert.equal(new Set(names).size,2,JSON.stringify(names));
+  assert.deepEqual(await p.locator(".ap-result h4").allTextContents(),["Design","Design"]);
+  await p.locator(".ap-json summary").press("Enter");
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
 });
 
 test("Unknown and mismatched table shapes stay ordinary exact data",async t=>{
@@ -644,4 +711,68 @@ for(const [width,height,scale] of [
   assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
   await check(p,"pass30-saved-graph-"+width+"-"+height+"-"+scale);
   assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+});
+
+for(const width of [320,1180])for(const mode of ["siblings","exact keys"])test("Independent P62 passive nested table labels · "+mode+" at "+width,async t=>{
+  const table=v=>({columns:["Observation","Count"],rows:[[v,1],[v+" follow-up",2]]});
+  const data=mode==="siblings"?{report:{baseline_comparison:table("Baseline"),current_comparison:table("Current")}}:
+    {report:{"café":table("Baseline"),"cafe\u0301":table("Current")}};
+  const expected=mode==="siblings"?["Baseline comparison","Current comparison"]:
+    ['"caf\\u00e9"','"cafe\\u0301"'];
+  const p=await mount(t,width,{summary:"Saved educational comparisons",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");const tables=p.locator(".ap-result table");await tables.first().waitFor();
+  assert.equal(await tables.count(),2);
+  const observed=await tables.evaluateAll(els=>els.map(el=>({name:el.ariaLabel,region:el.parentElement.ariaLabel,cells:[...el.querySelectorAll("td")].map(td=>td.textContent)})));
+  console.log("NESTED_TABLE_ACCESSIBLE_LABELS",JSON.stringify({width,mode,observed,genericAX:await p.getByRole("table",{name:"Data table",exact:true}).count()}));
+  assert.deepEqual(observed.map(t=>t.cells),[["Baseline","1","Baseline follow-up","2"],["Current","1","Current follow-up","2"]]);
+  assert.deepEqual(observed.map(t=>t.name),expected);
+  const ax=await p.context().newCDPSession(p);const tree=await ax.send("Accessibility.getFullAXTree");await ax.detach();
+  const names=role=>tree.nodes.filter(n=>!n.ignored&&n.role?.value===role).map(n=>n.name?.value);
+  assert.deepEqual(names("table").sort(),[...expected].sort());
+  assert.deepEqual(names("region").filter(n=>n?.endsWith(" scroll area")).sort(),expected.map(n=>n+" scroll area").sort());
+  for(const [i,name] of expected.entries()){
+    assert.equal(await p.getByRole("table",{name,exact:true}).count(),1);
+    const region=p.getByRole("region",{name:name+" scroll area",exact:true});assert.equal(await region.count(),1);
+    await region.focus();await region.scrollIntoViewIfNeeded();assert.ok(await region.evaluate(e=>e===document.activeElement));
+    assert.equal(await region.getByRole("cell").first().textContent(),i?"Current":"Baseline");
+  }
+  await check(p,"p62-nested-table-visible-"+width+"-"+mode.replaceAll(" ","-"));
+  await p.locator(".ap-json summary").press("Enter");assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  await check(p,"p62-nested-table-"+width+"-"+mode.replaceAll(" ","-"));assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+});
+
+for(const width of [320,1180])for(const kind of ["branches","array","reserved context","canonical branches","root array"])test("Repeated saved table names remain discoverable · "+kind+" at "+width,async t=>{
+  const table=v=>({columns:["Observation","Count"],rows:[[v,1]]});
+  const first=table("Baseline"),second=table("Current"),third=table("Literal context"),fourth=table("Literal suffix");
+  const branch={baseline:{comparison:first},current:{comparison:second}};
+  const {data,expected,cells}={
+    branches:{data:{report:branch},expected:["Comparison · Report · Baseline","Comparison · Report · Current"],cells:["Baseline","Current"]},
+    array:{data:{report:{comparisons:[first,second]}},expected:["Data table · Report · Comparisons","Data table · Report · Comparisons · Result 2"],cells:["Baseline","Current"]},
+    "reserved context":{data:{report:branch,"Comparison · Report · Baseline":third,"Comparison · Report · Baseline · Result 1":fourth},
+      expected:["Comparison · Report · Baseline · Result 1 (2)","Comparison · Report · Current","Comparison · Report · Baseline","Comparison · Report · Baseline · Result 1"],cells:["Baseline","Current","Literal context","Literal suffix"]},
+    "canonical branches":{data:{report:{baseline:{"café":first},current:{"cafe\u0301":second}}},expected:["Café · Report · Baseline","Cafe\u0301 · Report · Current"],cells:["Baseline","Current"]},
+    "root array":{data:[first,second],expected:["Data table · Result 1","Data table · Result 2"],cells:["Baseline","Current"]}
+  }[kind];
+  const p=await mount(t,width,{summary:"Saved repeated comparisons",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");const tables=p.locator(".ap-result table");await tables.first().waitFor();
+  const observed=await tables.evaluateAll(els=>els.map(el=>({name:el.ariaLabel,region:el.parentElement.ariaLabel,cells:[...el.querySelectorAll("td")].map(td=>td.textContent)})));
+  console.log("REPEATED_TABLE_ACCESSIBLE_LABELS",JSON.stringify({width,kind,observed}));
+  assert.deepEqual(observed.map(t=>t.cells),cells.map(v=>[v,"1"]));
+  assert.deepEqual(observed.map(t=>t.name),expected);
+  assert.deepEqual(observed.map(t=>t.region),expected.map(n=>n+" scroll area"));
+  const ax=await p.context().newCDPSession(p);const tree=await ax.send("Accessibility.getFullAXTree");await ax.detach();
+  const names=role=>tree.nodes.filter(n=>!n.ignored&&n.role?.value===role).map(n=>n.name?.value);
+  assert.deepEqual(names("table").sort(),[...expected].sort());
+  assert.deepEqual(names("region").filter(n=>n?.endsWith(" scroll area")).sort(),expected.map(n=>n+" scroll area").sort());
+  for(const [i,name] of expected.entries()){
+    assert.equal(await p.getByRole("table",{name,exact:true}).count(),1);
+    const region=p.getByRole("region",{name:name+" scroll area",exact:true});assert.equal(await region.count(),1);
+    if(i)await p.keyboard.press("Tab");else await region.focus();
+    assert.ok(await region.evaluate(e=>e===document.activeElement),"Keyboard follows the exact ordered table regions");
+    await region.scrollIntoViewIfNeeded();
+    assert.equal(await region.getByRole("cell").first().textContent(),cells[i]);
+  }
+  await check(p,"p62-repeated-table-visible-"+width+"-"+kind.replaceAll(" ","-"));
+  await p.locator(".ap-json summary").press("Enter");assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  await check(p,"p62-repeated-table-"+width+"-"+kind.replaceAll(" ","-"));assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
 });

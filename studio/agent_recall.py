@@ -414,11 +414,15 @@ def exact_record(db,ident,agent=None,memo=None):
 
 # Additive derived labels are not source evidence. A page records which
 # presentation fields it originally used, independently of its source stamps.
-_PRESENTATION_LABELS=("direction","claimed_sender")
+_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance")
 
 
 def _presentation_fields(record):
-    return _PRESENTATION_LABELS if record.get("source")=="personal_mail" else _PRESENTATION_LABELS[:1]
+    if record.get("source")=="personal_mail":
+        return _PRESENTATION_LABELS[:2]
+    if record.get("source")=="reflection":
+        return ("direction","recalled_provenance")
+    return _PRESENTATION_LABELS[:1]
 
 
 def _record_stamp(record):
@@ -436,9 +440,17 @@ def record_pin(db,ident,agent=None,memo=None):
     try:
         if record:=exact_record(db,ident,agent,memo):
             memo[key]=_record_stamp(record)
+            memo["local-record-source",ident]=record["source"]
     except (ValueError,RecursionError):
         pass
     return memo[key]
+
+
+def record_source(db,ident,expected,memo=None):
+    """Return only the source kind of the same current exact local pin."""
+    memo={} if memo is None else memo
+    if expected and record_pin(db,ident,memo=memo)==expected:
+        return memo.get(("local-record-source",ident))
 
 
 def model_page(db,agent,selector):

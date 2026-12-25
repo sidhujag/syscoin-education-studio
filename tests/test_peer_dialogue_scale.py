@@ -203,6 +203,80 @@ class Scale:
         self.assertEqual(older["before"],0)
 
 
+    def test_native_stay_cutoff_bounds_exact_room_and_short_thread_views(self):
+        f = self.f
+        room = f.create()
+        ref = f"group:{room}"
+        f.join(room,f.ada,f.bob)
+        first = f.ada.chat.post(f.ada.chat.get(room),"Old private packaging result.",
+                                operation="native-prior")["event_id"]
+        options = [dict(thread=ref),dict(thread=ref,query="packaging"),{},dict(query="packaging")]
+        small = [self.read(**q) for q in options]
+        self.assertTrue(all(not page["items"] for page,_ in small))
+        for _ in range(3):
+            self.retained(f.ids["Ada"],None,"group",ref)
+        for q,(before,ticks) in zip(options,small):
+            result,work = self.read(**q)
+            self.assertEqual(result,before)
+            self.assertLessEqual(work,ticks+20)
+            self.assertEqual(f.lead.work.conversations(**q),result)
+
+        f.join(room,f.ada,f.lead,"native-join")
+        visible = f.ada.chat.post(f.ada.chat.get(room),"Current packaging result.",
+                                  operation="native-visible")["event_id"]
+        with f.team.db() as db:
+            hidden = store.event(db,f.team.now,f.ids["Ada"],"group","Release discussion",
+                                 "Packaging hidden parent",reply_to=first)
+            db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(hidden,ref))
+        for q in options:
+            result,work = self.read(**q)
+            self.assertEqual([item["id"] for item in result["items"]],[visible])
+            self.assertLess(work,220)
+            self.assertEqual(f.lead.work.conversations(**q),result)
+        for q in (dict(thread=ref,query="not present"),dict(query="not present"),dict(thread=ref,before=visible)):
+            result,work = self.read(**q)
+            self.assertEqual(result["items"],[])
+            self.assertLess(work,220)
+            self.assertEqual(f.lead.work.conversations(**q),result)
+        with f.team.db() as db:
+            db.execute("INSERT INTO org_held_events VALUES(?,?)",(visible,f.team.now+60))
+        for q in options:
+            self.assertEqual(self.read(**q)[0]["items"],[])
+        f.lead.chat.leave(f.lead.chat.get(room),operation="native-leave")
+        for q in options:
+            result,work=self.read(**q)
+            self.assertEqual(result["items"],[])
+            self.assertLess(work,80)
+        f.join(room,f.ada,f.lead,"native-rejoin")
+        for q in options:
+            result,work=self.read(**q)
+            self.assertEqual(result["items"],[])
+            self.assertLess(work,80)
+        fresh = f.ada.chat.post(f.ada.chat.get(room),"Packaging after rejoin.",
+                                operation="native-rejoined")["event_id"]
+        for q in options:
+            result,work=self.read(**q)
+            self.assertEqual([item["id"] for item in result["items"]],[fresh])
+            self.assertLess(work,220)
+            self.assertEqual(f.lead.work.conversations(**q),result)
+        with f.team.db() as db:
+            # Restored indexless images preserve the exact reader contract.
+            requests=[dict(action="conversations",**q) for q in options]
+            expected=[dialogue.read(db,"coordinator",f.team.now,q) for q in requests]
+            db.execute("SAVEPOINT legacy")
+            db.execute("DROP INDEX org_chat_history")
+            version=db.execute("PRAGMA schema_version").fetchone()[0]
+            self.assertEqual([dialogue.read(db,"coordinator",f.team.now,q) for q in requests],expected)
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],version)
+            db.execute("ROLLBACK TO legacy")
+            db.execute("RELEASE legacy")
+            org_chat_cleanup._trash(db,f.team.now,"native-cutoff-archive",[room],[fresh],{})
+        for q in options:
+            result,work=self.read(**q)
+            self.assertEqual(result["items"],[])
+            self.assertLess(work,220)
+            self.assertEqual(f.lead.work.conversations(**q),result)
+
     def test_current_human_author_names_are_resolved_once_per_search(self):
         from unittest.mock import patch
         from studio import org_people, org_people_chat, org_replies

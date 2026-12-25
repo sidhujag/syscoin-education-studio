@@ -1,5 +1,6 @@
 """Local references to literal text. These prove provenance, not interpretation."""
 from hashlib import sha256
+from itertools import islice
 from typing import TypedDict
 
 
@@ -60,11 +61,13 @@ def resolve(brief, argument, selection):
 def line(text: str, number: int, quote: str | None = None, *, within: str | None = None) -> Span:
     """Bind an offered line or a unique excerpt in it, preserving original line endings."""
     stamp = _stamp(text)
-    lines = text.splitlines()
+    lines = text.splitlines(keepends=True)
     if type(number) is not int or not 1 <= number <= len(lines):
         raise ValueError("Choose an existing input line.")
-    value = lines[number - 1]
-    start = sum(map(len, text.splitlines(keepends=True)[:number - 1]))
+    # Preserve code-point offsets for every logical line ending without a
+    # second full split of the source or a copy of the preceding lines.
+    value = lines[number - 1].splitlines()[0]
+    start = sum(map(len, islice(lines, number - 1)))
     if within is not None and quote is None:
         raise ValueError("Supply the quote inside the selected passage.")
     if quote is not None:

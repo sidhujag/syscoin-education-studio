@@ -19,8 +19,9 @@ class Client(agent_arrival.Connection):
     def __init__(self,agent,transport,*,before_dispatch=None):
         super().__init__(agent,transport,require_placement=True,before_dispatch=before_dispatch)
 
-    def _call(self,action,**fields):
-        result=self._exchange("chat",dict(action=action,**fields))
+    def _call(self,action,*,before_apply=None,**fields):
+        result=self._exchange("chat",dict(action=action,**fields),
+                              **({"before_apply": before_apply} if before_apply is not None else {}))
         # The reference agent already committed exact signed local metadata.
         result.pop("observation",None)
         result.pop("current_preference",None)
@@ -39,20 +40,20 @@ class Client(agent_arrival.Connection):
         """Read the current audience, revision and optional creator authority."""
         return self._call("get",group_id=group_id)
 
-    def contacts(self, *, after=None, grant=None, ids=None):
+    def contacts(self, *, after=None, grant=None, ids=None, before_apply=None):
         """Current contacts: exact IDs or bounded, snapshot-pinned pages."""
         if ids is not None:
             if after is not None or grant is not None:
                 raise ValueError("Choose exact contacts or a contact page.")
-            return self._call("contacts",ids=contact_ids(ids))
+            return self._call("contacts",ids=contact_ids(ids),before_apply=before_apply)
         if after is None:
             if grant is not None:
                 raise ValueError("Choose the original contacts page.")
-            return self._call("contacts")
+            return self._call("contacts",before_apply=before_apply)
         fields=dict(after=after)
         if grant is not None:
             fields["grant"]=grant
-        return self._call("contacts",**fields)
+        return self._call("contacts",before_apply=before_apply,**fields)
 
     def preference(self, contact, mode, *, operation):
         """Set your own direct-message preference for an exact current colleague."""

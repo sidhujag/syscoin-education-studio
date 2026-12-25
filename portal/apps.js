@@ -369,12 +369,22 @@ function decimalKey(text){
 }
 // Inherited constraints are resolved by the exact signed server contract,
 // not by guessing from the sibling fields of an unresolved schema.
-const composedInput=s=>s&&(Object.hasOwn(s,"$ref")||Object.hasOwn(s,"allOf"));
+function composedInput(schema){
+  const pending=[schema];
+  while(pending.length){
+    const s=pending.pop();
+    if(!s||typeof s!=="object")continue;
+    if(Object.hasOwn(s,"$ref")||Object.hasOwn(s,"allOf"))return true;
+    // Nullable alternatives can still contain an unresolved constraint.
+    // Walk only these field branches, not unrelated local definitions.
+    for(const key of ["anyOf","oneOf"])if(Array.isArray(s[key]))for(const branch of s[key])pending.push(branch);
+  }
+  return false;
+}
 function field(schema,required,native,textBytes=0){
-  if(!schema||typeof schema!=="object")return;
+  if(!schema||typeof schema!=="object"||composedInput(schema))return;
   const options=(schema.anyOf||schema.oneOf)?.filter(v=>v.type!=="null");
   if(options?.length===1)schema={...schema,...options[0]};
-  if(composedInput(schema))return;
   const type=Array.isArray(schema.type)?schema.type.filter(v=>v!=="null"): [schema.type];
   const kind=type.length===1?type[0]:null;
   const choices=schema.enum??(Object.hasOwn(schema,"const")?[schema.const]:kind==="boolean"?[true,false]:null);
@@ -439,7 +449,11 @@ function requiredInputs(schema){
   const draft3=schema.$schema==="http://json-schema.org/draft-03/schema"||schema.$schema==="http://json-schema.org/draft-03/schema#";
   if(!draft3){
     const keys=schema.required===undefined?[]:Array.isArray(schema.required)?schema.required:null;
-    return !keys||composedInput(schema)||keys.some(key=>composedInput(schema.properties?.[key]))?null:keys;
+    // Object alternatives may introduce different required arguments even
+    // when every branch is otherwise elementary. This form has no branch
+    // selector or inherited-property resolver.
+    return !keys||composedInput(schema)||Object.hasOwn(schema,"anyOf")||Object.hasOwn(schema,"oneOf")||
+      keys.some(key=>composedInput(schema.properties?.[key]))?null:keys;
   }
   const properties=Object.entries(schema.properties||{});
   // Draft-03 marks properties as required. References and inheritance can

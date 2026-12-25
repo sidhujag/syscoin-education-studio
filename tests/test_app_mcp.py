@@ -254,7 +254,8 @@ class Remote(unittest.TestCase):
         self.assertEqual(self._invoke(self._version())["summary"], "OK")
 
     def test_composed_modern_inputs_remain_available_to_exact_sdk(self):
-        for shape in ("root allOf", "root ref", "field allOf", "field ref"):
+        for shape in ("root allOf", "root ref", "root anyOf", "root oneOf", "root nested ref",
+                      "field allOf", "field ref", "field nested allOf", "field nested ref"):
             with self.subTest(shape=shape):
                 schema = {"type": "object", "properties": {"stage": {"type": "string", "enum": ["Test", "Release"]}}}
                 build = {"type": "string", "enum": ["735"]}
@@ -263,11 +264,20 @@ class Remote(unittest.TestCase):
                     schema["allOf"] = [required]
                 elif shape == "root ref":
                     schema.update({"$defs": {"build": required}, "$ref": "#/$defs/build"})
+                elif shape in ("root anyOf", "root oneOf"):
+                    schema[shape.split()[1]] = [required, {"type": "object", "properties": {"commit": {"type": "string"}}, "required": ["commit"]}]
+                elif shape == "root nested ref":
+                    schema.update({"$defs": {"build": required}, "anyOf": [{"oneOf": [{"$ref": "#/$defs/build"}]}]})
                 else:
                     schema["required"] = ["build"]
                     field = schema["properties"]["build"] = {"type": "string"}
                     if shape == "field allOf":
                         field["allOf"] = [build]
+                    elif shape == "field nested allOf":
+                        field["anyOf"] = [{"allOf": [build]}, {"allOf": [{"enum": ["736"]}]}]
+                    elif shape == "field nested ref":
+                        schema["$defs"] = {"build": build}
+                        field["oneOf"] = [{"type": "null"}, {"$ref": "#/$defs/build"}]
                     else:
                         schema["$defs"] = {"build": build}
                         field["$ref"] = "#/$defs/build"
@@ -281,6 +291,14 @@ class Remote(unittest.TestCase):
                 wanted = {"build": "735", "stage": "Test"}
                 self.assertEqual(self._invoke(version, wanted)["summary"], "OK")
                 self.assertEqual(self.calls[-1], ("lookup", wanted, prior[0] + 1))
+                if shape in ("root anyOf", "root oneOf"):
+                    other = {"commit": "abc", "stage": "Test"}
+                    self.assertEqual(self._invoke(version, other)["summary"], "OK")
+                    self.assertEqual(self.calls[-1], ("lookup", other, prior[0] + 2))
+                if shape == "field nested allOf":
+                    other = {"build": "736", "stage": "Test"}
+                    self.assertEqual(self._invoke(version, other)["summary"], "OK")
+                    self.assertEqual(self.calls[-1], ("lookup", other, prior[0] + 2))
 
     def test_extensible_contract_preserves_optional_fields_without_auth_context(self):
         del self.pages[0][0]["inputSchema"]["additionalProperties"]

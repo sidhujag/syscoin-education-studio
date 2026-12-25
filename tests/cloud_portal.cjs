@@ -15614,3 +15614,77 @@ for(const [width,height] of [[320,340],[1180,280]])for(const position of ["offsc
  const after=await p.locator("#initiatives-title").evaluate(e=>({y:scrollY,focused:e===document.activeElement}));
  assert.ok(after.focused&&after.y===before.y,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
+
+for(const [width,height] of [[320,240],[568,220],[1180,340]])for(const confirmPage of [false,true])test("Sign-in passive layout · connection failure and keyboard retry at "+width+"x"+height+" confirm="+confirmPage,async t=>{
+  const {p,handlers,posts,scripts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  const good=handlers.nonce;handlers.nonce=()=>({status:503,error:"Synthetic unavailable"});
+  await p.goto(origin+"/signin.html"+(confirmPage?"?confirm=1#activity":""),{waitUntil:"domcontentloaded"});
+  const feedback=p.locator("#feedback"),retry=p.getByRole("button",{name:"Try again"});
+  await retry.waitFor();
+  assert.match(await feedback.textContent(),/could not connect to sign-in/i);
+  assert.equal(await feedback.getAttribute("role"),"status");
+  assert.equal(await p.locator("#welcome").textContent(),confirmPage?"Confirm your account":"Team workspace");
+  assert.deepEqual(posts.map(row=>row.op),["nonce"]);assert.deepEqual(scripts,[]);
+  await p.keyboard.press("Tab");
+  const geometry=el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,doc:document.documentElement.scrollWidth,h:innerHeight,w:innerWidth};};
+  const failed=await retry.evaluate(geometry);
+  assert.ok(failed.focus&&failed.top>=0&&failed.bottom<=height&&failed.left>=0&&failed.right<=width&&failed.doc<=width,JSON.stringify(failed));
+  handlers.nonce=good;
+  await p.keyboard.press("Enter");
+  const widget=p.locator("#google button");await widget.waitFor();
+  await p.keyboard.press("Tab");const ready=await widget.evaluate(geometry);
+  assert.ok(ready.focus&&ready.top>=0&&ready.bottom<=height&&ready.left>=0&&ready.right<=width&&ready.doc<=width,JSON.stringify(ready));
+  assert.equal(await feedback.textContent(),"");assert.deepEqual(posts.map(row=>row.op),["nonce","nonce"]);
+  assert.equal(scripts.length,1); // All fixture requests, including this script, are answered offline.
+});
+
+for(const [width,height] of [[320,240],[568,220],[1180,340]])for(const outcome of ["focused-ready","moved-ready","failed"])test("Sign-in passive delayed widget · "+outcome+" at "+width+"x"+height,async t=>{
+  const {p,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  const begun=Promise.withResolvers(),held=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  await p.route("https://accounts.google.com/gsi/client",async route=>{
+    begun.resolve();await held.promise;
+    if(outcome==="failed")await route.abort();
+    else await route.fallback();
+  });
+  await p.goto(origin+"/signin.html?confirm=1#activity",{waitUntil:"domcontentloaded"});await begun.promise;
+  const feedback=p.locator("#feedback"),retry=p.getByRole("button",{name:"Try again"}),welcome=p.locator("#welcome"),widget=p.locator("#google button");
+  assert.equal(await feedback.textContent(),"Connecting to sign-in…");assert.ok(!await retry.isVisible());
+  await p.clock.fastForward(30000);
+  assert.match(await feedback.textContent(),/taking longer/i);
+  assert.ok(await retry.isVisible());assert.equal(await widget.count(),0);
+  assert.deepEqual(posts.map(row=>row.op),["nonce"]);
+  const geometry=el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,doc:document.documentElement.scrollWidth,h:innerHeight,w:innerWidth};};
+  const fullyVisible=box=>box.top>=0&&box.bottom<=height&&box.left>=0&&box.right<=width&&box.doc<=width;
+  await p.keyboard.press("Tab");
+  const waiting=await retry.evaluate(geometry);assert.ok(waiting.focus&&fullyVisible(waiting),JSON.stringify(waiting));
+  const reason=await feedback.evaluate(geometry);assert.ok(fullyVisible(reason),JSON.stringify(reason));
+  if(outcome==="moved-ready"){
+    await p.locator(".gate p").click();
+    assert.ok(!await retry.evaluate(el=>document.activeElement===el));
+  }
+  const before=await p.evaluate(()=>document.activeElement.tagName);
+  held.resolve();
+  if(outcome==="failed"){
+    await p.waitForFunction(()=>document.getElementById("feedback").textContent.includes("could not connect"));
+    assert.ok(await retry.isVisible());assert.ok(await retry.evaluate(el=>document.activeElement===el));
+  }else{
+    await widget.waitFor();await retry.waitFor({state:"hidden"});
+    if(outcome==="focused-ready"){
+      assert.match(await feedback.textContent(),/ready/i);
+      const heading=await welcome.evaluate(geometry);
+      assert.ok(heading.focus&&fullyVisible(heading),JSON.stringify(heading));
+      await p.keyboard.press("Tab");const next=await widget.evaluate(geometry);
+      assert.ok(next.focus&&fullyVisible(next),JSON.stringify(next));
+    }else{
+      assert.equal(await p.evaluate(()=>document.activeElement.tagName),before);
+      assert.equal(await feedback.textContent(),"");
+    }
+  }
+  const finalStatus=await feedback.textContent();await p.clock.fastForward(30000);
+  assert.equal(await feedback.textContent(),finalStatus);
+  assert.equal(await retry.isVisible(),outcome==="failed");
+  assert.deepEqual(posts.map(row=>row.op),["nonce"]); // No activation of the mock sign-in widget.
+});

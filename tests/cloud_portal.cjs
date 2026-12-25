@@ -26780,10 +26780,10 @@ for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cur
 
 // A native viewport clamp during a held page read is layout, not reader
 // motion. Genuine gestures, clipped origin and arbitrary scroll still win.
-for(const mode of ["resize only","resize and return","wheel then resize","resize then wheel","outward boundary wheel","outward boundary wheel reordered","inward boundary wheel","programmatic scroll","programmatic boundary scroll","programmatic then outward boundary","newer focus","clipped origin"])
+for(const mode of ["resize only","resize and return","wheel then resize","resize then wheel","outward boundary wheel","outward boundary wheel blocking","outward boundary wheel reordered","inward boundary wheel","canceled outward then raw scroll","programmatic scroll","programmatic boundary scroll","programmatic then outward boundary","newer focus","clipped origin"])
  test("Shared Media pager · native resize ownership "+mode,async t=>{
-   const outward=mode==="outward boundary wheel"||mode==="outward boundary wheel reordered";
-   const nativeClock=outward||mode==="programmatic then outward boundary";
+   const outward=mode.startsWith("outward boundary wheel"),canceled=mode==="canceled outward then raw scroll";
+   const nativeClock=outward&&mode!=="outward boundary wheel blocking"||mode==="programmatic then outward boundary";
    const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,320,2,"success",nativeClock);
    const tab=p.locator('.shelf-tab[data-category="media"]'),pager=p.locator(".shelf-older"),pane=p.locator("#side-shared");
    await tab.focus();for(let i=0;i<10&&!(await pager.evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
@@ -26804,13 +26804,17 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
    t.after(()=>held.response.resolve(current));const count=queries.length,poll=nativeClock?null:p.clock.fastForward(16000);
    if(nativeClock)await p.waitForSelector('.shelf-panel[aria-busy="true"]',{timeout:25000});
    await held.started.promise;assert.equal((await geometry()).focus,"shelf-panel");
-   await pane.evaluate(el=>{
+   await pane.evaluate((el,mode)=>{
      window.mediaResize={trusted:[],reveals:[],scrolls:[],events:[]};
+     // A nonpassive listener makes native default scrolling occur after
+     // wheel delivery. For the canceled control there is no default scroll.
+     if(mode==="outward boundary wheel blocking"||mode==="canceled outward then raw scroll")
+       el.addEventListener("wheel",e=>{if(mode==="canceled outward then raw scroll")e.preventDefault();},{capture:true,passive:false});
      el.addEventListener("scroll",e=>{mediaResize.scrolls.push(el.scrollTop);mediaResize.events.push({type:e.type,y:el.scrollTop,stamp:e.timeStamp});},{passive:true});
-     for(const type of ["wheel","keydown","touchmove"])el.addEventListener(type,e=>{if(e.isTrusted){mediaResize.trusted.push(type);mediaResize.events.push({type,y:el.scrollTop,stamp:e.timeStamp});}},{capture:true,passive:true});
+     for(const type of ["wheel","keydown","touchmove"])el.addEventListener(type,e=>{if(e.isTrusted){mediaResize.trusted.push(type);mediaResize.events.push({type,y:el.scrollTop,stamp:e.timeStamp,canceled:e.defaultPrevented});}},{capture:true,passive:true});
      const reveal=Element.prototype.scrollIntoView;
      Element.prototype.scrollIntoView=function(...args){if(this.matches(".shelf-tab,.shelf-older,.shelf-newer,.shelf-retry")&&el.contains(this))mediaResize.reveals.push(this.className);return reveal.apply(this,args);};
-   });
+   },mode);
    const resize=async (width,height)=>{
      await p.evaluate(()=>{window.mediaResized=false;window.addEventListener("resize",()=>window.mediaResized=true,{once:true});});
      await p.setViewportSize({width,height});
@@ -26844,9 +26848,9 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
      await p.waitForFunction(y=>mediaResize.scrolls.includes(y),rotated.y-1);
      await p.waitForTimeout(75);
    }
-   if(outward||mode==="inward boundary wheel"||mode==="programmatic then outward boundary"){
+   if(outward||canceled||mode==="inward boundary wheel"||mode==="programmatic then outward boundary"){
      const b=await pane.boundingBox(),x=b.x+b.width/2,y=b.y+b.height/2;await p.mouse.move(x,y);
-     if(outward||mode==="programmatic then outward boundary"){
+     if(outward||canceled||mode==="programmatic then outward boundary"){
        if(earlierInput){
          const cdp=await p.context().newCDPSession(p);
          await cdp.send("Input.dispatchMouseEvent",{type:"mouseWheel",x,y,deltaX:0,deltaY:3000,timestamp:earlierInput});
@@ -26858,6 +26862,16 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
          assert.ok(earlierInput?wheel.stamp<sample.stamp:wheel.stamp>sample.stamp,JSON.stringify(events));
        }
        const at=await geometry();assert.ok(Math.abs(at.y-rotated.y)<=1&&Math.abs(at.y-at.max)<=1,JSON.stringify({rotated,at}));
+       if(mode==="outward boundary wheel blocking"||canceled){
+         const events=await p.evaluate(()=>mediaResize.events),wheel=events.find(e=>e.type==="wheel");
+         assert.equal(wheel.y,rotated.y,JSON.stringify(events));assert.equal(wheel.canceled,canceled);
+         if(at.y<rotated.y){const sample=events.find(e=>e.type==="scroll"&&e.y===at.y);assert.ok(sample&&events.indexOf(sample)>events.indexOf(wheel),JSON.stringify(events));}
+       }
+       if(canceled){
+         assert.equal(at.y,rotated.y,"Canceled native wheel cannot move the pane");
+         await pane.evaluate(el=>el.scrollTop-=1);
+         await p.waitForFunction(v=>mediaResize.scrolls.includes(v),rotated.y-1);
+       }
      }else{
        // Prefer a genuine single-pixel inward move, but native platforms
        // may quantize very small deltas. Require observed movement either way.
@@ -26878,7 +26892,7 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
    console.log("MEDIA_RESIZE_OWNERSHIP",JSON.stringify({mode,before,rotated,chosen,after,trace}));
    assert.deepEqual(queries.slice(count),[{thread:"dm:eng",before:0}]);
    assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
-   if(mode.startsWith("wheel")||mode==="resize then wheel"||outward||mode==="inward boundary wheel"||mode==="programmatic then outward boundary")assert.ok(trace.trusted.includes("wheel"));
+   if(mode.startsWith("wheel")||mode==="resize then wheel"||outward||canceled||mode==="inward boundary wheel"||mode==="programmatic then outward boundary")assert.ok(trace.trusted.includes("wheel"));
    else assert.deepEqual(trace.trusted,[]);
    if(mode==="newer focus")assert.equal(after.id,"side-close");
    else{

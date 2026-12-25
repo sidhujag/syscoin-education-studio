@@ -148,11 +148,13 @@ export function threadFiles({root,api,name,jump}){
     if(document.activeElement!==panel){clearReaderFocus();return;}
     readerFocus=parked;panel.addEventListener("blur",parked.moved);
     parked.reader=watchReaderScroll({events:root,focused:()=>readerFocus===parked&&document.activeElement===panel?panel:null,
-      position:()=>root.scrollTop,limit:paneLimit,accepts:(event,_row,dir,from,sample)=>acceptReaderGesture(parked,event,dir,from,sample)});
+      position:()=>root.scrollTop,limit:paneLimit,accepts:(event,_row,dir,from,sample)=>acceptReaderGesture(parked,event,dir,from,sample),
+      sampled:sample=>sampleReaderScroll(parked,sample)});
     window.addEventListener("resize",parked.resized,{passive:true});
     return parked;
   }
   function rememberPanePosition(parked,next=panePosition()){
+    parked.outward=null;
     // A viewport resize can natively clamp the parked pane at its new end.
     // Only that exact boundary change (allowing CSS pixel rounding) is not
     // deliberate scroll; a real gesture or any other offset change still wins.
@@ -163,20 +165,40 @@ export function threadFiles({root,api,name,jump}){
     parked.clampEnd=parked.reveal&&(clamp||same&&next.viewport===parked.viewport&&next.limit===parked.clampEnd)?next.limit:null;
     Object.assign(parked,next);
   }
+  function atClampedEnd(parked,next){
+    return parked.clampEnd!==null&&next.viewport===parked.viewport&&next.limit===parked.clampEnd&&
+      Math.abs(parked.scroll-next.limit)<=1&&Math.abs(next.scroll-next.limit)<=1;
+  }
+  function adoptBoundaryRounding(parked,next){
+    if(atClampedEnd(parked,next)&&parked.scroll-next.scroll>0&&parked.scroll-next.scroll<=1)
+      parked.scroll=next.scroll;
+  }
   function acceptReaderGesture(parked,event,dir,from,sample){
-    // At a known resize clamp, trusted outward input can round backwards
-    // one CSS pixel. A compositor scroll may be delivered before its wheel;
-    // accept only the exact sample from this boundary whose occurrence is
-    // later than the native input timestamp, not an earlier raw movement.
-    if(parked.clampEnd!==null&&dir>0){
-      const next=panePosition();
-      const delayedWheel=event.type==="wheel"&&sample?.from===parked.scroll&&
-        sample.to===from&&from===next.scroll&&event.timeStamp<sample.stamp;
-      if((from===parked.scroll||delayedWheel)&&next.viewport===parked.viewport&&next.limit===parked.clampEnd&&
-         parked.scroll-next.scroll>0&&parked.scroll-next.scroll<=1&&
-         Math.abs(parked.scroll-next.limit)<=1&&Math.abs(next.scroll-next.limit)<=1)parked.scroll=next.scroll;
-    }
+    // A trusted outward wheel at a resize clamp can round backwards one
+    // CSS pixel. The compositor may move before or after wheel delivery.
+    // An already sampled raw move is only linked if input creation preceded
+    // that exact native scroll sample (not merely because it is near the end).
+    parked.outward=null;
+    if(parked.clampEnd===null||!(dir>0)||event.defaultPrevented)return true;
+    const next=panePosition();
+    if(!atClampedEnd(parked,next))return true;
+    const origin=from===parked.scroll;
+    const delayedWheel=event.type==="wheel"&&sample?.from===parked.scroll&&
+      sample.to===from&&from===next.scroll&&event.timeStamp<sample.stamp;
+    if(origin&&next.scroll===parked.scroll&&event.type==="wheel")parked.outward=event;
+    else if(origin||delayedWheel)adoptBoundaryRounding(parked,next);
     return true;
+  }
+  function sampleReaderScroll(parked,sample){
+    // If wheel delivery preceded its native default scroll, consume just
+    // the next changed sample within the shared wheel-motion window. A
+    // canceled gesture, different offset/geometry or unsampled raw change
+    // cannot qualify.
+    const wheel=parked.outward;parked.outward=null;
+    if(!wheel||wheel.defaultPrevented||!sample||sample.from!==parked.scroll||
+       sample.stamp<wheel.timeStamp||sample.stamp-wheel.timeStamp>500)return;
+    const next=panePosition();
+    if(sample.to===next.scroll)adoptBoundaryRounding(parked,next);
   }
   function rememberReaderScroll(){
     if(!readerFocus)return;

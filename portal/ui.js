@@ -77,7 +77,7 @@ export function pageListOption(list,option,direction){
 // Actual trusted reader motion, scoped to the currently focused control.
 // Works for the page or an independent scrollport. A gesture at its boundary
 // or programmatic layout movement does not release automatic reveal.
-export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true}){
+export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true,sampled}){
   let intent=null,motion=null,touch=null,viewport=position(),lastScroll=null;
   const confirm=event=>{
     const y=position();
@@ -87,7 +87,10 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     if(intent&&focused()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
     // Optional consumers can distinguish a native scroll sample delivered
     // before its input event from a raw position changed before that input.
-    if(y!==viewport)lastScroll=event?.isTrusted&&event.type==="scroll"?{from:viewport,to:y,stamp:event.timeStamp}:null;
+    if(y!==viewport){
+      lastScroll=event?.isTrusted&&event.type==="scroll"?{from:viewport,to:y,stamp:event.timeStamp}:null;
+      sampled?.(lastScroll);
+    }
     viewport=y;
   };
   const begin=(e,dir,from=viewport)=>{

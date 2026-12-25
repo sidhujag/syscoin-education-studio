@@ -7575,6 +7575,30 @@ for(const width of [320,1170])test("Compact chat, scoped activity, links, emoji 
   assert.equal(await p.locator("#detail").evaluate(el=>el.scrollWidth<=el.clientWidth),true);
 });
 
+for(const width of [320,1180])test("Adjacent multilingual chat links match Shared Links at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width});
+  const body="参见https://example.invalid/guide。 詳細はhttps://example.invalid/wiki/Title_(part)。 "+
+    "Literal nothttps://example.invalid/not and pkg+https://example.invalid/no";
+  const expected=["https://example.invalid/guide","https://example.invalid/wiki/Title_(part)"];
+  const item={id:15,member_id:"owner",created_at:now,body};
+  handlers.messages=member=>({member,items:[item]});
+  handlers.thread_files=(thread,before,job,q)=>({thread,category:q.get("category"),before:0,
+    items:q.get("category")==="links"?[{id:item.id,member_id:item.member_id,created_at:item.created_at,links:expected}]:[]});
+  await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="15"]');
+  const message=p.locator('#messages [data-message="15"]');
+  await p.fill("#draft","Keep this draft.");
+  const inline=await message.locator(".citation").evaluateAll(links=>links.map(a=>a.getAttribute("href")));
+  assert.equal(await message.locator(".answer").textContent(),body);
+  assert.equal(await message.locator(".link-card").getAttribute("href"),expected[0]);
+  assert.deepEqual(inline,expected);
+  await p.click("#open-shared");const tab=p.getByRole("tab",{name:"Links",exact:true});
+  await tab.focus();await p.keyboard.press("Enter");await p.waitForSelector(".shelf-link");
+  assert.deepEqual(await p.locator(".shelf-link").evaluateAll(links=>links.map(a=>a.getAttribute("href"))),inline);
+  await p.locator(".shelf-jump").first().focus();await p.keyboard.press("Enter");
+  await p.waitForSelector('[data-message="15"].target-message');
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
 test("Create with reports, edit membership, read an exchange and message either participant",async t=>{
   const {p,open,handlers,user,posts}=await portal(t,{width:390});
   user.briefing=true;

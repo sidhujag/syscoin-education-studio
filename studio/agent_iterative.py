@@ -754,6 +754,17 @@ class Iterative(agent_local.Personal):
                 raise _Wait("help","The offered local observation page changed before consideration.")
         if local_pin:
             material.append(local_pin)
+
+        # The signed records, goal and placement are fixed in this transaction.
+        # Reuse the same current menu for every offered item; each later
+        # transaction still rebuilds it and checks permission before dispatch.
+        studio_menu = None
+        def current_studio_menu():
+            nonlocal studio_menu
+            if studio_menu is None:
+                studio_menu = studio_turn.menu(db,row,config,studio_records)
+            return studio_menu
+
         if not saved["offer"]:
             methods = _menu(row, cards, values) if remaining >= 3 and not public and not config.get("local_attention") else {}
             if remaining>=(4 if public else 3) and standing and config.get("owned_actions"):
@@ -762,7 +773,7 @@ class Iterative(agent_local.Personal):
                     max(0,config["budget_micros"]-_spent(db,self.agent.actor,self.goal)),saved["route"])
                 methods.update({k:v for k,v in owned.items() if not public or agent_public_scope.allows_owned(public,v)})
             if remaining>=3 and standing and not public:
-                methods.update(studio_turn.menu(db,row,config,studio_records))
+                methods.update(current_studio_menu())
             if (local_page and attention_contacts and remaining>=2 and "changes" in studio_turn.capabilities(config)
                     and studio_turn._scope_matches(db,config)):
                 if plan:=studio_turn.attention_preference(local_page,attention_contacts):
@@ -811,7 +822,7 @@ class Iterative(agent_local.Personal):
                                 or item.get("source")!=digest(local_pin)
                                 or local_page and item!=studio_turn.attention_preference(local_page,item["contacts"])):
                             raise ValueError
-                    elif public or item not in studio_turn.menu(db,row,config,studio_records).values():
+                    elif public or item not in current_studio_menu().values():
                         raise ValueError
                 elif "owned" in item:
                     if (public and not agent_public_scope.allows_owned(public,item) or

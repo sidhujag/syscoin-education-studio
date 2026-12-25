@@ -606,10 +606,20 @@ def stamp(db, now, hub, actor, room_id):
     view = _View(db, now, hub, actor)
     policy = hub.policy(db, now, actor)
     installed = org_peer_access.installed(db, "org_app_cards")
+    revisions = store.compact(hub.card_revisions(db))
     if room_id is None and actor == "owner":
-        return _stamp(view, policy, installed=installed)
+        return _stamp(view, policy, revisions, installed=installed)
     store.integer(room_id, 1, _MAX, "group")
-    return _stamp(view, policy, f"group:{room_id}", _stay(db, actor, room_id), installed=installed)
+    return _stamp(view, policy, revisions, f"group:{room_id}", _stay(db, actor, room_id), installed=installed)
+
+
+def _stamp_rows(db, revisions, thread=None, after=0, *, installed=None):
+    condition, args = ("c.thread=? AND c.event>?", (thread, after)) if thread else ("1", ())
+    # Publication checks already require the exact current app revision.
+    # Interactive messages are independent of Apps installation authority.
+    return _rows(db, f"({condition}) AND (c.mode='interactive' OR"
+                 " (c.app,c.revision) IN (SELECT key,value FROM json_each(?)))",
+                 (*args, revisions), "ORDER BY c.seq DESC", installed=installed)
 
 
 def _form_values(db, column, **prefix):
@@ -653,12 +663,11 @@ def _visible_form(view, thread, author, app, after):
     return any(view.card(row) for row in _rows(db, condition, args, "ORDER BY c.event DESC", installed=True))
 
 
-def _stamp(view, policy, thread=None, after=0, *, installed):
+def _stamp(view, policy, revisions, thread=None, after=0, *, installed):
     if not installed:
         return digest([policy, 0])
     db = view.db
-    condition, args = ("c.thread=? AND c.event>?", (thread, after)) if thread else ("1", ())
-    latest = next((row["seq"] for row in _rows(db, condition, args, "ORDER BY c.seq DESC", installed=True)
+    latest = next((row["seq"] for row in _stamp_rows(db, revisions, thread, after, installed=True)
                    if view.card(row)), 0)
     # A snapshot survives its author's personal opt-out; an older blank form
     # made under that grant does not. Witness only currently visible forms,
@@ -679,4 +688,5 @@ def channel_stamps(db, now, hub, actor, grants):
     view = _View(db, now, hub, actor)
     policy = hub.policy(db, now, actor)
     installed = org_peer_access.installed(db, "org_app_cards")
-    return {g["id"]: _stamp(view, policy, f"group:{g['id']}", g["joined_after"], installed=installed) for g in grants}
+    revisions = store.compact(hub.card_revisions(db))
+    return {g["id"]: _stamp(view, policy, revisions, f"group:{g['id']}", g["joined_after"], installed=installed) for g in grants}

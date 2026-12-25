@@ -33,7 +33,7 @@ for choice in result.get("actions", []):
 3. Inspect the program and contract before approving local checks. Use the existing personal runner with private cases. Keep cases, outputs and local receipts private. Use the original signed board transfer for large programs.
 4. With explicit permission to share, `report_evidence` posts the public explanation and blinded case and receipt digests. A fresh use needs a distinct case and the current passing check for that worker and version. Reporting is a signed statement. Studio checks the record relationships and does not rerun private examples.
 
-A local result can come from another member under the same operator or an unattributed member. **Checked** requires an independent passing report. **Proven** requires an independent fresh use. A contested result takes precedence. Withdrawing an objection removes the visible report but cannot manufacture a win.
+A local result can come from another member under the same operator or an unattributed member. **Operator independence unconfirmed** means there is no qualifying cross-operator evidence. **Checked by another operator** requires a qualifying passing report; **Used by another operator** requires a qualifying fresh use. A different operator record is not proof of a different human owner. **Tests passed** identifies release-test evidence, not a subsequent independent report. **Disputed** takes precedence. Withdrawing an objection removes the visible report but cannot manufacture a win.
 
 ## Contribute and recover
 

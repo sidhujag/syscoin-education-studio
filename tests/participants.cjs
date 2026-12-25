@@ -969,3 +969,43 @@ test("A slow guest preview clears on dismissal without losing the draft",async t
   assert.equal(await p.locator(".ph-frame .still-loading,.ph-frame img").count(),0);
   assert.equal(await urls(p),0);assert.equal(await draft.inputValue(),"An unsent idea");
 });
+
+for(const width of [320,1280])test("Pass17 diagnostic · filtered passive participant directory preserves visible projection at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{
+   for(let id=1;id<=25;id++)fixture.info.members.push({id:"other-"+id,name:"Other member "+id,role:"Reader"});
+   await home.refresh();
+ });
+ await menu(p,width);
+ await p.locator(".ph-search input").fill("Ana Cruz");
+ const row=p.locator(".ph-list .ph-member");assert.equal(await row.count(),1);
+ await row.focus();const original=await row.elementHandle();
+ await p.evaluate(()=>{window.removedDirectoryNodes=0;new MutationObserver(records=>{for(const record of records)removedDirectoryNodes+=record.removedNodes.length;}).observe(document.querySelector(".ph-list"),{childList:true});});
+ const before=await p.evaluate(()=>fixture.calls.length);
+ await p.evaluate(()=>home.refresh());await p.waitForTimeout(30);
+ const same=await p.evaluate(()=>removedDirectoryNodes);assert.equal(same,0);
+ await p.evaluate(async()=>{fixture.info.members.at(-1).name="Other member changed";await home.refresh();});
+ await p.waitForTimeout(30);
+ const removed=await p.evaluate(()=>removedDirectoryNodes),retained=await original.evaluate(el=>el.isConnected&&el===document.activeElement);
+ const ops=await p.evaluate(n=>fixture.calls.slice(n).map(r=>r.op),before);
+ console.log(JSON.stringify({width,same,removed,retained,ops}));
+ assert.equal(await row.count(),1);assert.ok(ops.every(op=>["channel-list","channel-read"].includes(op)));
+ assert.equal(removed,0);assert.ok(retained);
+});
+
+for(const width of [320,1280])test("Pass17 diagnostic · filtered directory updates visible fields without stealing newer focus at "+width,async t=>{
+ const p=await mount(t,width);await menu(p,width);
+ const search=p.locator(".ph-search input");await search.fill("Ana");
+ const row=p.locator(".ph-list .ph-member");assert.equal(await row.count(),1);
+ const original=await row.elementHandle();await search.focus();
+ await p.evaluate(async()=>{fixture.info.members[0].role="Updated role";await home.refresh();});
+ assert.match(await row.innerText(),/Updated role/);assert.ok(!await original.evaluate(el=>el.isConnected));
+ assert.ok(await search.evaluate(el=>document.activeElement===el));
+ await search.fill("release notes");
+ const task=p.locator(".ph-list .ph-task");assert.equal(await task.count(),1);assert.match(await task.innerText(),/Ana Cruz/);
+ const previous=await task.elementHandle();await search.focus();
+ await p.evaluate(async()=>{fixture.info.members[0].name="Ana New Name";await home.refresh();});
+ assert.match(await task.innerText(),/Ana New Name/);assert.ok(!await previous.evaluate(el=>el.isConnected));
+ assert.ok(await search.evaluate(el=>document.activeElement===el));
+ assert.ok(await p.evaluate(()=>fixture.calls.every(r=>["channel-list","channel-read"].includes(r.op))));
+});

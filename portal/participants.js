@@ -330,8 +330,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   function directory(){
     const q=normalize(input.value.trim()),match=(...texts)=>normalize(texts.join(" ")).includes(q);
-    const current=JSON.stringify([overview.name,overview.portrait,overview.channels.map(g=>[g.id,g.title]),overview.members,
-      q?overview.tasks:overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
+    const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(p=>match(p.name,p.role));
+    const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state)):[];
+    // Unmatched records cannot change a filtered list. Include the names of
+    // workers on matching tasks even when those members are themselves hidden.
+    const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,g.title]),members,
+      q?tasks.map(t=>[t,t.workers.map(id=>member(id)?.name)]):overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
     if(current===directoryVersion)return;
     directoryVersion=current;
     myProfile();
@@ -346,15 +350,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const section=(heading,entries)=>{
       if(entries.length)rows.push(node("h3","ph-label",heading),...entries);
     };
-    section("Channels",overview.channels.filter(g=>match(g.title)).map(g=>{
+    section("Channels",channels.map(g=>{
       const b=button("ph-nav","",e=>choose(g.id===main.id?main:chat(g.id),e));
       b.dataset.anchor="channel:"+g.id;
       b.prepend(node("span","ph-hash","#"),node("span","",g.title));
       if(main.id===g.id)b.setAttribute("aria-current","page");
       return b;
     }));
-    section("Members",overview.members.filter(p=>match(p.name,p.role)).map(memberButton));
-    if(q)section("Tasks",(overview.tasks||[]).filter(t=>match(t.title,t.state)).map(taskButton));
+    section("Members",members.map(memberButton));
+    if(q)section("Tasks",tasks.map(taskButton));
     if(!rows.length)rows.push(node("p","ph-empty",q?"No matches":"No channels or members to show."));
     if(q&&(pages.length||overview.before))rows.push(taskPager());
     replaceDirectory(list,rows);

@@ -8074,6 +8074,69 @@ test("Prepare CPU jobs · lost receipt also survives a failed "+kind+" read",asy
   assert.equal(posts.length,1);
 });
 
+for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass18 passive research · unchanged reading selection through unrelated Work poll at "+width+"x"+height,async t=>{
+  const {p,user,open,handlers,reads,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});user.briefing=true;
+  const scope={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",
+    brief:"Historical reading passage. "+"Complete public notes are available to read. ".repeat(30),
+    criterion:"Keep this exact criterion while reviewing another section.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
+  const project={id:17,category:"Project",lead_id:"eng",title:"Reference project A",status:"active",updated_at:now};
+  handlers.briefing=()=>({items:[project],threads:[],retired:[],research:[scope],research_readers:["eng"]});
+  await open("/#activity");const board=p.locator("#research-scopes");
+  await board.waitFor();await board.locator(":scope>summary").press("Enter");
+  const criterion=board.getByText("Success criterion · "+scope.criterion,{exact:true});await criterion.waitFor();
+  const original=await criterion.elementHandle();
+  const before=await criterion.evaluate(el=>{
+    el.scrollIntoView({block:"center",behavior:"instant"});
+    const range=document.createRange();range.selectNodeContents(el);
+    const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+    return {selected:selection.toString(),scroll:scrollY};
+  });
+  assert.equal(before.selected,"Success criterion · "+scope.criterion);
+  assert.ok(before.scroll>0,JSON.stringify(before));
+  project.title="Reference project B";
+  await p.clock.fastForward(16000);await p.getByText("Reference project B",{exact:true}).waitFor();
+  const after={selected:await p.evaluate(()=>getSelection().toString()),scroll:await p.evaluate(()=>scrollY),retained:await original.evaluate(el=>el.isConnected)};
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));
+  assert.ok(after.retained&&after.selected===before.selected&&Math.abs(after.scroll-before.scroll)<=1,JSON.stringify({before,after}));
+});
+
+for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass18 passive research · changed visible scope, labels and registry at "+width+"x"+height,async t=>{
+  const {p,user,open,handlers,reads,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});user.briefing=true;
+  const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+  let scope={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",
+    brief:"Historical reading passage.",criterion:"Keep the recorded criterion.",subjects:["Reference materials"],
+    trial_rule:{minimum_executions:2,trial_check:"target",comparator:"gte",target:1},benchmark_minimums:{"Synthetic reference":1},
+    decision:"assign",reviewer:"owner"};
+  const project={id:17,category:"Project",lead_id:"eng",title:"Reference project A",status:"active",updated_at:now};
+  let measurements={"Synthetic reference":{metric:"Recorded label A",unit:"units"}};
+  handlers.briefing=()=>({items:[project],threads:[],retired:[],research:[scope],research_readers:["eng"],benchmarks:["Synthetic reference"],measurements});
+  await open("/#activity");const board=p.locator("#research-scopes");await board.waitFor();
+  await board.locator(":scope>summary").press("Enter");
+  const entry=board.locator("article.initiative");
+  await entry.getByText("Success criterion · Keep the recorded criterion.",{exact:true}).waitFor();
+  assert.ok((await entry.innerText()).includes("Measures Recorded label A (units)."));
+  const original=await entry.elementHandle();
+  scope={...scope,scope_revision:3,criterion:"Updated historical criterion."};
+  await p.clock.fastForward(16000);await entry.getByText("Success criterion · Updated historical criterion.",{exact:true}).waitFor();
+  assert.ok(!await original.evaluate(el=>el.isConnected));
+  assert.match(await entry.innerText(),/#7 v3/);
+  const beforeName=await entry.elementHandle();
+  snapshot.members[2].name="Renamed synthetic author";
+  // An unrelated Work change invokes the Research renderer with the same
+  // historical payload and a newly displayed roster label.
+  project.title="Reference project B";
+  await p.clock.fastForward(16000);await entry.getByText("Renamed synthetic author · #7 v3",{exact:true}).waitFor();
+  assert.ok(!await beforeName.evaluate(el=>el.isConnected));
+  const beforeRegistry=await entry.elementHandle();
+  measurements={"Synthetic reference":{metric:"Recorded label B",unit:"units"}};
+  await p.clock.fastForward(16000);await entry.getByText("Measures Recorded label B (units).",{exact:true}).waitFor();
+  assert.ok(!await beforeRegistry.evaluate(el=>el.isConnected));
+  assert.ok(await board.evaluate(el=>el.open));
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
 for(const width of [320,1180])test("Earlier research only · empty board, historical amendment and exact lost receipt at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;

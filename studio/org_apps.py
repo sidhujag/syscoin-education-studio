@@ -264,6 +264,10 @@ class Directory:
             self._installations = app_directory.Installations(db, self)
         return self._installations
 
+    def card_revisions(self, db):
+        """Current installations that can still back a published app card."""
+        return {app: item.profile["revision"] for app, item in self.installations(db).active.items()}
+
     def attach(self, ctx, registry):
         # Only the authenticated Apps endpoint can resolve built-in handlers.
         # Rendering chat cards never constructs a tool or checks a provider.

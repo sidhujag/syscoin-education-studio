@@ -219,8 +219,17 @@ class Forms(TestCase):
         app, = reader.catalog()["items"]
         reader.preferences(app, enabled=True, from_event=event)
         item, = reader.shared(f.dest)["items"]
+        from studio import org_app_chat as chat, org_store as store
+        def visible():
+            with f.p.db() as db:
+                hub=f.service.apps.read()
+                rows=chat._stamp_rows(db,store.compact(hub.card_revisions(db)))
+                view=chat._View(db,f.p.now,hub,"owner")
+                return [row["event"] for row in rows if view.card(row)]
+        self.assertEqual(visible(),[event])
         for enabled in (False, True):
             f.api(dict(action="preferences", enabled=enabled, **self.app))
+            self.assertEqual(visible(),[])
             self.assertFalse(reader.shared(f.dest)["items"])
             self.assertRaises(ValueError, reader.form, item)
             self.assertRaises(ValueError, f.api, post)

@@ -756,6 +756,15 @@ class Scenarios:
                         placed=org_agent_history._placement(db,self.team.now,row["actor"])
                         self.assertTrue(cards.signed_visible(db,self.team.now,row["actor"],destination["thread"],[row["event"]],placed))
                         fresh.append(single)
+                if actor=="owner":
+                    from studio import org_apps
+                    from studio.agent_store import digest
+                    hub=org_apps.Hub().read()
+                    view=cards._View(db,self.team.now,hub,actor)
+                    latest=next((row["seq"] for row in cards._rows(db,"1",(),"ORDER BY c.seq DESC")
+                                 if view.card(row)),0)
+                    self.assertEqual(cards.stamp(db,self.team.now,hub,actor,None),
+                                     digest([hub.policy(db,self.team.now,actor),latest]))
                 self.assertEqual(page["items"],fresh[:12])
                 return page
         owner=read("owner")

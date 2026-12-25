@@ -152,6 +152,10 @@ class _View:
         # approval preview, even if that grant is revoked, stale or expired.
         prior = {}
         if self.members and installed(self.db):
+            # A restored snapshot without the actor/ID index retains the
+            # original per-actor seek, rather than a correlated full scan.
+            if not self.db.execute("SELECT 1 FROM pragma_index_list('org_peer_cpu_grants') WHERE name='org_peer_cpu_actor'").fetchone():
+                return [self.actor(a) for a in self.members]
             prior = {r["actor"]:r for r in self.db.execute("""SELECT g.* FROM json_each(?) a
                 JOIN org_peer_cpu_grants g ON g.id=(SELECT id FROM org_peer_cpu_grants
                     WHERE actor=a.value ORDER BY id DESC LIMIT 1)""",(encode(list(self.members)),))}

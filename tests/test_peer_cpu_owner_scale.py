@@ -87,7 +87,15 @@ class OwnerCPUInventory(TestCase):
                 self.assertEqual(view.actors(),expected)
             finally:
                 db.set_trace_callback(None)
-            self.assertEqual(len(queries),2)  # One schema check, one current actor lookup.
+            indexed=db.execute("SELECT 1 FROM pragma_index_list('org_peer_cpu_grants') WHERE name='org_peer_cpu_actor'").fetchone()
+            if indexed:
+                # The table-valued index pragma adds a trace event of its own.
+                self.assertLessEqual(len(queries),4)
+                self.assertEqual(sum("JOIN org_peer_cpu_grants g ON g.id=(" in sql for sql in queries),1)
+            else:
+                self.assertTrue(any("WHERE actor=" in sql and "ORDER BY id DESC LIMIT 1" in sql
+                                    for sql in queries))
+                self.assertFalse(any("JOIN org_peer_cpu_grants g ON g.id=(" in sql for sql in queries))
             self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
             if fallback:
                 db.commit()

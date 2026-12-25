@@ -199,6 +199,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   $("invitation-dismiss").onclick=()=>{hideInvitation();say("");};
   copy.onclick=async()=>{
     if(!validSecret())return;
+    // Keep focus inside the invitation while Copy is disabled, so expiry
+    // can hand it to the heading even before the clipboard settles.
+    if(document.activeElement===copy)invitation.focus({preventScroll:true});
     const current=secret, restore=captureFocus(()=>focusOn(secret?(value.hidden?reveal:value):heading,secret?invitation:assembly));
     let settled=false;copy.disabled=true;
     try{
@@ -422,6 +425,13 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     if(!active()||target.disabled||!target.getClientRects().length)return;
     target.focus({preventScroll:true});section.scrollIntoView({block:section===target?"center":"start"});
     if(section!==target)target.scrollIntoView({block:"nearest"});
+    // Nearest can leave a fractional edge clipped in a short viewport.
+    // Correct only this owned, fitting target; do not move passive readers.
+    const r=target.getBoundingClientRect();
+    if(document.activeElement===target&&r.height<=innerHeight){
+      const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+      if(delta)scrollBy({top:delta,behavior:"instant"});
+    }
     if(target===value&&document.activeElement===value)document.getSelection()?.selectAllChildren(value);
   }
   function focusSetup(){

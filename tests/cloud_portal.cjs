@@ -10274,6 +10274,48 @@ test("First run · late invitation and clipboard receipts cannot take newer keyb
   assert.equal(await p.textContent("#invitation-value"),"");assert.equal(posts.length,1);
 });
 
+for(const width of [320,1180])for(const moved of [false,true])test("First run · pending keyboard clipboard expires safely at "+width+" moved="+moved,async t=>{
+  const f=await firstRun(t,{width,connected:false}),{p,team,posts}=f;
+  await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+  await pauseAfterSetup(p);
+  const expires=await p.evaluate(()=>Math.ceil(Date.now()/1000)+8);
+  f.submit=()=>({...Object.assign(team,{founder_revision:2,founder_manual_expires:expires}),invitation:sampleInvite,expires});
+  await p.keyboard.press("Enter");await setupTarget(p,"#invitation-reveal");
+  await p.evaluate(deny=>{window.copies=[];Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:v=>{copies.push(v);return new Promise((resolve,reject)=>window.finishCopy=()=>deny?reject(Error("Denied")):resolve());}}});},width===1180);
+  await p.locator("#invitation-copy").press("Enter");await p.waitForFunction(()=>typeof window.finishCopy==="function");
+  if(moved)await p.focus("#prefs");
+  const remaining=await p.evaluate(expires=>expires*1000-Date.now(),expires);assert.ok(remaining>0);
+  await p.clock.fastForward(remaining+100);await p.waitForSelector("#invitation",{state:"hidden"});
+  const expired=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+  assert.equal(await p.textContent("#invitation-value"),"");
+  await p.evaluate(()=>window.finishCopy());await p.evaluate(()=>Promise.resolve());
+  const late=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+  assert.equal(await p.textContent("#invitation-value"),"");assert.ok(!(await p.textContent("#settings")).includes(sampleInvite));
+  assert.doesNotMatch(await p.textContent("#assembly-message"),/Copied|Copy unavailable/);
+  assert.deepEqual(await p.evaluate(()=>copies),[sampleInvite]);assert.equal(posts.length,1);
+  assert.deepEqual([expired,late],Array(2).fill(moved?"prefs":"assembly-heading"),"focus at expiry and after stale clipboard completion");
+});
+for(const [width,height] of [[320,240],[568,300]])test("First run · compact read retry reveals the whole focused address at "+width+"x"+height,async t=>{
+  const f=await firstRun(t,{width}),{p,handlers,posts}=f;await p.setViewportSize({width,height});
+  const original=handlers.assembly;handlers.assembly=()=>({status:503,error:"Unavailable."});
+  await p.locator("#setup-coordinator").press("Enter");await p.getByText(/Couldn’t check shared work/).waitFor();
+  await p.waitForSelector("#hosting-refresh:focus");handlers.assembly=original;
+  await p.keyboard.press("Enter");await p.waitForSelector("#invite-address:focus");
+  const box=await p.locator("#invite-address").evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:innerHeight};});
+  assert.ok(box.top>=0&&box.bottom<=box.height,JSON.stringify(box));assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,240],[390,260]])test("First run · compact Reveal presents the whole focused Copy at "+width+"x"+height,async t=>{
+  const f=await firstRun(t,{width,connected:false}),{p,team,posts}=f;await p.setViewportSize({width,height});
+  await p.locator("#setup-coordinator").press("Enter");await p.waitForSelector("#invite-agent.primary:focus");
+  f.submit=()=>({...Object.assign(team,{founder_revision:2,founder_manual_expires:now+600}),invitation:sampleInvite,expires:now+600});
+  await p.keyboard.press("Enter");await p.waitForSelector("#invitation-reveal:focus");
+  assert.equal(await p.textContent("#invitation-value"),"");
+  await p.keyboard.press("Enter");await p.waitForSelector("#invitation-copy:focus");
+  const box=await p.locator("#invitation-copy").evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:innerHeight};});
+  assert.ok(box.top>=0&&box.bottom<=box.height,JSON.stringify(box));
+  assert.equal(await p.textContent("#invitation-value"),sampleInvite);assert.equal(posts.length,1);
+});
+
 test("Coordinator succession · fresh authorization, private code, new immutable role",async t=>{
   const {p,open,config,handlers,user,posts}=await portal(t,{width:1150});
   const team={...pendingCoordinator(),founder_pending:false,founder_revision:2,placed:1,

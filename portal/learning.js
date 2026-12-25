@@ -270,24 +270,30 @@ function study(item,people,ask,commit,now){
   }
   return box;
 }
-function progressView(progress,findings){
-  const {studies:s,owner_wait:w}=progress;
+function progressProjection({progress,costs}){
+  const {studies:s,owner_wait:w}=progress||{},findings=costs?.studies;
+  if(!s&&!w)return null;
+  // Identity is the rendered text, including empty-vs-absent fact groups.
+  // In particular, waitTime can display the same minute across many reads.
+  const shown=rows=>rows.filter(([,value])=>value!=null&&value!=="").map(([label,value])=>[label,String(value)]);
   const headline=[s?.running&&s.running+" running",s?.review&&s.review+" in review",
-    w?.open&&w.open+" waiting on you"].filter(Boolean);
-  const box=detail("Studies and decisions",headline.join(" · "));
-  if(s||findings)box.append(facts([
+    w?.open&&w.open+" waiting on you"].filter(Boolean).join(" · ");
+  const studies=s||findings?shown([
     ["Proposed",s?.proposed],["Running",s?.running],["In review",s?.review],
     ["Verified findings",findings?.outcomes],["Of those, negative",findings?.negative],
     ["Adopted",findings?.adopted]
-  ]));
-  if(w){
-    box.append(facts([
-      ["Waiting on you",w.open],["Oldest wait",w.oldest_seconds==null?null:waitTime(w.oldest_seconds)],
-      ["Answered in 30 days",w.answered_30d],
-      ["Average wait",w.mean_seconds_30d==null?null:waitTime(w.mean_seconds_30d)],
-      ["Superseded in 30 days",w.superseded_30d||null],["Unavailable",w.unavailable||null]
-    ]),note("The average covers questions you answered in the last 30 days. Open Work to review decisions."));
-  }
+  ]):null;
+  const wait=w?shown([
+    ["Waiting on you",w.open],["Oldest wait",w.oldest_seconds==null?null:waitTime(w.oldest_seconds)],
+    ["Answered in 30 days",w.answered_30d],["Average wait",w.mean_seconds_30d==null?null:waitTime(w.mean_seconds_30d)],
+    ["Superseded in 30 days",w.superseded_30d||null],["Unavailable",w.unavailable||null]
+  ]):null;
+  return {headline,studies,wait};
+}
+function progressView({headline,studies,wait}){
+  const box=detail("Studies and decisions",headline);
+  if(studies)box.append(facts(studies));
+  if(wait)box.append(facts(wait),note("The average covers questions you answered in the last 30 days. Open Work to review decisions."));
   return box;
 }
 function objectiveView(data,people,commit){
@@ -406,18 +412,13 @@ const reportKeys=new WeakMap();
 function outcomeKey(item){
   return JSON.stringify([String(item.title??""),label(item.status),label(item.source),item.detail?String(item.detail):null]);
 }
-function progressKey(data){
-  if(!data.progress?.studies&&!data.progress?.owner_wait)return null;
-  const findings=data.costs?.studies;
-  return "progress:"+JSON.stringify({progress:data.progress,findings:findings?
-    [findings.outcomes,findings.negative,findings.adopted]:null});
-}
+const progressKey=projection=>projection?"progress:"+JSON.stringify(projection):null;
 function reportPlan(body,data){
   const prior=[...body.children].filter(row=>reportKeys.has(row));
   // Progress is a distinct singleton, not part of the Outcome list identity.
   // Its updates must not make unchanged duplicate Outcomes ambiguous.
   const previous=prior[0]&&reportKeys.get(prior[0]).startsWith("progress:")?prior.shift():null;
-  const progress=progressKey(data),kept=previous&&reportKeys.get(previous)===progress?previous:null;
+  const progress=progressKey(progressProjection(data)),kept=previous&&reportKeys.get(previous)===progress?previous:null;
   const first=progress?[kept]:[],keys=(Array.isArray(data.outcomes)?data.outcomes:[]).map(outcomeKey);
   const same=prior.length===keys.length&&prior.every((row,i)=>reportKeys.get(row)===keys[i]);
   if(same)return {same:progress?!!kept:!previous,rows:[...first,...prior]};
@@ -477,10 +478,10 @@ function studies(body,data,people,commit,now,ask,previousRows=[]){
     (open?current:history).push(study(item,people,ask,commit,now));
   }
   let index=0;
-  const key=progressKey(data);
+  const progress=progressProjection(data),key=progressKey(progress);
   if(key){
     let row=previousRows[index++];
-    if(!row){row=progressView(data.progress,data.costs?.studies);reportKeys.set(row,key);}
+    if(!row){row=progressView(progress);reportKeys.set(row,key);}
     body.append(row);
   }
   if(current.length)body.append(node("h3","","Current"),...current);

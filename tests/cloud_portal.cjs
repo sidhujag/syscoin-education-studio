@@ -29709,3 +29709,58 @@ for(const width of [320,1180])test("Pass59 static Learning progress · changed p
     [{same:true,open:true,focus:true},{same:true,open:false,focus:false}]);
   assert.equal(reads.filter(op=>op==="learning").length,count+1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["rounded oldest","rounded average","rounded adjacent","next minute","show unavailable","remove owner wait","hidden zero"])test("Learning progress exact displayed identity · "+mode+" at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+    const currentStudy=board.studies[0];
+    Object.assign(board,{studies:mode==="remove owner wait"?[currentStudy]:[],actions:[],targets:[],grants:[],
+      outcomes:mode==="rounded adjacent"?[{title:"Before adjacent outcome",status:"verified",source:"receipt",detail:"A result"}]:[],
+      progress:{...(mode==="remove owner wait"?{studies:{running:1}}:{}),owner_wait:{open:1,
+        oldest_seconds:3660,answered_30d:4,mean_seconds_30d:3660,superseded_30d:0,unavailable:0}}});
+  });
+  await p.setViewportSize({width,height:420});
+  const section=p.locator("#experiments"),summary=section.locator("summary").filter({hasText:"Studies and decisions"}),
+    card=summary.locator(".."),refresh=section.getByRole("button",{name:"Refresh",exact:true});
+  const before=reads.filter(n=>n==="learning").length,held=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return held.promise;};t.after(()=>held.resolve(data));
+  await refresh.press("Enter");await started.promise;await summary.press("Enter");
+  assert.ok(await card.evaluate(e=>e.open));
+  const labels=()=>card.evaluate(e=>Object.fromEntries([...e.querySelectorAll("dt")].map(n=>[n.textContent,n.nextElementSibling.textContent])));
+  assert.equal((await labels())["Oldest wait"],"1h 1m");assert.equal((await labels())["Average wait"],"1h 1m");
+  await card.evaluate(el=>{window.roundedProgress=el;window.roundedDetach=0;
+    new MutationObserver(records=>{for(const record of records)for(const removed of record.removedNodes)
+      if(removed===el||removed.contains?.(el))roundedDetach++;}).observe(el.parentElement,{childList:true,subtree:true});});
+  let selected="";
+  if(mode!=="rounded adjacent"){
+    const label=card.locator("dt").filter({hasText:"Average wait"});await label.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+    const b=await label.evaluate(e=>{const r=document.createRange();r.setStart(e.firstChild,0);r.setEnd(e.firstChild,7);return r.getBoundingClientRect().toJSON();});
+    assert.ok(b.width>0&&b.top>=0&&b.bottom<=420,JSON.stringify(b));await p.mouse.dblclick(b.left+b.width/2,b.top+b.height/2);
+    const selection=await card.evaluate(e=>{const s=getSelection();return {text:s.toString(),owns:e.contains(s.anchorNode)&&e.contains(s.focusNode)};});
+    assert.ok(selection.owns&&selection.text.includes("Average"),JSON.stringify(selection));selected=selection.text;
+  }else assert.ok(await summary.evaluate(e=>e===document.activeElement));
+  const wait={...data.progress.owner_wait};
+  if(mode==="rounded average")wait.mean_seconds_30d=3661;
+  else if(mode==="next minute")wait.oldest_seconds=3720;
+  else if(mode==="show unavailable")wait.unavailable=1;
+  else if(mode==="hidden zero")wait.unavailable=null;
+  else wait.oldest_seconds=3661;
+  const progress=mode==="remove owner wait"?{studies:{running:1}}:{...data.progress,owner_wait:wait};
+  held.resolve({...data,now:data.now+1,progress,outcomes:mode==="rounded adjacent"?[{...data.outcomes[0],title:"After adjacent outcome"}]:data.outcomes});
+  await waitPassiveLearningRefresh(p);
+  if(mode==="rounded adjacent")await section.getByText("After adjacent outcome",{exact:true}).waitFor();
+  const state=await card.evaluate(e=>({same:e===window.roundedProgress,detached:roundedDetach,open:e.open,
+    focus:e.querySelector("summary")===document.activeElement,selected:getSelection().toString()}));
+  console.log("ROUNDED_PROGRESS",JSON.stringify({width,mode,state}));
+  if(mode.startsWith("rounded")||mode==="hidden zero"){
+    assert.deepEqual(state,{same:true,detached:0,open:true,focus:mode==="rounded adjacent",selected});
+    assert.equal((await labels())["Oldest wait"],"1h 1m");assert.equal((await labels())["Average wait"],"1h 1m");
+    assert.ok(!Object.hasOwn(await labels(),"Unavailable"));
+  }else{
+    assert.ok(!state.same&&state.detached===1&&!state.selected.includes("Average"),JSON.stringify(state));
+    await summary.press("Enter");const facts=await labels();
+    if(mode==="next minute")assert.equal(facts["Oldest wait"],"1h 2m");
+    else if(mode==="show unavailable")assert.equal(facts.Unavailable,"1");
+    else{assert.equal(facts.Running,"1");assert.ok(!Object.hasOwn(facts,"Average wait"));}
+  }
+  assert.equal(reads.filter(op=>op==="learning").length,before+1);assert.deepEqual(posts,[]);
+});

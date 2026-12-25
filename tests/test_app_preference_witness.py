@@ -154,6 +154,51 @@ class Local(TestCase):
         self.discovery.assert_not_called()
 
 
+    def test_catalog_witnesses_are_bounded_to_returned_items_and_pins(self):
+        extras = [dict(self.entry, id=f"room-fixture-{i:03d}", name=f"Synthetic workspace finder {i:03d}")
+                  for i in range(35)]
+        self.install(*extras)
+        items = []
+        cursor = 0
+        while True:
+            page = self.client.catalog(cursor=cursor)
+            items.extend(page["items"])
+            cursor = page["next"]
+            if cursor is None:
+                break
+        self.assertEqual(len(items), 36)
+        expected = {item["id"]: item["preference_stamp"] for item in items}
+        for app in items:
+            pinned = self.client.preferences(app, enabled=True, pinned=True)
+            self.assertTrue(pinned["enabled"] and pinned["pinned"])
+            self.assertEqual(pinned["preference_stamp"], expected[app["id"]])
+        original = org_apps.Access.preference_stamp.func
+        calls = []
+
+        def counted(access):
+            calls.append(access.install.profile["id"])
+            return original(access)
+
+        with patch.object(org_apps.Access, "preference_stamp", property(counted)):
+            cursor = 0
+            for offset in range(0, len(items), 12):
+                calls.clear()
+                page = self.client.catalog(cursor=cursor, filter="pinned")
+                page_ids = [row["id"] for row in page["items"]]
+                pins = [row["id"] for row in page["pins"]]
+                self.assertEqual(page_ids, [row["id"] for row in items[offset:offset+12]])
+                self.assertEqual(pins, sorted(expected)[:12])
+                self.assertEqual(calls, list(dict.fromkeys(page_ids + pins)))
+                for row in (*page["items"], *page["pins"]):
+                    self.assertTrue(row["enabled"] and row["pinned"])
+                    self.assertFalse(row["subscribed"])
+                    self.assertEqual(row["preference_stamp"], expected[row["id"]])
+                cursor = page["next"]
+            self.assertIsNone(cursor)
+        self.transport.assert_not_called()
+        self.discovery.assert_not_called()
+
+
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
 class Postgres(Local):
     postgres = True

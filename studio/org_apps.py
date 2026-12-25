@@ -384,18 +384,26 @@ class Directory:
 
     def preference_stamps(self, db, now, actor, apps):
         """Enrich only the exact current actor's selected app metadata."""
+        stamps = {}
         for profile in apps:
-            if not profile.get("native") and (access := self.access(db, now, actor, profile["id"])):
-                profile["preference_stamp"] = access.preference_stamp
+            if profile.get("native"):
+                continue
+            name = profile["id"]
+            if name not in stamps and (access := self.access(db, now, actor, name)):
+                stamps[name] = access.preference_stamp
+            if name in stamps:
+                profile["preference_stamp"] = stamps[name]
 
     def catalog(self, db, now, actor, data, *, semantic=None):
         page = app_discovery.search(self.listings(db, now, actor, data), data.get("query", ""),
                                     data.get("cursor", 0), semantic=semantic)
-        self.preference_stamps(db, now, actor, page["items"])
         # The full list remains searchable and paginated via filter=pinned.
         identity, prefs = self.principal(db, now, actor)
-        pins = [v for app, row in prefs.items() if row["pinned"]
-                and (v := self.viewer(db, now, actor, app)) and v["pinned"]]
+        pins = [item.profile(preference=False) for app, row in prefs.items() if row["pinned"]
+                and (item := self.access(db, now, actor, app)) and item.prefs["pinned"]][:12]
+        # A pin can also appear on this page. Compute one witness per
+        # returned installation, after both bounded projections are chosen.
+        self.preference_stamps(db, now, actor, chain(page["items"], pins))
         if self.local(actor) and (self.native or (identity and self.visible.get(identity[0]))):
             page["discover"] = True
             if any(self.following(db, now, actor)):
@@ -403,7 +411,7 @@ class Directory:
         from . import app_directory
         if app_directory.eligible(db, self, actor):
             page["manage"] = True
-        return dict(page, pins=pins[:12])
+        return dict(page, pins=pins)
 
     def preferences(self, db, now, actor, data):
         fields(data, "app revision", "enabled pinned subscribed from_event preference_stamp")

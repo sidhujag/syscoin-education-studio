@@ -289,8 +289,8 @@ export function avatarHue(id){
 const departments={studio:"Coordination",engineering:"Engineering",marketing:"Marketing",community:"Community",developers:"Developers"};
 export const departmentName=key=>Object.hasOwn(departments,key)?departments[key]:key;
 export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).join(" · ");
-// Current roster presentation only: names can collide even after a search.
-// Show the existing role label and exact ID for a blank name or role collision.
+// Current roster presentation only: use role for a name collision, then
+// preserve the exact ID wherever a complete display label would collide.
 export function memberDisambiguators(people){
   const names=new Map(),roles=new Map(),key=s=>visibleName(s).toLowerCase();
   const roleKey=p=>JSON.stringify([key(p.name),key(memberRole(p))]);
@@ -299,13 +299,54 @@ export function memberDisambiguators(people){
     const name=key(p.name),role=roleKey(p);
     names.set(name,(names.get(name)||0)+1);roles.set(role,(roles.get(role)||0)+1);
   }
-  return new Map(members.filter(p=>!key(p.name)||names.get(key(p.name))>1).map(p=>[p.id,
-    [memberRole(p),!key(p.name)||roles.get(roleKey(p))>1?p.id:""].filter(Boolean).join(" · ")||p.id]));
+  const named=p=>!key(p.name)||names.get(key(p.name))>1;
+  const initial=new Map(members.filter(named).map(p=>[p.id,!key(p.name)||!memberRole(p)||roles.get(roleKey(p))>1?p.id:""]));
+  const detail=(p,mark)=>mark?line(memberRole(p),mark):named(p)?memberRole(p):"";
+  const marks=identitySuffixes(members,p=>p.name,p=>p.id,{initial,labels:(p,mark)=>{
+    const full=detail(p,mark);
+    // Reserve the final label in each existing presentation: full, compact,
+    // exact chat header, accessible name and roster cards with a role line.
+    return [line(p.name,full),line(p.name,mark||full),
+      line(visibleName(p.name),full?(mark||p.id):""),
+      [p.name,full].filter(Boolean).join(", "),line(p.name,full||memberRole(p))];
+  }});
+  return new Map(members.map(p=>[p.id,detail(p,marks.get(p.id))]).filter(([,label])=>label));
+}
+export function memberIdentity(person,detail){
+  const role=memberRole(person);
+  return detail&&detail!==role?role?detail.slice(role.length+3):detail:"";
 }
 // Compare what the reader can actually distinguish, rather than the raw
 // authored string. Keep the raw title as the navigation identity.
 export const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
   .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
+// Reserve complete rendered labels, not only the authored title. A caller
+// may supply its initial exact markers and the actual display projections.
+// Add suffixes only to still-ambiguous entries, keeping raw source values.
+export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),labels=(item,suffix)=>[line(visibleName(nameOf(item)),suffix)]}={}){
+  const current=[...items],suffixes=new Map(initial);
+  for(;;){
+    const groups=[];
+    current.forEach((item,i)=>{
+      labels(item,suffixes.get(item.id)).forEach((label,variant)=>{
+        const key=visibleName(label).toLowerCase(),group=groups[variant]??=new Map();
+        if(!group.has(key))group.set(key,[]);
+        group.get(key).push(i);
+      });
+    });
+    const collisions=new Set();
+    for(const group of groups)for(const [key,indices] of group){
+      if(key&&indices.length===1)continue;
+      const plain=indices.filter(i=>!suffixes.has(current[i].id));
+      for(const i of plain.length?plain:indices)collisions.add(i);
+    }
+    if(!collisions.size)return suffixes;
+    for(const i of collisions){
+      const item=current[i],prior=suffixes.get(item.id);
+      suffixes.set(item.id,prior?prior+" · Option "+(i+1):identityOf(item));
+    }
+  }
+}
 // Display labels stay unchanged. Discovery tolerates accent, apostrophe and
 // word-order differences. Match the apostrophe aliases in client_roster._name_key
 // without rewriting an independent member's displayed name or a channel query.

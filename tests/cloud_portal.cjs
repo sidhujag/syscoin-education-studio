@@ -17685,6 +17685,14 @@ async function workContactFixture(t,width,mode="current"){
     members.push({...alex,id:"dev-2",name:alex.name+(mode==="variation"?"\ufe0f":"")});
     await p.clock.fastForward(5200);
   }
+  if(mode==="suffix"){
+    const members=handlers.snapshot().members,first=members.find(m=>m.id==="dev-1");
+    members.push({...first,id:"dev-2",name:"Alex Reed\ufe0f"},{...first,id:"dev-3",name:"Alex Reed · dev-1"});
+    card.assignees.push("dev-2","dev-3");
+    const original=handlers.worklog;
+    handlers.worklog=(...args)=>{const page=original(...args);return {...page,names:{...page.names,"dev-2":"Alex Reed\ufe0f","dev-3":"Alex Reed · dev-1"}};};
+    await p.clock.fastForward(5200);
+  }
   p.once("dialog",d=>d.accept());await p.click("#close");
   await p.click('[data-view="activity"]');await p.click("#task-directory > summary");
   await p.click("#directory-work .task-card");await p.waitForSelector("#directory-work .task-conversation");
@@ -29606,4 +29614,47 @@ for(const width of [320,1180])for(const mode of ["name","role","blank"])test("Me
  if(mode!=="blank")assert.ok(labels[1].detail.endsWith("dev-1")&&labels[1].aria.includes("dev-1"));
  if(mode==="role")assert.ok(labels[1].detail.includes("Lead\u034f"),"Preserve the exact authored role");
  assert.equal(key,id);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Current Team and Chats full labels reserve authored occupied member suffixes "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,eng=people.find(m=>m.id==="eng"),dev=people.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Sam",role:"Lead",sector:"engineering",portrait:null});
+ Object.assign(dev,{name:"Sam\ufe0f",role:eng.role,sector:eng.sector,portrait:null});
+ people.push({...dev,id:"dev-2",name:"Sam · eng"},{...dev,id:"dev-3",name:"Sam · Lead · Engineering · eng"});
+ await open();await p.fill("#find","Sam");const rows=p.locator("#people .person");await p.waitForFunction(()=>document.querySelectorAll("#people .person").length===4);
+ const list=await rows.evaluateAll(els=>els.map(e=>({id:e.dataset.member,name:e.querySelector("strong").textContent,detail:e.querySelector(".copy small").textContent})));
+ const key=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").toLowerCase();
+ assert.equal(new Set(list.map(x=>key(x.name+" · "+x.detail))).size,4,JSON.stringify(list));
+ assert.ok(list.every(x=>x.detail.endsWith(x.id)));assert.deepEqual(list.map(x=>x.name).sort(),["Sam","Sam\ufe0f","Sam · eng","Sam · Lead · Engineering · eng"].sort());
+ await p.locator("#show-chats").press("Enter");const rail=p.locator("#rail-dms [data-thread]");
+ await p.waitForFunction(()=>document.querySelectorAll("#rail-dms [data-thread]").length===5);
+ const labels=await rail.evaluateAll(els=>els.filter(e=>e.dataset.thread!=="dm:coordinator").map(e=>({id:e.dataset.thread.slice(3),name:e.querySelector(".rail-name").textContent,detail:e.querySelector(".rail-contact-detail")?.textContent||"",aria:e.ariaLabel})));
+ assert.equal(new Set(labels.map(x=>key(x.name+" · "+x.detail))).size,4,JSON.stringify(labels));assert.equal(new Set(labels.map(x=>key(x.aria))).size,4);
+ assert.ok(labels.every(x=>x.detail.endsWith(x.id)));
+ assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+ await p.locator('#rail-dms [data-thread="dm:dev-3"]').press("Enter");await p.waitForSelector("#messages:has-text('Hello from dev-3')");
+ assert.equal(await p.textContent("#person"),"Sam · Lead · Engineering · eng");assert.equal(await p.textContent("#chat-member-key"),"dev-3");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Current Inbox compact labels reserve authored occupied member suffix "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width);
+ handlers.inbox=()=>({unread:0,latest:[]});
+ const members=handlers.snapshot().members,first=members.find(m=>m.id==="dev-1");
+ Object.assign(first,{name:"Alex Reed",role:"Independent worker",sector:"Research"});
+ members.push({...first,id:"dev-2",name:"Alex Reed\ufe0f"},{...first,id:"dev-3",name:"Alex Reed · dev-1"});
+ handlers.inbox=()=>({unread:3,latest:["dev-1","dev-2","dev-3"].map((id,i)=>({thread:"dm:"+id,id:22-i,sender:id,count:1,kind:"dm"}))});
+ await open("/#activity");await p.locator("#open-inbox").press("Enter");const rows=p.locator("#inbox-items button[data-thread]");await rows.last().waitFor();
+ assert.deepEqual(await rows.locator("strong").allTextContents(),["Alex Reed · dev-1","Alex Reed\ufe0f · dev-2","Alex Reed · dev-1 · dev-3"]);
+ assert.ok(!reads.includes("messages"));await rows.nth(2).press("Enter");await p.waitForSelector("#messages:has-text('Private note for dev-3')");
+ assert.equal(await p.textContent("#chat-member-key"),"dev-3");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Current Work compact contacts reserve authored occupied member suffix "+width,async t=>{
+ const {p,posts,roles}=await workContactFixture(t,width,"suffix");
+ const a=roles.locator('[data-work-control="detail:contact:responsible:dev-1"]'),b=roles.locator('[data-work-control="detail:contact:responsible:dev-2"]'),c=roles.locator('[data-work-control="detail:contact:responsible:dev-3"]');
+ await c.waitFor();assert.deepEqual(await Promise.all([a.getAttribute("aria-label"),b.getAttribute("aria-label"),c.getAttribute("aria-label")]),
+   ["Message Alex Reed · dev-1","Message Alex Reed\ufe0f · dev-2","Message Alex Reed · dev-1 · dev-3"]);
+ await c.press("Enter");await p.waitForSelector("#messages:has-text('No new questions.')");
+ assert.equal(await p.textContent("#person"),"Alex Reed · dev-1");assert.equal(await p.textContent("#chat-member-key"),"dev-3");assert.deepEqual(posts,[]);
 });

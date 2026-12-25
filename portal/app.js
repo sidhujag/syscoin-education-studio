@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, departmentName, memberRole, memberDisambiguators, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
+import { $, node, text, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -29,7 +29,7 @@ const rosterRole=p=>rosterLabels.get(p.id)||memberRole(p);
 const rosterContact=(p,compact=false)=>{
   const detail=rosterLabels.get(p.id);
   // The exact key is enough when even the role collides.
-  return [p.name,compact&&detail&&detail!==memberRole(p)?p.id:detail].filter(Boolean).join(" · ");
+  return [p.name,compact?memberIdentity(p,detail)||detail:detail].filter(Boolean).join(" · ");
 };
 const coordinatorId=()=>[...roster.values()].find(p=>p.rank==="coordinator")?.id;
 let messageCursor=null,pageTrail=[];

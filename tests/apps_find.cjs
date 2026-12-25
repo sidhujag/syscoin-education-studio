@@ -1571,3 +1571,26 @@ for(const width of [320,1180])for(const mode of ["stationary","wheel","wheel ret
  }else{assert.equal(after.y,chosen.y,JSON.stringify({before,chosen,after}));if(mode==="newer")assert.ok(await panel.getByLabel("Find in Studio").evaluate(el=>el===document.activeElement));else assert.ok(after.focused);}
  assert.equal(calls.length,prior);
 });
+
+for(const width of [320,1180])for(const mode of ["id suffix","role suffix","header suffix","full suffix","nested suffix"])test("Current Find composed member labels reserve authored suffix "+mode+" "+width,async t=>{
+ const {p,panel,directory,find,button,state,rows,calls}=await mount(t,width,640,false,true);
+ const first=state.members.find(m=>m.id==="sam"),hit=rows.find(r=>r.id==="sam");
+ const second={...first,id:"sam-2",name:"Sam Ray\ufe0f",...(["id suffix","full suffix","nested suffix"].includes(mode)?{}:{role:"Reviewer"})};
+ const third={...first,id:"sam-3",name:mode==="role suffix"?"Sam Ray · Engineering · Engineering":mode==="full suffix"?"Sam Ray · Engineering · Engineering · sam":"Sam Ray · sam"};
+ state.members.push(second,third);
+ rows.push({...hit,id:second.id,title:second.name,description:second.role,evidence:[]},{...hit,id:third.id,title:third.name,description:third.role,evidence:[]});
+ const ids=[first.id,second.id,third.id];
+ if(mode==="nested suffix"){const fourth={...first,id:"sam-4",name:"Sam Ray · sam · sam-3"};state.members.push(fourth);rows.push({...hit,id:fourth.id,title:fourth.name,evidence:[]});ids.push(fourth.id);}
+ await p.clock.fastForward(16000);await directory();await find();
+ await p.waitForFunction(ids=>[...document.querySelectorAll(".ap-row[data-return-key]")].filter(e=>ids.includes(JSON.parse(e.dataset.returnKey)[1])).length===ids.length,ids);
+ const results=panel.locator(".ap-row[data-return-key]"),values=await results.evaluateAll((els,ids)=>els.filter(e=>ids.includes(JSON.parse(e.dataset.returnKey)[1])).map(e=>({id:JSON.parse(e.dataset.returnKey)[1],title:e.querySelector("strong").textContent,action:e.parentElement.querySelector("button[data-contact]")?.ariaLabel})),ids);
+ console.log("COMPOSED_MEMBER_FIND",JSON.stringify({width,mode,values}));
+ const key=s=>s.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").toLowerCase();
+ assert.equal(values.length,ids.length);assert.equal(new Set(values.map(v=>key(v.title))).size,ids.length,JSON.stringify(values));assert.equal(new Set(values.map(v=>key(v.action))).size,ids.length);
+ if(["role suffix","header suffix"].includes(mode))assert.equal(values.find(v=>v.id===first.id).title,"Sam Ray · Engineering · Engineering");
+ if(mode==="nested suffix")assert.ok(values.find(v=>v.id==="sam-4").title.endsWith("sam-4"));
+ const selected=values.find(v=>v.id===third.id);assert.ok(selected.title.includes(third.name));assert.ok(selected.title.endsWith(third.id),JSON.stringify(values));
+ const direct=button(selected.action);await direct.focus();await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
+ assert.equal(await p.textContent("#person"),third.name);assert.equal(await p.textContent("#chat-member-key"),third.id);
+ assert.deepEqual(calls.filter(d=>d.action==="discover"&&d.query===third.id).at(-1),{action:"discover",query:third.id,kinds:["person"],cursor:0});
+});

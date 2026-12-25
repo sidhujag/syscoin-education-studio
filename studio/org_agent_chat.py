@@ -247,14 +247,20 @@ def _read(db, now, applicant, scope, data):
         contacts=org_arrival_mail._contacts(db,store.member(db,actor))
         placed = org_coord_events.placements(db,contacts,scope,capture=True)
         items = org_arrival_mail._eligible_contacts(contacts,{key:scope.seat(key).grant for key in placed},actor)
-        preferences=org_arrival_mail.preferences(db,applicant["identity"],placed)
+        preferences=org_arrival_mail._preference_states(db,applicant["identity"],placed)
         for item in items:
-            if item["id"] in preferences:
-                item["preference"]=preferences[item["id"]]
+            if (state:=preferences.get(item["id"])) and state[0]!="normal":
+                item["preference"]=state[0]
         if "after" in data:
             from . import org_peer_resources
-            return org_peer_resources.inventory_page(items,scope.seat(actor).grant,"contacts",data,"items")
-        return dict(items=items)
+            answer=org_peer_resources.inventory_page(items,scope.seat(actor).grant,"contacts",data,"items")
+        else:
+            answer=dict(items=items)
+        # Auxiliary signed recipient-only cutoff, independent of the contact
+        # page identity and only for contacts actually returned.
+        answer["current_preferences"]={item["id"]:preferences[item["id"]][1]
+                for item in answer["items"] if item["id"] in preferences}
+        return answer
     if action=="invitations" and set(data)=={"action","before"}:
         before=store.integer(data["before"],0,_MAX,"before")
         items=[]
@@ -435,6 +441,21 @@ def _join(db,room,actor):
     db.execute("INSERT INTO org_chat_members VALUES(?,?,?,?)",(room,actor,boundary,boundary))
 
 
+def _receipt_view(db,now,applicant,result,*,action):
+    # Durable receipts retain just the original result. These two exact,
+    # disjoint views are freshly derived for the current signed placement.
+    answer=dict(receipt=result) if action=="receipt" else result
+    if action in ("post","receipt") and isinstance(result,dict) and set(result)=={"event_id"}:
+        from . import org_agent_history
+        if observation:=org_agent_history.own_post(db,now,applicant,result["event_id"],"group"):
+            return dict(answer,observation=observation)
+    if action in ("preference","receipt"):
+        from . import org_arrival_mail
+        if current:=org_arrival_mail.current_preference(db,now,applicant,result):
+            return dict(answer,current_preference=current)
+    return answer
+
+
 def exchange(db, now, applicant, data):
     if applicant["sponsor"] or store.member(db,applicant["member"])["reading_project"] is not None:
         raise store.Conflict(_CHANGED)
@@ -449,7 +470,7 @@ def exchange(db, now, applicant, data):
         saved=db.execute("""SELECT result FROM org_arrival_receipts WHERE applicant=?
             AND action='chat' AND operation=?""",(applicant["id"],identifier(data["operation"]))).fetchone()
         import json
-        return dict(receipt=json.loads(saved[0]) if saved else None)
+        return _receipt_view(db,now,applicant,json.loads(saved[0]) if saved else None,action=action)
     key=None
     if action not in _READS:
         key=(applicant["id"],"chat",identifier(data.get("operation")))
@@ -460,7 +481,7 @@ def exchange(db, now, applicant, data):
             if old[0]!=checksum:
                 raise store.Conflict("This channel operation has different contents.")
             import json
-            return json.loads(old[1])
+            return _receipt_view(db,now,applicant,json.loads(old[1]),action=action)
     from . import org_shared_work
     communication=org_shared_work.access(db)["explicit"] and action in ("get","list","post","contacts","preference")
     scope=org_peer_access.Scope(db,now,applicant["member"],read_only=communication)
@@ -468,4 +489,4 @@ def exchange(db, now, applicant, data):
         return _read(db,now,applicant,scope,data)
     result=_mutation(db,now,applicant,scope,data)
     db.execute("INSERT INTO org_arrival_receipts VALUES(?,?,?,?,?)",(*key,checksum,encode(result)))
-    return result
+    return _receipt_view(db,now,applicant,result,action=action)

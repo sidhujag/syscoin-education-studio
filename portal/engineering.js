@@ -78,11 +78,62 @@ export function engineeringPanel({api,access,notice}){
       if(locked&&b===active&&$("job").open)$("close-job").focus();
     }
   }
-  function drawEngineering(next){
+  // Keyboard selection and the visible reading position have different
+  // owners. Keep one actual viewport-motion observation for the current row,
+  // not separate gesture histories attached to a particular pending read.
+  let reader=null,motion=null,viewport=scrollY;
+  const readingRow=()=>access.visible()&&!$("job").open&&
+    [...rows.values()].find(row=>row.button===document.activeElement)?.button;
+  function confirmMotion(){
+    const y=scrollY,row=readingRow();
+    if(reader!==row)reader=null;
+    if(motion&&(motion.row!==row||performance.now()-motion.at>500))motion=null;
+    if(motion&&y!==motion.y&&(!motion.dir||Math.sign(y-motion.y)===motion.dir)){
+      reader=row;motion=null;
+    }
+    viewport=y;
+  }
+  const scrollingKey={ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
+  function observeMotion(e){
+    const row=readingRow();if(!e.isTrusted||!row)return;
+    let dir=0,from=viewport;
+    if(e.type==="wheel"){
+      if(e.ctrlKey||!e.deltaY)return;
+      dir=Math.sign(e.deltaY);
+    }else if(e.type==="keydown"){
+      if(e.ctrlKey||e.metaKey||e.altKey||!Object.hasOwn(scrollingKey,e.key))return;
+      dir=scrollingKey[e.key];from=scrollY;
+    }else if(e.touches.length!==1){motion=null;return;}
+    else if(e.type==="touchstart")from=scrollY;
+    const y=scrollY,end=Math.max(0,document.scrollingElement.scrollHeight-innerHeight);
+    // A compositor scroll can precede delivery of the corresponding input.
+    // A boundary gesture without any movement does not acquire the viewport.
+    if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){motion=null;return;}
+    motion={row,y:from,at:performance.now(),dir};confirmMotion();
+  }
+  for(const type of ["wheel","keydown","touchstart","touchmove"])
+    document.addEventListener(type,observeMotion,{capture:true,passive:true});
+  const stopMotion=()=>{confirmMotion();motion=null;};
+  for(const type of ["touchend","touchcancel"])
+    document.addEventListener(type,stopMotion,{capture:true,passive:true});
+  document.addEventListener("focusin",()=>{reader=motion=null;viewport=scrollY;},true);
+  window.addEventListener("scroll",confirmMotion,{passive:true});
+  function watchReading(){
+    if(!board||!access.visible()||$("job").open)return;
+    // Observe the current position both before the first read and immediately
+    // before response rendering; an unchanged poll can't consume ownership.
+    confirmMotion();
+    return {focused(){
+      confirmMotion();const owned=readingRow()===reader?reader:null;
+      // A later DOM reflow isn't evidence that an unresolved gesture moved.
+      motion=null;return owned;
+    }};
+  }
+  function drawEngineering(next,readerFocus){
     const active=document.activeElement;
     const sectionFocus=[sectionHeading,emptyHeading,...pagers].includes(active);
     const focused=[...rows.values()].find(row=>row.button===active);
-    const focusVisible=(focused||sectionFocus)&&inView(active);
+    const focusVisible=(focused||sectionFocus)&&inView(active)&&active!==readerFocus;
     $("setup").hidden=!!next?.jobs?.length||!!beforeJob;
     if(!next)return;
     // Keep the archive's unchanged list projection and row identity in place.
@@ -115,6 +166,7 @@ export function engineeringPanel({api,access,notice}){
         const row=rows.get(focused.job.id),same=sameJob(focused.job,row?.job);
         const target=same?row.button:reviewHeading();
         if(document.activeElement!==target)target.focus({preventScroll:true});
+        if(same&&active===readerFocus&&document.activeElement===target)reader=target;
         // Passive reads must not undo deliberate scroll just because the
         // focused record vanished. Only reveal a previously visible target.
         if(focusVisible&&(!same||!inView(target)))revealFocused(target);
@@ -207,11 +259,11 @@ export function engineeringPanel({api,access,notice}){
   }
   $("older-jobs").onclick=()=>pageJobs(board?.before);
   $("latest-jobs").onclick=()=>pageJobs(null);
-  return {clear:clearEngineering,before:()=>beforeJob?"&before="+beforeJob:"",
-    select(id){beforeJob=id+1;},show(next,focus){
-      drawEngineering(next);
+  return {clear:clearEngineering,before:()=>beforeJob?"&before="+beforeJob:"",watchReading,
+    select(id){beforeJob=id+1;},show(next,focus,readerFocus){
+      drawEngineering(next,readerFocus);
       if(focus&&next){const job=jobOnPage(focus);if(job)openJob(job);else notice("The review changed. Check the latest work.");}
     },offline(){board=null;updateEngineering();},leave(){
-      closeJob();board=null;$("setup").hidden=$("engineering-board").hidden=true;
+      closeJob();board=reader=motion=null;$("setup").hidden=$("engineering-board").hidden=true;
     }};
 }

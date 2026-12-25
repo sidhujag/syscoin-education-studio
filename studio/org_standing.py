@@ -72,7 +72,7 @@ def view(db, member, now, *, before=None):
                 withdrawn += 1
     winners = org_economy._winners(db, tasks=tasks)
     adopters = org_economy._adopters(db, now, winners).get(member, ())
-    scope = access.Scope(db, now, "owner", owner=True) if access.active(db) else None
+    scope = access.Scope(db, now, "owner", owner=True, read_only=True) if access.active(db) else None
     result = dict(member=member, as_of=now, work=_work(scope, member),
                   reputation=len(adopters), credits=sum(r["author"] == member for r in winners.values()),
                   withdrawn_uses=withdrawn, assessment=None, advances=0, reassessment=0)

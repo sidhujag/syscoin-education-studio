@@ -40,7 +40,10 @@ def request(origin, message):
     try:
         if threading.current_thread() is session.thread:
             raise OSError
-        wire._packet(message)
+        try:
+            wire._packet(message)
+        except ValueError:
+            raise wire.ResponseRejected(wire._BAD) from None
         with _LOCK:
             # Teardown can race packet validation. Schedule only on the exact
             # loop we selected, while detach cannot retire it.
@@ -54,6 +57,8 @@ def request(origin, message):
             raise
         if result is not None:
             return result
+    except wire.ResponseRejected:
+        raise
     except Exception:
         pass
     finally:
@@ -284,6 +289,8 @@ class _Session:
             async with asyncio.timeout(_TIMEOUT):
                 await self.send(dict(type="request", id=number, message=message))
                 return await response
+        except wire.ResponseRejected:
+            raise
         except Exception:
             self.detach()
             await self.socket.close()
@@ -293,11 +300,17 @@ class _Session:
 
     def reply(self, frame):
         number = frame.get("id")
-        if (set(frame) != {"type", "id", "status", "data"} or type(number) is not int
-                or type(frame["status"]) is not int or not isinstance(frame["data"], dict)
-                or number not in self.pending or self.pending[number].done()):
+        pending=self.pending.get(number) if type(number) is int else None
+        if (set(frame) != {"type", "id", "status", "data"} or type(frame["status"]) is not int
+                or not isinstance(frame["data"], dict) or pending is None or pending.done()):
+            if pending is not None and not pending.done():
+                self.pending.pop(number).set_exception(wire.ResponseRejected(wire._BAD))
             raise ValueError
-        self.pending.pop(number).set_result(frame["data"] if frame["status"] == 200 else None)
+        self.pending.pop(number)
+        if frame["status"]!=200 and not wire._temporary_status(frame["status"]):
+            pending.set_exception(wire.ResponseRejected(wire._BAD))
+        else:
+            pending.set_result(frame["data"] if frame["status"]==200 else None)
 
 
 class Connections:

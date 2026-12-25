@@ -71,7 +71,7 @@ def _body(original,source="studio_chat"):
             if "card_content" in original:
                 try:
                     card=original["card_content"]
-                    (client_cards.read_only if original["kind"]=="group" else client_cards.reply_attachment)(card,"self",0)
+                    client_cards.reply_attachment(card,"self",0)
                     body.update(title=card["title"],text=card["text"],card_data=card["data"])
                     if card.get("actions"):
                         body["card_actions"]=card["actions"]
@@ -262,8 +262,13 @@ def _item(source,scope,key,original,observed):
     body.update(id=ident,source=source,at=at,observed=observed,audience=_audience(original,source))
     if original.get("superseded_by") or original.get("superseded"):
         body["superseded"]=True
+    # Quiet controls scheduling only; it never changes an observed source's
+    # identity, reflection or ordinary private memory.
+    content={k:v for k,v in original.items() if k!="quiet"} if "quiet" in original else original
     item=dict(id=ident,source=source,source_id=key,scope=list(scope),observed=observed,
-              stamp=agent_store.digest(original),body_stamp=agent_store.digest(body),body=body)
+              stamp=agent_store.digest(content),body_stamp=agent_store.digest(body),body=body)
+    if original.get("quiet"):
+        item["quiet"]=True
     if len(agent_store.encode([body]).encode())>_MAX_BYTES:
         body={k:body[k] for k in ("id","source","at","observed","audience")}
         body["withheld"]=True
@@ -433,7 +438,7 @@ def pin(page):
 
 
 def pin_item(item):
-    return {k:v for k,v in item.items() if k not in ("body","pending")}
+    return {k:v for k,v in item.items() if k not in ("body","pending","quiet")}
 
 
 def _row(db,agent,item):
@@ -633,7 +638,7 @@ def consume(agent,ids,*,retain=True):
         return dict(pending=pending,retained=retain)
 
 
-def plan(db,agent,route,generation):
+def plan(db,agent,route,generation,*,automatic=False):
     """Only count/standing pin may enter the existing board choice."""
     from . import agent_iterative as loop
     saved=loop._standing(db)
@@ -685,19 +690,23 @@ def plan(db,agent,route,generation):
         if not retired or not receipt or receipt["state"] not in ("completed","failed"):
             return None
     # Unconsidered exact pages remain available, across the durable mixed inbox.
+    from . import agent_messages
+    quiet_intents=agent_messages._quiet_intents(db,agent_messages._scope(db)) if automatic else set()
     for page in _affordable_pages(db,agent,base):
+        if automatic and not any(_wake_status(db,agent,item,quiet_intents)=="eligible" for item in page["items"]):
+            continue
         fingerprint=agent_store.digest(pin(page))
-        if db.execute(prior+"json_extract(l.config,'$.attention_page')=?",(*keys,fingerprint)).fetchone():
+        if db.execute(prior+"json_extract(l.config,'$.attention_page')=? AND g.reason!=?",(*keys,fingerprint,QUIET_REASON)).fetchone():
             continue
         return dict(generation=saved["generation"],route=route,scope=page["scope"],page=fingerprint,
                     source=page["source"],count=len(page["items"]))
 
 
-def queue(db,agent,run,key):
+def queue(db,agent,run,key,*,automatic=False):
     """Chosen local action in an existing decision's settlement transaction."""
     from . import agent_iterative as loop
     old=run.get("attention")
-    fresh=plan(db,agent,run["route"],run["generation"]) if old else None
+    fresh=plan(db,agent,run["route"],run["generation"],automatic=automatic) if old else None
     if not fresh or any(old[k]!=fresh[k] for k in ("generation","scope","route","page")):
         return None
     if old.get("source",fresh["source"])!=fresh["source"]:
@@ -720,6 +729,8 @@ def queue(db,agent,run,key):
         return None
     config.update(local_attention=True,attention_scope=old["scope"],attention_page=old["page"],
                   attention_source=fresh["source"])
+    if automatic:
+        config["attention_automatic"]=True
     return loop.create_local_goal(db,agent,config,OBJECTIVE,"attention:"+agent_store.digest(key))
 
 
@@ -732,6 +743,51 @@ def enabled(db,*,shared=False):
         return False
     config=json.loads(saved["config"])
     return wake_enabled(config) and (not shared or any(s in sources(config) for s in ("studio_chat","studio_callbacks")))
+
+
+QUIET_REASON="The automatic observation wake was muted."
+
+
+def _wake_status(db,agent,item,intents):
+    if item.get("quiet"):
+        return "muted"
+    if intents and item["source"]=="studio_chat":
+        row=_row(db,agent,item)
+        raw=json.loads(row["payload"]) if row and row["payload"] else {}
+        peer=raw.get("sender")
+        if (peer in intents and raw.get("kind")=="handoff"
+                and raw.get("thread")=="pair:"+":".join(sorted((item["scope"][2],peer)))):
+            return "pending"
+    return "eligible"
+
+
+def _automatic(db,agent,goal,config):
+    if config.get("attention_automatic"):
+        return True
+    if not config.get("local_attention"):
+        return False
+    # The original host-created automatic allocation has one exact operation
+    # key, not a caller-supplied label or a different manual task.
+    key="event-wake:"+agent_store.digest([agent.identity,config["standing"],
+                                         config["attention_scope"],config["attention_page"]])
+    return bool(db.execute("SELECT 1 FROM goal_operations WHERE goal=? AND operation=?",
+                           (goal,"attention:"+agent_store.digest(key))).fetchone())
+
+
+def wake_block(db,agent,goal,config,page):
+    """Only an unspent automatic trigger may wait or retire, never cognition."""
+    if not page or not _automatic(db,agent,goal,config):
+        return ""
+    from . import agent_messages
+    intents=agent_messages._quiet_intents(db,agent_messages._scope(db))
+    pending=False
+    for item in page["items"]:
+        if fresh:=open_observation(db,agent,item,pending=True):
+            status=_wake_status(db,agent,fresh,intents)
+            if status=="eligible":
+                return ""
+            pending |= status=="pending"
+    return "pending" if pending else "muted"
 
 
 def wake(agent):
@@ -758,10 +814,10 @@ def wake(agent):
                          now=agent_local.now(),for_decision=True,input_bound=1)
         if not option["available"] or option["reserve_micros"]>base["budget_micros"]:
             return "idle"
-        if not (pending:=plan(db,agent,route,generation)):
+        if not (pending:=plan(db,agent,route,generation,automatic=True)):
             return "idle"
         key="event-wake:"+agent_store.digest([agent.identity,pending["generation"],pending["scope"],pending["page"]])
-        goal=queue(db,agent,dict(attention=pending,route=route,effort=base["effort"],generation=generation),key)
+        goal=queue(db,agent,dict(attention=pending,route=route,effort=base["effort"],generation=generation),key,automatic=True)
         return "ready" if goal else "idle"
 
 

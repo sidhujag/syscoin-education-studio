@@ -126,14 +126,15 @@ def screen(item, message, owner, summary=None):
     return item
 
 
-def _verify(credential, inbox_id, expected, recipient, source, binding):
-    owner = mail.identity(credential, inbox_id)
+def _verify(credential, inbox_id, expected, recipient, source, binding, check=None):
+    owner = mail.identity(credential, inbox_id, **({"check":check} if check else {}))
     if owner["handle"].lower() != expected:
         raise Refused("The verified inbox changed.")
     base = "/v0/inboxes/" + quote(inbox_id, safe="") + "/messages/"
     if not source:
         return base, None
-    message = mail._request(mail.HOST, credential, base + quote(mail._id(source), safe=""))
+    message = mail._request(mail.HOST, credential, base + quote(mail._id(source), safe=""),
+                            **({"before_read":check} if check else {}))
     if message.get("message_id") != source or not mail._received(message, inbox_id):
         raise Refused("The original message is unavailable.")
     item = mail._item(source, mail._at(message["timestamp"]), message, sender=message.get("from"),
@@ -145,7 +146,7 @@ def _verify(credential, inbox_id, expected, recipient, source, binding):
 
 
 def send(credential, inbox_id, *, expected, to, subject, text, message_id="", consent_id="",
-         binding="", before_send):
+         binding="", before_send, check=None):
     """One authorized AgentMail POST. A receipt confirms API acceptance, never delivery.
 
     The worker must recheck blocked(), permission and the same eligible source
@@ -162,7 +163,7 @@ def send(credential, inbox_id, *, expected, to, subject, text, message_id="", co
                 or (not message_id and not subject.strip()) or text_rules.CONTROLS.search(text)
                 or text_rules.SECRET.search(subject+" "+text) or text_rules.INLINE_SECRET.search(subject+" "+text)):
             raise Refused("Choose one permitted recipient and a plain-text message.")
-        path, thread = _verify(credential, inbox_id, expected, recipient, source, binding)
+        path, thread = _verify(credential, inbox_id, expected, recipient, source, binding, check)
     except (ValueError, TypeError, KeyError, AttributeError):
         raise Refused("Could not verify the inbox, original message and recipient.") from None
     payload = dict(to=[to], text=text, track_opens=False)

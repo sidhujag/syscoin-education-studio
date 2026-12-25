@@ -9,7 +9,12 @@ class Client(agent_arrival.Connection):
         super().__init__(agent,transport,require_placement=True,before_dispatch=before_dispatch)
 
     def _call(self,action,**fields):
-        return self._exchange("chat",dict(action=action,**fields))
+        result=self._exchange("chat",dict(action=action,**fields))
+        # The reference agent already committed exact signed local metadata.
+        result.pop("observation",None)
+        result.pop("current_preference",None)
+        result.pop("current_preferences",None)
+        return result
 
     @staticmethod
     def _current(channel):

@@ -1,7 +1,9 @@
 "use strict";
 const feedback = document.getElementById("feedback");
+const retry = document.getElementById("retry");
+const welcome = document.getElementById("welcome");
 const confirmOwner = new URLSearchParams(location.search).has("confirm");
-if (confirmOwner) document.getElementById("welcome").textContent = "Confirm your account";
+if (confirmOwner) welcome.textContent = "Confirm your account";
 async function send(op, body) {
   const r = await fetch("/api/studio?op="+op, {method:"POST", headers:{"Content-Type":"application/json","X-Studio-Request":"1"},
     cache:"no-store", redirect:"error", body:JSON.stringify(body), signal:AbortSignal.timeout(18000)});
@@ -10,9 +12,9 @@ async function send(op, body) {
 }
 function failed(message) {
   feedback.textContent = message;
-  document.getElementById("retry").hidden = false;
+  retry.hidden = false;
 }
-document.getElementById("retry").onclick = () => location.reload();
+retry.onclick = () => location.reload();
 async function setup() {
   try {
     const {nonce, client_id} = await send("nonce", {});
@@ -20,7 +22,13 @@ async function setup() {
     script.src = "https://accounts.google.com/gsi/client";
     const ready = new Promise((resolve,reject) => { script.onload = resolve; script.onerror = reject; });
     document.head.append(script);
-    await ready;
+    // A slow widget is not a failed sign-in. Keep waiting, but make the
+    // existing page reload available without silently retrying any request.
+    const slow = setTimeout(() => {
+      feedback.textContent = "Sign-in is taking longer than expected.";
+      retry.hidden = false;
+    }, 10000);
+    try { await ready; } finally { clearTimeout(slow); }
     google.accounts.id.initialize({client_id, nonce, auto_select:false,
       callback: async ({credential}) => {
         feedback.textContent = "Verifying your account…";
@@ -34,7 +42,11 @@ async function setup() {
       }
     });
     google.accounts.id.renderButton(document.getElementById("google"), {type:"standard",size:"large",theme:"filled_black",shape:"pill"});
-    feedback.textContent = "";
+    if (document.activeElement === retry) {
+      feedback.textContent = "Sign-in is ready.";
+      welcome.focus();
+    } else feedback.textContent = "";
+    retry.hidden = true;
   } catch { failed("Studio could not connect to sign-in. Check your connection and try again."); }
 }
 setup();

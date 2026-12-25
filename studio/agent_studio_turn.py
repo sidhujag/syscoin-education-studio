@@ -17,6 +17,7 @@ ACTIONS = ("apps", "channels", "changes")
 NATIVE_READS = ("catalog", "tools", "describe", "call")
 PREFERENCE_MODES = ("normal", "muted", "blocked")
 _MAX_RESULT = 24000
+_METADATA = {"catalog", "tools", "describe", "channels", "invitations", "channel", "contacts", "card"}
 
 
 def capabilities(spec):
@@ -345,27 +346,30 @@ def load(db,goal,step):
         return db.execute("SELECT * FROM agent_studio_turn WHERE goal=? AND step=?",(goal,step)).fetchone()
 
 
-def defer_receipt(db,goal,step):
-    """Bound receipt-only retries; never clear the dispatched-operation fence.
+def defer_check(db,goal,step,*,metadata=False):
+    """Bound exact receipt or unpaid metadata retries, without dispatching an effect.
 
-    The value of an unconfirmed row is otherwise unused until a real receipt
-    replaces it. Keep the retry count device-local with the exact operation.
+    An unconfirmed row's value is otherwise unused until its real result
+    replaces it. Keep the counter device-local with this exact operation.
     """
     row=load(db,goal,step)
-    if not row or row["state"]!="unknown":
+    state,key,limit=("prepared","read_checks",5) if metadata else ("unknown","receipt_checks",4)
+    if not row or row["state"]!=state:
         return 0
     try:
-        count=json.loads(row["value"])["receipt_checks"] if row["value"] else 0
+        if metadata and json.loads(row["plan"])["studio"] not in _METADATA:
+            return 0
+        count=json.loads(row["value"])[key] if row["value"] else 0
     except (KeyError,TypeError,ValueError):
         return 0
-    if type(count) is not int or not 0<=count<4:
+    if type(count) is not int or not 0<=count<limit:
         return 0
     count+=1
     if not db.execute("""UPDATE agent_studio_turn SET value=? WHERE goal=? AND step=?
-                        AND state='unknown' AND value=?""",
-                      (encode(dict(receipt_checks=count)),goal,step,row["value"])).rowcount:
+                        AND state=? AND value=?""",
+                      (encode({key:count}),goal,step,state,row["value"])).rowcount:
         return 0
-    return 30*(2**count) if count<4 else 0
+    return 30*(2**(count-int(metadata))) if count<limit else 0
 
 
 def _record(saved):

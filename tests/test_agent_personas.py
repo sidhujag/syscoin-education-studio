@@ -102,3 +102,18 @@ class Personas(unittest.TestCase):
                           dict(sessionLengthMs=-1),dict(id="other")):
                 read.return_value=dict(base,**wrong)
                 self.assertIsNone(personas.duration("current",key="synthetic-slot-key"))
+
+    def test_provider_qualified_rendering_identity(self):
+        from hashlib import sha256
+        old=dict(avatar_id="face",voice_id="voice",appearance_digest="a"*64,appearance_revision="1")
+        self.assertEqual(client_live.media_id(old),"anam-"+sha256(json.dumps(old,sort_keys=True).encode()).hexdigest())
+        self.assertEqual(client_live.media_id(dict(old,provider="anam")),client_live.media_id(old))
+        other=dict(old,provider="local-renderer")
+        self.assertEqual(client_live.profiles(json.dumps(dict(a=old,b=other))),dict(a=old,b=other))
+        self.assertTrue(client_live.rendered_id(client_live.media_id(other)))
+        self.assertNotEqual(client_live.media_id(other),client_live.media_id(dict(other,provider="another")))
+        self.assertNotEqual(client_live.media_id(other),client_live.media_id(dict(other,appearance_revision="2")))
+        for malformed in ("https://provider", "unavailable", "a"*33, "Upper"):
+            with self.assertRaises(ValueError): client_live.profiles(json.dumps(dict(a=dict(other,provider=malformed))))
+        with self.assertRaises(ValueError): client_live.profiles(json.dumps(dict(a=old,b=dict(old,provider="anam"))))
+        with self.assertRaises(ValueError): client_live.renderer(other)

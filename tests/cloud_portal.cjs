@@ -10761,6 +10761,57 @@ for(const [width,height,nextWidth,nextHeight,scale,mode="stationary"] of [[320,3
  assert.equal(posts.length,1);
 });
 
+
+for(const [width,height,nextWidth,nextHeight,scale,mode] of [[1180,340,320,340,1,"pending"],[320,340,1180,240,1,"pending"],[320,340,568,300,2,"success"],
+ ...["wheel before","wheel after","raw before","raw after","offscreen","newer","resize return"].map(mode=>[320,340,1180,240,1,mode]),
+ [320,340,568,300,2,"positive raw before"],[320,340,568,300,2,"positive wheel after"]])
+test("Learning observation keyboard · pending responsive "+mode+" "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
+ const {p,handlers,inspect,posts,reads,response}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message");
+ if(scale===2)await p.locator("#experiments").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const geometry=()=>message.evaluate(el=>{const r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+  const glyphs=[...range.getClientRects()].filter(r=>r.width&&r.height);return {focus:el===document.activeElement,y:scrollY,max:document.documentElement.scrollHeight-innerHeight,top:r.top,bottom:r.bottom,
+   glyphTop:Math.min(...glyphs.map(r=>r.top)),glyphBottom:Math.max(...glyphs.map(r=>r.bottom)),hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=0&&r.bottom<=innerHeight};});
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ if(mode==="offscreen")await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+ const first=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return first.promise;};
+ const count=reads.filter(x=>x==="learning").length;
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
+ const before=await geometry();assert.ok(before.focus&&(mode==="offscreen"?!before.hit:before.full&&before.hit),JSON.stringify(before));
+ const summary=p.locator("#experiments > summary");
+ const wheel=async()=>{const from=await p.evaluate(()=>scrollY);await p.mouse.move(100,100);await p.mouse.wheel(0,-120);await p.waitForFunction(y=>scrollY<y,from);await p.waitForTimeout(120);};
+ await message.evaluate(el=>{window.learningPendingReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this===el)learningPendingReveals.push(args);return native.apply(this,args);};});
+ if(mode==="wheel before")await wheel();
+ if(mode.endsWith("raw before")){await p.evaluate(()=>scrollBy({top:-120,behavior:"instant"}));await p.waitForTimeout(150);assert.ok((await geometry()).y<before.y);}
+ if(mode==="newer")await summary.focus();
+ await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
+ const rotated=await geometry();
+ if(mode.endsWith("wheel after"))await wheel();
+ if(mode==="raw after")await p.evaluate(()=>scrollBy({top:-120,behavior:"instant"}));
+ if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);}
+ const stationary=["pending","success","resize return"].includes(mode),positive=mode==="success"||mode.startsWith("positive");
+ // A reader choosing newer movement after the resize may have allowed its
+ // prior native handoff; never impose another reveal after that choice.
+ const revealsAtChoice=await p.evaluate(()=>learningPendingReveals.length);
+ if(mode.endsWith("before")||mode==="offscreen"||mode==="newer")assert.equal(revealsAtChoice,0);
+ await p.clock.fastForward(2200);await message.getByText("Still saving…",{exact:true}).waitFor();const slow=await geometry();
+ first.resolve(positive?response(body):"drop");await message.getByText(positive?/Observation recorded/:/No confirmation/).waitFor();const after=await geometry(),reveals=await p.evaluate(()=>learningPendingReveals);
+ console.log("LEARNING_POSITIVE_PENDING_RESIZE",JSON.stringify({width,nextWidth,scale,mode,before,rotated,slow,after,revealsAtChoice,reveals}));
+ if(stationary){
+   const currentHeight=mode==="resize return"?height:nextHeight;
+   assert.ok(slow.focus&&slow.hit&&slow.glyphTop>=0&&slow.glyphBottom<=currentHeight,JSON.stringify(slow));
+   assert.ok(after.focus&&after.hit&&after.glyphTop>=0&&after.glyphBottom<=currentHeight,JSON.stringify(after));
+ }else{
+   if(mode==="newer")assert.ok(await summary.evaluate(el=>el===document.activeElement));
+   else assert.ok(after.focus);
+   assert.equal(after.y,Math.min(slow.y,after.max),JSON.stringify({slow,after}));
+   assert.equal(reveals.length,revealsAtChoice,JSON.stringify(reveals));
+ }
+ assert.equal(posts.length,1);assert.equal(reads.filter(x=>x==="learning").length,count);
+});
+
 test("Learning · stale observation waits for a new review",async t=>{
   const {p,inspect,handlers,posts,click}=await learningPage(t,1180,"activity");
   await inspect("Faster first transfer");await inspect("Add observation");

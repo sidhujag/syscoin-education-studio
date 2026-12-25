@@ -787,25 +787,31 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     }
     const park=document.activeElement,limit=()=>Math.max(0,document.documentElement.scrollHeight-innerHeight);
     const viewport=()=>innerWidth+":"+innerHeight;
-    let scroll=scrollY,layout=viewport(),top=message.getBoundingClientRect().top;
+    let scroll=scrollY,layout=viewport();
     const reader=watchReaderScroll({events:document,scrollEvents:window,
       focused:()=>document.activeElement===park?park:null,position:()=>scrollY,limit});
+    const rawScroll=()=>{
+      // Record a chosen same-size offset before responsive layout can
+      // anchor or clamp it away. Actual trusted motion also counts.
+      if(viewport()===layout&&scrollY!==scroll){show=false;scroll=scrollY;}
+    };
     const resized=()=>{
       const next=viewport();
       if(next===layout||!follow||document.activeElement!==message)return;
-      const y=scrollY,anchor=message.getBoundingClientRect().top;
-      // A responsive layout can retain the exact on-screen anchor or
-      // clamp at its new end. Neither is a reader's actual scroll.
-      const anchored=Math.abs(anchor-top)<=1,clamped=scroll>limit()&&Math.abs(y-limit())<=1;
-      show=show&&!reader.snapshot()&&(y===scroll||anchored||clamped);
-      scroll=y;top=anchor;layout=next;
+      show=show&&!reader.snapshot();
+      layout=next;
+      // A viewport transition may move an otherwise still-owned status.
+      // Keep it readable while the request is pending, not just at receipt.
+      if(show&&here()&&!elementPlacement(message)?.full){reveal(message);reader.reset();}
+      scroll=scrollY;
     };
     window.addEventListener("resize",resized);
+    window.addEventListener("scroll",rawScroll,{passive:true});
     return {
       placeholder:message.firstChild,
       beforeApply(){resized();show=show&&document.activeElement===park&&scrollY===scroll&&!reader.snapshot();},
       finish(target=message){
-        window.removeEventListener("resize",resized);reader.close();
+        window.removeEventListener("resize",resized);window.removeEventListener("scroll",rawScroll);reader.close();
         const current=follow&&document.activeElement===message;
         message.removeEventListener("blur",moved);
         if(!target||!here())return;

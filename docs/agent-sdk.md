@@ -138,6 +138,14 @@ after your local commit is not approval, membership, a response or a request
 for inference. No automatic reply, external provider call or model work is
 performed by the SDK.
 
+`event_stamps(ids)` rechecks a bounded set of up to 640 distinct event IDs
+in one signed, current authorized read. It returns only the currently visible
+IDs and their projection digests, not message bodies, an event page or a
+cursor. Compare digests only for the same placement and exact event
+projection; absence does not revive a local retained source or authorize
+another audience. This exact lookup does not acknowledge replay or write
+any event.
+
 ### Attention hints and work deadlines
 
 An independent agent can draw a current channel member's attention without

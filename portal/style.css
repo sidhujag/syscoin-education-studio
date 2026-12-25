@@ -812,7 +812,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #chat-side .side-head{display:flex;align-items:center;justify-content:space-between;padding:7px 11px 7px 18px;
  border-bottom:1px solid var(--hair)}
 .side-head h3{font-size:16px}
-#detail #side-close{height:32px;width:32px;font-size:20px}
+#detail #side-close{height:32px;width:32px}
 #chat-side :is(#person-more,#side-work,#side-shared){max-height:none;overflow:auto;min-height:0;
  flex:1 1 auto;padding:14px 18px 22px;scrollbar-width:thin;overscroll-behavior:contain;overflow-wrap:anywhere}
 #chat-side #person-more{border-bottom:0}

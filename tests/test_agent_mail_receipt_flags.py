@@ -8,6 +8,7 @@ from unittest.mock import patch
 from studio import agent_arrival, agent_arrival_mail, agent_cloud, agent_local, agent_memory_mail, agent_models
 from studio.agent import Agent
 from tests import test_agent_worker_mail, test_agent_memory_mail
+from tests.test_agent_mail_context import decision
 
 
 ANSWER = "The build can be reviewed."
@@ -127,6 +128,118 @@ class ReceiptChecks:
         self.assertEqual(self.wake(tools=True), "completed")
         self.assertEqual([r["data"] for r in self.f.p.sent if r["action"]=="deliver"],attempted)
         self.assert_settled(event)
+
+    def optional_lookups(self):
+        return [r["data"]["lookup"] for r in self.f.p.sent
+                if r["action"]=="poll" and "lookup" in r["data"]]
+
+    def intercept_lookup(self,attempts,packet):
+        if packet["action"]=="poll" and "lookup" in packet["data"]:
+            attempts.append(packet["data"]["lookup"])
+            raise OSError("Synthetic fixture kept the optional read local.")
+        return self.f.p.exchange(packet)
+
+    def test_plain_decided_memory_cannot_select_shared_worklog(self):
+        self.enable_memory()
+        self.f.owner(body="Which current shared tasks are assigned?")
+        self.model.return_value=test_agent_memory_mail.offer("",action="worklog")
+        attempted=[]
+        result=self.wake(send=lambda packet:self.intercept_lookup(attempted,packet))
+        self.assertEqual(result,"failed")
+        actions=self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"]
+        self.assertFalse({"worklog","task","search","thread","resources","apps"} & set(actions))
+        self.assertIn("history",actions)  # typed local memory, not a Studio read
+        self.assertFalse(attempted)
+        self.assertFalse(self.optional_lookups())
+        self.assertFalse(any(r["action"]=="deliver" for r in self.f.p.sent))
+        self.model.assert_called_once()
+
+    def test_plain_decided_memory_still_opens_typed_local_history(self):
+        self.enable_memory()
+        self.f.owner(body="Check the build record.")
+        selector=dict(query="build record",cursor="",open=[])
+        self.model.return_value=test_agent_memory_mail.offer(selector,action="history")
+        self.assertEqual(self.wake(),"ready")
+        with self.f.a.store() as db:
+            self.assertTrue(db.execute("SELECT evidence FROM arrival_reads").fetchone()[0].startswith("local1|"))
+        self.model.return_value=decision("answer",ANSWER)
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.f.history()[-1]["body"],ANSWER)
+        self.assertFalse(self.optional_lookups())
+        self.assertEqual(self.model.call_count,2)
+
+    def test_shared_lookup_receipt_holds_without_flag_and_recovers_exact_page(self):
+        self.enable_memory()
+        self.f.owner(body="Which current shared tasks are assigned?")
+        self.model.return_value=test_agent_memory_mail.offer("",action="worklog")
+        self.assertEqual(self.wake(tools=True),"ready")
+        first=self.optional_lookups()
+        self.assertEqual(first,[{"action":"worklog"}])
+        self.model.return_value=decision("answer",ANSWER)
+        attempted=[]
+        self.assertEqual(self.wake(send=lambda packet:self.intercept_lookup(attempted,packet)),"held")
+        self.assertFalse(attempted)
+        self.assertEqual(self.optional_lookups(),first)
+        self.model.assert_called_once()
+        self.assertEqual(self.wake(tools=True),"completed")
+        self.assertEqual(self.f.history()[-1]["body"],ANSWER)
+        self.assertEqual(self.model.call_count,2)
+        self.assertTrue(all(item==first[0] for item in self.optional_lookups()))
+        self.assertEqual(len([r for r in self.f.p.sent if r["action"]=="deliver"]),1)
+
+    def test_saved_shared_lookup_choice_cannot_send_until_flag_returns(self):
+        self.enable_memory()
+        self.f.owner(body="Which current shared tasks are assigned?")
+        self.model.return_value=test_agent_memory_mail.offer("",action="worklog")
+        initial=[]
+        self.assertEqual(self.wake(tools=True,send=lambda packet:self.intercept_lookup(initial,packet)),"check slot")
+        self.assertEqual(initial,[{"action":"worklog"}])
+        self.model.assert_called_once()
+        held=[]
+        self.assertEqual(self.wake(send=lambda packet:self.intercept_lookup(held,packet)),"held")
+        self.assertFalse(held)
+        self.assertFalse(self.optional_lookups())
+        self.model.assert_called_once()
+        self.assertEqual(self.wake(tools=True),"ready")
+        self.assertEqual(self.optional_lookups(),initial)
+        self.model.assert_called_once()
+        self.model.return_value=decision("answer",ANSWER)
+        self.assertEqual(self.wake(tools=True),"completed")
+        self.assertEqual(self.f.history()[-1]["body"],ANSWER)
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(len([r for r in self.f.p.sent if r["action"]=="deliver"]),1)
+
+    def test_unknown_shared_answer_stays_unknown_without_new_read_or_charge(self):
+        self.enable_memory()
+        self.f.owner(body="Which current shared tasks are assigned?")
+        self.model.return_value=test_agent_memory_mail.offer("",action="worklog")
+        self.assertEqual(self.wake(tools=True),"ready")
+        self.model.side_effect=TimeoutError("Synthetic provider lost its answer.")
+        self.assertEqual(self.wake(tools=True),"unknown")
+        first=self.optional_lookups()
+        attempted=[]
+        self.assertEqual(self.wake(send=lambda packet:self.intercept_lookup(attempted,packet)),"unknown")
+        self.assertFalse(attempted)
+        self.assertEqual(self.optional_lookups(),first)
+        self.assertEqual(self.model.call_count,2)
+        self.assertFalse(any(r["action"]=="deliver" for r in self.f.p.sent))
+        self.assertCountEqual([r["state"] for r in self.f.runs()],["completed","unknown"])
+
+    def test_held_shared_lookup_does_not_block_ordinary_later_mail(self):
+        self.enable_memory()
+        self.f.owner(body="Which current shared tasks are assigned?")
+        self.model.return_value=test_agent_memory_mail.offer("",action="worklog")
+        self.assertEqual(self.wake(tools=True),"ready")
+        first=self.optional_lookups()
+        later=self.f.owner(body="Please confirm the local answer.")["event_id"]
+        self.model.return_value=test_agent_memory_mail.offer(ANSWER)
+        attempted=[]
+        self.assertEqual(self.wake(send=lambda packet:self.intercept_lookup(attempted,packet)),"completed")
+        self.assertFalse(attempted)
+        self.assertEqual(self.optional_lookups(),first)
+        self.assertEqual(self.model.call_count,2)
+        delivered,=[r["data"] for r in self.f.p.sent if r["action"]=="deliver"]
+        self.assertEqual(delivered["event"],later)
 
     def test_unavailable_receipt_stays_held_until_exact_signed_confirmation(self):
         event = self.lose()

@@ -206,6 +206,40 @@ class Connections(TestCase):
         self.assertTrue(self.ready().requests.empty())
         self.http.assert_not_called()
 
+    def test_complete_stream_status_keeps_definitive_rejection_distinct_from_transport_loss(self):
+        peer=self.start()
+        peer.mode="hold"
+        with ThreadPoolExecutor(1) as executor:
+            for status,expected in ((400,wire.ResponseRejected),(403,wire.ResponseRejected),
+                                    (409,wire.ResponseRejected),(408,OSError),(429,OSError),(503,OSError)):
+                future=executor.submit(self.status)
+                sent=peer.requests.get(timeout=3)
+                peer.push(dict(type="reply",id=sent["id"],status=status,data={"error":"Synthetic reply"}))
+                with self.assertRaises(OSError) as failure:
+                    future.result(3)
+                self.assertIs(type(failure.exception),expected)
+                self.assertFalse(peer.closed.is_set())
+            # An invalid signed packet in a valid correlated frame is still
+            # a validation error, not a connection retry.
+            future=executor.submit(self.status)
+            sent=peer.requests.get(timeout=3)
+            peer.push(dict(type="reply",id=sent["id"],status=200,data={}))
+            with self.assertRaises(ValueError):
+                future.result(3)
+            # A complete malformed frame tied to our ID rejects this exact
+            # read, while the reader still closes the malformed stream.
+            future=executor.submit(self.status)
+            sent=peer.requests.get(timeout=3)
+            peer.push(dict(type="reply",id=sent["id"],status=200,data=[]))
+            with self.assertRaises(wire.ResponseRejected):
+                future.result(3)
+        self.assertTrue(peer.closed.wait(3))
+        replacement=self.ready()
+        self.assertTrue(replacement.requests.empty())
+        self.assertEqual(self.status()["state"],"placed")
+        self.http.assert_not_called()
+
+
     def test_stale_unknown_id_drops_link_and_all_waiters(self):
         peer = self.start()
         peer.mode = "hold"

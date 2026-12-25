@@ -1,10 +1,10 @@
 """Private operation receipts. Do not hold a workspace transaction across provider I/O."""
 from dataclasses import dataclass
 import json
-from unicodedata import normalize
 
 from . import app_discovery, app_mcp, org_app_chat, org_app_forms, org_app_views, org_peer_access as seats, org_store as store
 from .agent_store import digest, encode
+from .text_rules import canonical_casefold
 from .org_apps import CHANGED, fields, request_id, require
 
 
@@ -107,10 +107,6 @@ def _receipt(access, row):
     return result
 
 
-def _result_key(text):
-    return normalize("NFC", normalize("NFD", text).casefold())
-
-
 def _history(db, access, data):
     query, cursor = data.get("query", ""), data.get("cursor", 0)
     if not isinstance(query, str) or len(query) > 160 or type(cursor) is not int or not 0 <= cursor < 2**63:
@@ -120,8 +116,8 @@ def _history(db, access, data):
     # SQLite lower() only folds ASCII. Filter the complete authorized range
     # in SQL before cutting the page, including canonically equivalent text.
     if not db.execute("SELECT 1 FROM pragma_function_list WHERE name='studio_result_key'").fetchone():
-        db.create_function("studio_result_key", 1, _result_key, deterministic=True)
-    query = _result_key(query)
+        db.create_function("studio_result_key", 1, canonical_casefold, deterministic=True)
+    query = canonical_casefold(query)
     # Seek by receipt ID. Concurrent arrivals cannot move the next page.
     rows = db.execute("""SELECT * FROM org_app_results
         WHERE actor=? AND app=? AND binding=? AND id<?

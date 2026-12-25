@@ -138,6 +138,58 @@ class Apps(TestCase):
                              ["request_unicode_10"])
         self.assertEqual(len(self.calls), calls)
 
+    def test_shared_search_folds_canonical_unicode_across_pages_and_audiences(self):
+        target = self.open()
+        summaries = ["CAFÉ: Straße 42_%!", "Cafe\u0301: Straße 42_%!", "café: STRASSE 42_%!"] * 5
+        summaries[3] = "Plain cafe"
+        summaries[7] = "α\u0345\u0300"
+        expected, published = [], {}
+        for i, summary in enumerate(summaries):
+            key = f"request_shared_unicode_{i:02d}"
+            with patch.dict(ANSWER, summary=summary):
+                receipt = self.api(dict(CALL, **target, request_id=key))["item"]
+                self.assertEqual(receipt["summary"], summary)
+            share = dict(source=key, destination=self.dest, **target)
+            preview = self.api(dict(action="preview", **share))
+            card = self.api(dict(action="share", mode="snapshot", stamp=preview["stamp"],
+                                 request_id=preview["post_id"], **share))["item"]
+            published[card["event"]] = summary
+            if i not in (3, 7):
+                expected.insert(0, card["event"])
+            if i == 7:
+                greek = card["event"]
+        # A matching private result must not be found through shared search.
+        with patch.dict(ANSWER, summary=summaries[0]):
+            self.api(dict(CALL, **target, request_id="request_shared_unicode_private"))
+        calls = len(self.calls)
+
+        def portal_shared(token):
+            def read(query="", *, cursor=0, events=None):
+                fields = {} if events is None else dict(events=events)
+                return self.api(dict(action="shared", destination=self.dest, query=query,
+                                     cursor=cursor, **fields), token)
+            return read
+
+        for actor, read in (("owner", portal_shared("owner")), ("guest", portal_shared("guest")),
+                            ("signed", lambda query="", **fields: self.client.shared(self.dest, query, **fields))):
+            for query in ("café", "CAFE\u0301", "building CAFÉ STRASSE 42_%!"):
+                with self.subTest(actor=actor, query=query):
+                    first = read(query)
+                    self.assertEqual([c["event"] for c in first["items"]], expected[:12])
+                    self.assertEqual(first["next"], expected[11])
+                    second = read(query, cursor=first["next"])
+                    self.assertEqual([c["event"] for c in second["items"]], expected[12:])
+                    self.assertIsNone(second["next"])
+                    for card in first["items"] + second["items"]:
+                        self.assertEqual(card["summary"], published[card["event"]])
+            with self.subTest(actor=actor, query="α\u0300\u0345"):
+                self.assertEqual([c["event"] for c in read("α\u0300\u0345")["items"]], [greek])
+            self.assertEqual(read("building AVAILABILITY"), read(""))
+            self.assertFalse(read("42_%?")["items"])
+            selected = read("  CAFÉ   STRASSE  ", events=[expected[-1], greek])["items"]
+            self.assertEqual([c["event"] for c in selected], [expected[-1]])
+        self.assertEqual(len(self.calls), calls)
+
     def test_grants_do_not_start_a_listener_or_provider(self):
         del self.entry["access"][self.key]
         self.entry["access"]["owner"] = {}

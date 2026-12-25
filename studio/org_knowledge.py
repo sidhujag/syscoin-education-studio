@@ -349,13 +349,44 @@ def visible(db, keys, *, sector, member_id, group_ids):
     return found == len(set(keys))
 
 
+def covered_page(ranked, candidates, limit, *, exact=lambda item: False):
+    """Keep one representative of a missing query word without losing another.
+
+    Pairs contain an already ranked, authorized record and its matched words.
+    Replace only a redundant lower-ranked hit, never the leading result or an exact title. No corpus
+    frequencies or private source data are needed.
+    """
+    page = list(ranked[:limit])
+    if len(page) < 2:
+        return page
+    for candidate in candidates:
+        item, words = candidate
+        covered = set().union(*(hits for _, hits in page))
+        if not words - covered:
+            continue
+        for i in range(len(page) - 1, 0, -1):
+            old, hits = page[i]
+            if exact(old):
+                continue
+            others = set().union(*(t for j, (_, t) in enumerate(page) if j != i))
+            if hits <= others | words:
+                page[i] = candidate
+                break
+    return page
+
+
+def _hit_words(row):
+    return {part.rsplit(":",1)[0] for part in row[-1].split("|") if part}
+
+
 def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=False,
            only_scope="", kind=None, limit=12, vector=None, ids=None, own_notes=None, rank_titles=False):
     """Search only the supplied audience. An entirely unscoped search is owner-only.
 
     Empty searches return newest first. Otherwise sum title/body/source/related
     weights (12/8/4/2) once per concept, add 2 for core or 1 for a lesson, and
-    break ties by newest revision. Blend the strongest visible semantic matches
+    rank greater lexical coverage first, then break ties by newest revision.
+    Blend the strongest visible semantic matches
     with the broad lexical shortlist before applying the caller's limit.
     Signed title searches give the best exact title first place in that blend.
     """
@@ -391,6 +422,7 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
         return []
     similar = {}
     wanted = ""
+    terms = []
     if not sample.strip() and len(query)<=MAX_QUERY:
         rows = db.execute(f"""SELECT {_SELECT}, 0, '' FROM org_notes n WHERE {active}
                               ORDER BY n.created_at DESC,n.id DESC LIMIT ?""", (*args, limit))
@@ -405,15 +437,22 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
             similar = org_semantic.notes(db,active,args,vector,breadth)
         if not terms and not (similar or wanted):
             return []
-        # Don't return every Syscoin note for a more specific project question.
-        if len(terms)>1 and "Syscoin" in terms:
-            terms.remove("Syscoin")
         marks = ",".join("?" for _ in terms) or "NULL"
         # Signed reference searches rank whole titles before cutting the
         # lexical shortlist. No score or matching reason changes.
         priority, extra = "0", ()
         if wanted:
             priority, extra = "studio_title_key(n.title)=?", (wanted,)
+        # One ranked row per authorized lexical hit, including any bounded
+        # semantic candidate that was outside the initial lexical shortlist.
+        def aggregate(source):
+            return f"""SELECT t.note_id, sum(t.weight) + CASE n.kind WHEN 'core' THEN 2 WHEN 'lesson' THEN 1 ELSE 0 END AS score,
+                       group_concat(t.term || ':' || t.weight, '|') AS hits, count(*) AS coverage,
+                       n.created_at, {priority} AS exact
+                FROM {source} CROSS JOIN org_notes n ON n.id=t.note_id
+                WHERE t.term IN ({marks}) AND {active}
+                GROUP BY t.note_id"""
+        params = (*extra,*terms,*args)
         if not terms and wanted:
             # A complete title can contain only stop words, punctuation or a
             # long technical identifier. Apply the same normalized comparison
@@ -422,26 +461,50 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
                 WHERE {active} AND {priority}
                 ORDER BY n.created_at DESC,n.id DESC LIMIT ?""", (*args,*extra,breadth)))
         else:
-            rows = list(db.execute(f"""
-                WITH ranked AS (
-                  SELECT t.note_id, sum(t.weight) + CASE n.kind WHEN 'core' THEN 2 WHEN 'lesson' THEN 1 ELSE 0 END AS score,
-                         group_concat(t.term || ':' || t.weight, '|') AS hits, n.created_at, {priority} AS exact
-                  FROM org_note_terms t CROSS JOIN org_notes n ON n.id=t.note_id
-                  WHERE t.term IN ({marks}) AND {active}
-                  GROUP BY t.note_id ORDER BY exact DESC,score DESC,n.created_at DESC,t.note_id DESC LIMIT ?
-                )
-                SELECT {_SELECT},r.score,r.hits FROM ranked r JOIN org_notes n ON n.id=r.note_id
-                ORDER BY r.exact DESC,r.score DESC,r.created_at DESC,r.note_id DESC""", (*extra,*terms,*args,breadth)))
+            # Hybrid results use weighted scores. Cut the lexical shortlist
+            # in that same order so a higher weighted hit cannot disappear
+            # before semantic scores are combined. Pure text uses coverage.
+            order = ("r.exact DESC," + ("" if similar else "r.coverage DESC,")
+                     + "r.score DESC,r.created_at DESC,r.note_id DESC")
+            ranked = ("WITH ranked AS (" + aggregate("org_note_terms t") +
+                      f" ORDER BY {order.replace('r.','')} LIMIT ?)")
+            output = f"""SELECT {_SELECT},r.score,r.hits FROM ranked r JOIN org_notes n ON n.id=r.note_id"""
+            rows = list(db.execute(f"{ranked} {output} ORDER BY {order}", (*params,breadth)))
+            if len(rows) >= limit and limit > 1 and len(terms) > 1:
+                missing = set(terms) - set().union(*(_hit_words(r) for r in rows[:limit]))
+                if missing:
+                    wanted_marks = ",".join("?" for _ in missing)
+                    # At most one winner per missing word, not a new unbounded
+                    # result scan or a count that can leak another audience.
+                    candidate_ranked = f"""WITH candidates AS (
+                        SELECT DISTINCT note_id FROM org_note_terms WHERE term IN ({wanted_marks})),
+                        ranked AS ({aggregate("candidates c CROSS JOIN org_note_terms t ON t.note_id=c.note_id")})"""
+                    winners = f""", winners AS (
+                        SELECT r.note_id, row_number() OVER (PARTITION BY t.term ORDER BY {order}) AS position
+                        FROM ranked r JOIN org_note_terms t ON t.note_id=r.note_id
+                        WHERE t.term IN ({wanted_marks}))
+                        {output} WHERE r.note_id IN
+                        (SELECT note_id FROM winners WHERE position=1) ORDER BY {order}"""
+                    seen = {row[0] for row in rows}
+                    rows.extend(row for row in db.execute(candidate_ranked+winners, (*sorted(missing),*params,*sorted(missing)))
+                                if row[0] not in seen)
         extras = set(similar).difference(row[0] for row in rows)
         if extras:
-            marks = ",".join("?" for _ in extras)
-            rows.extend(db.execute(f"""SELECT {_SELECT},0,'' FROM org_notes n
-                        WHERE n.id IN ({marks}) AND {active}""", (*extras,*args)))
+            # A semantic hit may also have lexical weight below the cutoff.
+            # Probe only these bounded IDs through the same scoped aggregate.
+            rows.extend(db.execute(f"""WITH candidates AS (SELECT value AS note_id FROM json_each(?)),
+                        ranked AS ({aggregate("candidates c CROSS JOIN org_note_terms t ON t.note_id=c.note_id")})
+                        SELECT {_SELECT},coalesce(r.score,0),coalesce(r.hits,'')
+                        FROM candidates c JOIN org_notes n ON n.id=c.note_id
+                        LEFT JOIN ranked r ON r.note_id=n.id WHERE {active}""",
+                        (json.dumps(sorted(extras)),*params,*args)))
     results = []
+    coverage = {}
     for row in rows:
         result = dict(zip(_FIELDS, row))
         result["shared"] = bool(result["shared"])
         score, hits = row[-2:]
+        coverage[result["id"]] = _hit_words(row)
         matches = []
         if hits:
             for hit in sorted(hits.split("|")):
@@ -461,6 +524,9 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
             reason = "Similar meaning." + (" " + reason if hits else "")
             result["match_offset"] = int(part) if part.isdigit() else 0
         results.append({**result, "score":score, "reason":reason})
+    if not similar and terms:
+        results.sort(key=lambda r:(bool(wanted and title_key(r["title"]) == wanted),
+                                   len(coverage[r["id"]]),r["score"],r["created_at"],r["id"]),reverse=True)
     if similar:
         results.sort(key=lambda r:(r["score"],r["created_at"],r["id"]),reverse=True)
         if wanted and not terms:
@@ -472,4 +538,6 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
                 if title_key(item["title"]) == wanted:
                     results.insert(0, results.pop(i))
                     break
-    return results[:limit]
+    entries = [(item,coverage[item["id"]]) for item in results]
+    return [item for item, _ in covered_page(entries,entries[limit:],limit,
+        exact=lambda item: bool(wanted and title_key(item["title"])==wanted))]

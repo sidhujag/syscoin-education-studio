@@ -15991,6 +15991,37 @@ async function taskChat(t,width=1180,long=false){
   };
   return {...shell,card};
 }
+for(const [width,height] of [[320,220],[568,240],[1180,220]])for(const mode of ["direct","retry","newer focus"])test("Pass27 task linkage compact heading "+mode+" at "+width+"x"+height,async t=>{
+ const {p,kept,posts,handlers,reads}=await taskChat(t,width===568?390:width);await p.setViewportSize({width,height});
+ const scope=p.locator("#side-work"),trigger=p.locator(".linked-task"),base=handlers.worklog;
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());let failed=mode==="retry";
+ handlers.worklog=async(...args)=>{
+   if(!args[3].has("item"))return base(...args);
+   if(failed)return {status:503,error:"Synthetic detail unavailable"};
+   if(mode==="newer focus"){started.resolve();await held.promise;}
+   return base(...args);
+ };
+ const count=reads.filter(op=>op==="worklog").length;
+ await trigger.focus();await p.keyboard.press("Enter");
+ if(mode==="retry"){
+   const retry=scope.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+   failed=false;await p.keyboard.press("Enter");
+ }else if(mode==="newer focus"){
+   await started.promise;await p.locator("#side-close").focus();held.resolve();
+ }
+ const heading=scope.locator(".task-title");await heading.waitFor();
+ const target=mode==="newer focus"?p.locator("#side-close"):heading;
+ const actual=await target.evaluate(el=>{
+   const pane=document.getElementById("side-work"),b=pane.getBoundingClientRect(),r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+   const top=b.top+pane.clientTop,bottom=Math.min(innerHeight,top+pane.clientHeight);
+   return {active:document.activeElement.id||document.activeElement.className,focus:el===document.activeElement,top:r.top,bottom:r.bottom,paneTop:top,paneBottom:bottom,y:pane.scrollTop,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),glyphs:[...range.getClientRects()].map(g=>({top:g.top,bottom:g.bottom,hit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))}))};
+ });
+ console.log("TASK_SHORT_HEADING",JSON.stringify({width,height,mode,actual}));
+ if(mode==="newer focus")assert.ok(actual.focus&&actual.hit,JSON.stringify(actual));
+ else assert.ok(actual.focus&&actual.hit&&actual.top>=actual.paneTop-.5&&actual.bottom<=actual.paneBottom+.5&&actual.glyphs.every(g=>g.hit&&g.top>=actual.paneTop-.5&&g.bottom<=actual.paneBottom+.5),JSON.stringify(actual));
+ assert.equal(reads.filter(op=>op==="worklog").length,count+(mode==="retry"?2:1));assert.deepEqual(posts,[]);await kept();
+});
+
 for(const [width,height] of [[320,340],[1180,340]])for(const kind of ["unlink","add"])for(const mode of ["owned","newer focus"])test("Pass27 task linkage keyboard "+kind+" "+mode+" at "+width,async t=>{
  const {p,kept,posts,handlers}=await taskChat(t,width);await p.setViewportSize({width,height});
  await p.click(".linked-task");await p.waitForSelector("#side-work .task-unlink");

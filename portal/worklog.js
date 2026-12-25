@@ -145,7 +145,11 @@ function browser({root,api,name,openChat,current,changed}){
       const target=(!at&&box.querySelector(".task-title,.task-card"))||box.querySelector("button");
       if(target){
         if(target.tagName!=="BUTTON")target.tabIndex=-1;
-        target.focus({preventScroll:true});
+        // An explicit new task or Retry can focus a title below the compact
+        // toolbar. Reveal that owned title, not a previous reading anchor.
+        if(root.id==="side-work"&&!at&&focusPage&&reveal&&target.matches(".task-title"))
+          focusReading(target,{fullyVisible:true});
+        else target.focus({preventScroll:true});
       }
     }
   }

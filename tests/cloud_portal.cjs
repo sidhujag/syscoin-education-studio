@@ -2365,6 +2365,57 @@ test("Sign-in waits for the account choice, sends the nonce to GIS, handles deni
   assert.deepEqual(posts.slice(4),[{op:"logout",body:{}},{op:"nonce",body:{}}]);
 });
 
+for(const [width,height] of [[320,340],[568,300],[1180,340]])for(const [scale,forced,scheme] of [[1,"none","dark"],[2,"none","dark"],[1,"active","light"],[2,"active","light"],[1,"active","dark"],[2,"active","dark"]])test("Pass52 passive Team view · native selected state "+width+"x"+height+" text "+scale+" "+forced+" "+scheme,async t=>{
+ const {p,open,reads,posts}=await portal(t,{role:"viewer",width});
+ await p.setViewportSize({width,height});await p.emulateMedia({forcedColors:forced,colorScheme:scheme,reducedMotion:"reduce"});
+ await pauseBeforeOpen(p,3);await open();
+ const mode=p.locator(".roster-mode"),selected=p.locator("#team-hierarchy"),alternate=p.locator("#team-people"),search=p.locator("#find");
+ await mode.waitFor();
+ assert.equal(await selected.getAttribute("aria-pressed"),"true");
+ assert.equal(await alternate.getAttribute("aria-pressed"),"false");assert.ok(await p.isVisible("#team-map")&&await p.isHidden("#people"));
+ if(scale===2)await p.locator(".roster-toolbar").evaluate(el=>{
+  const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ await mode.scrollIntoViewIfNeeded();await p.waitForTimeout(200);
+ const measure=button=>button.evaluate(e=>{
+  const b=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
+  const r=b(e),m=b(e.closest(".roster-mode")),style=getComputedStyle(e);
+  const range=document.createRange();range.selectNodeContents(e);
+  const g=range.getBoundingClientRect();
+  return {label:e.textContent,pressed:e.getAttribute("aria-pressed"),r,m,range:{left:g.left,right:g.right,top:g.top,bottom:g.bottom},style:{
+   fg:style.color,bg:style.backgroundColor,border:style.borderTopColor,borderWidth:style.borderTopWidth,borderStyle:style.borderTopStyle,
+   textDecoration:style.textDecorationLine,textDecorationColor:style.textDecorationColor,textDecorationThickness:style.textDecorationThickness,textUnderlineOffset:style.textUnderlineOffset,fontWeight:style.fontWeight,outline:style.outline,outlineOffset:style.outlineOffset,
+   before:getComputedStyle(e,":before").content,after:getComputedStyle(e,":after").content},
+   active:document.activeElement===e,focusVisible:e.matches(":focus-visible"),hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),
+   root:document.documentElement.scrollWidth,viewport:innerWidth,toolbarOverflow:e.closest(".roster-toolbar").scrollWidth-e.closest(".roster-toolbar").clientWidth};
+ });
+ const initial=[await measure(selected),await measure(alternate)];
+ await search.focus();
+ await p.keyboard.press("Tab");
+ const focusedSelected=await measure(selected);assert.ok(focusedSelected.active&&focusedSelected.focusVisible&&focusedSelected.hit,JSON.stringify(focusedSelected));
+ await p.keyboard.press("Tab");
+ const focusedAlternate=await measure(alternate);assert.ok(focusedAlternate.active&&focusedAlternate.focusVisible&&focusedAlternate.hit,JSON.stringify(focusedAlternate));
+ if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"team-mode-"+width+"x"+height+"-text"+scale+"-"+forced+"-"+scheme+".png")});
+ await p.keyboard.press("Shift+Tab");assert.ok(await selected.evaluate(e=>document.activeElement===e&&e.matches(":focus-visible")));
+ assert.equal(await selected.getAttribute("aria-pressed"),"true");assert.equal(await alternate.getAttribute("aria-pressed"),"false");
+ assert.ok(await p.isVisible("#team-map")&&await p.isHidden("#people"));
+ assert.deepEqual(posts,[]);assert.deepEqual(reads,["session","snapshot"]);
+ if(process.env.STUDIO_PASS52_GEOMETRY)console.log("PASS52-MODE "+JSON.stringify({width,height,scale,forced,scheme,initial,focusedSelected,focusedAlternate,reads}));
+ assert.ok([initial[0],initial[1],focusedSelected,focusedAlternate].every(v=>v.root===v.viewport&&v.toolbarOverflow===0&&v.hit&&v.r.left>=0&&v.r.right<=width&&v.r.top>=0&&v.r.bottom<=height&&v.range.left>=v.r.left&&v.range.right<=v.r.right&&v.range.top>=v.r.top&&v.range.bottom<=v.r.bottom));
+ assert.deepEqual(focusedSelected.r,initial[0].r);assert.deepEqual(focusedAlternate.r,initial[1].r);
+ const expected=forced==="active"?"underline":"none";
+ assert.equal(initial[0].style.textDecoration,expected,"Selected mode remains visually distinguishable in system colors");
+ assert.equal(initial[1].style.textDecoration,"none");
+ assert.equal(focusedSelected.style.textDecoration,expected);assert.equal(focusedAlternate.style.textDecoration,"none");
+ if(forced==="active"){
+  assert.equal(initial[0].style.textDecorationThickness,"2px");
+  assert.equal(initial[0].style.textDecorationColor,scheme==="light"?"rgb(0, 0, 0)":"rgb(255, 255, 255)");
+  assert.equal(focusedSelected.style.textDecorationColor,initial[0].style.textDecorationColor);
+ }
+ assert.match(focusedSelected.style.outline,/solid 2px$/);assert.match(focusedAlternate.style.outline,/solid 2px$/);
+});
+
 for(const width of [320,1180])test("Workspace statistics · unchanged overview keeps passive status DOM at "+width,async t=>{
   const {p,open,handlers,posts,reads}=await portal(t,{width});
   const snapshot=handlers.snapshot,roster=snapshot().members;

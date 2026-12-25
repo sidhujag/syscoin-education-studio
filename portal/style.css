@@ -74,6 +74,11 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 .roster-toolbar .search{flex:1;max-width:440px;min-width:min(100%,165px)}
 #directory .roster-mode{margin:0;flex-wrap:nowrap;padding:3px;border:1px solid var(--hair);border-radius:24px}
 .roster-mode button,.directory-results button{padding:7px 10px;min-height:40px}
+@media(forced-colors:active){
+ /* System colors erase the ordinary selected fill. Keep a distinct
+    non-color selection marker separate from the keyboard focus outline. */
+ .roster-mode button[aria-pressed=true]{text-decoration:underline 2px ButtonText;text-underline-offset:.2em}
+}
 #directory #filters{margin:8px 0 10px}
 #directory .directory-results{margin:0 0 8px}
 /* Total membership is already in the workspace header. Keep the live

@@ -1307,6 +1307,12 @@ function drawBriefing(next){
   briefing=next;
   if(same&&$("initiatives").childNodes.length){
     refreshWorkTimes(elapsed);
+    // Unchanged conversation receipts still age against the new server clock.
+    // Update only the trailing time label, preserving row identity and focus.
+    for(const stamp of $("conversations").querySelectorAll("[data-work-conversation-at]")){
+      const age=elapsed(stamp.dataset.workConversationAt);
+      if(stamp.textContent!==age)stamp.textContent=age;
+    }
     return decisionWait(next.owner_wait,state.now,memberName,true);
   }
   const focused=document.activeElement;
@@ -1357,7 +1363,9 @@ function drawBriefing(next){
     for(const kind of ["stale","concluded","archived"]){
       if(row[kind])copy.append(node("span","chat-state "+kind,kind[0].toUpperCase()+kind.slice(1)));
     }
-    btn.append(copy,node("small","",row.created_at?elapsed(row.created_at):"New"));
+    const stamp=node("small","",row.created_at?elapsed(row.created_at):"New");
+    if(row.created_at)stamp.dataset.workConversationAt=row.created_at;
+    btn.append(copy,stamp);
     btn.onclick=e=>{showConversation(row);if(!e.detail)chat.focusComposer();};return btn;
   });
   $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty",

@@ -15278,3 +15278,29 @@ for(const width of [320,1180])for(const mode of ["same","removed","changed revis
  assert.ok(await target.evaluate(el=>document.activeElement===el),await p.evaluate(()=>document.activeElement.tagName));
  const b=await target.boundingBox();assert.ok(b.y>=0&&b.y+b.height<=p.viewportSize().height,JSON.stringify(b));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Work conversation clock · stable read updates focused row age at "+width,async t=>{
+  const {p,open,user,handlers,reads,posts}=await portal(t,{width});
+  Object.assign(user,{briefing:true,conversations:true});
+  const snapshot=handlers.snapshot,threads=[{thread:"dm:eng",title:"Release notes",preview:"Review",created_at:now-59},
+    {thread:"dm:dev-1",title:"Design",preview:"Ready",created_at:now-3599},
+    {thread:"dm:coordinator",title:"New conversation",preview:""}];
+  let serverNow=now;
+  handlers.snapshot=()=>({...snapshot(),now:serverNow});
+  handlers.briefing=()=>({items:[],retired:[],threads});
+  await open("/#activity");
+  const row=p.locator('#conversations [data-thread="dm:eng"]'),label=row.locator(":scope > small");
+  const second=p.locator('#conversations [data-thread="dm:dev-1"] > small');
+  const untouched=p.locator('#conversations [data-thread="dm:coordinator"] > small');
+  await row.waitFor();await row.focus();
+  assert.equal(await label.textContent(),"Just now");assert.equal(await second.textContent(),"59m ago");assert.equal(await untouched.textContent(),"New");
+  const original=await row.elementHandle(),stamp=await label.elementHandle();
+  const privateReads=()=>reads.filter(op=>["messages","conversation","channel-read"].includes(op));
+  const prior=privateReads(),response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing");
+  serverNow=now+2;
+  await p.clock.fastForward(16000);await response;
+  await p.waitForFunction(()=>!document.querySelector('#activity').hasAttribute('aria-busy'));
+  assert.equal(await label.textContent(),"1m ago");assert.equal(await second.textContent(),"1h ago");assert.equal(await untouched.textContent(),"New");
+  assert.ok(await original.evaluate(el=>el.isConnected&&document.activeElement===el));assert.ok(await stamp.evaluate(el=>el.isConnected));
+  assert.deepEqual(privateReads(),prior);assert.deepEqual(posts,[]);
+});

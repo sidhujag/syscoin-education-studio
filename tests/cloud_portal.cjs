@@ -2105,6 +2105,59 @@ for(const width of [320,1180])for(const direction of ["insert","remove"])test("T
   assert.deepEqual(posts,[]);
 });
 
+
+for(const width of [320,1180])test("Pass25 diagnostic · unchanged public hierarchy root retains selected label on hidden grandchild update at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const members=handlers.snapshot().members;await open();
+ const root=p.locator('#root [data-member="coordinator"]'),title=root.locator("strong");
+ await root.waitFor();assert.ok(await p.isVisible("#team-map"));assert.equal(await p.locator('#branches [data-member="dev-1"]').count(),0);
+ await root.focus();const original=await root.elementHandle(),text=await title.elementHandle();
+ const before=await title.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);return getSelection().toString();});assert.equal(before,"Aster");
+ await p.locator("#root").evaluate(el=>{window.rootRemoved=0;new MutationObserver(rs=>{for(const r of rs)rootRemoved+=r.removedNodes.length;}).observe(el,{childList:true});});
+ const count=reads.length,stamp=await p.textContent("#sync");members.find(m=>m.id==="dev-1").name="Updated hidden report";
+ await p.clock.fastForward(5200);await p.waitForFunction(t=>document.getElementById("sync").textContent!==t,stamp);
+ const after=await p.evaluate(()=>({removed:rootRemoved,selection:getSelection().toString()}));
+ const retained=await original.evaluate(el=>el.isConnected&&el===document.activeElement);
+ console.log(JSON.stringify({width,before,...after,retained,reads:reads.slice(count)}));
+ assert.deepEqual(reads.slice(count),["session","snapshot"]);assert.deepEqual(posts,[]);
+ assert.equal(after.removed,0);assert.ok(retained);assert.ok(await text.evaluate(el=>el.isConnected));assert.equal(after.selection,before);
+});
+
+for(const width of [320,1180])test("Pass25 diagnostic · unchanged collapsed public branch retains selected disclosure label at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const members=handlers.snapshot().members;await open();
+ const branch=p.locator('#branches .report-summary[data-report-branch="eng"]');await branch.waitFor();assert.equal(await p.locator('#branches [data-member="dev-1"]').count(),0);
+ await branch.focus();const original=await branch.elementHandle();
+ const before=await branch.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);return getSelection().toString();});assert.match(before,/direct report/);
+ await p.locator("#branches").evaluate(el=>{window.branchRemoved=0;new MutationObserver(rs=>{for(const r of rs)branchRemoved+=r.removedNodes.length;}).observe(el,{childList:true});});
+ const count=reads.length,stamp=await p.textContent("#sync");members.find(m=>m.id==="dev-1").name="Updated hidden report";
+ await p.clock.fastForward(5200);await p.waitForFunction(t=>document.getElementById("sync").textContent!==t,stamp);
+ const after=await p.evaluate(()=>({removed:branchRemoved,selection:getSelection().toString()}));
+ const retained=await original.evaluate(el=>el.isConnected&&el===document.activeElement);
+ console.log(JSON.stringify({width,before,...after,retained,reads:reads.slice(count)}));
+ assert.deepEqual(reads.slice(count),["session","snapshot"]);assert.deepEqual(posts,[]);
+ assert.equal(after.removed,0);assert.ok(retained);assert.equal(after.selection,before);
+});
+
+for(const width of [320,1180])test("Pass25 diagnostic · public hierarchy expansion reads current reports and changed visible labels at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const members=handlers.snapshot().members;await open();
+ const root=p.locator('#root [data-member="coordinator"]'),branch=p.locator('#branches .report-summary[data-report-branch="eng"]');
+ await root.waitFor();await branch.waitFor();const originalRoot=await root.elementHandle(),originalBranch=await branch.elementHandle();
+ const poll=async mutate=>{const count=reads.length,stamp=await p.textContent("#sync");mutate();await p.clock.fastForward(5200);await p.waitForFunction(t=>document.getElementById("sync").textContent!==t,stamp);assert.deepEqual(reads.slice(count),["session","snapshot"]);};
+ await poll(()=>{members.find(m=>m.id==="dev-1").name="Updated hidden report";});
+ assert.ok(await originalRoot.evaluate(el=>el.isConnected));assert.ok(await originalBranch.evaluate(el=>el.isConnected));
+ await branch.press("Enter");const child=p.locator('#branches [data-member="dev-1"]');await child.getByText("Updated hidden report",{exact:true}).waitFor();
+ await child.focus();const oldChild=await child.elementHandle();
+ await poll(()=>{members.find(m=>m.id==="dev-1").name="Updated visible report";members.push({id:"new-report",name:"New public report",sector:"engineering",role:"Contributor",manager_id:"eng"});});
+ await child.getByText("Updated visible report",{exact:true}).waitFor();assert.ok(!await oldChild.evaluate(el=>el.isConnected));
+ assert.match(await branch.textContent(),/2 direct reports/);assert.ok(await branch.evaluate(el=>el.parentElement.open));
+ assert.ok(await child.evaluate(el=>el===document.activeElement));assert.ok(await originalRoot.evaluate(el=>el.isConnected));
+ await poll(()=>{members.find(m=>m.id==="coordinator").name="Updated public leader";});
+ await root.getByText("Updated public leader",{exact:true}).waitFor();assert.ok(!await originalRoot.evaluate(el=>el.isConnected));
+ assert.ok(await branch.evaluate(el=>el.parentElement.open));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Team hierarchy · wide and deep reporting without losing activity or focus at "+width,async t=>{
   const {p,open,handlers,posts,reads}=await portal(t,{width});
   const roster=handlers.snapshot().members;

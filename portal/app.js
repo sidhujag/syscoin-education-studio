@@ -746,8 +746,15 @@ function directory(){
   if(hierarchy){
     directoryRendered=null;
     $("people").replaceChildren();
-    $("root").replaceChildren(personCard(first,"leader"));
-    $("branches").replaceChildren(...directReports(first.id).map(p=>reportBranch(p,new Set([first.id]),true)));
+    const replace=(id,rows)=>{
+      const target=$(id);
+      // Keep equivalent visible viewer hierarchy controls attached. A
+      // collapsed branch reads its current reports when it is opened.
+      if(owner()||hasRail()||rows.length!==target.childNodes.length||
+         rows.some((row,i)=>!row.isEqualNode(target.childNodes[i])))target.replaceChildren(...rows);
+    };
+    replace("root",[personCard(first,"leader")]);
+    replace("branches",directReports(first.id).map(p=>reportBranch(p,new Set([first.id]),true)));
     return;
   }
   $("root").replaceChildren();

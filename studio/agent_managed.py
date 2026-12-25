@@ -293,7 +293,12 @@ def _step(agent, job, *, brief=None, current=None):
     def original(db):
         live = db.execute(_QUERY,(agent.actor,job["request"])).fetchone()
         if (live and live["lease"]==job["lease"] and live["state"]=="unknown"
-                and live["due"]>agent_local.now() and _credentials(db,live)==keys):
+                and _credentials(db,live)==keys):
+            return live
+
+    def current_lease(db):
+        live = original(db)
+        if live and live["due"]>agent_local.now():
             return live
 
     receipt = {}
@@ -315,7 +320,7 @@ def _step(agent, job, *, brief=None, current=None):
             with agent.store() as db:
                 # Receipt recovery survives a pause/cancel but not a replaced
                 # lease or retired provider key. Creation needs live authority.
-                live = original(db)
+                live = current_lease(db)
                 if not live or creating and (not _live(db,live) or not current(db)
                                              or _cooling(db,live,agent_local.now())):
                     if creating:
@@ -356,12 +361,12 @@ def _step(agent, job, *, brief=None, current=None):
                 if db is None:
                     with agent.store() as store:
                         return authorized(store)
-                active = original(db)
+                active = current_lease(db)
                 return bool(active and active["session"]==session and _live(db,active))
 
             def receipt_current():
                 with agent.store() as db:
-                    active = original(db)
+                    active = current_lease(db)
                     return bool(active and active["session"]==session)
 
             def cooling_now():
@@ -377,9 +382,27 @@ def _step(agent, job, *, brief=None, current=None):
                 if cooling:
                     return
                 expected = controls.expected(agent,job)
+                interrupted = False
+
+                def result_current():
+                    nonlocal interrupted
+                    with agent.store() as db:
+                        active = original(db)
+                        if not active or active["session"]!=session or not _live(db,active):
+                            return False
+                        if active["due"]<=agent_local.now():
+                            # No invalid provider result: only this worker's
+                            # otherwise-authorized receipt window ended.
+                            interrupted = True
+                            return False
+                        return True
+
                 report = client_agents._result(api,remote,directions=len(expected),expected=expected,
                     brief=settings["brief"],helpers=settings["helpers"],web=settings["kind"]=="research",
-                    read_pages=lambda resource,key,**kw: client_agents.pages(resource,key,current=authorized,**kw))
+                    read_pages=lambda resource,key,**kw: client_agents.pages(resource,key,current=result_current,**kw))
+                if interrupted:
+                    receipt["delay"] = 0
+                    return
                 if report:
                     receipt["report"] = report
                     answer = report.get("text","")

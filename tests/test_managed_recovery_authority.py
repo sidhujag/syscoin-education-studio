@@ -199,6 +199,74 @@ class Recovery:
     def test_cancelled_result_reader_keeps_terminal_cost_without_more_data(self):
         self._result_boundary("cancel")
 
+
+    def _expiry_boundary(self, after, *, paginate=False, near=False, lost=False, invalid=None):
+        s=self.s
+        if lost:
+            s.lose=True
+        self.assertEqual(s.use()["state"],"waiting")
+        receive=s.handle
+        changed=[]
+
+        def expire_after_response(request):
+            response=receive(request)
+            if request.url.path.endswith(after) and not changed:
+                with self.agent.store() as db:
+                    row=db.execute(managed._QUERY,(self.agent.actor,managed._request("sample"))).fetchone()
+                    deadline=row["due"]
+                s.now=deadline-1 if near else deadline
+                changed.append(deadline)
+                if invalid:
+                    self._change(invalid)
+                if paginate:
+                    body=response.json()
+                    body["has_more"]=True
+                    return fixture.httpx2.Response(200,json=body)
+            return response
+
+        with patch.object(s,"handle",side_effect=expire_after_response):
+            state=s.settle()
+        self.assertEqual(len(changed),1)
+        if near:
+            self.assertEqual(state,"completed")
+            self.assertEqual(s.use()["response"],s.answer)
+        else:
+            expected=[("POST",""),("GET","" if lost else "/sess_1")]
+            if after.endswith("/turns"):
+                expected.append(("GET","/sess_1/turns"))
+            self.assertEqual([(verb,path) for verb,path,_ in s.wire],expected)
+            if invalid:
+                self.assertEqual(state,"failed")
+                self.assertEqual(s.use(),{"state":"held"})
+            else:
+                self.assertEqual(state,"unknown")
+                self.assertEqual(s.window(),(1,80000,1))
+                successor=managed._claim(self.agent)
+                self.assertIsNotNone(successor)
+                managed._step(self.agent,successor)
+                self.assertEqual(managed.status(self.agent,"sample")["state"],"completed")
+                self.assertEqual(s.use()["response"],s.answer)
+        self.assertEqual(s.window(),(1,30000,0))
+        self.assertEqual(sum(verb=="POST" for verb,_,_ in s.wire),1)
+
+    def test_lease_expiry_after_retrieve_keeps_original_unknown_recoverable(self):
+        self._expiry_boundary("/sess_1")
+
+    def test_lease_expiry_between_cursor_pages_keeps_original_unknown_recoverable(self):
+        self._expiry_boundary("/turns",paginate=True)
+
+    def test_original_lease_just_before_expiry_can_collect_terminal_receipt(self):
+        self._expiry_boundary("/sess_1",near=True)
+
+    def test_lost_creation_expiry_after_nonce_list_keeps_original_unknown(self):
+        self._expiry_boundary("/agents/sessions",lost=True)
+
+    def test_paused_at_lease_expiry_still_settles_original_terminal_cost(self):
+        self._expiry_boundary("/sess_1",invalid="pause")
+
+    def test_revoked_at_lease_expiry_still_settles_original_terminal_cost(self):
+        self._expiry_boundary("/sess_1",invalid="revoke")
+
     def _stop_boundary(self, kind):
         from studio import agent_session_tools
         s = self.s

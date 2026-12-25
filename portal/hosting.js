@@ -18,7 +18,7 @@ const states={
 // Reads are explicit. Approval always binds the roster or host shown on screen.
 export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}){
   const panel=$("hosting"), pick=$("meet-pick"), toggle=$("meet-toggle");
-  let generation=0, inFlight=false, host=null, timer;
+  let generation=0, inFlight=false, host=null, timer, setupEntry="";
   const active=()=>panel.open&&visible()&&!document.hidden;
   const selected=()=>host?.options.find(option=>option.slot===pick.value);
   const invite=$("invite-agent"), value=$("invitation-value");
@@ -231,7 +231,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     }
     const pending=team?.independent?founder():settings()?.founder_pending;
     panel.classList.toggle("first-invite",!!pending);
-    $("sharing-title").textContent=pending?"Invite your first agent":"Goal, invitations & Meet setup";
+    $("sharing-title").textContent=pending?"Invite your first agent":"Manage work & team";
+    $("jump-goal").hidden=!!pending||panel.hidden;
+    $("jump-goal").textContent=latest?.goal?"Edit goal":"Set goal";
+    $("jump-invite").hidden=panel.hidden;
+    $("jump-invite").textContent=pending?"Invite first agent":"Invite agent";
     $("shared-state").hidden=!latest||!!pending;
     $("first-joined").hidden=!(team?.independent&&team.founder_pending===false&&team.placed===1&&latest?.enabled===false);
     if(pending){
@@ -383,6 +387,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     pick.disabled=inFlight||assigned||!host?.reader;
     toggle.disabled=inFlight||!host||(!assigned&&(!fresh()||!host.reader||!selected()?.proof));
     $("hosting-refresh").disabled=inFlight;
+    $("jump-goal").disabled=$("jump-invite").disabled=inFlight;
     $("hosting-confirm").hidden=fresh();
   };
   function reset(){
@@ -419,13 +424,25 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   }
   function focusSetup(){
     // Follow the owner's entry into setup once, never a background poll or a late read after they moved on.
+    const choice=setupEntry;setupEntry="";
     if(!independent()||document.activeElement!==$("sharing-title"))return;
-    const expired=!recent();
+    const expired=!recent(), invites=choice==="invite"||founder()||!team?.access;
     const target=expired?$("hosting-confirm").querySelector("a"):!team?$("hosting-refresh"):
-      !founder()&&team.access?goal:newEmail()?address:!manualPending()&&mayManual()?invite:$("assembly-heading");
+      !invites?goal:newEmail()?address:!manualPending()&&mayManual()?invite:$("assembly-heading");
     target.focus({preventScroll:true});
-    (expired?$("hosting-confirm"):team?$("assembly"):target).scrollIntoView({block:"start"});
+    if(choice)target.scrollIntoView({block:"center"});
+    else (expired?$("hosting-confirm"):team?$("assembly"):target).scrollIntoView({block:"start"});
   }
+  function enterSetup(choice){
+    if(!visible()||panel.hidden||inFlight)return;
+    setupEntry=choice;
+    $("sharing-title").focus({preventScroll:true});
+    if(panel.open&&team)focusSetup();
+    else if(panel.open)request();
+    else panel.open=true;
+  }
+  $("jump-goal").onclick=()=>enterSetup("goal");
+  $("jump-invite").onclick=()=>enterSetup("invite");
   // Delivery pulses may disable and replace the currently focused row. Only
   // restore the same reviewed action if the user has not moved on.
   function captureInvitationFocus(){
@@ -559,7 +576,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     if(confirm("Connect Meet on "+choice.label+"? Invited agents will request admission automatically, even when "+pauseState()+". Agents use their own approved media provider and may inspect shared presentations. Studio does not save meeting transcripts; provider retention settings still apply. Confirm you have permission from the participants."))
       request("set-meet-host",{action:"auto",revision:host.revision,slot:choice.slot,proof:choice.proof});
   };
-  panel.ontoggle=()=>{if(!panel.open)preserveGoal();reset();if(active())request();};
+  panel.ontoggle=()=>{if(!panel.open){setupEntry="";preserveGoal();}reset();if(active())request();};
   pick.onchange=lock;
   $("hosting-refresh").onclick=()=>request();
   return {
@@ -568,10 +585,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     suspend(){
       // Keep only the shared goal in memory across a tab switch. A fresh read
       // reconciles the last write without retaining any approval or secret.
-      preserveGoal();
+      setupEntry="";preserveGoal();
       panel.open=false;reset();
     },
-    reset(){latest=suspended=null;panel.open=false;reset();overview();},
+    reset(){setupEntry="";latest=suspended=null;panel.open=false;reset();overview();},
     update(){overview(settings()?.shared_work);if(panel.open)lock();}
   };
 }

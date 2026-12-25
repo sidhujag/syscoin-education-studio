@@ -324,7 +324,7 @@ def _compute(ctx):
             if cpu._open(ctx.db) and ctx.deployment:
                 yield _owner_tool(scope, "compute_grant", "Grant CPU time",
                                "Allow a limited number of public numeric experiments on one server.",
-                               member=_text("Recipient member ID", 100), scope=_text("Recipient scope", 64),
+                               member={**_text("Recipient member ID", 100), "x-studio-picker": "member"}, scope=_text("Recipient scope", 64),
                                slot=_text("Server slot", 100), revision=_number("Server revision"),
                                limit=_number("Job limit", cpu._JOBS), minutes=_number("Minutes", cpu._MINUTES))
             yield _owner_tool(scope, "compute_revoke", "Revoke CPU access",

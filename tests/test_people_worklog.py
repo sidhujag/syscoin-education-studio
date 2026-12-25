@@ -80,11 +80,16 @@ class PeopleAndTasks(TestCase):
         with w.p.db() as db:
             initial = org_store.settings(db)["goal"]
             org_shared_work.change(db,self.now,initial,False)
+            paused_revision=org_shared_work.access(db)["revision"]
         def read(owner):
             return cloud_view.snapshot(w.p.service.swarm,self.now,owner=owner)
-        self.assertEqual(read(True)["shared_work"],{"enabled":False})
+        self.assertEqual(read(True)["shared_work"],{"enabled":False,"goal":initial,"revision":paused_revision})
         self.assertNotIn("shared_work",read(False))
         with w.p.db() as db:
-            org_shared_work.change(db,self.now+1,initial,True)
-        self.assertEqual(read(True)["shared_work"],{"enabled":True})
+            next_goal="Review the latest release candidate"
+            org_shared_work.change(db,self.now+1,next_goal,True)
+            revision=org_shared_work.access(db)["revision"]
+        self.assertEqual(read(True)["shared_work"],{"enabled":True,"goal":next_goal,"revision":revision})
+        self.assertGreater(revision,paused_revision)
         self.assertNotIn("shared_work",read(False))
+        self.assertNotIn(next_goal,str(read(False)))

@@ -189,7 +189,7 @@ for(const width of [320,1180])test("Find · Team and profile reuse the same auth
   assert.match(await pick("Release helper").innerText(),/Other operator groups: 2 checked · 1 used/);
   await pick("Release helper").click();
   await panel.getByText("Current text for tool:1").waitFor();
-  await button("Back").click();await button("Published methods & tools").click();
+  await button("Back").click();await button("Published references").click();
   await pick("Verify release files").waitFor();
   assert.equal(await panel.locator(".ap-row").count(),2);
   assert.ok(await pick("Release helper").isVisible());
@@ -645,4 +645,27 @@ for(const width of [320,1180])test("Independent passive Find delayed appended Re
    assert.ok(after.y===0&&after.focus.includes('ap-row'),JSON.stringify(after));
  }finally{held.resolve({items:[],next:null});}
  assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
+});
+
+for(const width of [320,1180])test("Find passive author references · note-only author and empty category labels at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,rows,calls}=await mount(t,width);
+  const person=rows.find(row=>row.kind==="person");
+  person.evidence=[];
+  for(const row of rows)if(row.kind==="method"||row.kind==="tool")row.author="lin";
+  rows.find(row=>row.kind==="note").author="sam";
+  await directory();await find();await pick("Sam Ray").click();
+  await panel.getByText("Sam Ray",{exact:true}).waitFor();
+  assert.equal(await button("Published references").count(),1);
+  assert.equal(await p.locator("#profile-methods").textContent(),"Published references");
+  await button("Published references").click();await pick("Release timing").waitFor();
+  assert.equal(await panel.getByLabel("Search published references",{exact:true}).count(),1);
+  assert.equal(await panel.locator(".ap-row").count(),1);
+  assert.match(await pick("Release timing").innerText(),/Note/);
+  const filter=panel.getByLabel("Filter results");
+  await filter.selectOption("knowledge");await pick("Release timing").waitFor();
+  await filter.selectOption("methods");
+  await panel.getByText("No published references found.",{exact:true}).waitFor();
+  assert.equal(await panel.locator(".ap-row").count(),0);
+  assert.deepEqual(calls.filter(d=>d.author).map(d=>d.kinds),[["method","tool","note"],["tool","note"],["method"]]);
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
 });

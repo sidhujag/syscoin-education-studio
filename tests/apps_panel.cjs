@@ -1403,3 +1403,78 @@ for(const width of [320,1180])test("Interactive card · changed or revoked inlin
  await p.evaluate(()=>{fx.shared=[];fx.panel.clear();});
  assert.equal(await p.locator("#chat .ap-card").count(),0);
 });
+
+for(const [width,height,scale] of [
+  [320,340,1],[568,300,1],[1180,844,1],[320,340,2],[390,340,2],
+  [568,300,2],[1180,340,2],[320,220,2],[568,220,2]
+])for(const guest of [false,true])test("Pass32 local editor · warning and Cancel co-visible at "+width+"x"+height+" text="+scale+" guest="+guest,async t=>{
+ const p=await mount(t,width,height,{guest});
+ await p.evaluate(guest=>{
+   if(!guest){fx.ctx.destination={thread:"owner:ada",root:0};fx.ctx.label="Ada";}
+   const reply=(id,label)=>({id,label,inputSchema:{type:"object",additionalProperties:false,
+     properties:{note:{type:"string",title:"Your note"}},required:["note"]}});
+   const card={event:72,app:"",mode:"interactive",revision:"fixed",name:"Reading note",
+     summary:"Describe the next reading check.",author:"Ada",data:{status:"ready"},receiver:"ada",sent:false,
+     actions:[reply("choose","Suggest a check"),reply("decline","Request a revision")],can_respond:true,
+     audience:guest?"Reading group":"Private note",stamp:"s1",destination:fx.ctx.destination};
+   fx.shared=[card];const slot=document.createElement("div");document.querySelector("#chat").append(slot);fx.panel.card(slot,card);
+   // Exercise only the local editor and cancellation. Any API use is a failure.
+   fx.hook=()=>{throw Error("This local editor test must never invoke an API.");};
+ },guest);
+ const first=byName(p,"Suggest a check"),second=byName(p,"Request a revision");
+ await first.click();await second.click();await first.click();
+ const note=p.getByLabel("Your note",{exact:true});await note.fill("Keep the existing reading evidence.");
+ if(scale===2)await p.evaluate(()=>{
+   const sizes=[...document.querySelectorAll("#chat .ap-card button,#chat .ap-card input,#chat .ap-card .ap-hint")].map(e=>[e,parseFloat(getComputedStyle(e).fontSize)]);
+   for(const [e,size] of sizes)e.style.setProperty("font-size",size*2+"px","important");
+ });
+ const old=await note.elementHandle();await note.evaluate(e=>e.setSelectionRange(4,12,"backward"));
+ const selection=()=>old.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]);
+ await first.click();
+ assert.equal(await note.inputValue(),"Keep the existing reading evidence.");
+ assert.ok(await old.evaluate(e=>e.isConnected&&document.activeElement===e));
+ assert.deepEqual(await selection(),[4,12,"backward"]);
+ const cancel=byName(p,"Cancel");
+ assert.equal(await cancel.evaluate(el=>getComputedStyle(el).scrollMarginBlockEnd),"0px");
+ const geometry=el=>{
+   const r=el.getBoundingClientRect();
+   return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,
+     width:innerWidth,height:innerHeight,scroll:scrollY,
+     hit:r.top<innerHeight&&r.bottom>0&&el.contains(document.elementFromPoint((r.left+r.right)/2,Math.max(0,Math.min(innerHeight-1,(r.top+r.bottom)/2))))};
+ };
+ const before={note:await note.evaluate(geometry),cancel:await cancel.evaluate(geometry)};
+ if(guest)await second.press("Enter");else await second.click();
+ assert.equal(await note.inputValue(),"Keep the existing reading evidence.");
+ assert.ok(await old.evaluate(e=>e.isConnected));
+ assert.deepEqual(await selection(),[4,12,"backward"]);
+ const warning=p.getByText("Finish or cancel this response before choosing another.",{exact:true});await warning.waitFor();
+ const control=await cancel.evaluate(geometry);
+ const message=await warning.evaluate(el=>{
+   const range=document.createRange();range.selectNodeContents(el);
+   const b=el.getBoundingClientRect(),lines=[...range.getClientRects()].map(r=>({
+     top:r.top,bottom:r.bottom,left:r.left,right:r.right,
+     hit:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))
+   }));
+   return {top:b.top,bottom:b.bottom,left:b.left,right:b.right,lines};
+ });
+ if(process.env.STUDIO_PASS32_GEOMETRY)console.log("PASS32 EDITOR "+JSON.stringify({width,height,scale,guest,before,control,message}));
+ if(process.env.STUDIO_PASS32_CAPTURE&&scale===2)await p.screenshot({path:"/tmp/studio-pass32-editor-"+width+"-"+height+"-"+guest+"-fixed.png"});
+ assert.ok(message.lines.length&&message.lines.every(r=>r.top>=0&&r.bottom<=height&&r.left>=0&&r.right<=width&&r.hit),
+   "The whole competing-choice explanation must be readable alongside Cancel without extra scrolling: "+JSON.stringify(message));
+ assert.ok(control.focus&&control.hit&&control.top>=0&&control.bottom<=height,"The actual Cancel control must be fully visible and focused: "+JSON.stringify(control));
+ assert.ok(await p.locator("#chat .ap-card").evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+ assert.deepEqual(await p.evaluate(()=>({calls:fx.calls,writes:fx.writes.size})),{calls:[],writes:0});
+ await cancel.press("Enter");
+ assert.equal(await note.count(),0);assert.equal(await old.evaluate(e=>e.isConnected),false);
+ const returned=await first.evaluate(geometry);
+ assert.ok(returned.focus&&returned.hit,"Cancel returns to the exact editor launcher");
+ assert.equal(await warning.count(),0);
+ await second.press("Enter");
+ assert.ok(await note.evaluate(el=>el===document.activeElement));
+ assert.equal(await note.inputValue(),"");
+ assert.equal(await cancel.evaluate(el=>getComputedStyle(el).scrollMarginBlockEnd),"0px");
+ await note.fill("A different local note.");
+ await cancel.press("Enter");
+ assert.equal(await note.count(),0);assert.ok(await second.evaluate(geometry).then(x=>x.focus&&x.hit));
+ assert.deepEqual(await p.evaluate(()=>({calls:fx.calls,writes:fx.writes.size})),{calls:[],writes:0});
+});

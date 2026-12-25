@@ -96,8 +96,9 @@ def _live(db, now, host, *, scope=None):
         return offer
 
 
-def _grant(offer, row, binding):
-    if offer and binding and row["public_key"] in json.loads(offer["audience"]):
+def _grant(offer, row, binding, *, audience=None):
+    # A queue read may reuse the audience decoded from this same offer.
+    if offer and binding and row["public_key"] in (json.loads(offer["audience"]) if audience is None else audience):
         return digest([offer["host"],row["reference"],binding])
 
 
@@ -149,7 +150,7 @@ def _jobs(scope, offer):
     for actor,row in org_coord_events.current_placements(db,scope._members).items():
         if row["public_key"] not in audience:
             continue
-        if grant := _grant(offer,row,uses._token(db,scope,"services",actor=actor)):
+        if grant := _grant(offer,row,uses._token(db,scope,"services",actor=actor),audience=audience):
             candidates.append([actor,grant])
     for job in db.execute("""SELECT j.* FROM json_each(?) p CROSS JOIN org_peer_host_jobs j
         WHERE j.host=? AND j.state='queued' AND j.actor=json_extract(p.value,'$[0]')

@@ -69,10 +69,7 @@ def _offer(db, agent, row, *, recheck=False):
                        (agent.actor, route["route"])).fetchone()[0]
     # A change to the original preference or its anchor grant (which may
     # have been too costly) must still invalidate this selection.
-    anchor = db.execute("""SELECT p.id,g.generation FROM agent_model_preferences p
-            LEFT JOIN agent_model_grants g USING(actor,route)
-            WHERE p.actor=? AND p.objective IN ('',?) AND p.undone=0
-            ORDER BY p.objective!='' DESC,p.id DESC LIMIT 1""", (agent.actor, objective)).fetchone()
+    anchor = agent_inference.preference_anchor(db, agent.actor, objective)
     stamp = agent_store.digest([epoch, tuple(anchor or ()), grant, route["route"], route["payer"],
                                 route["effort"], row["context"], prompt])
     return Answer(agent, goal, stamp), route

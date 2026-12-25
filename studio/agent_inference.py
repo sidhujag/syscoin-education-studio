@@ -23,6 +23,8 @@ _MODEL_TIME = "max(started,coalesce(ended,started))"
 _MODEL_UNKNOWN = "(CASE WHEN state='unknown' THEN 1 ELSE 0 END)"
 _WINDOW_INDEX = f"""CREATE INDEX IF NOT EXISTS agent_model_window
     ON agent_model_runs(payer,{_MODEL_UNKNOWN},{_MODEL_TIME})"""
+_PREFERENCE_INDEX = """CREATE INDEX IF NOT EXISTS agent_model_preference_current
+    ON agent_model_preferences(actor,objective) WHERE undone=0"""
 
 
 _SCHEMA = (
@@ -33,6 +35,7 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS agent_model_preferences(
        id INTEGER PRIMARY KEY,actor TEXT,objective TEXT,route TEXT,effort TEXT,
        policy TEXT,at INTEGER,undone INTEGER DEFAULT 0)""",
+    _PREFERENCE_INDEX,
     """CREATE TABLE IF NOT EXISTS agent_model_runs(
        actor TEXT,request_id TEXT,digest TEXT,objective TEXT,kind TEXT,payer TEXT,route TEXT,
        effort TEXT,scope TEXT,tools TEXT,delegate INTEGER,factors TEXT,usage_ref TEXT UNIQUE,
@@ -226,11 +229,13 @@ def prefer(db, actor, *, route, now, objective="", effort="", policy="fixed"):
     target = next((c for c in discover(db, actor) if c["route"] == route), None)
     if not target or effort and effort not in target["efforts"]:
         raise ValueError("Choose a granted route and effort.")
+    db.execute(_PREFERENCE_INDEX)
     return db.execute("""INSERT INTO agent_model_preferences(actor,objective,route,effort,policy,at)
                        VALUES(?,?,?,?,?,?)""", (actor, objective, route, effort, policy, now)).lastrowid
 
 
 def undo(db, actor, *, now, objective=""):
+    db.execute(_PREFERENCE_INDEX)
     return bool(db.execute("""UPDATE agent_model_preferences SET undone=?
              WHERE id=(SELECT max(id) FROM agent_model_preferences WHERE actor=? AND objective=? AND undone=0)""",
              (max(now, 1), actor, objective)).rowcount)
@@ -430,10 +435,27 @@ def _allowance(option, window, inputs, outputs):
                     and (budget is None or used + reserve <= budget))
 
 
+def _preference_row(db, actor, objective, projection, join=""):
+    # Only the requested objective and the empty default can match. Their
+    # natural descending order gives the objective precedence, then newest
+    # rowid, directly from the current preference index.
+    return db.execute(f"""SELECT {projection} FROM agent_model_preferences p {join}
+              WHERE p.actor=? AND p.objective IN ('',?) AND p.undone=0
+              ORDER BY p.objective DESC,p.id DESC LIMIT 1""", (actor, objective)).fetchone()
+
+
 def preference(db, actor, objective):
-    return db.execute("""SELECT route,effort,policy FROM agent_model_preferences
-              WHERE actor=? AND objective IN ('',?) AND undone=0
-              ORDER BY objective!='' DESC,id DESC LIMIT 1""", (_id(actor), objective)).fetchone()
+    return _preference_row(db, _id(actor), objective, "p.route,p.effort,p.policy")
+
+
+def preference_id(db, actor, objective):
+    row = _preference_row(db, actor, objective, "p.id")
+    return row[0] if row else 0
+
+
+def preference_anchor(db, actor, objective):
+    return _preference_row(db, actor, objective, "p.id,g.generation",
+                           "LEFT JOIN agent_model_grants g USING(actor,route)")
 
 
 def choose(db, actor, *, objective="", route="", effort="", context="minimal",

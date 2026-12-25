@@ -17,7 +17,7 @@ _CREDENTIAL = re.compile(
     r"""["']?\s*[:=]\s*\S""", re.I)
 
 
-def _local_goals(db):
+def _local_goals(db, *, exact=False):
     # Only project eligible goal text out of SQLite. An ordinary operator retry
     # can have an operation ID. Mail before the reservation marker used mail:.
     exclusions = {
@@ -30,7 +30,10 @@ def _local_goals(db):
     for name, sql in exclusions.items():
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
             sources.append(sql)
-    return " EXCEPT ".join(sources)
+    local = " EXCEPT ".join(sources)
+    # Correlate single-goal reads to the outer g.id so indexed operands
+    # seek that exact ID rather than materializing the full personal ledger.
+    return f"SELECT goal FROM ({local}) WHERE goal=g.id" if exact else local
 
 
 def _iteration(db, goal):
@@ -41,7 +44,7 @@ def _iteration(db, goal):
         return
     row = db.execute(f"""SELECT g.*,p.actor,p.identity FROM goals g CROSS JOIN person p
         WHERE g.id=? AND g.context='private' AND g.memories='[]'
-        AND g.id IN ({_local_goals(db)})""", (goal,)).fetchone()
+        AND g.id IN ({_local_goals(db, exact=True)})""", (goal,)).fetchone()
     if not row:
         return
     config = json.loads(saved["config"])
@@ -252,7 +255,8 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
     # conversation context, never reopened as an offline fact.
     if include_reflections and agent_memory._present(db):
         views=agent_memory._perspectives(db,"personal")
-        memo={} if memo is None else memo
+        # Each independent ranked source has its own bounded lineage.
+        # Preserve an explicit memo only for an exact nested source lookup.
         ids=[] if only is None else sorted(key.removeprefix("reflection:") for key in only if key.startswith("reflection:"))
         where="" if only is None else " AND id IN (SELECT value FROM json_each(?))"
         for row in db.execute("SELECT rowid,* FROM agent_insights WHERE scope='personal'"+where,
@@ -431,8 +435,8 @@ def capture_page(db,agent,selector):
     return found,pin
 
 
-def restore_page(db,agent,selector,pin):
-    """Read exactly the selected IDs, not the current top page of a changing query."""
+def restore_page(db,agent,selector,pin,*,legacy_offer=False):
+    """Read the exact selected IDs. A legacy excerpt requires the caller's whole-offer proof."""
     selection(selector)
     if (not isinstance(pin,dict) or set(pin) not in ({"binding","rows","truncated","cursor"},
                                                         {"binding","rows","truncated","cursor","view"})
@@ -461,9 +465,9 @@ def restore_page(db,agent,selector,pin):
                 raise ValueError("A selected local memory changed.")
             record=_record(key,source,at,parts,meta)
             if parts!=fields:
-                if "view" not in pin and selector["query"]:
-                    # An old query-dependent excerpt cannot be proven
-                    # without the original projection digest.
+                if "view" not in pin and selector["query"] and not legacy_offer:
+                    # Direct history and mail recovery cannot prove an old
+                    # query-dependent projection without its saved digest.
                     raise ValueError("Reopen the selected local excerpt.")
                 record["excerpt"]=True
             by_id[key]=record

@@ -702,8 +702,16 @@ class Iterative(agent_local.Personal):
                         # the input to this already-reserved decision. Older
                         # offers keep their original source digest fence.
                         memory_page_pin=json.loads(saved["offer"]).get("history_page")
-                        memory_page=(agent_recall.restore_page(db,self.agent,lookup,memory_page_pin)
-                                     if memory_page_pin is not None else agent_recall.model_page(db,self.agent,lookup))
+                        if memory_page_pin is not None:
+                            receipt=(ai.receipt(db,self.agent.actor,step.key) if
+                                     isinstance(memory_page_pin,dict) and "view" not in memory_page_pin else None)
+                            # Only a completed receipt may try a legacy excerpt.
+                            # The persisted whole-offer digest below must still
+                            # match this exact projection before using it.
+                            memory_page=agent_recall.restore_page(db,self.agent,lookup,memory_page_pin,
+                                legacy_offer=bool(receipt and receipt["state"]=="completed"))
+                        else:
+                            memory_page=agent_recall.model_page(db,self.agent,lookup)
                     else:
                         memory_page,memory_page_pin=agent_recall.capture_page(db,self.agent,lookup)
                 except ValueError:
@@ -1143,6 +1151,12 @@ class Iterative(agent_local.Personal):
             prior=studio_turn.load(db,self.goal,step.key)
         try:
             return studio_turn.execute(self.agent,self.goal,step.key,plan,config,route,current=current)
+        except studio_turn.Waiting:
+            with self.agent.store() as db:
+                if not current(db):
+                    raise _Wait("held","Check the original service capability and inputs.") from None
+            raise _Wait("ready","Await the original signed service receipt; no new invocation.",
+                        retry_at=agent_local.now()+30) from None
         except (ValueError,OSError,KeyError,TypeError) as error:
             delay=0
             with self.agent.store(write=True) as db:

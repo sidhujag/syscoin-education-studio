@@ -4,7 +4,7 @@ import sqlite3
 import time
 from uuid import uuid4
 
-from . import agent_discovery, agent_inference, agent_models, agent_tools, client_expenses, source_ref
+from . import agent_discovery, agent_inference, agent_models, agent_tools, agent_wasm, client_expenses, source_ref
 from .client_connector import WorkspaceOffline
 from .agent_core import Step, Turn
 from .agent_store import database, digest, encode, local_only, next_goal, text, task_title
@@ -417,7 +417,10 @@ class Personal:
             if not connection:
                 try:
                     record = agent_tools.execute(db, self.agent.actor, tool["id"], tool["version"], value,
-                                                 objective=self.objective, request_id=step.key, now=now())
+                                                 objective=self.objective, request_id=step.key, now=now(),
+                                                 defer_unavailable=True)
+                except agent_wasm.RunnerUnavailable as exc:
+                    raise _Wait("held", str(exc)) from None
                 except ValueError:
                     raise _Wait("help", "Choose an active tool compatible with the input type and size.") from None
         if connection:

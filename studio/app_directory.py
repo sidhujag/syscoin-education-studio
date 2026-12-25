@@ -126,6 +126,8 @@ def dispatch(db, now, hub, actor, data, session):
     require(data["preview"] == preview and current and current.managed
             and current.coordinator == item.coordinator and current.profile["revision"] == policy,
             "Review the current installation and its audience again.")
+    if actor == "owner":
+        session.requires_fresh = True
     db.execute("""CREATE TABLE IF NOT EXISTS org_app_installations(
         id INTEGER PRIMARY KEY, app TEXT NOT NULL, policy TEXT NOT NULL, installed INTEGER NOT NULL,
         epoch TEXT NOT NULL, curator TEXT NOT NULL, request TEXT NOT NULL, checksum TEXT NOT NULL,

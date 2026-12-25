@@ -332,7 +332,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
     posted = "0"
     if _installed(db, "org_arrival_mail"):
-        posted = "e.id IN (SELECT event FROM org_arrival_mail WHERE operation LIKE 'post:%')"
+        posted = ("EXISTS(SELECT 1 FROM org_arrival_mail m WHERE m.event=e.id AND m.operation LIKE 'post:%')"
+                  if db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='org_arrival_mail_event'").fetchone()
+                  else "e.id IN (SELECT event FROM org_arrival_mail WHERE operation LIKE 'post:%')")
     requested = "0"
     if org_replies._installed(db):
         extra += """ AND NOT EXISTS(SELECT 1 FROM org_chat_routes r
@@ -898,6 +900,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             if not body:
                 raise ValueError("An amendment needs a replacement message.")
             org_chat_sources.add(db,now,actor,sent,data["supersedes"])
+        db.execute("CREATE INDEX IF NOT EXISTS org_arrival_mail_event ON org_arrival_mail(event)")
         db.execute("INSERT INTO org_arrival_mail VALUES(?,?,?,?)", (applicant["id"], key, checksum, sent))
     result={"state":"delivered" if body else "read","event":sent}
     if event and body and communication and not busy and not applicant["sponsor"]:

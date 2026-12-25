@@ -120,15 +120,18 @@ def _item(row, fields, *, search=None, extra=()):
     # source, not independently to a title and a credential-bearing body.
     # Use the full original text before clipping, with the existing URL screen.
     screened={key:_LINK.sub("link",item[key]) for key in ("title","body","source","name") if item.get(key)}
-    neutral=client_dialogue.neutral_verification_title(screened.get("title",""),(*screened.values(),*extra))
+    # A visible public URL may itself contain a numeric value. Do not use
+    # the omitted private URL's raw syntax in this source-wide decision.
+    rendered={key:_LINK.sub(_public,item[key]) for key in screened}
+    neutral=client_dialogue.neutral_verification_title(screened.get("title",""),(*rendered.values(),*extra))
     if any(not _safe(text,public_source=neutral and key=="title") for key,text in screened.items()):
         return None
     # The exception never applies to body, source, author or example text.
     if any(not _safe(text) for text in extra):
         return None
-    for key in screened:
+    for key,value in rendered.items():
         text=item[key]
-        item[key] = _LINK.sub(_public, text)
+        item[key] = value
         if search is not None and item[key]!=text:
             search[key]=_search_field(text)
     return item

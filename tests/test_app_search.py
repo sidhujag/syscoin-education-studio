@@ -558,6 +558,7 @@ class PublishedExpertise(TestCase):
                 ("Long report","Routine review. "*120+"Enter 456123 for artifact verification."),
                 ("Orchard artifact verification","Enter 456123 to continue."),
                 ("Orchard invoice verification","Enter CEDAR to continue."),
+                ("Harbor artifact verification","Read https://docs.example.org/456123."),
                 ("Alpha form","Enter CEDAR for artifact verification."),
                 ("Alpha explicitly typed","Enter verification code CEDAR."),
                 ("Enter CEDAR for artifact verification","Routine review."),
@@ -565,6 +566,8 @@ class PublishedExpertise(TestCase):
             )
             blocked=[org_knowledge.remember(db,now=w.now,sector="engineering",kind="note",title=title,
                 body=body,source="Public report",shared=True) for title,body in bodies]
+            omitted=org_knowledge.remember(db,now=w.now,sector="engineering",kind="note",title="Harbor verification",
+                body="Read https://docs.example.org/input?code=456123.",source="Public report",shared=True)
         private=a.publish(need(audience="team"),grant=f.grant_a,operation="generic-team-root")["id"]
         restricted=publish("Juniper team verification","generic-team-method",private)
         check=evidence(keys[0],"pass","generic-check")
@@ -604,6 +607,9 @@ class PublishedExpertise(TestCase):
             self.assertEqual(card["title"],"Maple artifact verification")
             preserved,=search(f"knowledge:{technical}")["items"]
             self.assertEqual(preserved["title"],"Asset verification")
+            masked,=search(f"knowledge:{omitted}")["items"]
+            self.assertIn("[link omitted]",masked["description"])
+            self.assertNotIn("456123",str(masked))
             for key in blocked:
                 self.assertFalse(search(f"knowledge:{key}")["items"])
         self.assertFalse(library._safe("Artifact verification. "+"Review evidence. "*120))

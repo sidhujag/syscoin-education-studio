@@ -155,6 +155,36 @@ class Standing(TestCase):
         unchanged, work=profile()
         self.assertEqual(unchanged,original)
         self.assertLessEqual(work,baseline+80)
+        # An older restored snapshot may not have the optional active-role
+        # index. Reads must keep the same authorization without upgrading it.
+        if not postgres:
+            import sqlite3
+            from contextlib import closing
+            from hashlib import sha256
+            from tempfile import TemporaryDirectory
+            from pathlib import Path
+            with w.db() as db:
+                image=db.serialize()
+            with TemporaryDirectory() as root:
+                path=Path(root)/"restored.db"
+                with closing(sqlite3.connect(":memory:")) as copy:
+                    copy.deserialize(image)
+                    copy.execute("DROP INDEX org_active_role")
+                    path.write_bytes(copy.serialize())
+                before=sha256(path.read_bytes()).digest()
+                with closing(sqlite3.connect(path.as_uri()+"?mode=ro&immutable=1",uri=True)) as restored:
+                    restored.row_factory=sqlite3.Row
+                    restored.execute("PRAGMA query_only=ON")
+                    self.assertEqual(project(restored),original)
+                    self.assertFalse(restored.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+                self.assertEqual(sha256(path.read_bytes()).digest(),before)
+        with w.db(write=True) as db:
+            db.execute("DROP INDEX org_active_role")
+        self.assertEqual(profile()[0],original)
+        with w.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+        with w.db(write=True) as db:
+            db.execute("CREATE INDEX org_active_role ON org_members(sector,rank) WHERE active=1")
         # A move retires the validator's prior signed receipt without changing
         # attribution or deleting the original public contribution/history.
         c.move_reader("marketing")

@@ -67,6 +67,13 @@ def bootstrap(db, now):
 
 
 
+def active_source(db, alias=""):
+    """Use the active partial index when installed, including read-only snapshots."""
+    hint = (" INDEXED BY org_active_role" if db.execute(
+        "SELECT 1 FROM pragma_index_list('org_members') WHERE name='org_active_role'").fetchone() else "")
+    return "org_members"+(" "+alias if alias else "")+hint
+
+
 def coordinator(db):
     """Resolve the current coordinator by role; historical actors keep their IDs."""
     roots = db.execute("SELECT id FROM org_members WHERE active=1 AND rank='coordinator'").fetchall()

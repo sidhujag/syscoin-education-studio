@@ -1927,7 +1927,10 @@ function watchReply(member,id,responders){
 }
 
 async function refresh(verified,overview=false,signal){
-  if(retired||document.hidden)return;
+  // Startup owns the first session check and its explicit recovery button.
+  // Passive visibility or navigation events cannot refresh an uninitialized
+  // workspace (or replace the startup failure notice with a polling error).
+  if(retired||document.hidden||!session||!currentUser)return;
   let pending=true;
   const seq=++refreshNumber, v=version, member=selected;
   // An overview hint must not postpone the periodic session and Meet checks.

@@ -15299,3 +15299,21 @@ for(const width of [320,1180])test("Workspace statistics · unchanged overview k
   assert.equal(await working.getAttribute("title"),current);assert.equal(await working.getAttribute("aria-label"),current);
   assert.equal(await working.textContent(),"1");assert.deepEqual(posts,[]);
 });
+
+for(const [width,height] of [[320,240],[568,300],[1180,846]])test("Workspace startup · failed session retains explicit retry across hide and show at "+width+"x"+height,async t=>{
+ const {p,handlers,user,reads,posts}=await portal(t,{role:"viewer",width});await p.setViewportSize({width,height});
+ let attempts=0;handlers.session=()=>++attempts===1?{status:503,error:"Temporarily unavailable"}:user;
+ await p.goto(origin+"/",{waitUntil:"domcontentloaded"});const alert=p.locator("#alert"),retry=alert.getByRole("button",{name:"Retry now",exact:true});
+ await retry.waitFor();await retry.focus();const original=await retry.elementHandle();
+ assert.deepEqual(reads,["session"]);
+ await p.evaluate(()=>{
+   let hidden=true;Object.defineProperty(document,"hidden",{get:()=>hidden,configurable:true});
+   document.dispatchEvent(new Event("visibilitychange"));hidden=false;document.dispatchEvent(new Event("visibilitychange"));
+ });
+ await p.clock.fastForward(16000);
+ assert.deepEqual(reads,["session"],"passive read ran before initial session was established");
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+ assert.match(await alert.innerText(),/Studio is unavailable/);assert.ok(await p.isHidden("#workspace"));
+ await p.keyboard.press("Enter");await p.waitForSelector("#workspace:visible");
+ assert.deepEqual(reads,["session","session","snapshot"]);assert.ok(await alert.isHidden());assert.deepEqual(posts,[]);
+});

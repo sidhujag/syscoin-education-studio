@@ -8167,7 +8167,7 @@ for(const width of [320,1180])test("Earlier research disclosure · disappearance
  handlers.briefing=()=>({items:[],threads:[],retired:[],research});
  await open("/#activity");
  const panel=p.locator("#research-scopes"),summary=panel.locator("summary");await summary.waitFor();
- await summary.press("Enter");const outside=p.locator("#workspace-work");await outside.focus();
+ await summary.press("Enter");const outside=p.locator("#work-back");await outside.focus();assert.ok(await outside.evaluate(e=>document.activeElement===e));
  research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
  assert.ok(await outside.evaluate(e=>document.activeElement===e));assert.deepEqual(posts,[]);
 });

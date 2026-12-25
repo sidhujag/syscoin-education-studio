@@ -580,7 +580,10 @@ def _contribution_board(scope,key):
 
 def _live_receipt(scope, prior):
     """Keep the original acknowledgement but return only its current lease."""
-    if prior and "lease" in prior and (not scope or Board(scope,opportunities=[prior["id"]]).claims.get(prior["id"])!=prior["lease"]):
+    # Claims are established by the board's current seat and reservation
+    # projection. Replaying task progress cannot change this exact lease.
+    if prior and "lease" in prior and (not scope or Board(scope,opportunities=[prior["id"]],
+            defer_tasks=True).claims.get(prior["id"])!=prior["lease"]):
         prior.pop("lease")
     return prior
 

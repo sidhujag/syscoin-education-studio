@@ -188,6 +188,12 @@ def _https(host,path,guard,body,headers,allowed):
     with closing(HTTPSConnection(instance(host),timeout=10)) as client:
         client.set_debuglevel(0)
         guard()
+        # DNS and TLS setup may block after the first consent check. Check
+        # again on the established connection, immediately before any request
+        # bytes (including credentials) leave, and forbid implicit reconnect.
+        client.connect()
+        client.auto_open = False
+        guard()
         client.request("GET" if body is None else "POST",path,headers=headers,body=body)
         with client.getresponse() as response:
             if response.status not in allowed:

@@ -5834,7 +5834,7 @@ for(const width of [320,1180])test("Peer work keyboard · attention snapshot rep
 });
 for(const width of [320,1180])test("Peer work keyboard · delayed read respects deliberately moved focus at "+width,async t=>{
  const {p,refresh,handlers,data,panel,posts}=await ordinaryPeerFixture(t,width),pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.peers=()=>{started.resolve();return pending.promise;};
- await refresh.focus();await p.keyboard.press("Enter");await started.promise;const outside=p.locator("#workspace-work");await outside.focus();pending.resolve(data);await panel.getByText("Try a smaller sample",{exact:true}).waitFor();
+ await refresh.focus();await p.keyboard.press("Enter");await started.promise;const outside=p.locator("#work-back");await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));pending.resolve(data);await panel.getByText("Try a smaller sample",{exact:true}).waitFor();
  assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
 });
 for(const width of [320,1180])test("Peer work keyboard · empty counts and disabled paging retain clean read-only status at "+width,async t=>{
@@ -5858,7 +5858,7 @@ for(const width of [320,1180])for(const mode of ["goal changed","unavailable"])t
 for(const width of [320,1180])test("Peer work keyboard · deliberate move back to loading status is newer focus at "+width,async t=>{
  const {p,refresh,handlers,data,panel,posts}=await ordinaryPeerFixture(t,width),pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.peers=()=>{started.resolve();return pending.promise;};
  await refresh.focus();await p.keyboard.press("Enter");await started.promise;const status=p.locator("#peer-status");assert.ok(await status.evaluate(el=>el===document.activeElement));
- await p.locator("#workspace-work").focus();await status.focus();pending.resolve(data);await panel.getByText("Try a smaller sample",{exact:true}).waitFor();
+ const outside=p.locator("#work-back");await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));await status.focus();assert.ok(await status.evaluate(el=>el===document.activeElement));pending.resolve(data);await panel.getByText("Try a smaller sample",{exact:true}).waitFor();
  assert.ok(await status.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
 });
 for(const width of [320,1180])test("Peer work keyboard · retained paging control and vanished attention toggle have safe targets at "+width,async t=>{

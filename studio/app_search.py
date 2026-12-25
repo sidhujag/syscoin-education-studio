@@ -150,7 +150,7 @@ def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adop
     key = library.citation(query)
     if ctx.owner:
         scope = owner._scope(db, now)
-        entries = (owner._contributions(scope, "", "", None, author=author) if scope else ()) if board_only else owner._entries(db, now, scope, "", key)
+        entries = (owner._contributions(scope, "", "", None, author=author, categories=kinds) if scope else ()) if board_only else owner._entries(db, now, scope, "", key, categories=kinds)
         for row in entries:
             if not key or row["key"] == key:
                 card = _card(row["key"], row["title"], row["summary"], row["source"], row["byline"], row["status"])
@@ -167,7 +167,7 @@ def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adop
             # titles without loading a conversation or sending full bodies.
             groups = {}
             if kinds.intersection(("method", "note", "tool")):
-                groups = library._board(scope, grants, "", author=author, adopters=adopters, search=board_search)
+                groups = library._board(scope, grants, "", author=author, adopters=adopters, search=board_search, kinds=kinds)
             if not board_only and grants["knowledge"] and "note" in kinds:
                 groups["notes"] = library._notes(db, actor, query, vector, 100, search=note_search)
             if not board_only and grants["knowledge"] and "solution" in kinds:

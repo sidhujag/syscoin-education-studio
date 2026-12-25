@@ -65,6 +65,24 @@ export function elementPlacement(target){
     full:left<=rect.left+.5&&right>=rect.right-.5&&top<=rect.top+.5&&bottom>=rect.bottom-.5};
 }
 
+// Unrounded distance from a known sole flow child's rendered end to the
+// pane's padding edge. Other rendered children or horizontal overflow make
+// that extent ambiguous; never probe by changing the reader's scroll.
+export function renderedEndGap(port,content){
+  if(!port||!content||content.parentElement!==port||port.scrollWidth>port.clientWidth||
+     [...port.children].some(el=>el!==content&&getComputedStyle(el).display!=="none")||
+     !port.getClientRects().length||!content.getClientRects().length)return null;
+  const style=getComputedStyle(port),flow=getComputedStyle(content);
+  if(flow.position!=="static"||flow.cssFloat!=="none")return null;
+  const bounds=port.getBoundingClientRect(),rect=content.getBoundingClientRect();
+  const gap=rect.bottom+parseFloat(flow.marginBottom)+parseFloat(style.paddingBottom)-
+    (bounds.bottom-parseFloat(style.borderBottomWidth));
+  // Separately rounded CSSOM dimensions can disagree by a pixel, but
+  // not by a second layout's unmeasured descendant overflow.
+  const limit=Math.max(0,port.scrollHeight-port.clientHeight);
+  return Number.isFinite(gap)&&Math.abs(port.scrollTop+gap-limit)<=1?gap:null;
+}
+
 // Page within an oversized highlighted option without changing its selection.
 export function pageListOption(list,option,direction){
   const r=option?.getBoundingClientRect(),box=list.getBoundingClientRect();
@@ -77,19 +95,25 @@ export function pageListOption(list,option,direction){
 // Actual trusted reader motion, scoped to the currently focused control.
 // Works for the page or an independent scrollport. A gesture at its boundary
 // or programmatic layout movement does not release automatic reveal.
-export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true}){
-  let intent=null,motion=null,touch=null,viewport=position();
-  const confirm=()=>{
+export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true,sampled}){
+  let intent=null,motion=null,touch=null,viewport=position(),lastScroll=null;
+  const confirm=event=>{
     const y=position();
     // A slow keydown handler can delay native scrolling. Keep a bounded
     // keyboard-only window, but never retain a canceled default action.
     if(intent&&(intent.keyEvent?.defaultPrevented||performance.now()-intent.at>(intent.keyEvent?1500:500)))intent=null;
     if(intent&&focused()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
+    // Optional consumers can distinguish a native scroll sample delivered
+    // before its input event from a raw position changed before that input.
+    if(y!==viewport){
+      lastScroll=event?.isTrusted&&event.type==="scroll"?{from:viewport,to:y,stamp:event.timeStamp}:null;
+      sampled?.(lastScroll);
+    }
     viewport=y;
   };
   const begin=(e,dir,from=viewport)=>{
     const row=focused();
-    if(!e.isTrusted||!dir||!row||!accepts(e,row))return;
+    if(!e.isTrusted||!dir||!row||!accepts(e,row,dir,from,lastScroll))return;
     const y=position(),end=limit();
     if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
     // The compositor may move before delivery of the passive input event.
@@ -118,7 +142,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   };
   const endTouch=()=>{touch=null;};
   const active=()=>motion||intent?.row||touch?.row;
-  const moved=e=>{if(e.target!==active())intent=motion=touch=null;viewport=position();};
+  const moved=e=>{if(e.target!==active())intent=motion=touch=null;viewport=position();lastScroll=null;};
   const left=e=>{if(e.target===active())intent=motion=touch=null;};
   const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
   for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],
@@ -129,8 +153,8 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   return {focused:currentMotion,
     // A response may reflow the page. Confirm real input before rendering,
     // then discard its transient intent without erasing the focus lifetime.
-    snapshot(){const row=currentMotion();intent=null;if(touch)touch.scroll=viewport;return row;},
-    reset(){intent=motion=touch=null;viewport=position();},close(){guard.abort();}};
+    snapshot(){const row=currentMotion();intent=lastScroll=null;if(touch)touch.scroll=viewport;return row;},
+    reset(){intent=motion=touch=lastScroll=null;viewport=position();},close(){guard.abort();}};
 }
 
 // Own one pending keyboard handoff, not the operation or its authority.

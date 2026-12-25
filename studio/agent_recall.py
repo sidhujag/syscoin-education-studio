@@ -252,7 +252,8 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
     # conversation context, never reopened as an offline fact.
     if include_reflections and agent_memory._present(db):
         views=agent_memory._perspectives(db,"personal")
-        memo={} if memo is None else memo
+        # Each independent ranked source has its own bounded lineage.
+        # Preserve an explicit memo only for an exact nested source lookup.
         ids=[] if only is None else sorted(key.removeprefix("reflection:") for key in only if key.startswith("reflection:"))
         where="" if only is None else " AND id IN (SELECT value FROM json_each(?))"
         for row in db.execute("SELECT rowid,* FROM agent_insights WHERE scope='personal'"+where,

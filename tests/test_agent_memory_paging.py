@@ -691,6 +691,52 @@ class IterativePageRecoveryCases:
         self.assertIsNone(self.receipt(goal))
         self.assertEqual(self.model.call_count,2)
 
+    def test_history_pages_all_independent_iteration_roots(self):
+        # Real terminal receipts with a synthetic provider; no imported work
+        # or fabricated receipt IDs. More roots than a single lineage bound.
+        from studio import agent_history
+        count = agent_history.MAX_REFERENCES + 4
+        with self.a.store(write=True) as db:
+            agent_inference.grant(db,self.a.actor,route=self.route,payer="own",calls=count+1,private=True)
+        goals=[]
+        for i in range(count):
+            goal=self.a.goal(f"Quartz archive {i}",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
+            self.model.return_value=self.choice("answer",f"Quartz result {i}.",
+                lesson("Quartz","Recheck the final record.") if i==count-1 else None)
+            self.assertEqual(self.a.run(goal=goal)["state"],"completed")
+            goals.append(goal)
+        a=self.cold()
+        with a.store() as db:
+            self.assertTrue(all(agent_recall.iteration_receipt(db,k) for k in goals))
+            # An explicit nested traversal must still enforce its existing cap.
+            exhausted={k:None for k in goals[:agent_history.MAX_REFERENCES]}
+            self.assertIsNone(agent_recall.iteration_receipt(db,goals[-1],exhausted))
+        def pages(query):
+            records=[]
+            cursor=""
+            while True:
+                result=a.history(query,limit=20,cursor=cursor)["personal"]
+                records.extend(result["items"])
+                cursor=result.get("cursor","")
+                if not cursor:
+                    break
+            ids=[r["id"] for r in records]
+            self.assertEqual(len(ids),len(set(ids)))
+            return records
+        for query in ("Quartz", ""):
+            records=pages(query)
+            self.assertEqual({r["id"] for r in records if r["source"]=="work"},set(goals))
+        reflection,=[r for r in records if r["source"]=="reflection"]
+        self.assertIn(dict(id=goals[-1],relation="source"),a.open_observations([reflection["id"]])["items"][0]["links"])
+        with a.store(write=True) as db:
+            request=agent_local.decision_key(a.identity,goals[-1],0)
+            db.execute("UPDATE agent_model_runs SET effort='high' WHERE request_id=?",(request,))
+        self.assertEqual(a.open_observations([goals[-1],reflection["id"]])["items"],[])
+        records=pages("Quartz")
+        self.assertEqual({r["id"] for r in records if r["source"]=="work"},set(goals[:-1]))
+        self.assertFalse(any(r["source"]=="reflection" for r in records))
+        self.assertEqual(self.model.call_count,count)
+
     def test_disabled_memory_cannot_reopen_paid_history_page(self):
         self.a.remember("Cypress previous result.")
         goal=self.choose_page(dict(query="Cypress",cursor="",open=[]))

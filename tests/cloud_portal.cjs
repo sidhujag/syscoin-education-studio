@@ -12189,6 +12189,47 @@ async function libraryDesk(t,width,previews=false){
   const row=p.locator("#knowledge-list .kb-entry").filter({has:p.locator('[data-item="method:2"]')});
   return {...desk,row,item,terms,config};
 }
+for(const width of [320,1180])test("Knowledge · field-report topic is not source evidence at "+width,async t=>{
+  const {p,posts,handlers,item}=await libraryDesk(t,width);
+  const url="https://example.invalid/lesson-topic";
+  const topic={...item,key:"report:7",kind:"note",title:"URL-shaped topic",scope:"Field report",
+    source:url,task_key:"",revision:0,status:"reference",evidence:[]};
+  const empty={...topic,key:"report:8",title:"No recorded topic",source:""};
+  const guide={...topic,key:"starter:0123456789abcdef01234567",title:"Guide",kind:"guide",scope:"Public guide"};
+  const rows=[topic,empty,guide],reads=[];
+  handlers.knowledge=(_member,_before,_job,q)=>{
+    reads.push(q.get("item"));
+    return q.has("item")?{item:rows.find(row=>row.key===q.get("item"))}:
+      {items:rows,before:"",total:rows.length,disputed:0};
+  };
+  await p.fill("#draft","Keep this draft.");
+  await p.click("#top-knowledge");
+  const row=key=>p.locator(".kb-entry").filter({has:p.locator('[data-item="'+key+'"]')});
+  const details=p.locator("#knowledge-detail");
+  const topicRow=row(topic.key);
+  const action=topicRow.getByRole("button",{name:"Topic",exact:true});
+  await action.focus();await action.press("Enter");
+  await topicRow.getByText("Topic · "+url,{exact:true}).waitFor();
+  assert.equal(await topicRow.locator("a").count(),0);
+  await topicRow.locator(".kb-card").click();
+  await details.getByText("Topic · "+url,{exact:true}).waitFor();
+  assert.equal(await details.locator("a").count(),0);
+  await p.click("#knowledge-back");
+  const emptyRow=row(empty.key);
+  await emptyRow.getByRole("button",{name:"Details",exact:true}).click();
+  await details.getByText(empty.title,{exact:true}).waitFor();
+  assert.equal(await details.locator(".kb-source").count(),0);
+  await p.click("#knowledge-back");
+  const guideRow=row(guide.key);
+  await guideRow.getByRole("button",{name:"Source",exact:true}).click();
+  const link=guideRow.getByRole("link",{name:"Open source · example.invalid",exact:true});
+  await link.waitFor();
+  assert.equal(await link.getAttribute("href"),url);
+  await p.click("#knowledge-close");
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+  assert.deepEqual(posts,[]);
+  assert.deepEqual(reads.filter(Boolean),[topic.key,topic.key,empty.key,empty.key,guide.key]);
+});
 for(const width of [320,1180])test("Knowledge · removed inline reference returns keyboard focus at "+width,async t=>{
   const {p,row,config,posts,terms}=await libraryDesk(t,width);
   await p.fill("#draft","Keep this draft.");

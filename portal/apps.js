@@ -1223,7 +1223,7 @@ export function createApps(host){
       main.append(node("span","ap-kind",sourceLabel({...item,kind})),heading(item.title),
         node("p","ap-reading",item.body));
       if(item.example)main.append(node("p","ap-reading",item.example));
-      if(item.source)main.append(hint(item.source));
+      if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
       if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
       return;
     }

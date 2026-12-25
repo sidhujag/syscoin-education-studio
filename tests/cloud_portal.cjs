@@ -29537,3 +29537,110 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
+
+// A visible Work opening Retry owns a temporary status. A reader who
+// travels away and back during that exact read still owns the viewport.
+for(const width of [320,1180])for(const mode of [
+  "stationary","wheel return","raw return","small wheel return","wheel away","key away","touch away",
+  "clipped origin","stationary rotate","wheel return rotate","newer focus","refocus status","refocus status failure","refocus status rotate","refocus status wheel away","stationary failure","wheel return failure","wheel away failure","wheel return then retry"
+])test("Work opening Retry · reader context "+width+" "+mode,async t=>{
+  const {p,open,handlers,posts,reads}=await chatDesk(t,width),base=handlers.briefing,worklog=handlers.worklog;
+  handlers.worklog=(...args)=>{const page=worklog(...args);return page.items?{...page,items:Array.from({length:16},(_,i)=>({...page.items[0],key:"peer:"+(i+1),title:"Ordinary reading task "+(i+1)}))}:page;};
+  handlers.briefing=()=>({status:503,error:"Unavailable"});await p.setViewportSize({width,height:340});await open();await p.click("#workspace-work");
+  const retry=p.locator("#workspace-notice button"),status=p.locator("#workspace-notice");await retry.waitFor();await p.locator("#directory-work .task-card").first().waitFor();
+  await pauseAfterSetup(p);
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();let args;
+  handlers.briefing=(...a)=>{args=a;started.resolve();return pending.promise;};
+  t.after(()=>pending.resolve(base(...(args||[]))));
+  await retry.evaluate((el,clipped)=>{
+    el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});
+    if(clipped)scrollBy({top:el.getBoundingClientRect().bottom-8,behavior:"instant"});
+  },mode==="clipped origin");
+  const geo=()=>p.evaluate(()=>{
+    const a=document.activeElement,retry=document.querySelector("#workspace-notice button"),title=document.getElementById("initiatives-title");
+    const rect=el=>{if(!el)return null;const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,full:r.height>0&&r.top>=0&&r.bottom<=innerHeight};};
+    const rows=[...document.querySelectorAll("#directory-work .task-card")],row=rows.find(el=>rect(el).full)||rows.find(el=>{const r=rect(el);return r.bottom>0&&r.top<innerHeight&&r.bottom>r.top;});
+    return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,
+      focus:a===retry?"retry":a.id||a.tagName,retry:rect(retry),title:rect(title),
+      marker:row?{key:row.dataset.key,top:rect(row).top}:null};
+  });
+  const before=await geo();assert.equal(before.focus,"retry");assert.equal(before.retry.full,mode!=="clipped origin");
+  await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+  const parked=await geo();
+  if(mode.startsWith("refocus status")){
+    await p.keyboard.press("Tab");assert.notEqual((await geo()).focus,"workspace-notice");
+    await status[width===320?"tap":"click"]();assert.equal((await geo()).focus,"workspace-notice");
+  }
+  if(mode.includes("wheel")){
+    const distance=mode.includes("small")?12:mode.includes("away")?500:180;
+    const origin=await geo();await p.mouse.move(5,160);await p.mouse.wheel(0,distance);
+    await p.waitForFunction(({y,distance})=>scrollY>y+distance/2,{y:origin.y,distance});
+    if(mode.includes("return")){
+      const away=await geo();await p.mouse.wheel(0,parked.y-away.y-(parked.y===0?3:0));
+      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,parked.y);
+    }
+  }else if(mode==="raw return"){
+    const raw=y=>p.evaluate(y=>new Promise(resolve=>{
+      window.addEventListener("scroll",()=>resolve(),{once:true});scrollTo({top:y,behavior:"instant"});
+    }),y);
+    await raw(parked.y+180);assert.equal((await geo()).y,parked.y+180);
+    await raw(parked.y);assert.equal((await geo()).y,parked.y);
+  }else if(mode==="key away"){
+    await p.keyboard.press("PageDown");await p.waitForFunction(y=>scrollY>y+60,parked.y);await p.waitForTimeout(180);
+  }else if(mode==="touch away"){
+    const cdp=await p.context().newCDPSession(p);
+    if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+    const dispatch=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:10,y}]});
+    await dispatch("touchStart",245);for(const y of [220,190,160,130,100]){await dispatch("touchMove",y);await p.waitForTimeout(60);}
+    await dispatch("touchEnd");await cdp.detach();await p.waitForFunction(y=>scrollY>y+30,parked.y);await p.waitForTimeout(300);
+  }else if(mode==="newer focus"){
+    await p.locator("#work-back").focus();assert.equal((await geo()).focus,"work-back");
+  }
+  const chosen=await geo();
+  await p.evaluate(()=>{
+    window.workRetryReveals=[];const original=Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView=function(...args){if(this.matches("#initiatives-title,#workspace-notice [data-work-retry]"))workRetryReveals.push(this.id||this.tagName);return original.apply(this,args);};
+  });
+  if(mode.includes("rotate")){
+    await p.setViewportSize({width:width===320?568:320,height:width===320?300:260});
+    await p.clock.runFor(50);await p.waitForTimeout(50);
+  }
+  const rotated=await geo(),count=reads.filter(op=>op==="briefing").length;
+  const failure=mode.includes("failure")||mode.endsWith("then retry");
+  handlers.briefing=base;pending.resolve(failure?{status:503,error:"Unavailable again"}:base(...args));
+  if(failure)await p.waitForSelector("#workspace-notice button:enabled");else await p.waitForSelector("#activity:not([aria-busy])");
+  const after=await geo(),reveals=await p.evaluate(()=>workRetryReveals);
+  console.log("WORK_RETRY_READER",JSON.stringify({width,mode,before,parked,chosen,rotated,after,reveals}));
+  if(mode==="newer focus")assert.equal(after.focus,"work-back");
+  else if(mode==="refocus status failure")assert.equal(after.focus,"workspace-notice");
+  else if(mode==="touch away"&&chosen.focus!=="workspace-notice")assert.notEqual(after.focus,"initiatives-title");
+  else assert.equal(after.focus,failure?"retry":"initiatives-title");
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="briefing").length,count);
+  if(mode==="stationary")assert.ok(after.title.full&&reveals.includes("initiatives-title"));
+  else if(mode==="stationary rotate"){
+    if(rotated.y===before.y)assert.ok(after.title.full);
+  }else if(mode==="stationary failure")assert.ok(after.retry.full);
+  else{
+    assert.deepEqual(reveals,[]);
+    if(mode!=="newer focus"&&after.y!==Math.min(rotated.y,after.max)){
+      const marker=rotated.marker;
+      if(marker){
+        const top=await p.evaluate(key=>[...document.querySelectorAll("#directory-work .task-card")].find(el=>el.dataset.key===key)?.getBoundingClientRect().top,marker.key);
+        assert.ok(Math.abs(top-marker.top)<2,JSON.stringify({rotated,after,top}));
+      }else{
+        // Before the first task comes into view, the unchanged Work heading
+        // still marks the same layout offset after the old alert disappears.
+        assert.ok(rotated.title&&after.title&&Math.abs(after.title.top-rotated.title.top)<1,JSON.stringify({rotated,after}));
+      }
+    }
+  }
+  if(mode.endsWith("then retry")){
+    await p.evaluate(()=>workRetryReveals=[]);
+    assert.ok(await retry.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");await p.waitForSelector("#activity:not([aria-busy])");
+    const recovered=await geo();
+    assert.ok(recovered.focus==="initiatives-title"&&recovered.title.full);
+    assert.deepEqual(await p.evaluate(()=>workRetryReveals),["initiatives-title"]);
+    assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
+  }
+});

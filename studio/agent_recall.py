@@ -10,6 +10,9 @@ from . import agent_store, client_terms
 
 _BUDGET = 9000
 _FIELD = 1000
+_NOTE_STOPS = "。！？।॥؟"
+# Group adjacent terminators and their trailing closing quotation marks.
+_NOTE_SENTENCES = re.compile(rf"""[^{_NOTE_STOPS}]*[{_NOTE_STOPS}]+["'”’»」』）)\]]*|[^{_NOTE_STOPS}]+$""")
 # Match explicit credential assignments, including those shorter than the
 # general text validator's minimum. A discussion of private work is allowed.
 _CREDENTIAL = re.compile(
@@ -305,12 +308,22 @@ def _terms(text):
     return set(client_terms._terms(text))
 
 
-def _snippet(text, terms):
+def _snippet(text, terms, *, direct_note=False):
     if len(text.encode()) <= _FIELD:
         return text
     # Keep qualifications, abbreviations, signs and quantities intact. Include
     # adjacent sentences, especially short amendments following a matched fact.
     parts = [s.strip() for line in text.splitlines() for s in client_terms._sentences(line) if s.strip()]
+    excerpt = _excerpt(parts, terms)
+    if direct_note and not excerpt and any(stop in text for stop in _NOTE_STOPS):
+        # Only recover a previously omitted, single-field note. Do not
+        # reinterpret an already visible excerpt or a multi-field receipt.
+        parts = [piece.strip() for part in parts for piece in _NOTE_SENTENCES.findall(part) if piece.strip()]
+        excerpt = _excerpt(parts, terms)
+    return excerpt
+
+
+def _excerpt(parts, terms):
     if not parts:
         return ""
     i = max(range(len(parts)), key=lambda n: (len(_terms(parts[n]) & terms), n))
@@ -326,6 +339,10 @@ def _snippet(text, terms):
             break
         excerpt = span + " " + excerpt
     return excerpt
+
+
+def _snippets(source, fields, terms):
+    return tuple(_snippet(field, terms, direct_note=source in ("note", "transferred note")) for field in fields)
 
 
 def _record(key, source, at, parts, meta):
@@ -507,7 +524,7 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
         terms=set(client_terms._terms(selector["query"]))
         by_id={}
         for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids)):
-            parts=tuple(_snippet(field,terms) for field in fields)
+            parts=_snippets(source,fields,terms)
             if not any(parts):
                 raise ValueError("A selected local memory changed.")
             record=_record(key,source,at,parts,meta)
@@ -610,7 +627,7 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
             matched = set().union(attribution,*(_terms(field) & terms for field in fields)) if query else set()
             if query and not matched:
                 continue
-            parts = tuple(_snippet(field, terms) for field in fields)
+            parts = _snippets(source, fields, terms)
             # Rank only the evidence that actually fits. An indivisible line
             # cannot consume a slot and hide the next readable result.
             if query and parts != fields:

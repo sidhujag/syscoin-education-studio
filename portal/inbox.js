@@ -317,6 +317,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const section=$("cleanup-results"),seq=++cleanupSeq;
     if(!owner()||!$("organize").open)return;
     const owned=read?.from===document.activeElement,visible=owned&&(read.reveal??fullyVisible(read.from));
+    let follow=owned&&!read.statusOnly;
     const originalScroll=read?.scroll??dialog.scrollTop;
     const status=node("p","",notice),loading=node("p","","Checking recent chats…");
     status.setAttribute("role","status");
@@ -324,14 +325,25 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     section.replaceChildren(status,loading);
     // Only an owned page read follows its disappearing launcher. A reader
     // who uses another control or scrolls during the read takes precedence.
-    if(owned){loading.tabIndex=-1;loading.focus({preventScroll:true});if(visible)reveal(loading);}
+    if(owned){
+      loading.tabIndex=-1;loading.focus({preventScroll:true});if(visible)reveal(loading);
+      // A deliberate return to this status is a new reading position,
+      // not a second activation of the original pager or retry.
+      loading.addEventListener("blur",()=>{follow=false;},{once:true});
+    }
     else if(notice&&!read)status.scrollIntoView({block:"nearest"});
     const parked=dialog.scrollTop;
     const live=()=>owner()&&seq===cleanupSeq&&dialog.open&&$("organize").open;
-    const handoff=()=>owned&&document.activeElement===loading?{from:loading,
-      reveal:visible&&dialog.scrollTop===parked,scroll:dialog.scrollTop===parked?originalScroll:dialog.scrollTop}:null;
-    const finish=(target,position)=>{
-      if(!position||!live()||document.activeElement!==document.body||!target?.getClientRects().length)return;
+    const handoff=()=>owned&&document.activeElement===loading?{from:loading,statusOnly:!follow,
+      reveal:follow&&visible&&dialog.scrollTop===parked,
+      scroll:follow&&dialog.scrollTop===parked?originalScroll:dialog.scrollTop}:null;
+    const finish=(target,position,current=status)=>{
+      if(!position||!live()||document.activeElement!==document.body)return;
+      if(position.statusOnly){
+        target=current;target.tabIndex=-1;target.setAttribute("role","status");
+        if(!target.textContent)target.textContent="Archive list refreshed.";
+      }
+      if(!target?.getClientRects().length)return;
       target.focus({preventScroll:true});
       if(position.reveal)reveal(target);else dialog.scrollTop=position.scroll;
     };
@@ -392,7 +404,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         $("empty-archives")?.querySelector(":scope > summary")||$("organize").querySelector(":scope > summary"),position);
     }catch(e){
       if(live()){
-        const position=handoff();section.replaceChildren(status,node("p","",e.message),retry);finish(retry,position);
+        const position=handoff(),error=node("p","",e.message);
+        section.replaceChildren(status,error,retry);finish(retry,position,error);
       }
     }
   }

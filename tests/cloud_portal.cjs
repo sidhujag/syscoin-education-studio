@@ -20140,3 +20140,59 @@ for(const [width,height] of [[320,340],[568,300],[1180,340]])for(const mode of [
   assert.equal(reads.filter(n=>n==="cleanup").length,initial+requested.length);assert.deepEqual(posts,[]);
   if(mode!=="empty recovery")assert.ok(await area.getByText("Delete selected (0)",{exact:true}).evaluate(el=>el.disabled));
 });
+
+for(const [width,height] of [[320,340],[568,300],[1180,340]])for(const outcome of ["success","failure","changed digest"])test("Archive review · a deliberate status refocus does not restore the old action at "+width+" · "+outcome,async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const first={...emptyArchivePage(129),page:1,pages:2},result={deleted:[],quiet:[],empty_archives:first};
+  const change=outcome==="changed digest",changed="b".repeat(64);const changedResult={...result,empty_archives:{...first,digest:changed}};
+  const gate=Promise.withResolvers(),started=Promise.withResolvers(),again=Promise.withResolvers(),restarted=Promise.withResolvers(),requests=[];
+  t.after(()=>{gate.resolve(result);again.resolve(changedResult);});handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.cleanup=(data,_before,_job,q)=>{
+    assert.equal(data,null);requests.push(Number(q.get("page")||1));
+    if(requests.length===1)return change?result:{status:503,error:"Initial archive read failure"};
+    if(requests.length===2){started.resolve();return gate.promise;}
+    if(change){restarted.resolve();return again.promise;}
+    return result;
+  };
+  let control;
+  if(change){const area=await openEmptyArchives(p,open);control=area.getByRole("button",{name:"Next archives",exact:true});}
+  else{
+    await open("/#activity");await p.click("#open-inbox");await p.click("#organize > summary");
+    control=p.getByRole("button",{name:"Refresh list",exact:true});
+  }
+  await control.waitFor();await control.scrollIntoViewIfNeeded();await control.focus();await p.keyboard.press("Enter");await started.promise;
+  const pending=p.locator('#cleanup-results [role="status"]').filter({hasText:"Checking recent chats…"});
+  assert.ok(await pending.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Shift+Tab");assert.ok(!await pending.evaluate(el=>el===document.activeElement));
+  await pending.click();assert.ok(await pending.evaluate(el=>el===document.activeElement));
+  const dialog=p.locator("#chat-inbox");
+  if(outcome!=="success"){
+    const before=await dialog.evaluate(el=>el.scrollTop);assert.ok(before>0);
+    const r=await dialog.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-1000);
+    await p.waitForFunction(()=>document.getElementById("chat-inbox").scrollTop===0);
+  }
+  const before=await dialog.evaluate(el=>el.scrollTop);
+  gate.resolve(change?{...changedResult,empty_archives:{...first,page:2,digest:changed,rows:[{key:"7".repeat(32),group_id:129,title:"Changed final room",sender:"eng",preview:"One"}]}}:
+    outcome==="success"?result:{status:503,error:"Second archive read failure"});
+  const retry=p.getByRole("button",{name:"Refresh list",exact:true}),area=p.locator("#empty-archives");
+  if(change){
+    await restarted.promise;assert.ok(await pending.evaluate(el=>el===document.activeElement));
+    again.resolve(changedResult);await area.waitFor();
+  }else if(outcome==="success")await area.waitFor();else await retry.waitFor();
+  const after=await p.evaluate(()=>{
+    const d=document.getElementById("chat-inbox"),e=document.activeElement;
+    return {tag:e.tagName,text:e.textContent.slice(0,100),scroll:d.scrollTop,max:d.scrollHeight-d.clientHeight,role:e.getAttribute("role")};
+  });
+  console.log("ARCHIVE_REFOCUS",width,outcome,JSON.stringify({before,after,requests,posts}));
+  assert.equal(after.role,"status","newer reader chose status, not prior pager/action");
+  assert.match(after.text,change?/The archive list changed/:outcome==="success"?/Archive list refreshed/:/Second archive read failure/);
+  assert.ok(Math.abs(after.scroll-Math.min(before,after.max))<2,JSON.stringify({before,after}));
+  assert.deepEqual(requests,change?[1,2,1]:[1,1]);assert.deepEqual(posts,[]);
+  if(outcome==="failure"){
+    // A new explicit refresh still receives its own ordinary safe handoff.
+    await p.keyboard.press("Tab");assert.ok(await retry.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");await area.waitFor();
+    assert.ok(await area.locator(":scope > summary").evaluate(el=>el===document.activeElement));
+    assert.deepEqual(requests,[1,1,1]);assert.deepEqual(posts,[]);
+  }
+});

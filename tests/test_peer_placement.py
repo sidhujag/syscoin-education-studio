@@ -514,7 +514,7 @@ class Placement(TestCase):
                 self.path=self.service.swarm.db_path=pg_workspace.Workspace(pool,None)
 
     def test_max_multilingual_intake_fits_and_full_signed_profiles_still_open(self):
-        from studio import sdk
+        from studio import org_peer_placement as server, sdk
         self._large_chart_backend()
         people={}
         for index in range(99):
@@ -526,7 +526,27 @@ class Placement(TestCase):
                          qualifications="確認"*400,introduction="開発"*600)
             self.assertEqual(candidate.join(token,profile)["state"],"submitted")
             people[candidate.identity]=profile
-        view=self.preview()
+            if index==0:
+                with patch.object(server,"deepcopy",wraps=server.deepcopy) as copies:
+                    small=self.preview()
+                self.assertEqual(copies.call_count,0)
+                self.assertEqual(small["packet"]["applications"][0]["name"],name)
+        compact=server._brief
+        def check_packet(packet):
+            # The signed intake profile consists of flat display strings.
+            # Neither trial excerpts nor the returned chart may change the
+            # complete packet that supplies the stamp and full profile reads.
+            self.assertTrue(all(not item["current"] and all(type(v) in (str,bool) for v in item.values())
+                                for item in packet["applications"]))
+            original=placement.encode(packet)
+            self.assertGreater(len(original.encode()),64000)
+            result=compact(packet)
+            self.assertEqual(placement.encode(packet),original)
+            return result
+        with patch.object(server,"_brief",check_packet), patch.object(server,"deepcopy",wraps=server.deepcopy) as copies:
+            view=self.preview()
+        self.assertEqual(copies.call_count,0)
+        self.assertEqual(self.preview(),view)
         self.assertLessEqual(len(placement.encode(view["packet"]).encode()),64000)
         entries=view["packet"]["applications"]
         self.assertEqual(len(entries),99)

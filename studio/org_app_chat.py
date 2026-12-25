@@ -705,6 +705,10 @@ def _stamp(view, policy, revisions, thread=None, after=0, *, installed):
     db = view.db
     latest = next((row["seq"] for row in _stamp_rows(db, revisions, thread, after, installed=True)
                    if view.card(row)), 0)
+    # Only currently installed external Apps can back a form. Interactive
+    # cards are independent and have already been considered above.
+    if revisions == "{}":
+        return digest([policy, latest])
     # A snapshot survives its author's personal opt-out; an older blank form
     # made under that grant does not. Witness only currently visible forms,
     # once per author and app, without revisiting ordinary result history.

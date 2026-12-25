@@ -1,4 +1,4 @@
-import { $, node, text, citation, showProgress, evidenceLabels, button, line, pathIcon, calendarDate } from "./ui.js";
+import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
@@ -36,7 +36,7 @@ function badge(item){
   // Release tests and subsequent reports are separate kinds of evidence.
   const release=item.published&&item.status==="untested";
   const state=release?"checked":item.status;
-  const status=node("span","kb-status "+state,release?"Tests passed":evidenceLabels[state]||item.scope);
+  const status=node("span","kb-status "+state,evidenceLabel(item)||item.scope);
   status.prepend(icon(state==="contested"||state==="untested"?"question":state==="reference"?"book":"check"));
   tags.append(status,node("span","kb-kind",kindName[item.kind]));
   return tags;

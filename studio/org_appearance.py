@@ -73,6 +73,22 @@ def _seat(db, actor):
     return _seats(db,(actor,)).get(actor)
 
 
+def _eligible_seats(db, actors):
+    """Current unambiguous placed targets; a reader cannot manage an appearance."""
+    seats = _seats(db, actors)
+    if not seats:
+        return {}
+    readers = {row[0] for row in db.execute(
+        "SELECT member_id FROM org_reading WHERE member_id IN (SELECT value FROM json_each(?))",
+        (encode(list(seats)),))}
+    return {actor: row["id"] for actor, row in seats.items() if actor not in readers}
+
+
+def _eligible(row, seats):
+    return (row["state"] == "submitted"
+            or row["state"] == "placed" and seats.get(row["member"]) == row["id"])
+
+
 def _view(db,row,now=None):
     if row:
         result = dict(revision=row["revision"], state=row["state"], asset=row["asset"],
@@ -203,18 +219,15 @@ def _founder(db, now, row):
 
 
 def _target(db, now, caller, data):
-    from . import org_arrivals, cloud_assembly
+    from . import cloud_assembly
     team = cloud_assembly.current(db)
     target = db.execute("SELECT * FROM org_arrivals WHERE id=?",
                         (store.integer(data.get("application",caller["id"]),1,2**53-1,"application"),)).fetchone()
     if (not team or team["state"]!="active" or caller["batch"]!=team["batch"] or caller["sponsor"]
-            or not target or target["batch"]!=team["batch"] or target["sponsor"]
-            or org_arrivals._state(db,target) not in ("submitted","placed")
-            or org_arrivals._state(db,caller) not in ("submitted","placed")):
+            or not target or target["batch"]!=team["batch"] or target["sponsor"]):
         raise PermissionError()
-    if any(row["state"]=="placed" and (not _seat(db,row["member"])
-               or db.execute("SELECT 1 FROM org_reading WHERE member_id=?",(row["member"],)).fetchone())
-           for row in (caller,target)):
+    seats = _eligible_seats(db, {row["member"] for row in (caller,target) if row["state"]=="placed"})
+    if not all(_eligible(row, seats) for row in (caller,target)):
         raise PermissionError()
     if caller["id"]!=target["id"]:
         _founder(db,now,caller)
@@ -273,12 +286,17 @@ def _media_preference(has_live):
 
 
 def _queue(db, now, caller, after):
-    from . import org_arrivals
     _founder(db,now,caller)
+    # Evaluate the same placed-seat boundary as one target read, before
+    # paging or considering a proposal. Submitted applicants remain eligible.
+    seats = _eligible_seats(db, (row[0] for row in db.execute(
+        "SELECT id FROM org_members INDEXED BY org_active_role WHERE active=1")))
+    if not _eligible(caller, seats):
+        raise PermissionError()
     output=[]
     for target in db.execute("""SELECT * FROM org_arrivals WHERE batch=? AND sponsor=''
                     AND state IN ('submitted','placed') AND id>? ORDER BY id""",(caller["batch"],after)):
-        if org_arrivals._state(db,target) not in ("submitted","placed"):
+        if not _eligible(target, seats):
             continue
         latest=_current(db,target["id"])
         old=_current(db,target["id"],active=True)

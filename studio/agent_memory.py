@@ -197,7 +197,7 @@ def _work_reflection_links(db,key,expected):
     return {}
 
 
-def _reflection_dependencies(db,row,memo):
+def _reflection_dependencies(db,row,memo,*,lineage=None):
     """Existing parent and exact source ancestry, never text matches."""
     from . import agent_observation_turn as attention,agent_messages
     parents=list(json.loads(row["parents"]))
@@ -211,6 +211,10 @@ def _reflection_dependencies(db,row,memo):
         parents.extend(attention.qualify("studio_chat",int(event),scope,{})
                        for event in origins["events"])
     records=list(origins.get("local_records",{}).items())
+    if lineage:
+        parents.extend(lineage["parents"])
+        observations(lineage["observations"])
+        records.extend(lineage["local_records"].items())
     seen=set()
     for key,stamp in records:
         if not isinstance(key,str) or not isinstance(stamp,str) or not stamp:
@@ -250,6 +254,24 @@ def _retire(db, keys):
     return count
 
 
+def _pending_iteration_links(db,request,scope,origins):
+    """A pending lesson can depend on earlier exact private work decisions."""
+    from . import agent_local,agent_outcomes
+    if scope!="personal" or not (work:=origins.get("work")) or not agent_outcomes.installed(db):
+        return None
+    goal=work[0]
+    row=db.execute("""SELECT g.step,p.identity FROM goals g CROSS JOIN person p
+        JOIN agent_model_runs r ON r.actor=p.actor
+        JOIN agent_model_steps s ON s.actor=r.actor AND s.usage_ref=r.usage_ref AND s.goal=g.id
+        WHERE g.id=? AND g.phase='iterate' AND g.step>0 AND g.context='private' AND g.memories='[]'
+        AND r.request_id=? AND r.state='completed' AND r.scope='private' AND r.kind='ordinary'
+        AND s.task='iteration'""",(goal,request)).fetchone()
+    if row and request==agent_local.decision_key(row["identity"],goal,row["step"]):
+        # The draft already contains the current decision's direct sources.
+        # Only earlier, receipt-bound checkpoints are missing until commit.
+        return iteration_context(db,goal,row["step"],_receipt_links=True)
+
+
 def _scrub_pending(db,keys,memo):
     # A completed inference can precede its outcome checkpoint. A forgotten
     # or evicted exact source cannot authorize the old draft anymore. Remove
@@ -259,9 +281,10 @@ def _scrub_pending(db,keys,memo):
             WHERE json_type(data,'$.draft.topic')='text'"""):
         data=json.loads(raw)
         draft=data["draft"]
+        scope,origins=data.get("scope"),draft.get("origins",{})
         if not keys.isdisjoint(_reflection_dependencies(db,dict(
-                scope=data.get("scope"),parents=encode(draft.get("parents",[])),
-                origins=encode(draft.get("origins",{}))),memo)):
+                scope=scope,parents=encode(draft.get("parents",[])),origins=encode(origins)),memo,
+                lineage=_pending_iteration_links(db,request,scope,origins))):
             data["draft"]={k:draft[k] for k in ("parents","origins") if k in draft}
             db.execute("UPDATE agent_pending_insights SET data=? WHERE request=?",(encode(data),request))
 

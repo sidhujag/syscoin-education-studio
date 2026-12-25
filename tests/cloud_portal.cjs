@@ -15173,3 +15173,58 @@ for(const activation of ["tap","keyboard"])test("Chat launcher · mobile "+activ
   await p.waitForSelector("#show-chats:focus");
   assert.deepEqual(posts,[]);
 });
+for(const [width,height] of [[320,760],[740,320],[1180,760]])test("Slow reads · message retry keeps keyboard focus "+width+"x"+height,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  await p.setViewportSize({width,height});
+  const original=handlers.messages;
+  handlers.messages=()=>({status:503,error:"Unavailable"});
+  await open();await p.click("#ask-aster");
+  const retry=p.locator("#messages .read-retry button");
+  await retry.waitFor();await retry.focus();await p.keyboard.press("Enter");
+  await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.tagName));
+  handlers.messages=original;
+  await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"messages");
+  assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,760],[740,320],[1180,760]])test("Slow reads · deliberate focus during delayed retry survives at "+width+"x"+height,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  await p.setViewportSize({width,height});
+  handlers.messages=()=>({status:503,error:"Unavailable"});
+  await open();await p.click("#ask-aster");
+  const retry=p.locator("#messages .read-retry button");
+  await retry.waitFor();const draft=p.locator("#draft");await draft.fill("Keep this draft.");
+  for(const failure of [true,false]){
+    const started=Promise.withResolvers(),pending=Promise.withResolvers();
+    handlers.messages=member=>{started.resolve(member);return pending.promise;};
+    await retry.focus();await p.keyboard.press("Enter");
+    const member=await started.promise;
+    await draft.focus();assert.ok(await draft.evaluate(el=>el===document.activeElement));
+    pending.resolve(failure?{status:503,error:"Unavailable"}:{member,items:[]});
+    if(failure)await retry.waitFor();
+    else await p.waitForSelector("#messages .empty");
+    assert.ok(await draft.evaluate(el=>el===document.activeElement));
+    assert.equal(await draft.inputValue(),"Keep this draft.");
+  }
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Slow reads · focused Retry survives an unchanged error and passive read recovery at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+  const original=handlers.messages;
+  handlers.messages=()=>({status:503,error:"Unavailable"});
+  await open();await p.click("#ask-aster");
+  const retry=p.locator("#messages .read-retry button");
+  await retry.waitFor();await retry.focus();const old=await retry.elementHandle();
+  const tick=async()=>{
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="messages");
+    await p.clock.fastForward(5500);return response;
+  };
+  assert.equal((await tick()).status(),503);
+  assert.ok(await old.evaluate(el=>el.isConnected&&document.activeElement===el));
+  handlers.messages=original;assert.equal((await tick()).status(),200);
+  await p.waitForSelector("#messages article");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"messages");
+  assert.equal(await retry.count(),0);assert.deepEqual(posts,[]);
+});

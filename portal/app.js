@@ -1033,16 +1033,24 @@ function loadingMessages(){
   return showProgress(node("div","chat-loading"),"Loading messages…","Still loading messages…");
 }
 function chatUnavailable(){
-  const loading=$("messages").querySelector(".chat-loading");
-  if(!loading)return;
+  const messages=$("messages"),loading=messages.querySelector(".chat-loading");
+  if(!loading||loading.querySelector(".read-retry"))return;
   const line=node("div","read-retry"),retry=node("button","","Retry");
   retry.type="button";
   retry.onclick=()=>{
-    loading.replaceWith(loadingMessages());
+    const pending=loadingMessages();
+    // Keep one stable reading focus while the retry control is removed.
+    // A later user focus move takes precedence over the read result.
+    pending.retryFocus=document.activeElement===retry;
+    if(pending.retryFocus){messages.tabIndex=-1;messages.focus({preventScroll:true});}
+    loading.replaceWith(pending);
     requestHistory();
   };
   line.append("Couldn’t load messages.",retry);
   loading.replaceChildren(line);
+  if(loading.retryFocus&&document.activeElement===messages){
+    retry.focus({preventScroll:true});retry.scrollIntoView({block:"nearest"});
+  }
 }
 function openConversation(fresh=false){
   if(!$("detail").open){
@@ -1728,6 +1736,12 @@ function stoppedReceipt(ids){
 }
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
+  // An ordinary background recovery can remove a focused read-retry too.
+  // Keep focus in the log rather than moving to an unrelated action.
+  const messages=$("messages");
+  if(messages.querySelector(".read-retry button")===document.activeElement){
+    messages.tabIndex=-1;messages.focus({preventScroll:true});
+  }
   // Showing the first history controls shrinks the message pane. Capture
   // the reading position before that resize, including an owner at the end.
   const hidePages=!list.before&&!messageCursor;

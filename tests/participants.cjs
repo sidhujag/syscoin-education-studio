@@ -65,7 +65,7 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false}={}){
     add(1,42,"kai","We can ship once both checks pass.");
     let signedIn=true,sequence=100;
     if(passiveDirectory)Object.assign(info,{name:"María Fernanda García de la Cruz",channels:[],
-      members:["Ana Cruz","Kai Lee","Mateo Soto","Amara Lewis","Hana Mori","Salma Hassan"].map((name,i)=>({
+      members:(Array.isArray(passiveDirectory)?passiveDirectory:["Ana Cruz","Kai Lee","Mateo Soto","Amara Lewis","Hana Mori","Salma Hassan"]).map((name,i)=>({
         id:"reader-"+i,name,role:"Educational reviewer"
       })),tasks:[{key:"reading-1",title:"Read the public educational notes",state:"open",workers:[],links:[]}]});
     window.fixture={info,messages,saved,calls,add,people:[me],joined,
@@ -1580,4 +1580,42 @@ test("Pass40 passive participant directory wheel reaches the last readable role 
   if(height<=340)assert.ok(actual.outer>0&&(!actual.pageMax||actual.page>0),JSON.stringify({initial,actual}));
   else assert.equal(actual.outer+actual.page,0);
   assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+});
+
+for(const width of [320,1180])test("Pass50 passive avatar initials retain complete fictional graphemes at "+width,async t=>{
+  const cases=[
+    ["Ada Lovelace","AL"],["Longsingleword","LO"],["Élodie Martin","ÉM"],["E\u0301lodie Martin","E\u0301M"],
+    ["किरण शर्मा","किश"],["กำแพง ใจดี","กำใ"],["👩🏽‍🔬 Lab","👩🏽‍🔬L"],["🇨🇦 Reader","🇨🇦R"],
+    ["李小龍","李小"],["ß Example","SS"],["👩🏽‍🔬","👩🏽‍🔬"],["🇨🇦","🇨🇦"]
+  ];
+  const p=await mount(t,width,undefined,{height:760,passiveDirectory:cases.map(([name])=>name)});
+  await menu(p,width);
+  const members=p.locator(".ph-list .ph-member");assert.equal(await members.count(),cases.length);
+  const observed=[];
+  for(const [i,[name,expected]] of cases.entries()){
+    const row=members.nth(i),face=row.locator(".ph-face");
+    await row.scrollIntoViewIfNeeded();
+    const actual=await face.evaluate(el=>{
+      const range=new Range();range.selectNodeContents(el);
+      const box=el.getBoundingClientRect(),pieces=[...range.getClientRects()].filter(r=>r.width&&r.height);
+      return {text:el.textContent,within:pieces.length>0&&pieces.every(r=>r.left>=box.left-.5&&r.right<=box.right+.5&&r.top>=box.top-.5&&r.bottom<=box.bottom+.5&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)))};
+    });
+    assert.equal(await row.locator("strong").textContent(),name);
+    observed.push({name,expected,...actual});
+  }
+  console.log("PASS50 initials "+JSON.stringify(observed));
+  assert.deepEqual(observed.map(x=>x.text),cases.map(x=>x[1]));
+  assert.ok(observed.every(x=>x.within),JSON.stringify(observed));
+  const legacy=await p.evaluate(async()=>{
+    const {avatarInitials}=await import("/ui.js");
+    const normal=[avatarInitials(""),avatarInitials("  "),avatarInitials("ß Example")];
+    const segmenter=Intl.Segmenter;
+    try{
+      Intl.Segmenter=undefined;
+      const old=await import("/ui.js?initials-fallback");
+      return {normal,fallback:["E\u0301lodie Martin","👩🏽‍🔬 Lab","Ada Lovelace","李小龍","","ß Example"].map(old.avatarInitials)};
+    }finally{Intl.Segmenter=segmenter;}
+  });
+  assert.deepEqual(legacy,{normal:["","","SS"],fallback:["EM","👩L","AL","李小","","SS"]});
+  assert.ok((await p.evaluate(()=>fixture.calls)).every(c=>c.op==="channel-list"));
 });

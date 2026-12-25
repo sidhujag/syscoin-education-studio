@@ -115,10 +115,23 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   return {focused(){confirm();return focused()===motion?motion:null;},close(){guard.abort();}};
 }
 
+// These are display-only fallback glyphs, not member identifiers.
+const initialsSegmenter=typeof Intl.Segmenter==="function"?new Intl.Segmenter(undefined,{granularity:"grapheme"}):null;
+function initialsPrefix(text,count){
+  // Ordinary ASCII initials do not need grapheme segmentation.
+  if(/^[\x00-\x7f]*$/.test(text))return text.slice(0,count);
+  if(!initialsSegmenter)return [...text].slice(0,count).join("");
+  let result="";
+  for(const {segment} of initialsSegmenter.segment(text)){
+    result+=segment;
+    if(--count===0)break;
+  }
+  return result;
+}
 export function avatarInitials(name){
   const [first,second]=name.trim().split(/\s+/u,2);
-  const letters=second?[...first][0]+[...second][0]:[...first].slice(0,2).join("");
-  return [...letters.toUpperCase()].slice(0,2).join("");
+  const letters=second?initialsPrefix(first,1)+initialsPrefix(second,1):initialsPrefix(first,2);
+  return initialsPrefix(letters.toUpperCase(),2);
 }
 export function avatarHue(id){
   if(id==="coordinator")return 0;

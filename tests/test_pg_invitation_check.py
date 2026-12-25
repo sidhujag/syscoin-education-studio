@@ -300,3 +300,80 @@ class InvitationCheck(TestCase):
         with f.pool.connection() as pg:
             pg.execute("UPDATE studio_calendar_check SET seen=seen-interval '61 seconds'")
         verify("stale")
+
+    def test_owner_follow_includes_current_invitation_connector_health(self):
+        from types import SimpleNamespace
+        from uuid import uuid4
+        from studio import app_meet, cloud_apps, org_apps
+
+        f=self.f
+        self.fetch.return_value=[self.event()]
+        self.tick()
+        service=f.owner
+        actor=f.members["engineering"]
+        user=SimpleNamespace(role="owner",expires_at=int(time.time())+3600)
+        service.identity=SimpleNamespace(validate=lambda token,**kw:user)
+        service.apps=org_apps.Hub(owner=f.config.owner,native=(app_meet.APP,))
+
+        def owner(**data):
+            return cloud_apps.portal(service,"synthetic-owner",user,data)
+
+        profile,=owner(action="catalog")["items"]
+        app=dict(app=profile["id"],revision=profile["revision"])
+        tool=next(t for t in owner(action="tools",**app)["items"] if t["name"]=="invitations")
+
+        def calendar(member=actor):
+            return owner(action="call",**app,tool="invitations",version=tool["version"],
+                         arguments=dict(member=member),request_id=uuid4().hex)["item"]["data"]["calendar"]
+
+        def read_changes():
+            # Merely checking the new hint must not mutate the workspace.
+            rev=service.swarm.db_path.revision()
+            result=owner(action="changes")["items"]
+            self.assertEqual(service.swarm.db_path.revision(),rev)
+            return result
+
+        def acknowledge():
+            update,=read_changes()
+            self.assertEqual(read_changes(),[update])
+            owner(action="acknowledge",**app,stamp=update["stamp"])
+            self.assertEqual(read_changes(),[])
+
+        original=calendar()
+        self.assertEqual(original["meet_connector"],"unknown")
+        self.assertNotIn("meet_connector",calendar(f.members["coordinator"]))
+        owner(action="preferences",**app,subscribed=True)
+        self.assertEqual(read_changes(),[])
+        for ok,expected in ((False,"failed"),(True,"checked")):
+            f.owner.calendar_checked(ok)
+            self.assertEqual(calendar(),dict(original,meet_connector=expected))
+            acknowledge()
+            f.owner.calendar_checked(ok)
+            self.assertEqual(read_changes(),[])
+        with f.pool.connection() as pg:
+            pg.execute("UPDATE studio_calendar_check SET deployment='another-release'")
+        self.assertEqual(calendar(),dict(original,meet_connector="different build"))
+        acknowledge()
+        with f.pool.connection() as pg:
+            pg.execute("UPDATE studio_calendar_check SET seen=seen-interval '61 seconds'")
+        self.assertEqual(calendar(),dict(original,meet_connector="stale"))
+        acknowledge()
+        self.assertEqual(self.fetch.call_count,1)
+
+        # Losing this exact current mailbox removes its old snapshot from the
+        # follow projection. Connector health alone cannot signal private
+        # former guests or a member with an empty authorized Calendar.
+        with store.database(service.swarm.db_path,write=True) as db:
+            db.execute("DELETE FROM org_accounts WHERE member_id=? AND channel='email'",(actor,))
+        self.assertIsNone(calendar())
+        acknowledge()
+        f.owner.calendar_checked(False)
+        self.assertEqual(read_changes(),[])
+        self.assertNotIn("meet_connector",calendar(f.members["coordinator"]))
+        viewer=SimpleNamespace(role="viewer",expires_at=user.expires_at)
+        with patch.object(service.identity,"validate",return_value=viewer):
+            with self.assertRaises((PermissionError,ValueError)):
+                cloud_apps.portal(service,"synthetic-viewer",viewer,dict(action="call",**app,
+                    tool="invitations",version=tool["version"],arguments=dict(member=actor),request_id=uuid4().hex))
+        self.assertEqual(self.fetch.call_count,1)
+        self.assertFalse(self.f.rows(service,"SELECT 1 FROM org_turns"))

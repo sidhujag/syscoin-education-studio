@@ -350,6 +350,9 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(agent_live.Grant,"observer_current",return_value=True))
         self.enterContext(patch.object(agent_live.Grant,"current",return_value=True))
         self.enterContext(patch.object(agent_live.Grant,"settle"))
+        # This conversation uses synthetic call authority, but real signed
+        # source selection. Reuse Context's matching composite-proof adapter.
+        self.enterContext(patch.object(agent_live.Grant,"source_snapshot",side_effect=f.grant.source_snapshot))
         args=json.dumps(dict(query="Birch",cursor="",open=[]))
         raw=grant.local_recall(args)
         self.assertIn(text,str(raw))

@@ -330,6 +330,7 @@ const inbox=inboxPanel({api,name:memberName,unread:rail.unread,owner:()=>owner()
   }
 });
 const learning=learningPanel({api,expires,members:()=>roster,owner:()=>owner()&&!retired,
+  reviewSharing:()=>hosting.reviewGoal(),sharingState:()=>hosting.goalState(),
   ask(actor,question){
     if(!roster.has(actor)||busy||retired||!owner())return;
     inspect(actor);
@@ -339,6 +340,7 @@ const learning=learningPanel({api,expires,members:()=>roster,owner:()=>owner()&&
 });
 let openSharing=false;
 const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings",
+  goalChanged:state=>learning.sharingChanged(state),
   coordinator:()=>roster.get(coordinatorId())?.name,
   fresh:()=>!!session&&Date.now()<expires()&&$("reauth").hidden,
   freshUntil:()=>Math.min(expires(),session?.expires_at*1000),

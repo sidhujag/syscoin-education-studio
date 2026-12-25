@@ -25641,6 +25641,45 @@ for(const width of [320,1180])for(const lost of [false,true])test("Owner compose
  assert.deepEqual(posts.map(m=>m.op),["message","message","message"]);
 });
 
+async function duplicateMentionFixture(t,width,height,surface){
+ const scope=await channelFixture(t,width),{p,enter,state}=scope;
+ const ids=["human-"+"a".repeat(31)+"1","human-"+"a".repeat(31)+"2"],name="Cristina Alexandra Fernández de la Vega";
+ state.group.people=ids.map(id=>({id,name}));
+ await enter();
+ if(surface==="discussion"){await p.click("#messages .thread-summary");await p.waitForSelector(".discussion-list [data-message='12']");}
+ await p.setViewportSize({width,height});
+ const input=p.locator(surface==="discussion"?"#discussion-draft":"#draft"),menu=p.locator(surface==="discussion"?"#discussion-mentions":"#mentions");
+ await input.fill("@Cristina");await menu.waitFor();await pauseAfterSetup(p);
+ return {...scope,ids,name,input,menu,options:menu.getByRole("option")};
+}
+async function mentionGeometry(menu){return menu.evaluate(el=>{
+ const m=el.getBoundingClientRect(),input=document.querySelector('[aria-controls="'+el.id+'"]');
+ return {menu:{top:m.top,bottom:m.bottom,left:m.left,right:m.right,client:el.clientHeight,scroll:el.scrollTop,scrollHeight:el.scrollHeight,width:el.clientWidth,scrollWidth:el.scrollWidth,x:el.scrollLeft},inputFocus:input===document.activeElement,selection:input?.selectionStart,value:input?.value,rows:[...el.querySelectorAll('[role="option"]')].map(b=>{const r=b.getBoundingClientRect(),range=document.createRange(),n=b.lastChild;range.setStart(n,n.length-3);range.setEnd(n,n.length);const g=range.getBoundingClientRect(),first=document.createRange();first.setStart(n,0);first.setEnd(n,3);const a=first.getBoundingClientRect();return {first:{top:a.top,bottom:a.bottom,left:a.left,right:a.right,hit:b.contains(document.elementFromPoint(a.x+a.width/2,a.y+a.height/2))},text:b.textContent,selected:b.getAttribute("aria-selected"),top:r.top,bottom:r.bottom,height:r.height,width:b.clientWidth,scrollWidth:b.scrollWidth,glyph:{top:g.top,bottom:g.bottom,left:g.left,right:g.right},hit:b.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))};})};
+});}
+for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340]])for(const surface of ["channel","discussion"])test("Pass23 same-name mention exact keyboard ID readable "+surface+" "+width+"x"+height,async t=>{
+ const {p,input,menu,options,ids,name,posts,reads}=await duplicateMentionFixture(t,width,height,surface);const count=reads.length;
+ assert.equal(await options.count(),2);
+ await menu.evaluate(el=>{for(const b of el.querySelectorAll("button"))b.style.setProperty("font-size",parseFloat(getComputedStyle(b).fontSize)*2+"px","important");});
+ const readable=(g,i,first=false)=>{const r=g.rows[i],m=g.menu,a=first?r.first:{...r.glyph,hit:r.hit};return a.hit&&a.top>=Math.max(0,m.top)&&a.bottom<=Math.min(height,m.bottom)&&a.left>=Math.max(0,m.left)&&a.right<=Math.min(width,m.right);};
+ let problems=[];
+ for(let i=0;i<2;i++){
+   if(i)await input.press("ArrowDown");else await input.press("ArrowDown").then(()=>input.press("ArrowUp"));
+   let g=await mentionGeometry(menu);const initial=g;assert.equal(g.rows[i].selected,"true");
+   for(let j=0;j<8&&!readable(g,i);j++){await input.press("PageDown");g=await mentionGeometry(menu);}
+   console.log("PASS23 MENTION ID",JSON.stringify({width,height,surface,i,initial,g,readable:readable(g,i)}));
+   assert.equal(g.rows[i].selected,"true");assert.ok(g.inputFocus);assert.equal(g.value,"@Cristina");if(!readable(g,i)||g.menu.scrollWidth>g.menu.width||g.rows[i].scrollWidth>g.rows[i].width)problems.push(i);
+   const current=await input.getAttribute("aria-activedescendant");assert.equal(current,await options.nth(i).getAttribute("id"));assert.ok(g.rows[i].text.endsWith(ids[i]));
+   for(let j=0;j<8&&!readable(g,i,true);j++){await input.press("PageUp");g=await mentionGeometry(menu);}
+   assert.ok(readable(g,i,true),"PageUp must reveal the highlighted name without another selection");
+   for(let j=0;j<8&&!readable(g,i);j++){await input.press("PageDown");g=await mentionGeometry(menu);}
+   assert.ok(readable(g,i)&&g.inputFocus&&g.value==="@Cristina"&&g.selection===9);assert.equal(await input.getAttribute("aria-activedescendant"),current);
+ }
+ assert.deepEqual(posts,[]);assert.deepEqual(problems,[],"Both current exact recipient ID suffixes must be readable with keyboard before choosing in the same draft");
+ await input.press("Enter");await menu.waitFor({state:"hidden"});assert.equal(await input.inputValue(),"@"+name+" ");
+ assert.ok(await input.evaluate(e=>document.activeElement===e));assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+ await input.fill("Keep this @Cristina");await menu.waitFor();const before=await input.inputValue();await input.press("ArrowDown");await input.press("Escape");await menu.waitFor({state:"hidden"});assert.equal(await input.inputValue(),before);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Owner composer text recovery · exact selected channel mention after rejection at "+width,async t=>{
  const {p,start,channel,handlers,posts}=await chatDesk(t,width);await start();await p.click(channel);await p.waitForSelector("#draft:enabled");
  await p.fill("#draft","@Alex");await p.click("#mentions button:has-text('Alex Reed')");
@@ -26176,6 +26215,34 @@ test("Shared download · coarse paired tile controls stay hittable at 320",async
  assert.ok(await p.locator("#side-shared").evaluate(el=>el.scrollWidth<=el.clientWidth));
 });
 
+for(const width of [320,1180])test("Paused shared service permission · in-context goal review is reachable at "+width,async t=>{
+ const {p,handlers,config,posts,reads,inspect}=await learningPage(t,width,"settings");
+ await inspect("New permission");const draft=p.locator('#service-permission [name="evidence"]');await draft.fill("Keep this permission evidence draft");
+ const shared=config.shared_work;shared.enabled=false;
+ hostingFixture(handlers);
+ handlers.assembly=()=>({...activeAssembly,independent:true,founder_pending:false,placed:3,invite:true,
+   access:{...accessView,explicit:true,enabled:false,goal:"Review the release."}});
+ await p.clock.runFor(5100);const notice=p.locator("#permissions .sharing-needed");
+ await notice.getByText(/Open shared work, then refresh/).waitFor();
+ await notice.scrollIntoViewIfNeeded();
+ const geometry=await p.evaluate(()=>{
+  const notice=document.querySelector("#permissions .sharing-needed"),jump=document.getElementById("jump-goal"),r=jump.getBoundingClientRect(),n=notice.getBoundingClientRect();
+  return {noticeTop:n.top,noticeBottom:n.bottom,goalTop:r.top,goalBottom:r.bottom,viewport:innerHeight,goalVisible:!jump.hidden,goalDisabled:jump.disabled};
+ });
+ assert.ok(geometry.noticeTop>=0&&geometry.noticeBottom<=geometry.viewport&&geometry.goalBottom<0,JSON.stringify(geometry));
+ const action=notice.getByRole("button",{name:"Review shared work",exact:true});
+ assert.equal(await action.count(),1,JSON.stringify(geometry));
+ assert.ok(await draft.isDisabled());const readsBefore=reads.filter(r=>r==="learning").length;
+ await action.focus();const same=await action.elementHandle();await p.clock.runFor(5100);
+ assert.ok(await same.evaluate(el=>el.isConnected&&el===document.activeElement));
+ await p.keyboard.press("Enter");await p.waitForSelector("#shared-goal:focus");
+ assert.equal(await p.inputValue("#shared-goal"),"Review the release.");
+ assert.ok(await p.locator("#permissions").evaluate(el=>el.open));
+ await draft.scrollIntoViewIfNeeded();assert.equal(await draft.inputValue(),"Keep this permission evidence draft");
+ assert.ok(await draft.isDisabled());assert.equal(reads.filter(r=>r==="learning").length,readsBefore);
+ assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const sameRole of [false,true])test("New channel · same-name current agents have distinct visible and accessible selection at "+width+" sameRole="+sameRole,async t=>{
  const {p,open,handlers,posts,reads}=await chatDesk(t,width);
  const people=handlers.snapshot().members,dev=people.find(p=>p.id==="dev-1");
@@ -26387,4 +26454,51 @@ for(const [width,height] of [[320,760],[1180,760],[320,340],[1180,340]])for(cons
  const result=await target.evaluate(el=>{const r=el.getBoundingClientRect();return {active:document.activeElement.id||document.activeElement.tagName,focus:el===document.activeElement,top:r.top,bottom:r.bottom,viewport:innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
  assert.ok(result.focus&&result.hit&&result.top>=0&&result.bottom<=result.viewport,JSON.stringify(result));
  assert.deepEqual(posts,[]);if(role==="viewer")assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);
+});
+
+async function pausedPermissionFocus(t,width){
+ const page=await learningPage(t,width,"settings"),{p,handlers,config,inspect}=page;
+ await inspect("New permission");const draft=p.locator('#service-permission [name="evidence"]');await draft.fill("Keep the exact permission draft");
+ const shared=config.shared_work;shared.enabled=false;const {host}=hostingFixture(handlers);
+ host.slot="faucet";host.state="waiting";
+ handlers.assembly=()=>({...activeAssembly,independent:true,founder_pending:false,placed:3,invite:true,
+   access:{...accessView,explicit:true,enabled:shared.enabled,goal:"Review the release."}});
+ await p.clock.runFor(5100);const action=p.getByRole("button",{name:"Review shared work",exact:true});await action.waitFor();
+ return {...page,draft,shared,host,action};
+}
+for(const width of [320,1180])for(const mode of ["retired","newer focus","reader wheel"])test("Paused permission CTA · current retirement preserves "+mode+" at "+width,async t=>{
+ const {p,draft,shared,action,reads,posts}=await pausedPermissionFocus(t,width);
+ await action.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const measured=()=>action.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,full:r.top>=0&&r.bottom<=innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY};});
+ const before=await measured();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ const target=p.locator('#service-permission > summary'),count=reads.filter(r=>r==="learning").length;
+ if(mode==="newer focus")await p.locator('#permissions > summary').focus();
+ else if(mode==="reader wheel"){
+   await p.evaluate(()=>{window.goalWheel=false;document.addEventListener("wheel",e=>window.goalWheel=e.isTrusted,{once:true,capture:true,passive:true});});
+   const b=await action.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-12);
+   await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y-12);await p.waitForTimeout(200);
+   const chosen=await measured();assert.ok(chosen.focus&&chosen.full&&chosen.hit&&chosen.y!==before.y,JSON.stringify({before,chosen}));assert.equal(await p.evaluate(()=>goalWheel),true);
+   await p.evaluate(()=>{window.goalReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.matches('#service-permission > summary'))goalReveals.push(this.textContent);return original.apply(this,args);};});
+ }
+ shared.enabled=true;await p.clock.runFor(5100);await action.waitFor({state:"hidden"});
+ const expected=mode==="newer focus"?p.locator('#permissions > summary'):target;
+ const after=await expected.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,full:r.top>=0&&r.bottom<=innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY};});
+ assert.ok(after.focus,JSON.stringify({before,after,mode}));
+ if(mode==="retired")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ if(mode==="reader wheel")assert.deepEqual(await p.evaluate(()=>goalReveals),[]);
+ assert.equal(await draft.inputValue(),"Keep the exact permission draft");assert.equal(reads.filter(r=>r==="learning").length,count);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Paused permission CTA · temporary hosting read preserves exact focused launcher at "+width,async t=>{
+ const {p,action,host,handlers,reads,posts,draft}=await pausedPermissionFocus(t,width);
+ await p.click("#jump-goal");await p.waitForSelector("#shared-goal:focus");
+ await action.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const same=await action.elementHandle(),count=reads.filter(r=>r==="learning").length;
+ const hold=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>hold.resolve(host));handlers["meet-host"]=()=>{started.resolve();return hold.promise;};
+ const tick=p.clock.fastForward(15100);await started.promise;
+ assert.ok(await same.evaluate(el=>el.isConnected&&el===document.activeElement&&!el.hidden&&!el.disabled&&el.getAttribute("aria-disabled")==="true"));
+ const calls=reads.filter(r=>r==="meet-host").length;
+ await p.keyboard.press("Enter");await p.keyboard.press("Enter");assert.equal(reads.filter(r=>r==="meet-host").length,calls);assert.deepEqual(posts,[]);
+ hold.resolve(host);await tick;await p.waitForFunction(()=>!document.querySelector('.sharing-needed button').hasAttribute('aria-disabled'));
+ assert.ok(await same.evaluate(el=>el.isConnected&&el===document.activeElement&&!el.hidden&&!el.disabled));
+ assert.equal(await draft.inputValue(),"Keep the exact permission draft");assert.equal(reads.filter(r=>r==="learning").length,count);assert.deepEqual(posts,[]);
 });

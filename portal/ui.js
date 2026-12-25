@@ -162,6 +162,19 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     reset(){intent=motion=touch=lastScroll=null;viewport=position();},close(){guard.abort();}};
 }
 
+// A surviving focused control may gain a longer current identity during a
+// read. Keep its initial ownership and actual reader motion until rendering.
+export function watchFocusedReader(focused,{port=document.scrollingElement,current=()=>true}={}){
+  const page=port===document.scrollingElement,start=port.scrollTop,guard=new AbortController();
+  let owned=true;
+  focused.addEventListener("blur",()=>{owned=false;},{once:true,signal:guard.signal});
+  const reader=watchReaderScroll({events:page?document:port,scrollEvents:page?window:port,
+    focused:()=>owned&&current()&&document.activeElement===focused?focused:null,
+    position:()=>port.scrollTop,limit:()=>Math.max(0,port.scrollHeight-port.clientHeight)});
+  return {reveal:()=>owned&&current()&&document.activeElement===focused&&port.scrollTop===start&&!reader.focused(),
+    close(){guard.abort();reader.close();}};
+}
+
 // Own one pending keyboard handoff, not the operation or its authority.
 // Capture before disabling the launcher; sample before applying the response.
 export function ownedReader(origin,{port=document.scrollingElement,current=()=>true}={}){

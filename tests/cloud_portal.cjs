@@ -28452,3 +28452,139 @@ for(const width of [320,1180])for(const mode of ["wheel edge","wheel return","ra
  const after=await geo(),reveals=await p.evaluate(()=>peerReveals);console.log("PEER_SMALL_MOTION",JSON.stringify({width,mode,before,parked,chosen,after,reveals}));
  assert.equal(after.id,"peer-refresh");if(mode==="resize stationary")assert.ok(after.full);else{assert.deepEqual(reveals,[]);assert.equal(after.y,chosen.y);}assert.equal(reads.filter(op=>op==="peers").length,count+1);assert.deepEqual(posts,[]);
 });
+
+async function peerAuthorFixture(t,width,mode="current"){
+ const f=await portal(t,{width}),{p,open,user,handlers}=f;
+ Object.assign(user,{conversations:true,briefing:true});
+ handlers.briefing=()=>({items:[],threads:[],retired:[]});handlers.inbox=()=>({unread:0,latest:[]});
+ const data=peerPage(),item=data.records.find(row=>row.kind==="contribution");data.enabled=true;item.actor="dev-1";for(const row of data.records)row.current_author=true;
+ if(mode==="historical")item.historical=true;
+ if(mode==="old seat")item.current_author=false;
+ if(mode==="held current")item.state="held";
+ if(["withdrawn","superseded"].includes(mode))item.state=mode;
+ if(mode==="mismatch")item.actor="eng";
+ if(mode==="duplicate"){const members=handlers.snapshot().members;members.push({...members.find(m=>m.id==="dev-1"),id:"dev-2"});}
+ if(mode==="long key"||mode==="long duplicate"){
+   const members=handlers.snapshot().members,author=members.find(m=>m.id==="dev-1");
+   item.actor="education-curriculum-research-001";author.id=item.actor;
+   if(mode==="long duplicate"){item.name=author.name="Cristina Alexandra Fernández de la Vega";author.role="Independent curriculum researcher for source validation";members.push({...author,id:"education-curriculum-research-002"});}
+ }
+ handlers.peers=()=>data;
+ await open("/#activity");await p.click("#peers > summary");
+ const card=p.locator("#peer-records details").filter({has:p.getByText(item.title,{exact:true})});await card.locator("summary").click();
+ return {...f,data,item,card,contact:card.locator(".peer-contact")};
+}
+for(const width of [320,1180])test("Peer author contact · one explicit current author opens and returns to the same source at "+width,async t=>{
+ const {p,card,contact,posts,reads}=await peerAuthorFixture(t,width);
+ assert.equal(await contact.innerText(),"Message Alex Reed");
+ const n=reads.filter(op=>op==="messages").length,k=reads.filter(op=>op==="knowledge").length,r=reads.filter(op=>op==="peers").length;
+ await contact.focus();await p.keyboard.press("Enter");await p.waitForSelector("#messages:has-text('Private note for')");
+ assert.equal(await p.textContent("#person"),"Alex Reed");assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+ assert.equal(reads.filter(op=>op==="messages").length,n+1);assert.equal(reads.filter(op=>op==="knowledge").length,k);
+ await p.fill("#draft","Private exact author draft");await p.click("#close");
+ assert.ok(await card.evaluate(el=>el.open));assert.ok(await contact.evaluate(el=>el===document.activeElement));
+ assert.equal(reads.filter(op=>op==="peers").length,r);
+ await p.keyboard.press("Enter");await p.waitForFunction(()=>document.getElementById("draft").value==="Private exact author draft");
+ assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const mode of ["historical","withdrawn","superseded","mismatch","retired","renamed","duplicate","hidden","held refresh","old seat","held current","role changed","ancestor changed","ordinary status"])test("Peer author contact · exact current identity "+mode+" at "+width,async t=>{
+ const {p,data,card,contact,posts,reads,handlers}=await peerAuthorFixture(t,width,mode);
+ const count=reads.filter(op=>op==="messages").length;
+ if(["historical","withdrawn","superseded","mismatch","old seat"].includes(mode)){
+   assert.equal(await contact.count(),0);assert.match(await card.innerText(),/Alex Reed/);
+ }else if(mode==="duplicate"||mode==="held current"||mode==="ordinary status"){
+   if(mode==="ordinary status"){
+     const member=handlers.snapshot().members.find(m=>m.id==="dev-1");member.activity_status={state:"working",at:now+10};
+     member.last_at=now+10;await p.clock.fastForward(5200);
+   }
+   assert.equal(await contact.innerText(),mode==="duplicate"?"Message Alex Reed · dev-1":"Message Alex Reed");
+   await contact.press("Enter");await p.waitForSelector("#messages:has-text('Private note for')");if(mode==="duplicate")assert.equal(await p.locator("#chat-member-key").innerText(),"dev-1");
+   assert.equal(reads.filter(op=>op==="messages").length,count+1);
+ }else{
+   const old=await contact.elementHandle();await contact.focus();
+   if(["retired","renamed","role changed","ancestor changed"].includes(mode)){
+     const members=handlers.snapshot().members;
+     if(mode==="retired")members.splice(members.findIndex(m=>m.id==="dev-1"),1);
+     else if(mode==="renamed")members.find(m=>m.id==="dev-1").name="Changed current name";
+     else{
+       members.find(m=>m.id===(mode==="role changed"?"dev-1":"eng")).role="Changed current role";
+       handlers.settings().version++;
+     }
+     await p.clock.fastForward(5200);await contact.waitFor({state:"detached"});
+     assert.ok(await card.locator("summary").evaluate(el=>el===document.activeElement));
+     await old.evaluate(el=>el.click());
+   }else if(mode==="hidden"){
+     await card.locator("summary").click();assert.ok(await contact.isHidden());await old.evaluate(el=>el.click());
+   }else{
+     const started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve(data));handlers.peers=()=>{started.resolve();return held.promise;};
+     await p.locator("#peer-refresh").click();await started.promise;assert.ok(await old.evaluate(el=>!el.isConnected));await old.evaluate(el=>el.click());held.resolve(data);
+     await card.locator("summary").click();await contact.waitFor(); // new snapshot owns a new action
+   }
+   assert.ok(await p.isHidden("#detail"));assert.equal(reads.filter(op=>op==="messages").length,count);
+ }
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["stationary","wheel","raw","first blur"])test("Peer author contact · passive exact label expansion "+mode+" at "+width,async t=>{
+ const {p,card,contact,handlers,posts,reads,item}=await peerAuthorFixture(t,width,"long key");
+ await p.setViewportSize({width,height:340});
+ await contact.evaluate(el=>{el.style.setProperty("font-size","32px","important");el.focus({preventScroll:true});scrollBy(0,el.getBoundingClientRect().bottom-innerHeight+1);});
+ const geometry=()=>contact.evaluate(el=>{const r=el.getBoundingClientRect(),range=new Range();range.selectNodeContents(el);return {y:scrollY,focus:el===document.activeElement,top:r.top,bottom:r.bottom,height:innerHeight,glyphs:[...range.getClientRects()].map(g=>({top:g.top,bottom:g.bottom,hit:el.contains(document.elementFromPoint((g.left+g.right)/2,(g.top+g.bottom)/2))}))};});
+ const before=await geometry();assert.ok(before.focus&&before.top>=0&&before.bottom<=before.height,JSON.stringify(before));
+ const original=await contact.elementHandle(),snapshot=handlers.snapshot,started=Promise.withResolvers(),held=Promise.withResolvers();
+ t.after(()=>held.resolve());handlers.snapshot=async()=>{started.resolve();await held.promise;return snapshot();};
+ const n=reads.filter(op=>op==="messages").length,peerReads=reads.filter(op=>op==="peers").length;
+ const tick=p.clock.fastForward(5200);await started.promise;await tick;
+ if(mode==="wheel"){await p.mouse.move(width/2,160);await p.mouse.wheel(0,12);await p.waitForFunction(y=>scrollY>y,before.y);await p.waitForTimeout(150);}
+ if(mode==="raw")await p.evaluate(()=>scrollBy(0,12));
+ if(mode==="first blur"){await card.locator("summary").evaluate(el=>el.focus({preventScroll:true}));await contact.evaluate(el=>el.focus({preventScroll:true}));}
+ const chosen=await geometry();assert.ok(chosen.focus&&chosen.top>=0&&chosen.bottom<=chosen.height,JSON.stringify(chosen));
+ await p.evaluate(()=>{window.peerContactReveals=[];const old=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.closest("#peer-records"))peerContactReveals.push(this.textContent);return old.apply(this,args);};});
+ const members=snapshot().members;members.push({...members.find(m=>m.id===item.actor),id:"education-curriculum-research-002"});held.resolve();
+ await p.waitForFunction(id=>document.querySelector("#peer-records .peer-contact:focus")?.textContent.includes(id),item.actor);
+ const after=await geometry(),reveals=await p.evaluate(()=>peerContactReveals);console.log("PEER_CONTACT_PASSIVE",JSON.stringify({width,mode,before,chosen,after,reveals}));
+ assert.ok(await original.evaluate(el=>el.isConnected));assert.ok(after.focus);
+ if(mode==="stationary")assert.ok(after.top>=0&&after.bottom<=after.height&&after.glyphs.every(g=>g.hit&&g.top>=0&&g.bottom<=after.height),JSON.stringify(after));
+ else assert.deepEqual(reveals,[]);
+ assert.equal(reads.filter(op=>op==="messages").length,n);assert.equal(reads.filter(op=>op==="peers").length,peerReads);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,240],[568,300],[1180,340]])test("Peer author contact · full exact long duplicate remains keyboard reachable "+width+"x"+height,async t=>{
+ const {p,card,contact,item,posts}=await peerAuthorFixture(t,width,"long duplicate");
+ await p.setViewportSize({width,height});await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
+ const cdp=await p.context().newCDPSession(p);await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+ await contact.evaluate(el=>el.style.setProperty("font-size","28px","important"));
+ assert.equal(await contact.innerText(),"Message "+item.name+" · "+item.actor);
+ await card.getByRole("button",{name:"View evidence",exact:true}).focus();await p.keyboard.press("Tab");
+ const geometry=()=>contact.evaluate((el,key)=>{const r=el.getBoundingClientRect(),t=el.firstChild,range=new Range();
+   range.setStart(t,t.length-key.length);range.setEnd(t,t.length);
+   return {focus:el===document.activeElement,w:r.width,h:r.height,viewport:innerHeight,viewWidth:innerWidth,wide:document.scrollingElement.scrollWidth,
+     glyphs:[...range.getClientRects()].map(g=>({top:g.top,bottom:g.bottom,left:g.left,right:g.right,hit:el.contains(document.elementFromPoint((g.left+g.right)/2,(g.top+g.bottom)/2))}))};},item.actor);
+ const readable=m=>m.glyphs.every(g=>g.hit&&g.top>=0&&g.bottom<=m.viewport&&g.left>=0&&g.right<=m.viewWidth);
+ let measured=await geometry();
+ for(let i=0;!readable(measured)&&i<12;i++){
+   const direction=measured.glyphs.some(g=>g.bottom>measured.viewport)?"ArrowDown":"ArrowUp",y=await p.evaluate(()=>scrollY);
+   await p.keyboard.press(direction);await p.waitForFunction(({y,direction})=>direction==="ArrowDown"?scrollY>y:scrollY<y,{y,direction});await p.waitForTimeout(120);measured=await geometry();
+ }
+ console.log("PEER_CONTACT_LONG",JSON.stringify({width,height,measured}));
+ assert.ok(measured.focus&&measured.w>=44&&measured.h>=44&&measured.wide<=measured.viewWidth&&readable(measured),JSON.stringify(measured));
+ await p.keyboard.press("Enter");await p.waitForSelector("#messages:has-text('Private note for')");assert.equal(await p.locator("#chat-member-key").innerText(),item.actor);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Peer author contact · current receipt author and unavailable old source return at "+width,async t=>{
+ const {p,card,contact,handlers,data,posts,reads}=await peerAuthorFixture(t,width);
+ const n=reads.filter(op=>op==="messages").length;
+ // Evidence/report authors use the same exact current contact, not the
+ // claimed author's name or its target's author.
+ const receipt=p.locator("#peer-records details").filter({has:p.getByText("Used on a fresh build",{exact:true})});
+ await receipt.locator("summary").click();const reporter=receipt.locator(".peer-contact");assert.equal(await reporter.innerText(),"Message Sam");
+ await reporter.press("Enter");await p.waitForSelector("#messages:has-text('Private note for')");assert.equal(await p.textContent("#person"),"Sam");await p.click("#close");
+ assert.ok(await reporter.evaluate(el=>el===document.activeElement));
+ await contact.press("Enter");await p.waitForSelector("#messages:has-text('Private note for')");assert.equal(await p.textContent("#person"),"Alex Reed");
+ const members=handlers.snapshot().members;members.splice(members.findIndex(m=>m.id==="dev-1"),1);
+ await p.clock.fastForward(5200);await contact.waitFor({state:"detached"});await p.click("#close");
+ assert.ok(await card.locator("summary").evaluate(el=>el===document.activeElement));
+ assert.match(await card.innerText(),/Alex Reed/);assert.equal(await contact.count(),0);
+ assert.equal(reads.filter(op=>op==="messages").length,n+3); // two explicit opens, active DM refresh only
+ assert.deepEqual(posts,[]);
+});

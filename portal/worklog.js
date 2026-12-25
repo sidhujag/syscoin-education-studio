@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchReaderScroll, taskLabel as label } from "./ui.js";
+import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, taskLabel as label } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { messageSize, mentionPicker } from "./chat.js";
 import { mediaViewer } from "./media.js";
@@ -232,7 +232,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
   // Contact is offered only by a view that can return to this exact task.
   // A recorded name alone never grants a current contact.
   function memberFacts(card,names){
-    const notice=node("small","task-contact-status");notice.setAttribute("role","status");
+    const notice=node("small","contact-status");notice.setAttribute("role","status");
     const people=(role,ids)=>{
       if(!ids.length)return role==="responsible"?"No assignee":"";
       if(!contact||card.historical||card.closed)return ids.map(id=>display(names,id)).join(", ");
@@ -262,14 +262,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
   function watchContacts(){
     const focused=document.activeElement;
     if(!contact||!current()||!root.contains(focused)||!focused.matches(".task-contact")||!fullyVisible(focused))return;
-    const start=scroller.scrollTop,guard=new AbortController();
-    let owned=true;
-    focused.addEventListener("blur",()=>{owned=false;},{once:true,signal:guard.signal});
-    const reader=watchReaderScroll({events:embedded?document:root,scrollEvents:embedded?window:root,
-      focused:()=>owned&&current()&&document.activeElement===focused?focused:null,
-      position:()=>scroller.scrollTop,limit:()=>Math.max(0,scroller.scrollHeight-scroller.clientHeight)});
-    return {reveal:()=>owned&&document.activeElement===focused&&scroller.scrollTop===start&&!reader.focused(),
-      close(){guard.abort();reader.close();}};
+    return watchFocusedReader(focused,{port:scroller,current});
   }
   function refreshContacts(reader){
     if(!contact||!current())return;

@@ -1,9 +1,9 @@
-"""Pure historical permission projections, never hosted turn dispatch."""
+"""Current owner permissions and private historical context; no hosted turn."""
 from unittest import TestCase
 from unittest.mock import patch
 import json
 import os
-from studio import cloud_learning, org_access, org_grants, org_lineage, org_store as store
+from studio import cloud_learning, org_access, org_grants, org_store as store
 from tests.historical_workspace_fixture import History
 from tests import test_org_requests as regular
 
@@ -48,70 +48,58 @@ class MemberAccess(TestCase):
             return org_grants.view(db,self.now)
 
 
-    def lookup(self,actor="rpc",context=None,query="@access",inputs=None):
-        with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
-            who=store.member(db,actor)
-            return org_access.lookup(db,who,query,self.now,
-                         inputs=(inputs or org_lineage.Inputs()) if context is not None else None)
-
-
-    def test_private_access_tracks_visible_changes_and_expiry_only(self):
-        self.permission()  # Register the target before the first grant.
-        empty=org_lineage.Inputs()
-        self.assertEqual(self.lookup("rpc",{},inputs=empty)["grants"],[])
-        self.grant("engineering",team=True)
-        team=org_lineage.Inputs()
-        self.lookup("engineering",{},inputs=team)
-        with self.db() as db:
-            self.assertFalse(empty.current(db,self.now))
-            self.assertTrue(team.current(db,self.now+3599))
-            self.assertFalse(team.current(db,self.now+3600))
-            target=org_grants.view(db,self.now)[0]["target"]
-            self.assertTrue(org_grants.claim(db,self.now,"rpc","service_read",target,"one",
-                                             evidence="receipt",max_micros=80))
-            self.assertFalse(team.current(db,self.now))
-
-
-    def test_discover_scope_limits_and_unavailable_integration_without_secrets(self):
-        self.grant()
-        mine=self.lookup()
-        self.assertEqual(mine["ready"],["service_read"])
-        self.assertTrue(mine["grants"][0]["managed"])
-        self.assertIn("service_write",mine["no_integration"])
-        for hidden in ("api.example.invalid","STUDIO_CONNECTION","synthetic-offline","Private owner","/items"):
-            self.assertNotIn(hidden,str(mine))
-        other=self.lookup("marketing")
-        self.assertEqual(other["approval_required"],["service_read"])
-        self.assertEqual(other["grants"],[])
-        with self.db() as db:
-            target=org_grants.view(db,self.now)[0]["target"]
-            self.assertTrue(org_grants.claim(db,self.now,"rpc","service_read",target,"one",
-                                        evidence="receipt",max_micros=80))
-        self.assertEqual(self.lookup()["limited"],["service_read"])
-        del os.environ["STUDIO_CONNECTION_SAMPLE_KEY"]
-        self.assertIn("service_read",self.lookup()["no_integration"])
-        self.assertFalse(self.lookup()["ready"])
-        os.environ["STUDIO_CONNECTION_SAMPLE_KEY"]="synthetic-new-value"
-        renewed=self.lookup()
-        self.assertEqual(renewed["approval_required"],["service_read"])
-        self.assertFalse(renewed["ready"])
-
-
-    def test_private_coordinator_only_no_shared_or_simulated_authority(self):
-        self.grant()
+    def test_private_context_guard_for_retained_records(self):
+        self.assertTrue(org_access.private({}))
+        self.assertTrue(org_access.private({"voice_request":{"source":"Studio call"}}))
         for context in ({"group_request":{"posts":[1]}},{"huddle":{}},{"simulation":True},
-                        {"decision_request":{"id":1}},{"voice_request":{"source":"Meet"}}):
+                        {"decision_request":{"id":1}},{"voice_request":{"source":"Meet"}},
+                        {"team_result":{}}, {"reading_project":1}):
             self.assertFalse(org_access.private(context))
-            with self.db() as db:
-                self.assertFalse(org_access.offer(db,store.member(db,"coordinator"),context,{},self.now))
-        # A separate managed job or voice lookup gets only the member's own scope.
-        self.assertFalse(self.lookup("coordinator")["grants"])
-        with self.db() as db:
-            self.assertFalse(org_access.offer(db,store.member(db,"rpc"),{}, {},self.now))
-        self.assertIn("error",self.lookup(query="@access:other"))
-        self.assertIn("error",self.lookup(query="some ordinary topic"))
 
+    def test_current_owner_grant_scope_and_expiry_keep_original_accounting(self):
+        self.grant("engineering",team=True)
+        with self.db() as db:
+            item,=org_grants.view(db,self.now)
+            target=item["target"]
+            self.assertIsNotNone(org_grants.find(db,self.now,"rpc","service_read",target))
+            self.assertIsNone(org_grants.find(db,self.now,"marketing","service_read",target))
+            self.assertIsNotNone(org_grants.find(db,self.now+3599,"rpc","service_read",target))
+            self.assertIsNone(org_grants.find(db,self.now+3600,"rpc","service_read",target))
+            self.assertIsNotNone(org_grants.claim(db,self.now,"rpc","service_read",target,"one",
+                                                evidence="receipt",max_micros=80))
+            self.assertEqual(tuple(org_grants._usage(db,self.now,item["id"])),(0,80,1))
+            self.assertIsNone(org_grants.claim(db,self.now,"rpc","service_read",target,"two",
+                                             evidence="another",max_micros=80))
+        del os.environ["STUDIO_CONNECTION_SAMPLE_KEY"]
+        with self.db() as db:
+            grant,=cloud_learning.view(db,self.now)["grants"]
+            self.assertFalse(grant["available"])
+            self.assertEqual((grant["spent_micros"],grant["held_micros"]),(0,80))
+
+    def test_historical_pause_metadata_survives_current_owner_review_and_revoke(self):
+        old=self.grant()
+        with self.db() as db:
+            paused=cloud_learning.decide(db,self.now,dict(action="pause",id=old["id"],
+                revision=old["revision"],request_id="owner-pause"))["result"]
+            # Explicit historical pause evidence, not a current actor decision route.
+            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
+                VALUES('coordinator',1,?,?,'fixture','completed')""",(self.now,self.now+60)).lastrowid
+            db.execute("""CREATE TABLE org_grant_pauses(
+                grant_id INTEGER PRIMARY KEY REFERENCES org_grants(id),revision INTEGER NOT NULL,
+                actor TEXT NOT NULL REFERENCES org_members(id),turn INTEGER UNIQUE NOT NULL REFERENCES org_turns(id),
+                cause TEXT NOT NULL,at INTEGER NOT NULL)""")
+            db.execute("INSERT INTO org_grant_pauses VALUES(?,?,?,?,?,?)",
+                       (old["id"],paused["revision"],"coordinator",turn,"a safety review",self.now))
+        with store.database(self.path) as db:
+            grant,=cloud_learning.view(db,self.now)["grants"]
+            self.assertEqual(grant["pause"],dict(actor="coordinator",at=self.now,cause="a safety review"))
+            self.assertEqual(grant["status"],"paused")
+        with self.db() as db:
+            cloud_learning.decide(db,self.now,dict(action="revoke",id=old["id"],
+                revision=paused["revision"],request_id="owner-revoke"))
+        grant,=self.grants()
+        self.assertEqual(grant["status"],"revoked")
+        self.assertEqual(grant["pause"]["cause"],"a safety review")
 
     def test_only_visible_grant_revision_can_be_paused_in_owner_control(self):
         first=self.grant()
@@ -123,3 +111,13 @@ class MemberAccess(TestCase):
             with self.assertRaises(store.Conflict):
                 cloud_learning.decide(db,self.now,dict(action="revoke",id=first["id"],revision=first["revision"],request_id="again"))
         self.assertEqual({g["id"]:g["status"] for g in self.grants()},{first["id"]:"revoked",second["id"]:"active"})
+
+
+class PostgresMemberAccess(MemberAccess):
+    def setUp(self):
+        from tests.pg_fixture import pg_pool
+        from studio import pg_workspace
+        pool=self.enterContext(pg_pool())
+        super().setUp()
+        with patch.object(pg_workspace,"_initial_image",return_value=self.path.read_bytes()):
+            self.path=self.f.path=self.f.swarm.db_path=pg_workspace.Workspace(pool,None)

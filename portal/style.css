@@ -702,6 +702,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 /* A shared method may alternate languages paragraph by paragraph.
    Keep each reading step's native punctuation and numbering direction. */
 #peer-records .peer-text{unicode-bidi:plaintext}
+.peer-contact{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+@media(any-pointer:coarse){.peer-contact{min-height:44px}}
 .learn summary{cursor:pointer;line-height:1.45}
 .learn>summary{font-size:17px;font-weight:550}
 .learn .buttons{flex-wrap:wrap;margin-top:12px}
@@ -889,7 +891,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-facts .task-contact{display:inline;vertical-align:middle;min-height:24px;max-width:100%;padding:0;color:var(--mint);
  font:inherit;text-decoration:underline;text-underline-offset:.14em;white-space:normal;overflow-wrap:anywhere}
 @media(any-pointer:coarse){.task-facts .task-contact{min-height:44px;min-width:44px}}
-.task-contact-status{display:block;color:#ffd4a5}.task-contact-status:empty{display:none}
+.contact-status{display:block;color:#ffd4a5}.contact-status:empty{display:none}
 /* Task facts are also read in docked panes. Use their own text-relative
    width so ordinary names need not break just to keep two columns. */
 @container task-facts (max-width:18em){

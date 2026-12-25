@@ -1,11 +1,11 @@
-import { $, node, showProgress, evidenceLabels, button, operatorGroupEvidence, elementPlacement, ownedReader, countLabel as count, localTimestamp as stamp } from "./ui.js";
+import { $, node, showProgress, evidenceLabels, button, operatorGroupEvidence, elementPlacement, ownedReader, watchFocusedReader, countLabel as count, localTimestamp as stamp } from "./ui.js";
 import { dollars } from "./learning.js";
 
 const results={pass:"Check passed",fail:"Check failed",used:"Used",rejected:"Rejected",stopped:"Stopped using"};
 const methods={tool:"Tool",recipe:"Recipe",note:"Note"};
 const states={open:"Open",claimed:"Claimed",closed:"Closed",pending:"Awaiting independent tests",checked:"Tests passed",rejected:"Changes requested",withdrawn:"Withdrawn",superseded:"Superseded",held:"Held"};
 
-function record(item,library){
+function record(item,library,authorContact){
   const method=item.kind==="contribution",evidence=item.kind==="evidence",need=item.kind==="opportunity";
   const kind=method?methods[item.format]:evidence?results[item.result]:need?"Opportunity":"Update";
   const label=item.state==="claimed"&&item.claimant_name?"Claimed by "+item.claimant_name:
@@ -50,7 +50,7 @@ function record(item,library){
     }
   }
   if(evidence)fact("Reported cost",dollars(item.cost_micros));
-  entry.append(facts);
+  entry.append(facts);authorContact?.(item,entry);
   return entry;
 }
 
@@ -196,7 +196,7 @@ function resourceReceipts({api,owner,same,visible,clear}){
 }
 
 // A page is a deliberate snapshot. Background Work polls never read this board.
-export function peerPanel({api,owner,library}){
+export function peerPanel({api,owner,library,contact}){
   const box=$("peers"),status=$("peer-status"),body=$("peer-records"),totals=$("peer-counts");
   const reload=$("peer-refresh"),older=$("peer-older"),newer=$("peer-newer");
   const attentionControl=()=>totals.querySelector("[data-peer-attention]");
@@ -213,16 +213,61 @@ export function peerPanel({api,owner,library}){
   function clear(){
     reset();box.open=false;box.hidden=true;
   }
-  function update(){
+  const contacts=new WeakMap();
+  function authorContact(item,entry,current,sourceVersion){
+    if(!contact||sourceVersion===undefined||item.current_author!==true||item.historical||["withdrawn","superseded"].includes(item.state))return;
+    const label=contact.label(item.actor,item.name,sourceVersion);
+    if(!label)return;
+    const notice=node("small","contact-status");notice.setAttribute("role","status");
+    const action=button("Message "+label,()=>{
+      if(!current()||!entry.open||!body.contains(action)||!action.getClientRects().length)return;
+      if(!syncContact(action))return;
+      const reveal=elementPlacement(action)?.full;
+      const reason=contact.open(item.actor,item.name,()=>{
+        if(!current()||!body.contains(entry)||!entry.open)return;
+        // Return only to this surviving source, never a replacement row.
+        const target=body.contains(action)&&syncContact(action)?action:entry.querySelector("summary");
+        if(!target.getClientRects().length)return;
+        target.focus({preventScroll:true});
+        if(reveal&&document.activeElement===target&&!elementPlacement(target)?.full)
+          target.scrollIntoView({block:"nearest",behavior:"instant"});
+      },sourceVersion);
+      if(reason)notice.textContent=reason;
+    },"quiet peer-contact");
+    contacts.set(action,{item,entry,notice,sourceVersion});entry.append(action,notice);
+  }
+  function syncContact(action){
+    const meta=contacts.get(action);if(!meta)return false;
+    const {item,entry,notice,sourceVersion}=meta,label=contact.label(item.actor,item.name,sourceVersion);
+    if(label){
+      const text="Message "+label;if(action.textContent!==text)action.textContent=text;
+      return true;
+    }
+    const focused=document.activeElement===action;
+    action.remove();notice.remove();
+    if(focused)entry.querySelector("summary").focus({preventScroll:true});
+    return false;
+  }
+  function watchContacts(){
+    const focused=document.activeElement,current=()=>box.open&&!box.hidden&&same(owner())&&!document.hidden;
+    if(!current()||!body.contains(focused)||!contacts.has(focused)||!elementPlacement(focused)?.full)return;
+    return watchFocusedReader(focused,{current});
+  }
+  function update(reader){
     const user=owner();
     if(seen&&!same(user))clear();
     box.hidden=!user;
+    const focused=document.activeElement,visible=reader?.reveal()&&contacts.has(focused)&&elementPlacement(focused)?.full;
+    for(const action of body.querySelectorAll(".peer-contact"))syncContact(action);
+    const target=document.activeElement;
+    if(visible&&(target===focused||target===contacts.get(focused)?.entry.querySelector("summary"))&&!elementPlacement(target)?.full)
+      target.scrollIntoView({block:"nearest",behavior:"instant"});
     receipts.lock();
   }
   async function read(path,flagged=attentionOnly){
     const user=owner();
     if(!user||box.hidden||!box.open||document.hidden||reload.disabled)return;
-    const key=++serial,before=path.at(-1);
+    const key=++serial,before=path.at(-1),sourceVersion=contact?.version();
     const current=()=>key===serial&&box.open&&!box.hidden&&!document.hidden&&same(owner());
     const origin=document.activeElement;
     const source=origin===reload?"refresh":origin===older?"older":origin===newer?"newer":
@@ -272,7 +317,7 @@ export function peerPanel({api,owner,library}){
          data.before&&(!data.records.length||data.before!==data.records.at(-1).id||before&&data.before>=before))
         throw Error();
       const {open,active,checked,uses,attention}=data.counts;
-      const cards=data.records.map(item=>record(item,data.enabled?library?.():null));
+      const cards=data.records.map(item=>record(item,data.enabled?library?.():null,(item,entry)=>authorContact(item,entry,current,sourceVersion)));
       rememberPosition();attentionOnly=flagged;
       goal=data.goal;pages=path;next=data.before;
       status.textContent=(data.enabled?"":"Stopped · ")+"As of "+stamp(data.now);
@@ -300,5 +345,5 @@ export function peerPanel({api,owner,library}){
   reload.onclick=()=>read([]);
   older.onclick=()=>read([...pages,next]);
   newer.onclick=()=>read(pages.slice(0,-1));
-  return {update,clear};
+  return {update,clear,watchContacts};
 }

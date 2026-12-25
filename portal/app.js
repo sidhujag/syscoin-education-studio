@@ -160,7 +160,22 @@ const decisions=decisionPrompt({api,refresh,notice:decisionNotice,memberName,ver
 const research=researchPanel({api,refresh,memberName,version:()=>state.version,
   ready:()=>owner()&&!busy&&!retired});
 const community=communityPanel(api);
-const peers=peerPanel({api,library:()=>hasRail()?rail.reference:null,owner:()=>!retired&&owner()&&view==="activity"&&
+const memberContact={
+  version:()=>state?.version,
+  label(id,expected,sourceVersion=state?.version){
+    const person=roster.get(id);
+    if(!owner()||retired||sourceVersion!==state?.version||Date.now()>=session.expires_at*1000||!person||person.name!==expected)return null;
+    const detail=rosterLabels.get(id);
+    // The exact key is enough when even the role collides. Keep the name,
+    // not a second long ambiguous role.
+    return [person.name,detail&&detail!==memberRole(person)?id:detail].filter(Boolean).join(" · ");
+  },
+  open(id,expected,restore,sourceVersion){
+    if(!memberContact.label(id,expected,sourceVersion))return "This person is no longer available.";
+    return openMemberContact(id,false,restore);
+  }
+};
+const peers=peerPanel({api,contact:memberContact,library:()=>hasRail()?rail.reference:null,owner:()=>!retired&&owner()&&view==="activity"&&
   Date.now()<session.expires_at*1000?session:null});
 const portraits=workspacePortraits({api,refresh,owner,state:()=>state,member:id=>roster.get(id)});
 const chat=chatPanel({api,name:memberName,apps:()=>apps,busy:()=>busy,refresh,
@@ -215,20 +230,7 @@ const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>
   renderPost:chat.renderPost,seen:()=>inbox.seen(),validate:chat.validTags,
   focusMessage:post=>focusMessage(post,undefined,document.activeElement===tools.reading()),
   assignment:id=>roster.get(id)?.assignment,
-  workContact:{
-    label(id,expected){
-      const person=roster.get(id);
-      if(!owner()||retired||!person||person.name!==expected)return null;
-      const detail=rosterLabels.get(id);
-      // As in the chat header, the exact key is enough when even the role
-      // collides. Keep the full name, not a second long, ambiguous role.
-      return [person.name,detail&&detail!==memberRole(person)?id:detail].filter(Boolean).join(" · ");
-    },
-    open(id,expected){
-      if(!owner()||retired||roster.get(id)?.name!==expected)return "This person is no longer available.";
-      return openMemberContact(id,false);
-    }
-  },
+  workContact:memberContact,
   openChat(row){
     if(!owner()||retired)return;
     if(conversation()!==row.thread){
@@ -248,13 +250,17 @@ const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>
   }
 });
 // A current contact is a navigation action, not a send or a new permission.
-function openMemberContact(id,profile=true){
+function openMemberContact(id,profile=true,restore){
   if(!owner()||retired||!roster.has(id)||Date.now()>=session.expires_at*1000)return "This person is no longer available.";
   const reason=switchReason();
   if(reason)return reason;
   if(tools.hasDraft()||profileEdits()||selected!==id&&chat.hasDraft()&&!parkPlain())
     return "Finish your draft or save your changes before opening a profile.";
-  if(selected!==id)inspect(id);
+  if(selected!==id){
+    const opening=!$("detail").open;
+    inspect(id);
+    if(opening&&restore&&$("detail").open)returnMemberFocus={restore};
+  }
   else{
     apps?.leave();
     if($("detail").dataset.side==="discussion")tools.collapse();
@@ -896,6 +902,7 @@ function memberFocus(){
 }
 function restoreMemberFocus(anchor){
   if(!anchor||$("detail").open)return;
+  if(anchor.restore){anchor.restore();return;}
   if(anchor.workContact){if(view==="activity")tools.restoreWorkContact(anchor.workContact);return;}
   if(anchor.thread){
     if(view!=="activity"||$("briefing").inert)return;
@@ -2342,7 +2349,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
   let pending=true,sharedScroll;
   const seq=++refreshNumber, v=version, member=selected;
   const archiveReader=owner()&&view==="engineering"?issues.watchReading():null;
-  const contactReader=owner()&&view==="activity"?tools.watchWorkContacts():null;
+  const contactReader=owner()&&view==="activity"?(tools.watchWorkContacts()||peers.watchContacts()):null;
   // An overview hint must not postpone the periodic session and Meet checks.
   if(!overview){clearTimeout(tick);tick=null;}
   try{
@@ -2400,7 +2407,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       refreshReceipt();
     }
     learning.update(view,prefs?.shared_work);
-    peers.update();
+    peers.update(contactReader);
     tools.update(view==="activity",overview,contactReader);
     if(!early){
       inbox.update(next.inbox);

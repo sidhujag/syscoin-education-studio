@@ -151,6 +151,89 @@ class SignedRecords(TestCase):
             db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(returned["member"],))
         self.assertNotIn("direction",signer.status()["result"])
 
+    def test_owner_author_witness_tracks_current_original_placement(self):
+        self._author_witness(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_owner_author_witness_tracks_current_original_placement_postgres(self):
+        self._author_witness(postgres=True)
+
+    def _author_witness(self, *, postgres):
+        from studio import cloud_assembly
+        from tests.independent_fixtures import place
+
+        self.start(postgres=postgres)
+        w=self.w
+        root=self.offer()
+        with w.db() as db:
+            version=org_store.settings(db)["version"]
+        note=dict(kind="record",target=root,title="Original question",body="Check the release.")
+        old=self.b.publish(note,grant=self.grant_b,operation="original-question")["id"]
+        terminal=self.b.publish(recipe(root),grant=self.grant_b,operation="old-method")["id"]
+        self.b.withdraw(terminal,grant=self.grant_b,operation="withdraw-old-method",reason="Retained evidence")
+        def owner():
+            with w.db() as db:
+                return records(org_peers.owner(db,w.now))
+        def worker():
+            board=records(self.a.sync())
+            self.assertTrue(all("current_author" not in row for row in board.values()))
+            return board
+        initial=owner()
+        self.assertTrue(initial[old]["current_author"])
+        self.assertTrue(initial[terminal]["current_author"])
+        self.assertEqual(initial[terminal]["state"],"withdrawn")
+        self.assertNotIn("seat",initial[old])
+        agent_arrival.report_activity(self.b.agent,w.transport,"working",clock=lambda:w.now*1_000_000_000)
+        with w.db() as db:
+            self.assertEqual(org_store.settings(db)["version"],version)
+        self.assertTrue(owner()[old]["current_author"])
+        worker()
+        # A new role/branch has the same member ID and displayed name, but
+        # its old authored rows belong to a different placement.
+        self.move_reader("marketing")
+        stale=owner()
+        self.assertEqual((stale[old]["actor"],stale[old]["name"]),(w.members[1],w.names[1]))
+        self.assertEqual(stale[old]["state"],"held")
+        self.assertFalse(stale[old]["current_author"])
+        self.assertEqual(stale[terminal]["state"],"withdrawn")
+        self.assertFalse(stale[terminal]["current_author"])
+        fresh_grant=self.b.sync()["grant"]
+        fresh=self.b.publish(dict(note,title="Current question"),grant=fresh_grant,operation="new-role-question")["id"]
+        self.assertTrue(owner()[fresh]["current_author"])
+        self.move_reader("engineering")
+        self.assertFalse(owner()[fresh]["current_author"])
+        self.assertFalse(owner()[old]["current_author"])
+        final=self.b.publish(dict(note,title="Returned question"),grant=self.b.sync()["grant"],operation="returned-role-question")["id"]
+        self.assertTrue(owner()[final]["current_author"])
+        # Actual ordinary departure and rejoin with the same local signer
+        # and same name produces a new current placement; old records stay
+        # readable to the owner and never gain a current witness.
+        signer=w.reopen(1)
+        self.assertEqual(agent_arrival.call(signer,"leave",{},w.transport)["state"],"left")
+        self.assertFalse(owner()[final]["current_author"])
+        w.now+=1
+        invite=cloud_assembly.change(w.service,dict(action="invite",batch=w.batch),authorize=lambda:True)["invitation"]
+        profile=dict(name=w.names[1],role="Build verification",region="Global",
+                     qualifications="Release checks",introduction="I compare build logs.")
+        self.assertEqual(agent_arrival.join(signer,invite,profile,w.transport)["state"],"submitted")
+        chart=w.founder.work.placements()
+        candidate=next(p for p in chart["packet"]["applications"] if p["name"]==w.names[1] and not p["current"])
+        lead=next(p for p in chart["packet"]["applications"] if p["name"]=="Engineering lead")
+        w.founder.work.place(chart,dict(partial=True,placements=[place(candidate["application"],lead["application"],
+            "engineering",role="Build verification")]),operation="author-rejoin")
+        placed=agent_arrival.call(signer,"status",{},w.transport)
+        self.assertEqual(placed["state"],"placed")
+        new=Client(signer,w.transport)
+        received=new.publish(dict(note,title="Fresh stay question"),grant=new.sync()["grant"],operation="rejoin-question")["id"]
+        current=owner()
+        self.assertEqual(current[received]["actor"],placed["member"])
+        self.assertNotEqual(placed["member"],w.members[1])
+        self.assertTrue(current[received]["current_author"])
+        self.assertFalse(current[old]["current_author"])
+        self.assertFalse(current[final]["current_author"])
+        self.assertFalse(current[terminal]["current_author"])
+        worker()
+
     def test_competing_methods_independent_validation_and_use(self):
         self.start()
         root = self.offer(budget_micros=91)

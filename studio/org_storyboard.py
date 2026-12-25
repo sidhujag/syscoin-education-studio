@@ -268,14 +268,21 @@ def details(db,now,project_id,work_id):
     return dict(story=story,sources=sources,media=info)
 
 
-def readiness(db,now,project_id,work_id,pin,*,allow_manager=False):
-    """A channel grant is separate. Enable manager review only inside its scope."""
+def _load_exact(db,now,project_id,work_id,pin):
     if not isinstance(pin,str):
         raise ValueError("Specify an exact revision.")
-    _,_,_,info=_load(db,now,project_id,work_id,pin)
+    return _load(db,now,project_id,work_id,pin)
+
+
+def _readiness(info,allow_manager):
     signed=info["review"]=="owner" or (
         allow_manager is True and info["routine"] and info["review"]=="manager")
     return dict(info,ready=signed and not info["issues"])
+
+
+def readiness(db,now,project_id,work_id,pin,*,allow_manager=False):
+    """A channel grant is separate. Enable manager review only inside its scope."""
+    return _readiness(_load_exact(db,now,project_id,work_id,pin)[3],allow_manager)
 
 
 def _decide(db,now,info,actor,decision):
@@ -327,14 +334,19 @@ def manager_review(db,now,who,project_id,decision,context):
     _decide(db,now,info,who["id"],"approve")
 
 
-def export(db,now,project_id,work_id,pin,language="",*,for_publication=False,allow_manager=False):
-    """Render only a current, authorized revision. Return data, never run a posting action."""
-    info=readiness(db,now,project_id,work_id,pin,allow_manager=allow_manager)
+def _render(db,row,story,sources,info,language,*,for_publication=False,allow_manager=False):
+    # Render the exact tuple already checked in this uninterrupted workspace read.
+    info=_readiness(info,allow_manager)
     if for_publication and not info["ready"]:
         raise store.Conflict("The current storyboard needs review.")
-    row,story,sources,_=_load(db,now,project_id,work_id,pin)
     from . import story_render
     return story_render.package(db,row,story,sources,info,language or info["languages"][0])
+
+
+def export(db,now,project_id,work_id,pin,language="",*,for_publication=False,allow_manager=False):
+    """Render only a current, authorized revision. Return data, never run a posting action."""
+    return _render(db,*_load_exact(db,now,project_id,work_id,pin),language,
+                   for_publication=for_publication,allow_manager=allow_manager)
 
 
 def action(swarm,data,now=None):
@@ -346,14 +358,12 @@ def action(swarm,data,now=None):
         raise ValueError("Choose one storyboard action.")
     with store.database(swarm.db_path,write=action!="export") as db:
         args=(db,now,data["project_id"],data["work_id"],data["pin"])
-        if not isinstance(data["pin"],str):
-            raise ValueError("Specify an exact revision.")
-        row,story,sources,info=_load(*args)
+        row,story,sources,info=_load_exact(*args)
         review_id=store.integer(data["review_id"],0,2**63-1,"review ID")
         if info["review_id"]!=review_id:
             raise store.Conflict("The review changed.")
         if action=="export":
-            return export(*args,language=_label(data["language"]))
+            return _render(db,row,story,sources,info,_label(data["language"]))
         if action=="release" and info["review"]!="held":
             raise store.Conflict("There is no active hold on this revision.")
         if action!="release" and info["review"]=="held":

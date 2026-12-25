@@ -129,6 +129,14 @@ def _save(db, action, result, *, artifact=None, inputs=(), retain=False):
               wasm.canonical(artifact) if retain else ""]
     db.execute("INSERT INTO agent_peer_tool_receipts VALUES(NULL,?,?,?,?,?,?,?,?,?,?)",
                (*fields, wasm.digest(fields)))
+    # Current pin inventory groups one objective's validation heads. The
+    # fingerprint-first index above still serves cross-objective input checks.
+    # Upgrade only on a new validation receipt, in the same transaction.
+    if action.kind in ("evaluate", "pin", "suspend") and not db.execute(
+            "SELECT 1 FROM pragma_index_list('agent_peer_tool_receipts') WHERE name='agent_peer_tool_pins'").fetchone():
+        db.execute("""CREATE INDEX agent_peer_tool_pins
+            ON agent_peer_tool_receipts(actor,goal,fingerprint)
+            WHERE kind IN ('evaluate','pin','suspend')""")
     return response
 
 

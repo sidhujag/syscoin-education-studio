@@ -15180,3 +15180,38 @@ for(const width of [320,1320])for(const move of ["Close","Back"])test("Knowledge
   }
   assert.equal(await p.inputValue("#draft"),"Wait for confirmation.");assert.deepEqual(posts,[]);
 });
+for(const width of [320,1320])for(const focus of ["detail","back","close"])test("Knowledge · resolved dispute task return "+focus+" at "+width,async t=>{
+  const {p,item,row,handlers,posts}=await libraryDesk(t,width);
+  item.status="contested";
+  await p.fill("#draft","Keep this draft.");await p.click("#top-knowledge");
+  await p.click("#knowledge-issues");await row.waitFor();
+  await row.getByRole("button",{name:"Source",exact:true}).click();
+  await p.waitForSelector(".task-title:visible:has-text('Check the wallet upgrade')");
+  item.status="proven";
+  const previous=handlers.knowledge,pending=Promise.withResolvers(),started=Promise.withResolvers();
+  const reload=Promise.withResolvers(),reloading=Promise.withResolvers();
+  let detailRead=false;
+  handlers.knowledge=(...args)=>{
+    if(args[3].has("item")){detailRead=true;started.resolve();return pending.promise;}
+    if(detailRead){reloading.resolve();return reload.promise;}
+    return previous(...args);
+  };
+  await p.click(".task-back:visible:has-text('Knowledge')");await started.promise;
+  await p.waitForSelector("#knowledge-detail:has-text('Opening')");
+  assert.equal(await row.count(),0);
+  const target=p.locator("#knowledge-"+focus);await target.focus();
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  pending.resolve({item});await reloading.promise;
+  const expected=focus==="close"?"knowledge-close":"knowledge-refresh";
+  assert.equal(await p.evaluate(()=>document.activeElement.id),expected);
+  assert.equal(await p.locator("#knowledge-issues").isVisible(),false);
+  reload.resolve({items:[],before:"",total:0,disputed:0});
+  await p.waitForSelector("#knowledge-status:has-text('No disputed')");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),expected);
+  if(focus==="close"){await p.keyboard.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});}
+  else {
+    const r=await p.locator("#knowledge-refresh").boundingBox();assert.ok(r.y>=0&&r.y+r.height<=p.viewportSize().height);
+    await p.click("#knowledge-close");
+  }
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});

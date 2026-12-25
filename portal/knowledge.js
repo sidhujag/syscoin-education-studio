@@ -116,13 +116,22 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // a surviving control (such as Close) must still belong to the reader.
     const focused=document.activeElement;
     const losesFocus=b?.closest(".kb-entry")?.contains(focused)||
-      activeRow?.inline.contains(focused)||(key&&(focused===back||detail.contains(focused)));
+      activeRow?.inline.contains(focused)||(key&&(focused===back||detail.contains(focused)))||
+      (!b&&(list.contains(focused)||[first,more,issues].includes(focused)));
     resetInline();
     if(key)resetDetail();
     present(b,null);target=null;
     status.textContent=total?"This entry is no longer disputed.":"No disputed methods or tools.";
-    if(!b)load();
-    else if(losesFocus){
+    if(!b){
+      // Returning from a task may re-read the reference after it has left
+      // the filtered list. Reload hides the dispute control, so use the
+      // stable Refresh launcher if that reload removed the reader's focus.
+      load();
+      if(losesFocus){
+        const refresh=$("knowledge-refresh");
+        refresh.focus({preventScroll:true});refresh.scrollIntoView({block:"nearest"});
+      }
+    }else if(losesFocus){
       issues.focus({preventScroll:true});issues.scrollIntoView({block:"nearest"});
     }
     return true;

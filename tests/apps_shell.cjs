@@ -1601,3 +1601,61 @@ test("A changed app permission retains the exact conflict and newer choice · "+
   assert.equal(await panel.getByRole("status").filter({hasText:refusal}).count(),0,"A later deliberate choice retires the old refusal");
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote"].includes(d.action)));
 });
+
+for(const [role,width] of [["owner",320],["participant",1180]])for(const mode of ["current Pin","removed Pin","newer Close"])
+test("An enabled app conflict retains only the current newer control · "+role+" "+width+" "+mode,async t=>{
+  const {p,app,requests,writes}=await mount(t,{role,width,height:640});
+  app.enabled=true;app.preference_stamp="reviewed-grant-old";
+  const panel=p.locator(".apps-host"),pin=button(p,"Pin app"),close=button(p,"Close Apps"),
+    follow=button(p,"Follow updates"),refusal="App access changed. Refresh Apps before changing this setting.";
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await panel.locator(".ap-settings summary").press("Enter");await follow.waitFor();
+  await pin.waitFor();assert.equal(await pin.getAttribute("aria-pressed"),"false");
+  const saves=[],held=Promise.withResolvers(),checking=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action==="catalog"&&body.query===app.id&&saves.length===1){checking.resolve();await held.promise;}
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);
+    if(saves.length===1){
+      // A current grant was independently enabled, or its old enable
+      // was retired. Neither permits replaying the former Follow choice.
+      app.preference_stamp="reviewed-grant-current";app.permissions={...app.permissions,present:false};
+      app.enabled=mode!=="removed Pin";
+      return route.fulfill({status:409,json:{error:refusal}});
+    }
+    assert.equal(body.preference_stamp,app.preference_stamp);
+    app.pinned=body.pinned??app.pinned;return route.fulfill({json:{item:app}});
+  });
+  const readback=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().method()==="POST"&&
+    r.request().postDataJSON()?.action==="catalog"&&r.request().postDataJSON()?.query===app.id);
+  await follow.focus();await p.keyboard.press("Enter");await checking.promise;
+  await panel.getByRole("status").filter({hasText:refusal}).waitFor();
+  const newer=mode==="newer Close"?close:pin;
+  for(let i=0;i<24&&!await newer.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+  assert.ok(await newer.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")),"Genuine newer native header focus before readback");
+  assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,subscribed:true,preference_stamp:"reviewed-grant-old"}]);
+  held.resolve();await (await readback).finished();
+  if(mode==="removed Pin"){
+    await button(p,"Enable app").waitFor();assert.equal(await pin.count(),0);
+    assert.ok(await panel.locator(".ap-heading").evaluate(e=>e===document.activeElement));
+    // A retired control must not become the opposite preference action.
+    await p.keyboard.press("Enter");
+  }else{
+    await panel.locator(".ap-settings").waitFor();
+    assert.match(await panel.locator(".ap-settings").textContent(),/No sharing permission/);
+    assert.ok(await newer.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")),"The valid newer native header control must retain focus");
+  }
+  const status=panel.getByRole("status").filter({hasText:refusal});
+  assert.equal(await status.count(),1);assert.ok(await status.isVisible());
+  assert.equal(saves.length,1,"No implicit retry or activation of the newer control");
+  assert.equal(app.subscribed,false);
+  if(mode==="current Pin"){
+    await p.keyboard.press("Enter");await button(p,"Unpin app").waitFor();
+    assert.deepEqual(saves[1],{action:"preferences",app:app.id,revision:app.revision,pinned:true,preference_stamp:"reviewed-grant-current"});
+    assert.equal(saves.length,2);assert.equal(app.pinned,true);assert.equal(app.subscribed,false);
+    assert.equal(await status.count(),0,"Fresh deliberate current Pin retires the conflict");
+  }
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote"].includes(d.action)));
+});

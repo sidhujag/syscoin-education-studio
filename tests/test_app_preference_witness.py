@@ -1,4 +1,4 @@
-"""Metadata-only stale personal enable decision after same-scope grant reissue."""
+"""Metadata-only personal preference decisions after same-scope grant reissue."""
 import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
@@ -25,7 +25,7 @@ class Local(TestCase):
 
     def state(self):
         with self.p.db() as db:
-            return [tuple(r) for r in db.execute("""SELECT actor,app,epoch,enabled,pinned,subscribed
+            return [tuple(r) for r in db.execute("""SELECT actor,app,binding,epoch,enabled,pinned,subscribed,floor
                 FROM org_app_preferences ORDER BY actor,app""")]
 
     def test_delayed_exact_enablement_should_require_current_grant_review(self):
@@ -65,9 +65,8 @@ class Local(TestCase):
         self.assertIsNone(result,"A stale prior personal decision should not enable the reissued grant.")
         self.assertFalse(after["enabled"] or after["pinned"] or after["subscribed"])
         self.assertEqual(old,self.state())
-        # The legacy wire has no witness, so cannot positively enable a
-        # newly issued grant; compatibility keeps explicit reductions.
-        self.assertRaisesRegex(ValueError,"update your client",self.client._send,"preferences",**old_request)
+        # A missing witness cannot positively enable a newly issued grant.
+        self.assertRaisesRegex(ValueError,"Refresh Apps",self.client._send,"preferences",**old_request)
         self.assertRaises(ValueError,self.client.preferences,owner,enabled=True)
         found,=self.client.discover("Room finder",kinds=["app"])["items"]
         self.assertEqual(found["preference_stamp"],current["preference_stamp"])
@@ -78,7 +77,20 @@ class Local(TestCase):
         pinned=self.client.preferences(found,pinned=True,subscribed=True)
         self.assertTrue(pinned["pinned"] and pinned["subscribed"])
         self.assertEqual(pinned["preference_stamp"],current["preference_stamp"])
-        self.assertFalse(self.client._send("preferences",app=found["id"],revision=found["revision"],enabled=False)["item"]["enabled"])
+        target = {"app": found["id"], "revision": found["revision"]}
+        before = self.state()
+        for kind in ("pinned", "subscribed", "enabled"):
+            reduction = {kind: False}
+            with self.subTest(actor="signed", kind=kind):
+                self.assertRaisesRegex(ValueError,"Refresh Apps",self.client._send,"preferences",**target,**reduction)
+                self.assertRaisesRegex(ValueError,"Refresh Apps",self.client.preferences,original,**reduction)
+                self.assertRaisesRegex(ValueError,"Refresh Apps",self.client.preferences,owner,**reduction)
+                self.assertEqual(before,self.state())
+                reduced = self.client.preferences(found,**reduction)
+                self.assertFalse(reduced[kind])
+                self.assertEqual(reduced["preference_stamp"], current["preference_stamp"])
+                before = self.state()
+        self.assertFalse(reduced["enabled"] or reduced["pinned"] or reduced["subscribed"])
         self.transport.assert_not_called();self.discovery.assert_not_called()
 
     def test_first_owner_and_participant_enable_requires_current_personal_review(self):
@@ -91,15 +103,27 @@ class Local(TestCase):
             self.assertEqual(current["revision"],prior["revision"])
             self.assertNotEqual(current["preference_stamp"],prior["preference_stamp"])
             change=dict(action="preferences",app=prior["id"],revision=prior["revision"],enabled=True)
-            self.assertRaisesRegex(ValueError,"update your client",self.api,change,token)
+            self.assertRaisesRegex(ValueError,"Refresh Apps",self.api,change,token)
             self.assertRaises(ValueError,self.api,dict(change,preference_stamp=prior["preference_stamp"]),token)
             found,=self.api(dict(action="catalog",query=prior["name"]),token)["items"]
             self.assertEqual(found["preference_stamp"],current["preference_stamp"])
-            result=self.api(dict(change,preference_stamp=found["preference_stamp"]),token)["item"]
-            self.assertTrue(result["enabled"])
+            result=self.api(dict(change,preference_stamp=found["preference_stamp"],pinned=True,subscribed=True),token)["item"]
+            self.assertTrue(result["enabled"] and result["pinned"] and result["subscribed"])
             self.assertEqual(result["preference_stamp"],found["preference_stamp"])
-            disabled=self.api(dict(change,enabled=False),token)["item"]
-            self.assertFalse(disabled["enabled"])
+            target = dict(action="preferences",app=found["id"],revision=found["revision"])
+            before = self.state()
+            for kind in ("pinned", "subscribed", "enabled"):
+                reduction = dict(target, **{kind: False})
+                with self.subTest(actor=token, kind=kind):
+                    self.assertRaisesRegex(ValueError,"Refresh Apps",self.api,reduction,token)
+                    self.assertRaisesRegex(ValueError,"Refresh Apps",self.api,
+                                           dict(reduction,preference_stamp=prior["preference_stamp"]),token)
+                    self.assertEqual(before,self.state())
+                    result = self.api(dict(reduction,preference_stamp=found["preference_stamp"]),token)["item"]
+                    self.assertFalse(result[kind])
+                    self.assertEqual(result["preference_stamp"],found["preference_stamp"])
+                    before = self.state()
+            self.assertFalse(result["enabled"] or result["pinned"] or result["subscribed"])
         self.transport.assert_not_called();self.discovery.assert_not_called()
 
     def test_current_placement_and_installation_binding_remain_separate(self):

@@ -310,7 +310,7 @@ class Wire(unittest.TestCase):
         call = dict(action="call", **target, tool=NAME, version=self.version(), arguments={},
                     request_id=test_studio_apps.REQ)
         def pause():
-            app.api(dict(action="preferences", **target, enabled=False))
+            app.api(test_studio_apps.reviewed_preference(app.api,target,enabled=False))
         self.after_list = pause
         self.assertRaises(ValueError, app.api, call)
         self.assertFalse(self.reads)

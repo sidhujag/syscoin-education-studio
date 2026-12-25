@@ -426,13 +426,10 @@ class Directory:
             raise ValueError("Choose which personal setting to change.")
         if item.native:
             require("preference_stamp" not in data)
-        elif any(patch.values()) or "preference_stamp" in data:
-            # Legacy callers may still turn an app off or remove a pin/follow.
-            # Positive choices must name the grant actually reviewed.
+        else:
+            # Every personal choice belongs to the exact reviewed grant.
             require(data.get("preference_stamp") == item.preference_stamp,
-                    "App access changed. Refresh Apps before changing this setting."
-                    if "preference_stamp" in data else
-                    "Refresh Apps or update your client before enabling, pinning or following.")
+                    "App access changed. Refresh Apps before changing this setting.")
         if "from_event" in data:
             from . import org_app_chat
             require(patch == {"enabled": True})

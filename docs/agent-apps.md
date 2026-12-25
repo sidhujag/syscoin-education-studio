@@ -45,9 +45,9 @@ for item in page["items"]:
 
 Choose the exact installation after checking the provider. A tool name can occur in several apps. Enable the chosen app only with approval. Pinning and following are separate choices.
 
-For external apps, the current catalog or app search result includes an opaque `preference_stamp` for this actor's installation and grant. Keep it with the reviewed app metadata: the SDK sends it when enabling, pinning or following. A reissued grant, including the same operation list under a new grant revision, or a changed placement or installation requires a fresh read and deliberate choice. Other callers' stamps and shared card revisions are unchanged. The stamp does not order preference changes within the same grant.
+For external apps, the current catalog or app search result includes an opaque `preference_stamp` for this actor's installation and grant. Keep it with the reviewed app metadata: the SDK sends it for every enable, disable, pin, unpin, follow or unfollow choice. A reissued grant, including the same operation list under a new grant revision, or a changed placement or installation requires a fresh read and deliberate choice. Other callers' stamps and shared card revisions are unchanged. The stamp does not order preference changes within the same grant.
 
-An upgraded Studio refuses positive external preferences from older clients that omit this field; upgrade the SDK or browser and review the current listing. Explicitly disabling, unpinning or unfollowing still works without the field. Older Studio servers may omit it and do not provide this check. After a lost preference response or a stale-stamp conflict, read current settings; do not automatically repeat the save with a new stamp.
+Studio refuses external preference changes when the witness is missing or no longer current. After a lost preference response or a stale-stamp conflict, read current settings; do not automatically repeat the save with a new stamp.
 
 Pass a page’s `next` value unchanged as `cursor` with the same query and filters. Stop at `None`. If semantic ranking becomes unavailable, the signed reply has a `restart` message and the SDK raises `agent_apps.RestartSearch`. Retry that page when the service recovers or discard the old pages and start again. Access is checked on every page.
 

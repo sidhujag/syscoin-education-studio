@@ -137,7 +137,7 @@ class Views(TestCase):
         self.t.open("guest")
         for actor in ("owner", "guest"):
             previous = self.target(self.card())
-            self.api(dict(action="preferences", **self.app, enabled=False), actor)
+            self.api(setup.reviewed_preference(self.api,self.app,actor,enabled=False), actor)
             self.denied(previous, "guest")
             self.assertNotIn("provider_view", self.card())
             self.api(setup.reviewed_preference(self.api,self.app,actor,enabled=True), actor)
@@ -177,7 +177,7 @@ class Views(TestCase):
         self.assertEqual(self.reads, 0)
         self.t.show["owner"] = self.t.owner
         self.before = lambda: None
-        self.after = lambda: self.api(dict(action="preferences", **self.app, enabled=False))
+        self.after = lambda: self.api(setup.reviewed_preference(self.api,self.app,enabled=False))
         self.assertRaises(_DENIED, self.api, dict(action="view", **request))
         self.assertEqual(self.reads, 1)
 
@@ -288,7 +288,7 @@ class Views(TestCase):
         self.assertEqual(result, self.api(data))
         self.assertEqual(len(self.t.calls), 1)
         def stale(*args, **options):
-            self.api(dict(action="preferences", **self.app, enabled=False))
+            self.api(setup.reviewed_preference(self.api,self.app,enabled=False))
             self.api(setup.reviewed_preference(self.api,self.app,enabled=True))
             return submit(*args, **options)
         self.t.transport.side_effect = stale

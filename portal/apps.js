@@ -1036,6 +1036,7 @@ export function createApps(host){
   function pinControl(app){
     const pin=toolButton("pin",app.pinned?"Unpin app":"Pin app",()=>preference(app,{pinned:!app.pinned},pin));
     pin.classList.add("ap-pin");pin.ariaPressed=String(app.pinned);
+    pin.dataset.panelControl=app.pinned?"unpin":"pin";
     top.querySelector(".ap-size").before(pin);
   }
   function syncPreferences(app){
@@ -1048,6 +1049,7 @@ export function createApps(host){
       if(pin.ariaPressed!==String(app.pinned))clearNotice(pin);
       pin.ariaPressed=String(app.pinned);
       pin.title=pin.ariaLabel=app.pinned?"Unpin app":"Pin app";
+      pin.dataset.panelControl=app.pinned?"unpin":"pin";
     }
     if(follow){
       const text=app.subscribed?"Unfollow updates":"Follow updates";
@@ -1097,7 +1099,7 @@ export function createApps(host){
     }
     if(v.app?.enabled&&v.kind!=="preview")pinControl(v.app);
     if(focus&&!recover&&(!returning||host.root.contains(document.activeElement)||document.activeElement===document.body)){
-      const target=[previous,size,dismiss].find(b=>b.dataset.panelControl===headerFocus);
+      const target=headerFocus&&Array.from(top.querySelectorAll("button[data-panel-control]")).find(b=>!b.disabled&&b.dataset.panelControl===headerFocus);
       (target||title).focus({preventScroll:true});
     }
     const loading=hint("");

@@ -359,7 +359,7 @@ class Apps(TestCase):
     def test_disable_during_setup_and_during_call(self):
         target = self.open()
         def paused(*args, before_call):
-            self.api(dict(action="preferences",enabled=False,**target))
+            self.api(reviewed_preference(self.api,target,enabled=False))
             self.api(reviewed_preference(self.api,target,enabled=True))
             return self.invoke(*args,before_call=before_call)
         self.transport.side_effect = paused
@@ -367,7 +367,7 @@ class Apps(TestCase):
         self.assertFalse(self.calls)
         def late(*args, before_call):
             result = self.invoke(*args,before_call=before_call)
-            self.api(dict(action="preferences",enabled=False,**target))
+            self.api(reviewed_preference(self.api,target,enabled=False))
             self.api(reviewed_preference(self.api,target,enabled=True))
             return result
         self.transport.side_effect = late

@@ -2046,7 +2046,8 @@ class PostgresChannels(Scenarios,TestCase):
                                peer=self.ids["Bob"],notify=True)
         expected=self.bob.event_stamps([first,second])
         self.assertEqual(set(expected),{first,second})
-        before=self.bob.events()
+        from studio import agent_messages
+        cursor=agent_messages.observations(self.bob)["acknowledged"]
         entered,writing=threading.Event(),threading.Event()
         original=org_agent_history._items
         load=self.ws._load
@@ -2071,8 +2072,10 @@ class PostgresChannels(Scenarios,TestCase):
             writer.result(timeout=10)
         self.assertEqual(self.bob.event_stamps([first,second]),{second:expected[second]})
         # Neither digest-only read acknowledged or advanced ordinary replay.
-        self.assertEqual([e["id"] for e in self.bob.events()["events"]],
-                         [e["id"] for e in before["events"] if e["id"]!=first])
+        self.assertEqual(agent_messages.observations(self.bob)["acknowledged"],cursor)
+        replay={e["id"] for e in self.bob.events()["events"]}
+        self.assertIn(second,replay)
+        self.assertNotIn(first,replay)
 
     def test_invitation_hints_only_for_exact_recipient_and_no_replay(self):
         room=self.create()

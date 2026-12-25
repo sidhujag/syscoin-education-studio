@@ -25,6 +25,7 @@ class Mailbox(TestCase):
         self.requests=[]
         self.listed=[dict(inbox_id=INBOX,email=INBOX,status="active")]
         self.sent=[]
+        self.receipt_id=None
         self.lost=False
         self.change=None
         self.candidate=None
@@ -57,7 +58,7 @@ class Mailbox(TestCase):
             self.sent.append(body)
             if self.lost:
                 raise OSError("simulated lost response")
-            return dict(message_id="sent-1",thread_id="thread-1",inbox_id=INBOX)
+            return dict(message_id=self.receipt_id or f"sent-{len(self.sent)}",thread_id="thread-1",inbox_id=INBOX)
         return dict(inbox_id=INBOX,email=INBOX,status="active")
 
     def configure(self,**changes):
@@ -409,6 +410,30 @@ class Mailbox(TestCase):
             self.configure()
         with self.agent.store() as db:
             self.assertFalse(agent_cloud._read(db,"mail","agentmail"))
+
+    def test_repeated_native_receipt_cannot_settle_distinct_outgoing_send(self):
+        self.configure(daily=3)
+        # A malformed/replayed provider response returns a receipt already
+        # belonging to a different accepted send.
+        self.receipt_id="sent-lost"
+        self.assertEqual(self.send(),dict(state="accepted",remote="sent-lost"))
+        self.f.now+=1
+        second="The second build passed."
+        self.assertEqual(self.send("second",text=second),dict(state="unknown",remote=None))
+        self.assertEqual(self.agent.mailbox.receipt("first"),dict(state="accepted",remote="sent-lost"))
+        self.assertEqual(self.send("second",text=second),dict(state="unknown",remote=None))
+        with self.assertRaises(ValueError):
+            self.send("third")
+        self.assertEqual(len(self.sent),2)
+        # Even matching details do not authorize reusing the first native ID
+        # for the second operation. Recovery requires a distinct receipt.
+        self.candidate=dict(inbox_id=INBOX,message_id="sent-lost",labels=["sent"],to=[CONTACT],
+                            subject="Build",text=second,timestamp=self.f.now,**{"from":INBOX})
+        with self.assertRaises(ValueError):
+            self.agent.mailbox.recover("second",purpose=PURPOSE,to=CONTACT,subject="Build",
+                                       text=second,candidate="sent-lost",confirmed=True)
+        self.assertEqual(self.agent.mailbox.receipt("second"),dict(state="unknown",remote=None))
+        self.assertEqual(len(self.sent),2)
 
     def test_uncertain_send_holds_new_request_across_same_mailbox_reconfiguration(self):
         self.configure()

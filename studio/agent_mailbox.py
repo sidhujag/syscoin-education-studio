@@ -518,6 +518,12 @@ class Tools:
         except Exception:
             state,remote="unknown",None
         with self.agent.store(write=True) as db:
+            # A native message ID identifies one outgoing operation. The
+            # provider may have replayed a receipt from an earlier send; that
+            # cannot settle this dispatch or release its unresolved hold.
+            if state=="accepted" and db.execute("""SELECT 1 FROM personal_mail_receipts
+                    WHERE mailbox=? AND remote=? AND operation!=?""",(mailbox,remote,request)).fetchone():
+                state,remote="unknown",None
             # A transport exception before the durable dispatch callback
             # proves no POST. After that callback, only an explicit provider
             # refusal or receipt may resolve unknown.

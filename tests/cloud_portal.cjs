@@ -9921,6 +9921,73 @@ async function waitPassiveLearningRefresh(p){
     return button&&!button.disabled&&!button.hasAttribute("aria-disabled");
   });
 }
+for(const width of [320,1180])for(const mode of ["wheel","drag","wheel no anchor","visible","already clipped","newer focus","route away","browser departure"])test("Pass61 Learning status · external text reader "+mode+" at "+width,async t=>{
+ const {p,data,handlers,reads,posts}=await learningPage(t,width,"activity",board=>{board.progress={studies:{proposed:0,running:1,review:0,kept:1},owner_wait:0};});
+ await p.setViewportSize({width,height:420});
+ const first={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",brief:"A static educational reference passage.",criterion:"ExactAlpha remains the selected public criterion.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
+ const second={...first,scope_id:8,author:"eng",title:"Other earlier comparison",criterion:"ExactBeta is another independent criterion."};
+ handlers.briefing=()=>({items:[],threads:[],retired:[],research:[first,second],research_readers:["eng"]});
+ await p.clock.fastForward(16000);
+ if(mode==="wheel no anchor")await p.evaluate(()=>{document.documentElement.style.overflowAnchor="none";});
+ const research=p.locator("#research-scopes");await research.waitFor();await research.locator(":scope > summary").press("Enter");
+ const passage=research.getByText("Success criterion · "+first.criterion,{exact:true}),refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
+ const held=Promise.withResolvers(),entered=Promise.withResolvers();handlers.learning=()=>{entered.resolve();return held.promise;};t.after(()=>held.resolve(data));
+ const count=reads.filter(op=>op==="learning").length;await refresh.press("Enter");await entered.promise;
+ await passage.evaluate(e=>{window.p61Passage=e;e.scrollIntoView({block:"center",behavior:"instant"});});
+ const bounds=await passage.evaluate(e=>{const r=document.createRange(),i=e.textContent.indexOf("ExactAlpha");r.setStart(e.firstChild,i);r.setEnd(e.firstChild,i+10);return r.getBoundingClientRect().toJSON();});
+ assert.ok(bounds.width>0&&bounds.top>=0&&bounds.bottom<=420,JSON.stringify(bounds));
+ const y=bounds.top+bounds.height/2;
+ if(mode==="drag"){await p.mouse.move(bounds.left+1,y);await p.mouse.down();await p.mouse.move(bounds.right-1,y,{steps:10});await p.mouse.up();}
+ else await p.mouse.dblclick(bounds.left+bounds.width/2,y);
+ const sample=()=>p.evaluate(()=>{const s=getSelection(),e=window.p61Passage,r=s.rangeCount?s.getRangeAt(0).getBoundingClientRect():null;
+  return {text:s.toString(),owned:e.isConnected&&e.contains(s.anchorNode)&&e.contains(s.focusNode),top:r?.top,bottom:r?.bottom,hit:!!r&&e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),y:scrollY,active:document.activeElement===document.body?"BODY":document.activeElement.id||document.activeElement.textContent,documentFocus:document.hasFocus()};});
+ await p.clock.fastForward(16000);
+ const before=await sample();assert.ok(before.owned&&before.text.includes("ExactAlpha")&&before.hit&&before.active==="BODY",JSON.stringify(before));
+ assert.match(await p.locator("#experiments .learn-message").first().textContent(),/Still loading experiments/);
+ if(mode!=="visible"){
+  await p.mouse.move(width/2,180);await p.mouse.wheel(0,Math.round(before.top-12));await p.waitForFunction(y=>scrollY>y,before.y);await p.waitForTimeout(80);
+ }
+ const chosen=await sample();assert.ok(chosen.owned&&chosen.hit&&chosen.top>=0&&chosen.bottom<=420,JSON.stringify(chosen));
+ if(mode==="already clipped"){
+  await p.mouse.wheel(0,100);await p.waitForFunction(y=>scrollY>y,chosen.y);await p.waitForTimeout(80);
+  const prior=await sample();assert.ok(prior.owned&&!prior.hit&&prior.bottom<0,JSON.stringify(prior));
+ }
+ if(mode==="newer focus"){
+  await p.keyboard.press("Tab");
+  assert.ok(await research.evaluate(e=>e.contains(document.activeElement)&&document.activeElement.tagName==="BUTTON"));
+ }
+ if(mode==="route away"){
+  await p.locator("#work-back").press("Enter");await p.waitForSelector("#team:visible");
+ }else if(mode==="browser departure"){
+  for(let i=0;i<50&&await p.evaluate(()=>document.hasFocus());i++)await p.keyboard.press("Tab");
+  assert.equal(await p.evaluate(()=>document.hasFocus()),false);
+ }
+ const prior=await sample();
+ await p.evaluate(()=>{window.p61ScrollCalls=[];const native=window.scrollBy;window.scrollBy=function(...args){p61ScrollCalls.push(args);return native.apply(this,args);};});
+ const response={...data,studies:data.studies.map(s=>s.id===7?{...s,revision:s.revision+1,method:"Updated synthetic read-only study evidence."}:s)};
+ held.resolve(response);
+ if(mode==="route away")await p.waitForTimeout(100);else await waitPassiveLearningRefresh(p);
+ const after=await sample(),scrollCalls=await p.evaluate(()=>window.p61ScrollCalls);
+ console.log("PASS61_STATUS",JSON.stringify({width,mode,before,chosen,prior,after,scrollCalls}));
+ assert.equal(reads.filter(op=>op==="learning").length,count+1);
+ assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
+ if(mode==="wheel"||mode==="drag"||mode==="wheel no anchor"){
+  assert.ok(after.owned&&after.text===prior.text&&after.hit&&after.top>=0&&Math.abs(after.top-prior.top)<=1,JSON.stringify({prior,after}));
+  assert.ok(after.y<prior.y&&scrollCalls.length<=1&&scrollCalls.every(args=>args[0].top<0));
+  if(mode==="wheel no anchor")assert.equal(scrollCalls.length,1);
+ }else if(mode==="route away"){
+  assert.equal(new URL(p.url()).hash,"#team");assert.equal(after.active,prior.active);assert.equal(after.y,prior.y);assert.deepEqual(scrollCalls,[]);
+ }else{
+  // Native document anchoring may compensate layout, but the status must
+  // not explicitly scroll a reader who still sees the range or moved away.
+  assert.deepEqual(scrollCalls,[]);assert.equal(after.active,prior.active);
+  assert.equal(after.text,prior.text);
+  if(mode==="visible")assert.ok(after.owned&&after.hit);
+  if(mode==="already clipped")assert.ok(after.owned&&!after.hit&&after.bottom<0,JSON.stringify(after));
+  if(mode==="browser departure")assert.equal(after.documentFocus,false);
+ }
+});
+
 for(const width of [320,568,1180])for(const scale of [1,2])test("Pass48 passive empty learning summary "+width+" scale "+scale,async t=>{
   const {p,data,posts,reads}=await learningPage(t,width,"activity",board=>{
     Object.assign(board,{actions:[],targets:[],grants:[],outcomes:[],studies:[],progress:{studies:{running:0,review:0,proposed:0}}});

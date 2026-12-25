@@ -978,6 +978,30 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     }
     if(mailOpen&&$("correspondence"))$("correspondence").open=true;
   }
+  // Clearing the temporary read status can shrink the page above an already
+  // selected passage. Only compensate an exact visible text range that this
+  // synchronous removal would otherwise move completely out of sight.
+  function clearReadStatus(){
+    const selection=document.getSelection(),range=box.id==="experiments"&&
+      document.hasFocus()&&document.activeElement===document.body&&selection?.rangeCount===1&&!selection.isCollapsed?
+      selection.getRangeAt(0):null;
+    const text=range?.startContainer,parent=text?.parentElement;
+    const rect=range&&text===range.endContainer&&text.nodeType===Node.TEXT_NODE&&
+      parent?.closest("#activity")&&!box.contains(text)&&
+      (box.compareDocumentPosition(text)&Node.DOCUMENT_POSITION_FOLLOWING)&&
+      range.getClientRects().length===1?range.getBoundingClientRect():null;
+    const visible=rect&&rect.width>0&&rect.height>0&&rect.top>=0&&rect.bottom<=innerHeight&&
+      rect.left>=0&&rect.right<=innerWidth&&message.getBoundingClientRect().bottom<=rect.top&&
+      parent.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
+    const start=range?.startOffset,end=range?.endOffset;
+    message.textContent="";
+    if(!visible||!document.hasFocus()||document.activeElement!==document.body||!text.isConnected||
+       selection.rangeCount!==1||selection.getRangeAt(0)!==range||range.startContainer!==text||
+       range.endContainer!==text||range.startOffset!==start||range.endOffset!==end)return;
+    const next=range.getBoundingClientRect();
+    if(next.width>0&&next.height>0&&next.bottom<=0)
+      scrollBy({top:next.top-rect.top,behavior:"instant"});
+  }
   async function read(manual=false,action=manual?refresh:null){
     if(!here()||loading||saving)return;
     if(manual&&dirty&&!pending&&!confirm("Discard unsaved changes and refresh?"))return;
@@ -1072,7 +1096,10 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       // A successful read hides the empty status. Hand focus back before
       // hiding it so a disabled Refresh never loses the keyboard to BODY.
       clearMessage=!!progress&&!pending;
-      if(!clearMessage)message.textContent=pending?"Still awaiting confirmation. Check the list before retrying.":"";
+      if(!clearMessage){
+        if(pending)message.textContent="Still awaiting confirmation. Check the list before retrying.";
+        else clearReadStatus();
+      }
     }catch{
       if(seq!==serial)return;
       progress?.beforeApply();stale=true;

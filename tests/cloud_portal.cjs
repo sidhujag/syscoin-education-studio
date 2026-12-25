@@ -8918,20 +8918,16 @@ for(const [width,height,scale,compact] of [
       }
     };
     if(compact&&detail.work.story.subtitles){
-      // Genuine Tab from an inert citation, then native typeahead. Some
-      // platforms handle the arrow menu outside the headless browser.
+      // Genuine Tab from an inert citation, then native keyboard selection.
+      // Typeahead is platform-dependent; exercise every adjacent native option.
       await panel.locator("a").last().focus();await p.keyboard.press("Tab");
       await assertLegible(detail.work.media.languages[0],"Original caption");
-      const chooseTag=async tag=>{
-        await p.waitForTimeout(1100); // native typeahead's previous prefix must expire
-        await p.keyboard.type(tag==="und"?"unspecified":tag);
-      };
       for(const tag of detail.work.media.languages.slice(1)){
-        await chooseTag(tag);await assertLegible(tag,"Translated caption");
+        await p.keyboard.press("ArrowDown");await assertLegible(tag,"Translated caption");
         assert.deepEqual(await panel.locator("ol li p").allTextContents(),detail.work.story.subtitles[tag]);
         assert.deepEqual(await panel.locator("ol li small").allTextContents(),metadata);
       }
-      await chooseTag(detail.work.media.languages[0]);await assertLegible(detail.work.media.languages[0],"Original caption");
+      await p.keyboard.press("Home");await assertLegible(detail.work.media.languages[0],"Original caption");
     }
     assert.deepEqual(await panel.locator("ol li p").allTextContents(),detail.work.story.frames.map(f=>f.caption));
     if(detail.work.story.subtitles?.es){
@@ -28919,6 +28915,97 @@ for(const [width,height] of [[320,340],[568,300],[1180,340]])test("Inbox identit
   assert.ok(suffix.focus&&suffix.hit&&suffix.top>=suffix.clipTop&&suffix.bottom<=suffix.clipBottom,JSON.stringify(suffix));
   await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
   assert.match(await p.innerText("#messages"),new RegExp("Private note for "+ids[1]));assert.deepEqual(posts,[]);
+});
+
+// A held Storyboard export has visible keyboard busy feedback when its
+// visible launcher parks focus. Later real reader input remains authoritative.
+for(const width of [320,1180])for(const mode of [
+  "bottom failure","bottom success","middle failure","clipped","rotate stationary",
+  "wheel return rotate","raw return rotate","key rotate","touch rotate","clipped rotate","newer rotate","refocus rotate"
+])test("Storyboard · held keyboard status geometry "+width+" "+mode,async t=>{
+  const {p,open,posts,handlers,media}=await storyboardPage(t,width);await p.setViewportSize({width,height:340});
+  const started=Promise.withResolvers(),held=Promise.withResolvers(),failed={status:503,error:"Temporarily unavailable"};
+  const packet={language:"en",pin:media.pin,duration_ms:8000,svg:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"/>'};
+  t.after(()=>held.resolve(failed));handlers.storyboard=body=>{assert.equal(body.action,"export");started.resolve();return held.promise;};
+  await open("/#activity");await p.click(".initiative summary");
+  const preview=p.locator(".storyboard .buttons button").first(),status=p.locator(".storyboard [role=status]");
+  const geometry=()=>p.evaluate(()=>{
+    const b=document.querySelector(".storyboard .buttons button"),s=document.querySelector(".storyboard [role=status]");
+    const rect=e=>{const r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,
+      full:r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,
+      hit:r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};};
+    return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,
+      active:document.activeElement===s?"status":document.activeElement===b?"preview":document.activeElement.id||document.activeElement.tagName,
+      preview:rect(b),status:rect(s)};
+  });
+  const clipped=mode.startsWith("clipped"),bottom=mode.startsWith("bottom");
+  await preview.evaluate((el,{clipped,bottom})=>{
+    el.scrollIntoView({block:"center",behavior:"instant"});
+    if(clipped||bottom)scrollBy({top:el.getBoundingClientRect().bottom-(clipped?innerHeight+12:innerHeight-1),behavior:"instant"});
+    el.focus({preventScroll:true});
+  },{clipped,bottom});
+  const before=await geometry();assert.equal(before.active,"preview");assert.equal(before.preview.full,!clipped);
+  await p.keyboard.press("Enter");await started.promise;
+  const pending=await geometry();assert.equal(pending.active,"status");
+  if(clipped)assert.equal(pending.y,before.y);
+  else assert.ok(pending.status.full&&pending.status.hit,JSON.stringify({before,pending}));
+  if(bottom)assert.ok(pending.y>before.y);
+  if(!bottom&&!clipped)assert.equal(pending.y,before.y);
+  if(mode==="wheel return rotate"){
+    await p.mouse.move(10,170);await p.mouse.wheel(0,-120);
+    await p.waitForFunction(y=>scrollY<y-60,pending.y);
+    const away=await geometry();await p.mouse.wheel(0,pending.y-away.y);
+    await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,pending.y);
+  }else if(mode==="raw return rotate"){
+    const raw=y=>p.evaluate(y=>new Promise(resolve=>{
+      window.addEventListener("scroll",resolve,{once:true});scrollTo({top:y,behavior:"instant"});
+    }),y);
+    await raw(pending.y-120);assert.equal((await geometry()).y,pending.y-120);
+    await raw(pending.y);assert.equal((await geometry()).y,pending.y);
+  }else if(mode==="key rotate"){
+    await p.keyboard.press("PageUp");await p.waitForFunction(y=>scrollY<y-60,pending.y);await p.waitForTimeout(180);
+  }else if(mode==="touch rotate"){
+    const cdp=await p.context().newCDPSession(p);
+    if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+    const dispatch=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:145,y}]});
+    await dispatch("touchStart",110);
+    for(const y of [140,170,200,230,260]){await dispatch("touchMove",y);await p.waitForTimeout(60);}
+    await dispatch("touchEnd");await cdp.detach();await p.waitForFunction(y=>scrollY<y-30,pending.y);await p.waitForTimeout(300);
+  }else if(mode==="newer rotate"||mode==="refocus rotate"){
+    await p.locator("#work-back").focus();assert.notEqual((await geometry()).active,"status");
+    if(mode==="refocus rotate"){await status.click();assert.equal((await geometry()).active,"status");}
+  }
+  const chosen=await geometry();
+  await p.evaluate(()=>{
+    window.storyHeldReveals=[];
+    const original=Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView=function(...args){storyHeldReveals.push(this.getAttribute("role")||this.tagName);return original.apply(this,args);};
+  });
+  if(mode.includes("rotate")){
+    await p.setViewportSize({width:width===320?568:320,height:width===320?240:260});
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  }
+  const rotated=await geometry(),rotationReveals=await p.evaluate(()=>storyHeldReveals.slice());
+  if(mode==="rotate stationary")assert.ok(rotated.status.full&&rotated.status.hit,JSON.stringify({before,pending,rotated}));
+  else if(mode.includes("rotate"))assert.deepEqual(rotationReveals,[]);
+  if(mode==="newer rotate")assert.equal(rotated.active,"work-back");
+  else assert.equal(rotated.active,"status");
+  const success=mode==="bottom success";
+  held.resolve(success?packet:failed);
+  if(success)await p.getByRole("button",{name:"Stop preview",exact:true}).waitFor();
+  else await p.getByText(failed.error,{exact:true}).waitFor();
+  await p.waitForSelector(".storyboard button:enabled");
+  const after=await geometry(),reveals=await p.evaluate(()=>storyHeldReveals);
+  console.log("STORY_HELD_READER",JSON.stringify({width,mode,before,pending,chosen,rotated,rotationReveals,after,reveals}));
+  if(mode==="newer rotate")assert.equal(after.active,"work-back");
+  else if(mode==="refocus rotate")assert.equal(after.active,"status");
+  else assert.equal(after.active,"preview");
+  if(clipped||mode.includes("rotate")&&mode!=="rotate stationary"){
+    assert.deepEqual(reveals,[]);
+    assert.equal(after.y,Math.min(rotated.y,after.max),JSON.stringify({rotated,after}));
+  }else assert.ok(after.preview.full&&after.preview.hit,JSON.stringify({rotated,after}));
+  assert.deepEqual(posts.map(x=>x.body),[{project_id:media.project_id,work_id:media.work_id,pin:media.pin,
+    review_id:media.review_id,action:"export",language:"en"}]);
 });
 
 // A passive inventory report may retire the currently selected native

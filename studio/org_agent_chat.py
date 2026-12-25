@@ -299,7 +299,7 @@ def _read(db, now, applicant, scope, data):
         return answer
     if action=="invitations" and set(data)=={"action","before"}:
         before=store.integer(data["before"],0,_MAX,"before")
-        items=[]
+        items,size=[],2  # Compact JSON list brackets.
         page_size=20
         if _invitations(db):
             source="org_channel_invites"
@@ -324,12 +324,16 @@ def _read(db, now, applicant, scope, data):
                     # Preview current audience, not a checkpoint or prior
                     # messages in a room the target has not yet joined.
                     preview={k:view[k] for k in ("group_id","title","revision","audience","owner_visible","members","people")}
-                    items.append(dict(id=row["event"],from_member=issuer["member"],expires=row["expires"],channel=preview))
-                    if len(items)>page_size or len(encode(items).encode())>54000:
-                        items.pop()
+                    item=dict(id=row["event"],from_member=issuer["member"],expires=row["expires"],channel=preview)
+                    if len(items)==page_size:
+                        return dict(items=items,before=items[-1]["id"])
+                    cost=len(encode(item).encode())+int(bool(items))  # Include the separating comma.
+                    if size+cost>54000:
                         if not items:
                             raise store.Conflict("Choose a smaller channel audience.")
                         return dict(items=items,before=items[-1]["id"])
+                    size+=cost
+                    items.append(item)
         return dict(items=items,before=0)
     raise ValueError("Choose a channel read.")
 

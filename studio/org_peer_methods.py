@@ -80,11 +80,6 @@ def _review_scope(db, actor, now):
 
 
 
-def _board(db, actor, now):
-    from . import org_peers
-    return org_peers.Board(_review_scope(db,actor,now))
-
-
 def _selected(db, actor, now, ident):
     from . import org_peers
     scope = _review_scope(db,actor,now)
@@ -94,16 +89,24 @@ def _selected(db, actor, now, ident):
 
 def reviews(db, actor, now):
     """One private manager queue for both submission routes."""
-    from . import org_peer_access
+    from . import org_expenses, org_peer_access, org_peers, org_shared_work
     cards = agent_tools.versions(db,actor,review=True,now=now)
-    if org_peer_access.installed(db) and db.execute("""SELECT 1 FROM org_peer_entries
-            WHERE state IN ('pending','checked') AND audience='studio' LIMIT 1""").fetchone():
-        try:
-            board = _board(db,actor,now)
-        except (store.Conflict,ValueError):
+    if not org_peer_access.installed(db):
+        return cards
+    try:
+        goal=org_expenses.objective_id(org_shared_work.access(db)["goal"])
+        roots=[r[0] for r in db.execute("""SELECT DISTINCT target FROM org_peer_entries
+            WHERE goal=? AND kind='contribution' AND state IN ('pending','checked') AND audience='studio'""",
+            (goal,))]
+        if not roots:
             return cards
-        cards.extend(row["review"] for row in board.records.values()
-                     if row.get("review",{}).get("awaiting")==actor)
+        # The complete selected branches retain the parent, predecessor,
+        # audience and evidence checks. This queue never displays tasks.
+        board=org_peers.Board(_review_scope(db,actor,now),opportunities=roots,defer_tasks=True)
+    except (store.Conflict,ValueError):
+        return cards
+    cards.extend(row["review"] for row in board.records.values()
+                 if row.get("review",{}).get("awaiting")==actor)
     return cards
 
 

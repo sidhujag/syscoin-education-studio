@@ -196,10 +196,12 @@ export function storyboardPanel(work,send,ask){
     const checkScroll=()=>{
       if(!reveal||!parked)return;
       const next=position();
-      if(next.width===parked.width&&next.height===parked.height&&
-        next.offsets.some((n,i)=>Math.abs(n-parked.offsets[i])>.5)&&
+      const resized=next.width!==parked.width||next.height!==parked.height;
+      if(!resized&&next.offsets.some((n,i)=>Math.abs(n-parked.offsets[i])>.5)&&
         (Math.abs(next.x-parked.x)>.5||Math.abs(next.y-parked.y)>.5))reveal=false;
-      parked=next;
+      if(resized&&reveal&&ownsFocus()&&!elementPlacement(notice)?.full){
+        handoff(notice);parked=position();
+      }else parked=next;
     };
     const draw=update=>{checkScroll();update();if(reveal)parked=position();};
     notice.textContent="Checking this revision…";
@@ -244,6 +246,9 @@ export function storyboardPanel(work,send,ask){
     };
     for(const el of panel.querySelectorAll("button,select"))el.disabled=true;
     if(reveal&&owned){
+      // A visible keyboard launcher hands off to visible busy feedback,
+      // not a status beyond the compact viewport. Sample after that move.
+      if(!elementPlacement(notice)?.full)handoff(notice);
       parked=position();
       const options={capture:true,passive:true,signal:watch.signal};
       document.addEventListener("scroll",checkScroll,options);

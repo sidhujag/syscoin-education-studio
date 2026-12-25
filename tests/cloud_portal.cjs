@@ -14309,7 +14309,10 @@ for(const [width,height,scale,modes] of [
    await p.waitForFunction(y=>document.querySelector("#person-more").scrollTop<y,resized.y);assert.ok(await settle());
    if(mode.endsWith("return")){
      const moved=await geo();if(mode.startsWith("raw"))await pane.evaluate((el,d)=>el.scrollTop+=d,resized.y-moved.y);else await p.mouse.wheel(0,resized.y-moved.y+(resized.y===resized.max?3:0));
-     await p.waitForFunction(y=>document.querySelector("#person-more").scrollTop>y,moved.y);assert.ok(await settle());assert.equal((await geo()).y,resized.y);
+     await p.waitForFunction(y=>document.querySelector("#person-more").scrollTop>y,moved.y);assert.ok(await settle());
+     // The native compositor can round the fractional maximum by one pixel.
+     // Raw return stays exact; the response must preserve the actual chosen anchor.
+     const returned=await geo();assert.ok(Math.abs(returned.y-resized.y)<=(mode==="wheel return"?1:0),JSON.stringify({resized,returned}));
    }
  }
  if(mode==="key"){await p.keyboard.press("PageUp");await p.waitForFunction(y=>document.querySelector("#person-more").scrollTop<y,resized.y);await p.waitForTimeout(180);}

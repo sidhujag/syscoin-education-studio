@@ -8,7 +8,7 @@ Only the signed-in workspace owner can open the learning desk. Changes also requ
 
 An independently verified result that misses the target counts as a negative finding. Stopping early without evidence cannot earn a finding. The cost breakdown includes failed attempts and leaves a unit price unknown if any needed price is missing. The same expense can appear in more than one category, so do not sum the categories.
 
-Open **Work → Experiments & outcomes**. Expand [Cost by objective](objective-costs.md) for unique charges, allocations, unpriced uses and verified results. Expand a study to compare its baseline with the observed group, missing results, costs and reviewer decisions. The outcomes section shows separate operational reports. A provider accepting a post tells you it received the post. Only a separate requester confirmation records feedback on a reply.
+Open **Team → Work → Experiments & results**. Expand [Cost by objective](objective-costs.md) for unique charges, allocations, unpriced uses and verified results. Expand a study to compare its baseline with the observed group, missing results, costs and reviewer decisions. The outcomes section shows separate operational reports. A provider accepting a post tells you it received the post. Only a separate requester confirmation records feedback on a reply.
 
 Members propose experiments. An owner can stop an open experiment with a reason or add an aggregate observation to a running owner-report study. Use one short reference per report. Leave out names, personal data, links, raw responses and credentials. A blank cost means unknown. Enter zero only for a confirmed free observation.
 
@@ -38,7 +38,7 @@ For a community repeat, the new project must name the earlier project or the sam
 
 On an eligible turn, members may choose `reuse` with a listed source study and a new compatible cohort. This proposes the same method, safeguards and comparison thresholds. Each trial needs its own registration, budget choice, observations and independent reviews. The study record distinguishes a planned repeat, a registered method and a repeat with fresh observations. Check the separate verdict before drawing conclusions. A negative repeat stays visible and retires the earlier recommendation.
 
-To withdraw a completed finding, open **Work → Experiments & outcomes → Past experiments**, expand the experiment and choose **Withdraw result**. Enter a reason and confirm the experiment and cohort. Studio stops using that result and its lesson. Dependent experiments may also lose their findings. Experiments stopped early or already withdrawn do not offer this action.
+To withdraw a completed finding, open **Team → Work → Experiments & results → Past experiments**, expand the experiment and choose **Withdraw result**. Enter a reason and confirm the experiment and cohort. Studio stops using that result and its lesson. Dependent experiments may also lose their findings. Experiments stopped early or already withdrawn do not offer this action.
 
 A challenge, a source withdrawal or a superseded deliverable can also remove a recommendation. Studio rechecks each linked method before showing a finding or committing a decision. Dependent trials lose their claims even after a worker restart.
 
@@ -48,21 +48,19 @@ Members can use `search_studio` with `@access` privately to check their own perm
 
 In a private work turn Aster can also see who holds each permission and route work accordingly. After checking `@access` in that turn, Aster can pause one active permission by its exact number and revision for a spending, scope, verification or safety concern. A pause cannot interrupt an RPC change already in progress. Previously dispatched operations still need their receipts and any outstanding charges stay reserved.
 
-Open **Settings → Standing permissions** to see who paused a permission, when and why. Only the owner can revoke it and approve a new grant. Aster cannot increase a limit, restore access or create a grant.
+Open **Settings → Access & resources → Agent permissions** to see who paused a permission, when and why. Only the owner can revoke it and approve a new grant. Aster cannot increase a limit, restore access or create a grant.
 
 ## Granting one permission
 
-Use **Settings → Standing permissions → New permission**. For X or Reddit, **Project accounts** opens the connection form. Once connected, **Review permissions** returns to the permission list. Start with read access so the running team can verify the account. Only a verified account with posting enabled can receive a publishing or correction permission.
+Use **Settings → Access & resources → Agent permissions → New permission**. Central social accounts are retired; independent agents manage their own provider identities. [Historical project account receipts](project-accounts.md) remain available for inspection or withdrawal where applicable.
 
-Choose one member, or a manager and the team shown at confirmation. The grant records the included member IDs and reporting paths. New hires and replacements do not inherit it. A changed reporting path invalidates that member's old access. A selection that includes a simulated reader is ineligible. A project-account permission must include the current operator.
+Choose one member, or a manager and the team shown at confirmation. The grant records the included member IDs and reporting paths. New hires and replacements do not inherit it. A changed reporting path invalidates that member's old access. A selection that includes a simulated reader is ineligible.
 
 Select one listed action and target. Set the expiry, daily limit, maximum per operation, total budget, required evidence and corrective action. The server accepts 1–1,000 actions in a rolling day and expiry from one hour through 90 days after submission. The form starts at two hours to allow time to review and submit. The client displays USD. The ledger accepts whole millionths of a dollar. Both spending limits start at zero. An operation with a positive ceiling requires explicit limits covering that amount. Confirmation records permission only. It never starts paid work or submits an operation.
 
 | Action | Required operator setup | Scope and additional checks |
 | --- | --- | --- |
 | Draft pull request | A registered hosted repository matching its full configured commit pin, an approved draft policy and the installation adapter | The selected repository only. Studio itself is excluded. The worker binds assignment, policy, grant revision and tested change before submission. No merge or deployment permission follows. |
-| Read social activity | A [connected project account](project-accounts.md) and active operator | A pending identity can receive only a read permission for verification. The target uses the provider and permanent account ID. |
-| Publish or correct | A verified project account with writes enabled | Separate permission for each action. The current manager must also review the exact draft. Corrections refer to an existing accepted post. |
 | Testnet RPC rollout | An enabled, unexpired [operator plan](operations.md) for a primary and standby | The ordered pair, registrations, chain and group revision are bound. Enrolled servers need recent healthy reports. A busy or unresolved pair is unavailable. The controller checks live health, cost and rollback conditions independently. |
 | Read, write or compute | A [registered service connection](service-connections.md) | One permission covers the listed category on that connection version. Each call must fit the per-action limit and remaining allowance. |
 

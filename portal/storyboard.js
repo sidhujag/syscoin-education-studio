@@ -67,7 +67,9 @@ export async function video(packet,active,progress){
       await illustrated.decode();
       for(let ms=frame.start_ms;ms<frame.end_ms;ms+=100){
         if(!active())return;
-        ctx.drawImage(illustrated,0,0);
+        // Generated scenes are opaque, static 1280×720 images. Paint each
+        // once, then extend the solid progress bar on successive samples.
+        if(ms===frame.start_ms)ctx.drawImage(illustrated,0,0);
         ctx.fillStyle="#92efd0";
         ctx.fillRect(0,708,1280*(ms+100)/packet.duration_ms,12);
         const sample=new VideoFrame(canvas,{timestamp:ms*1000,duration:100000});
@@ -108,7 +110,8 @@ export function storyboardPanel(work,send,ask){
   const format=options("Download format",formats);
   const play=node("button","","Preview"),save=node("button","primary","Download");
   controls.append(languages,play,format,save);
-  panel.append(node("strong","",title),state,list);
+  const heading=node("strong","",title);heading.tabIndex=-1;
+  panel.append(heading,state,list);
   for(const [i,source] of sources.entries()){
     const link=citation(source.url,"["+(i+1)+"] "+source.title);
     if(link)panel.append(link);
@@ -153,16 +156,37 @@ export function storyboardPanel(work,send,ask){
     window.addEventListener("hashchange",leave);
     document.addEventListener("visibilitychange",leave);
     busy=true;
-    for(const el of panel.querySelectorAll("button,select"))el.disabled=true;
+    const prior=document.activeElement;
+    const restore=panel.contains(prior)&&prior.matches("button,select");
     notice.textContent="Checking this revision…";
-    try{await task(active);}
+    // Disabling the focused control otherwise drops keyboard focus to the
+    // page body. Keep a local return point without following a reader who
+    // moves to another control while the request is outstanding.
+    if(restore){notice.tabIndex=-1;notice.focus({preventScroll:true});}
+    const ownsFocus=()=>restore&&document.activeElement===notice&&active();
+    const replace=next=>{
+      const follow=ownsFocus();
+      panel.replaceWith(next);
+      if(follow&&next.getClientRects().length){
+        const target=next.querySelector("strong")||next;
+        target.tabIndex=-1;target.focus({preventScroll:true});
+        target.scrollIntoView({block:"nearest",behavior:"instant"});
+      }
+    };
+    for(const el of panel.querySelectorAll("button,select"))el.disabled=true;
+    try{await task(active,replace);}
     catch(error){
       if(error.status===428){
         const link=node("a","story-renew","Confirm with Google");
         link.href="/signin.html?confirm=1#activity";
         renewal.replaceChildren(link,", then reopen this storyboard in Work to review it.");
+        if(ownsFocus())link.focus();
         notice.textContent="";
-      }else if([401,403,409].includes(error.status))panel.replaceChildren(node("p","","This preview expired. Refresh Work."));
+      }else if([401,403,409].includes(error.status)){
+        const follow=ownsFocus(),expired=node("p","","This preview expired. Refresh Work.");
+        panel.replaceChildren(expired);
+        if(follow){expired.tabIndex=-1;expired.focus({preventScroll:true});expired.scrollIntoView({block:"nearest",behavior:"instant"});}
+      }
       else notice.textContent=error.message||"Reopen this storyboard and try again.";
     }finally{
       window.removeEventListener("hashchange",leave);
@@ -170,6 +194,9 @@ export function storyboardPanel(work,send,ask){
       if(!active())notice.textContent="";
       busy=false;
       for(const el of panel.querySelectorAll("button,select"))el.disabled=false;
+      if(ownsFocus()&&prior.isConnected&&prior.getClientRects().length){
+        prior.focus({preventScroll:true});prior.scrollIntoView({block:"nearest",behavior:"instant"});
+      }
     }
   }
   async function load(){
@@ -216,9 +243,9 @@ export function storyboardPanel(work,send,ask){
         action==="release"?"Clear the hold on Work #"+m.work_id+" in every project? Each project will need a new review.":
         "Hold Work #"+m.work_id+" in every project? Existing downloads and posts cannot be recalled.";
       if(!confirm(question))return;
-      run(async()=>{
+      run(async(_active,replace)=>{
         const next=await send({...fields,action,...(approving?{claims:true,rights:true}:{})});
-        if(panel.isConnected)panel.replaceWith(storyboardPanel({...work,media:next},send,ask));
+        if(panel.isConnected)replace(storyboardPanel({...work,media:next},send,ask));
       });
     };
   }

@@ -1,6 +1,7 @@
 """Current actor-owned source paging and model-chosen backlinks, no new access."""
 import json
-from unittest import TestCase
+import os
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_memory, agent_local, agent_recall
@@ -221,6 +222,160 @@ class ConversationPaging(TestCase):
         self.assertEqual(c.f.wake(decide=True),"held")
         c.model.assert_called_once()
         self.assertFalse([m for m in c.p.sent if m["action"]=="deliver"])
+
+
+
+class CardPagingCases:
+    def context(self):
+        c=conversations.Context()
+        self.addCleanup(c.doCleanups)
+        c.setUp()
+        return c
+
+    def card_page(self, *, group=False, stale=False, lost=False):
+        c=self.context()
+        c.actor.memory(enabled=True)
+        note=c.actor.remember("Private original note. Three test checks passed.")
+        if group:
+            room,event,author,_=c.native_question()
+            wake=lambda **kw:c.f.wake(decide=True,**kw)
+        else:
+            event=c.f.owner(body="Show a visual summary from memory.")["event_id"]
+            wake=c.wake
+        card=dict(title="Test summary",text="Three checks passed.",data={"passed":3})
+        calls=[]
+        def model(route,prompt,**kw):
+            calls.append(json.loads(prompt))
+            self.assertIn("answer_card",kw["schema"]["properties"]["action"]["enum"])
+            if len(calls)==1:
+                return decision("history",dict(query="",cursor="",open=[note]))
+            self.assertEqual(calls[-1]["local_history"]["items"][0]["id"],note)
+            if stale:
+                with c.actor.store(write=True) as db:
+                    db.execute("DELETE FROM memories WHERE id=?",(note,))
+            return decision("answer_card",json.dumps(card))
+        c.model.side_effect=model
+        self.assertEqual(wake(),"ready")
+        def drop(packet):
+            result=c.p.exchange(packet)
+            if packet["action"]=="deliver":
+                raise TimeoutError
+            return result
+        result=wake(**({"send":drop} if lost else {}))
+        if stale:
+            self.assertEqual(result,"held")
+            self.assertFalse(c.requests("deliver"))
+        else:
+            self.assertEqual(result,"check slot" if lost else "completed")
+            if lost:
+                self.assertEqual(wake(),"idle")
+            payload,=c.requests("deliver")
+            self.assertEqual(payload["attachment"],card)
+            self.assertEqual(payload["event"],event)
+            self.assertNotIn("lookup",payload)
+            self.assertNotIn("delivery",payload)
+            self.assertNotIn(note,str(payload))
+            self.assertNotIn("Private original note",str(payload))
+            own,=[r for r in c.actor.history(card["title"])["personal"]["items"]
+                  if r["source"]=="studio_chat" and card["title"] in r["text"]]
+            self.assertEqual((own["direction"],own["audience"]),("outgoing","group" if group else "direct"))
+            self.assertEqual(c.actor.open_observations([own["id"]])["items"][0]["card_data"],card["data"])
+            if group:
+                self.assertEqual(author.card(c.f.history(f"group:{room}")[-1]["id"])["data"],card["data"])
+        self.assertEqual(len(calls),2)
+        self.assertEqual(c.model.call_count,2)
+
+    def plain_group_reply(self, *, lost=False, withdraw=False):
+        from studio import agent_arrival, agent_messages
+        from studio.agent_store import digest
+        c=self.context()
+        c.actor.memory(enabled=True)
+        room,event,author,client=c.native_question()
+        body="Amber release evidence was delivered."
+        c.model.return_value=decision("answer",body)
+        def drop(packet):
+            answer=c.p.exchange(packet)
+            if packet["action"]=="deliver":
+                raise TimeoutError
+            return answer
+        self.assertEqual(c.f.wake(decide=True,**({"send":drop} if lost else {})),
+                         "check slot" if lost else "completed")
+        payload,=c.requests("deliver")
+        self.assertEqual((payload["event"],payload["body"]),(event,body))
+        reply=c.f.history(f"group:{room}")[-1]["id"]
+        self.assertGreater(reply,event)
+        checksum=digest(payload)
+        def local():
+            return [r for r in agent_messages.observations(c.actor,pending=False)["items"] if r["id"]==reply]
+        # No later feed sweep is needed for a confirmed receipt, and the
+        # original SDK authority does not change when the process restarts.
+        self.assertEqual(len(local()),0 if lost else 1)
+        if withdraw:
+            client.leave(client.get(room),operation="leave-before-receipt")
+        c.actor=Agent(c.f.fleet.slot("agent"))
+        request=lambda:agent_arrival.call(c.actor,"poll",dict(receipt=event,checksum=checksum),c.p.exchange)["result"]
+        bad=agent_arrival.call(c.actor,"poll",dict(receipt=event,checksum="0"*64),c.p.exchange)["result"]
+        self.assertEqual(bad,{"event":0})
+        self.assertEqual(agent_arrival.call(c.p.agent,"poll",dict(receipt=event,checksum=checksum),c.p.exchange)["result"],{"event":0})
+        if withdraw:
+            self.assertEqual(request(),{"event":0})
+            self.assertFalse(local())
+        else:
+            recovered=request()
+            self.assertEqual(recovered["event"],reply)
+            self.assertEqual(recovered["observation"]["text"],body)
+            self.assertEqual(request(),recovered)
+            saved,=local()
+            self.assertEqual((saved["text"],saved["thread"],saved["reply_to"],saved["pending"]),
+                             (body,f"group:{room}",event,False))
+            # Preserve the admitted own copy when subsequent audience changes
+            # prohibit source replay. Reopening the exact receipt cannot widen it.
+            client.leave(client.get(room),operation="leave-after-receipt")
+            self.assertEqual(request(),{"event":0})
+        self.assertEqual(agent_messages.catch_up(c.actor,c.p.exchange),"caught_up")
+        self.assertEqual(len(local()),0 if withdraw else 1)
+        if not withdraw:
+            row,=[r for r in c.actor.history("Amber release evidence")["personal"]["items"]
+                  if r["source"]=="studio_chat" and body in r["text"]]
+            self.assertEqual((row["direction"],row["audience"]),("outgoing","group"))
+        self.assertEqual(len(c.requests("deliver")),1)
+        self.assertEqual(c.model.call_count,1)
+        with c.p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=?",(event,)).fetchone()[0],1)
+
+    def test_plain_group_receipt_preserves_authored_memory_before_replay(self):
+        self.plain_group_reply()
+
+    def test_plain_group_lost_ack_recovers_exact_receipt_after_restart(self):
+        self.plain_group_reply(lost=True)
+
+    def test_plain_group_lost_ack_cannot_open_withdrawn_audience(self):
+        self.plain_group_reply(lost=True,withdraw=True)
+
+    def test_private_card_after_local_memory_page_and_lost_ack(self):
+        self.card_page(lost=True)
+
+    def test_native_group_card_after_local_memory_page(self):
+        self.card_page(group=True)
+
+    def test_card_cannot_use_withdrawn_local_source(self):
+        self.card_page(stale=True)
+
+
+class CardPaging(CardPagingCases,TestCase):
+    pass
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+class PostgresCardPaging(CardPagingCases,TestCase):
+    def context(self):
+        from studio import pg_workspace
+        from tests.pg_fixture import pg_pool
+        c=super().context()
+        pool=self.enterContext(pg_pool())
+        with patch.object(pg_workspace,"_initial_image",return_value=c.p.path.read_bytes()):
+            c.p.path=c.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        return c
 
 
 class IterativePaging(TestCase):

@@ -15,6 +15,12 @@ class Step:
     observation: object = None
 
 
+@dataclass(frozen=True, slots=True)
+class Finished:
+    """An explicitly selected terminal operation whose receipt is committed."""
+    value: object
+
+
 class Turn:
     """The caller can inspect key, usage and continued even on interruption."""
 
@@ -34,6 +40,7 @@ class Turn:
         cannot replace the primary reply or gain permission from its output.
         finish() validates the final answer. advance() must fence the original
         identity, persist a checkpoint and return the new Step atomically.
+        A driver may explicitly finish a verified terminal tool receipt.
         """
         if limit is not None and (type(limit) is not int or limit < 1):
             raise ValueError("Choose a positive number of steps.")
@@ -54,6 +61,8 @@ class Turn:
                 raise ValueError("Unknown agent checkpoint.")
             self.continued = True
             following = driver.advance(step, action, self.usage, observation)
+            if isinstance(following, Finished) and step.kind == "tool":
+                return following.value
             if not isinstance(following, Step) or following.key in seen:
                 raise ValueError("A continuation must reserve a fresh step.")
             self.step, self.usage = following, None

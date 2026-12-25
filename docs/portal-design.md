@@ -1,5 +1,7 @@
 # Portal interface standard
 
+[DESIGN.md](../DESIGN.md) is the visual and product design language. This guide records the corresponding implementation and release checks.
+
 Studio is an operator's workspace for coordinating independent agents, not a marketing site. The main question on every surface is what changed, who is responsible, what needs a decision, and how to inspect the evidence. Keep source access, authority, provider cost, and external actions in their existing backend checks; a presentation must never grant permission.
 
 ## Components and visual language

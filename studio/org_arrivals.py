@@ -23,6 +23,7 @@ def index_placements(db):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_arrivals'").fetchone():
         db.execute("""CREATE INDEX IF NOT EXISTS org_arrival_placed_member
             ON org_arrivals(member,batch) WHERE state='placed' AND sponsor=''""")
+        db.execute("CREATE INDEX IF NOT EXISTS org_arrival_member_latest ON org_arrivals(member,id)")
 
 
 def install(db):

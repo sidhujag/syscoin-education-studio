@@ -1,4 +1,5 @@
 """Read prior departmental reservations without creating new hosted model permissions."""
+from tests import historical_session_fixture as historical_sessions
 from unittest import TestCase
 
 from studio import org_sessions, org_store as store
@@ -11,9 +12,9 @@ class DepartmentPortal(TestCase):
         db=store.connect(":memory:")
         self.addCleanup(db.close)
         db.execute("PRAGMA query_only=ON")
-        plan=org_sessions.overview(db,0)
+        plan=historical_sessions.overview(db,0)
         self.assertEqual(plan["daily"],0)
-        self.assertEqual(set(plan["teams"]),set(org_sessions.TEAMS))
+        self.assertEqual(set(plan["teams"]),set(historical_sessions.TEAMS))
 
     def test_legacy_allowance_rolls_forward_without_funding_a_new_department(self):
         fixture=budgets.HistoricalBudgets()
@@ -24,7 +25,7 @@ class DepartmentPortal(TestCase):
         fixture.update("ALTER TABLE org_session_policy DROP COLUMN team_caps")
         with store.database(fixture.path,write=True) as db:
             for _ in range(2):
-                view=org_sessions.overview(db,fixture.now)
+                view=historical_sessions.overview(db,fixture.now)
                 self.assertEqual(view["teams"][FIELD]["remaining"],0)
                 self.assertEqual(view["teams"]["engineering"]["remaining"],80)
-                org_sessions.install(db)
+                historical_sessions.install(db)

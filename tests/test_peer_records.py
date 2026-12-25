@@ -223,6 +223,57 @@ class SignedRecords(TestCase):
         self.a.publish(recipe(root, lease=next_lease), grant=self.grant_a, operation="finish")
         self.assertEqual(records(cold.sync())[root]["state"], "open")
 
+    def test_locally_acknowledged_claim_cannot_recover_an_obsolete_lease(self):
+        self.acknowledged_claim_recovery(postgres=False)
+
+    @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL.")
+    def test_acknowledged_claim_recovery_postgres(self):
+        self.acknowledged_claim_recovery(postgres=True)
+
+    def acknowledged_claim_recovery(self, *, postgres):
+        self.start(postgres=postgres)
+        root = self.offer(exclusive=True)
+        live = self.b.claim(root, grant=self.grant_b, operation="reserve", seconds=10)
+        cold = Client(self.w.reopen(1), self.w.transport)
+        self.assertEqual(cold.reconcile("reserve"), live)
+        # The historical acknowledgement survives an outage, but it is not
+        # a current reservation when the server cannot confirm it.
+        historical = {k:v for k,v in live.items() if k!="lease"}
+        self.assertEqual(Client(self.w.reopen(1), offline).reconcile("reserve"), historical)
+        self.assertEqual(cold.reconcile("reserve"), live)
+        self.w.now += 10
+        self.assertEqual(cold.reconcile("reserve"), historical)
+        replacement = self.a.claim(root, grant=self.grant_a, operation="takeover")
+        with patch.object(cold, "_send", wraps=cold._send) as sent:
+            self.assertEqual(cold.reconcile("reserve"), historical)
+            self.assertEqual(cold.resume("reserve"), historical)
+            self.assertEqual(cold.claim(root, grant=self.grant_b, operation="reserve", seconds=10), historical)
+            self.assertEqual([call.args[0]["action"] for call in sent.call_args_list], ["receipt"]*3)
+        with self.w.db() as db:
+            self.assertEqual(db.execute("SELECT lease FROM org_peer_claims WHERE entry=?", (root,)).fetchone()[0],
+                             replacement["lease"])
+
+    def test_exact_signed_claim_replay_checks_current_lease_after_release(self):
+        self.exact_claim_replay(postgres=False)
+
+    @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL.")
+    def test_exact_claim_replay_postgres(self):
+        self.exact_claim_replay(postgres=True)
+
+    def exact_claim_replay(self, *, postgres):
+        self.start(postgres=postgres)
+        root = self.offer(exclusive=True)
+        request = dict(action="claim", target=root, grant=self.grant_b, operation="reserve", seconds=10)
+        live = self.b.claim(root, grant=self.grant_b, operation="reserve", seconds=10)
+        # A caller using the ordinary signed transport can repeat the same
+        # operation without the public client's durable outbox.
+        self.assertEqual(self.b._send(request), live)
+        self.b.release(root, grant=self.grant_b, operation="free", lease=live["lease"])
+        historical = {k:v for k,v in live.items() if k!="lease"}
+        self.assertEqual(self.b._send(request), historical)
+        self.assertEqual(Client(self.w.reopen(1), self.w.transport).reconcile("reserve"), historical)
+        self.assertEqual(records(self.a.sync())[root]["state"], "open")
+
     def test_departed_author_leaves_a_receipt_without_a_live_lease(self):
         self.start()
         root = self.offer(exclusive=True)
@@ -274,6 +325,8 @@ class SignedRecords(TestCase):
         self.reject(Client(self.b.agent, reassign).publish, item, grant=self.grant_b, operation="in-flight")
         cold = Client(self.w.reopen(1), self.w.transport)
         self.reject(cold.resume, "in-flight")
+        historical = {k:v for k,v in claim.items() if k!="lease"}
+        self.assertEqual(cold.reconcile("take"), historical)
         page = cold.sync()
         self.assertNotEqual(page["grant"], self.grant_b)
         self.assertEqual(set(records(page)), {shared})
@@ -288,6 +341,7 @@ class SignedRecords(TestCase):
         self.move_reader("engineering")
         # Even a move back to identical reporting lines cannot restore the old team grant.
         self.assertNotIn(private, records(cold.sync()))
+        self.assertEqual(cold.reconcile("take"), historical)
         self.reject(cold.publish, reply, grant=self.grant_b, operation="stale")
         self.assertEqual(records(self.a.sync())[cross]["state"], "held")
 

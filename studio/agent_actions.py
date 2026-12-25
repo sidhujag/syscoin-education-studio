@@ -111,11 +111,13 @@ def _drafts(db, agent, options, mastodon):
 class _Feed(social.Personal):
     """Also bind the original offer throughout the adapter's own dispatch checks."""
 
-    def _guard(self, p, permission=None):
-        super()._guard(p, permission)
-        with self.agent.store() as db:
-            if bool(p.get("host")) != self.remote or not self.current(db):
-                raise ValueError("The original offer changed.")
+    def _guard_snapshot(self, db, p, permission=None):
+        super()._guard_snapshot(db, p, permission)
+        # The typed offer, model route and profile must share the caller's
+        # credential snapshot. Reopening the store after a bearer check
+        # would introduce another consent/rotation window before HTTPS.
+        if bool(p.get("host")) != self.remote or not self.current(db):
+            raise ValueError("The original offer changed.")
 
 
 def _offer(agent, request_id, objective, options, expires):

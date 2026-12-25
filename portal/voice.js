@@ -21,7 +21,11 @@ function videoSection(sdp,answer=false,avatar=false,sharing=true){
 export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=()=>null) {
   let member, active, inMeet=false;
   const finishing=new Map();
-  const caller=$("call"), status=value=>text("call-status",value);
+  const caller=$("call"),bar=$("call-bar"),hangup=$("hangup"),label=$("call-status");
+  const status=value=>text("call-status",value);
+  const focus=target=>target.focus({preventScroll:true});
+  const openChat=()=>$("detail").open;
+  const callFocused=()=>openChat()&&bar.contains(document.activeElement);
   // The Live event can precede the negotiated answer. Never offer capture
   // until both belong to this open call.
   function media(c){
@@ -45,14 +49,19 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     }});
   }
   function view(call) {
+    const launch=call&&openChat()&&document.activeElement===caller;
     caller.hidden=!!call||!member;
     caller.disabled=inMeet||finishing.has(member?.id);
-    $("hangup").hidden=!call;
+    hangup.hidden=!call;
     $("mute").hidden=!call?.ready;
-    $("call-bar").classList.toggle("live",!!call?.ready);
+    bar.classList.toggle("live",!!call?.ready);
+    if(!call)bar.classList.remove("reconnecting");
     callButton($("mute"),call?.muted?"Unmute":"Mute",call?.muted?"micOff":"mic");
-    callButton($("hangup"),"End call","end");
+    callButton(hangup,"End call","end");
     media(call);
+    // The launcher disappears as soon as permission is requested. Keep the
+    // cancellation control reachable while the call is still opening.
+    if(launch)focus(hangup);
   }
   // WebRTC playout can lag transcript events. Only signal speech from
   // received audio levels while the player is actually active.
@@ -88,12 +97,19 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
       if(!confirmed&&c.ready)finalStatus(c,"Call ended. Final usage unconfirmed.");
       c.queue.finally(()=>end(c,confirmed&&!c.unsaved)).catch(()=>{
         finalStatus(c,"Call ended. Studio could not confirm the final update.");
-      }).finally(()=>{finishing.delete(c.member.id);view(active);});
+      }).finally(()=>{
+        finishing.delete(c.member.id);view(active);
+        // Only return the parked focus to this same open chat. A later
+        // interaction or a different call must not inherit the old handoff.
+        if(c.parked&&openChat()&&!active&&member?.id===c.member.id&&
+           document.activeElement===label&&!caller.hidden&&!caller.disabled)focus(caller);
+      });
     }
   }
-  function close(message="Call ended.",confirmed=false){
+  function close(message="Call ended.",confirmed=false,restore=true){
     const c=active;
     if(!c)return;
+    const focused=restore&&callFocused();
     active=null;
     c.ending=true;
     clearTimeout(c.timeout);
@@ -108,6 +124,12 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     $("hear").hidden=true;
     if(c.started)finishing.set(c.member.id,c);
     view(null);status(message);
+    if(focused){
+      // The final usage receipt may temporarily disable the launcher. Park
+      // on the actual status rather than the body or a disabled action.
+      if(!caller.hidden&&!caller.disabled)focus(caller);
+      else {c.parked=true;focus(label);}
+    }
     if(c.ready&&!confirmed&&!c.remoteClosed&&c.events?.readyState==="open"){
       // The mic and sound are off. Give cumulative usage
       // a moment to arrive. Never start another tool on a draining connection.
@@ -272,11 +294,19 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
       const lost=()=>{if(c.ending)finish(c);else if(c===active)close("Voice disconnected. You can call again.");};
       let checking=null;
       const connected=()=>c===active&&peer.connectionState==="connected"&&["connected","completed"].includes(peer.iceConnectionState);
+      const relayStatus=()=>{
+        if(c!==active||!c.ready)return;
+        const paused=!c.relayQualified;
+        if(bar.classList.contains("reconnecting")===paused)return;
+        bar.classList.toggle("reconnecting",paused);
+        status(paused?"Reconnecting · Microphone and sound paused.":"On the call · "+c.member.name);
+      };
       const pauseRelay=()=>{
         c.relayQualified=false;c.soundAttempt=null;track.enabled=false;c.audio.pause();$("hear").hidden=true;
         c.audio.srcObject?.getAudioTracks().forEach(t=>{t.enabled=false;});
         c.video?.getVideoTracks().forEach(t=>{t.enabled=false;});
         c.media?.connected(false);
+        relayStatus();
       };
       const invalidateRelay=()=>{if(c===active){checking=null;pauseRelay();}};
       const qualify=async(edge=false)=>{
@@ -292,6 +322,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
           if(!current())return;
           if(!ready)throw new Error();
           c.relayQualified=true;
+          relayStatus();
           track.enabled=!c.muted;
           c.audio.srcObject?.getAudioTracks().forEach(t=>{t.enabled=true;});
           c.video?.getVideoTracks().forEach(t=>{t.enabled=true;});
@@ -410,10 +441,13 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
       view(active);
     },
     select(person){
-      if(member?.id!==person?.id){inMeet=false;close();status("");$("call-renew").hidden=true;}
+      const changed=member?.id!==person?.id;
+      const focused=changed&&openChat()&&(document.activeElement===caller||callFocused());
+      if(changed){inMeet=false;close("Call ended.",false,false);status("");$("call-renew").hidden=true;}
       member=person;
       view(active);
-      $("call-bar").hidden=!person;
+      bar.hidden=!person;
+      if(focused&&document.activeElement===document.body)focus($("close"));
       if(person){
         caller.setAttribute("aria-label","Call "+person.name);
         caller.title="Private call with "+(person.avatar?"Anam":"OpenAI Live")+

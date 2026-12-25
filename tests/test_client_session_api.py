@@ -1,7 +1,7 @@
-"""Bounded private managed-session read route grammar; no hosted dispatcher."""
+"""Bounded private agent-owned managed-session read route grammar."""
 from types import SimpleNamespace as NS
 from unittest import TestCase
-from studio import cloud_session_api as reads
+from studio import client_session_api as reads
 
 SESSION="/v1/agents/sessions/$SESSION_ID"
 BASE=SESSION+"/subagents"

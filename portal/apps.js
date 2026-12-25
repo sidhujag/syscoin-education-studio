@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,button as control,line,labelPair,pathIcon} from "./ui.js";
+import {node,showProgress,evidenceLabels,button as control,line,labelPair,pathIcon,matchesMember,memberRole} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -378,7 +378,82 @@ function selectedTarget(choice,app=null,tool=null){
   }
   return target;
 }
-function operationForm(app,tool,draft,submit,choice,interaction){
+// Native schemas explicitly opt into a current Studio member reference. The
+// roster is read locally, never shared with a provider or an interactive card.
+const memberFields=new WeakMap();
+function memberLookup(input,members){
+  const selected=div("member-selected");selected.id="app-member-"+id();selected.hidden=true;
+  selected.setAttribute("role","status");input.setAttribute("aria-describedby",selected.id);
+  const list=div("member-options");list.id="app-members-"+id();list.hidden=true;
+  list.setAttribute("role","listbox");list.ariaLabel="Matching members";
+  input.setAttribute("role","combobox");input.setAttribute("aria-autocomplete","list");
+  input.setAttribute("aria-controls",list.id);input.setAttribute("aria-expanded","false");
+  input.placeholder="Name, role or member ID";
+  let options=[],index=-1,shown;
+  const people=()=>members()??null;
+  const validate=()=>{
+    const value=input.value,person=people()?.get(value);
+    const label=person?line("Selected",person.name,memberRole(person)):"";
+    if(selected.textContent!==label)selected.textContent=label;
+    selected.hidden=!label;
+    input.setCustomValidity(value&&!person?"Choose a current member from the matches.":"");
+    return input.validity.valid;
+  };
+  function close(){
+    list.hidden=true;input.setAttribute("aria-expanded","false");
+    input.removeAttribute("aria-activedescendant");index=-1;
+  }
+  function highlight(next){
+    index=next;
+    options.forEach((option,i)=>option.setAttribute("aria-selected",String(i===index)));
+    if(index>=0){
+      input.setAttribute("aria-activedescendant",options[index].id);
+      options[index].scrollIntoView({block:"nearest"});
+    }
+  }
+  function select(person){
+    // Do not rebind an old result to another member, even with the same name.
+    if(!people()?.has(person.id)){show();validate();return;}
+    input.value=person.id;input.dispatchEvent(new Event("input",{bubbles:true}));close();validate();
+  }
+  function show(keep=false){
+    const previous=keep&&options[index]?.dataset.member;
+    const roster=people(),term=input.value.trim();
+    const matches=[...(roster?.values()||[])].filter(person=>
+      person.id.toLowerCase().includes(term.toLowerCase())||matchesMember(person,term))
+      .sort((a,b)=>Number(b.id===term)-Number(a.id===term)).slice(0,8);
+    const signature=JSON.stringify([!!roster,matches.map(person=>[person.id,person.name,memberRole(person)])]);
+    if(keep&&shown===signature)return;
+    shown=signature;
+    options=matches.map((person,i)=>{
+      const option=div("member-option",node("strong","",person.name),node("span","",line(memberRole(person),person.id)));
+      option.dataset.member=person.id;
+      option.id=list.id+"-"+i;option.setAttribute("role","option");option.setAttribute("aria-selected","false");
+      option.onpointerdown=e=>e.preventDefault();option.onclick=()=>select(person);
+      return option;
+    });
+    list.replaceChildren(...(options.length?options:[node("p","ap-hint",!roster?"Loading members…":"No matching members.")]));
+    list.hidden=false;input.setAttribute("aria-expanded","true");
+    input.removeAttribute("aria-activedescendant");index=-1;
+    const current=previous?options.findIndex(option=>option.dataset.member===previous):-1;
+    if(current>=0)highlight(current);
+  }
+  input.addEventListener("focus",()=>{validate();show();});input.addEventListener("blur",close);
+  input.addEventListener("input",()=>{validate();if(document.activeElement===input)show();});
+  input.addEventListener("keydown",e=>{
+    if(e.key==="Escape"&&!list.hidden){e.preventDefault();e.stopPropagation();close();}
+    else if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+      e.preventDefault();if(list.hidden)show();
+      if(options.length)highlight(index<0?(e.key==="ArrowDown"?0:options.length-1):
+        (index+(e.key==="ArrowDown"?1:-1)+options.length)%options.length);
+    }else if(e.key==="Enter"&&!list.hidden&&index>=0){
+      e.preventDefault();options[index].click();
+    }
+  });
+  memberFields.set(input,()=>{validate();if(!list.hidden&&document.activeElement===input)show(true);});
+  return {list,selected,validate};
+}
+function operationForm(app,tool,draft,submit,choice,interaction,members){
   const schema=tool.inputSchema||{},required=new Set(schema.required||[]);
   const form=node("form","ap-form"),controls=[];
   form.autocomplete="off";form.onsubmit=e=>e.preventDefault();
@@ -412,9 +487,13 @@ function operationForm(app,tool,draft,submit,choice,interaction){
       input.dispatchEvent(new Event("input"));
     }
     input.oninput=()=>draft.set(key,input.value);
+    // Only the native Studio operation path receives a roster callback.
+    const picker=app?.native&&tool.native&&members&&s["x-studio-picker"]==="member"&&input.type==="text"?
+      memberLookup(input,members):null;
+    if(picker){entry.validate=picker.validate;picker.validate();}
     wrap.append(input);
     if(s.description)wrap.append(node("small","ap-detail",s.description));
-    form.append(wrap);controls.push([key,entry]);
+    form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push([key,entry]);
   }
   if(!supported){
     form.append(hint("This operation needs an input that Studio can’t display yet."));
@@ -440,6 +519,7 @@ function operationForm(app,tool,draft,submit,choice,interaction){
     e.preventDefault();
     const args=Object.assign(Object.create(null),choice?.arguments);
     for(const [key,entry] of controls){
+      if(entry.validate&&!entry.validate()){entry.input.reportValidity();return;}
       const value=entry.value();
       if(value!==undefined)args[key]=value;
     }
@@ -956,8 +1036,8 @@ export function createApps(host){
     }
     return page;
   }
-  function open(app=null,launcher){
-    launch(app?{kind:"app",title:app.name||"App",app}:{kind:"directory",title:"Apps"},launcher);
+  function open(app=null,launcher,searchOnOpen=false){
+    launch(app?{kind:"app",title:app.name||"App",app}:{kind:"directory",title:"Find & apps",searchOnOpen},launcher);
   }
   const find=(launcher,author,name)=>launch({kind:"directory",title:author?"Published by "+name:"Find in Studio",author,searchOnOpen:true},launcher);
   const shared=launcher=>launch({kind:"shared",title:"Apps"},launcher);
@@ -1160,7 +1240,7 @@ export function createApps(host){
       if(v.kind===key)return;
       const views=v.views||{};
       views[v.kind]={query:v.query,filter:v.filter,pages:v.pages,scroll:body.scrollTop};
-      push({kind:key,title:"Apps",views,...views[key]},true);
+      push({kind:key,title:key==="directory"?"Find & apps":"Apps",views,...views[key]},true);
     }));
     tabs.append(nav);
     if(v.kind==="directory")return browse(v,token);
@@ -1411,8 +1491,8 @@ export function createApps(host){
         access.present?"Share permitted results":"No sharing permission"
       )));
     if(access.subscribe){
-      box.append(hint(app.native?"See new changes privately in Apps → Updates. Following starts now and sends no alerts.":
-        "Follow changes to shared items you can see. Find them under Apps → Updates."));
+      box.append(hint(app.native?"See new changes privately in Find & apps → Updates. Following starts now and sends no alerts.":
+        "Follow changes to shared items you can see. Find them under Find & apps → Updates."));
       const follow=button(app.subscribed?"Unfollow updates":"Follow updates",
         ()=>preference(app,{subscribed:!app.subscribed},follow),"ap-follow");
       box.append(follow);
@@ -1600,7 +1680,7 @@ export function createApps(host){
     // visible even if the original form was reached by a different route.
     const {fields:draft,id:formId}=draftFor(app,key,choice,invite);
     const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry,choice):
-      operationForm(app,item,draft,submit,choice);
+      operationForm(app,item,draft,submit,choice,null,host.owner?host.members:null);
     const action=run?.textContent;
     if(!review)current().hasInputs=!!form.querySelector("input,select,textarea");
     async function submit(args,run){
@@ -2434,5 +2514,6 @@ export function createApps(host){
       if(slot.dataset.appEvent===String(job.body.event))render(job,item,error);
     }
   }
-  return {open,find,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear};
+  return {open,find,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear,
+    refreshMembers(){for(const input of host.root.querySelectorAll('input[role="combobox"]'))memberFields.get(input)?.();}};
 }

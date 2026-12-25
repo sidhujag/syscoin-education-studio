@@ -125,6 +125,90 @@ class IndependentVoice(TestCase):
         self.assertEqual((binding.actor,binding.route),(ACTOR,cloud_operator_live.WORKER))
         self.service.vault.for_sector.assert_not_called()
 
+    def test_owner_call_presence_skips_expired_history(self):
+        from studio import cloud_presence, cloud_view
+        self.private()
+        self.browser(speaking=True)
+        now=self.team.now
+        with self.team.db() as db:
+            def presence(at):
+                steps=[]
+                db.set_progress_handler(lambda:steps.append(1) or 0,100)
+                try: labels=cloud_presence.read(db,at)
+                finally: db.set_progress_handler(None,0)
+                return labels,len(steps)
+            before,small=presence(now)
+            self.assertEqual(before,{ACTOR:[{"label":"Speaking"}]})
+            # Former members with no call receipts are not a work list.
+            # Keep a bounded current-call read on a long-lived Studio roster.
+            db.execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12000)
+                INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,personality,interests,
+                    active,created_at,retired_at)
+                SELECT 'retired-'||i,?,'studio','staff','Former member '||i,'Former contributor','Global','','',
+                    0,?-2,?-1 FROM n""",(ACTOR,now,now))
+            same,retired=presence(now)
+            self.assertEqual(same,before)
+            self.assertLess(retired,small+100)
+            db.execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12000)
+                INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,finished,deployment)
+                SELECT 'old_call_'||i,c.actor,c.channel,c.sector,?-60-i*120,?-i*120,'ended',c.revision,
+                ?-i*120,c.deployment FROM n CROSS JOIN org_calls c WHERE c.ticket=?""",(now,now,now,PRIVATE))
+            # Expired and stale live calls, plus a still-opening Meet call,
+            # must retain their original eligibility and ordering.
+            for suffix,channel,status,start,expiry,ping,room in (
+                ("expired","Studio call","live",now-40,now,now,""),
+                ("stale","Studio call","live",now-90,now+60,now-45,""),
+                ("opening","Meet","opening",now-319,now+60,None,"meeting"),
+            ):
+                db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,
+                    revision,room,last_ping,deployment) SELECT ?,actor,?,sector,?,?,?,revision,?,?,deployment
+                    FROM org_calls WHERE ticket=?""",(suffix,channel,start,expiry,status,room,ping,PRIVATE))
+            db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,
+                revision,room,last_ping,deployment) VALUES('retired-call','retired-1','Meet','studio',?,?,'live',
+                1,'meeting',?,'fixture')""",(now-1,now+60,now))
+            labels,large=presence(now)
+            self.assertEqual(labels,{ACTOR:[{"label":"Speaking"},{"label":"Connecting"}],
+                                     "retired-1":[{"label":"In Meet"}]})
+            self.assertLess(large,small+100)
+            self.assertEqual(presence(now+7)[0],{ACTOR:[{"label":"On a call"}],
+                                                  "retired-1":[{"label":"In Meet"}]})
+        owner=cloud_view.snapshot(self.service.swarm,now,owner=True)["members"][0]
+        viewer=cloud_view.snapshot(self.service.swarm,now)["members"][0]
+        self.assertEqual(owner["live"],labels[ACTOR])
+        self.assertTrue(owner["working"])
+        self.assertFalse(viewer["working"])
+        self.assertNotIn("live",viewer)
+
+    def test_call_presence_index_legacy_read_and_atomic_writer_upgrade(self):
+        from studio import cloud_presence, org_discussions
+        self.private()
+        now=self.team.now
+        def indexed(db):
+            return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calls_presence'").fetchone()
+        with self.team.db() as db:
+            self.assertTrue(indexed(db))
+            db.execute("DROP INDEX org_calls_presence")
+        expected={ACTOR:[{"label":"On a call"}]}
+        with store.database(self.team.path) as db:
+            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(cloud_presence.read(db,now),expected)
+            self.assertFalse(indexed(db))
+        with self.assertRaisesRegex(RuntimeError,"abort"):
+            with self.team.db() as db:
+                org_discussions.upgrade(db)
+                self.assertTrue(indexed(db))
+                raise RuntimeError("abort")
+        with store.database(self.team.path) as db:
+            self.assertFalse(indexed(db))
+        store.init(self.team.path,now)
+        with store.database(self.team.path) as db:
+            self.assertTrue(indexed(db))
+            self.assertEqual(cloud_presence.read(db,now),expected)
+        voice.end(self.service,PRIVATE)
+        with store.database(self.team.path) as db:
+            self.assertEqual(cloud_presence.read(db,now),{})
+            self.assertTrue(indexed(db))
+
     def test_cli_defaults_to_status_and_first_placement_does_not_reset_a_withdrawal(self):
         def run(*flags):
             with patch.object(agent_arrival,"https",return_value=self.team.exchange), redirect_stdout(StringIO()) as out:

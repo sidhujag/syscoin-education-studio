@@ -308,7 +308,7 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
     yield from ordered[:count]
 
 
-def _board(scope, grants, query, *, reference=None, author=None):
+def _board(scope, grants, query, *, reference=None, author=None, adopters=None):
     terms = set(islice(dict.fromkeys(knowledge._terms(query)), knowledge.MAX_TERMS))
     topic = title_key(query)
     found = {"tools": [], "contributions": []}
@@ -337,6 +337,8 @@ def _board(scope, grants, query, *, reference=None, author=None):
             score = len(terms.intersection(knowledge._terms(text, index=True, subphrases=True))) if terms else 0
             exact = bool(topic and title_key(item["title"]) == topic)
             if exact or score or not query:
+                if adopters is not None:
+                    adopters[row["id"]]=board.independent_adopters(row)
                 found[category].append((exact, exact and not item["contested"], score,
                                         item["recommended"], item["id"], item))
     return {key: [r[-1] for r in sorted(rows, reverse=True)] for key, rows in found.items()}

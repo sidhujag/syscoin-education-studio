@@ -216,8 +216,8 @@ def reserve(db, link, msg, epoch, choice, generation):
     return db.execute("SELECT * FROM arrival_reads WHERE reference=? AND event=?", key).fetchone()
 
 
-def _methods(msg, seat, check, resources, private_text, apps):
-    if msg.get("conversation_only") or msg["kind"] == "group" or msg.get("sender")!="owner":
+def _methods(msg, seat, check, resources, private_text, apps, *, mail_tools):
+    if not mail_tools or msg.get("conversation_only") or msg["kind"] == "group" or msg.get("sender")!="owner":
         return {}
     methods = {}
     if not check:
@@ -246,9 +246,9 @@ def _question(msg):
     return question
 
 
-def price(db, actor, msg, seat, options, frame, *, resources, private_text, apps):
+def price(db, actor, msg, seat, options, frame, *, mail_tools, resources, private_text, apps):
     """The same prompt and fields as the first structured text request."""
-    methods = _methods(msg, seat, False, resources, private_text, apps)
+    methods = _methods(msg, seat, False, resources, private_text, apps, mail_tools=mail_tools)
     from . import agent_memory
     offer = _Mail(methods, {}, {}, 0, 0, "", channel=msg["kind"]=="group",
                   can_acknowledge=bool(msg.get("can_acknowledge")),local_memory=bool(agent_memory.settings(db)),event=msg["id"],
@@ -257,7 +257,7 @@ def price(db, actor, msg, seat, options, frame, *, resources, private_text, apps
     now = agent_local.now()
     bound = ai.message_bound(db, actor, now, prompt, offer, frame)
     return ai.choose(db, actor, **options, match_structure=True, now=now, input_bound=bound,
-                     output_limit=1024, steering=resources or "apps" in methods)
+                     output_limit=1024, steering="resources" in methods or "apps" in methods)
 
 
 def _memory_request(key,check):
@@ -300,7 +300,7 @@ def _memory_chain(db,agent,key,check,*,private_text,validate=True):
     return latest,requests
 
 
-def advance(agent, transport, turn, msg, options, choice, *, resources=False, private_text=False, pushed=None,
+def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resources=False, private_text=False, pushed=None,
             apps=False, prepared=None):
     """At most one inference. A lookup pins only its receipt, never the raw page."""
     from . import agent_memory as memory, agent_memory_mail as recall
@@ -380,9 +380,13 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
         return result("held",block=True)
     if receipt and receipt["state"]!="completed":
         return result(receipt["state"],block=receipt["state"]=="failed")
+    # A saved shared lookup is not permission to reopen its page after the
+    # operator retires optional Studio reads. Keep its receipt recoverable.
+    if not mail_tools and not local_check and (check or receipt and (receipt["proposal"] or {}).get("lookup")):
+        return dict(result("held"), disabled_tools=True)
     query = dict(event=event,source=source)
     prompt = _question(msg)
-    methods = {} if local_check else _methods(msg, seat, check, resources, private_text, apps)
+    methods = {} if local_check else _methods(msg, seat, check, resources, private_text, apps, mail_tools=mail_tools)
     if channel and (check and not local_check or "media" in msg and msg["sender"]!="owner"):
         return result("held",block=True)
     frame = None
@@ -425,11 +429,11 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
         prompt.update(lookup=lookup,page=agent_history.presentation(observed["page"]))
 
     direct_action = check and not local_check and lookup["action"] == "resources"
-    # A checked Worklog page is already a private read for this exact owner
-    # reply. The same model may choose a data-only card, with the original
-    # lookup proof carried into the atomic delivery. Other later scopes stay
-    # text-only; no new inference or publishing authority is created.
-    card_choice=msg.get("reply_card","") if (not check or not local_check and lookup["action"]=="worklog") else ""
+    # Local memory pages are part of the same private decision and remain
+    # pinned by current(). A checked Worklog page also carries its exact
+    # lookup proof into owner delivery. Other later shared scopes stay
+    # text-only; the original signed card audience is never widened.
+    card_choice=msg.get("reply_card","") if (not check or local_check or lookup["action"]=="worklog") else ""
     fresh_answer = not receipt and not direct_action
     if fresh_answer:
         attachments = {}
@@ -572,6 +576,8 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
                 from . import agent_mail_media
                 agent_mail_media.recheck(agent,transport,msg,seat)
         if not check and "lookup" in proposal:
+            if not mail_tools:
+                return dict(result("held"), disabled_tools=True)
             query["lookup"] = proposal["lookup"]
             observed = page(query)
             with agent.store(write=True) as db:

@@ -39,7 +39,8 @@ AGENT_COMMAND=serve --decide $slot
 AGENT_POLL_SECONDS=60
 CONFIG
 # Use only this installation's Compose settings, even on a shared operator host.
-unset COMPOSE_FILE COMPOSE_PROJECT_NAME AGENT_COMMAND AGENT_OPERATOR_DIR AGENT_DATA_VOLUME AGENT_POLL_SECONDS
+unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE
+unset AGENT_IMAGE AGENT_COMMAND AGENT_OPERATOR_DIR AGENT_DATA_VOLUME AGENT_POLL_SECONDS AGENT_REALTIME
 docker volume create "studio_agent_$id" >/dev/null
 docker compose run -T --rm --no-deps --entrypoint sh database -s <init-store.sh
 docker compose up -d --wait database

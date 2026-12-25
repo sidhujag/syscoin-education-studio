@@ -496,7 +496,7 @@ class Personal:
                         **route_notice(db, self.agent.actor, self.goal))
 
 
-def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, assigned=None):
+def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, assigned=None, after_release=None):
     if steps is not None and (type(steps) is not int or steps < 1):
         raise ValueError("Choose a positive number of steps.")
     lease = uuid4().hex
@@ -509,8 +509,12 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                 raise ValueError("No such personal objective.")
         else:
             from . import agent_memory
-            agent_memory.maintain(db, now())
-            row = next_goal(db, now())
+            moment=now()
+            agent_memory.maintain(db,moment)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_initiative'").fetchone():
+                from . import agent_assignment
+                agent_assignment.recover_retired(db,agent,moment)
+            row = next_goal(db,moment)
             if not row:
                 return {"state": "idle", "reason": "Add a goal or inspect held work."}
         if row["state"] == "completed":
@@ -642,8 +646,10 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                 # A bounded delayed observation of an exact idempotent operation.
                 # Release its lease while the existing ready selector respects
                 # the not-before time; unrelated work can continue.
-                db.execute("UPDATE goals SET state=?,reason=?,lease='',deadline=? WHERE lease=?",
-                           (agent_iterative.READY,wait.reason,retry_at,lease))
+                released=db.execute("UPDATE goals SET state=?,reason=?,lease='',deadline=? WHERE lease=?",
+                                    (agent_iterative.READY,wait.reason,retry_at,lease)).rowcount
+                if released and after_release:
+                    after_release(db)
                 wait.details["retry_at"]=retry_at
             else:
                 db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?",
@@ -655,4 +661,8 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
         return dict(state=wait.state, goal=row["id"], reason=wait.reason, request_id=turn.key, **wait.details)
     finally:
         with agent.store(write=True) as db:
-            db.execute("UPDATE goals SET lease='',deadline=0 WHERE lease=?", (lease,))
+            released=db.execute("UPDATE goals SET lease='',deadline=0 WHERE lease=?",(lease,)).rowcount
+            if released and after_release:
+                # A caller's local retirement fence must commit with lease
+                # release, even if this process dies before returning to it.
+                after_release(db)

@@ -688,6 +688,50 @@ class Scenarios:
                               reply_card=second["reply_card"])["result"]
         self.assertEqual(result["observation"]["card_content"],card)
 
+    def test_checked_owner_worklog_card_exact_signed_scope_and_receipt(self):
+        from studio import agent_arrival,agent_chat,cloud_briefing,org_apps
+        from studio.agent_store import digest
+        from tests.test_peer_records import need
+        member=self.ids["Bob"]
+        with self.team.db() as db:
+            event=store.event(db,self.team.now,"owner","message","Question","Summarize current tasks.",peer=member,notify=True)
+        msg,=self.bob.inbox()["result"]["messages"]
+        original=dict(event=event,source=msg["source"])
+        def call(data):
+            return agent_arrival.call(self.bob,"poll",dict(original,lookup=data),self.team.exchange)["result"]
+        def send(data):
+            return agent_arrival.call(self.bob,"deliver",data,self.team.exchange)["result"]
+        lookup={"action":"worklog"}
+        first=call(lookup)
+        card=dict(title="Private worklog",text="Current tasks.",data={"open":1})
+        payload=dict(original,body=agent_chat.INTERACTIVE_BODY,attachment=card,reply_card=msg["reply_card"],
+                     lookup=lookup,check=first["check"])
+        other=call({"action":"resources"})
+        for invalid in (dict(payload,lookup={"action":"resources"},check=other["check"]),
+                        dict(payload,check="0"*64),dict(payload,reply_card="0"*64)):
+            self.assertRaises(ValueError,send,invalid)
+        self.lead.work.publish(need(),grant=self.lead.work.sync()["grant"],operation="checked-card-new-work")
+        self.assertRaises(ValueError,send,payload)
+        second=call(lookup)
+        self.assertNotEqual(first["check"],second["check"])
+        self.assertIn("Failed build",str(second["page"]))
+        payload["check"]=second["check"]
+        result=send(payload)
+        self.assertEqual(result,send(payload))
+        reply=result["event"]
+        self.assertEqual(result["observation"]["card_content"],card)
+        self.assertNotIn(reply,{r["id"] for r in self.bob.events(after=0)["events"]})
+        with self.team.db() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=?",(reply,)).fetchone())
+            shown,_,_=cloud_briefing.owner_history(db,self.team.now,"dm:"+member,None,
+                                                    apps=org_apps.Hub(owner="owner@example.org"))
+            self.assertEqual(shown["items"][-1]["app_card"]["data"],card["data"])
+        checksum=digest(payload)
+        expected=dict(event=reply,observation=result["observation"])
+        for field in ("receipt","delivered"):
+            self.assertEqual(agent_arrival.call(self.bob,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],expected)
+            self.assertEqual(agent_arrival.call(self.ada,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],{"event":0})
+
     def test_interactive_utf8_field_and_response_byte_bounds(self):
         from studio.agent_store import encode
         room=self.create()

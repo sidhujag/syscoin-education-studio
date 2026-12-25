@@ -635,8 +635,12 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
     else:
         raise ValueError("Choose a supported mail action.")
     card_fields={"attachment","reply_card"}
-    if set(data)&card_fields and (not event or set(data) not in (_REPLY|card_fields,_REPLY|card_fields|_RECALL)):
-        raise ValueError("Choose a read-only card and its exact offered reply audience.")
+    if set(data)&card_fields:
+        fields=set(data)-card_fields
+        worklog = isinstance(data.get("lookup"),dict) and data["lookup"].get("action")=="worklog"
+        allowed=(_REPLY,_REPLY|_RECALL,_REPLY|_LOOKUP,_REPLY|_LOOKUP|_RECALL) if worklog else (_REPLY,_REPLY|_RECALL)
+        if not event or not card_fields<=data.keys() or fields not in allowed:
+            raise ValueError("Choose a read-only card and its exact offered reply audience.")
     if "supersedes" in data and set(data)&{"lookup","recall","app_evidence"}:
         raise ValueError("Use a plain conversation message to amend an earlier message.")
     body = _text(data["body"], 1200, optional=bool(event))
@@ -684,7 +688,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                         or msg["kind"]!="group" and (msg["kind"]!="message" or msg["sender"]!="owner"
                             or msg.get("reply_audience") or msg.get("media"))):
                     raise store.Conflict("Check the current reply card audience.")
-                if msg["kind"]=="group" and "recall" in data:
+                if msg["kind"]=="group" and set(data)&(_RECALL|_LOOKUP):
                     raise store.Conflict("Choose a current channel card reply.")
                 scope=org_peer_access.Scope(db,now,actor)
                 attachment=org_interactive.read_only(data["attachment"],actor,now)

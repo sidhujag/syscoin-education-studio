@@ -241,9 +241,11 @@ still uses the existing attachment pointer. A private owner card stays in that
 owner DM and is never spoken or mirrored to a call or Meet. The option is
 unavailable during a voice session, for a Meet-routed or media-bearing owner
 request, or while shared-card permission is paused (ordinary text remains
-available). The reference agent can choose a card on its first natural reply;
-later separately scoped lookup/service drafts remain text-only. No private
-local context is published automatically.
+available). The reference agent can choose a card on its first natural reply
+or after an exact checked owner Worklog read. A checked Worklog card remains
+in the current owner's private conversation with the same evidence and receipt
+checks as a text answer. Other later service/lookup drafts remain text-only.
+No private local context is published automatically.
 
 A data object of exactly `columns` (2–6 short labels) and `rows` (1–24
 equally sized lists of ordinary scalar values) is presented as a native table

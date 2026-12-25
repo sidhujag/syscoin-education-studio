@@ -941,7 +941,8 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
         # Media preparation can outlive local voice or account consent.
         _require(await asyncio.to_thread(grant.current))
         live=await stack.enter_async_context(agent_anam.connect(
-            grant.api_key,grant.media,account=grant.anam_account,speaker=speaker))
+            grant.api_key,grant.media,account=grant.anam_account,speaker=speaker,
+            duration_current=grant.anam_account_current))
         # The renderer SDK can return a session before its separate ready
         # event. No response in that startup interval may skip local consent.
         def opening_context(_query,ids):

@@ -281,12 +281,13 @@ class ProviderSessions(IsolatedAsyncioTestCase):
             def __init__(self,**kw): pass
             async def __aenter__(self):return self
             async def __aexit__(self,*args):pass
-        def duration(session,*,key):
+        def duration(session,*,key,before_send):
+            self.assertTrue(before_send())
             read.append((session,key))
             return 5
         async def run(i):
             identity=account.Account("renderer",f"org-{i}",f"synthetic-slot-key-{i}")
-            async with agent_anam.connect("synthetic-openai-key",profile(i),account=identity) as live:
+            async with agent_anam.connect("synthetic-openai-key",profile(i),account=identity,duration_current=lambda:True) as live:
                 entered.append(live.avatar.key)
                 if len(entered)==5:
                     all_open.set()

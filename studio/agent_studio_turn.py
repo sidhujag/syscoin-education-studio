@@ -14,6 +14,7 @@ from . import agent_store
 from .agent_store import digest, encode
 
 ACTIONS = ("apps", "channels", "changes")
+PREFERENCE_MODES = ("normal", "muted", "blocked")
 _MAX_RESULT = 24000
 
 
@@ -102,6 +103,10 @@ def menu(db,row,config,records):
         return {}
     caps=capabilities(config)
     methods={}
+    # A recipient's own acknowledged preference changes the contact
+    # directory snapshot, including its opaque page cursors.
+    records=[r for i,r in enumerate(records) if not
+             (r["kind"]=="contacts" and superseded(records,i))]
     kinds={record["kind"] for record in records}
     if "apps" in caps and "catalog" not in kinds:
         _offer(methods,"catalog")
@@ -141,6 +146,17 @@ def menu(db,row,config,records):
             plan=dict(previous,**{field:cursor})
         if digest(plan) not in used and plan not in methods.values():
             _offer(methods,kind,**{k:v for k,v in plan.items() if k!="studio"})
+    # One typed choice from the newest signed contacts page. Unlike a
+    # shared post or invitation, a recipient's own delivery preference is
+    # covered by its locally chosen change allowance, not a manager release.
+    if "changes" in caps and not config.get("assignment"):
+        for rec in reversed(records):
+            if rec["kind"]!="contacts":
+                continue
+            contacts=[{k:c[k] for k in ("id","seat")} for c in _tools(rec["value"])]
+            if contacts:
+                _offer(methods,"preference",contacts=contacts,source=digest(rec))
+            break
     # Inspect the newest page first. Older page results remain available as
     # receipts, but must not crowd out every newly discovered item.
     for rec in reversed(records):
@@ -226,8 +242,74 @@ def menu(db,row,config,records):
     return dict(list(methods.items())[:32])
 
 
+def incoming_peers(page):
+    """Only exact received member-to-member DMs, not owner/group/call prose."""
+    peers=set()
+    for item in (page or {}).get("items",[]):
+        body=item["body"]
+        sender=body.get("sender")
+        if (item["source"]=="studio_chat" and body.get("direction")=="incoming"
+                and body.get("kind") in ("message","progress","handoff") and isinstance(sender,str)
+                and body.get("thread")=="pair:"+":".join(sorted((sender,item["scope"][2])))):
+            peers.add(sender)
+    return peers
+
+
+def attention_contacts(agent,page,*,current):
+    """Read a bounded current signed contact page only for offered DM senders."""
+    from . import agent_chat
+    wanted=incoming_peers(page)
+    if not wanted:
+        return []
+    client=agent_chat.Client(agent,transport(agent),before_dispatch=current)
+    after,grant="",None
+    found={}
+    for _ in range(100):  # Current Studio admits at most 100 members.
+        reply=client.contacts(after=after,grant=grant)
+        for contact in _tools(reply):
+            if contact["id"] in wanted:
+                found[contact["id"]]={k:contact[k] for k in ("id","seat")}
+        if wanted<=found.keys() or not reply["after"]:
+            return [found[k] for k in sorted(found)]
+        after,grant=reply["after"],reply["grant"]
+    return []
+
+
+def attention_preference(page,contacts):
+    from . import agent_observation_turn as attention
+    peers=incoming_peers(page)
+    choices=[c for c in contacts if c["id"] in peers]
+    if choices:
+        return dict(studio="preference",contacts=choices,source=digest(attention.pin(page)))
+
+
+def selection_schema(plan):
+    if plan.get("studio")=="preference" and "contacts" in plan:
+        return dict(type="object",properties=dict(
+            member=dict(type="string",enum=[c["id"] for c in plan["contacts"]]),
+            mode=dict(type="string",enum=list(PREFERENCE_MODES))),
+            required=["member","mode"],additionalProperties=False)
+
+
+def select(plan,choice):
+    if selection_schema(plan) is None:
+        if choice is not None:
+            raise ValueError("Choose a supported signed Studio selection.")
+        return plan
+    if (type(choice) is not dict or set(choice)!={"member","mode"}
+            or choice["mode"] not in PREFERENCE_MODES):
+        raise ValueError("Choose an offered colleague and direct-message preference.")
+    contact=next((c for c in plan["contacts"] if c["id"]==choice["member"]),None)
+    if contact is None:
+        raise ValueError("Choose a colleague on the current signed contact page.")
+    return dict(studio="preference",contact=contact,mode=choice["mode"],source=plan["source"])
+
+
 def describe(plan):
     kind=plan["studio"]
+    if selection_schema(plan):
+        return dict(name="preference",purpose="Choose your own direct-message delivery preference for one listed colleague.",
+                    contract=selection_schema(plan))
     if kind=="call":
         tool=plan["tool"]
         return dict(name=tool["name"],kind="studio_capability",app=plan["app"]["id"],
@@ -342,6 +424,8 @@ def superseded(records,index):
             return True
         if kind=="card" and plan.get("card")==record["value"] and later["kind"]=="respond":
             return True
+        if kind=="contacts" and later["kind"]=="preference":
+            return True  # A successful preference replaces the old directory snapshot.
     return False
 
 
@@ -477,10 +561,14 @@ def execute(agent,goal,step,plan,config,route,*,current):
             result=chat.respond(plan["card"],plan["button"],plan["values"],operation=operation)
         elif kind=="leave":
             result=chat.leave(plan["channel"],operation=operation)
+        elif kind=="preference":
+            result=chat.preference(plan["contact"],plan["mode"],operation=operation)
         else:
             raise ValueError("Check the offered signed Studio operation.")
     if not isinstance(result,dict):
         raise ValueError("The original operation is not confirmed.")
+    if kind=="preference" and result!=dict(member=plan["contact"]["id"],preference=plan["mode"]):
+        raise ValueError("Review the original direct-message preference receipt.")
     value=_compact(plan,result)
     with agent.store(write=True) as db:
         if not current(db):

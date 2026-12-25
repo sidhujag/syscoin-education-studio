@@ -15,10 +15,25 @@ const states={
   stopped:"The worker released the connection."
 };
 
+// A temporarily disabled or replaced control can lose focus to the body.
+// An actual newer interaction cancels the original operation's handoff.
+function followFocus(prior){
+  let moved=false;
+  const interact=()=>{moved=true;};
+  const focused=e=>{if(e.target!==prior&&e.target!==document.body)moved=true;};
+  for(const type of ["pointerdown","keydown"])document.addEventListener(type,interact,true);
+  document.addEventListener("focusin",focused,true);
+  return ()=>{
+    for(const type of ["pointerdown","keydown"])document.removeEventListener(type,interact,true);
+    document.removeEventListener("focusin",focused,true);
+    return !moved;
+  };
+}
+
 // Reads are explicit. Approval always binds the roster or host shown on screen.
 export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}){
   const panel=$("hosting"), pick=$("meet-pick"), toggle=$("meet-toggle");
-  let generation=0, inFlight=false, host=null, timer;
+  let generation=0, inFlight=false, host=null, timer, setupEntry="";
   const active=()=>panel.open&&visible()&&!document.hidden;
   const selected=()=>host?.options.find(option=>option.slot===pick.value);
   const invite=$("invite-agent"), value=$("invitation-value");
@@ -33,7 +48,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   const mayInvite=()=>team?.invite===true&&validScope()&&typeof team.batch==="string"&&team.batch.length>0;
   const recent=()=>active()&&fresh()&&Date.now()<freshUntil();
   const canView=()=>recent()&&settings();
-  const cpu=peerCompute({freshUntil,settings,canView,ready:()=>!inFlight&&canView(),
+  const cpu=peerCompute({freshUntil,settings,canView,followFocus,ready:()=>!inFlight&&canView(),
     send:fields=>{hideInvitation();return request("assembly",{batch:team.batch,...fields});}});
   const say=message=>text("assembly-message",message);
   const address=$("invite-address"), suggestion=$("invite-proposal"), invitations=$("email-invitations");
@@ -231,7 +246,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     }
     const pending=team?.independent?founder():settings()?.founder_pending;
     panel.classList.toggle("first-invite",!!pending);
-    $("sharing-title").textContent=pending?"Invite your first agent":"Goal, invitations & Meet setup";
+    $("sharing-title").textContent=pending?"Invite your first agent":"Manage work & team";
+    $("jump-goal").hidden=!!pending||panel.hidden;
+    $("jump-goal").textContent=latest?.goal?"Edit goal":"Set goal";
+    $("jump-invite").hidden=panel.hidden;
+    $("jump-invite").textContent=pending?"Invite first agent":"Invite agent";
     $("shared-state").hidden=!latest||!!pending;
     $("first-joined").hidden=!(team?.independent&&team.founder_pending===false&&team.placed===1&&latest?.enabled===false);
     if(pending){
@@ -383,6 +402,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     pick.disabled=inFlight||assigned||!host?.reader;
     toggle.disabled=inFlight||!host||(!assigned&&(!fresh()||!host.reader||!selected()?.proof));
     $("hosting-refresh").disabled=inFlight;
+    $("jump-goal").disabled=$("jump-invite").disabled=inFlight;
     $("hosting-confirm").hidden=fresh();
   };
   function reset(){
@@ -419,27 +439,33 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   }
   function focusSetup(){
     // Follow the owner's entry into setup once, never a background poll or a late read after they moved on.
+    const choice=setupEntry;setupEntry="";
     if(!independent()||document.activeElement!==$("sharing-title"))return;
-    const expired=!recent();
+    const expired=!recent(), invites=choice==="invite"||founder()||!team?.access;
     const target=expired?$("hosting-confirm").querySelector("a"):!team?$("hosting-refresh"):
-      !founder()&&team.access?goal:newEmail()?address:!manualPending()&&mayManual()?invite:$("assembly-heading");
+      !invites?goal:newEmail()?address:!manualPending()&&mayManual()?invite:$("assembly-heading");
     target.focus({preventScroll:true});
-    (expired?$("hosting-confirm"):team?$("assembly"):target).scrollIntoView({block:"start"});
+    if(choice)target.scrollIntoView({block:"center"});
+    else (expired?$("hosting-confirm"):team?$("assembly"):target).scrollIntoView({block:"start"});
   }
+  function enterSetup(choice){
+    if(!visible()||panel.hidden||inFlight)return;
+    setupEntry=choice;
+    $("sharing-title").focus({preventScroll:true});
+    if(panel.open&&team)focusSetup();
+    else if(panel.open)request();
+    else panel.open=true;
+  }
+  $("jump-goal").onclick=()=>enterSetup("goal");
+  $("jump-invite").onclick=()=>enterSetup("invite");
   // Delivery pulses may disable and replace the currently focused row. Only
   // restore the same reviewed action if the user has not moved on.
   function captureInvitationFocus(){
     const prior=document.activeElement,action=invitationAction.get(prior);
     if(!action)return ()=>{};
-    let moved=false;
-    const interact=()=>{moved=true;};
-    const focused=e=>{if(e.target!==prior&&e.target!==document.body)moved=true;};
-    for(const type of ["pointerdown","keydown"])document.addEventListener(type,interact,true);
-    document.addEventListener("focusin",focused,true);
+    const stayed=followFocus(prior);
     return current=>{
-      for(const type of ["pointerdown","keydown"])document.removeEventListener(type,interact,true);
-      document.removeEventListener("focusin",focused,true);
-      if(!current||moved||!recent()||!settings()||document.activeElement!==document.body)return;
+      if(!stayed()||!current||!recent()||!settings()||document.activeElement!==document.body)return;
       const target=[...invitations.querySelectorAll("button:not(:disabled)")].find(b=>{
         const next=invitationAction.get(b);
         return next?.ref===action.ref&&next.revision===action.revision&&next.action===action.action;
@@ -447,14 +473,30 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
       target?.focus({preventScroll:true});
     };
   }
+  function captureRefreshFocus(){
+    const launcher=$("hosting-refresh"),parking=panel.querySelector(":scope > summary");
+    if(document.activeElement!==launcher)return null;
+    // The explicit read disables Refresh. Park its focus on the surviving
+    // disclosure, then return without undoing a newer focus or scroll.
+    parking.focus({preventScroll:true});parking.scrollIntoView({block:"nearest",behavior:"instant"});
+    const y=scrollY,stayed=followFocus(parking);
+    return current=>{
+      if(!stayed()||!current||document.activeElement!==parking||launcher.disabled||!launcher.getClientRects().length)return;
+      launcher.focus({preventScroll:true});
+      if(Math.abs(scrollY-y)<2)launcher.scrollIntoView({block:"nearest",behavior:"instant"});
+    };
+  }
   async function request(kind="read",body=null){
     if(!active()||inFlight)return;
     const call=++generation, last=selected(), full=kind==="read";
     const restore=kind==="pulse"?captureInvitationFocus():null;
+    const restoreCPU=kind==="pulse"?cpu.captureFocus():null;
+    const restoreRead=full?captureRefreshFocus():null;
     // Polls lock every action but keep a current inspection open. Inspect
     // itself already cleared the old view before capturing its request ID.
     if(kind!=="pulse"&&body?.action!=="compute_inspect")cpu.clear();
     inFlight=true;clearTimeout(timer);lock();
+    const cpuScroll=restoreCPU&&scrollY;let cpuUnmoved=false;
     const sharedAction=kind==="assembly"&&body.action==="access";
     const emailAction=kind==="assembly"&&body.action.startsWith("email_");
     const cpuAction=kind==="assembly"&&body.action.startsWith("compute_");
@@ -470,6 +512,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
           checkHost&&api("meet-host"),checkTeam&&api("assembly")
         ]);
         if(call!==generation||!active())return;
+        // Sample before applying the result. Scroll anchoring from a newly
+        // shown confirmation or reordered receipt is not a user scroll.
+        if(restoreCPU)cpuUnmoved=Math.abs(scrollY-cpuScroll)<2;
         if(checkHost){
           host=h.value;
           if(!host){toggle.hidden=true;pick.replaceChildren();text("host-summary","Refresh to check the Meet host.");}
@@ -544,7 +589,8 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
         if(full&&active())focusSetup();
         if(active()&&(host?.slot||watching()))timer=setTimeout(()=>request("pulse"),15000);
       }
-      restore?.(call===generation&&active());
+      const current=call===generation&&active();
+      restore?.(current);restoreCPU?.(current,cpuUnmoved);restoreRead?.(current);
     }
   }
   toggle.onclick=()=>{
@@ -559,7 +605,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     if(confirm("Connect Meet on "+choice.label+"? Invited agents will request admission automatically, even when "+pauseState()+". Agents use their own approved media provider and may inspect shared presentations. Studio does not save meeting transcripts; provider retention settings still apply. Confirm you have permission from the participants."))
       request("set-meet-host",{action:"auto",revision:host.revision,slot:choice.slot,proof:choice.proof});
   };
-  panel.ontoggle=()=>{if(!panel.open)preserveGoal();reset();if(active())request();};
+  panel.ontoggle=()=>{if(!panel.open){setupEntry="";preserveGoal();}reset();if(active())request();};
   pick.onchange=lock;
   $("hosting-refresh").onclick=()=>request();
   return {
@@ -568,10 +614,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     suspend(){
       // Keep only the shared goal in memory across a tab switch. A fresh read
       // reconciles the last write without retaining any approval or secret.
-      preserveGoal();
+      setupEntry="";preserveGoal();
       panel.open=false;reset();
     },
-    reset(){latest=suspended=null;panel.open=false;reset();overview();},
+    reset(){setupEntry="";latest=suspended=null;panel.open=false;reset();overview();},
     update(){overview(settings()?.shared_work);if(panel.open)lock();}
   };
 }

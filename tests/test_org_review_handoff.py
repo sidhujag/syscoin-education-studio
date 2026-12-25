@@ -1,4 +1,5 @@
 """Only exact historical reviewed spans confer a dependency; no hosted dispatch."""
+from tests import historical_delivery_fixture as historical_delivery
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -29,7 +30,7 @@ class Handoffs(TestCase):
         self.f.restart()
         with store.database(self.f.path) as db:
             self.assertEqual(org_review_links.hidden(db,[self.key,self.other]),{self.key})
-            messages,*_=org_delivery.packet(db,PEER,now=self.f.now+2)
+            messages,*_=historical_delivery.packet(db,PEER,now=self.f.now+2)
             self.assertEqual([m["body"] for m in messages],[AGENDA])
 
     def test_followup_carries_only_the_text_shown_from_each_individual_answer(self):
@@ -61,7 +62,7 @@ class Handoffs(TestCase):
         self.t.withdraw(self.source)
         with store.database(self.f.path) as db, patch.object(org_evidence,"_resolve",side_effect=AssertionError("No replay")):
             self.assertFalse(org_review_links.hidden(db,[event]))
-            mailbag=org_delivery.packet(db,"community",now=self.f.now+2)
+            mailbag=historical_delivery.packet(db,"community",now=self.f.now+2)
             self.assertIn(text,str(mailbag))
 
     def test_amended_execution_checks_revalidate_exact_receipt_without_trial_replay(self):
@@ -72,5 +73,5 @@ class Handoffs(TestCase):
             self.assertTrue(inputs.current(db,self.f.now))
             db.execute("""UPDATE org_quality SET checks='{"failed":1}' WHERE job=?""",(self.job,))
             self.assertFalse(inputs.current(db,self.f.now))
-            messages,*_=org_delivery.packet(db,PEER,now=self.f.now)
+            messages,*_=historical_delivery.packet(db,PEER,now=self.f.now)
             self.assertEqual([m["body"] for m in messages],[AGENDA])

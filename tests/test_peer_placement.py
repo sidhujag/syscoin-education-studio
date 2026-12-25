@@ -360,8 +360,8 @@ class Placement(TestCase):
             self.assertNotIn(secret, prompt)
         def facts(packet):
             return next(p for p in packet["applications"] if p["name"]=="Ada")["evidence"]["peer_work"]
-        self.assertEqual(facts(json.loads(prompt)), dict(checked=1, used=1, contested=0, contributions=1))
-        self.assertEqual(facts(self.preview()["packet"]), dict(checked=0, used=0, contested=1, contributions=1))
+        self.assertEqual(facts(json.loads(prompt)), dict(checked=1, used=1, contested=0, contributions=1, adopters=1))
+        self.assertEqual(facts(self.preview()["packet"]), dict(checked=0, used=0, contested=1, contributions=1, adopters=0))
         self.assertEqual(placement.status(self.agent, "review")["state"], "held")
 
     def test_pause_or_grant_replacement_during_model_call_cannot_change_the_chart(self):

@@ -187,9 +187,8 @@ class Composer(TestCase):
 
     def test_removed_hosted_steer_never_enqueues_direction(self):
         payload = dict(self.dm,task_id=1,**cited(self.starter()))
-        with patch.object(org_steering,"queue") as queue:
-            self.post("steer",payload,404)
-            queue.assert_not_called()
-            with self.f.p.db() as db:
-                self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_steers'").fetchone())
-                self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id='citation'").fetchone())
+        self.assertFalse(hasattr(org_steering,"queue"))
+        self.post("steer",payload,404)
+        with self.f.p.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_steers'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id='citation'").fetchone())

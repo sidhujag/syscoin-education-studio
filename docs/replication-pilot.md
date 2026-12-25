@@ -1,6 +1,6 @@
-# Reproducing a zkSYS onboarding failure
+# Optional offline benchmark: reproducing a zkSYS onboarding failure
 
-This offline study asks whether a display-format mistake could send a newcomer to the wrong network. It uses the [versioned Genesis sample](../studio/zksys_sample.py) and the [pinned network reference](../sources/network-status.md). The sample receives local JSON-RPC batches. No network, account, model provider or payment is needed.
+This standalone parser benchmark is optional. It is not a Studio worker, general research workflow, or prerequisite for onboarding. It asks whether a display-format mistake could send a newcomer to the wrong network. It uses the [versioned Genesis sample](../studio/zksys_sample.py) and the [pinned network reference](../sources/network-status.md). The sample receives local JSON-RPC batches. No network, account, model provider or payment is needed.
 
 Run from the repository root with Python 3.12 or newer. Choose a fresh output directory for each run. Existing evidence is never replaced.
 
@@ -9,20 +9,10 @@ python3 -B scripts/replication_pilot.py /tmp/zk-research-example
 python3 -B -m unittest tests.test_replication_pilot
 ```
 
-The default `reports()` produces six synthetic first attempts. To use a pilot cohort, feed only its consent-filtered `observations` into `run`. The cohort owner handles eligibility, withdrawals and reissuing a corrected handoff. This local analysis cannot establish consent from a row alone.
-
-```python
-from scripts import developer_pilot, replication_pilot
-
-goal = "Increase the number of developers who successfully build and return to a zkSYS sample."
-control = developer_pilot.control_telemetry("trial/control", objective=goal, budget=96)
-result = replication_pilot.run("trial/research", objective=goal, observations=control["observations"])
-assert result["observations_digest"] == control["observations_digest"]
-if result["decision"] == "replicated":
-    print(result["hint"], result["engineering"])
-    trial = developer_pilot.run_adaptive(control["output"], objective=goal, budget=96, hint=result["hint"])
-    print(trial["trial"], trial["repeat"], trial["after_withdrawal"])
-```
+The default `reports()` produces six synthetic first attempts. This standalone
+fixture checks the parser against local sample data; it does not enroll
+participants or start a comparison cohort. Use only consent-filtered,
+deidentified observations; a row alone cannot establish consent.
 
 The CLI also accepts `--observations reports.json` containing just the list. Use opaque participant references and one first attempt per participant. A row has the following shape.
 

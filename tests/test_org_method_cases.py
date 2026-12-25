@@ -1,4 +1,5 @@
 """Disposable sessions and real manager outcomes. No provider or new work scheduled."""
+from tests import historical_session_fixture as historical_sessions
 from copy import deepcopy
 import json
 from dataclasses import replace
@@ -183,7 +184,7 @@ class Methods(TestCase):
             self.assertEqual([item["method"] for item in offer["method_choices"]],[BASE])
         task=self.task(TRIAL,followup=job,cents=15)
         with self.assertRaises(store.Conflict):
-            org_sessions.stage(self.db,store.member(self.db,q.AUTHOR),99,q.NOW,offer,task)
+            historical_sessions.stage(self.db,store.member(self.db,q.AUTHOR),99,q.NOW,offer,task)
         self.assertEqual(self.db.execute("SELECT count(*) FROM org_sessions").fetchone()[0],1)
         # Version 3 was published after the vote, still in that same second.
         self.g.card("trial_revision",2)
@@ -220,7 +221,7 @@ class Methods(TestCase):
         who=store.member(self.db,q.AUTHOR)
         task=self.task(TRIAL,followup=previous,cents=15)
         with self.assertRaises(store.Conflict):
-            org_sessions.stage(self.db,who,99,q.NOW,ctx,task)
+            historical_sessions.stage(self.db,who,99,q.NOW,ctx,task)
         self.assertEqual(self.db.execute("SELECT count(*) FROM org_sessions").fetchone()[0],1)
         job=self.send("guide:1/v:3",followup=previous,cents=15)
         row=dict(self.db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone())
@@ -249,7 +250,7 @@ class Methods(TestCase):
         context,_=self.offer()
         self.db.execute("UPDATE org_members SET parent_id='auxpow' WHERE id=?",(q.AUTHOR,))
         with self.assertRaises(store.Conflict):
-            org_sessions.stage(self.db,who,99,q.NOW,context,self.task(TRIAL,followup=previous,cents=15))
+            historical_sessions.stage(self.db,who,99,q.NOW,context,self.task(TRIAL,followup=previous,cents=15))
         self.assertFalse(self.choices())
 
     def test_unknown_or_cancelled_trial_has_no_substitute_and_keeps_previous_version(self):

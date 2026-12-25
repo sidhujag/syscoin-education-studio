@@ -4,9 +4,15 @@ const assert=require("node:assert/strict");
 const path=require("node:path");
 const {chromium}=require("playwright-core");
 const origin="https://studio.example.invalid";
-let browser;
-before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
-after(()=>browser?.close());
+let browser,server;
+before(async()=>{
+  server=await chromium.launchServer({executablePath:process.env.CHROME_PATH});
+  browser=await chromium.connect(server.wsEndpoint());
+});
+// Each fixture already closes its page and verifies its captured errors.
+// The isolated browser process has no persistent state. Terminate it
+// explicitly instead of letting a stuck Chromium shutdown block the gate.
+after(async()=>{if(server)await server.kill();});
 
 async function mount(t,width){
   const page=await browser.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,

@@ -2,7 +2,7 @@
 
 Ask a member to run a fresh trial, state the target before running it, and have a second member repeat the same inputs. For example, “Compare indexed and linear lookups on the built-in lookup-v1 sample. Use seed 42 and a 2× speedup target. Ask Engineering to repeat the run and show both measurements, including any missed target.”
 
-The owner can inspect **Settings → Resources → Recent compute results**. Expand a job to see its complete numeric output. **Run details** shows the inputs, environment and digests. The panel lists up to 20 recent requests. A cache hit points back to the original execution and keeps its original timestamp. An older cached result without a reliable origin is labeled accordingly and does not count as evidence.
+The owner can inspect **Settings → Access & resources → Shared resources → Recent compute results**. Expand a job to see its complete numeric output. **Run details** shows the inputs, environment and digests. The panel lists up to 20 recent requests. A cache hit points back to the original execution and keeps its original timestamp. An older cached result without a reliable origin is labeled accordingly and does not count as evidence.
 
 ## Check a zkSYS Genesis reader offline
 

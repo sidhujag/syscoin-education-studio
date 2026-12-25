@@ -133,7 +133,13 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
         WHERE NOT l.inferred AND e.id NOT IN (SELECT id FROM org_simulated_events)
         AND e.created_at BETWEEN 1 AND ? AND length(e.body)>0"""+extra,(store.compact(list(ids)),now)))
     held = chat._held(db,now,[r["id"] for r in rows])
-    names = dict(db.execute("SELECT id,name FROM org_members"))
+    # Resolve only the actual message authors, peers and DM titles. Archived
+    # names still qualify historical evidence; unrelated roster rows do not
+    # need to be read for every bounded page.
+    member_ids={key for row in rows for key in (row["member_id"],row["peer_id"],
+                row["thread"][3:] if row["thread"].startswith("dm:") else None) if key}
+    names=dict(db.execute("""SELECT m.id,m.name FROM json_each(?) i
+        CROSS JOIN org_members m ON m.id=i.value""",(store.compact(sorted(member_ids)),)))
     # People are channel authors only. Never treat their IDs as team seats,
     # DM targets, pair participants or authority to read a task.
     people = org_people.names(db, {r["member_id"] for r in rows if r["kind"]=="group"}

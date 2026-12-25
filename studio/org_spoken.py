@@ -39,10 +39,20 @@ def installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calls'").fetchone()
 
 
+_PRESENCE_INDEX = """CREATE INDEX IF NOT EXISTS org_calls_presence
+    ON org_calls(expires) WHERE status IN ('opening','live')"""
+
+
+def index_presence(db):
+    if installed(db):
+        db.execute(_PRESENCE_INDEX)
+
+
 def install(db):
     if installed(db):
         if not any(row[1]=="usage_final" for row in db.execute("PRAGMA table_info(org_calls)")):
             db.execute("ALTER TABLE org_calls ADD COLUMN usage_final INTEGER")
+        db.execute(_PRESENCE_INDEX)
         return
     for sql in (
         """CREATE TABLE org_calls(
@@ -53,6 +63,7 @@ def install(db):
            dm_cursor INTEGER NOT NULL DEFAULT 0, last_ping INTEGER, live_seconds INTEGER,
            usage_final INTEGER)""",
         "CREATE INDEX org_calls_active ON org_calls(actor,expires)",
+        _PRESENCE_INDEX,
         """CREATE TABLE org_voice_usage(
            call INTEGER NOT NULL REFERENCES org_calls(id), response TEXT NOT NULL,
            inputs INTEGER, outputs INTEGER, cached INTEGER, PRIMARY KEY(call,response)) WITHOUT ROWID""",

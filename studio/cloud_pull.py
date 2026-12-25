@@ -5,7 +5,7 @@ import json
 import re
 import time
 
-from . import cloud_github, cloud_snapshot, cloud_source, org_coding, org_engineering as eng, org_patch
+from . import cloud_github, cloud_source, org_coding, org_engineering as eng
 from . import cloud_revision, org_store
 from .org_store import compact
 
@@ -101,48 +101,6 @@ def _permitted(db,now,task):
     return bool(grant and grant["id"]==task["grant_id"] and grant["revision"]==task["grant_revision"])
 
 
-def bind(db,now,job):
-    """A later configuration or grant cannot publish an old assignment."""
-    if job["repo"]==cloud_snapshot.REPO or not cloud_github.factory():
-        return
-    try:
-        scope=cloud_github.fingerprint(job["repo"])
-    except eng.Refused:
-        return
-    if not scope:
-        return
-    grant=_grants().find(db,now,job["engineer_id"],"draft_pr",job["repo"])
-    if not grant:
-        return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_drafts(
-        job INTEGER PRIMARY KEY REFERENCES org_coding(id), grant_id INTEGER NOT NULL, grant_revision INTEGER NOT NULL,
-        scope TEXT NOT NULL, binding TEXT NOT NULL,
-        claim INTEGER, state TEXT NOT NULL, head TEXT NOT NULL DEFAULT '', raw TEXT NOT NULL DEFAULT '',
-        number INTEGER NOT NULL DEFAULT 0, prior INTEGER NOT NULL DEFAULT 0,
-        token TEXT NOT NULL DEFAULT '', due INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL,
-        report TEXT NOT NULL DEFAULT '{}', tries INTEGER NOT NULL DEFAULT 0)""")
-    db.execute("CREATE INDEX IF NOT EXISTS org_draft_due ON org_drafts(state,due)")
-    older=db.execute("""SELECT d.number FROM org_drafts d JOIN org_coding j ON d.job=j.id
-        WHERE j.case_id=? AND j.registration=? AND j.repo=? AND d.number>0
-        AND j.status='revision_requested' ORDER BY d.job DESC LIMIT 1""",
-        (job["case_id"],job["registration"],job["repo"])).fetchone()
-    db.execute("""INSERT INTO org_drafts(job,grant_id,grant_revision,scope,binding,state,prior,updated)
-                  VALUES(?,?,?,?,?,'waiting',?,?)""",
-               (job["id"],grant["id"],grant["revision"],scope,_binding(job),older[0] if older else 0,now))
-    from . import org_ci_followup
-    org_ci_followup.arm(db,job,now)
-    cloud_revision.arm(db,now,job)
-
-
-def retire(db,changed,now):
-    """A pin change cancels queued writes permanently, even if the pin returns before the next tick."""
-    if not installed(db):
-        return
-    for name in changed:
-        db.execute("""UPDATE org_drafts SET state='held',raw='',updated=? WHERE state IN ('waiting','queued')
-                      AND job IN (SELECT id FROM org_coding WHERE repo=?)""",(now,name))
-
-
 def _commit(raw,base,head):
     data=raw.encode()
     match=_REFERENCE.fullmatch(raw)
@@ -153,27 +111,6 @@ def _commit(raw,base,head):
         when=datetime.fromtimestamp(int(timestamp),timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         return dict(name="Studio Engineering",email="studio@example.invalid",date=when)
     return dict(tree=match[1],parents=[base],author=identity(match[3]),committer=identity(match[4]),message=match[5]+"\n")
-
-
-def record(db,job,now,head,raw):
-    if not installed(db):
-        return
-    try:
-        _commit(raw or "",job["base"],head)
-    except (eng.Refused,ValueError,OverflowError):
-        db.execute("UPDATE org_drafts SET state='held',head=?,updated=? WHERE job=? AND state='waiting'",
-                   (head,now,job["id"]))
-        return
-    saved=db.execute("""UPDATE org_drafts SET state='queued',head=?,raw=?,due=?,updated=?
-                  WHERE job=? AND state='waiting'""",(head,raw,now,now,job["id"]))
-    if saved.rowcount and cloud_revision.installed(db):
-        db.execute("UPDATE org_draft_revisions SET raw=? WHERE original=?",(raw,job["id"]))
-
-
-def capture(work,head):
-    """Read the small, exact commit header before the disposable worktree disappears."""
-    if cloud_github.factory():
-        return org_patch._git(work,"cat-file","commit",head).decode()
 
 
 def _verified(db,now,task):

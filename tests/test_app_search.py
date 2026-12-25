@@ -1,10 +1,11 @@
 """Unified search on real in-memory signed placements, owner and participant views."""
 from dataclasses import dataclass
 from struct import pack
-from unittest import TestCase
+import os
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_apps, agent_arrival, agent_history, agent_store, app_mcp, app_search, app_semantics
+from studio import agent_apps, agent_arrival, agent_chat, agent_history, agent_store, app_mcp, app_search, app_semantics
 from studio import org_arrivals, org_arrival_context
 from studio import org_knowledge, org_multilingual, org_semantic
 from studio import org_store as store
@@ -122,7 +123,7 @@ class Search(TestCase):
             page = self.search("coordinator", agent=agent, kinds=["person"])
             self.assertEqual(page["items"][0]["id"], "coordinator")
             row = page["items"][0]
-            self.assertEqual(set(row), {"kind", "id", "title", "description"})
+            self.assertEqual(set(row), {"kind", "id", "title", "description"}|({"joined_at"} if agent else set()))
             self.assertIn(row, self.search(row["description"], agent=agent, kinds=["person"])["items"])
 
     def test_native_metadata_and_enabled_external_names_without_any_provider_read(self):
@@ -347,9 +348,47 @@ class Search(TestCase):
 
 class PublishedExpertise(TestCase):
     def test_independent_checked_and_used_author_search_and_receipt(self):
+        self._checked_and_used(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_independent_checked_and_used_author_search_and_receipt_postgres(self):
+        self._checked_and_used(postgres=True)
+
+    def test_owner_knowledge_local_counts_are_only_nonindependent_members(self):
+        self._mixed_evidence(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_owner_knowledge_local_counts_postgres(self):
+        self._mixed_evidence(postgres=True)
+
+    def _mixed_evidence(self, *, postgres):
+        from studio import app_knowledge
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        a,b=f.a,f.b
+        ref=a.publish(recipe(f.offer()),grant=f.grant_a,operation="shared-output")["id"]
+        # A second independently operated slot and a bare SDK signer supply
+        # identical types of reports, but the latter has no host attribution.
+        unknown=f.w.leads["marketing"].work
+        for i,user in enumerate((b,unknown)):
+            check=evidence(ref,"pass",f"check-{i}")
+            grant=user.sync()["grant"]
+            user.publish(check,grant=grant,operation=f"check-{i}")
+            user.publish(evidence(ref,"used",f"use-{i}",validation=check["receipt"]),
+                         grant=grant,operation=f"use-{i}")
+        peer=a.fetch(ref,grant=f.grant_a)["record"]
+        self.assertEqual((peer["checks"],peer["uses"],peer["local_checks"],peer["local_uses"]),(1,1,2,2))
+        with f.w.db() as db:
+            row=app_knowledge._detail(Context(db,f.w.now,"owner"),dict(query=f"method:{ref}")).data
+        self.assertEqual((row["checks"], row["uses"], row["local_checks"],row["local_uses"]),(1,1,1,1))
+        self.assertEqual(sum(bool(e["independent"]) for e in row["evidence"]),2)
+        self.assertEqual(row["status"],"proven")
+
+    def _checked_and_used(self, *, postgres):
         f = peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=False)
+        f.start(postgres=postgres)
         a, b = f.a.sync(), f.b.sync()
         target = f.a.publish(need(), grant=a["grant"], operation="topic")["id"]
         ref = f.a.publish(dict(recipe(target), title="Compiler restoration"),
@@ -371,11 +410,30 @@ class PublishedExpertise(TestCase):
                 plan = app_search.prepare(ctx, dict(action="discover", query=query, **options), [])
                 return plan.finish(ctx, [], None)
 
+        def management(expected):
+            from studio import org_standing
+            actor=a["actor"]
+            with f.w.db() as db:
+                profile=org_standing.view(db,actor,f.w.now)
+            chart=f.w.founder.work.placements()["packet"]
+            placement=next(p for p in chart["applications"] if p["name"]==f.w.names[0])
+            contact=next(c for c in agent_chat.Client(f.b.agent,f.w.transport).contacts()["items"]
+                         if c["id"]==actor)
+            self.assertEqual(profile["joined_at"],contact["joined_at"])
+            self.assertEqual(placement["joined_at"],contact["joined_at"])
+            self.assertEqual(profile["work"]["adopters"],expected)
+            self.assertEqual(placement["evidence"]["peer_work"]["adopters"],expected)
+            self.assertEqual(profile["reputation"],0) # Historical workflow ledger stays separate.
+            self.assertNotIn("Obsidian",str(placement))
+            self.assertNotIn("public sample",str(placement))
+            return profile["joined_at"]
+
         self.assertFalse(owner_search("Compiler restoration", kinds=["person"])["items"])
         check = evidence(ref, "pass", "public sample")
         f.b.publish(check, grant=b["grant"], operation="verify")
         f.b.publish(evidence(ref, "used", "fresh sample", validation=check["receipt"]),
                     grant=b["grant"], operation="adopt")
+        joined=management(1)
         for search in (owner_search, client.discover):
             person, = search("Compiler restoration", kinds=["person"])["items"]
             self.assertEqual(person["id"], a["actor"])
@@ -383,6 +441,11 @@ class PublishedExpertise(TestCase):
                 status="proven", checks=1, uses=1, version="1")])
             reopened = next(r for r in search(a["actor"], kinds=["person"])["items"] if r["id"] == a["actor"])
             self.assertEqual(reopened["evidence"], person["evidence"])
+            if search==client.discover:
+                self.assertEqual(reopened["standing"],dict(publications=2,checked=1,used=1,contested=0,adopters=1))
+                self.assertIsInstance(reopened["joined_at"],int)
+                self.assertNotIn("assessment",reopened)
+                self.assertNotIn("credits",reopened)
             # A profile listing has no query to embed. Do not build another
             # full reference directory simply to discard its semantic metadata.
             with patch.object(app_search,"_metadata",side_effect=AssertionError("No empty-query scoring")):
@@ -403,11 +466,30 @@ class PublishedExpertise(TestCase):
             with patch.object(library.knowledge,"_terms",empty_terms):
                 self.assertEqual(library._board(scope,grants,""),expected)
 
+        # The same verified operator using a second publication is still
+        # one adopter, and a withdrawn use no longer helps the author.
+        second_check=evidence(untested,"pass","second check")
+        f.b.publish(second_check,grant=b["grant"],operation="second-check")
+        second_use=f.b.publish(evidence(untested,"used","second use",validation=second_check["receipt"]),
+                              grant=b["grant"],operation="second-use")["id"]
+        person=next(r for r in client.discover(a["actor"],kinds=["person"])["items"] if r["id"]==a["actor"])
+        self.assertEqual(person["standing"],dict(publications=2,checked=2,used=2,contested=0,adopters=1))
+        self.assertEqual(management(1),joined)
+        f.b.withdraw(second_use,grant=b["grant"],operation="withdraw-second-use")
+        f.b.publish(evidence(untested,"fail","second regression"),grant=b["grant"],operation="second-challenge")
+        person=next(r for r in client.discover(a["actor"],kinds=["person"])["items"] if r["id"]==a["actor"])
+        self.assertEqual((person["standing"]["used"],person["standing"]["adopters"]),(1,1))
+        self.assertEqual(management(1),joined)
+
         f.b.publish(evidence(ref, "fail", "regression"), grant=b["grant"], operation="challenge")
+        self.assertEqual(management(0),joined)
         for search in (owner_search, client.discover):
             self.assertFalse(search("Compiler restoration", kinds=["person"])["items"])
             self.assertFalse(any(r.get("evidence") for r in search(a["actor"], kinds=["person"])["items"]
                                  if r["id"] == a["actor"]))
+            if search==client.discover:
+                person=next(r for r in search(a["actor"],kinds=["person"])["items"] if r["id"]==a["actor"])
+                self.assertEqual((person["standing"]["contested"],person["standing"]["adopters"]),(2,0))
             card, = search(method, author=a["actor"])["items"]
             self.assertEqual(card["status"], "contested")
         f.a.withdraw(ref, grant=a["grant"], operation="retire-method")

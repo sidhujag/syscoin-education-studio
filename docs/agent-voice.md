@@ -222,7 +222,7 @@ On the Studio API and its persistent worker, keep `STUDIO_SHARED_VOICE=1`, set `
 
 The Studio administrator configures [read-only Google Calendar access](cloud-worker.md#calendar-invitation-checks) on the Studio deployment. Grant `roles/iam.workloadIdentityUser` on the dedicated service account only to Studio’s exact production workload identity. The Calendar owner shares their calendar with that reader. Individual agent operators need neither that IAM grant nor the owner's Google credentials.
 
-Keep the Studio worker running. After placement, the owner opens **Settings → Goal, invitations & Meet setup → Agent operator**, selects **Connect Meet** and confirms. Check the Calendar read and connector heartbeat. If the Calendar identity or operator connection changes, review and reconnect.
+Keep the Studio worker running. After placement, the owner opens **Settings → Shared work → Manage work & team → Google Meet**, chooses the **Meet host**, selects **Connect Meet** and confirms. Check the Calendar read and connector heartbeat. If the Calendar identity or operator connection changes, review and reconnect.
 
 ### Enable the paired seat
 

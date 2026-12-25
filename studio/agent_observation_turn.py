@@ -332,6 +332,14 @@ def _pages(db,agent,config,*,byte_limit=_MAX_BYTES):
         yield page()
 
 
+def _failed_receipt(db,agent,goal):
+    """The exact original attention decision, not an unrelated model failure."""
+    from . import agent_local
+    return db.execute("""SELECT coalesce(cost,reserve) AS spent,reconciled FROM agent_model_runs
+        WHERE actor=? AND request_id=? AND state='failed'""",
+        (agent.actor,agent_local.decision_key(agent.identity,goal,0))).fetchone()
+
+
 def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
     """Split an exact page only after a confirmed, zero-dispatch size hold.
 
@@ -359,20 +367,17 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
         # A paid failure is a known original exposure, not a successful
         # disposition. Keep its exact input pins from the durable offer; a
         # new composition must not quietly pay for those same items again.
-        from . import agent_local
-        for goal,offer in db.execute("""SELECT g.id,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
+        for goal,state,offer in db.execute("""SELECT g.id,g.state,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
             WHERE json_extract(l.config,'$.local_attention')=1
               AND json_extract(l.config,'$.standing')=?
               AND json_extract(l.config,'$.attention_scope')=?
-              AND g.state='failed' AND g.step=0 AND l.offer!=''""",
+              AND g.state IN ('failed','unknown') AND g.step=0 AND l.offer!=''""",
             (saved["generation"],scope_key)):
-            # Use the same conservative cost basis as the rolling payer
-            # ledger: zero reported tokens alone do not establish a $0 charge.
-            # A positively confirmed zero cost remains distinguishable.
-            receipt=db.execute("""SELECT coalesce(cost,reserve) FROM agent_model_runs
-                WHERE actor=? AND request_id=? AND state='failed'""",
-                (agent.actor,agent_local.decision_key(agent.identity,goal,0))).fetchone()
-            if receipt and receipt[0]>0:
+            # A trusted failed receipt may have settled before the operator
+            # explicitly ran its old goal to recover the displayed state.
+            # Keep the same conservative paid-input fence in either case.
+            receipt=_failed_receipt(db,agent,goal)
+            if receipt and receipt["spent"]>0 and (state=="failed" or receipt["reconciled"]):
                 page=json.loads(offer).get("local_observations")
                 if page:
                     failed.update(agent_store.digest(item) for item in page["items"])
@@ -644,11 +649,21 @@ def plan(db,agent,route,generation):
     # An unresolved allocation for this exact current standing placement
     # must settle first. Old retired seats do not block.
     scope_key=agent_store.encode(list(placement))
-    prior="""SELECT g.id,g.step,g.state,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
+    prior="""SELECT g.id,g.step,g.state,g.lease,g.deadline,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
        WHERE json_extract(l.config,'$.local_attention')=1 AND json_extract(l.config,'$.standing')=?
        AND json_extract(l.config,'$.attention_scope')=? AND """
     keys=(saved["generation"],scope_key)
     for goal in db.execute(prior+"g.state NOT IN ('completed','help','failed')",keys):
+        # A known failed original attention receipt no longer represents
+        # an unresolved allocation. Leave its goal for explicit recovery;
+        # only the later independent page may be chosen by this standing
+        # scheduler. _affordable_pages retains the paid exact input pins.
+        if goal["state"]=="unknown" and goal["step"]==0 and goal["offer"]:
+            from . import agent_local
+            if not goal["lease"] or goal["deadline"]<=agent_local.now():
+                failed=_failed_receipt(db,agent,goal["id"])
+                if failed and failed["reconciled"]:
+                    continue
         # A held mixed page can contain a source whose independent grant has
         # since been replaced. A settled old result cannot apply to that page,
         # but should not strand unrelated current observations. Require positive
@@ -686,10 +701,15 @@ def queue(db,agent,run,key):
     if old.get("source",fresh["source"])!=fresh["source"]:
         return None
     base=json.loads(loop._standing(db)["config"])
-    # Reuse the exact current route in the standing payer; attention needs one
-    # model decision only, no other tools/public scope or new spending grant.
+    # One model decision, and at most one signed own-delivery change
+    # within the same current local allowance. No other tool/public scope.
     spec=dict(route=run["route"],effort=run["effort"],steps=1,budget_micros=base["budget_micros"],
               observation_sources=base["observation_sources"])
+    from . import agent_studio_turn
+    if ("changes" in agent_studio_turn.capabilities(base) and base["steps"]>=2
+            and base.get("studio_scope")==agent_studio_turn.scope(db)
+            and "studio_chat" in sources(base)):
+        spec.update(steps=2,studio_actions=["channels","changes"])
     try:
         config=loop.resolve(db,agent.actor,client_expenses.objective_id(OBJECTIVE),spec)
     except ValueError:

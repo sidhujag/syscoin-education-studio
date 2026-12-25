@@ -4,6 +4,7 @@ The retired hosted turn adapter no longer runs. These test-only assemblies
 exercise the existing read/audience/receipt projections on seeded historical
 records without starting a provider or reproducing its instruction strings.
 """
+from tests import historical_delivery_fixture as historical_delivery
 from datetime import datetime, timezone
 import json
 
@@ -12,6 +13,36 @@ from studio import org_personality, org_agenda, org_direction, org_chat
 from studio.org_direction import CHARTER, PURPOSE
 from studio.org_store import DAY, settings
 from studio.org_brain import _object, _choice, _contacts
+
+
+# Archived hosted packet vocabulary only, not an offered runtime capability.
+READS = {
+    "rpc": "Public RPC + explorer samples. data.items has id, label, status, head, delta, observed_at, history.",
+    "upstream": "Recent public project, release and pull request metadata from Studio's cache.",
+    "developers": "Public change evidence and developer documentation.",
+    "media": "Citable reference material for an educational piece.",
+    "community": "Local terminology and public documentation for your audience.",
+    "settlement": "Dated comparison of Starknet's proposed L1 with Syscoin, including source links.",
+    "activity": "My team's internal workload. data.items has name, turns, pending, last_at. Never user adoption.",
+    "library": "Look up a Studio source by its ID from the reading list.",
+    "zksys": "Read-only zkSYS Genesis testnet height and SHA-256 check.",
+    "tanenbaum": "Read-only Tanenbaum testnet height and SHA-256 check.",
+}
+TESTNET = {"zksys", "tanenbaum"}
+
+def _last_read(db, who, now):
+    saved = json.loads(who["tool"] or "{}")
+    if key := saved.get("public_cache"):
+        from studio import cloud_readings, org_briefs
+        if not cloud_readings.enabled():
+            return {}
+        if key in ("rpc", "zksys", "tanenbaum"):
+            return cloud_readings.network(db, now, key)
+        if key in ("upstream", "developers"):
+            report = (org_briefs.engineering if key == "upstream" else org_briefs.developers)(db, now)
+            return dict(report, public_cache=key)
+        return {}
+    return saved
 
 
 def schema(manager, reads):
@@ -124,16 +155,21 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     from studio import org_coordination, org_delivery, org_projects
     # Select a private assignment before batching. Other mail and attachments
     # keep their place until this member returns to ordinary work.
-    incoming, attachments, projects = org_delivery.packet(
+    incoming, attachments, projects = historical_delivery.packet(
         db, who["id"], now=now, media=media, reading=who["reading_project"] or None)
     contacts = _contacts(db, who, incoming)
-    reads = work.available(ctl["testnet"])
+    from studio import cloud_readings
+    if cloud_readings.enabled():
+        reads = {**READS, "rpc":"Dated public zkSYS and Tanenbaum RPC samples with history.",
+                 **{chain:f"Cached {chain} chain ID and height. No live request." for chain in TESTNET}}
+    else:
+        reads = {k:v for k,v in READS.items() if ctl["testnet"] or k not in TESTNET}
     context = {
         "at":datetime.fromtimestamp(now,timezone.utc).isoformat(), "purpose":PURPOSE,
         "you":_fields(who,"id name role rank region personality interests outlook focus turns last_at"),
         "messages":incoming, "contacts":list(contacts.values()), "memory":[],
         "my_work":attachments,
-        "last_read":work.last_read(db,who,now), "available_readings":reads,
+        "last_read":_last_read(db,who,now), "available_readings":reads,
         "reading_list":list(catalog), "analysis_language":org_lab.LANGUAGE,
     }
     if include_history:

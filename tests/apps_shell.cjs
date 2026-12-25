@@ -117,7 +117,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
   await p.locator(role==="owner"?"#workspace":".ph-feed").waitFor();
   if(apps&&!styleGate)await p.locator(".apps-nav").waitFor({state:"attached"});
   const dm=async()=>{
-    await p.locator('#people [data-member="eng"]').click();
+    await p.locator('#branches [data-member="eng"]').click();
     await p.locator("#messages [data-message='39']").waitFor();
   };
   const pick=async(selector="#send")=>{
@@ -239,7 +239,7 @@ for(const [limitation,name] of [
 test("Directory has no implied destination and only explicit pins add a shortcut",async t=>{
   const {p,dm,run,writes,requests}=await mount(t);
   await shot(p,"owner-directory-entry");
-  await button(p,"Apps").click();await p.locator(".ap-row").first().click();
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().click();
   await button(p,"Pin app").click();await p.locator("#nav .apps-pin").waitFor({state:"attached"});
   await run();assert.equal(await button(p,"Share…").count(),0);
   await button(p,"Close Apps").click();await dm();
@@ -256,7 +256,7 @@ test("A catalog refresh preserves the focused pin by app ID, then falls back on 
   app.pinned=true;
   let items=[app,second];
   state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
-  await button(p,"Apps").click();await p.locator(".ap-row").first().waitFor();
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();
   await button(p,"Close Apps").click();
   const pin=p.locator('#nav .apps-pin[data-app="lab"]');
   await pin.focus();
@@ -272,7 +272,7 @@ test("A catalog refresh preserves the focused pin by app ID, then falls back on 
   assert.equal(await p.locator("#nav .apps-pin").first().getAttribute("data-app"),"second");
   items=[second];
   await poll();await pin.waitFor({state:"detached"});
-  assert.equal(await button(p,"Apps").evaluate(el=>document.activeElement===el),true);
+  assert.equal(await button(p,"Find & apps").evaluate(el=>document.activeElement===el),true);
 });
 
 for(const offscreen of [false,true])test("Narrow pin refresh preserves focus visibility or intentional scroll · "+(offscreen?"offscreen":"visible"),async t=>{
@@ -281,7 +281,7 @@ for(const offscreen of [false,true])test("Narrow pin refresh preserves focus vis
   const others=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Another app "+i}));
   let items=[app,...others];
   state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
-  await button(p,"Apps").click();await p.locator(".ap-row").first().waitFor();
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();
   await button(p,"Close Apps").click();
   const nav=p.locator("#nav"),pin=p.locator('#nav .apps-pin[data-app="lab"]');
   const inNav=el=>{
@@ -317,7 +317,7 @@ for(const offscreen of [false,true])test("Narrow pin refresh preserves focus vis
   }else assert.ok(await pin.evaluate(inNav),"focused pin is clipped after reorder");
   items=items.filter(item=>item.id!==app.id);
   await poll();await pin.waitFor({state:"detached"});
-  const directory=button(p,"Apps");
+  const directory=button(p,"Find & apps");
   assert.ok(await directory.evaluate(el=>document.activeElement===el));
   if(offscreen){
     // Deleting an item may clamp the native scroll range; do not jump to
@@ -333,7 +333,7 @@ test("An unrelated catalog refresh does not realign a deliberately clipped focus
   const others=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Another app "+i}));
   let items=[app,...others];
   state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
-  await button(p,"Apps").click();await p.locator(".ap-row").first().waitFor();
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();
   await button(p,"Close Apps").click();
   const pin=p.locator('#nav .apps-pin[data-app="lab"]'),nav=p.locator("#nav");
   await pin.focus();
@@ -405,7 +405,7 @@ for(const viewport of [
 
 test("A first saved preference in a different session refreshes the open app once",async t=>{
   const {p,requests,channel,app}=await mount(t,{builtinsOnly:true});
-  await button(p,"Apps").click();await p.locator(".ap-row").first().click();
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().click();
   await p.locator(".ap-form").waitFor();
   const poll=async()=>{
     const res=p.waitForResponse(r=>r.url().includes("op=snapshot"));
@@ -425,7 +425,7 @@ test("Same-name pins and long installation names are legible before opening a pr
   const same=id=>({...app,id,name:"Release calendar",provider:"Dev Forge",pinned:true});
   let items=["qa","prod"].map(same);
   state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
-  await button(p,"Apps").click();await p.locator(".ap-row").first().waitFor();
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();
   await button(p,"Close Apps").click();
   const pins=p.locator("#nav .apps-pin span");
   await pins.nth(1).waitFor();
@@ -446,7 +446,7 @@ for(const width of [390,1320])test("A suffix belongs in the visible pin before o
   const {p,dm,app,state,requests}=await mount(t,{width,height:745});
   const items=["Sandbox","Production"].map(id=>({...app,id,name:"Release calendar · "+id,pinned:true}));
   state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
-  await button(p,"Apps").click();await p.locator(".ap-row").first().waitFor();
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();
   await button(p,"Close Apps").click();
   if(width>1000)await dm();
   const labels=p.locator((width>1000?"#chat-rail":"#nav")+" .apps-pin span");
@@ -865,7 +865,7 @@ test("The first projected card waits for its style and can be opened immediately
   const styleGate=new Promise(resolve=>{release=resolve;});
   const {p,writes,requests}=await mount(t,{styleGate});
   const page=p.waitForResponse(r=>r.url().includes("op=messages"));
-  await p.locator('#people [data-member="eng"]').click();await page;
+  await p.locator('#branches [data-member="eng"]').click();await page;
   assert.equal(await p.locator("#messages .ap-card").count(),0);
   assert.doesNotMatch(await p.innerText("#messages"),/Shared an app result/);
   release();
@@ -1017,7 +1017,7 @@ test("Late app loading observes the first "+(removed?"withdrawal":"tally")+" in 
   const {p,history,channel,card,requests,writes}=await mount(t,{role,styleGate});
   if(role==="owner"){
     const read=p.waitForResponse(r=>r.url().includes("op=messages"));
-    await p.locator('#people [data-member="eng"]').click();await read;
+    await p.locator('#branches [data-member="eng"]').click();await read;
   }
   const main=p.locator(role==="owner"?"#messages":".ph-main"),detail=p.locator(".apps-host");
   release();

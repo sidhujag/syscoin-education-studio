@@ -560,7 +560,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const el=node("section","ph-panel"),feed=node("div","ph-feed"),note=status();
     const entry={el,id,thread,type:"chat",update,sync,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
-    let snapshot,appRevision,serial=0,items=[],before,loading,people={},drawn=new Map();
+    let snapshot,appRevision,headerVersion,serial=0,items=[],before,loading,people={},drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const title=(sub="")=>heading(thread?"Thread":"# "+channel(id).title,thread?"# "+channel(id).title:sub,!!thread);
     el.append(title(),note,feed,write.el);
@@ -613,13 +613,21 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function render(page,older,version){
       const save=rememberPosition(feed);
       entry.room=page.group;entry.root=page.root?.id;people={...people,...page.names};
-      const total=1+entry.room.members.length+entry.room.people.length;
-      const header=title(count(total,"member")+" · Studio channel");
-      if(!thread){
-        const b=button("ph-people","People",()=>inspect(info("people")),"people");
-        b.setAttribute("aria-label",count(total,"channel member"));header.append(b);
+      // New messages do not replace the current channel's identical header.
+      // Keep its native keyboard/pointer state only within the same roster and access.
+      const roster=thread?null:new Map(overview.members.map(p=>[p.id,p]));
+      const headerStamp=thread?null:JSON.stringify([channel(id).title,entry.room.revision,session()?.role,
+        entry.room.members.map(id=>[id,roster.get(id)?.name,roster.get(id)?.role]),entry.room.people.map(p=>[p.id,p.name,p.role])]);
+      if(thread||headerStamp!==headerVersion){
+        headerVersion=headerStamp;
+        const total=1+entry.room.members.length+entry.room.people.length;
+        const header=title(count(total,"member")+" · Studio channel");
+        if(!thread){
+          const b=button("ph-people","People",()=>inspect(info("people")),"people");
+          b.setAttribute("aria-label",count(total,"channel member"));header.append(b);
+        }
+        el.firstChild.replaceWith(header);
       }
-      el.firstChild.replaceWith(header);
       if(older){
         items=page.items.concat(items);before=page.before;
       }else if(page.items.length&&items.some(m=>m.id===page.items[0].id)){
@@ -667,7 +675,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     function reset(){
       if(open?.panel===entry)closePreview();
-      ++serial;loading=snapshot=entry.room=null;items=[];before=null;people={};
+      ++serial;loading=snapshot=entry.room=null;headerVersion=undefined;items=[];before=null;people={};
       drawn.clear();feed.replaceChildren();note.replaceChildren();write.reset();
       el.firstChild.replaceWith(title());
     }

@@ -204,14 +204,21 @@ export function memberLookup(input,members){
   }
   input.addEventListener("focus",()=>{validate();show();});input.addEventListener("blur",close);
   input.addEventListener("input",()=>{validate();if(document.activeElement===input)show();});
+  function revealField(){
+    // Keyboard traversal can scroll the focused field away while bringing an
+    // option into view. Only an explicit keyboard close owns its return.
+    const placement=elementPlacement(input);
+    if(list.hidden&&document.activeElement===input&&!input.matches(":disabled")&&placement&&!placement.full)
+      input.scrollIntoView({block:"nearest",inline:"nearest"});
+  }
   input.addEventListener("keydown",e=>{
-    if(e.key==="Escape"&&!list.hidden){e.preventDefault();e.stopPropagation();close();}
+    if(e.key==="Escape"&&!list.hidden){e.preventDefault();e.stopPropagation();close();revealField();}
     else if(e.key==="ArrowDown"||e.key==="ArrowUp"){
       e.preventDefault();if(list.hidden)show();
       if(options.length)highlight(index<0?(e.key==="ArrowDown"?0:options.length-1):
         (index+(e.key==="ArrowDown"?1:-1)+options.length)%options.length);
     }else if(e.key==="Enter"&&!list.hidden&&index>=0){
-      e.preventDefault();options[index].click();
+      e.preventDefault();options[index].click();revealField();
     }
   });
   memberFields.set(input,()=>{validate();if(!list.hidden&&document.activeElement===input)show(true);});

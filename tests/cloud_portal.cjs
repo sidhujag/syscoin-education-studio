@@ -24710,3 +24710,26 @@ for(const width of [320,1180])test("Photo pending reader · boundary key after u
  assert.ok(await preview.evaluate(e=>e===document.activeElement));
  assert.equal(posts.filter(r=>r.op==="media"&&r.body.part===0).length,1);
 });
+
+for(const width of [320,568,1180])for(const scale of [1,2])for(const key of ["Enter","Escape"])test("Agent permissions · keyboard selection returns the exact focused field "+key+" at "+width+"x240 text="+scale,async t=>{
+ const {p,inspect,posts,reads,data}=await learningPage(t,width,"settings",data=>{
+  for(let i=0;i<8;i++){const id="lookup-"+i;data.roster.push({id,name:"Rivera "+i,role:"Researcher",rank:"staff",manager_id:"eng",simulated:false});data.service_members.push(id);}
+ });
+ await p.setViewportSize({width,height:240});await inspect("New permission");
+ if(scale===2)await p.locator(grantForm).evaluate(el=>{
+  const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+  nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ const actor=p.locator(grantForm+"[name=actor]");await actor.scrollIntoViewIfNeeded();await actor.focus();await actor.fill("rivera");
+ const picker=p.locator("#permissions [role=listbox]");await picker.waitFor();
+ const before=reads.length;assert.equal(await picker.getByRole("option").count(),8);
+ await actor.press("ArrowUp");const exact=picker.getByRole("option").last();
+ assert.equal(await exact.getAttribute("aria-selected"),"true");const id=await exact.getAttribute("data-member");
+ const placement=()=>actor.evaluate(async e=>({...(await import("/ui.js")).elementPlacement(e),focus:e===document.activeElement}));
+ const traversed=await placement();assert.ok(traversed.focus&&!traversed.full,JSON.stringify(traversed));
+ await actor.press(key);await picker.waitFor({state:"hidden"});
+ assert.equal(await actor.inputValue(),key==="Enter"?id:"rivera");assert.ok(data.service_members.includes(id));
+ const after=await placement();assert.ok(after.full&&after.focus,JSON.stringify({width,scale,traversed,after}));
+ assert.equal(await actor.getAttribute("aria-expanded"),"false");
+ assert.equal(reads.length,before);assert.deepEqual(posts,[]);
+});

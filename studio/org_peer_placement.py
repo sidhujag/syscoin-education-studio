@@ -251,7 +251,10 @@ def _preview(db, now, row, standing):
     evidence, notices = _signals(scope, offer, standing)
     grants = [list(r) for r in db.execute("""SELECT id,revision,status,expires_at,expires_at>?
         FROM org_grants ORDER BY id""", (now,))] if org_grants.installed(db) else []
-    basis = [row["batch"], scope.grant, ctl["version"], scope._changes, offer.packet, evidence, grants]
+    # Preserve the complete position history in an existing placement stamp.
+    # Current work and communication scopes need only the active lineage.
+    positions = dict(db.execute("SELECT actor,revision FROM org_peer_positions"))
+    basis = [row["batch"], scope.grant, ctl["version"], positions, offer.packet, evidence, grants]
     stamp = digest(basis + [notices] if standing else basis)
     result = dict(goal=scope.goal, grant=scope.grant, stamp=stamp, packet=offer.packet)
     if standing:

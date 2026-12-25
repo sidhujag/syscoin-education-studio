@@ -39,7 +39,7 @@ def register(db, applicant, tag):
         raise store.Conflict("Check the original operator binding.")
 
 
-def _placements(db, actors=None):
+def _placements(db, actors):
     """Current roster bindings and custody hints from the same arrival row.
 
     A hint can disqualify independence, never authorize it. Keep every state
@@ -48,18 +48,15 @@ def _placements(db, actors=None):
     """
     query = ("LEFT JOIN org_peer_operators o ON o.identity=a.identity"
              if installed(db, "org_peer_operators") else "LEFT JOIN (SELECT NULL operator) o ON 1")
-    # A narrow read needs only each supplied actor's latest application,
-    # including non-placed states. The normal board keeps its full cohort.
-    where, params = "a.member!=''", ()
-    if actors is not None:
-        where = """a.id IN (SELECT max(id) FROM org_arrivals
-            WHERE member IN (SELECT value FROM json_each(?)) GROUP BY member)"""
-        params = (store.compact(list(actors)),)
+    # A current roster or a narrower lineage needs only each member's latest
+    # application, including non-placed states, not the departed-seat archive.
     arrivals, operators = {}, {}
     for member, identity, ref, state, sponsor, tag in db.execute(
             f"""SELECT a.member,a.identity,a.reference,a.state,a.sponsor,o.operator
                 FROM org_arrivals a JOIN org_members m ON m.id=a.member AND m.active
-                {query} WHERE {where} ORDER BY a.id""", params):
+                {query} WHERE a.member!='' AND a.id IN (SELECT max(id) FROM org_arrivals
+                    WHERE member IN (SELECT value FROM json_each(?)) GROUP BY member)
+                ORDER BY a.id""", (store.compact(list(actors)),)):
         arrivals[member] = identity,ref,state
         operators[member] = "hosted" if sponsor else tag if tag and tag!="0"*64 else "unattributed"
     return arrivals, operators
@@ -109,22 +106,18 @@ class Scope:
         self._retired_roots = (set(map(tuple,db.execute("""SELECT a.member,s.previous_key
             FROM org_founder_successions s JOIN org_arrivals a ON a.id=s.previous
             WHERE s.state='placed'"""))) if not narrow and installed(db,"org_founder_successions") else set())
-        # Communication operations use only current roster seats, just as
-        # the narrow status path does. Keep the full revision map for board
-        # placement offers, which bind it in their independent plan stamp.
-        current_only = narrow or read_only
-        # Preserve the original full-board iteration order. For communication
-        # seek the existing active partial index and sort only the live roster.
-        members = ("org_members INDEXED BY org_active_role WHERE active=1 ORDER BY rowid"
-                   if current_only else "org_members WHERE active")
+        # Every current seat decision uses the active reporting roster, not
+        # departed members. Restore the original rowid order on older images
+        # where the active partial index has not been installed.
+        hint = (" INDEXED BY org_active_role" if not narrow and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='org_active_role'").fetchone() else "")
         self._members = ({r["id"]:r for r in _lineage} if narrow else
                          {r["id"]:r for r in db.execute(
-                             f"SELECT id,name,rank,role,parent_id,sector,created_at FROM {members}")})
-        self._arrivals, self._ops = _placements(db, self._members if current_only else None)
-        where, params = "", ()
-        if current_only:
-            where = " WHERE {} IN (SELECT value FROM json_each(?))"
-            params = (store.compact(list(self._members)),)
+                             "SELECT id,name,rank,role,parent_id,sector,created_at FROM org_members"+
+                             hint+" WHERE active=1 ORDER BY rowid")})
+        self._arrivals, self._ops = _placements(db, self._members)
+        where = " WHERE {} IN (SELECT value FROM json_each(?))"
+        params = (store.compact(list(self._members)),)
         self._changes = (dict(db.execute("SELECT actor,revision FROM org_peer_positions"+where.format("actor"), params))
                          if installed(db, "org_peer_positions") else {})
         self._readers = {r[0] for r in db.execute("SELECT member_id FROM org_reading"+where.format("member_id"), params)}

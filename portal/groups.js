@@ -212,6 +212,12 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     const signature=JSON.stringify(draft);
     if(signature!==pending?.signature)pending={signature,body:{...draft,version,request_id:crypto.randomUUID()}};
     saving=true;text("group-notice","Saving…");const here=epoch;
+    const status=$("group-notice"),owned=controls().includes(document.activeElement);
+    const focus=el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"nearest",behavior:"instant"});};
+    // Disabling the submitted form must not strand keyboard focus on the
+    // body. Only return focus if the reader stayed with this status.
+    if(owned){status.tabIndex=-1;focus(status);}
+    const restore=el=>{if(owned&&document.activeElement===status&&!el.disabled)focus(el);};
     controls().forEach(el=>el.disabled=true);
     try{
       const received=await api("group",pending.body);
@@ -228,10 +234,12 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
         pending=null;refresh();
         controls().forEach(el=>el.disabled=el!==$("group-close"));
         text("group-notice","The team changed or that name is taken. Close and reopen to check the latest roster.");
+        restore($("group-close"));
         return;
       }
       text("group-notice",error.status?error.message:"No confirmation. Retry to check the same request.");
       count();
+      restore($("group-save"));
     }
   };
   return {open,close};

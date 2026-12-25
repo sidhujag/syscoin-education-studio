@@ -3888,6 +3888,63 @@ test("A changed whole-team selection has to be opened and checked again",async t
   assert.equal(await p.locator("#group-people input:checked").count(),0);
 });
 
+for(const width of [320,1180])for(const failure of [503,409])test("Channel picker · keyboard recovery after "+failure+" at "+width,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});
+  user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const ready=Promise.withResolvers(),pending=Promise.withResolvers();
+  const group={id:4,title:"Design review",revision:1,members:["eng","dev-1"]};
+  handlers.conversation=thread=>({thread,group,items:[]});
+  handlers.group=()=>{ready.resolve();return pending.promise;};
+  await open("/#activity");await p.click("#new-group");await p.fill("#group-name",group.title);
+  await p.check('input[aria-label="Include Sam’s team"]');
+  const save=p.locator("#group-save"),status=p.locator("#group-notice");
+  await save.focus();await p.keyboard.press("Enter");await ready.promise;
+  await p.waitForSelector('#group-notice:has-text("Saving")');
+  assert.ok(await status.evaluate(el=>document.activeElement===el));
+  const visible=el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();
+    return r.top>=Math.max(0,d.top)-1&&r.bottom<=Math.min(innerHeight,d.bottom)+1;
+  };
+  assert.ok(await status.evaluate(visible));
+  await p.keyboard.press("Enter");assert.equal(posts.length,1);
+  pending.resolve({status:failure,error:failure===409?"Changed":"Temporarily unavailable"});
+  await p.waitForSelector(failure===409?'#group-notice:has-text("reopen")':'#group-notice:has-text("Temporarily unavailable")');
+  assert.equal(await p.inputValue("#group-name"),group.title);
+  assert.ok(await p.isChecked('input[aria-label="Include Sam’s team"]'));
+  const action=failure===409?p.locator("#group-close"):save;
+  assert.ok(await action.evaluate(el=>document.activeElement===el));
+  assert.ok(await action.evaluate(visible));
+  await p.clock.fastForward(6000);assert.equal(posts.length,1);
+  if(failure===409){
+    assert.ok(await save.isDisabled());
+    await p.keyboard.press("Enter");await p.waitForSelector("#group-picker",{state:"hidden"});
+    assert.equal(posts.length,1);
+  }else{
+    handlers.group=()=>({group_id:group.id});
+    await p.keyboard.press("Enter");await p.waitForSelector("#person:has-text('Design review')");
+    assert.equal(posts.length,2);assert.deepEqual(posts[0],posts[1]);
+  }
+});
+
+for(const width of [320,1180])test("Channel picker · delayed failure leaves newer focus alone at "+width,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});
+  user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const ready=Promise.withResolvers(),pending=Promise.withResolvers();
+  handlers.group=()=>{ready.resolve();return pending.promise;};
+  await open("/#activity");await p.click("#new-group");await p.fill("#group-name","Design review");
+  await p.check('input[aria-label="Include Sam’s team"]');
+  await p.focus("#group-save");await p.keyboard.press("Enter");await ready.promise;
+  await p.waitForSelector("#group-notice:focus");
+  // Tab deliberately leaves the status while the submission is pending.
+  await p.keyboard.press("Tab");
+  const focused=await p.evaluate(()=>{window.groupMovedFocus=document.activeElement;return document.activeElement.id;});
+  assert.notEqual(focused,"group-notice");
+  pending.resolve({status:503,error:"Temporarily unavailable"});
+  await p.waitForSelector('#group-notice:has-text("Temporarily unavailable")');
+  assert.ok(await p.evaluate(()=>document.activeElement===window.groupMovedFocus));
+  assert.equal(posts.length,1);
+});
+
 for(const width of [320,1180])test("Older projects and older chats page independently at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;

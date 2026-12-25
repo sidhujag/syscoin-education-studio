@@ -152,6 +152,56 @@ class CloudView(TestCase):
         self.assertFalse(roster()["working"])
         self.assertNotIn("live",roster(True))
 
+    def test_provider_block_hides_ordinary_leases_without_hiding_private_replies(self):
+        from studio import cloud_presence, org_capacity
+        def turn(db, actor, result, *, private=False):
+            epoch=org_store.settings(db)["epoch"]
+            key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
+                VALUES(?,?,?,?, 'fixture','working',?)""",(actor,epoch,NOW-1,NOW+60,result)).lastrowid
+            if private:
+                db.execute("INSERT INTO org_reasoning VALUES(?,'low','Private reply')",(key,))
+            else:
+                cloud_presence._mark(db,actor,"turn",key,"Thinking")
+            return key
+        def members(owner=False):
+            return {p["id"]:p for p in cloud_view.snapshot(self.swarm,NOW,owner=owner)["members"]}
+        with org_store.database(self.path,write=True) as db:
+            db.execute("UPDATE org_control SET enabled=1")
+            old=turn(db,"engineering","Org worker 1")
+        self.assertTrue(members()["engineering"]["working"])
+        self.assertEqual(members(True)["engineering"]["live"],[dict(label="Thinking")])
+        with org_store.database(self.path,write=True) as db:
+            org_capacity.block(db,0,NOW,"Provider needs attention.")
+            self.assertFalse(org_store.settings(db)["enabled"])
+            # Blocking a provider is not a new authorization epoch and must
+            # preserve the unresolved original turn for late billing.
+            self.assertEqual(tuple(db.execute("SELECT status,epoch,deadline FROM org_turns WHERE id=?",(old,)).fetchone()),
+                             ("working",0,NOW+60))
+            turn(db,"marketing","",private=True)
+        public,owner=members(),members(True)
+        self.assertFalse(public["engineering"]["working"])
+        self.assertFalse(owner["engineering"]["working"])
+        self.assertNotIn("live",owner["engineering"])
+        self.assertFalse(public["marketing"]["working"])
+        self.assertTrue(owner["marketing"]["working"])
+        self.assertEqual(owner["marketing"]["live"],[dict(label="Replying",threads=["dm:marketing"])])
+        # A legacy hosted restart advances the epoch; an old receipt must
+        # never renew public activity simply because the provider recovers.
+        with org_store.database(self.path,write=True) as db:
+            db.execute("UPDATE org_control SET enabled=1,epoch=epoch+1")
+        owner=members(True)
+        self.assertFalse(owner["engineering"]["working"])
+        self.assertFalse(owner["marketing"]["working"])
+        with org_store.database(self.path,write=True) as db:
+            org_store.interrupt(db,NOW,"engineering")
+            new=turn(db,"engineering","Org worker 1")
+        self.assertTrue(members()["engineering"]["working"])
+        self.assertEqual(members(True)["engineering"]["live"],[dict(label="Thinking")])
+        with org_store.database(self.path,write=True) as db:
+            db.execute("UPDATE org_turns SET deadline=? WHERE id=?",(NOW,new))
+        self.assertFalse(members()["engineering"]["working"])
+        self.assertNotIn("live",members(True)["engineering"])
+
     def test_rolling_total_counts_all_calls_without_identifying_voice_participants(self):
         with org_store.database(self.path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1,version=3,budget=96,reserve=24,goal=?,issue=?",

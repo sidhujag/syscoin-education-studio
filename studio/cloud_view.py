@@ -27,7 +27,7 @@ def _members(db, now):
             EXISTS (SELECT 1 FROM org_turns t
                 WHERE t.member_id=m.id AND t.status IN ('preparing','working')
                   AND t.status='working' AND t.deadline>?
-                  AND t.epoch=(SELECT epoch FROM org_control WHERE id=1)
+                  AND t.epoch=(SELECT epoch FROM org_control WHERE id=1 AND enabled)
                   AND (t.result='' OR t.result GLOB 'Org worker [1-8]')
                   AND NOT EXISTS (SELECT 1 FROM org_reasoning WHERE turn_id=t.id
                       AND reason IN ('Live spoken reply','Spoken public lookup','Engineering issue','Private reply'))

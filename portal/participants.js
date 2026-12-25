@@ -751,7 +751,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     choices.hidden=true;draft.rows=1;
     el.append(choices,note,box,node("small","ph-visibility","Visible to channel members"));
     box.append(mention,draft,counter,send);
-    let option=0,key;
+    let option=0,key,implicit;
     const agents=()=>panel.room.members.map(member).filter(Boolean);
     const mentions=mentionDraft(draft,()=>agents().map(a=>a.id),id=>member(id)?.name||"");
     function resize(){
@@ -768,7 +768,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       sync();
     }
-    function dismiss(){choices.hidden=true;choices.replaceChildren();option=0;}
+    function dismiss(){choices.hidden=true;choices.replaceChildren();option=0;implicit=null;}
     function reset(){
       dismiss();draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
     }
@@ -778,11 +778,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const match=draft.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{N}\p{M}'’._-]*(?: [\p{L}\p{M}'’.-]+)?)$/u);
       return {end,typed:match?.[1],query:normalize(match?.[1]||"")};
     }
+    // Typed suggestions own their original collapsed caret and token. The
+    // explicit mention button deliberately follows the current caret.
+    const ownsCaret=(origin,current=target())=>!origin||current&&origin.end===current.end&&origin.typed===current.typed;
+    const recheck=()=>{if(implicit&&!ownsCaret(implicit))dismiss();};
     const matches=(name,query)=>name.startsWith(query)||name.split(" ").some(s=>s.startsWith(query));
     function offer(explicit=false){
       dismiss();
       const offered=target();
       if(!offered||(!explicit&&offered.typed===undefined))return;
+      const origin=explicit?null:offered;
       for(const agent of agents()){
         const name=normalize(agent.name);
         if(!matches(name,offered.query))continue;
@@ -790,7 +795,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const pick=button("ph-pick","@"+agent.name+(duplicate?" · "+agent.id:""),()=>{
           // The caret can move without an input event while the picker is open.
           const current=target();
-          if(!current||!matches(name,current.query)||!agents().some(a=>a.id===agent.id&&a.name===agent.name))return dismiss();
+          if(!current||!ownsCaret(origin,current)||!matches(name,current.query)||!agents().some(a=>a.id===agent.id&&a.name===agent.name))return dismiss();
           const {end,typed}=current,rest=draft.value.slice(end);
           const start=typed===undefined?end:end-typed.length-1;
           const prefix=start===end&&end&&!/\s/.test(draft.value[end-1])?" ":"";
@@ -806,13 +811,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         choices.append(pick);
       }
       choices.hidden=!choices.childElementCount;
-      if(!choices.hidden)choices.firstChild.classList.add("ph-selected");
+      if(!choices.hidden){implicit=origin;choices.firstChild.classList.add("ph-selected");}
     }
+    draft.onclick=draft.onselect=recheck;
     draft.onbeforeinput=e=>mentions.before(e);
     draft.oninput=()=>{mentions.update();save();offer();};
     draft.onblur=e=>{if(!choices.contains(e.relatedTarget))dismiss();};
     draft.onkeydown=e=>{
       if(e.isComposing)return;
+      recheck();
+      if(implicit&&["ArrowLeft","ArrowRight","Home","End"].includes(e.key))dismiss();
       if(!choices.hidden){
         if(e.key==="Escape"){dismiss();return;}
         if(["ArrowUp","ArrowDown"].includes(e.key)){

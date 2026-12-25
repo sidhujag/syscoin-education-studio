@@ -10316,7 +10316,7 @@ for(const [width,height] of [[320,240],[390,260]])test("First run · compact Rev
   assert.equal(await p.textContent("#invitation-value"),sampleInvite);assert.equal(posts.length,1);
 });
 
-test("First run · deliberate wheel while Copy is pending preserves reader scroll at expiry",async t=>{
+for(const denied of [false,true])test("First run · deliberate wheel preserves reader scroll at expiry, Copy "+(denied?"denied":"pending"),async t=>{
   const f=await firstRun(t,{width:1180,connected:false}),{p,team,posts}=f;
   await p.setViewportSize({width:1180,height:340});
   await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
@@ -10324,17 +10324,18 @@ test("First run · deliberate wheel while Copy is pending preserves reader scrol
   f.submit=()=>({...Object.assign(team,{founder_revision:team.founder_revision+1,founder_manual_expires:expiry}),
     invitation:sampleInvite,expires:expiry});
   await p.keyboard.press("Enter");await setupTarget(p,"#invitation-reveal");
-  await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:()=>new Promise(resolve=>{window.settleInvitationCopy=resolve;})}}));
+  await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:()=>new Promise((resolve,reject)=>{window.settleInvitationCopy=ok=>ok?resolve():reject(Error("Denied"));})}}));
   await p.locator("#invitation-copy").press("Enter");await p.waitForFunction(()=>typeof window.settleInvitationCopy==="function");
   const before=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
   await p.mouse.move(20,50);await p.mouse.wheel(0,-500);
   await p.waitForFunction(old=>scrollY<old,before.scroll);
+  if(denied){await p.evaluate(()=>window.settleInvitationCopy(false));await p.getByText(/Copy unavailable/).waitFor();}
   const deliberate=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
   await p.clock.fastForward(expiry*1000-(await p.evaluate(()=>Date.now()))+200);
   await p.waitForSelector("#invitation",{state:"hidden"});assert.equal(await p.textContent("#invitation-value"),"");
   const after=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
   assert.equal(after.scroll,deliberate.scroll,"expiry must not override actual deliberate reader scrolling");
-  await p.evaluate(async()=>{window.settleInvitationCopy();await Promise.resolve();await Promise.resolve();});
+  if(!denied)await p.evaluate(async()=>{window.settleInvitationCopy(true);await Promise.resolve();await Promise.resolve();});
   assert.equal(await p.evaluate(()=>scrollY),deliberate.scroll);
   assert.ok(!(await p.isVisible("#assembly-heading:focus")));assert.doesNotMatch(await p.textContent("#assembly-message"),/Copied\./);
   assert.deepEqual(posts.map(r=>r.op),["assembly"]);

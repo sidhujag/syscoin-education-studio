@@ -162,7 +162,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   }
   function hideInvitation(){
     const activeElement=document.activeElement;
-    const focused=invitation.contains(activeElement)&&(activeElement!==invitation||!copyFocus||copyFocus.owns());
+    const focused=invitation.contains(activeElement)&&(activeElement!==invitation||copyFocus?.owns());
     copyFocus?.(false);copyFocus=null;
     clearTimeout(forget);secret=null;
     value.textContent="";value.hidden=invitation.hidden=true;

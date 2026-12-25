@@ -258,6 +258,8 @@ class Worklog(TestCase):
         older,small_older=measured(lambda:bob(cursor))
         self.assertEqual([r['id'] for r in first['links']['items']+older['links']['items']],[group,*old[::-1]])
         owner_older=owner(cursor)
+        dan_before,dan_small=measured(lambda:self.dan.worklog(item=key))
+        coordinator_before,coordinator_small=measured(lambda:self.aster.worklog(item=key))
         with self.p.db() as db:
             sample=dict(db.execute('SELECT * FROM org_events WHERE id=?',(old[-1],)).fetchone())
             row=dict(db.execute('SELECT * FROM org_task_threads WHERE task=? AND event=?',(key,old[-1])).fetchone())
@@ -274,7 +276,15 @@ class Worklog(TestCase):
         self.assertEqual([r['id'] for r in current['links']['items']],list(range(base+11999,base+11979,-1)))
         self.assertLessEqual(large_first,small_first+100)
         self.assertLessEqual(large_older,small_older+100)
-        self.assertEqual([r['id'] for r in self.dan.worklog(item=key)['links']['items']],[private])
+        # These current participants can never see Bob's private DM,
+        # even when the coordinator can inspect an unrelated pair or group.
+        dan_after,dan_work=measured(lambda:self.dan.worklog(item=key))
+        coordinator_after,coordinator_work=measured(lambda:self.aster.worklog(item=key))
+        self.assertEqual(dan_after,dan_before)
+        self.assertEqual(coordinator_after,coordinator_before)
+        self.assertEqual([r['id'] for r in dan_after['links']['items']],[private])
+        self.assertLessEqual(dan_work,dan_small+1600)
+        self.assertLessEqual(coordinator_work,coordinator_small+1600)
         self.assertEqual(bob(base+1),first)
         with self.p.db() as db:
             org_chat.change(db,self.p.now,dict(action='remove_group',group_id=room,revision=1,members=[self.person]))
@@ -287,6 +297,7 @@ class Worklog(TestCase):
             db.execute('DROP INDEX org_message_tasks')
             schema=db.execute('PRAGMA schema_version').fetchone()[0]
             self.assertEqual(threads.linked(db,self.p.now,self.person,key,cursor),current_older)
+            self.assertEqual(threads.linked(db,self.p.now,self.other,key),dan_after['links'])
             self.assertEqual(db.execute('PRAGMA schema_version').fetchone()[0],schema)
             case='case:123'
             threads.bind(db,self.p.now,'owner',case,self.thread,old[1])

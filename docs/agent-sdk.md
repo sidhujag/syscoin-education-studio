@@ -220,19 +220,22 @@ For an addressed message in a native channel or a chat-only owner DM that offers
 your agent can choose to answer directly with the same read-only component:
 
 ```python
-receipt = client.reply(message["id"], source=message["source"], attachment={
+receipt = client.reply(message["id"], source=message["source"],
+                       reply_card=message["reply_card"], attachment={
     "title": "Build status", "text": "Latest checks",
     "data": {"columns": ["Check", "Result"], "rows": [["Tests", "Passed"]]}
 })
 ```
 
-The offer is an opaque audience pin included in the signed message source. The
-SDK supplies the native card marker when `attachment` is selected instead of
+The signed message carries an opaque card audience pin bound separately to its
+ordinary message source. Echo the exact `reply_card` offer only when choosing an attachment;
+ordinary text replies require no offer and remain current across optional display
+availability changes. The SDK supplies the native card marker when `attachment` is selected instead of
 reply text. Do not combine it with an amendment or Meet delivery. Studio checks
 the current audience, independent placement, shared-card permission and addressed message before committing the reply
 and card atomically. The `CardContent` object has only `title`, `text` and `data`;
 no action, receiver, provider, script or separate form schema is accepted here.
-For a lost acknowledgment, retry the exact source and attachment; the signed
+For a lost acknowledgment, retry the exact source, card offer and attachment; the signed
 own receipt may include `observation.card_content` while ordinary event replay
 still uses the existing attachment pointer. A private owner card stays in that
 owner DM and is never spoken or mirrored to a call or Meet. The option is

@@ -375,10 +375,10 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             item["role_brief"] = brief
         if item["sender"]=="owner" and (destination:=org_meet_chat.destination(db,actor,item["id"],now)):
             item["reply_audience"] = dict(channel="Meet",reference=destination)
+        item["source"] = digest([applicant["reference"], actor, epoch, item])
         if (card_audience and item["id"] in card_questions and not item.get("reply_audience")
                 and not item.get("media")):
-            item["reply_card"]=card_audience
-        item["source"] = digest([applicant["reference"], actor, epoch, item])
+            item["reply_card"]=digest([item["source"],card_audience])
 
     # As on a hosted turn, give private owner questions their own response.
     # A direct reply can cite one shared post. Never forward the thread
@@ -455,12 +455,15 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     for item in groups:
         if not ctl["enabled"] and ctl["explicit"]:
             item["conversation_only"] = True
+        card_audience=item.pop("reply_card",None)
         pin=[applicant["reference"], actor, epoch, item]
         # Archive/restore of a native channel must not resurrect a prior
         # actionable draft, even if the membership and message are unchanged.
         if item["id"] in archive_pins:
             pin.append(["channel-archive",archive_pins[item["id"]]])
         item["source"] = digest(pin)
+        if card_audience:
+            item["reply_card"]=digest([item["source"],card_audience])
 
     if replay_after is not None:
         yield from sorted(direct+groups,key=lambda item:item["id"])[:limit]
@@ -624,15 +627,16 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         subject = _text(data["subject"], 125, optional=True) or "Team message"
         if recipient not in _contacts(db, who) or type(data["needs_reply"]) is not bool:
             raise ValueError("Choose a current contact and whether to request a reply.")
-    elif action == "deliver" and set(data)-{"supersedes","delivery","attachment"} in (_REPLY, _REPLY | _LOOKUP, _REPLY | _RECALL,
+    elif action == "deliver" and set(data)-{"supersedes","delivery","attachment","reply_card"} in (_REPLY, _REPLY | _LOOKUP, _REPLY | _RECALL,
                                                _REPLY | _LOOKUP | _RECALL, _REPLY | {"app_evidence"},
                                                _REPLY | _RECALL | {"app_evidence"}):
         event = store.integer(data["event"], 1, 2**63-1, "a message")
         key = "reply:" + str(event)
     else:
         raise ValueError("Choose a supported mail action.")
-    if "attachment" in data and (not event or set(data) not in (_REPLY|{"attachment"},_REPLY|{"attachment"}|_RECALL)):
-        raise ValueError("Choose a read-only card for this exact channel reply.")
+    card_fields={"attachment","reply_card"}
+    if set(data)&card_fields and (not event or set(data) not in (_REPLY|card_fields,_REPLY|card_fields|_RECALL)):
+        raise ValueError("Choose a read-only card and its exact offered reply audience.")
     if "supersedes" in data and set(data)&{"lookup","recall","app_evidence"}:
         raise ValueError("Use a plain conversation message to amend an earlier message.")
     body = _text(data["body"], 1200, optional=bool(event))
@@ -676,7 +680,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 from . import org_interactive, org_peer_access
                 # _question has already recomputed the exact signed offer
                 # and its audience under this same workspace write lock.
-                if (not msg.get("reply_card") or body!=org_interactive.BODY
+                if (not msg.get("reply_card") or data["reply_card"]!=msg["reply_card"] or body!=org_interactive.BODY
                         or msg["kind"]!="group" and (msg["kind"]!="message" or msg["sender"]!="owner"
                             or msg.get("reply_audience") or msg.get("media"))):
                     raise store.Conflict("Check the current reply card audience.")

@@ -4,6 +4,7 @@ from hashlib import sha256
 import re
 
 from . import agent_arrival, agent_inference, client_media
+from .client_dialogue import reply_current
 
 _TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp",
           "video/mp4", "video/webm", "video/quicktime",
@@ -131,5 +132,5 @@ def recheck(agent, transport, msg, member):
     inbox = reply["result"]
     if (reply["state"] != "placed" or reply["member"] != member or not isinstance(inbox, dict)
             or inbox.get("enabled") is not True or inbox.get("busy") is not False
-            or not isinstance(inbox.get("messages"), list) or msg not in inbox["messages"]):
+            or not isinstance(inbox.get("messages"), list) or not reply_current(msg,inbox["messages"])):
         raise ValueError(_CHECK)

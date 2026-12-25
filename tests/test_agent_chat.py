@@ -532,11 +532,13 @@ class Scenarios:
         self.assertIn("reply_card",msg)
         card={"title":"Status board","text":"A current report.",
               "data":{"build":{"columns":["Item","Status"],"rows":[["Test","Ready"]]}}}
-        payload=dict(event=event,body=agent_chat.INTERACTIVE_BODY,source=msg["source"],attachment=card)
+        payload=dict(event=event,body=agent_chat.INTERACTIVE_BODY,source=msg["source"],attachment=card,reply_card=msg["reply_card"])
         def send(data):
             return agent_arrival.call(self.bob,"deliver",data,self.team.exchange)["result"]
         for invalid in (dict(payload,attachment=dict(card,actions=[])),
-                        dict(payload,delivery={"channel":"Meet","reference":"other"})):
+                        dict(payload,delivery={"channel":"Meet","reference":"other"}),
+                        {k:v for k,v in payload.items() if k!="reply_card"},
+                        dict(payload,reply_card="0"*64)):
             with self.assertRaises(ValueError):
                 send(invalid)
         with self.team.db() as db:
@@ -548,16 +550,19 @@ class Scenarios:
         self.assertNotEqual(current["reply_card"],msg["reply_card"])
         self.assertNotEqual(current["source"],msg["source"])
         payload["source"]=current["source"]
+        with self.assertRaises(ValueError):
+            send(payload)  # New ordinary source cannot rebase an old card offer.
+        payload["reply_card"]=current["reply_card"]
         # External model-independent SDK uses the same addressed delivery.
         from typing import NotRequired,get_type_hints
         self.assertEqual(get_type_hints(sdk.Message,include_extras=True)["reply_card"],NotRequired[str])
         self.assertEqual(get_type_hints(sdk.Event,include_extras=True)["card_content"],NotRequired[sdk.CardContent])
         self.assertRaises(ValueError,self.bob.reply,event,source=current["source"])
-        self.assertRaises(ValueError,self.bob.reply,event,"Separate text",source=current["source"],attachment=card)
-        self.assertRaises(ValueError,self.bob.reply,event,source=current["source"],attachment=dict(card,actions=[]))
-        self.assertRaises(ValueError,self.bob.reply,event,source=msg["source"],attachment=card)
-        result=self.bob.reply(event,source=current["source"],attachment=card)["result"]
-        self.assertEqual(result,self.bob.reply(event,source=current["source"],attachment=card)["result"])
+        self.assertRaises(ValueError,self.bob.reply,event,"Separate text",source=current["source"],attachment=card,reply_card=current["reply_card"])
+        self.assertRaises(ValueError,self.bob.reply,event,source=current["source"],attachment=dict(card,actions=[]),reply_card=current["reply_card"])
+        self.assertRaises(ValueError,self.bob.reply,event,source=msg["source"],attachment=card,reply_card=msg["reply_card"])
+        result=self.bob.reply(event,source=current["source"],attachment=card,reply_card=current["reply_card"])["result"]
+        self.assertEqual(result,self.bob.reply(event,source=current["source"],attachment=card,reply_card=current["reply_card"])["result"])
         self.assertEqual(result,send(payload))
         self.assertEqual(result["observation"]["card_content"],card)
         reply=result["event"]
@@ -594,16 +599,19 @@ class Scenarios:
         card=dict(title="Private status",text="A current report.",data={"ready":True})
         self.team.share(False)
         with self.assertRaises(ValueError):
-            self.bob.reply(event,source=msg["source"],attachment=card)
+            self.bob.reply(event,source=msg["source"],attachment=card,reply_card=msg["reply_card"])
         paused,=self.bob.inbox()["result"]["messages"]
         self.assertNotIn("reply_card",paused)
         with self.assertRaises(ValueError):
-            self.bob.reply(event,source=paused["source"],attachment=card)
+            self.bob.reply(event,source=paused["source"],attachment=card,reply_card=msg["reply_card"])
         self.team.share(True)
         current,=self.bob.inbox()["result"]["messages"]
         self.assertNotEqual(msg["source"],current["source"])
-        result=self.bob.reply(event,source=current["source"],attachment=card)["result"]
-        self.assertEqual(result,self.bob.reply(event,source=current["source"],attachment=card)["result"])
+        self.assertRaises(ValueError,self.bob.reply,event,source=current["source"],attachment=card,
+                          reply_card=msg["reply_card"])
+        self.assertRaises(ValueError,self.bob.reply,event,source=current["source"],attachment=card)
+        result=self.bob.reply(event,source=current["source"],attachment=card,reply_card=current["reply_card"])["result"]
+        self.assertEqual(result,self.bob.reply(event,source=current["source"],attachment=card,reply_card=current["reply_card"])["result"])
         reply=result["event"]
         self.assertEqual(result["observation"]["card_content"],card)
         self.assertEqual(self.bob.chat.card(reply)["data"],card["data"])
@@ -611,7 +619,7 @@ class Scenarios:
         self.assertNotIn(reply,{r["id"] for r in self.ada.events(after=0)["events"]})
         own,=[r for r in self.bob.events(after=0)["events"] if r["id"]==reply]
         self.assertEqual(own,{k:v for k,v in result["observation"].items() if k!="card_content"})
-        payload=dict(event=event,source=current["source"],body=agent_chat.INTERACTIVE_BODY,attachment=card)
+        payload=dict(event=event,source=current["source"],body=agent_chat.INTERACTIVE_BODY,attachment=card,reply_card=current["reply_card"])
         checksum=digest(payload)
         for field in ("receipt","delivered"):
             expected=dict(event=reply,observation=result["observation"])
@@ -632,6 +640,21 @@ class Scenarios:
         with self.team.db() as db:
             page,_,_=cloud_briefing.owner_history(db,self.team.now,"dm:"+member,None,apps=hub)
             self.assertNotIn("app_card",page["items"][-1])
+
+    def test_owner_card_offer_is_bound_to_exact_original_question(self):
+        member=self.ids["Bob"]
+        with self.team.db() as db:
+            events=[store.event(db,self.team.now,"owner","message","Question",text,peer=member,notify=True)
+                    for text in ("Show check one.","Show check two.")]
+        messages={m["id"]:m for m in self.bob.inbox()["result"]["messages"]}
+        first,second=(messages[event] for event in events)
+        self.assertNotEqual(first["reply_card"],second["reply_card"])
+        card=dict(title="Status",text="Check two.",data={"ready":True})
+        self.assertRaises(ValueError,self.bob.reply,second["id"],source=second["source"],
+                          attachment=card,reply_card=first["reply_card"])
+        result=self.bob.reply(second["id"],source=second["source"],attachment=card,
+                              reply_card=second["reply_card"])["result"]
+        self.assertEqual(result["observation"]["card_content"],card)
 
     def test_interactive_utf8_field_and_response_byte_bounds(self):
         from studio.agent_store import encode

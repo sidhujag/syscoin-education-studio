@@ -6,7 +6,7 @@ import re
 from . import agent_arrival, agent_history, agent_inference as ai, agent_local, agent_store
 from .agent_decisions import Choices
 from .agent_store import digest, encode
-from .client_dialogue import _TASK, _THREAD, mail_text as _text, task_key
+from .client_dialogue import _TASK, _THREAD, mail_text as _text, task_key, reply_evidence, reply_current
 
 
 @dataclass(frozen=True)
@@ -20,7 +20,7 @@ class _Mail(Choices):
     history_parent: str = ""
     event: int = 0  # Already supplied exact signed message, not another recent observation.
     destination: str = ""  # Current explicit owner-selected external visit, if offered.
-    card: bool = False  # Only the signed current native channel reply offers this.
+    card: str = ""  # Exact current signed card offer, independent of ordinary source.
 
     def contract(self):
         if self.channel and self.methods:
@@ -134,7 +134,7 @@ class _Mail(Choices):
                 raise ValueError("Choose a smaller read-only card.")
             body=json.loads(text,object_pairs_hook=_unique)
             client_cards.read_only(body,"self",0)
-            return client_cards.BODY,dict(action="answer",attachment=body)
+            return client_cards.BODY,dict(action="answer",attachment=body,reply_card=self.card)
         if action == "answer":
             return _text(text,1200), dict(action="answer")
         if action == "answer_meet" and self.destination:
@@ -191,7 +191,7 @@ class _Mail(Choices):
 
 
 def _stamp(link, msg, epoch, choice, generation):
-    return digest([link["workspace"], link["reference"], link["member"], msg, epoch,
+    return digest([link["workspace"], link["reference"], link["member"], reply_evidence(msg), epoch,
                    choice["route"], choice["effort"], generation])
 
 
@@ -252,7 +252,7 @@ def price(db, actor, msg, seat, options, frame, *, resources, private_text, apps
     from . import agent_memory
     offer = _Mail(methods, {}, {}, 0, 0, "", channel=msg["kind"]=="group",
                   can_acknowledge=bool(msg.get("can_acknowledge")),local_memory=bool(agent_memory.settings(db)),event=msg["id"],
-                  destination=msg.get("reply_audience",{}).get("reference",""),card=bool(msg.get("reply_card")))
+                  destination=msg.get("reply_audience",{}).get("reference",""),card=msg.get("reply_card",""))
     prompt = encode(_question(msg))
     now = agent_local.now()
     bound = ai.message_bound(db, actor, now, prompt, offer, frame)
@@ -452,7 +452,7 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
                       can_acknowledge=bool(msg.get("can_acknowledge")),
                       message=msg["body"] if "apps" in methods else "",
                       local_memory=local_memory,history_parent=check if local_check else "",event=event,
-                      destination=msg.get("reply_audience",{}).get("reference",""),card=bool(msg.get("reply_card") and not check))
+                      destination=msg.get("reply_audience",{}).get("reference",""),card=msg.get("reply_card","") if not check else "")
         with agent_store.database(agent.path,detached=True) as db:
             receipt = ai.infer(db,agent.actor,encode(prompt),objective=options["objective"],
                                request_id=request,now=agent_local.now(),route=choice["route"],
@@ -520,9 +520,11 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
             return result("held",block=True)
         proposal={k:v for k,v in proposal.items() if k!="delivery"}
     attachment=proposal.get("attachment")
-    if attachment is not None:
+    card_offer=proposal.get("reply_card")
+    if attachment is not None or card_offer is not None:
         from . import client_cards
-        if (not msg.get("reply_card") or check or delivery is not None
+        if (attachment is None or not msg.get("reply_card") or card_offer!=msg["reply_card"]
+                or check or delivery is not None
                 or not channel and (msg["kind"]!="message" or msg["sender"]!="owner")
                 or proposal.get("action")!="answer" or receipt["text"]!=client_cards.BODY):
             return result("held",block=True)
@@ -530,7 +532,7 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
             client_cards.read_only(attachment,"self",0)
         except (ValueError,TypeError):
             return result("held",block=True)
-        proposal={k:v for k,v in proposal.items() if k!="attachment"}
+        proposal={k:v for k,v in proposal.items() if k not in ("attachment","reply_card")}
     silent = channel and msg.get("can_acknowledge") and proposal == {"action": "read"}
     body = "" if silent else receipt["text"]
     if lookup_local:=proposal.get("local_history"):
@@ -587,7 +589,7 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
             query["app_evidence"] = app_turn.evidence
         elif not direct and not channel:
             latest = agent_arrival.call(agent,"poll",{},transport)["result"]
-            if msg not in latest["messages"]:
+            if not reply_current(msg,latest["messages"]):
                 return result("held",block=True)
     except agent_arrival.Superseded:
         return result("busy")
@@ -597,7 +599,7 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
     if delivery is not None:
         data["delivery"] = delivery
     if attachment is not None:
-        data["attachment"]=attachment
+        data.update(attachment=attachment,reply_card=card_offer)
     from . import agent_mail_outbox
     try:
         with agent.store(write=True) as db:

@@ -299,15 +299,16 @@ class Client:
         return agent_messages.acknowledge_events(self,cursor)
 
     def reply(self, event: int, body: str | None = None, *, source: str | None = None, supersedes: int | None = None,
-              delivery: ReplyAudience | None = None, attachment: CardContent | None = None) -> Receipt[Delivery]:
-        """Reply privately by default. Choose an offered Meet audience or a read-only channel card explicitly."""
+              delivery: ReplyAudience | None = None, attachment: CardContent | None = None,
+              reply_card: str | None = None) -> Receipt[Delivery]:
+        """Reply privately by default. Echo the exact offered reply_card with a data-only attachment."""
         if body is None and attachment is not None:
             from .agent_chat import INTERACTIVE_BODY
             body = INTERACTIVE_BODY
         if body is None:
             raise ValueError("Provide reply text or an explicitly offered read-only card.")
         return agent_messages.deliver(self, event, body, self.transport, source=source, supersedes=supersedes,
-                                      delivery=delivery, attachment=attachment)
+                                      delivery=delivery, attachment=attachment, reply_card=reply_card)
 
     def acknowledge(self, event: int, *, source: str | None = None) -> Receipt[Delivery]:
         """Mark one eligible delivery read without sending a message."""

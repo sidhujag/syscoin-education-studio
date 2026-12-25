@@ -39,7 +39,7 @@ def _remember(db, reference, messages):
         ((reference, item["id"], item["source"]) for item in messages))
 
 
-def deliver(agent, event, body, transport, *, source=None, supersedes=None, delivery=None, attachment=None):
+def deliver(agent, event, body, transport, *, source=None, supersedes=None, delivery=None, attachment=None, reply_card=None):
     """Reply to one event or acknowledge an eligible delivery without posting."""
     with agent.store() as db:
         row = None
@@ -61,12 +61,13 @@ def deliver(agent, event, body, transport, *, source=None, supersedes=None, deli
         data["supersedes"]=supersedes
     if delivery is not None:
         data["delivery"]=delivery
-    if attachment is not None:
+    if attachment is not None or reply_card is not None:
         from . import client_cards
-        if body!=client_cards.BODY or supersedes is not None or delivery is not None:
-            raise ValueError("Choose a read-only card instead of a separate text or audience change.")
+        if (attachment is None or not agent_arrival._hex(reply_card,64) or body!=client_cards.BODY
+                or supersedes is not None or delivery is not None):
+            raise ValueError("Choose a read-only card and its exact offered reply audience.")
         client_cards.read_only(attachment,row["member"],0)
-        data["attachment"]=attachment
+        data.update(attachment=attachment,reply_card=reply_card)
     return agent_arrival.call(agent, "deliver", data, agent_arrival._bound(transport, row))
 
 

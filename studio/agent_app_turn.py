@@ -8,6 +8,7 @@ from contextlib import ExitStack, contextmanager
 from . import agent_app_tools as tools, agent_apps, agent_arrival, agent_inference as ai
 from . import agent_local, agent_memory as memory, agent_memory_mail as recall, agent_store
 from .agent_store import digest, encode
+from .client_dialogue import reply_current
 
 
 _PAGES = ("", "2", "3", "4")
@@ -56,7 +57,7 @@ class Turn:
     def _question(self):
         # A request can be superseded while metadata or model arguments were in flight.
         inbox = agent_arrival.call(self.agent, "poll", {}, self.transport)
-        if inbox["state"] != "placed" or self.msg not in inbox["result"]["messages"]:
+        if inbox["state"] != "placed" or not reply_current(self.msg,inbox["result"]["messages"]):
             raise ValueError("Review the current owner request.")
         recall.recheck(self.agent, self.transport, self.msg, self.initial)
 

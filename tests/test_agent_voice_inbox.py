@@ -184,6 +184,46 @@ class Inbox(TestCase):
         self.assertIn(LESSON, str(self.w.packet()))
         self.assertEqual(self.w.c.requests("deliver")[-1]["recall"], [event,self.original])
 
+    def test_optional_card_offer_does_not_revise_plain_reply_on_call_transition(self):
+        from studio import agent_messages,agent_chat
+        event=self.ask("Show the current checks.")
+        agent=self.w.f.a
+        old,=[m for m in agent_messages.poll(agent,self.p.exchange)["result"]["messages"] if m["id"]==event]
+        self.assertIn("reply_card",old)
+        self.open()
+        current,=[m for m in agent_messages.poll(agent,self.p.exchange)["result"]["messages"] if m["id"]==event]
+        self.assertNotIn("reply_card",current)
+        self.assertEqual(current["source"],old["source"])
+        card={"title":"Checks","text":"Ready.","data":{"ready":True}}
+        with self.assertRaises(ValueError):
+            agent_messages.deliver(agent,event,agent_chat.INTERACTIVE_BODY,self.p.exchange,
+                source=old["source"],attachment=card,reply_card=old["reply_card"])
+        reply=agent_messages.deliver(agent,event,"Ready.",self.p.exchange,source=old["source"])["result"]
+        self.assertEqual(reply["state"],"delivered")
+        self.assertEqual(self.v.chat()["items"][-1]["body"],"Ready.")
+
+    def test_paid_card_draft_keeps_original_offer_when_call_opens(self):
+        import json
+        from studio import agent_messages
+        event=self.ask("Show the current checks.")
+        initial,=[m for m in agent_messages.poll(self.w.f.a,self.p.exchange)["result"]["messages"] if m["id"]==event]
+        card={"title":"Checks","text":"Ready.","data":{"ready":True}}
+        def choose(*args,**kwargs):
+            self.assertIn("answer_card",kwargs["schema"]["properties"]["action"]["enum"])
+            self.open()
+            return mail.offer(json.dumps(card),action="answer_card")
+        self.model.side_effect=choose
+        state=self.w.c.wake(cold=True)
+        self.assertIn(state,("held","check slot"))
+        self.assertEqual(self.model.call_count,1)
+        with self.p.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=?",(event,)).fetchone())
+        with self.w.c.actor.store() as db:
+            raw,=db.execute("SELECT proposed FROM agent_model_runs WHERE state='completed'").fetchone()
+            self.assertEqual(json.loads(raw)["reply_card"],initial["reply_card"])
+        self.assertIn(self.w.c.wake(cold=True),("held","idle","check slot"))
+        self.assertEqual(self.model.call_count,1)
+
     def test_named_older_topic_can_be_looked_up_during_an_active_call(self):
         self.open()
         self.speak("The Juniper schedule uses a violet ticket.", "Juniper passed on the second try.")

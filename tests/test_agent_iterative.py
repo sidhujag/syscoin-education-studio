@@ -482,6 +482,115 @@ class IterativeHandoffs(TestCase):
         self.assertEqual(self.provider.call_args.args[0],A)
 
 
+    def selected_pure_goal(self):
+        tool,_=Loops.tools(self)
+        goal=self.goal(steps=3,args="abc")
+        def choose(route,prompt,**kw):
+            action=next(k for k,v in json.loads(prompt)["methods"].items() if v["name"]=="count")
+            return self.response(action)
+        self.provider.side_effect=choose
+        self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+        self.assertEqual(self.row(goal),(agent_iterative.READY,"iterate_tool",1,"",0))
+        return goal,tool
+
+    def pure_evidence(self,goal):
+        with self.a.store() as db:
+            return (
+                list(map(tuple,db.execute("SELECT * FROM checkpoints WHERE goal=? ORDER BY step",(goal,)))),
+                list(map(tuple,db.execute("SELECT ref,result FROM agent_tool_runs WHERE phase='run' ORDER BY rowid"))),
+                ai.receipt(db,self.a.actor,agent_decisions.agent_local.decision_key(self.a.identity,goal,0)),
+                list(map(tuple,db.execute("SELECT usage_ref,state FROM org_cost_usage ORDER BY rowid"))),
+            )
+
+    def test_iterative_missing_runner_preserves_original_step_and_allowance(self):
+        from studio import agent_wasm
+        goal,_=self.selected_pure_goal()
+        before=self.pure_evidence(goal)
+        with patch.object(agent_wasm,"engine_path",return_value=None),patch.object(
+                agent_wasm.subprocess,"run",side_effect=AssertionError("No installed runner.")):
+            held=self.cold().run(goal=goal,steps=1)
+            self.assertEqual((held["state"],held["reason"]),("held",agent_wasm.UNAVAILABLE))
+            self.assertEqual(self.cold().run(goal=goal,steps=1),held)
+        self.assertEqual(self.row(goal),("held","iterate_tool",1,"",0))
+        self.assertEqual(self.pure_evidence(goal),before)
+        self.provider.assert_called_once()
+        self.assertEqual(self.cold().run(decide=True)["state"],"idle")
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No route override.")):
+            self.assertEqual(self.cold().run(goal=goal,route=B)["state"],"held")
+        self.assertEqual(self.pure_evidence(goal),before)
+        with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as sandbox:
+            self.assertEqual(self.cold().run(goal=goal,steps=1)["state"],"ready")
+            sandbox.assert_called_once()
+        self.provider.assert_called_once()
+        def answer(route,prompt,**kw):
+            data=json.loads(prompt)
+            obs,=data["observations"]
+            self.assertEqual(obs["value"],3)
+            self.assertEqual(data["remaining_steps"],1)
+            return self.response("answer","3")
+        self.provider.side_effect=answer
+        final=self.cold().run(goal=goal)
+        self.assertEqual((final["state"],final["text"]),("completed","3"))
+        self.assertEqual(self.provider.call_count,2)
+        after=self.pure_evidence(goal)
+        self.assertEqual(after[2],before[2])
+        self.assertEqual(len(after[1]),1)
+        self.assertTrue(json.loads(after[1][0][1])["ok"])
+
+    def test_iterative_missing_runner_does_not_override_tool_rollback(self):
+        from studio import agent_wasm
+        goal,tool=self.selected_pure_goal()
+        with patch.object(agent_wasm,"engine_path",return_value=None):
+            self.assertEqual(self.cold().run(goal=goal,steps=1)["state"],"held")
+        before=self.pure_evidence(goal)
+        self.a.rollback_tool(tool["id"],tool["version"],reason="Retire the chosen method.")
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No withdrawn tool.")):
+            self.assertEqual(self.cold().run(goal=goal,steps=1)["state"],"held")
+        self.assertEqual(self.row(goal),("held","iterate_tool",1,"",0))
+        self.assertEqual(self.pure_evidence(goal),before)
+        self.provider.assert_called_once()
+
+    def test_iterative_attempted_guest_failure_still_commits_observation(self):
+        from studio import agent_wasm
+        goal,_=self.selected_pure_goal()
+        with patch.object(agent_wasm.subprocess,"run",side_effect=OSError("Synthetic attempted guest failure.")) as child:
+            self.assertEqual(self.cold().run(goal=goal,steps=1)["state"],"ready")
+            child.assert_called_once()
+        after=self.pure_evidence(goal)
+        self.assertEqual(self.row(goal),(agent_iterative.READY,"iterate",2,"",0))
+        _,run=after[1][0]
+        self.assertFalse(json.loads(run)["ok"])
+        def answer(route,prompt,**kw):
+            data=json.loads(prompt)
+            obs,=data["observations"]
+            self.assertFalse(obs["ok"])
+            self.assertEqual(obs["error"],agent_wasm.UNAVAILABLE)
+            self.assertFalse(data["methods"])
+            return self.response("clarify","The guest was not confirmed.")
+        self.provider.side_effect=answer
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No replay of an attempted guest.")):
+            self.assertEqual(self.cold().run(goal=goal)["state"],"help")
+        self.assertEqual(self.pure_evidence(goal)[1],after[1])
+        self.assertEqual(self.provider.call_count,2)
+
+    def test_iterative_committed_tool_receipt_reopens_without_runner(self):
+        from studio import agent_wasm
+        goal,_=self.selected_pure_goal()
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost tool checkpoint")):
+            with self.assertRaisesRegex(RuntimeError,"Lost tool checkpoint"):
+                self.cold().run(goal=goal,steps=1)
+        before=self.pure_evidence(goal)
+        self.assertEqual(len(before[1]),1)
+        self.assertTrue(json.loads(before[1][0][1])["ok"])
+        with patch.object(agent_wasm,"engine_path",return_value=None),patch.object(
+                agent_wasm,"run",side_effect=AssertionError("No duplicate guest.")):
+            self.assertEqual(self.cold().run(goal=goal,steps=1)["state"],"ready")
+        after=self.pure_evidence(goal)
+        self.assertEqual(after[1:],before[1:])
+        self.assertEqual(self.row(goal),(agent_iterative.READY,"iterate",2,"",0))
+        self.provider.assert_called_once()
+
+
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
 class PostgresIterativeHandoffs(IterativeHandoffs):
     postgres=True

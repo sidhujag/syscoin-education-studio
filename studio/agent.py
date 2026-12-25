@@ -46,7 +46,7 @@ class Agent:
         if action in ("deliver", "poll") and reply["state"] == "placed" and (
                 action == "deliver" or "checksum" in data):
             from . import agent_mail_outbox
-            agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"])
+            agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"],agent=self)
         if reply["state"]=="placed" and (action=="post" or action=="chat" and data.get("action") in ("post","receipt","preference","contacts")):
             from . import agent_messages
             if action=="post" or data.get("action") in ("post","receipt"):

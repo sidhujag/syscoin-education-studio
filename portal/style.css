@@ -658,6 +658,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #peers .buttons button{padding-inline:10px}
 #peers #peer-counts{color:var(--mint);font-size:14px;margin:10px 0;max-width:none}
 #peers .peer-text{white-space:pre-wrap;color:var(--fg);margin:10px 0}
+/* A shared method may alternate languages paragraph by paragraph.
+   Keep each reading step's native punctuation and numbering direction. */
+#peer-records .peer-text{unicode-bidi:plaintext}
 .learn summary{cursor:pointer;line-height:1.45}
 .learn>summary{font-size:17px;font-weight:550}
 .learn .buttons{flex-wrap:wrap;margin-top:12px}
@@ -826,9 +829,15 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-caption,.task-empty,.task-warning{margin:12px 0;font-size:13px}
 .task-warning{color:#ffd4a5}
 @media(any-pointer:coarse){.task-error-actions>button{min-height:44px;min-width:44px}}
-.task-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:16px 0;font-size:13px}
+.task-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:16px 0;font-size:13px;container:task-facts / inline-size}
 .task-facts dt{color:var(--muted)}
 .task-facts dd{margin:0}
+/* Task facts are also read in docked panes. Use their own text-relative
+   width so ordinary names need not break just to keep two columns. */
+@container task-facts (max-width:18em){
+  .task-facts>:is(dt,dd){grid-column:1/-1}
+  .task-facts>dd:not(:last-child){margin-bottom:4px}
+}
 .task-copy{white-space:pre-wrap;color:#dcebe3;margin:6px 0 12px;line-height:1.5}
 .task-source{border:1px solid var(--hair);border-radius:10px;background:#0e201b;margin:7px 0}
 .task-conversation{display:block;text-align:left;width:100%;border:0;padding:11px 12px;background:transparent}

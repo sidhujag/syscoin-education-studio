@@ -122,17 +122,26 @@ def _verified(manifest, digest):
     return manifest
 
 
-def _version(db, tool_id, version):
-    if (type(tool_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", tool_id)
-            or type(version) is not int or not 0 < version < 2**31 or not installed(db)):
-        raise ValueError("Choose a tool version.")
-    row = db.execute(_JOIN + "WHERE t.id=? AND v.version=?", (tool_id, version)).fetchone()
+def _version_key(tool_id, version):
+    return (type(tool_id) is str and bool(re.fullmatch(r"[0-9a-f]{32}", tool_id))
+            and type(version) is int and 0 < version < 2**31)
+
+
+def _checked_version(row):
     if not row:
         raise ValueError("Tool unavailable.")
+    if not _version_key(row["id"], row["version"]):
+        raise ValueError("Choose a tool version.")
     manifest = _verified(json.loads(row["manifest"]), row["digest"])
     if manifest["name"] != row["name"]:
         raise ValueError("Tool identity changed.")
     return row, manifest
+
+
+def _version(db, tool_id, version):
+    if not _version_key(tool_id, version) or not installed(db):
+        raise ValueError("Choose a tool version.")
+    return _checked_version(db.execute(_JOIN + "WHERE t.id=? AND v.version=?", (tool_id, version)).fetchone())
 
 
 def _request(actor, objective, request_id, phase, payload):
@@ -724,11 +733,14 @@ def discover(db, actor, query="", *, shared_only=False, now=None):
         return []
     terms = set(re.findall(r"[^\W_]+", query.casefold()[:4096]))
     matches = []
-    for item in db.execute(_JOIN + """WHERE v.version=t.shared OR
-                             (v.version=t.personal AND t.author=? AND NOT ?)
+    # Seek the active pointers by the version primary key, not every retained
+    # failed, withdrawn or superseded revision. The full row is read once.
+    for item in db.execute("""SELECT t.*,v.* FROM agent_tools t CROSS JOIN agent_tool_versions v
+                             WHERE v.tool=t.id AND v.version IN (
+                                 t.shared,CASE WHEN t.author=? AND NOT ? THEN t.personal END)
                              ORDER BY v.created DESC,v.version DESC,t.id""", (actor, shared_only)):
         try:
-            row, manifest = _version(db, item["id"], item["version"])
+            row, manifest = _checked_version(item)
             if not (scope := _available(db, actor, row, shared_only, now)):
                 continue
         except (ValueError, KeyError, TypeError):
@@ -749,7 +761,7 @@ def versions(db, actor, *, review=False, now=None):
     cards = []
     for row in db.execute(_JOIN + "WHERE " + selector + " ORDER BY v.created DESC,v.version DESC", (actor,)):
         try:
-            row, manifest = _version(db, row["id"], row["version"])
+            row, manifest = _checked_version(row)
             if not _supported(db, row, now):
                 continue
             if review:

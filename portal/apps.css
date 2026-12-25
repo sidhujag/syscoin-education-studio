@@ -370,6 +370,13 @@
 @container app (max-height:260px){
   .ap-panel .ap-bar:not(:empty){max-height:62px}
 }
+@container app (max-height:260px) and (max-width:459px){
+  /* A private provider review can wrap the actions, not the whole enlarged
+     primary control, into the compact scrollable footer. */
+  .ap-panel:has(>.ap-scroll>.ap-view)>.ap-bar .ap-btn{scroll-margin-block:4px}
+  .ap-panel:has(>.ap-scroll>.ap-view)>.ap-bar .ap-actions{display:flex;flex-wrap:wrap;gap:6px}
+  .ap-panel:has(>.ap-scroll>.ap-view)>.ap-bar .ap-actions .ap-btn{height:auto;flex:1 1 auto}
+}
 
 .ap-panel .ap-effect{display:block;color:var(--ap-accent);font-size:12px;font-weight:600;margin-bottom:2px}
 .ap-panel .ap-notices{

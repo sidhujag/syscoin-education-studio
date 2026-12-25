@@ -161,8 +161,15 @@ class Export(TestCase):
         with ZipFile(wheel) as archive:
             packaged = {name: archive.read(name) for name in archive.namelist() if name.startswith("studio/")}
             self.assertEqual(packaged, expected)
+            license_name, = [name for name in archive.namelist()
+                             if name.endswith(".dist-info/licenses/LICENSE")]
+            self.assertEqual(archive.read(license_name), (ROOT / "LICENSE").read_bytes())
+            metadata = archive.read(license_name.split("/licenses/")[0] + "/METADATA").decode()
+            self.assertIn("License-Expression: MIT\n", metadata)
+            self.assertIn("License-File: LICENSE\n", metadata)
         self.command(sys.executable, "-IB", "-m", "pip", "install", "--no-index", "--no-deps",
                      "--target", install, wheel)
+        self.assertEqual((install / license_name).read_bytes(), (ROOT / "LICENSE").read_bytes())
         self.sdk_only(install)
 
     def test_import_all_and_poll_in_isolation(self):

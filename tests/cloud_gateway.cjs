@@ -10,6 +10,8 @@ const stageHelper="scripts/stage_call_assets.py";
 const mediaCatalog="studio/call_assets.py";
 const noMedia={STUDIO_PRESENTATION_CLIPS:""};
 const assets=["app-sandbox.html","app-view.js","app.js","apps-shell.css","apps-shell.js","apps.css","apps.js","call-media.css","call-media.js","chat-nav.js","chat-size.js","chat.js","community.js","engineering.js","groups.js","hosting.js","inbox.js","index.html","knowledge.css","knowledge.js","learning.js","media.js","oversight.js","p01.png","participants.css","participants.js","peer-compute.js","peers.js","portrait-image.js","portraits.css","portraits.js","presence.js","public.js","research.js","resources.js","signin.html","signin.js","stage.css","stage.js","storyboard.js","style.css","syscoin.svg","team.png","thread-files.js","turn.js","ui.js","voice.js","work.js","worklog.js"];
+const publicAssets=["LICENSE.txt",...assets];
+const license=readFileSync(path.join(__dirname,"../LICENSE"));
 
 function headers(route){
   const values={};
@@ -31,9 +33,11 @@ test("The root Vercel build publishes only approved static assets and excludes p
   assert.equal(Object.hasOwn(config,"daemons"),false);
   assert.ok(config.buildCommand.length <= 256, "Vercel rejects build commands over 256 characters");
   assert.equal(config.buildCommand,"python3 -B scripts/build_portal.py");
+  assert.match(config.functions["api/studio.py"].includeFiles,/\{LICENSE,/);
   assert.match(config.functions["api/studio.py"].includeFiles,/studio\/memory_model\/\*\.onnx/);
   const cwd=mkdtempSync(path.join(tmpdir(),"studio-portal-build-"));
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  writeFileSync(path.join(cwd,"LICENSE"),license);
   mkdirSync(path.join(cwd,"portal"));
   mkdirSync(path.join(cwd,"studio"));
   writeFileSync(path.join(cwd,"studio/cloud_snapshot.py"),readFileSync(path.join(__dirname,"../studio/cloud_snapshot.py")));
@@ -52,7 +56,17 @@ test("The root Vercel build publishes only approved static assets and excludes p
   }
   execFileSync("/bin/sh",["-c",config.buildCommand],{cwd,env:{PATH:"/usr/bin:/bin",...noMedia}});
   const out=path.join(cwd,config.outputDirectory);
-  assert.deepEqual(readdirSync(out).sort(),assets);
+  assert.deepEqual(readdirSync(out).sort(),publicAssets);
+  assert.deepEqual(readFileSync(path.join(out,"LICENSE.txt")),license);
+  // A clean repeated build permits only its one exact copy of the original license.
+  execFileSync("/bin/sh",["-c",config.buildCommand],{cwd,env:{PATH:"/usr/bin:/bin",...noMedia}});
+  assert.deepEqual(readFileSync(path.join(out,"LICENSE.txt")),license);
+  rmSync(path.join(cwd,"LICENSE"));
+  symlinkSync(".env",path.join(cwd,"LICENSE"));
+  assert.throws(()=>execFileSync("/bin/sh",["-c",config.buildCommand],{cwd,env:{PATH:"/usr/bin:/bin",...noMedia},stdio:"pipe"}), /original repository license/);
+  assert.deepEqual(readFileSync(path.join(out,"LICENSE.txt")),license);
+  rmSync(path.join(cwd,"LICENSE"));
+  writeFileSync(path.join(cwd,"LICENSE"),license);
   writeFileSync(path.join(out,"unexpected"),"fixture");
   assert.throws(()=>execFileSync("/bin/sh",["-c",config.buildCommand],{cwd,env:{PATH:"/usr/bin:/bin",...noMedia},stdio:"pipe"}), /Command failed/);
 
@@ -76,6 +90,7 @@ test("The deployment filter preserves a pinned Git commit for private Studio fix
   }
   writeFileSync(path.join(root,"scripts/setup_org_models.py"),"def main(argv): pass");
   for(const file of assets)writeFileSync(path.join(root,"portal",file),file);
+  writeFileSync(path.join(root,"LICENSE"),license);
   git("add",".");
   git("-c","user.name=Fixture","-c","user.email=test@example.invalid","commit","-qm","fixture");
   const head=git("rev-parse","HEAD");
@@ -98,7 +113,8 @@ test("The deployment filter preserves a pinned Git commit for private Studio fix
     VERCEL_GIT_COMMIT_SHA:head}});
   build("production");
   assert.equal(readFileSync(path.join(root,"studio/deployment.pack")).subarray(0,44).toString(),head+"PACK");
-  assert.deepEqual(readdirSync(path.join(root,"public")).sort(),assets);
+  assert.deepEqual(readdirSync(path.join(root,"public")).sort(),publicAssets);
+  assert.deepEqual(readFileSync(path.join(root,"public/LICENSE.txt")),license);
   assert.match(build("preview").toString(), /Verified Studio Git snapshot/);
   assert.ok(!readdirSync(path.join(root,"studio")).includes("deployment.pack"));
   assert.match(config.functions["api/studio.py"].excludeFiles,/\.git\/\*\*/);
@@ -106,7 +122,7 @@ test("The deployment filter preserves a pinned Git commit for private Studio fix
 
 test("Only the isolated Apps relay permits embedding and only public portraits permit revalidation",()=>{
   for(const route of ["/","/api/studio","/other.png","/private/team.png","/motion/p01-speaking.webm",
-    "/motion/p16-articulation.webm","/clips/intro.webm",...assets.map(file=>"/"+file)]){
+    "/motion/p16-articulation.webm","/clips/intro.webm",...publicAssets.map(file=>"/"+file)]){
     const fields=headers(route);
     const art=route==="/p01.png"||route==="/team.png";
     assert.equal(fields["Cache-Control"],art?"private, no-cache":"private, no-store");
@@ -173,6 +189,7 @@ test("Public and Meet builds stage only selected silent clips, never retired cam
   write("studio/cloud_snapshot.py","def package(): pass");
   write("scripts/setup_org_models.py","def main(argv): pass");
   for(const file of assets)write("portal/"+file,readFileSync(path.join(__dirname,"../portal",file)));
+  write("LICENSE",license);
   const build=(script,options={})=>execFileSync("python3",["-B","scripts/build_"+script+".py"],
     {cwd,env:{PATH:process.env.PATH,...options},stdio:"pipe"});
   const options={STUDIO_PRESENTATION_CLIPS:"intro,review-steps"};
@@ -181,9 +198,9 @@ test("Public and Meet builds stage only selected silent clips, never retired cam
   for(const file of ["clips/intro.webm","clips/other.webm","motion/p01-articulation.webm"])
     write("portal/"+file,media(file));
   build("portal",noMedia);
-  assert.deepEqual(readdirSync(path.join(cwd,"public")).sort(),assets);
+  assert.deepEqual(readdirSync(path.join(cwd,"public")).sort(),publicAssets);
   for(const script of ["portal","meet_stage"])assert.throws(()=>build(script,options),/review-steps/);
-  assert.deepEqual(readdirSync(path.join(cwd,"public")).sort(),assets);
+  assert.deepEqual(readdirSync(path.join(cwd,"public")).sort(),publicAssets);
   assert.ok(!readdirSync(path.join(cwd,"ops/meet")).includes("stage-assets"));
   symlinkSync("intro.webm",path.join(cwd,"portal",last));
   assert.throws(()=>build("portal",options),/linked/);
@@ -214,7 +231,7 @@ test("A standard build includes exact static portraits and the original walkthro
   for(const dir of ["ops/meet","scripts","studio","portal/motion","portal/clips"])
     mkdirSync(path.join(cwd,dir),{recursive:true});
   const media=["clips/team-portraits.webm"];
-  for(const file of ["scripts/build_portal.py","scripts/build_meet_stage.py",stageHelper,mediaCatalog,
+  for(const file of ["LICENSE","scripts/build_portal.py","scripts/build_meet_stage.py",stageHelper,mediaCatalog,
                     ...assets.concat(media).map(name=>"portal/"+name)])
     writeFileSync(path.join(cwd,file),readFileSync(path.join(__dirname,"..",file)));
   writeFileSync(path.join(cwd,"studio/cloud_snapshot.py"),"def package(): pass");

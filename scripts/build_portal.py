@@ -17,17 +17,24 @@ ASSETS = {"index.html","app.js","chat.js","chat-nav.js","chat-size.js","knowledg
           "syscoin.svg","signin.html","signin.js","app-sandbox.html","app-view.js"}
 
 
+LICENSE_ASSET = "LICENSE.txt"
+
+
 def build():
     output = ROOT / "public"
     output.mkdir(exist_ok=True)
-    if output.is_symlink() or any(p.name not in ASSETS or p.is_symlink() or not p.is_file()
+    if output.is_symlink() or any(p.name not in ASSETS | {LICENSE_ASSET} or p.is_symlink() or not p.is_file()
                                   for p in output.iterdir()):
         raise SystemExit("Use a clean public output directory.")
+    license_source = ROOT / "LICENSE"
+    if license_source.is_symlink() or not license_source.is_file():
+        raise SystemExit("Expected the original repository license.")
     cloud_snapshot.package()
     if os.environ.get("STUDIO_REMOTE_WORKER") != "1":
         setup_org_models.main([])
     for name in sorted(ASSETS):
         shutil.copyfile(ROOT / "portal" / name, output / name)
+    shutil.copyfile(license_source, output / LICENSE_ASSET)
     stage_call_assets.stage(ROOT / "portal", output)
 
 

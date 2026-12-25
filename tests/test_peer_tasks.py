@@ -81,6 +81,84 @@ class Tasks(TestCase):
             db.executemany("INSERT INTO org_peer_task_events(id,target,"+",".join(event_columns)+") VALUES("+",".join("?" for _ in range(14))+")",
                            ((event_base+i+1,key,*row) for i,key in enumerate(ids)))
 
+    def test_new_signed_opportunity_does_not_project_existing_tasks(self):
+        grant=self.bob.sync()["grant"]
+        self.act(self.dan,"volunteer")
+        retained=self.dan.task_history(self.key,grant=self.dan.sync()["grant"])
+        database=store.database
+        item=dict(need(exclusive=True,budget_micros=123),title="Example current opportunity")
+        def publish(operation):
+            work=[]
+            @contextmanager
+            def counted(path,write=False):
+                with database(path,write=write) as db:
+                    db.set_progress_handler(lambda:work.append(1) or 0,100)
+                    try:
+                        yield db
+                    finally:
+                        db.set_progress_handler(None,0)
+            with patch.object(store,"database",counted), patch.object(
+                    org_peer_tasks,"_project",wraps=org_peer_tasks._project) as project:
+                result=self.bob.publish(item,grant=grant,operation=operation)
+            return result,len(work),project.call_count
+
+        first,baseline,small=publish("new-root-before")
+        self.archive_tasks()
+        current,work,large=publish("new-root-after")
+        self.assertEqual((first["state"],current["state"]),("open","open"))
+        self.assertGreater(current["id"],first["id"])
+        self.assertEqual((small,large),(0,0))
+        self.assertLessEqual(work,baseline+40,(baseline,work))
+        print(f"new signed root work: {baseline} -> {work}")
+        self.assertEqual(self.bob.publish(item,grant=grant,operation="new-root-after"),current)
+        self.assertEqual(self.bob.reconcile("new-root-after"),current)
+        row=records(self.bob.sync())[current["id"]]
+        self.assertEqual((row["title"],row["state"],row["task"]["state"]),
+                         (item["title"],"open","open"))
+        self.assertTrue(row["exclusive"])
+        self.assertEqual(row["budget_micros"],123)
+        self.assertEqual(self.dan.task_history(self.key,grant=self.dan.sync()["grant"]),retained)
+        with self.assertRaises(ValueError):
+            self.bob.publish(dict(item,title="Different root"),grant=grant,operation="new-root-after")
+        with self.assertRaises(ValueError):
+            self.bob.publish(dict(item,target=self.key),grant=grant,operation="bad-root")
+        for change in ({"budget_micros":-1},{"exclusive":1},{"audience":"unknown"}):
+            with self.assertRaises(ValueError):
+                self.bob.publish(dict(item,**change),grant=grant,operation=f"invalid-{next(iter(change))}")
+        def lost(packet):
+            self.p.exchange(packet)
+            raise TimeoutError("Committed publication without acknowledgement.")
+        with self.assertRaises(TimeoutError):
+            Client(Agent(self.bob.agent.path),lost).publish(item,grant=grant,operation="lost-root")
+        cold=Client(Agent(self.bob.agent.path),self.p.exchange)
+        recovered=cold.resume("lost-root")
+        self.assertEqual(recovered["state"],"open")
+        self.assertEqual(cold.publish(item,grant=grant,operation="lost-root"),recovered)
+        private=self.bob.publish(dict(item,audience="team"),grant=grant,operation="private-root")
+        self.assertIn(private["id"],records(self.bob.sync()))
+        self.assertNotIn(private["id"],records(self.dan.sync()))
+        with self.p.db() as db:
+            roots=[row[0] for row in db.execute("""SELECT id FROM org_peer_entries
+                WHERE kind='opportunity' AND json_extract(details,'$.title')=? ORDER BY id""",
+                (item["title"],))]
+            self.assertEqual(roots,[first["id"],current["id"],recovered["id"],private["id"]])
+            self.assertFalse(db.execute("""SELECT 1 FROM org_peer_task_events
+                WHERE target IN (SELECT value FROM json_each(?))""",(store.compact(roots),)).fetchone())
+        self.p.share(False)
+        self.assertEqual(self.bob.reconcile("new-root-after"),current)
+        self.p.share(True)
+        with self.assertRaises(ValueError):
+            self.bob.publish(item,grant=grant,operation="stale-root")
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_new_signed_opportunity_does_not_project_existing_tasks_postgres(self):
+        from studio import pg_workspace
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
+            self.p.path=self.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        self.test_new_signed_opportunity_does_not_project_existing_tasks()
+
     def test_exact_signed_task_history_ignores_unrelated_goal_archive(self):
         self.act(self.ada,"offer",self.dan)
         self.act(self.dan,"accept")

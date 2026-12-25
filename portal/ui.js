@@ -1,5 +1,10 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+// Task states describe commitments, not each member's current activity.
+const taskLabels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progress",volunteer:"Volunteered",submit:"Submitted",
+  approve:"Approved",changes:"Changes requested",decline:"Declined",interest:"Role request",transfer:"Offered handoff",
+  accept:"Accepted",question:"Needs clarification",answer:"Clarified",useful:"Useful",revise:"Revision requested",duplicate:"Duplicate"};
+export const taskLabel=state=>Object.hasOwn(taskLabels,state)?taskLabels[state]:state.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
 export const evidenceLabels = {contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
   local:"Operator independence unconfirmed",untested:"No reported checks"};
 export const evidenceLabel=({status,published})=>published&&status==="untested"?"Tests passed":evidenceLabels[status];

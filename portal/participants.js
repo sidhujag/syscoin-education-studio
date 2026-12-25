@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {mentionDraft} from "./chat.js";
-import {avatarHue,avatarInitials,node,rememberPosition,showProgress,pathIcon,button as baseButton,countLabel as count} from "./ui.js";
+import {avatarHue,avatarInitials,node,rememberPosition,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -12,11 +12,6 @@ const paths={
   people:"M15 20v-2a6 5 0 0 0-12 0v2M12.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M16 4a3 3 0 0 1 0 6m1 4q4 0 4 6"
 };
 const icon=name=>pathIcon(paths[name]);
-// Match the Work task vocabulary without treating a task state as each
-// participant's current activity. The projection has associated members,
-// not a per-member activity signal.
-const taskStates={offered:"Invited",changes:"Changes requested",question:"Needs clarification",revise:"Revision requested"};
-const taskState=state=>Object.hasOwn(taskStates,state)?taskStates[state]:state.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
 const noListedMembers="No listed members";
 function button(cls,label,click,glyph){
   const el=baseButton(label,click,cls);

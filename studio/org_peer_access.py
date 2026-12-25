@@ -115,8 +115,8 @@ class Scope:
         current_only = narrow or read_only
         # Preserve the original full-board iteration order. For communication
         # seek the existing active partial index and sort only the live roster.
-        members = ("org_members INDEXED BY org_active_role WHERE active=1 ORDER BY rowid"
-                   if current_only else "org_members WHERE active")
+        members = (f"{org_roster.active_source(db)} WHERE active=1 ORDER BY rowid"
+                   if current_only and not narrow else "org_members WHERE active")
         self._members = ({r["id"]:r for r in _lineage} if narrow else
                          {r["id"]:r for r in db.execute(
                              f"SELECT id,name,rank,role,parent_id,sector,created_at FROM {members}")})

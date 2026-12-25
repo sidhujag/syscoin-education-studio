@@ -64,6 +64,25 @@ class Scenarios:
             self.assertLessEqual(work,baseline+10)
         self.assertEqual({c["id"] for c in self.dan.chat.contacts()["items"]},set(initial))
 
+    def test_signed_contacts_and_replay_without_optional_active_index(self):
+        self.bob.post(self.ids["Dan"],"A current private DM.",operation="legacy-index-dm")
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.ada.chat.post(self.ada.chat.get(room),"A private group post.",operation="legacy-index-group")
+        clients=(self.ada,self.bob,self.cam,self.dan)
+        def snapshot():
+            return [(c.chat.contacts(),c.events(after=0)) for c in clients]
+        before=snapshot()
+        self.assertIn("A current private DM.",[e["text"] for e in before[3][1]["events"]])
+        self.assertNotIn("A current private DM.",[e["text"] for e in before[2][1]["events"]])
+        self.assertIn("A private group post.",[e["text"] for e in before[1][1]["events"]])
+        self.assertNotIn("A private group post.",[e["text"] for e in before[3][1]["events"]])
+        with self.team.db() as db:
+            db.execute("DROP INDEX org_active_role")
+        self.assertEqual(snapshot(),before)
+        with store.database(self.team.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+
     def test_resource_pages_keep_exact_original_and_current_supervision(self):
         from studio import org_peer_resources, org_peer_access
         from studio.agent_store import encode

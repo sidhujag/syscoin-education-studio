@@ -4,7 +4,7 @@ import re
 from functools import cached_property
 from itertools import islice
 
-from . import org_chat, org_discussions, org_founder, org_peer_access, org_people
+from . import org_chat, org_discussions, org_founder, org_peer_access, org_people, org_roster
 from . import org_portraits, org_shared_work, org_store as store, org_worklog
 
 
@@ -16,7 +16,7 @@ _TASK_PAGE = 40
 def _members(db):
     if org_founder.pending(db):
         return {}
-    return {row["id"]:dict(row) for row in db.execute("""SELECT id,name,role FROM org_members m INDEXED BY org_active_role
+    return {row["id"]:dict(row) for row in db.execute(f"""SELECT id,name,role FROM {org_roster.active_source(db,"m")}
         WHERE active=1 AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)
         ORDER BY m.rowid""")}
 

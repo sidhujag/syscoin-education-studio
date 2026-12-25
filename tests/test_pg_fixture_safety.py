@@ -68,11 +68,18 @@ class FixtureSafety(TestCase):
             service.write_text("[external]\nhost=192.0.2.2\nhostaddr=192.0.2.3\nport=6543\n"
                                "dbname=outside\nuser=outside\nsslmode=disable\n")
             with patch.dict(self.env, {"PGPORT": "5544", "PGUSER": "fixture", "PGSSLMODE": "verify-full"}):
-                with self.fixture.pg_pool():
-                    lazy = self.fixture.conninfo_to_dict(self.pool.call_args.args[0])
+                with self.fixture.pg_pool() as pool:
+                    pinned = self.pool.call_args.args[0]
+                    self.assertEqual(pool.fixture_dsn, pinned)
                     with patch.dict(self.env, {"PGHOSTADDR": "192.0.2.1", "PGHOST": "192.0.2.1",
                                                "PGPORT": "6543", "PGUSER": "outside", "PGDATABASE": "outside",
-                                               "PGSERVICE": "external", "PGSERVICEFILE": str(service)}, clear=False):
+                                               "PGSERVICE": "external", "PGSERVICEFILE": str(service),
+                                               "STUDIO_TEST_PG_URL": "host=192.0.2.1 dbname=outside"}, clear=False):
+                        # Reopening another pool or a fresh worker uses the
+                        # fixture's original pinned DSN, including after an
+                        # environment override. No socket is opened here.
+                        self.assertEqual(pool.fixture_dsn, pinned)
+                        lazy = self.fixture.conninfo_to_dict(pool.fixture_dsn)
                         defaults = {opt.keyword.decode(): opt.val.decode() for opt in self.fixture.pq.Conninfo.get_defaults()
                                     if opt.val is not None}
                         self.assertNotIn(defaults["hostaddr"], ("127.0.0.1", "::1"))

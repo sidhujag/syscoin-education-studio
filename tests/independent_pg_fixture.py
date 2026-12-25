@@ -57,7 +57,7 @@ class IndependentService(TestCase):
         return cloud_assembly.exchange(self.owner,packet)
 
     def cold(self,config=None):
-        pool=Pool(os.environ["STUDIO_TEST_PG_URL"],schema=self.schema)
+        pool=Pool(self.pool.fixture_dsn,schema=self.schema)
         self.addCleanup(pool.close)
         return cloud.Service(config or self.config,pool)
 

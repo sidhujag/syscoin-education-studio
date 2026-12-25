@@ -243,11 +243,7 @@ def _read(db, now, applicant, scope, data):
         from . import org_arrival_mail
         contacts=org_arrival_mail._contacts(db,store.member(db,actor))
         placed = org_coord_events.placements(db,contacts,scope)
-        items = [dict(c,seat=scope.seat(key).grant) for key,c in sorted(contacts.items()) if key in placed]
-        visible = {item["id"] for item in items} | {actor}
-        for item in items:
-            if item.get("manager") not in visible:
-                item.pop("manager",None)
+        items = org_arrival_mail._eligible_contacts(contacts,{key:scope.seat(key).grant for key in placed},actor)
         if "after" in data:
             from . import org_peer_resources
             return org_peer_resources.inventory_page(items,scope.grant,"contacts",data,"items")

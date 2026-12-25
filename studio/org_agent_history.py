@@ -7,16 +7,19 @@ from . import org_store as store, org_task_threads
 from .agent_store import digest, encode
 
 
-def _placement(db, now, actor, *, communication=False):
+def _placement_scope(db, now, actor, *, communication=False):
     if org_peer_access.installed(db, "org_arrivals"):
         row = db.execute("""SELECT placed FROM org_arrivals WHERE member=? AND sponsor=''
             AND state='placed' ORDER BY id DESC LIMIT 1""", (actor,)).fetchone()
         if row:
             # Scope checks the active seat, blind reading and effective sharing
             # switch, including legacy workspaces where this still follows Start.
-            org_peer_access.Scope(db, now, actor, read_only=communication)
-            return row["placed"]
+            return row["placed"], org_peer_access.Scope(db, now, actor, read_only=communication)
     raise store.Conflict("A current independent placement is required.")
+
+
+def _placement(db, now, actor, *, communication=False):
+    return _placement_scope(db,now,actor,communication=communication)[0]
 
 
 def _resolve(selector, labels):
@@ -420,7 +423,8 @@ def events(db, now, applicant, data):
         after = agent_messages.event_cursor(data["cursor"], workspace, applicant["reference"], actor)["through"]
     else:
         after = store.integer(data["after"], 0, 2**63-1, "event position")
-    params = dict(placed=_placement(db, now, actor, communication=True), now=now, search=False,
+    placed, scope = _placement_scope(db,now,actor,communication=True)
+    params = dict(placed=placed, now=now, search=False,
                   actor=actor, direct="dm:"+actor, thread="", direction="both",
                   author="", before=2**63-1, exclude=0, after=after, wire=True)
     # Current inbox delivery can include an addressed private message whose
@@ -430,7 +434,7 @@ def events(db, now, applicant, data):
     who, names = store.member(db,actor), _names(db)
     visible = {item["id"]:item for item in islice(_items(db,now,params,names,()),limit+1)}
     for mail in org_arrival_mail._incoming(db,now,who,applicant,org_shared_work.access(db),
-                                         replay_after=after,replay_limit=limit+1):
+                                         replay_after=after,replay_limit=limit+1,scope=scope):
         if mail["id"] in visible:
             continue
         key,sender,kind = mail["id"],mail["sender"],mail["kind"]
@@ -441,7 +445,7 @@ def events(db, now, applicant, data):
                             name=names.get(sender,sender),title=mail["subject"],text=mail["body"])
     org_chat_sources.annotate(db,now,actor,list(visible.values()))
     from . import org_coord_events
-    visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit+1))
+    visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit+1,scope=scope))
     from . import org_interactive
     if org_shared_work.access(db)["enabled"]:
         org_interactive.pointers(db,now,actor,visible.values())

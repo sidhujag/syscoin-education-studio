@@ -72,7 +72,7 @@ def run(alias, port):
     with pg_pool() as pool, TemporaryDirectory() as directory:
         with pool.connection() as db:
             schema = db.execute("SELECT current_schema()").fetchone()[0]
-        env = dict(AGENT_DATABASE_URL=make_conninfo(os.environ["STUDIO_TEST_PG_URL"],
+        env = dict(AGENT_DATABASE_URL=make_conninfo(pool.fixture_dsn,
                                                    options="-csearch_path="+schema),
                    AGENT_KEY=base64.b64encode(key).decode(),
                    PYTHONPATH=os.pathsep.join(str(Path(p).resolve()) for p in sys.path if p))

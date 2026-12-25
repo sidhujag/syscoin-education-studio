@@ -87,7 +87,7 @@ class Pairing(TestCase):
     def test_remote_client_and_separate_worker(self):
         from studio import cloud, pg_encoder, pg_store
         self.assertIsInstance(self.api.swarm.org_index.encoder, pg_encoder.Client)
-        other = pg_store.Pool(os.environ["STUDIO_TEST_PG_URL"], schema=self.schema)
+        other = pg_store.Pool(self.pool.fixture_dsn, schema=self.schema)
         self.addCleanup(other.close)
         del os.environ["CLOUD_OWNER_EMAIL"], os.environ["CLOUD_GOOGLE_CLIENT_ID"]
         with patch.object(cloud, "Pool", return_value=other):
@@ -117,7 +117,7 @@ class Pairing(TestCase):
         original = founder.status()
         namespace = self.api.swarm.db_path.record_namespace
 
-        api_pool = pg_store.Pool(os.environ["STUDIO_TEST_PG_URL"], schema=self.schema)
+        api_pool = pg_store.Pool(self.pool.fixture_dsn, schema=self.schema)
         self.addCleanup(api_pool.close)
         api_env = dict(CLOUD_API_MODEL="old-hosted-api", CLOUD_INFERENCE_ROUTES="unused-api-routes")
         with patch.dict(os.environ, api_env):
@@ -129,7 +129,7 @@ class Pairing(TestCase):
             with patch.dict(os.environ, api_env):
                 return self.relay(headers)
         self.target = api_relay
-        other = pg_store.Pool(os.environ["STUDIO_TEST_PG_URL"], schema=self.schema)
+        other = pg_store.Pool(self.pool.fixture_dsn, schema=self.schema)
         self.addCleanup(other.close)
         with patch.dict(os.environ, CLOUD_API_MODEL="old-hosted-worker", CLOUD_INFERENCE_ROUTES="unused-worker-routes"):
             # Retired settings are unrelated on the two processes. No obsolete

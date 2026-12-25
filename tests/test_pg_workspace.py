@@ -55,7 +55,7 @@ class PostgresWorkspaceTest(TestCase):
             from studio.pg_store import Pool
             with pool.connection() as db:
                 schema = db.execute("SELECT current_schema()").fetchone()[0]
-            pool = Pool(os.environ["STUDIO_TEST_PG_URL"], schema=schema)
+            pool = Pool(pool.fixture_dsn, schema=schema)
             self.addCleanup(pool.close)
         return pg_workspace.Workspace(pool, SOURCES)
 

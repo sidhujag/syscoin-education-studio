@@ -5,7 +5,7 @@ decision, a task result or a request for the workspace to pay for inference.
 """
 
 from . import org_roster
-from . import org_brain, org_chat, org_chat_sources, org_delivery, org_replies, org_review_links
+from . import org_chat, org_chat_sources, org_delivery, org_replies, org_review_links
 from . import org_store as store
 from .agent_store import digest, identifier
 from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor, mail_text as _text
@@ -52,44 +52,70 @@ def _leave(db, now, applicant):
     return {"state": "left"}
 
 
-def _contacts(db, who):
-    contacts = org_brain._contacts(db, who)
-    # Current placement already permits ordinary team work messages. Peers
-    # reporting to the same manager in the same team can coordinate directly,
-    # without making that manager a relay. A new group still needs the exact
-    # recipient's acceptance; no private history or resource grant is shared.
+def _contact_roster(db):
+    """Same current signed directory facts, without private workload data."""
     from . import org_founder
-    if who["parent_id"] and org_founder.independent(db):
-        for row in db.execute("""SELECT m.id,m.name,m.role FROM org_members m
-            WHERE m.active AND m.id!=? AND m.parent_id=? AND m.sector=?
-              AND EXISTS(SELECT 1 FROM org_arrivals a JOIN org_assembly b
-                  ON b.batch=a.batch AND b.state='active'
-                  WHERE a.member=m.id AND a.state='placed' AND a.sponsor='')""",
-            (who["id"],who["parent_id"],who["sector"])):
-            contacts.setdefault(row["id"],dict(row))
-    head = org_roster.coordinator(db)
-    if who["id"] != head:
-        contacts.setdefault(head, store.member(db, head))
-    readers = {r[0] for r in db.execute("SELECT member_id FROM org_reading")}
-    contacts = {key: row for key, row in contacts.items() if key not in readers}
-    # Hierarchy is current roster context, not another invitation or task
-    # grant. Only return a manager's ID if that member is already visible.
-    result = {}
-    roster = {row["id"]: row for row in db.execute("""SELECT id,name,role,rank,sector,parent_id FROM org_members
-        WHERE active AND id IN (SELECT value FROM json_each(?))""", (store.compact(list(contacts)),))}
-    for key in contacts:
-        row = roster.get(key)
-        if not row:
-            continue
-        parent = row["parent_id"]
-        relation = ("manager" if key==who["parent_id"] else "direct report" if parent==who["id"]
-                    else "coordinator" if key==head else contacts[key].get("relation", "team peer"))
-        item = dict((k,row[k]) for k in ("id","name","role","rank","sector"))
-        item["relation"] = relation
-        if parent and (parent==who["id"] or parent in contacts):
-            item["manager"] = parent
-        result[key] = item
+    roster={r["id"]:dict(r) for r in db.execute("""SELECT m.id,m.name,m.role,m.rank,m.sector,m.parent_id,
+        EXISTS(SELECT 1 FROM org_minds b WHERE b.id=m.id) AS mind
+        FROM org_members m WHERE m.active ORDER BY m.rowid""")}
+    readers={r[0] for r in db.execute("SELECT member_id FROM org_reading")}
+    siblings=set()
+    if org_founder.independent(db):
+        siblings={r[0] for r in db.execute("""SELECT DISTINCT a.member FROM org_arrivals a
+            JOIN org_assembly b ON b.batch=a.batch AND b.state='active'
+            WHERE a.state='placed' AND a.sponsor=''""")}
+    return roster,readers,siblings,org_roster.coordinator(db)
+
+
+def _contact_view(snapshot, actor):
+    """Project the generic reporting, peer and lead relationship rules once."""
+    roster,readers,siblings,head=snapshot
+    who=roster.get(actor)
+    if not who:
+        return {}
+    contacts={}
+    parent=who["parent_id"]
+    if parent in roster:
+        contacts[parent]="manager"
+    if who["rank"]!="staff":
+        for key,row in roster.items():
+            if row["parent_id"]==head and row["sector"]!="studio" and key not in (actor,parent):
+                contacts[key]="sector lead"
+        for key,row in roster.items():
+            if row["parent_id"]==actor and row["mind"]:
+                contacts[key]="direct report"
+    if parent:
+        for key,row in roster.items():
+            if key!=actor and key in siblings and row["parent_id"]==parent and row["sector"]==who["sector"]:
+                contacts.setdefault(key,"team peer")
+    if actor!=head:
+        contacts.setdefault(head,"coordinator")
+    contacts={key:relation for key,relation in contacts.items() if key in roster and key not in readers}
+    result={}
+    for key,relation in contacts.items():
+        row=roster[key]
+        parent=row["parent_id"]
+        item={k:row[k] for k in ("id","name","role","rank","sector")}
+        item["relation"]=("manager" if key==who["parent_id"] else "direct report" if parent==actor
+                          else "coordinator" if key==head else relation)
+        if parent and (parent==actor or parent in contacts):
+            item["manager"]=parent
+        result[key]=item
     return result
+
+
+def _contacts(db, who):
+    return _contact_view(_contact_roster(db),who["id"])
+
+
+def _eligible_contacts(contacts, grants, actor):
+    """Describe only exact current eligible contacts with their seat pins."""
+    items=[dict(c,seat=grants[key]) for key,c in sorted(contacts.items()) if key in grants]
+    visible={item["id"] for item in items}|{actor}
+    for item in items:
+        if item.get("manager") not in visible:
+            item.pop("manager",None)
+    return items
 
 
 def _current(db, now, event, *related):
@@ -271,13 +297,15 @@ def _quote(db, now, applicant, group, event, participants):
 
 
 def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None, candidates=None,
-              replay_after=None, replay_limit=0):
+              replay_after=None, replay_limit=0, scope=None):
     actor = who["id"]
+    if scope is not None and (replay_after is None or scope.owner or scope.db is not db or scope.actor!=actor or scope.now!=now):
+        raise ValueError("Check the current replay scope.")
     # Explicit sharing follows the current seat, including changes to managers.
     # Preserve existing Start-bound receipts for teams using implicit sharing.
     from . import org_peer_access
     if ctl["explicit"]:
-        scope=org_peer_access.Scope(db,now,actor,read_only=replay_after is not None or not ctl["enabled"])
+        scope=scope or org_peer_access.Scope(db,now,actor,read_only=replay_after is not None or not ctl["enabled"])
         epoch=scope.seat(actor).grant
     else:
         epoch=ctl["epoch"]

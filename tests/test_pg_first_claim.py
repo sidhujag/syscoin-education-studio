@@ -58,7 +58,7 @@ class FirstClaim(TestCase):
                                 "", deployment="first-claim")
 
     def cold_pool(self):
-        pool = Pool(os.environ["STUDIO_TEST_PG_URL"], schema=self.schema)
+        pool = Pool(self.pool.fixture_dsn, schema=self.schema)
         self.addCleanup(pool.close)
         return pool
 

@@ -1029,6 +1029,34 @@ class Scenarios:
                                              facts={"state":"private-data"},expires=0))
         self.assertEqual(agent_observation_turn._body(unknown),dict(id=event["id"],withheld=True))
 
+    def test_replay_reuses_exact_current_scope_within_each_read(self):
+        from studio import org_agent_history, org_peer_access
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        with self.team.db() as db:
+            dm=store.event(db,self.team.now,"owner","message","Question","Check today?",peer=self.ids["Bob"],notify=True)
+        group=self.ada.chat.post(self.ada.chat.get(room),"Shared result.",operation="scope-replay")["event_id"]
+        def compare():
+            with self.team.db() as db:
+                actor=self.ids["Bob"]
+                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(actor,)).fetchone()
+                with patch.object(org_peer_access,"Scope",wraps=org_peer_access.Scope) as scopes:
+                    current=org_agent_history.events(db,self.team.now,applicant,dict(after=0,limit=20))
+                self.assertEqual(sum(c.kwargs.get("read_only") is True and c.args[2]==actor
+                                     for c in scopes.call_args_list),1)
+            self.assertEqual(current,self.bob.events(after=0))
+            return current["events"]
+        for enabled in (True,False,True):
+            self.team.share(enabled)
+            items=compare()
+            self.assertIn(dm,[r["id"] for r in items])
+            self.assertIn(group,[r["id"] for r in items])
+            self.assertTrue(any(r.get("coordination",{}).get("type")=="channel.membership" for r in items))
+        self.bob.chat.leave(self.bob.chat.get(room),operation="leave-scope-replay")
+        items=compare()
+        self.assertIn(dm,[r["id"] for r in items])
+        self.assertNotIn(group,[r["id"] for r in items])
+
     def test_mixed_signed_events_lost_reply_and_exact_typed_local_copy(self):
         from studio import agent_messages
         room=self.create()

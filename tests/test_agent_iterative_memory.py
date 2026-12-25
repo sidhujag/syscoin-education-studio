@@ -449,7 +449,7 @@ class EncryptedMemory(TestCase):
         key=os.urandom(32)
         a=Agent.create(Postgres(pool,"memory-loop",key),"Builder")
         def reopen():
-            fresh=Pool(os.environ["STUDIO_TEST_PG_URL"],schema=schema)
+            fresh=Pool(pool.fixture_dsn,schema=schema)
             self.addCleanup(fresh.close)
             return Agent(Postgres(fresh,"memory-loop",key))
         with a.store(write=True) as db:

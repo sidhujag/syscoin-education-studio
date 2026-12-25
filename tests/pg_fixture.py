@@ -55,6 +55,9 @@ def pg_pool():
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
         try:
             pool = Pool(pool_dsn, schema=name)
+            # Fresh test processes and sibling pools must inherit the exact
+            # endpoint that created this schema, not the raw environment DSN.
+            pool.fixture_dsn = pool_dsn
             try:
                 yield pool
             finally:

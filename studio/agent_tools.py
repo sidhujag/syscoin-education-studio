@@ -771,13 +771,19 @@ def discover(db, actor, query="", *, shared_only=False, now=None):
     if not installed(db):
         return []
     terms = set(re.findall(r"[^\W_]+", text_rules.canonical_casefold(query)[:4096]))
-    matches = []
     # Seek the active pointers by the version primary key, not every retained
     # failed, withdrawn or superseded revision. The full row is read once.
-    for item in db.execute("""SELECT t.*,v.* FROM agent_tools t CROSS JOIN agent_tool_versions v
-                             WHERE v.tool=t.id AND v.version IN (
-                                 t.shared,CASE WHEN t.author=? AND NOT ? THEN t.personal END)
-                             ORDER BY v.created DESC,v.version DESC,t.id""", (actor, shared_only)):
+    rows = db.execute("""SELECT t.*,v.* FROM agent_tools t CROSS JOIN agent_tool_versions v
+                         WHERE v.tool=t.id AND v.version IN (
+                             t.shared,CASE WHEN t.author=? AND NOT ? THEN t.personal END)
+                         ORDER BY v.created DESC,v.version DESC,t.id""", (actor, shared_only))
+    return _discover_rows(db, actor, rows, terms, shared_only, now)
+
+
+def _discover_rows(db, actor, rows, terms, shared_only, now):
+    """Apply the same version, availability and card checks to selected rows."""
+    matches = []
+    for item in rows:
         try:
             row, manifest = _checked_version(item)
             if not (scope := _available(db, actor, row, shared_only, now)):

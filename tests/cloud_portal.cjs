@@ -12731,6 +12731,59 @@ test("Calendar tag · reject stale confirmations and preserve verified addresses
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["stationary","raw","wheel","wheel return","newer","refocus","clipped","denied","resize","changed","removed","closed"])test("Pass52 Calendar copy pending keyboard reader "+width+" "+mode,async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{width});user.voice=true;handlers.snapshot().members[1].independent=true;
+ const first="[Studio:Synthetic-1679f0929e36d47df34c]";let tag=first;
+ handlers.messages=member=>({member,items:[],voice:false,voice_transport:"worker_relay",calendar_tag:tag});
+ await p.addInitScript(()=>{window.copies=[];Object.defineProperty(navigator,"clipboard",{value:{writeText:async v=>{copies.push(v);return new Promise((resolve,reject)=>{window.finishCopy=resolve;window.failCopy=reject;});}}});});
+ await p.setViewportSize({width,height:340});await open();await p.click("#branches button");await p.click("#profile-toggle");await p.waitForSelector("#copy-calendar-tag");await pauseAfterSetup(p);
+ const button=p.locator("#copy-calendar-tag"),pane=p.locator("#person-more"),status=p.locator("#calendar-copy-status");
+ await button.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ const measure=()=>pane.evaluate(e=>{const r=e.getBoundingClientRect(),b=document.querySelector("#copy-calendar-tag").getBoundingClientRect(),note=document.querySelector("#calendar-copy-status").getBoundingClientRect();return {focus:document.activeElement.id||document.activeElement.tagName,y:e.scrollTop,max:e.scrollHeight-e.clientHeight,pane:[r.top,r.bottom],button:[b.top,b.bottom],note:[note.top,note.bottom]};});
+ if(mode==="clipped")await pane.evaluate(e=>{e.scrollTop=0;});
+ const before=await measure(),count=reads.length;assert.equal(before.focus,"copy-calendar-tag");
+ if(mode==="clipped")assert.ok(before.button[1]>before.pane[1]+1,JSON.stringify(before));
+ else assert.ok(before.button[0]>=before.pane[0]&&before.button[1]<=before.pane[1],JSON.stringify(before));
+ await p.keyboard.press("Enter");await p.waitForFunction(()=>window.copies.length===1);await p.waitForFunction(()=>document.querySelector("#copy-calendar-tag").disabled);
+ const pending=await measure();
+ await p.keyboard.press("Enter");assert.deepEqual(await p.evaluate(()=>copies),[first]);
+ if(mode==="raw"){await pane.evaluate(e=>{e.scrollTop=0;});assert.ok(pending.y>0,JSON.stringify(pending));}
+ if(mode.startsWith("wheel")){
+   const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);
+   const wheel=async(delta,target)=>{await p.mouse.wheel(0,delta);for(let i=0;i<30;i++){await p.waitForTimeout(30);if(Math.abs((await measure()).y-target)<=1)break;}await p.waitForTimeout(80);};
+   await wheel(-1000,0);assert.equal((await measure()).y,0);assert.ok(pending.y>10);
+   if(mode==="wheel return"){await wheel(pending.y,pending.y);assert.ok(Math.abs((await measure()).y-pending.y)<=1);}
+ }
+ if(mode==="newer"){await p.locator("#profile-work").focus();assert.ok(await p.locator("#profile-work:focus").count());}
+ if(mode==="refocus"){await p.locator("#profile-work").focus();if(await status.evaluate(e=>e.tabIndex===-1&&!!e.getClientRects().length&&e.getBoundingClientRect().height))await status.focus();}
+ if(mode==="resize"){await p.setViewportSize({width:width===320?1180:320,height:500});await p.clock.runFor(50);await p.waitForTimeout(80);}
+ if(mode==="changed"||mode==="removed"){
+   tag=mode==="changed"?"[Studio:Replacement-56dcf14544c10af8732a]":undefined;
+   await p.clock.fastForward(4100);if(tag)await p.waitForFunction(t=>document.querySelector("#calendar-tag").textContent===t,tag);else await p.waitForSelector("#calendar-invite",{state:"hidden"});
+ }
+ if(mode==="closed"){await p.locator("#side-close").press("Enter");await pane.waitFor({state:"hidden"});}
+ const moved=await measure(),readsAtApply=reads.length;
+ if(mode==="denied")await p.evaluate(()=>failCopy(new Error("Unavailable")));else await p.evaluate(()=>finishCopy());
+ if(["changed","removed"].includes(mode))await p.waitForTimeout(50);
+ else if(mode==="denied")await p.waitForSelector("#calendar-copy-status:has-text('manually')");
+ else await p.waitForFunction(()=>document.querySelector("#calendar-copy-status").textContent==="Copied");
+ const after=await measure();console.log("CALENDAR_COPY_READER",JSON.stringify({width,mode,before,pending,moved,after}));
+ assert.deepEqual(await p.evaluate(()=>copies),[first]);assert.equal(reads.length,readsAtApply);assert.deepEqual(posts,[]);
+ if(!["changed","removed"].includes(mode))assert.equal(readsAtApply,count);
+ assert.equal(pending.focus,"calendar-copy-status");
+ if(mode!=="clipped")assert.ok(pending.note[0]>=pending.pane[0]-1&&pending.note[1]<=pending.pane[1]+1,JSON.stringify(pending));
+ assert.ok(await button.evaluate(e=>!e.disabled)||mode==="removed");
+ if(["stationary","denied","resize"].includes(mode)){
+   assert.equal(after.focus,"copy-calendar-tag");assert.ok(after.button[0]>=after.pane[0]-1&&after.button[1]<=after.pane[1]+1,JSON.stringify(after));
+ }
+ if(["raw","wheel","wheel return","clipped"].includes(mode))assert.deepEqual([after.focus,after.y],["copy-calendar-tag",moved.y]);
+ if(mode==="newer")assert.deepEqual([after.focus,after.y],["profile-work",moved.y]);
+ if(mode==="refocus")assert.equal(after.focus,"calendar-copy-status");
+ if(mode==="changed"){assert.equal(after.focus,"copy-calendar-tag");assert.equal(await status.textContent(),"");}
+ if(mode==="removed"){assert.equal(after.focus,"side-close");assert.equal(await status.textContent(),"");}
+ if(mode==="closed")assert.deepEqual([after.focus,after.y],[moved.focus,moved.y]);
+});
+
 for(const width of [320,1180])test("Independent voice · a Calendar match alone never enables Meet or discloses an address at "+width,async t=>{
   const {p,user,handlers,open,posts,config}=await portal(t,{width});
   user.voice=true;user.direct_model=config.model;
@@ -17540,6 +17593,108 @@ for(const width of [320,1180])test("Shared Files · removed closed summary respe
   assert.equal(state.reads,before+1);assert.deepEqual(posts,[]);
   assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
 });
+// The exact loaded text disclosure remains a keyboard context until its
+// metadata leaves the current shelf. A passive failure/removal must not
+// drop focus to the document or silently choose another document's action.
+for(const width of [320,1180])for(const control of ["summary","download"])for(const mode of ["removed","failure","unchanged","newer focus"])test("Shared Files detail keyboard · "+control+" "+mode+" at "+width,async t=>{
+ const {p,state,page,handlers,posts,reads,tab}=await passiveHandoutIndex(t,width,"ready",{height:440});
+ const row=p.locator('.shelf-entry[data-event="81"]'),summary=row.locator("summary"),save=row.locator(".shelf-save");
+ const files=[];p.on("download",file=>files.push(file));
+ handlers.briefing=()=>({message_id:81,work:{...state.rows[0].work,body:"Synthetic handout. No external material."}});
+ await summary.focus();await p.keyboard.press("Enter");await save.waitFor();
+ if(control==="download")await p.keyboard.press("Tab");
+ const focused=control==="summary"?summary:save;
+ await focused.scrollIntoViewIfNeeded();assert.ok(await focused.evaluate(el=>el===document.activeElement));
+ const before=await handoutFocus(p);assert.ok(before.top>=before.paneTop&&before.bottom<=before.paneBottom,JSON.stringify(before));
+ const count=state.reads,readCount=reads.filter(op=>op==="briefing").length,record=await focused.elementHandle();
+ const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+ const tick=p.clock.fastForward(16000);await held.started.promise;
+ const outside=p.locator("#side-close");if(mode==="newer focus")await outside.focus();
+ state.held=null;
+ if(mode==="failure")held.response.resolve({status:503,error:"Synthetic list unavailable."});
+ else held.response.resolve(page("dm:eng",mode==="unchanged"?state.rows:[]));
+ await tick;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ if(mode!=="unchanged")await row.waitFor({state:"detached"});
+ const after=await handoutFocus(p);
+ console.log("P52_FILE_DETAIL",JSON.stringify({width,control,mode,before,after}));
+ assert.equal(state.reads,count+1);assert.equal(reads.filter(op=>op==="briefing").length,readCount);
+ assert.equal(readCount,1);assert.deepEqual(posts,[]);assert.deepEqual(files,[]);
+ assert.equal(await tab.getAttribute("aria-selected"),"true");
+ if(mode==="unchanged")assert.ok(await record.evaluate(el=>el.isConnected&&el===document.activeElement&&el.closest("details").open));
+ else if(mode==="newer focus")assert.ok(await outside.evaluate(el=>el===document.activeElement));
+ else{
+   assert.match(await p.innerText(".shelf-status"),mode==="removed"?/No files yet/:/Couldn’t load files/);
+   assert.ok((mode==="removed"?after.category==="files":after.cls==="shelf-retry")&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify({before,after}));
+   // Restored metadata is only a closed disclosure, not permission to
+   // re-open the file or download again. A failed read has one safe Retry.
+   if(mode==="failure"){
+     await p.keyboard.press("Enter");await row.waitFor();await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+     assert.ok(await tab.evaluate(el=>el===document.activeElement));
+     assert.equal(state.reads,count+2);assert.equal(await row.locator("details[open]").count(),0);
+     assert.equal(reads.filter(op=>op==="briefing").length,readCount);assert.deepEqual(files,[]);
+   }
+ }
+});
+
+for(const [width,height] of [[320,340],[1180,340]])for(const control of ["summary","download"])for(const mode of ["clipped","offscreen"])test("Shared Files detail keyboard · "+control+" deliberate "+mode+" at "+width,async t=>{
+ const {p,state,page,handlers,posts,reads,tab}=await passiveHandoutIndex(t,width,"ready",{height,long:true});
+ const row=p.locator('.shelf-entry[data-event="74"]'),summary=row.locator("summary"),save=row.locator(".shelf-save");
+ const files=[];p.on("download",file=>files.push(file));
+ handlers.briefing=()=>({message_id:74,work:{...state.rows.find(item=>item.id===74).work,body:"Synthetic handout. No external material."}});
+ await summary.focus();await p.keyboard.press("Enter");await save.waitFor();
+ if(control==="download")await p.keyboard.press("Tab");
+ const focused=control==="summary"?summary:save,pane=p.locator("#side-shared");
+ await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const start=await handoutFocus(p);assert.ok(start.top>=start.paneTop&&start.bottom<=start.paneBottom&&start.scroll>100,JSON.stringify(start));
+ // Scroll back toward earlier rows with real wheel input, leaving the
+ // current focus clipped below the pane or entirely out of sight.
+ const movement=Math.round(start.paneBottom-start.top-(mode==="clipped"?(start.bottom-start.top)/2:-12));
+ const b=await pane.boundingBox();await p.mouse.move(b.x+b.width-8,b.y+20);
+ await p.mouse.wheel(0,-movement);
+ await p.waitForFunction(y=>Math.abs(document.querySelector("#side-shared").scrollTop-y)<=1,start.scroll-movement);
+ const before=await handoutFocus(p);assert.ok(await focused.evaluate(el=>el===document.activeElement));
+ assert.ok(mode==="clipped"?before.top<before.paneBottom&&before.bottom>before.paneBottom:before.top>=before.paneBottom,JSON.stringify({start,before}));
+ const count=state.reads,readCount=reads.filter(op=>op==="briefing").length;
+ const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+ const tick=p.clock.fastForward(16000);await held.started.promise;
+ state.held=null;state.rows=state.rows.filter(item=>item.id!==74);held.response.resolve(page("dm:eng",state.rows));
+ await tick;await row.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ const after=await handoutFocus(p);
+ console.log("P52_FILE_DETAIL_WHEEL",JSON.stringify({width,control,mode,start,before,after}));
+ assert.ok(after.category==="files"&&after.bottom<=after.paneTop&&after.scroll===before.scroll,JSON.stringify({before,after}));
+ assert.equal(state.reads,count+1);assert.equal(readCount,1);assert.equal(reads.filter(op=>op==="briefing").length,readCount);
+ assert.equal(await p.locator(".shelf-work[open]").count(),0);assert.deepEqual(files,[]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const control of ["summary","download"])test("Shared Files detail keyboard · "+control+" downstream anchor at "+width,async t=>{
+ const {p,state,page,handlers,posts,reads}=await passiveHandoutIndex(t,width,"ready",{height:340,long:true});
+ const row=p.locator('.shelf-entry[data-event="75"]'),summary=row.locator("summary"),save=row.locator(".shelf-save"),marker=p.locator('.shelf-entry[data-event="70"] summary');
+ const files=[];p.on("download",file=>files.push(file));
+ handlers.briefing=()=>({message_id:75,work:{...state.rows.find(item=>item.id===75).work,body:"Synthetic handout. No external material."}});
+ await summary.focus();await p.keyboard.press("Enter");await save.waitFor();
+ if(control==="download")await p.keyboard.press("Tab");
+ const focused=control==="summary"?summary:save,pane=p.locator("#side-shared");
+ await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const start=await handoutFocus(p);assert.ok(start.top>=start.paneTop&&start.bottom<=start.paneBottom,JSON.stringify(start));
+ const geometry=()=>marker.evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const movement=Math.round((await geometry()).top-start.paneTop-35),b=await pane.boundingBox();
+ await p.mouse.move(b.x+b.width-8,b.y+20);await p.mouse.wheel(0,movement);
+ await p.waitForFunction(y=>Math.abs(document.querySelector("#side-shared").scrollTop-y)<=1,start.scroll+movement);
+ const before=await handoutFocus(p),prior=await geometry();assert.ok(await focused.evaluate(el=>el===document.activeElement));
+ assert.ok(before.bottom<before.paneTop&&prior.hit&&prior.top>=before.paneTop&&prior.bottom<=before.paneBottom,JSON.stringify({before,prior}));
+ const count=state.reads,readCount=reads.filter(op=>op==="briefing").length;
+ const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+ const tick=p.clock.fastForward(16000);await held.started.promise;
+ state.held=null;state.rows=state.rows.filter(item=>item.id!==75);held.response.resolve(page("dm:eng",state.rows));
+ await tick;await row.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ await p.clock.fastForward(100);
+ const after=await handoutFocus(p),now=await geometry();
+ console.log("P52_FILE_DETAIL_ANCHOR",JSON.stringify({width,control,start,before,prior,after,now}));
+ assert.ok(after.category==="files"&&after.bottom<after.paneTop&&Math.abs(now.top-prior.top)<=1&&now.hit,JSON.stringify({before,prior,after,now}));
+ assert.equal(state.reads,count+1);assert.equal(readCount,1);assert.equal(reads.filter(op=>op==="briefing").length,readCount);
+ assert.equal(await p.locator(".shelf-work[open]").count(),0);assert.deepEqual(files,[]);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Shared Files · Newer metadata page retains keyboard context at "+width,async t=>{
   const {p,state,page,item,posts,reads}=await passiveHandoutIndex(t,width,"pager");
   const earlier=p.locator(".shelf-older"),newer=p.locator(".shelf-newer");

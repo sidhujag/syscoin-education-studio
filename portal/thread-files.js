@@ -111,7 +111,7 @@ export function threadFiles({root,api,name,jump}){
   }
   nav.append(newer,retry,older);
   panel.append(list,status,nav);shell.append(tabs,panel);
-  // Preserve metadata paging in every category, Links controls and closed Files.
+  // Preserve metadata paging in every category, Links and exact text Files.
   // Park only before a focused eligible control disappears or is disabled,
   // and never restore it after the reader moves elsewhere.
   function fullyVisible(el){
@@ -128,16 +128,19 @@ export function threadFiles({root,api,name,jump}){
     }
     readerFocus=null;panel.removeAttribute("tabindex");
   }
-  const closedFileSummary=control=>category==="files"&&list.contains(control)&&
-    control.matches(".shelf-work:not([open]) > summary");
+  const fileDetailControl=control=>category==="files"&&list.contains(control)&&
+    control.matches(".shelf-work > summary,.shelf-work[open] .shelf-save");
   const pagerControl=control=>[older,newer,retry].includes(control);
   const paneLimit=()=>Math.max(0,root.scrollHeight-root.clientHeight);
   const panePosition=()=>({scroll:root.scrollTop,limit:paneLimit(),viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});
   function parkReaderFocus(control){
     if(document.activeElement!==control||
-       !pagerControl(control)&&category!=="links"&&!closedFileSummary(control))return;
+       !pagerControl(control)&&category!=="links"&&!fileDetailControl(control))return;
     clearReaderFocus();
     const parked={control,category,reveal:fullyVisible(control),...panePosition(),clampEnd:null,
+      // An expanded file can shrink the list above the reader; leave its
+      // native row anchor alone rather than restoring an obsolete offset.
+      nativeAnchor:fileDetailControl(control)&&!!control.closest(".shelf-work[open]"),
       moved:()=>{if(readerFocus===parked)clearReaderFocus();},
       resized:()=>{
         if(readerFocus!==parked)return;
@@ -233,7 +236,7 @@ export function threadFiles({root,api,name,jump}){
       const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
       if(pagerControl(control)&&pagerControl(target)&&document.activeElement===target&&
          r.height<=bottom-top&&delta&&Math.abs(delta)<=1)root.scrollTop+=delta;
-    }else if(!parked.reveal&&!parked.readerMoved&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
+    }else if(!parked.reveal&&!parked.readerMoved&&!parked.nativeAnchor&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
   }
   function dispose(){
     scope?.abort();scope=null;busy=again=false;
@@ -296,7 +299,7 @@ export function threadFiles({root,api,name,jump}){
       }
     }
     const active=document.activeElement;
-    if((category==="links"&&active.matches(".shelf-link,.shelf-entry .shelf-jump")||closedFileSummary(active))&&
+    if((category==="links"&&active.matches(".shelf-link,.shelf-entry .shelf-jump")||fileDetailControl(active))&&
        Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkReaderFocus(active);
     for(const [id,row] of entries)if(!rows.has(id)){row.release?.();row.remove();}
     entries=rows;

@@ -275,7 +275,12 @@ export function memberInspection(api,member){
     if(!actor||!panel.open||panel.hidden||refresh.disabled)return;
     const key=++generation;
     const current=()=>generation===key&&actor===member()&&panel.open&&!panel.hidden;
-    refresh.disabled=true;status.textContent="Checking…";body.replaceChildren();
+    const restore=document.activeElement===refresh;
+    status.textContent="Checking…";
+    // Disable duplicate reads without discarding the keyboard's return
+    // point. A deliberate move elsewhere takes precedence over recovery.
+    if(restore){status.tabIndex=-1;status.focus({preventScroll:true});}
+    refresh.disabled=true;body.replaceChildren();
     try{
       const data=await api("member-inspection",null,"&member="+encodeURIComponent(actor));
       if(!current())return;
@@ -285,7 +290,12 @@ export function memberInspection(api,member){
     }catch{
       if(current())status.textContent="Couldn’t verify this profile. Refresh to retry.";
     }finally{
-      if(current())refresh.disabled=false;
+      if(current()){
+        refresh.disabled=false;
+        if(restore&&document.activeElement===status){
+          refresh.focus({preventScroll:true});refresh.scrollIntoView({block:"nearest"});
+        }
+      }
     }
   }
   panel.ontoggle=()=>panel.open?read():clear();

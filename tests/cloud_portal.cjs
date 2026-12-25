@@ -15173,3 +15173,43 @@ for(const activation of ["tap","keyboard"])test("Chat launcher · mobile "+activ
   await p.waitForSelector("#show-chats:focus");
   assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])test("Member inspection · keyboard refresh recovery at "+width,async t=>{
+  const {p,handlers,posts,reads}=await inspectionChat(t,width);
+  handlers["member-inspection"]=member=>inspectionReceipt(member);
+  await p.fill("#draft","Keep this draft.");await p.click("#member-inspection > summary");
+  const report=p.locator("#inspection-report");
+  await report.getByText("Agent-managed model",{exact:true}).waitFor();
+  const retry=p.locator("#inspection-refresh"),status=p.locator("#inspection-status");
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers["member-inspection"]=()=>{started.resolve();return pending.promise;};
+  await retry.focus();await p.keyboard.press("Enter");await started.promise;
+  pending.resolve({status:503,error:"Unavailable"});
+  await status.getByText(/Refresh to retry/).waitFor();
+  assert.ok(await retry.evaluate(el=>document.activeElement===el),await p.evaluate(()=>document.activeElement.tagName));
+  handlers["member-inspection"]=member=>inspectionReceipt(member,"lab:recovered");
+  await p.keyboard.press("Enter");await report.getByText(/#7 · lab:recovered/).waitFor({state:"attached"});
+  assert.ok(await retry.evaluate(el=>document.activeElement===el));
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Member inspection · delayed refresh does not move newer focus at "+width,async t=>{
+  const {p,handlers,posts,reads}=await inspectionChat(t,width);
+  handlers["member-inspection"]=member=>inspectionReceipt(member);
+  await p.fill("#draft","Keep this draft.");await p.click("#member-inspection > summary");
+  const report=p.locator("#inspection-report");
+  await report.getByText("Agent-managed model",{exact:true}).waitFor();
+  const refresh=p.locator("#inspection-refresh");
+  const summary=p.locator("#member-inspection > summary");
+  for(const failure of [true,false]){
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();
+    let person;
+    handlers["member-inspection"]=member=>{person=member;started.resolve();return pending.promise;};
+    await refresh.focus();await p.keyboard.press("Enter");await started.promise;
+    await summary.focus();assert.ok(await summary.evaluate(el=>el===document.activeElement));
+    pending.resolve(failure?{status:503,error:"Unavailable"}:inspectionReceipt(person,"lab:recovered"));
+    await p.waitForSelector("#inspection-refresh:enabled");
+    assert.ok(await summary.evaluate(el=>el===document.activeElement));
+  }
+  assert.equal(reads.filter(op=>op==="member-inspection").length,3);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});

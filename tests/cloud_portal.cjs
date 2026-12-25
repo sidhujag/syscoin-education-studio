@@ -21142,6 +21142,94 @@ for(const width of [320,1180])for(const mode of ["same","removed"])test("Work pa
   assert.deepEqual(posts,[]);const after=await p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {id:a.id,tag:a.tagName,key:a.closest("[data-key]")?.dataset.key,top:r.top,bottom:r.bottom,h:innerHeight};});
   assert.ok((mode==="same"?after.key==="Project-17"&&after.tag==="SUMMARY":after.id==="initiatives-title")&&after.top>=0&&after.bottom<=after.h,JSON.stringify({before,after}));
 });
+async function initiativeActionGeometry(target){
+  return target.evaluate(el=>{const r=el.getBoundingClientRect(),a=document.activeElement;return {focus:el===a,active:a.id||a.tagName,label:el.textContent,top:r.top,bottom:r.bottom,left:r.left,right:r.right,h:innerHeight,w:innerWidth,full:r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,key:a.closest('[data-key]')?.dataset.key||null};});
+}
+for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["same action","removed action","unchanged control","newer focus"])test("Work passive · initiative action keyboard "+mode+" at "+width,async t=>{
+  const {p,items,clock,project,support,posts,reads}=await passiveCurrentBriefing(t,width);await p.setViewportSize({width,height});
+  const summary=project.locator("details > summary"),button=project.locator(":scope > .buttons button").first();
+  await summary.focus();await p.keyboard.press("Tab");
+  const before=await initiativeActionGeometry(button);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));const count=reads.filter(op=>op==="briefing").length;
+  if(mode==="removed action")items.shift();else if(mode==="same action"||mode==="newer focus")items[1]={...items[1],title:"Other case read changed"};else clock.now=now+2;
+  let outside;if(mode==="newer focus"){outside=p.locator("#work-back");await outside.focus();assert.ok(await outside.evaluate(el=>document.activeElement===el));}
+  await passiveBriefingTick(p);if(mode==="removed action")await project.waitFor({state:"detached"});if(mode==="same action"||mode==="newer focus")await support.getByText("Other case read changed",{exact:true}).waitFor();
+  const target=mode==="removed action"?p.locator("#initiatives-title"):mode==="newer focus"?outside:project.locator(":scope > .buttons button").first();const after=await initiativeActionGeometry(target);
+  let next=null;if(!after.focus){await p.keyboard.press("Tab");next=await p.evaluate(()=>({id:document.activeElement.id,tag:document.activeElement.tagName,text:document.activeElement.textContent.slice(0,60),key:document.activeElement.closest("[data-key]")?.dataset.key||null}));}
+  console.log("WORK_ACTION_POLL",JSON.stringify({width,height,mode,before,after,next}));assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
+  assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,after,next}));
+});
+for(const [width,height] of [[320,340],[1180,420]])test("Work passive · initiative action protects reassigned Ask lead at "+width,async t=>{
+  const {p,items,project,posts,reads}=await passiveCurrentBriefing(t,width);await p.setViewportSize({width,height});
+  const lead=project.locator(":scope > .buttons button").last();await lead.focus();
+  const before=await initiativeActionGeometry(lead),count=reads.filter(op=>op==="briefing").length,privateReads=reads.filter(op=>["messages","conversation","engineering"].includes(op));
+  assert.equal(before.label,"Ask lead");assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+  items[0]={...items[0],lead_id:"dev-1"};await passiveBriefingTick(p);
+  await project.getByText(/Alex Reed/).waitFor();assert.equal(await lead.textContent(),"Ask lead");
+  const after=await initiativeActionGeometry(p.locator("#initiatives-title"));
+  assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,after}));
+  assert.ok(!await lead.evaluate(el=>el===document.activeElement));assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+  assert.deepEqual(reads.filter(op=>["messages","conversation","engineering"].includes(op)),privateReads);assert.deepEqual(posts,[]);
+});
+for(const [width,height,kind] of [[320,340,"review"],[1180,420,"decision"]])for(const changed of [false,true])test("Work passive · initiative action "+kind+" revision "+(changed?"changed":"same")+" at "+width,async t=>{
+  const {p,items,support,posts,reads}=await passiveCurrentBriefing(t,width);await p.setViewportSize({width,height});
+  items[0]={...items[0],revision:7,...(kind==="review"?{review:true}:{category:"Decision",status:"needs_decision",work_id:5,work_version:1,question:"Fixture review?",route:"direct"})};
+  await passiveBriefingTick(p);const card=p.locator('[data-key="'+(kind==="review"?"Project":"Decision")+'-17"]'),action=card.locator(":scope > .buttons button").first();
+  await action.focus();const before=await initiativeActionGeometry(action),count=reads.filter(op=>op==="briefing").length;
+  assert.equal(before.label,kind==="review"?"Review patch":"Answer");assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+  if(changed)items[0]={...items[0],revision:8};else items[1]={...items[1],title:"Other fixture changed"};
+  await passiveBriefingTick(p);if(!changed)await support.getByText("Other fixture changed",{exact:true}).waitFor();
+  const after=await initiativeActionGeometry(changed?p.locator("#initiatives-title"):action);
+  console.log("WORK_ACTION_REVISION",JSON.stringify({width,kind,changed,before,after}));
+  assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,after}));assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
+  assert.equal(await p.evaluate(()=>location.hash),"#activity");
+});
+test("Work passive · initiative action does not choose between duplicate current cards",async t=>{
+  const {p,items,project,posts,reads}=await passiveCurrentBriefing(t,320);await p.setViewportSize({width:320,height:340});
+  const button=project.locator(":scope > .buttons button").first();await button.focus();
+  const before=await initiativeActionGeometry(button),count=reads.filter(op=>op==="briefing").length;
+  assert.ok(before.focus&&before.full&&before.hit);
+  items.push({...items[0],title:"Duplicate fixture card"});await passiveBriefingTick(p);
+  assert.equal(await project.count(),2);
+  const after=await initiativeActionGeometry(p.locator("#initiatives-title"));
+  assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,after}));
+  assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel across reports","wheel then refocus","clipped"])test("Work passive · initiative action respects "+mode+" at "+width,async t=>{
+  const {p,items,clock,project,support,posts,reads}=await passiveCurrentBriefing(t,width);await p.setViewportSize({width,height});
+  const button=project.locator(":scope > .buttons button").first();
+  // Keep another current card below the focused one to avoid a page-end
+  // clamp masquerading as an automatic reveal.
+  for(let i=0;i<4;i++)items.push({...items[0],id:40+i,title:"Additional reading "+"long title ".repeat(9)+i});
+  await passiveBriefingTick(p);await button.focus();
+  const before=await initiativeActionGeometry(button),count=reads.filter(op=>op==="briefing").length;
+  assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+  if(mode==="clipped")await button.evaluate(el=>scrollBy({top:el.getBoundingClientRect().bottom-8,behavior:"instant"}));
+  else{
+    await p.evaluate(()=>{window.workWheel=false;document.addEventListener("wheel",e=>window.workWheel=e.isTrusted,{once:true,capture:true,passive:true});});
+    const box=await button.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,70);
+    await p.waitForFunction(y=>scrollY>y+40,before.y);await p.waitForTimeout(250);assert.equal(await p.evaluate(()=>workWheel),true);
+  }
+  const chosen=await initiativeActionGeometry(button);
+  assert.ok(chosen.focus&&(mode==="clipped"?chosen.top<0&&chosen.bottom>0:chosen.full&&chosen.hit&&chosen.y>before.y+40),JSON.stringify({before,chosen}));
+  await p.evaluate(()=>{window.workActionReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="initiatives-title"||this.matches("#initiatives .buttons button"))window.workActionReveals.push(this.id||this.textContent);return original.apply(this,args);};});
+  if(mode==="wheel across reports"){
+    items[1]={...items[1],title:"Other case current read"};await passiveBriefingTick(p);await support.getByText("Other case current read",{exact:true}).waitFor();
+    const same=await initiativeActionGeometry(button);assert.ok(same.focus&&same.y===chosen.y,JSON.stringify({chosen,same}));
+    clock.now=now+2;await passiveBriefingTick(p);assert.deepEqual(await initiativeActionGeometry(button),same);
+  }
+  if(mode==="wheel then refocus"){
+    await p.locator("#work-back").evaluate(el=>el.focus({preventScroll:true}));await button.evaluate(el=>el.focus({preventScroll:true}));
+    assert.deepEqual(await initiativeActionGeometry(button),chosen);
+  }
+  items.shift();await passiveBriefingTick(p);await project.waitFor({state:"detached"});
+  const after=await initiativeActionGeometry(p.locator("#initiatives-title")),reveals=await p.evaluate(()=>workActionReveals),max=await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight);
+  console.log("WORK_ACTION_READER",JSON.stringify({width,mode,before,chosen,after,reveals,max}));
+  assert.ok(after.focus,JSON.stringify({chosen,after}));
+  if(mode==="wheel then refocus")assert.ok(after.full&&after.hit&&reveals.includes("initiatives-title"),JSON.stringify({chosen,after,reveals}));
+  else{assert.deepEqual(reveals,[]);assert.ok(Math.abs(after.y-Math.min(chosen.y,max))<=1,JSON.stringify({chosen,after,max}));}
+  assert.equal(reads.filter(op=>op==="briefing").length,count+(mode==="wheel across reports"?3:1));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Work passive · Work opening retry returns to safe visible context at "+width,async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,width);const base=handlers.briefing;
   handlers.briefing=()=>({status:503,error:"Unavailable"});await open();await p.click("#workspace-work");

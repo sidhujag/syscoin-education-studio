@@ -1227,6 +1227,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #chat-history{width:min(95vw,720px);height:min(85dvh,620px);padding:0}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
+#chat-history .chat-heading h2{max-width:100%}
 #briefing{grid-template-columns:1fr}
 
 #rail-board:empty{display:none}

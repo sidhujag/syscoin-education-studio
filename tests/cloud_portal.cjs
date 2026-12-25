@@ -19278,6 +19278,67 @@ for(const [width,height] of [[320,240],[568,300],[320,760],[1180,760]])test("His
   assert.deepEqual(posts,[]);
 });
 
+
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],
+  [320,240,2],[568,220,2]])for(const mode of ["empty","failed"])test("History modal · heading and read status reflow "+mode+" at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,open,handlers,user,reads,posts,scripts}=await portal(t,{width});await p.setViewportSize({width,height});
+  user.briefing=true;handlers.briefing=()=>mode==="failed"?{status:503,error:"Synthetic history unavailable"}:{retired:[],items:[],threads:[]};
+  await open();await enterHistory(p);
+  const dialog=p.locator("#chat-history"),heading=dialog.locator("#work-history-title"),close=dialog.locator("#history-close"),
+    status=dialog.getByText(mode==="empty"?"Team chats will appear here.":"Conversation history couldn’t be loaded.",{exact:true});
+  await status.waitFor();
+  if(scale===2)await dialog.evaluate(box=>{
+    const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
+  });
+  const layout=await heading.evaluate(el=>{
+    const dialog=el.closest("dialog"),r=el.getBoundingClientRect(),b=el.parentElement.getBoundingClientRect(),
+      range=document.createRange();range.selectNodeContents(el);
+    const rects=[...range.getClientRects()].filter(q=>q.width&&q.height);
+    return {title:el.textContent,titleWidth:r.width,rowWidth:b.width,inside:rects.every(q=>q.left>=b.left-.5&&q.right<=b.right+.5),
+      dialogWidth:dialog.clientWidth,scroll:dialog.scrollWidth,doc:document.documentElement.scrollWidth};
+  });
+  assert.equal(layout.title,"Conversation history");
+  assert.ok(layout.titleWidth<=layout.rowWidth+.5&&layout.inside&&layout.scroll<=layout.dialogWidth&&layout.doc===width,JSON.stringify(layout));
+  // On a short window the heading and status need not fit simultaneously.
+  // Every word must remain readable using the existing dialog scroller.
+  const readText=el=>{
+    const dialog=el.closest("dialog"),text=el.firstChild;
+    for(const m of text.data.matchAll(/\S+/g)){
+      const range=document.createRange();range.setStart(text,m.index);range.setEnd(text,m.index+m[0].length);
+      const pieces=()=>[...range.getClientRects()].filter(q=>q.width&&q.height);
+      for(let i=0;i<pieces().length;i++){
+        const part=pieces()[i],b=dialog.getBoundingClientRect(),top=b.top+dialog.clientTop,bottom=top+dialog.clientHeight;
+        const delta=part.top<top?Math.floor(part.top-top):part.bottom>bottom?Math.ceil(part.bottom-bottom):0;
+        if(delta)dialog.scrollBy({top:delta,behavior:"instant"});
+        const after=pieces()[i],d=dialog.getBoundingClientRect(),newTop=d.top+dialog.clientTop,newBottom=newTop+dialog.clientHeight;
+        if(after.top<newTop-.5||after.bottom>newBottom+.5)return {word:m[0],top:after.top,bottom:after.bottom,newTop,newBottom};
+      }
+    }
+    return null;
+  };
+  assert.equal(await heading.evaluate(readText),null);
+  // Read the actual status in its own visible scroll region.
+  await status.scrollIntoViewIfNeeded();
+  assert.equal(await status.evaluate(readText),null);
+  const visibleControl=el=>{
+    const r=el.getBoundingClientRect(),dialog=el.closest("dialog"),d=dialog.getBoundingClientRect();
+    return {focused:el===document.activeElement,visible:r.left>=Math.max(0,d.left)&&r.right<=Math.min(innerWidth,d.right)&&
+      r.top>=Math.max(0,d.top)-.5&&r.bottom<=Math.min(innerHeight,d.bottom)+.5,hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};
+  };
+  if(mode==="failed"){
+    const retry=dialog.locator("#history-retry");await retry.focus();
+    assert.deepEqual(await retry.evaluate(visibleControl),{focused:true,visible:true,hit:true});
+  }
+  // Start from the safe heading, then move keyboard focus to the existing
+  // Close control. Focusing an already-active button intentionally scrolled
+  // offscreen is not a new keyboard-navigation event.
+  await heading.focus();await p.keyboard.press("Tab");
+  assert.deepEqual(await close.evaluate(visibleControl),{focused:true,visible:true,hit:true});
+  await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});
+  assert.ok(reads.every(op=>["session","snapshot","briefing"].includes(op)),JSON.stringify(reads));assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
+});
+
 for(const width of [320,1180])test("History return · moving away and back releases the pending focus at "+width,async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,width);
   await pauseBeforeOpen(p,2);

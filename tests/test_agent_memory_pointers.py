@@ -21,7 +21,7 @@ class MixedMemory(TestCase):
         self.observatory = self.exchange("The observatory uses a sundial.")
         earlier = self.exchange("Case 03. The Orion memo names buttercup as the launch color.",
                                 "Keep the case palette handy." if direct else "", topic="Case")
-        self.age("first",1 if expose_recent else 3)
+        self.age("first",0 if expose_recent else 3)
         if hide_recent:
             # Keep the unrelated first source outside the natural recent
             # view as well as the selected signed lookup. No model turn.
@@ -41,7 +41,7 @@ class MixedMemory(TestCase):
         self.assertIn("buttercup", str(self.f.model.call_args.args[1]))
         if hide_recent:
             self.assertNotIn("sundial",str(self.f.packet()))
-        self.age("second",1 if expose_recent else 3)
+        self.age("second",0 if expose_recent else 3)
         return earlier, learned
 
     def old_merge(self, actor, earlier):

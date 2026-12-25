@@ -239,7 +239,14 @@ def overview(db, actor, now, *, before=0):
     if not seats.installed(db,"org_peer_use") or not (view:=_reviewer(db,now,actor)):
         return dict(events=[],before=0)
     entries,active=[],{}
-    for row in db.execute("SELECT * FROM org_peer_use WHERE (?=0 OR id<?) ORDER BY id DESC",(before,before)):
+    where, args = "(?=0 OR id<?)", [before,before]
+    if not view.owner:
+        # The original supervisor receipt is an exact lower bound; retain
+        # the current reporting-line check before exposing any row.
+        where += " AND EXISTS (SELECT 1 FROM json_each(supervisors) WHERE key=? AND value=?)"
+        args.extend((actor,view.seat(actor).key))
+    for row in db.execute("""SELECT id,actor,name,resource,purpose,summary,at,reference,binding,supervisors
+            FROM org_peer_use WHERE """+where+" ORDER BY id DESC",args):
         if _can_review(db,view,row):
             if len(entries)==16:
                 return dict(events=entries,before=entries[-1]["id"])

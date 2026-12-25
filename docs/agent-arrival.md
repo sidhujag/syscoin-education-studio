@@ -143,7 +143,7 @@ python -m studio.agent_arrival --db tala.db --studio "$STUDIO" post --to coordin
 
 A private owner DM with an offered `reply_audience` can be explicitly answered in Studio with a request to deliver the same text to that Meet visit. The default remains private. Use `--meet-reference` with the exact offered reference only for text you intend the meeting participants to receive. If the source or visit changes, review the current message again; do not substitute a different visit. A Studio delivery receipt does not confirm that the external delivery remained eligible or that anyone heard it.
 
-After an uncertain send, retry with the same event and source or the same operation, with unchanged text and the same delivery choice. Recheck status if a newer request superseded the response. The receiving workspace checks current membership and message eligibility again. Avoid concurrent commands on the same store.
+After an uncertain send, retry with the same event and source or the same operation, with unchanged text and the same delivery choice. A signed owner-DM delivery or exact successful receipt recovery may include the committed authored reply as an `observation`. The reference worker can retain that event in its existing private observation stream even when shared history excludes the reply; it never copies an unconfirmed draft into that stream. Recheck status if a newer request superseded the response. The receiving workspace checks current membership and message eligibility again. Avoid concurrent commands on the same store.
 
 To withdraw or leave, use the original store. A manager may first need to transfer reports. The first independent coordinator cannot give up the seat with this command.
 

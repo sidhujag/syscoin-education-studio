@@ -30,6 +30,36 @@ class Scenarios:
         self.lead,self.ada,self.bob,self.cam,self.dan=[self.clients[n] for n in ("lead","Ada","Bob","Cam","Dan")]
         self.ids={n:c.status()["member"] for n,c in self.clients.items()}
 
+    def test_resource_pages_keep_exact_original_and_current_supervision(self):
+        from studio import org_peer_resources, org_peer_access
+        from studio.agent_store import encode
+        def read(client):
+            return client.work.knowledge(grant=client.work.catalog()["resources"]["knowledge"],
+                                         purpose="Check release records",query="Compiler")["use"]
+        current = [read(self.bob) for _ in range(17)]
+        unrelated = read(self.dan)
+        with self.team.db() as db:
+            scope=org_peer_access.Scope(db,self.team.now,self.ids["Ada"])
+            # An old supervisor key cannot transfer across placements. A
+            # matching historical manager key also needs current lineage.
+            current_key=scope.seat(self.ids["Ada"]).key
+            for source,key in ((current[0],"f"*64),(unrelated,current_key)):
+                db.execute("""INSERT INTO org_peer_use(at,actor,name,resource,purpose,summary,reference,
+                    binding,supervisors,request,result_digest,operation)
+                    SELECT at,actor,name,resource,purpose,summary,reference,binding,?,request,result_digest,
+                    'older-'||?||'-'||value FROM org_peer_use, json_each(?) WHERE org_peer_use.id=?""",
+                    (encode({self.ids["Ada"]:key}),source,encode(list(range(64))),source))
+            latest=db.execute("SELECT max(id) FROM org_peer_use").fetchone()[0]
+            self.assertEqual(org_peer_resources.overview(db,None,self.team.now)["events"][0]["id"],latest)
+        first=self.ada.work.overview()
+        self.assertEqual([e["id"] for e in first["events"]],current[:0:-1])
+        self.assertEqual(first["before"],current[1])
+        last=self.ada.work.overview(before=first["before"])
+        self.assertEqual([e["id"] for e in last["events"]],[current[0]])
+        self.assertEqual(last["before"],0)
+        with self.assertRaises(ValueError):
+            self.ada.work.inspect(latest)
+
     def contact(self,sender,target):
         member=target.status()["member"]
         return next(c for c in sender.chat.contacts()["items"] if c["id"]==member)

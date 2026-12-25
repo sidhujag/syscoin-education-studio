@@ -127,7 +127,9 @@ def _projection(original,source):
         body=dict(id=original["id"],source="untrusted_mail",title=original["title"],text=original["text"])
         if original["redacted"] or not _safe_prose([body["title"],body["text"]]):
             return dict(id=original["id"],withheld=True)
-        if original.get("origin") and _safe_prose([original["reply_purpose"]]):
+        if original.get("direction")=="outgoing":
+            body["recipient"]=original["recipient"]
+        elif original.get("origin") and _safe_prose([original["reply_purpose"]]):
             body["reply_allowed"]=True
             body["reply_purpose"]=original["reply_purpose"]
         return body
@@ -209,7 +211,7 @@ def _audience(original,source):
 def _direction(original,source,scope):
     """Presentation only: exact existing actor/source attribution, not inferred prose."""
     if source=="personal_mail":
-        return "incoming"
+        return "outgoing" if original.get("direction")=="outgoing" else "incoming"
     if source in _CALL_CHANNELS:
         role=original["role"]
         if role in ("user","user_complete","user_partial"):

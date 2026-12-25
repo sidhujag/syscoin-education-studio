@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import os
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_anam_provision as provision, agent_arrival, agent_models, org_appearance, org_voice_access
@@ -206,6 +206,73 @@ class Provision(TestCase):
             account=agent_anam_account.current(db)
             exact=dict(active["media"],appearance_digest=active["sha256"],appearance_revision="1")
             self.assertEqual(agent_anam_account.selected(db,account,client_live.media_id(exact)),exact)
+
+    def test_durable_busy_receipt_recovers_after_lost_studio_settlement(self):
+        self.review()
+        self.wire.first="busy"
+        original=self.f.client._call
+        def lost(action,*args,**kwargs):
+            if action=="render-result":
+                raise OSError("lost before Studio commit")
+            return original(action,*args,**kwargs)
+        with patch.object(self.f.client,"_call",side_effect=lost):
+            with self.assertRaises(OSError):
+                self.advance()
+        self.wire.name=""  # Provider explicitly started no job.
+        with self.f.staff.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,charged FROM agent_anam_creates").fetchone()),("busy",0))
+        candidate=self.f.client.status()["candidate"]
+        render=candidate["render"]
+        self.assertEqual(render["state"],"unknown")
+        self.assertEqual(render["attempt"],1)
+        self.f.team.now=render["next_at"]+120
+        posts,reads=len(self.wire.posts),len(self.wire.reads)
+        # Cold exact signed replay needs no provider or new creation claim.
+        from studio import agent_appearance
+        from studio.agent import Agent
+        self.f.client=agent_appearance.Client(Agent(self.f.staff.path),self.f.client.transport)
+        self.assertEqual(self.advance(inspect_only=True),"waiting")
+        busy=self.f.client.status()["candidate"]["render"]
+        self.assertEqual((busy["state"],busy["attempt"]),("busy",1))
+        self.assertEqual((len(self.wire.posts),len(self.wire.reads)),(posts,reads))
+        receipt=dict(revision=candidate["revision"],attempt=1,name=render["name"],
+                     sha256=candidate["sha256"],result="busy",avatar="",pixels="")
+        # Delayed duplicate receipt never extends the waiting period.
+        self.f.team.now=busy["next_at"]+1
+        self.assertEqual(self.f.client._call("render-result",None,**receipt)["next_at"],busy["next_at"])
+        self.assertEqual(self.advance(),"waiting")
+        self.assertEqual(len(self.wire.posts),posts+1)
+        pending=self.f.client.status()["candidate"]["render"]
+        self.assertEqual((pending["state"],pending["attempt"]),("pending",2))
+        with self.assertRaises(ValueError):
+            self.f.client._call("render-result",None,**receipt)
+        self.assertEqual(self.f.client.status()["candidate"]["render"],pending)
+        self.f.team.now+=120
+        self.assertEqual(self.advance(),"ready")
+        self.assertEqual(len(self.wire.posts),posts+1)
+
+    def test_expired_busy_receipt_reconciles_without_reopening_creation(self):
+        self.review()
+        self.wire.first="busy"
+        original=self.f.client._call
+        def lost(action,*args,**kwargs):
+            if action=="render-result":
+                raise OSError("lost before Studio commit")
+            return original(action,*args,**kwargs)
+        with patch.object(self.f.client,"_call",side_effect=lost):
+            with self.assertRaises(OSError):
+                self.advance()
+        self.wire.name=""
+        self.f.team.now=self.grant["expires"]+1
+        posts,reads=len(self.wire.posts),len(self.wire.reads)
+        with patch("time.time",return_value=self.f.team.now):
+            self.assertEqual(self.advance(),"idle")
+            self.assertEqual(self.advance(inspect_only=True),"waiting")
+            self.assertEqual(self.advance(),"idle")
+        self.assertEqual((len(self.wire.posts),len(self.wire.reads)),(posts,reads))
+        with self.f.team.db() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,charged,attempts FROM org_arrival_render_jobs").fetchone()),
+                             ("busy",0,1))
 
     def test_actual_provider_creation_reports_target_working_but_receipt_inspection_does_not(self):
         from contextlib import contextmanager
@@ -535,3 +602,24 @@ class Provision(TestCase):
         offer2=next(r for r in self.f.aster.opportunities() if r["application"]==id2)
         self.assertEqual(offer2["render_options"],[])
         self.assertEqual(len(self.wire.posts),0)
+
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+class EncryptedBusyReceipt(TestCase):
+    proposal=Provision.proposal
+    review=Provision.review
+    advance=Provision.advance
+    test_durable_busy_receipt_recovers_after_lost_studio_settlement=Provision.test_durable_busy_receipt_recovers_after_lost_studio_settlement
+
+    def setUp(self):
+        from tests.pg_fixture import pg_pool
+        from studio.agent import Agent
+        fleet=agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32))
+        create=Agent.create
+        slots=[]
+        def encrypted(path,name,**kw):
+            slots.append(path)
+            return create(fleet.slot("renderer-"+str(len(slots))),name,**kw)
+        with patch.object(Agent,"create",side_effect=encrypted):
+            Provision.setUp(self)

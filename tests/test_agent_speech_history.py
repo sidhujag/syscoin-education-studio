@@ -123,14 +123,24 @@ class Speech(TestCase):
         self.model.return_value = mail.offer("Magnolia.", lesson="Check the Starlight compiler variant.")
         self.worker.wake()
         self.assertIn("Starlight", str(self.f.a.reflections()))
+        reply=self.f.history()[-1]
         with self.p.db() as db:
             note = db.execute("SELECT note FROM org_spoken").fetchone()[0]
             org_knowledge.withdraw(db, note, now=self.p.now)
         self.worker.ask("Which compiler target?")
         self.model.return_value = mail.offer("Can you confirm the target?")
         self.worker.wake()
-        self.assertNotIn("Starlight", str(self.worker.packet()))
-        self.assertNotIn("Magnolia", str(self.worker.packet()))
+        packet=self.worker.packet()
+        self.assertNotIn("Starlight",str(packet))
+        self.assertNotIn("Starlight",str(self.f.a.history("Starlight")["personal"]))
+        self.assertNotIn("The compiler release uses Magnolia.",str(packet))
+        self.assertFalse(any(card.get("kind")=="speech" for card in packet["your_memory"]["reminders"]))
+        # Our own previously committed assertion remains historical Studio text, not evidence that the withdrawn source said it.
+        own,=[row for row in packet["your_memory"]["recent_observations"] if "Magnolia" in row.get("text","")]
+        self.assertEqual((own["text"],own["source"],own["direction"],own["audience"]),("Magnolia.","studio_chat","outgoing","direct"))
+        self.assertTrue(own["id"].startswith(f"studio_chat:{reply['id']}:"))
+        self.assertNotIn("The compiler release uses Magnolia.",str(self.history("Magnolia")))
+        self.assertNotIn("The compiler release uses Magnolia.",str(self.p.sent))
         self.assertEqual(self.model.call_count, 2)
 
     def test_explicit_history_lookup_still_works_when_automatic_memory_is_off(self):

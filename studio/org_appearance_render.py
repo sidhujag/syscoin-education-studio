@@ -307,7 +307,9 @@ def exchange(db,now,caller,target,row,action,data):
     avatar=data.get("avatar","")
     pixels=data.get("pixels","")
     if result=="busy":
-        if avatar or pixels or found["avatar"] or state not in ("unknown","busy") or found["next_at"]<=now:
+        # The original attempt and no-job result are the receipt, not
+        # the scheduling deadline. A lost acknowledgement can arrive late.
+        if avatar or pixels or found["avatar"] or state not in ("unknown","busy"):
             raise store.Conflict("Only a definitive no-job response can release a reservation.")
         if state=="unknown":
             db.execute("""UPDATE org_arrival_render_jobs SET state='busy',charged=0,next_at=?

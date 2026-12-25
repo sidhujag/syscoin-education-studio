@@ -110,6 +110,7 @@ class Messages(TypedDict):
 class Delivery(TypedDict):
     state: Literal["read", "delivered"]
     event: int
+    observation: NotRequired["Event"]
 
 
 class Inbox(Receipt[Messages]):

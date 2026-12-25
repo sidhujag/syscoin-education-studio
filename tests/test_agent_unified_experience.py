@@ -560,6 +560,90 @@ class UnifiedExperience(TestCase):
                 self.assertEqual((view["direction"],view["who"],view["speech"]),
                                  ("outgoing","self","playback_unconfirmed"))
 
+    def _isolated_own_reply(self,*,lost):
+        from studio import agent_arrival,agent_arrival_mail,agent_recall,agent_store
+        question="Check the private worklog for Quince."
+        text="My isolated Quince lookup answer."
+        event=self.owner("message",member_id="coordinator",body=question)["event_id"]
+        def lose(packet):
+            result=self.transport(packet)
+            if packet["action"]=="deliver":
+                raise TimeoutError
+            return result
+        lose.studio_origin=self.transport.studio_origin
+        with patch.object(agent_models,"complete",side_effect=[
+            (json.dumps(dict(action="worklog",text="")),(20,12)),
+            (json.dumps(dict(action="answer",text=text)),(20,12))]) as model:
+            self.assertEqual(agent_arrival_mail.idle(self.agent,self.transport,mail_tools=True),"ready")
+            if lost:
+                with self.assertRaises(TimeoutError):
+                    agent_arrival_mail.idle(self.agent,lose,mail_tools=True)
+                self.assertFalse(any(text in r.get("text","") for r in self.agent.history("Quince")["personal"]["items"]))
+                self.agent=Agent(self.slot)
+                self.assertEqual(agent_arrival_mail.idle(self.agent,self.transport,mail_tools=True),"idle")
+            else:
+                self.assertEqual(agent_arrival_mail.idle(self.agent,self.transport,mail_tools=True),"completed")
+            self.assertEqual(model.call_count,2)
+            self.assertEqual(agent_arrival_mail.idle(self.agent,self.transport,mail_tools=True),"idle")
+            self.assertEqual(model.call_count,2)
+        deliveries=[p["data"] for p in self.team.sent if p["action"]=="deliver"]
+        payload,=deliveries
+        self.assertEqual(payload["body"],text)
+        with self.team.db() as db:
+            sent,=db.execute("SELECT report FROM org_chat_answers WHERE message=?",(event,)).fetchone()
+            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=?",(sent,)).fetchone())
+        rows=[row for row in self.agent.history("Quince")["personal"]["items"] if text in row["text"]]
+        own,=rows
+        self.assertEqual((own["direction"],own["audience"],own["pending"]),("outgoing","direct",False))
+        self.assertTrue(own["id"].startswith(f"studio_chat:{sent}:"))
+        ident=own["id"]
+        with self.agent.store() as db:
+            original=agent_recall.record_pin(db,ident,self.agent)
+            self.assertTrue(original)
+            self.assertFalse(any(text in r[0] for r in db.execute("SELECT text FROM agent_model_runs")))
+        # Only an exact own committed receipt can supply this content. Neither
+        # participant history nor replay ever declassifies the isolated answer.
+        self.assertNotIn(text,str(self.agent.history("Quince",person="owner",transport=self.transport)["studio"]))
+        self.catch()
+        for kind in ("receipt","delivered"):
+            data={kind:event,"checksum":agent_store.digest(payload)}
+            receipt=agent_arrival.call(self.agent,"poll",data,self.transport)["result"]
+            self.assertEqual((receipt["event"],receipt["observation"]["text"]),(sent,text))
+            self.assertEqual(agent_arrival.call(self.agent,"poll",dict(data,checksum="0"*64),self.transport)["result"],{"event":0})
+        with self.agent.store() as db:
+            self.assertEqual(agent_recall.record_pin(db,ident,self.agent),original)
+            self.assertEqual(db.execute("SELECT count(*) FROM arrival_observations WHERE event=?",(sent,)).fetchone()[0],1)
+        self.agent.consume_observations([ident],retain=False)
+        repeated=agent_arrival.call(self.agent,"deliver",payload,self.transport)["result"]
+        self.assertEqual(repeated["event"],sent)
+        self.catch()
+        self.assertEqual(self.agent.open_observations([ident]),{"items":[]})
+        self.assertEqual(agent_arrival.call(self.agent,"poll",dict(receipt=event,checksum=agent_store.digest(payload)),self.transport)["result"]["event"],sent)
+        self.assertEqual(self.agent.open_observations([ident]),{"items":[]})
+
+    def test_receipt_observation_and_ordinary_replay_share_one_exact_pin(self):
+        from studio import agent_recall
+        event=self.owner("message",member_id="coordinator",body="Review Juniper.")["event_id"]
+        message,=agent_messages.poll(self.agent,self.transport)["result"]["messages"]
+        result=agent_messages.deliver(self.agent,event,"Juniper is ready.",self.transport,source=message["source"])["result"]
+        with self.agent.store() as db:
+            row,=[item for item in attention.iter_observations(db,self.agent,["studio_chat"]) if item["source_id"]==result["event"]]
+            self.assertFalse(row["pending"])
+            self.assertEqual((row["body"]["direction"],row["body"]["audience"]),("outgoing","direct"))
+            stamp=agent_recall.record_pin(db,row["id"],self.agent)
+        self.catch()
+        with self.agent.store() as db:
+            current,=[item for item in attention.iter_observations(db,self.agent,["studio_chat"]) if item["source_id"]==result["event"]]
+            self.assertEqual(attention.pin_item(current),attention.pin_item(row))
+            self.assertEqual(agent_recall.record_pin(db,row["id"],self.agent),stamp)
+            self.assertFalse(current["pending"])
+
+    def test_exact_isolated_own_reply_is_local_before_compaction(self):
+        self._isolated_own_reply(lost=False)
+
+    def test_lost_isolated_own_reply_receipt_reopens_without_resending(self):
+        self._isolated_own_reply(lost=True)
+
     def test_natural_private_turn_receives_recent_authorized_sources_without_standing(self):
         from studio import agent_iterative,agent_store
         self.seed_shared()

@@ -161,12 +161,22 @@ class Recall(TestCase):
         mailbox.owner("Which azalea package failed?\nThe azalea package failed.")
         self.assertEqual(agent_arrival_mail.run_one(mailbox.agent, mailbox.exchange)["state"], "delivered")
         mailbox.reopen()
-        self.assertIn("azalea", mailbox.history()[-1]["body"])
+        reply=mailbox.history()[-1]
+        self.assertIn("azalea",reply["body"])
         self.complete("Azalea task failed.", agent=mailbox.agent, operation="study", require_route=True)
         self.complete("Azalea old mail.", agent=mailbox.agent, operation="mail:legacy")
-        self.assertFalse(self.lookup("azalea", agent=mailbox.agent)["items"])
+        # The actual signed authored reply is the local experience, not a
+        # duplicate model draft or a coordinator task promoted into history.
+        authored,=self.lookup("azalea",agent=mailbox.agent)["items"]
+        self.assertEqual((authored["source"],authored["direction"],authored["audience"],authored["pending"]),
+                         ("studio_chat","outgoing","direct",False))
+        self.assertTrue(authored["id"].startswith(f"studio_chat:{reply['id']}:"))
+        original,=mailbox.agent.open_observations([authored["id"]])["items"]
+        self.assertEqual(original["text"],reply["body"])
         own = self.complete("Azalea personal test.", agent=mailbox.agent)
-        self.assertEqual([x["id"] for x in self.lookup("azalea",agent=mailbox.agent)["items"]], [own])
+        items=self.lookup("azalea",agent=mailbox.agent)["items"]
+        self.assertEqual({x["id"]:x["source"] for x in items},{own:"work",authored["id"]:"studio_chat"})
+        self.assertEqual(len(items),2)
 
     def test_structured_answer_and_fresh_correction_beat_prior_matching_work(self):
         fixture = test_agent_decisions.Decisions()

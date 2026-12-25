@@ -33,8 +33,15 @@ def installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_attendance'").fetchone()
 
 
+# The prior-departure fence includes expired visits, but a confirmed exit
+# leaves bot empty. Seek retained unresolved visits without scanning them all.
+_PRIOR_BOT_INDEX = """CREATE INDEX IF NOT EXISTS org_attendance_prior_bot
+    ON org_attendance(actor) WHERE bot<>''"""
+
+
 def _install(db):
     if installed(db):
+        db.execute(_PRIOR_BOT_INDEX)
         return
     org_spoken.install(db)
     db.execute("""CREATE TABLE IF NOT EXISTS org_attendance(
@@ -47,6 +54,7 @@ def _install(db):
         stay_out INTEGER NOT NULL DEFAULT 0, leave_after INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(actor,room))""")
     db.execute("CREATE INDEX IF NOT EXISTS org_attendance_expiry ON org_attendance(expires)")
+    db.execute(_PRIOR_BOT_INDEX)
 
 
 def _last(db):

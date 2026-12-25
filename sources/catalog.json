@@ -47,7 +47,7 @@
     "title": "What a hash establishes about data availability",
     "url": "https://docs.syscoin.org/docs/architecture/data-availability",
     "status": "documented protocol",
-    "summary": "Syscoin identifies a blob with a BLAKE2s digest. Given the bytes, a verifier can recompute the digest and compare it to the registered identifier. A matching hash establishes integrity. Recovering bytes later still depends on an available copy. For a published performance result, identify the workload and operation it measures.",
+    "summary": "Core accepts Keccak-256 or BLAKE2s-256 blob digests; the zkSYS batch prover uses BLAKE2s-256 for each chunk and Keccak-256 for the ordered digest list. Given the bytes and hash algorithm, a verifier can recompute the digest and compare it to the registered identifier. A matching hash establishes integrity. Recovering bytes later still depends on an available copy. For a published performance result, identify the workload and operation it measures.",
     "path": "data-availability.md",
     "github_path": "docs/architecture/data-availability.mdx"
   },
@@ -72,7 +72,7 @@
   {
     "id": "thesis",
     "title": "Operator\u2019s research question on agent coordination",
-    "url": "https://github.com/sidhujag/syscoin-education-studio#editorial-charter",
+    "url": "https://github.com/sidhujag/syscoin-education-studio/blob/50b0f9b1399426603fe7a15f1ebcb98bed1ac150/README.md#editorial-charter",
     "status": "author hypothesis",
     "summary": "Jag proposes that long-lived autonomous agents could benefit from independently verifiable, quantum-resistant records of shared commitments. Explore by specifying who signs, what others can verify, and how the system fails. This is an attributed hypothesis. Necessity for consciousness and uniqueness among all chains have not been established.",
     "path": "thesis.md"

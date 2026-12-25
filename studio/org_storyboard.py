@@ -38,7 +38,11 @@ def _label(value):
 
 
 def _caption(value):
-    return " ".join(store.clean(value,240,"caption").split())
+    caption = " ".join(store.clean(value,240,"caption").split())
+    # XML 1.0 excludes these two BMP noncharacters even in escaped text.
+    if "\ufffe" in caption or "\uffff" in caption:
+        raise ValueError("Use valid text for the illustrated caption.")
+    return caption
 
 
 def normalize(data):

@@ -4,15 +4,11 @@ This comparison measures voluntary **community follow-up** after a Spanish tutor
 For witnessed first builds, a later transaction diagnosis and two independent reviews,
 use the [local zkSYS developer exercise](developer-builds.md).
 
-Run both scenarios from the repository root with Python 3.12 or later. Each uses a fresh disposable SQLite workspace and a simulated clock. The test needs no account, network, database service or installed Python packages.
-
-```sh
-python -B -S -m unittest -v tests.test_developer_fortnight
-```
+This page records historical synthetic scenarios from the retired centralized scheduler. The original tests are preserved in the pinned revision linked below and no longer run from the current checkout. For current regression coverage, see [cohort timing and decisions](../tests/test_org_cohorts.py) and [measured developer outcomes](../tests/test_developer_outcomes.py). The historical scenarios used disposable SQLite workspaces and a simulated clock without external accounts or services.
 
 ## What to expect
 
-The [test](../tests/test_developer_fortnight.py) runs a 14-day baseline followed by a 14-day trial. Each cohort has six consenting participants. The revised guide is identical in both trials. Only the confirmed second-week returns change before the decision.
+The [historical test](https://github.com/sidhujag/syscoin-education-studio/blob/772b886803c5f09a1cae67bfd1404fcdc56b76fe/tests/test_developer_fortnight.py) runs a 14-day baseline followed by a 14-day trial. Each cohort has six consenting participants. The revised guide is identical in both trials. Only the confirmed second-week returns change before the decision.
 
 | Observation | Baseline | Improved returns | Fewer returns |
 | --- | ---: | ---: | ---: |
@@ -34,11 +30,7 @@ The scheduler chooses the actors. The test scripts provider choices and human ac
 
 ## Scheduled Marketing handoff and independent repeat
 
-Run the [follow-up test](../tests/test_cohort_successor.py) separately.
-
-```sh
-python -B -S -m unittest -v tests.test_cohort_successor
-```
+The [historical follow-up test](https://github.com/sidhujag/syscoin-education-studio/blob/772b886803c5f09a1cae67bfd1404fcdc56b76fe/tests/test_cohort_successor.py) is also preserved in that revision.
 
 Aster routes the network question to Marketing. The product marketing specialist reads a simulated chain sample, submits a Spanish tutorial and receives Editorial approval. The owner approves enrollment and each reader consents. The Spanish community manager then chooses the verified method for a fresh group without an owner assignment. The study receipt, approved work revision and baseline must match. An old reader confirmation cannot carry over.
 

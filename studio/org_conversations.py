@@ -41,8 +41,19 @@ def _rooms(db, before):
         heads = """SELECT g.id,g.title,g.revision,coalesce(d.last,0) AS last,
                 coalesce(d.stamp,g.created_at) AS updated_at
             FROM org_chat_groups g LEFT JOIN org_discussion_rooms d ON d.thread='group:'||g.id"""
+    elif db.execute("SELECT 1 FROM sqlite_master WHERE name='org_discussion_rooms'").fetchone():
+        # Trash, restore or an older correction can dirty one room until the
+        # next writer repairs it. Read only that room's original posts.
+        heads = """SELECT g.id,g.title,g.revision,
+                CASE WHEN d.dirty=1 THEN coalesce((SELECT max(event_id) FROM org_chat_log
+                    WHERE thread='group:'||g.id),0) ELSE coalesce(d.last,0) END AS last,
+                CASE WHEN d.dirty=1 THEN coalesce((SELECT max(e.created_at)
+                    FROM org_chat_log l CROSS JOIN org_events e ON e.id=l.event_id
+                    WHERE l.thread='group:'||g.id),g.created_at)
+                    ELSE coalesce(d.stamp,g.created_at) END AS updated_at
+            FROM org_chat_groups g LEFT JOIN org_discussion_rooms d ON d.thread='group:'||g.id"""
     else:
-        # A legacy or invalidated workspace may still be awaiting its next write.
+        # A legacy workspace may still be awaiting its next write.
         heads = """SELECT g.id,g.title,g.revision,coalesce(max(l.event_id),0) AS last,
                 coalesce(max(e.created_at),g.created_at) AS updated_at
             FROM org_chat_groups g LEFT JOIN org_chat_log l ON l.thread='group:'||g.id

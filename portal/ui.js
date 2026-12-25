@@ -89,7 +89,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   };
   const begin=(e,dir,from=viewport)=>{
     const row=focused();
-    if(!e.isTrusted||!dir||!row||!accepts(e,row))return;
+    if(!e.isTrusted||!dir||!row||!accepts(e,row,dir,from))return;
     const y=position(),end=limit();
     if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
     // The compositor may move before delivery of the passive input event.

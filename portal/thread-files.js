@@ -132,12 +132,12 @@ export function threadFiles({root,api,name,jump}){
     control.matches(".shelf-work:not([open]) > summary");
   const pagerControl=control=>[older,newer,retry].includes(control);
   const paneLimit=()=>Math.max(0,root.scrollHeight-root.clientHeight);
-  const panePosition=()=>({scroll:root.scrollTop,viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});
+  const panePosition=()=>({scroll:root.scrollTop,limit:paneLimit(),viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});
   function parkReaderFocus(control){
     if(document.activeElement!==control||
        !pagerControl(control)&&category!=="links"&&!closedFileSummary(control))return;
     clearReaderFocus();
-    const parked={control,category,reveal:fullyVisible(control),...panePosition(),
+    const parked={control,category,reveal:fullyVisible(control),...panePosition(),clampEnd:null,
       moved:()=>{if(readerFocus===parked)clearReaderFocus();},
       resized:()=>{
         if(readerFocus!==parked)return;
@@ -148,19 +148,33 @@ export function threadFiles({root,api,name,jump}){
     if(document.activeElement!==panel){clearReaderFocus();return;}
     readerFocus=parked;panel.addEventListener("blur",parked.moved);
     parked.reader=watchReaderScroll({events:root,focused:()=>readerFocus===parked&&document.activeElement===panel?panel:null,
-      position:()=>root.scrollTop,limit:paneLimit});
+      position:()=>root.scrollTop,limit:paneLimit,accepts:(_event,_row,dir,from)=>acceptReaderGesture(parked,dir,from)});
     window.addEventListener("resize",parked.resized,{passive:true});
     return parked;
   }
   function rememberPanePosition(parked,next=panePosition()){
-    const limit=paneLimit();
     // A viewport resize can natively clamp the parked pane at its new end.
     // Only that exact boundary change (allowing CSS pixel rounding) is not
     // deliberate scroll; a real gesture or any other offset change still wins.
-    const clamp=next.viewport!==parked.viewport&&parked.scroll>limit&&
-      next.scroll<parked.scroll&&Math.abs(next.scroll-limit)<=1;
-    parked.reveal=parked.reveal&&!parked.readerMoved&&(next.scroll===parked.scroll||clamp);
+    const same=next.scroll===parked.scroll;
+    const clamp=next.viewport!==parked.viewport&&parked.scroll>next.limit&&
+      next.scroll<parked.scroll&&Math.abs(next.scroll-next.limit)<=1;
+    parked.reveal=parked.reveal&&!parked.readerMoved&&(same||clamp);
+    parked.clampEnd=parked.reveal&&(clamp||same&&next.viewport===parked.viewport&&next.limit===parked.clampEnd)?next.limit:null;
     Object.assign(parked,next);
+  }
+  function acceptReaderGesture(parked,dir,from){
+    // The shared watcher admits trusted directional input. At a known
+    // resize clamp outward input can round backwards one CSS pixel.
+    // Adopt only an offset newly observed at this event, not earlier
+    // programmatic scrolling the watcher has already sampled.
+    if(parked.clampEnd!==null&&dir>0&&from===parked.scroll){
+      const next=panePosition();
+      if(next.viewport===parked.viewport&&next.limit===parked.clampEnd&&
+         parked.scroll-next.scroll>0&&parked.scroll-next.scroll<=1&&
+         Math.abs(parked.scroll-next.limit)<=1&&Math.abs(next.scroll-next.limit)<=1)parked.scroll=next.scroll;
+    }
+    return true;
   }
   function rememberReaderScroll(){
     if(!readerFocus)return;

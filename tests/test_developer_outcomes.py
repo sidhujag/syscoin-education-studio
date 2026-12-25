@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from scripts import developer_sample as sample
 from tests import historical_developer_fixture as pilot
 from studio import cloud_learning, developer_evidence as proof, org_community, org_developers as developer
-from studio import org_experiments, org_learning as studies, org_store as store
+from studio import org_learning as studies, org_store as store
 from tests import test_org_learning
 from tests import seeded_roster
 
@@ -403,17 +403,16 @@ class Cohorts(TestCase):
             final = self.change(actor,"review",final,receipt=final["receipt"],decision="verify",
                                 reason="Checked the exercise.",evidence_ref="check-"+actor)
         self.assertTrue(final["verified"])
-        # Reconstruct an earlier active historical study pin, without a
-        # provider, to prove source withdrawal invalidates that exact offer.
-        with store.database(p.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
-            org_experiments.install(db)
-            context = dict(you=dict(id="coordinator"),messages=[])
-            org_experiments.offer(db,store.member(db,"coordinator"),p.now,context,dict(properties={}))
-            self.assertEqual(context["experiments"]["task"]["step"],"decide")
+        # Preserve the exact current study evidence/revision, not an obsolete
+        # hosted worker offer. Withdrawal must reject a stale decision.
+        with store.database(p.path) as db:
+            prior=studies.get(db,p.now,final["id"],"coordinator")
+            self.assertEqual(prior["receipt"],final["receipt"])
         p.send(self.old[0],"withdraw")
         p.restart()
-        with store.database(p.path) as db:
-            self.assertFalse(org_experiments.current(db,p.now,context))
+        with store.database(p.path,write=True) as db:
+            with self.assertRaises(store.Conflict):
+                studies.act(db,p.now,"coordinator",dict(action="decide",id=prior["id"],revision=prior["revision"],
+                            decision="adopt",reason="Prior result.",lesson="Earlier lesson.",share=True))
             self.assertNotIn("developer",cloud_learning._study(studies.get(db,p.now,1),db))
             self.assertEqual(studies.lessons(db,p.now),[])

@@ -109,12 +109,20 @@ class Scope:
         self._retired_roots = (set(map(tuple,db.execute("""SELECT a.member,s.previous_key
             FROM org_founder_successions s JOIN org_arrivals a ON a.id=s.previous
             WHERE s.state='placed'"""))) if not narrow and installed(db,"org_founder_successions") else set())
+        # Communication operations use only current roster seats, just as
+        # the narrow status path does. Keep the full revision map for board
+        # placement offers, which bind it in their independent plan stamp.
+        current_only = narrow or read_only
+        # Preserve the original full-board iteration order. For communication
+        # seek the existing active partial index and sort only the live roster.
+        members = ("org_members INDEXED BY org_active_role WHERE active=1 ORDER BY rowid"
+                   if current_only else "org_members WHERE active")
         self._members = ({r["id"]:r for r in _lineage} if narrow else
                          {r["id"]:r for r in db.execute(
-                             "SELECT id,name,rank,role,parent_id,sector,created_at FROM org_members WHERE active")})
-        self._arrivals, self._ops = _placements(db, self._members if narrow else None)
+                             f"SELECT id,name,rank,role,parent_id,sector,created_at FROM {members}")})
+        self._arrivals, self._ops = _placements(db, self._members if current_only else None)
         where, params = "", ()
-        if narrow:
+        if current_only:
             where = " WHERE {} IN (SELECT value FROM json_each(?))"
             params = (store.compact(list(self._members)),)
         self._changes = (dict(db.execute("SELECT actor,revision FROM org_peer_positions"+where.format("actor"), params))

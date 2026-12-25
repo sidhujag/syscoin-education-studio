@@ -605,10 +605,41 @@ for(const kind of ["general","es-zksys"])test("Community contributions · source
   const source=p.locator("#community-panel [name=source]");
   await source.waitFor();
   const label=await source.evaluate(el=>el.parentElement.innerText);
-  assert.match(label,/Syscoin.*GitHub|GitHub.*Syscoin/i);
+  assert.match(label,/GitHub/);assert.doesNotMatch(label,/Syscoin/i);
   assert.match(label,/pull request/);
   assert.match(label,/X/);assert.match(label,/Reddit/);
   assert.deepEqual(posts,[]);
+  const valid="https://github.com/Kteam/Krepo/pull/123#discussion_r42";
+  const malformed=valid.replace("Kteam","Kteam");
+  const person={id:2,state:"active",revision:1,credit:"",posts:[]};
+  const project={id:"one",kind,label:"Feedback",brief:"Example",start:now-300,
+    initial_end:now+604800,end:now+1209600,members:[person]};
+  const fresh=()=>({owner:false,can_invite:false,now,projects:[project]});
+  handlers.community=fresh;
+  handlers.contribute=body=>{
+    if(body.source===malformed)return {status:400,error:"Invalid source"};
+    assert.equal(body.source,valid);assert.equal(body.body,"My private question.");
+    person.posts.push({id:1,kind:"question",body:body.body,source:valid.toLowerCase(),state:"pending",ticket:1});
+    person.revision++;return fresh();
+  };
+  const panel=p.locator("#community-panel"),form=panel.locator('[data-key="post-2"]');
+  await form.locator("[name=body]").fill("My private question.");
+  await source.fill(malformed);
+  const button=form.getByRole("button",{name:kind==="general"?"Share with the owner":"Enviar al responsable"});
+  let reply=p.waitForResponse(r=>r.url().endsWith("op=contribute"));
+  await button.click();assert.equal((await reply).status(),400);
+  await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+  const feedback=panel.locator('[role="status"]').filter({hasText:"GitHub"});
+  await feedback.waitFor();
+  assert.match(await feedback.innerText(),kind==="general"?/public GitHub issue/:/incidencia o pull request de GitHub/);
+  assert.doesNotMatch(await feedback.innerText(),/Syscoin/i);
+  assert.equal(await form.locator("[name=body]").inputValue(),"My private question.");
+  await source.fill(valid);
+  reply=p.waitForResponse(r=>r.url().endsWith("op=contribute"));
+  await button.click();assert.equal((await reply).status(),200);
+  await panel.getByText(valid.toLowerCase(),{exact:true}).waitFor();
+  assert.equal(posts.length,2);assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);
+
 });
 
 test("Public answer citation prompt identifies currently supported sources without sending",async t=>{
@@ -673,6 +704,59 @@ for(const width of [320,1180])test("Community read recovery clears stale error w
   assert.ok(await writeWarning.isVisible());
   assert.equal(await note.inputValue(),"Unsent read-only question");
   assert.equal(posts.length,1);assert.equal(posts[0].op,"contribute");
+});
+
+
+for(const width of [320,1180])test("Pass21 diagnostic · unchanged historical public totals preserve text selection at "+width,async t=>{
+ const {p,open,handlers,config,posts,reads}=await portal(t,{width});
+ Object.assign(config,independentConfig,{founder_pending:false});
+ const account=projectAccount({provider:"reddit",state:"disconnected",subreddit:"sample",writable:0});
+ Object.assign(account.outcomes,{accepted:3,questions:2,operations:5,fee_ceiling:123000});
+ const inventory={servers:{sequencer:{},explorer:{},faucet:{}},providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:{accounts:[account],posts:[],questions:[]}};
+ handlers.resources=()=>inventory;
+ await open("/#settings");await p.click("#resources > summary");await p.click("#project-accounts > summary");await p.click("#project-totals > summary");
+ const totals=p.locator("#project-measures"),first=totals.locator("p").first();await first.waitFor();
+ const old=await first.elementHandle();const held=Promise.withResolvers(),started=Promise.withResolvers();
+ handlers.resources=()=>{started.resolve();return held.promise;};
+ await totals.evaluate(el=>{window.measuresRemoved=0;new MutationObserver(records=>{for(const r of records)measuresRemoved+=r.removedNodes.length;}).observe(el,{childList:true});});
+ const count=reads.filter(op=>op==="resources").length;
+ await p.click("#resource-refresh");await started.promise;
+ const before=await first.evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();});
+ assert.match(before,/3 accepted posts/);
+ held.resolve(inventory);await p.waitForSelector("#resource-refresh:enabled");
+ const after=await p.evaluate(()=>({removed:measuresRemoved,selection:getSelection().toString()}));
+ const retained=await old.evaluate(el=>el.isConnected);
+ console.log(JSON.stringify({width,before,...after,retained,reads:reads.filter(op=>op==="resources").length-count}));
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="resources").length,count+1);
+ assert.equal(after.removed,0);assert.ok(retained);assert.equal(after.selection,before);
+});
+
+for(const width of [320,1180])test("Pass21 diagnostic · historical public totals update changed rows and clear missing counters at "+width,async t=>{
+ const {p,open,handlers,config,posts,reads}=await portal(t,{width});
+ Object.assign(config,independentConfig,{founder_pending:false});
+ const account=projectAccount({provider:"reddit",state:"disconnected",subreddit:"sample",writable:0});
+ Object.assign(account.outcomes,{accepted:3,questions:2,operations:5,fee_ceiling:123000});
+ const inventory={servers:{sequencer:{},explorer:{},faucet:{}},providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:{accounts:[account],posts:[],questions:[]}};
+ handlers.resources=()=>inventory;
+ await open("/#settings");await p.click("#resources > summary");await p.click("#project-accounts > summary");await p.click("#project-totals > summary");
+ const totals=p.locator("#project-measures"),rows=totals.locator("p");await rows.first().waitFor();
+ const second=await rows.nth(1).elementHandle(),third=await rows.nth(2).elementHandle();
+ const select=await rows.nth(1).evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();});
+ assert.match(select,/2 questions/);
+ const read=async change=>{
+   const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.resources=()=>{started.resolve();return held.promise;};
+   const count=reads.filter(op=>op==="resources").length;
+   await p.click("#resource-refresh");await started.promise;await change?.();held.resolve(inventory);
+   await p.waitForSelector("#resource-refresh:enabled");assert.equal(reads.filter(op=>op==="resources").length,count+1);
+ };
+ account.outcomes.accepted=4;account.outcomes.fee_ceiling=250000;
+ const change=()=>rows.nth(1).evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);});
+ await read(change);assert.match(await rows.first().textContent(),/4 accepted posts/);assert.match(await rows.nth(2).textContent(),/\$0.25 total ceiling/);
+ assert.ok(await second.evaluate(el=>el.isConnected));assert.ok(await third.evaluate(el=>el.isConnected));
+ assert.equal(await p.evaluate(()=>getSelection().toString()),select);
+ const saved=account.outcomes;delete account.outcomes;await read();assert.ok(await p.isHidden("#project-totals"));assert.equal(await rows.count(),0);assert.equal(await totals.textContent(),"");
+ account.outcomes=saved;await read();await p.waitForSelector("#project-totals:visible");assert.match(await rows.first().textContent(),/4 accepted posts/);
+ assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Public receipts · unchanged server poll preserves read-only receipt DOM at "+width,async t=>{
@@ -1445,7 +1529,7 @@ test("A withdrawn decision closes its source and cannot be submitted",async t=>{
   assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])test("Identify same-subject messages and restore batches at "+width,async t=>{
+for(const width of [320,1180])test("Historical Trash batches restore exact members without retired poll controls at "+width,async t=>{
   const {p,open,handlers,posts}=await inboxFixture(t,width);
   handlers.inbox=()=>({unread:0,latest:[]});
   const recipients=["eng","dev-1"];
@@ -1456,15 +1540,13 @@ for(const width of [320,1180])test("Identify same-subject messages and restore b
     rooms:0,posts:1,id:"batch-"+n}))});
   await open("/#activity");await p.click("#open-inbox");await p.click("#organize>summary");
   const section=p.locator("#cleanup-results");
-  const choose=section.getByRole("checkbox",{name:/Aster → Alex Reed.*#22/});
-  await choose.check();
-  await section.getByRole("button",{name:"Move 1 to Trash"}).click();
-  await p.waitForFunction(()=>document.querySelector("#cleanup-results input:not(:disabled)")!==null);
+  await section.getByRole("button",{name:/Restore 1 message.*Aster → Sam.*#11/}).waitFor();
+  assert.equal(await section.getByRole("checkbox").count(),0);
+  assert.equal(await section.getByRole("button",{name:/Move .*Trash/}).count(),0);
   assert.equal(await section.evaluate(e=>e.scrollWidth-e.clientWidth),0);
   await section.getByRole("button",{name:/Restore 1 message.*Aster → Sam.*#11/}).click();
-  await p.waitForFunction(()=>document.querySelector("#cleanup-results input:not(:disabled)")!==null);
-  assert.deepEqual(posts,[{op:"cleanup",body:{digest:"reviewed",selected:["message:22"]}},
-                          {op:"cleanup",body:{restore:"batch-0"}}]);
+  await section.getByRole("button",{name:/Restore 1 message.*Aster → Sam.*#11/}).waitFor();
+  assert.deepEqual(posts,[{op:"cleanup",body:{restore:"batch-0"}}]);
 });
 
 test("Inbox opens a buried mention before reading it and preserves counts beyond 64 threads",async t=>{
@@ -1528,73 +1610,6 @@ for(const lost of [false,true])test("Inbox alerts require opt-in and keep a newe
   await p.waitForSelector('#open-inbox[aria-label="Inbox"]',{state:"attached"});
   assert.equal(await p.evaluate(()=>notices[1].closed),true);
   assert.deepEqual(posts,[1,2].map(through=>({op:"seen",body:{thread,through}})));
-});
-
-test("Sign-in waits for the account choice, sends the nonce to GIS, handles denial and allows retry",async t=>{
-  const {p,open,posts,scripts,handlers,user}=await portal(t,{width:390});
-  handlers.login=()=>({status:403,error:"Denied"});
-  await open("/signin.html");
-  assert.deepEqual(posts,[{op:"nonce",body:{}}]);
-  assert.deepEqual(await p.evaluate(()=>{
-    const {nonce,client_id,auto_select}=google.accounts.id.options;return {nonce,client_id,auto_select};
-  }),{nonce:"test-challenge",client_id:"fake-client-id",auto_select:false});
-  await p.click("#google button");
-  await p.waitForSelector("#retry");
-  assert.match(await p.textContent("#feedback"),/not authorized/i);
-  handlers.login=()=>user;
-  await p.click("#retry");
-  await p.click("#google button");
-  await p.waitForSelector("#workspace");
-  assert.equal(await p.textContent("#account"),user.email+" · owner");
-  assert.deepEqual(posts.map(m=>m.op),["nonce","login","nonce","login"]);
-  assert.deepEqual(posts[3].body,{credential:"simulated-credential"});
-  assert.equal(scripts.length,2);
-  await p.click("#logout");
-  await p.waitForSelector("#google button");
-  assert.deepEqual(posts.slice(4),[{op:"logout",body:{}},{op:"nonce",body:{}}]);
-});
-
-for(const width of [320,1180])test("Workspace statistics · unchanged overview keeps passive status DOM at "+width,async t=>{
-  const {p,open,handlers,posts,reads}=await portal(t,{width});
-  const snapshot=handlers.snapshot,roster=snapshot().members;
-  Object.assign(roster[0],{independent:true,working:false});
-  Object.assign(roster[1],{independent:true,working:false,activity_status:{source:"reported",state:"working",at:now,expires:now+30}});
-  Object.assign(roster[2],{independent:true,working:true});
-  let serverNow=now;handlers.snapshot=()=>({...snapshot(),now:serverNow});
-  await open();
-  const label=p.locator("#working-label"),working=p.locator("#working"),members=p.locator("#members");
-  assert.equal(await label.textContent(),"Working now");assert.equal(await working.textContent(),"2");
-  assert.equal(await members.textContent(),"3");
-  assert.match(await working.getAttribute("title"),/1 observed · 1 reported working/);
-  await p.evaluate(()=>{
-    window.summaryMutationCount=0;
-    window.summaryNodes=["members","working-label","working"].map(id=>document.getElementById(id).firstChild);
-    new MutationObserver(items=>window.summaryMutationCount+=items.length)
-      .observe(document.querySelector(".stats"),{attributes:true,childList:true,subtree:true});
-  });
-  const before=reads.length,sync=await p.textContent("#sync");
-  await p.clock.fastForward(5200);await p.waitForFunction(s=>document.getElementById("sync").textContent!==s,sync);
-  assert.equal(await p.evaluate(()=>summaryMutationCount),0);
-  assert.ok(await p.evaluate(()=>summaryNodes.every((n,i)=>n===document.getElementById(["members","working-label","working"][i]).firstChild)));
-  assert.deepEqual(reads.slice(before),["session","snapshot"]);
-  const initial="1 observed · 1 reported working · 0 idle · 0 waiting · 0 paused · 1 unknown";
-  assert.equal(await working.getAttribute("title"),initial);assert.equal(await working.getAttribute("aria-label"),initial);
-  // Expiry changes the ordinary reported count without inventing activity.
-  serverNow=now+31;await p.clock.fastForward(5200);
-  await p.waitForFunction(()=>document.querySelector("#working").textContent==="1");
-  const expired="1 observed · 0 reported working · 0 idle · 0 waiting · 0 paused · 2 unknown";
-  assert.equal(await working.getAttribute("title"),expired);assert.equal(await working.getAttribute("aria-label"),expired);
-  assert.equal(await members.textContent(),"3");
-  // A new verified overview updates membership and all report classes.
-  const report=state=>({source:"reported",state,at:serverNow,expires:serverNow+30});
-  roster[0].activity_status=report("waiting");roster[1].activity_status=report("idle");
-  roster[2].activity_status=report("paused"); // actual observed work still wins
-  roster.push({id:"new-member",name:"New member",role:"Reader",sector:"engineering",manager_id:"coordinator",
-    independent:true,working:false,activity_status:report("paused")});
-  await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelector("#members").textContent==="4");
-  const current="1 observed · 0 reported working · 1 idle · 1 waiting · 1 paused · 0 unknown";
-  assert.equal(await working.getAttribute("title"),current);assert.equal(await working.getAttribute("aria-label"),current);
-  assert.equal(await working.textContent(),"1");assert.deepEqual(posts,[]);
 });
 
 for(const [width,height] of [[320,240],[568,220],[1180,340]])for(const confirmPage of [false,true])test("Sign-in passive layout · connection failure and keyboard retry at "+width+"x"+height+" confirm="+confirmPage,async t=>{
@@ -1670,6 +1685,118 @@ for(const [width,height] of [[320,240],[568,220],[1180,340]])for(const outcome o
   assert.equal(await retry.isVisible(),outcome==="failed");
   assert.deepEqual(posts.map(row=>row.op),["nonce"]); // No activation of the mock sign-in widget.
 });
+test("Sign-in waits for the account choice, sends the nonce to GIS, handles denial and allows retry",async t=>{
+  const {p,open,posts,scripts,handlers,user}=await portal(t,{width:390});
+  handlers.login=()=>({status:403,error:"Denied"});
+  await open("/signin.html");
+  assert.deepEqual(posts,[{op:"nonce",body:{}}]);
+  assert.deepEqual(await p.evaluate(()=>{
+    const {nonce,client_id,auto_select}=google.accounts.id.options;return {nonce,client_id,auto_select};
+  }),{nonce:"test-challenge",client_id:"fake-client-id",auto_select:false});
+  await p.click("#google button");
+  await p.waitForSelector("#retry");
+  assert.match(await p.textContent("#feedback"),/not authorized/i);
+  handlers.login=()=>user;
+  await p.click("#retry");
+  await p.click("#google button");
+  await p.waitForSelector("#workspace");
+  assert.equal(await p.textContent("#account"),user.email+" · owner");
+  assert.deepEqual(posts.map(m=>m.op),["nonce","login","nonce","login"]);
+  assert.deepEqual(posts[3].body,{credential:"simulated-credential"});
+  assert.equal(scripts.length,2);
+  await p.click("#logout");
+  await p.waitForSelector("#google button");
+  assert.deepEqual(posts.slice(4),[{op:"logout",body:{}},{op:"nonce",body:{}}]);
+});
+
+for(const width of [320,1180])test("Workspace statistics · unchanged overview keeps passive status DOM at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{width});
+  const snapshot=handlers.snapshot,roster=snapshot().members;
+  Object.assign(roster[0],{independent:true,working:false});
+  Object.assign(roster[1],{independent:true,working:false,activity_status:{source:"reported",state:"working",at:now,expires:now+30}});
+  Object.assign(roster[2],{independent:true,working:true});
+  let serverNow=now;handlers.snapshot=()=>({...snapshot(),now:serverNow});
+  await open();
+  const label=p.locator("#working-label"),working=p.locator("#working"),members=p.locator("#members");
+  assert.equal(await label.textContent(),"Working now");assert.equal(await working.textContent(),"2");
+  assert.equal(await members.textContent(),"3");
+  assert.match(await working.getAttribute("title"),/1 observed · 1 reported working/);
+  await p.evaluate(()=>{
+    window.summaryMutationCount=0;
+    window.summaryNodes=["members","working-label","working"].map(id=>document.getElementById(id).firstChild);
+    new MutationObserver(items=>window.summaryMutationCount+=items.length)
+      .observe(document.querySelector(".stats"),{attributes:true,childList:true,subtree:true});
+  });
+  const before=reads.length,sync=await p.textContent("#sync");
+  await p.clock.fastForward(5200);await p.waitForFunction(s=>document.getElementById("sync").textContent!==s,sync);
+  assert.equal(await p.evaluate(()=>summaryMutationCount),0);
+  assert.ok(await p.evaluate(()=>summaryNodes.every((n,i)=>n===document.getElementById(["members","working-label","working"][i]).firstChild)));
+  assert.deepEqual(reads.slice(before),["session","snapshot"]);
+  const initial="1 observed · 1 reported working · 0 idle · 0 waiting · 0 paused · 1 unknown";
+  assert.equal(await working.getAttribute("title"),initial);assert.equal(await working.getAttribute("aria-label"),initial);
+  // Expiry changes the ordinary reported count without inventing activity.
+  serverNow=now+31;await p.clock.fastForward(5200);
+  await p.waitForFunction(()=>document.querySelector("#working").textContent==="1");
+  const expired="1 observed · 0 reported working · 0 idle · 0 waiting · 0 paused · 2 unknown";
+  assert.equal(await working.getAttribute("title"),expired);assert.equal(await working.getAttribute("aria-label"),expired);
+  assert.equal(await members.textContent(),"3");
+  // A new verified overview updates membership and all report classes.
+  const report=state=>({source:"reported",state,at:serverNow,expires:serverNow+30});
+  roster[0].activity_status=report("waiting");roster[1].activity_status=report("idle");
+  roster[2].activity_status=report("paused"); // actual observed work still wins
+  roster.push({id:"new-member",name:"New member",role:"Reader",sector:"engineering",manager_id:"coordinator",
+    independent:true,working:false,activity_status:report("paused")});
+  await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelector("#members").textContent==="4");
+  const current="1 observed · 0 reported working · 1 idle · 1 waiting · 1 paused · 0 unknown";
+  assert.equal(await working.getAttribute("title"),current);assert.equal(await working.getAttribute("aria-label"),current);
+  assert.equal(await working.textContent(),"1");assert.deepEqual(posts,[]);
+});
+
+
+for(const view of ["team","activity"])for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const scale of [1,2])test("Pass21 passive workspace statistics · readable labels "+view+" at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,open,handlers,reads,posts,scripts}=await portal(t,{role:"viewer",width});
+  await p.setViewportSize({width,height});
+  const snapshot=handlers.snapshot();
+  snapshot.members=Array.from({length:8},(_,i)=>({id:i?"member-"+i:"coordinator",rank:i?undefined:"coordinator",
+    manager_id:i?"coordinator":undefined,name:"Reader "+i,role:"Public reviewer",sector:"engineering",working:i<5}));
+  handlers.snapshot=()=>snapshot;
+  await open("/#"+view);await p.waitForFunction(()=>document.getElementById("members").textContent==="8"&&document.getElementById("working").textContent==="5");
+  const stats=p.locator(".intro .stats");
+  const measure=()=>stats.evaluate(el=>{
+    const box=el.getBoundingClientRect();
+    const groups=Array.from(el.children).map(group=>{
+      const label=group.querySelector("span"),count=group.querySelector("strong"),l=label.getBoundingClientRect(),c=count.getBoundingClientRect(),g=group.getBoundingClientRect();
+      const first=label.firstChild,range=document.createRange();
+      range.setStart(first,0);range.setEnd(first,first.data.split(" ")[0].length);
+      const rects=Array.from(range.getClientRects()).filter(r=>r.width&&r.height);
+      const numberRange=document.createRange();numberRange.selectNodeContents(count);
+      const visible=Array.from(numberRange.getClientRects()).filter(r=>r.width&&r.height).every(r=>r.left>=g.left-.5&&r.right<=g.right+.5&&r.left>=0&&r.right<=innerWidth);
+      return {label:label.textContent,count:count.textContent,labelLeft:l.left,labelWidth:l.width,labelRight:l.right,labelTop:l.top-box.top,labelBottom:l.bottom-box.top,
+        countLeft:c.left,countTop:c.top-box.top,countRight:c.right,groupWidth:g.width,wordRects:rects.length,visible};
+    });
+    return {width:box.width,height:box.height,doc:document.documentElement.scrollWidth,groups};
+  });
+  const normal=await measure();
+  assert.deepEqual(normal.groups.map(g=>[g.label,g.count]),[["Members","8"],["Working now","5"]]);
+  assert.ok(normal.groups.every(g=>g.wordRects===1&&g.visible));
+  if(scale===2)await stats.evaluate(el=>{
+    const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]);
+    for(const [node,size] of sizes)node.style.setProperty("font-size",size*2+"px","important");
+  });
+  const actual=await measure();
+  assert.deepEqual(actual.groups.map(g=>[g.label,g.count]),[["Members","8"],["Working now","5"]]);
+  assert.ok(actual.doc<=width&&actual.groups.every(g=>g.wordRects===1&&g.visible),JSON.stringify(actual));
+  if(width===320&&scale===1)assert.ok(actual.groups.every(g=>g.countLeft>=g.labelRight),JSON.stringify(actual));
+  else assert.ok(actual.groups.every(g=>g.countTop>=g.labelBottom&&Math.abs(g.countLeft-g.labelLeft)<=1),JSON.stringify(actual));
+  if(width===320&&scale===2){
+    // Keep both labels at the same top and both values on the same line.
+    assert.ok(Math.abs(actual.groups[0].labelTop-actual.groups[1].labelTop)<=1&&
+      Math.abs(actual.groups[0].countTop-actual.groups[1].countTop)<=1,JSON.stringify(actual));
+  }
+  if(scale===1)assert.deepEqual(actual,normal);
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
+});
+
 test("Independent activity counts actual reports and observed work, not assignments",async t=>{
   const {p,open,handlers}=await portal(t,{width:390}),original=handlers.snapshot;
   let stamp=now;
@@ -6112,7 +6239,7 @@ for(const width of [320,1180]){
         empty_archives:deleted?remaining:original};
     };
     const panel=await openEmptyArchives(p,open),area=p.locator("#cleanup-results");
-    await area.getByRole("checkbox",{name:/Other check/}).check();
+    assert.equal(await area.getByRole("checkbox",{name:/Other check/}).count(),0);
     await area.getByText("Quiet channels (1)").click();
     await area.getByText("Select all quiet channels").click();
     const button=panel.getByRole("button",{name:/Delete selected/});
@@ -6133,7 +6260,7 @@ for(const width of [320,1180]){
     await area.getByText("Empty archives (3)",{exact:true}).waitFor();
     assert.deepEqual(posts[1],{op:"cleanup",body:{restore:"batch-7"}});
     assert.equal(posts.length,2);
-    await area.getByText("1 matching reminder").waitFor();
+    assert.equal(await area.getByText("1 matching reminder").count(),0);
   });
 
   test("Empty archives delete all uses the full count across pages at "+width,async t=>{
@@ -12775,6 +12902,173 @@ for(const width of [320,1180])test("Shared Links · deliberate focus movement su
   assert.deepEqual(posts,[]);await kept();
 });
 
+
+async function passiveHandoutIndex(t,width,mode,{height=440,long=false}={}){
+  const f=await portal(t,{width}),{p,handlers,open}=f;
+  handlers.messages=member=>({member,items:[{id:91,member_id:member,created_at:now-90,body:"The reading notes are listed under Files."}]});
+  await pauseBeforeOpen(p,2);
+  const item=(id,title="Reading notes "+id,version=1)=>({id,member_id:"eng",created_at:now-id,work:{id:id+100,version,title}});
+  const page=(thread,items,before=0)=>({thread,category:"files",items,before});
+  const state={mode,reads:0,held:null,rows:long?Array.from({length:14},(_,i)=>item(81-i)):[item(81)]};
+  handlers.thread_files=(thread,_prior,_job,q)=>{
+    const category=q.get("category");
+    if(category!=="files")return {thread,category,items:[],before:0};
+    const before=Number(q.get("before")||0);state.reads++;
+    if(state.held){state.held.started.resolve();return state.held.response.promise;}
+    if(state.mode==="failure")return {status:503,error:"Synthetic handout list unavailable"};
+    if(state.mode==="empty")return page(thread,[]);
+    return before?page(thread,[item(50)]):page(thread,state.rows,state.mode==="pager"?state.rows.at(-1).id:0);
+  };
+  await open();await p.click("#branches button");await p.waitForSelector("#open-shared");
+  await p.setViewportSize({width,height});await p.click("#open-shared");
+  const tab=p.locator('.shelf-tab[data-category="files"]'),media=p.locator('.shelf-tab[data-category="media"]');
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');await media.focus();await p.keyboard.press("ArrowRight");
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.equal(await tab.getAttribute("aria-selected"),"true");assert.equal(await tab.getAttribute("tabindex"),"0");
+  assert.ok(await tab.evaluate(el=>document.activeElement===el));
+  assert.deepEqual(f.posts,[]);assert.equal(f.reads.filter(op=>op==="media"||op==="briefing").length,0);
+  return {...f,item,page,state,tab};
+}
+async function handoutFocus(p){return p.evaluate(()=>{
+  const active=document.activeElement,r=active.getBoundingClientRect(),pane=document.querySelector("#side-shared"),b=pane.getBoundingClientRect();
+  return {tag:active.tagName,cls:active.className,category:active.dataset.category||"",top:r.top,bottom:r.bottom,
+    paneTop:b.top+pane.clientTop,paneBottom:b.top+pane.clientTop+pane.clientHeight,scroll:pane.scrollTop};
+});}
+for(const width of [320,1180])for(const mode of ["earlier success","earlier failure","retry success","newer focus"])test("Ultra21 passive handout paging · "+mode+" at "+width,async t=>{
+  const {p,page,item,state,posts,reads,tab}=await passiveHandoutIndex(t,width,mode.startsWith("retry")?"failure":"pager");
+  const control=p.locator(mode.startsWith("retry")?".shelf-retry":".shelf-older");await control.focus();
+  assert.ok(await control.evaluate(el=>el===document.activeElement));
+  const prior=await handoutFocus(p);assert.ok(prior.top>=prior.paneTop&&prior.bottom<=prior.paneBottom,JSON.stringify(prior));
+  const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+  const before=state.reads;await p.keyboard.press("Enter");await held.started.promise;
+  const during=await handoutFocus(p);
+  if(mode==="newer focus")await p.locator("#side-close").focus();
+  state.held=null;held.response.resolve(mode.endsWith("failure")?{status:503,error:"Synthetic list unavailable"}:page("dm:eng",[item(50)]));
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await handoutFocus(p);assert.equal(state.reads,before+1);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+  assert.equal(await tab.getAttribute("aria-selected"),"true");
+  if(mode==="newer focus")assert.ok(await p.locator("#side-close").evaluate(el=>el===document.activeElement));
+  else{
+    const desired=mode==="earlier success"?after.cls==="shelf-newer":mode==="earlier failure"?after.cls==="shelf-retry":after.category==="files";
+    console.log("ULTRA21_PAGER",JSON.stringify({width,mode,prior,during,after}));
+    assert.ok(during.cls==="shelf-panel"&&desired&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify({during,after}));
+  }
+});
+
+for(const width of [320,1180])for(const mode of ["empty","failure","unchanged"])test("Ultra21 passive handout metadata · "+mode+" at "+width,async t=>{
+  const {p,state,posts,reads,tab}=await passiveHandoutIndex(t,width,"ready");
+  const summary=p.locator(".shelf-work summary").first(),prior=await summary.elementHandle();
+  await summary.focus();assert.ok(await summary.evaluate(el=>el===document.activeElement&&!el.parentElement.open));
+  assert.match(await summary.innerText(),/Reading notes 81.*Work #181 · Revision 1/s);
+  const start=await handoutFocus(p);assert.ok(start.top>=start.paneTop&&start.bottom<=start.paneBottom,JSON.stringify(start));
+  state.mode=mode;const before=state.reads;
+  const response=p.waitForResponse(r=>{const q=new URL(r.url()).searchParams;return q.get("op")==="thread_files"&&q.get("category")==="files";});
+  await p.clock.fastForward(16000);await response;
+  await p.waitForFunction(()=>document.querySelector(".shelf-panel")?.getAttribute("aria-busy")==="false");
+  assert.ok(state.reads>before);assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+  if(mode!=="unchanged")await summary.waitFor({state:"detached"});
+  const after=await handoutFocus(p);
+  if(mode==="unchanged")assert.ok(await prior.evaluate(el=>el.isConnected&&el===document.activeElement&&!el.parentElement.open));
+  else{assert.match(await p.innerText(".shelf-status"),mode==="empty"?/No files yet/:/Couldn’t load files/);
+    console.log("ULTRA21_METADATA",JSON.stringify({width,mode,start,after}));
+    assert.ok((mode==="empty"?after.category==="files":after.cls==="shelf-retry")&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify(after));
+  }
+  assert.equal(await tab.getAttribute("aria-selected"),"true");
+});
+for(const [width,height] of [[320,340],[1180,280]])for(const position of ["visible","clipped","offscreen"])test("Shared Files · removed closed summary preserves "+position+" reading intent at "+width,async t=>{
+  const {p,state,posts,reads}=await passiveHandoutIndex(t,width,"ready",{height,long:true});
+  const summary=p.locator('.shelf-entry[data-event="74"] .shelf-work summary');await summary.focus();
+  if(position!=="visible")await summary.evaluate((el,position)=>{
+    const box=document.querySelector("#side-shared"),r=el.getBoundingClientRect(),b=box.getBoundingClientRect();
+    box.scrollTop+=r.top-b.top+(position==="offscreen"?r.height+12:r.height/2);
+  },position);
+  const prior=await handoutFocus(p);assert.ok(prior.tag==="SUMMARY"&&prior.scroll>50&&(position==="visible"?
+    prior.top>=prior.paneTop&&prior.bottom<=prior.paneBottom:position==="clipped"?
+    prior.top<prior.paneTop&&prior.bottom>prior.paneTop:prior.bottom<prior.paneTop),JSON.stringify(prior));
+  assert.ok(await summary.evaluate(el=>!el.parentElement.open));
+  const count=state.reads;state.rows=state.rows.filter(row=>row.id!==74);
+  const response=p.waitForResponse(r=>{const q=new URL(r.url()).searchParams;return q.get("op")==="thread_files"&&q.get("category")==="files";});
+  await p.clock.fastForward(16000);await response;await summary.waitFor({state:"detached"});
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await handoutFocus(p);
+  assert.ok(after.category==="files"&&(position==="visible"?after.top>=after.paneTop&&after.bottom<=after.paneBottom:
+    after.scroll===prior.scroll&&after.bottom<after.paneTop),JSON.stringify({prior,after}));
+  assert.ok(state.reads>count);assert.deepEqual(posts,[]);
+  assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+  assert.equal(await p.locator(".shelf-work[open]").count(),0);
+});
+for(const width of [320,1180])test("Shared Files · removed closed summary respects newer focus during poll at "+width,async t=>{
+  const {p,state,page,posts,reads}=await passiveHandoutIndex(t,width,"ready");
+  const summary=p.locator(".shelf-work summary");await summary.focus();
+  const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+  const before=state.reads,tick=p.clock.fastForward(16000);await held.started.promise;
+  const outside=p.locator("#side-close");await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  state.held=null;held.response.resolve(page("dm:eng",[]));await tick;
+  await summary.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  assert.equal(state.reads,before+1);assert.deepEqual(posts,[]);
+  assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+});
+for(const width of [320,1180])test("Shared Files · Newer metadata page retains keyboard context at "+width,async t=>{
+  const {p,state,page,item,posts,reads}=await passiveHandoutIndex(t,width,"pager");
+  const earlier=p.locator(".shelf-older"),newer=p.locator(".shelf-newer");
+  await earlier.press("Enter");await newer.waitFor();await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  await newer.focus();const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+  const before=state.reads;await newer.press("Enter");await held.started.promise;
+  assert.equal((await handoutFocus(p)).cls,"shelf-panel");
+  state.held=null;held.response.resolve(page("dm:eng",[item(81)],81));
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await handoutFocus(p);
+  assert.ok(after.cls==="shelf-older"&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify(after));
+  assert.equal(state.reads,before+1);assert.deepEqual(posts,[]);
+  assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+});
+for(const width of [320,1180])test("Shared Files · repeated failed metadata read restores the exact Retry at "+width,async t=>{
+  const {p,state,posts,reads}=await passiveHandoutIndex(t,width,"failure");
+  const retry=p.locator(".shelf-retry");await retry.focus();const original=await retry.elementHandle();
+  const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+  const before=state.reads;await retry.press("Enter");await held.started.promise;
+  assert.equal((await handoutFocus(p)).cls,"shelf-panel");
+  state.held=null;held.response.resolve({status:503,error:"Still unavailable."});
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement&&!el.hidden));
+  assert.equal(state.reads,before+1);assert.deepEqual(posts,[]);
+  assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+});
+for(const [width,height] of [[320,340],[1180,280]])for(const position of ["offscreen","clipped"])test("Shared Files · deliberately "+position+" metadata pager does not reveal replacement at "+width,async t=>{
+  const {p,state,page,item,posts,reads}=await passiveHandoutIndex(t,width,"pager",{height,long:true});
+  const earlier=p.locator(".shelf-older");await earlier.focus();
+  const pane=p.locator("#side-shared");
+  await earlier.evaluate((el,position)=>{
+    const pane=el.closest("#side-shared"),r=el.getBoundingClientRect(),b=pane.getBoundingClientRect();
+    if(position==="offscreen")pane.scrollTop=0;
+    else pane.scrollTop+=r.top-(b.top+pane.clientTop+pane.clientHeight-r.height/2);
+  },position);
+  const prior=await handoutFocus(p);
+  assert.ok(prior.cls==="shelf-older"&&(position==="offscreen"?prior.top>=prior.paneBottom&&prior.scroll===0:
+    prior.top<prior.paneBottom&&prior.bottom>prior.paneBottom),JSON.stringify(prior));
+  const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+  const before=state.reads;await p.keyboard.press("Enter");await held.started.promise;
+  const during=await handoutFocus(p);assert.equal(during.cls,"shelf-panel");
+  state.held=null;held.response.resolve(page("dm:eng",Array.from({length:14},(_,i)=>item(50-i))));
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await handoutFocus(p);
+  assert.ok(after.cls==="shelf-newer"&&after.top>=after.paneBottom&&after.scroll===during.scroll,JSON.stringify({prior,during,after}));
+  assert.equal(state.reads,before+1);assert.deepEqual(posts,[]);
+  assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+});
+for(const width of [320,1180])test("Shared Files · delayed metadata page cannot move focus after category switch at "+width,async t=>{
+  const {p,state,page,posts,reads}=await passiveHandoutIndex(t,width,"pager");
+  await p.locator(".shelf-older").focus();const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+  const before=state.reads;await p.keyboard.press("Enter");await held.started.promise;
+  const links=p.locator('.shelf-tab[data-category="links"]');
+  await links.focus();await links.press("Enter");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  state.held=null;held.response.resolve(page("dm:eng",[]));await p.clock.fastForward(1000);
+  assert.ok(await links.evaluate(el=>el===document.activeElement&&el.getAttribute("aria-selected")==="true"));
+  assert.equal(state.reads,before+1);assert.deepEqual(posts,[]);
+  assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+});
 async function shelfGeometry(p,selector){return p.locator(selector).evaluate(el=>{
   const box=document.querySelector("#side-shared"),r=el.getBoundingClientRect(),b=box.getBoundingClientRect();
   return {top:r.top,bottom:r.bottom,paneTop:b.top+box.clientTop,paneBottom:b.top+box.clientTop+box.clientHeight,scroll:box.scrollTop,

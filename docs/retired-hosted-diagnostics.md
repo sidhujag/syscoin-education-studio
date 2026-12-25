@@ -153,3 +153,39 @@ record, and credential boundary tests seed synthetic historical records
 directly and retain their reader checks. No stored data, schema, record
 cryptography, or current signed replay/lineage checks are changed. Current
 agent-owned private memory and account handling remain separate.
+
+### Retired central study offer scheduler
+
+`org_experiments` no longer installs, offers, dispatches, reopens or consumes hosted turns, applies model output, or parses conversation text to select a study. The only retained production consumers are `org_learning`'s current adoption-lineage and historical unassigned-review readers (`_retired`, `_active`, `_people`, `_candidates`, `_route`). The historical `org_study_offers` state remains readable; no persisted data or schema is removed. Explicit Learning actions, scoped comparison aggregates and evidence receipt history remain unchanged. Agents with their own runtime choose what to study, rather than a centrally chosen sector objective, keyword or automatic offer.
+
+Regression inventory for this retirement (all fixtures are offline):
+
+| Module | Retained/current contract and retired test surface |
+|---|---|
+| `test_org_experiments` | Replace the old 26 hosted tasks/prompts with six direct tests of no central scheduling, exact ID/revision/actor authority, historical declined reviewer routing, independently verified negative findings, stale/reassigned reviewer and explicit share. Other direct cases (all roles, competing proposals, malicious fields, simulation, budget, comparison arithmetic, re-review) remain in `test_org_learning`. Retired only the hosted prompt's number/topic disambiguation, mixed-language request routing, subjective sector objectives, auto wake/defer/decline/offer budgets and model-supplied basis-point checks. |
+| `test_org_cohorts` | Retain 14 tests: explicit exact cohort registration, consent/attempt/question boundaries, descriptive late registration, evidence and cost receipt races, withdrawal, negative/zero-budget/no synthetic prices. Drop only the old automatic offered-list size/order and model-packet expiry; the actual measurement start/predeclared boundary is checked. |
+| `test_org_study_resume` | Retain five tests: retired resume rejected; direct exact review receipt after cold reopen, stale stop/reassignment, reader rejection. No hosted offer recreation. |
+| `test_org_study_team` | Direct current role/identity validation, collaborators challenge/stop without starting or verifying, exact stale action, explicit solo and team method identity, changed vs exact repeated method, cold read/lineage. Remove the old round-robin prompt teammate selector, not the signed current contact directory. |
+| `test_org_outcome_costs` | Retain all 11 tests; compare actual per-objective verified costs, independent receipt changes, held/no-spend and withdrawn evidence directly rather than the retired English/Spanish cost-question parser. |
+| `test_developer_outcomes` | Retain all 17 tests; exact known result/revision rejects adoption after withdrawal, independent build/retention source and receipt unchanged. |
+| `test_org_guide_source_trials` | Retain both actual source-withdrawal and revision/rollback checks; use Learning installation only. |
+| `test_org_study_evidence` | Retain all 12 cases: descriptive controls, artifact lineage/hold, exact reuse and method receipts across cold reopen, challenge, private negative/withdrawal, supersession, source visibility. Use current exact studies, controls and recommendations rather than retired offered model packets. |
+| `test_org_subject_learning` | Retain seven cases: exact older findings, distinct current evidence read without work, private lessons, retirement/reuse and current reader boundaries, independent controls. Retire forced subject-selection/ranking and private conversation steering. |
+| `test_org_exposure` | Retain six cases: aggregate consent/reader/measure counts, replacement, successor exact reuse and withdrawal. |
+| `test_org_measure_review` | Retain seven cases of direct scoped report/comparison and owner projection, independent reviewer counts and private source exclusion, withdrawn/short/missing aggregates and comparable costs. Remove obsolete hosted Meet/voice/message request routing. |
+| `test_org_guide_audience` | Retain eight cases of current guide/study audience, reader denial, historical unassigned reviewer choice and withdrawal, recommendation/controls and scoped negative. |
+| `test_org_guide_methods` | Retain all 11 cases of voluntary trial documents, current approvals, independent sources, revision/withdrawal, reputation and current lineage; no hosted offers required. |
+| `test_org_learning` | Unchanged current direct lifecycle suite, including all members' proposals, competing proposals, exact outcome arithmetic, evidence/permission checks, shared/private lessons, simulation and independent reviews. |
+
+The separate owner conversation organizer no longer interprets message text as
+an old central inbox-setup poll. The retired `org_inboxes.survey` keyword
+classifier and matching reminder/reflection/focus/wake mutation branch of
+`org_chat_cleanup.move` were its last production consumers; the API no longer
+offers poll candidates or accepts their old selection payload. The owner UI
+continues to show generic quiet channels, exact empty archives, and existing
+Trash batches. Restore still uses the original archived records and never
+queues work. No existing message, archive, reminder, or historical record is
+purged or migrated. Current shared DMs/groups, signed event replay, generic
+archive selection and restore remain covered. The old keyword and staged
+poll-deletion tests now check non-selection, no cue change, exact historical
+restore, and the actual authenticated owner route and browser controls.

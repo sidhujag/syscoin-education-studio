@@ -51,7 +51,7 @@ export function communityPanel(api){
     root.hidden=true;root.open=false;panel.replaceChildren();
     info.replaceChildren();readInfo.replaceChildren();
   }
-  async function update(payload,passive=false){
+  async function update(payload,passive=false,spanish=false){
     if(!account||busy)return;
     const call=++seq;
     checked=Date.now();
@@ -113,7 +113,8 @@ export function communityPanel(api){
           e.status===403?"Check your invitation and the exact viewer address.":
           e.status===400&&payload?.action==="developer_result"?"Check the observer’s signature, sample, challenge and submission window.":
           e.status===400&&payload?.kind==="zksys-build"?"Check the observer’s public key and project details.":
-          e.status===400?"Check the text and the invitation. An optional source must be a public Syscoin GitHub issue or pull request, X post or canonical Reddit comment link.":
+          e.status===400?(spanish?"Revisa el texto y la invitación. La fuente opcional debe ser un enlace público a una incidencia o pull request de GitHub, una publicación en X o un comentario canónico de Reddit.":
+            "Check the text and the invitation. An optional source must be a public GitHub issue or pull request, X post or canonical Reddit comment link."):
           "Could not confirm the update. Try again or refresh.";
       }
       if(!feedback.isConnected)panel.prepend(feedback);
@@ -243,7 +244,7 @@ export function communityPanel(api){
       f.dataset.key="post-"+m.id;
       field(f,t("Your contribution","Tu aporte"),"action",0,{question:t("Question","Pregunta"),proposal:t("Proposal","Propuesta")});
       field(f,t("Leave out personal details and account data.","No incluyas datos personales ni de cuentas."),"body",800);
-      field(f,t("Public Syscoin GitHub issue or pull request, X post or canonical Reddit comment link (optional)","Enlace público a una incidencia o pull request de Syscoin en GitHub, publicación en X o comentario canónico de Reddit (opcional)"),"source",500,null,false);
+      field(f,t("Public GitHub issue or pull request, X post or canonical Reddit comment link (optional)","Enlace público a una incidencia o pull request de GitHub, publicación en X o comentario canónico de Reddit (opcional)"),"source",500,null,false);
       f.append(go);box.append(f);
     }else if(m.first_action&&now<p.end&&!m.returned){
       const from=Math.max(p.initial_end,m.first_action+86400);
@@ -294,7 +295,7 @@ export function communityPanel(api){
   }
   function member(p,m,owner,now){
     const box=node("article","initiative"),es=p.kind==="es-zksys"&&!owner;
-    const send=(action,values={})=>update({...values,action,member:m.id,revision:m.revision});
+    const send=(action,values={})=>update({...values,action,member:m.id,revision:m.revision},false,es);
     box.append(node("strong","",(m.credit?m.credit+" · ":"")+(es?"Participante":"Contributor")+" #"+m.id+" · "+
       (es?(m.state==="active"?"Participando":"Invitación"):labels[m.state])));
     if(!owner)participation(box,p,m,send,es,now);

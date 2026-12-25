@@ -24737,3 +24737,49 @@ for(const width of [320,1180])test("Photo pending reader · boundary key after u
  assert.ok(await preview.evaluate(e=>e===document.activeElement));
  assert.equal(posts.filter(r=>r.op==="media"&&r.body.part===0).length,1);
 });
+
+for(const width of [320,1180])for(const legacy of [false,true])test("Pass50 passive thread and post faces retain complete fictional graphemes at "+width+" legacy="+legacy,async t=>{
+  const cases=[
+    ["Sam","SA","S"],["Ari Ray","AR","AR"],["lowercase reader","LR","lr"],
+    ["E\u0301lodie Martin","E\u0301M","E\u0301M"],["किरण शर्मा","किश","किश"],
+    ["กำแพง ใจดี","กำใ","กำใ"],["👩🏽‍🔬 Lab","👩🏽‍🔬L","👩🏽‍🔬L"],["🇨🇦 Reader","🇨🇦R","🇨🇦R"],
+    ["李小龍","李小","李"],["ß Example","SS","ßE"],["👩🏽‍🔬","👩🏽‍🔬","👩🏽‍🔬"]
+  ];
+  const {p,enter,state,handlers,posts}=await channelFixture(t,width);
+  if(legacy){
+    await p.addInitScript(()=>{Intl.Segmenter=undefined;});
+    const previous=[["SA","S"],["AR","AR"],["LR","lr"],["EM","EM"],["कश","कश"],["กใ","กใ"],["👩L","👩L"],["🇨R","🇨R"],["李小","李"],["SS","ßE"],["👩🏽","👩"]];
+    cases.forEach((row,i)=>{[row[1],row[2]]=previous[i];});
+  }
+  const people=cases.map(([name],i)=>({id:"human-"+(i+1).toString(16).padStart(32,"0"),name}));
+  state.group.people=people;
+  state.roots.splice(0,state.roots.length,...people.map((person,i)=>({id:100+2*i,member_id:person.id,body:"Fictional educational reading "+i,created_at:now-100+i})));
+  state.replies.splice(0,state.replies.length,...people.map((person,i)=>({id:101+2*i,member_id:person.id,body:"Fictional reply label "+i,created_at:now-90+i,reply_to:100+2*i})));
+  const read=handlers.conversation;
+  handlers.conversation=(...args)=>({...read(...args),names:Object.fromEntries(people.map(person=>[person.id,person.name]))});
+  await enter();
+  assert.equal(await p.evaluate(()=>typeof Intl.Segmenter==="undefined"),legacy);
+  const found=[];
+  for(const [i,[name,postExpected,threadExpected]] of cases.entries()){
+    const article=p.locator("#messages [data-message='"+(100+2*i)+"']");
+    const post=article.locator(".post-face"),thread=article.locator(".thread-face");
+    await article.scrollIntoViewIfNeeded();
+    const postFace=await post.evaluate(el=>({label:el.dataset.initials,author:el.dataset.author,content:JSON.parse(getComputedStyle(el,"::before").content),hidden:el.getAttribute("aria-hidden")}));
+    const threadFace=await thread.evaluate(el=>{
+      const box=el.getBoundingClientRect(),range=new Range();range.selectNodeContents(el);
+      const parts=[...range.getClientRects()].filter(r=>r.width&&r.height);
+      return {label:el.textContent,author:el.dataset.author,title:el.title,
+        within:parts.length>0&&parts.every(r=>r.left>=box.left-.5&&r.right<=box.right+.5&&r.top>=box.top-.5&&r.bottom<=box.bottom+.5&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)))};
+    });
+    assert.equal(await article.locator(".message-head strong").textContent(),name);
+    assert.equal(postFace.author,people[i].id);assert.equal(threadFace.author,people[i].id);
+    assert.equal(threadFace.title,name);assert.equal(postFace.hidden,"true");
+    found.push({name,postExpected,threadExpected,postFace,threadFace});
+  }
+  console.log("PASS50 thread faces "+JSON.stringify(found));
+  assert.deepEqual(found.map(x=>x.postFace.label),cases.map(x=>x[1]));
+  assert.deepEqual(found.map(x=>x.postFace.content),cases.map(x=>x[1]));
+  assert.deepEqual(found.map(x=>x.threadFace.label),cases.map(x=>x[2]));
+  assert.ok(found.every(x=>x.threadFace.within),JSON.stringify(found));
+  assert.deepEqual(posts,[]);
+});

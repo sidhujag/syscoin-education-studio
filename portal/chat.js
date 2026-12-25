@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, answerWithSources, memberRole, avatarInitials, avatarHue, showProgress, rememberPosition } from "./ui.js";
+import { $, node, text, answerWithSources, memberRole, avatarInitials, avatarHue, graphemePrefix, showProgress, rememberPosition } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 
 // This belongs to the appointment, including independent workers whose
@@ -115,7 +115,7 @@ export function roleGuidance(api,member){
 }
 
 function initials(name){
-  return name.trim().split(/\s+/u).slice(0,2).map(word=>[...word][0]).join("");
+  return name.trim().split(/\s+/u).slice(0,2).map(word=>graphemePrefix(word,1)).join("");
 }
 
 function sender(article,id,name){

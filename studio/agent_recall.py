@@ -455,10 +455,15 @@ def _page_source_stamp(db,agent,ident):
 
 def capture_page(db,agent,selector):
     found=model_page(db,agent,selector)
+    # Exact opens already returned the full current source. Ranked excerpts
+    # still need their original full-source pin in the same transaction.
+    view=[_record_stamp(row) for row in found["items"]]
+    stamps=view if selector["open"] else [
+        _page_source_stamp(db,agent,row["id"]) for row in found["items"]]
     pin=dict(binding=_history_binding(db,selector["query"],""),rows=[
-        [record["id"],_page_source_stamp(db,agent,record["id"])] for record in found["items"]],
+        [row["id"],stamp] for row,stamp in zip(found["items"],stamps)],
         truncated=found["truncated"],cursor=found.get("cursor",""),
-        view=agent_store.digest([_record_stamp(row) for row in found["items"]]),
+        view=agent_store.digest(view),
         labels=sorted({key for row in found["items"] for key in _presentation_fields(row) if key in row}))
     return found,pin
 

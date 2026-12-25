@@ -106,6 +106,67 @@ class Recall(TestCase):
             with self.assertRaisesRegex(ValueError,"Reopen the selected local excerpt"):
                 agent_recall.restore_page(db,self.agent,old,pin)
 
+    def test_explicit_memory_open_reuses_each_current_source(self):
+        from collections import Counter
+        from studio import agent_memory
+        a = self.agent
+        a.memory(enabled=True)
+        notes = [a.remember(f"Review source Café {i}.") for i in range(96)]
+        refs = []
+        with a.store(write=True) as db:
+            for n in range(4):
+                origins = {key: agent_recall.record_pin(db, key, a) for key in notes[n*24:n*24+24]}
+                self.assertTrue(all(origins.values()))
+                key = agent_store.digest(["source review",n])
+                agent_memory._remember(db,key,"personal",dict(topic=f"Review {n}",insight="Verify the dated source.",
+                    summary="",importance=1,parents=[],origins={"local_records":origins}),agent_local.now())
+                refs.append("reflection:"+key)
+        selector = dict(query="",cursor="",open=refs)
+        with a.store() as db:
+            db.execute("PRAGMA query_only=ON")
+            original,pin = agent_recall.capture_page(db,a,selector)
+            self.assertEqual([row["id"] for row in original["items"]],refs)
+            self.assertEqual(len(pin["rows"]),4)
+            old = dict(pin)
+            old.pop("view")
+            before = db.total_changes
+            for label, action, expected in (
+                ("capture",lambda:agent_recall.capture_page(db,a,selector),(original,pin)),
+                ("restore",lambda:agent_recall.restore_page(db,a,selector,pin),original),
+                ("legacy",lambda:agent_recall.restore_page(db,a,selector,old),original),
+            ):
+                with self.subTest(label=label), patch.object(agent_recall,"exact_record",
+                                                            wraps=agent_recall.exact_record) as read:
+                    self.assertEqual(action(),expected)
+                    # Every selected reflection AND its original dependent
+                    # source must still be checked, exactly once in this read.
+                    self.assertEqual(Counter(call.args[1] for call in read.call_args_list),
+                                     Counter([*notes,*refs]))
+            self.assertEqual(db.total_changes,before)
+        with a.store(write=True) as db:
+            db.execute("DELETE FROM memories WHERE id=?",(notes[0],))
+        with a.store() as db:
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,a,selector,pin)
+            self.assertEqual([row["id"] for row in agent_recall.capture_page(db,a,selector)[0]["items"]],refs[1:])
+
+    def test_explicit_memory_open_keeps_exact_utf8_page_bound(self):
+        a = self.agent
+        sample = a.remember("x")
+        with a.store() as db:
+            row = agent_recall.exact_record(db,sample,a)
+            overhead = len(agent_store.encode(dict(items=[row],truncated=False)).encode())-1
+        size = agent_recall._BUDGET-overhead
+        content = "界"*(size//3)+"x"*(size%3)
+        exact,too_big = a.remember(content),a.remember(content+"x")
+        for key,ids in ((exact,[exact]),(too_big,[])):
+            selector = dict(query="",cursor="",open=[key,sample])
+            with a.store() as db:
+                page,pin = agent_recall.capture_page(db,a,selector)
+                self.assertEqual([row["id"] for row in page["items"]],ids)
+                self.assertTrue(page["truncated"])
+                self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
+
     def test_old_relevant_evidence_then_newer_correction_same_second(self):
         a = self.agent
         note = a.remember("Cypress budget is 12 seats.")
@@ -406,5 +467,7 @@ class PostgresRecallUpgrade(TestCase):
 
     test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens=Recall.test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens
     test_exact_legacy_selection_does_not_repeat_live_alias_search=Recall.test_exact_legacy_selection_does_not_repeat_live_alias_search
+    test_explicit_memory_open_reuses_each_current_source=Recall.test_explicit_memory_open_reuses_each_current_source
+    test_explicit_memory_open_keeps_exact_utf8_page_bound=Recall.test_explicit_memory_open_keeps_exact_utf8_page_bound
     test_new_exact_excerpt_pin_and_old_unreconstructable_excerpt=Recall.test_new_exact_excerpt_pin_and_old_unreconstructable_excerpt
     test_exact_practice_result_seeks_only_selected_plan_checkpoints=Recall.test_exact_practice_result_seeks_only_selected_plan_checkpoints

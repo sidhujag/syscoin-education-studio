@@ -29434,3 +29434,82 @@ for(const width of [320,1180])for(const mode of [
       JSON.stringify({rotated,after}));
   }
 });
+
+// On a compact rail the same selected conversation is still hidden. An Inbox
+// jump must resume that existing chat, rather than opening its unread target behind the rail.
+for(const width of [320,568,1180])for(const group of [false,true])for(const mode of ["current","history","newer focus"])test(
+  "Inbox · resume same current target "+width+" "+(group?"group":"DM")+" "+mode,async t=>{
+  const {p,start,handlers,posts,rail,aster,channel}=await chatDesk(t,width);await p.setViewportSize({width,height:420});
+  const thread=group?"group:7":"dm:coordinator",id=99,source=group?channel:aster;
+  handlers.inbox=()=>({unread:1,latest:[{thread,id,kind:group?"mention":"dm",sender:group?"eng":"coordinator",title:group?"Wallet beta":"",count:1}]});
+  handlers.seen=body=>body;
+  const messages=handlers.messages,conversation=handlers.conversation,entered=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());let newTarget=false,exact=[];
+  function history(data,before,author){
+    if(mode!=="history")return data;
+    return before?{...data,before:null,items:[{id:30,member_id:author,body:"Older current message",created_at:now-50}]}:
+      {...data,before:group?44:78};
+  }
+  async function target(key,before,data,author){
+    if(key!==thread)return data;
+    if(!newTarget)return history(data,before,author);
+    exact.push({key,before});entered.resolve();await release.promise;
+    return {...data,items:[...data.items,{id,member_id:author,body:"Unread current conversation target",created_at:now}]};
+  }
+  handlers.messages=(member,before,...args)=>target("dm:"+member,before,messages(member,before,...args),member);
+  handlers.conversation=(key,before,...args)=>target(key,before,conversation(key,before,...args),"eng");
+  await start();await p.click(source);await p.waitForSelector("#messages article");
+  assert.equal(await p.locator('#messages article[data-message="'+id+'"]').count(),0);
+  if(mode==="history"){
+    await p.click("#older");await p.waitForSelector('#messages article[data-message="30"]');
+    assert.ok(await p.isVisible("#latest"));
+  }
+  if(!group)await p.locator("#messages article .reply-action").first().click();
+  const draft="Keep the already open conversation draft with exact selection.";
+  await p.fill("#draft",draft);await p.locator("#draft").evaluate(el=>el.setSelectionRange(4,17));
+  // Freeze only periodic background refreshes so the exact requested read is
+  // measured independently of the ordinary polling schedule.
+  await pauseAfterSetup(p);
+  await rail();await p.click("#rail-inbox");
+  const row=p.locator('#inbox-items [data-thread="'+thread+'"]');await row.waitFor();
+  newTarget=true;
+  if(width===320)await row.tap();else{await row.focus();await p.keyboard.press("Enter");}
+  await entered.promise;await p.waitForSelector("#chat-inbox",{state:"hidden"});
+  const inspect=()=>p.evaluate(()=>{
+    const modal=document.getElementById("detail"),rail=document.getElementById("chat-rail"),
+      body=document.getElementById("chat-body"),target=document.querySelector('#messages article[data-message="99"]'),draft=document.getElementById("draft");
+    const r=target?.getBoundingClientRect(),box=document.getElementById("messages").getBoundingClientRect();
+    return {railOnly:modal.classList.contains("rail-only"),rail:!rail.hidden,body:body.getClientRects().length>0,
+      active:document.activeElement.id||document.activeElement.dataset.message||document.activeElement.tagName,
+      value:draft.value,range:[draft.selectionStart,draft.selectionEnd],
+      target:!!target,visible:!!r&&r.height>0&&r.bottom>box.top&&r.top<box.bottom};
+  });
+  const pending=await inspect();
+  assert.ok(pending.body&&!pending.railOnly,JSON.stringify(pending));
+  assert.equal(pending.rail,width===1180);
+  assert.deepEqual({value:pending.value,range:pending.range},{value:draft,range:[4,17]});
+  if(mode==="newer focus"){
+    await p.locator("#draft").focus();await p.keyboard.press("End");await p.keyboard.type("!");
+  }
+  const chosen=await inspect();
+  if(mode==="newer focus"){
+    assert.equal(chosen.active,"draft");
+    assert.equal(chosen.value.replace("!",""),draft);
+    assert.equal(chosen.value.length,draft.length+1);
+    assert.equal(chosen.range[0],chosen.range[1]);
+  }
+  const ack=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="seen");
+  release.resolve();await p.waitForSelector('#messages article[data-message="'+id+'"]');
+  await (await ack).finished();
+  const after=await inspect();
+  console.log("INBOX_CURRENT_RESUME",JSON.stringify({width,group,mode,pending,chosen,after,exact,posts}));
+  assert.ok(after.body&&after.visible&&!after.railOnly,JSON.stringify(after));
+  assert.equal(after.rail,width===1180);
+  assert.equal(after.active,mode==="newer focus"?"draft":String(id));
+  assert.deepEqual({value:after.value,range:after.range},{value:chosen.value,range:chosen.range});
+  if(!group)assert.ok(await p.isVisible("#quote"));
+  assert.equal(await p.textContent("#person"),group?"Wallet beta":"Aster");
+  if(mode==="history")assert.ok(await p.isHidden("#latest"));
+  assert.deepEqual(exact,[{key:thread,before:null}]);
+  assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
+});

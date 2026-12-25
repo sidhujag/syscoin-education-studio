@@ -9,6 +9,7 @@ from studio.agent_resources import Client
 from tests import test_peer_resources as fixture
 
 
+PG_URL = os.getenv("STUDIO_TEST_PG_URL")
 METHODS = [dict(name="review",description="Read a build summary"),
            dict(name="package-check",description="Check the packaged result")]
 
@@ -98,6 +99,67 @@ class Host(TestCase):
         with patch.object(org_peer_resources,"_scope",wraps=org_peer_resources._scope) as scopes:
             self.assertEqual(self.call(self.reader,"host_idle",host=offer["host"]),{"idle":True})
         self.assertEqual([call.args[2] for call in scopes.call_args_list],[self.member])
+
+    def test_exact_host_result_reuses_only_current_requester_scope(self):
+        from contextlib import contextmanager
+        offer=self.offer(self.manager)
+        host,=self.listed(self.reader)
+        queued=self.request(self.reader,host)
+        database=org_store.database
+        def measured(call):
+            work=[]
+            @contextmanager
+            def counted(path,write=False):
+                with database(path,write=write) as db:
+                    db.set_progress_handler(lambda:work.append(1) or 0,100)
+                    try:
+                        yield db
+                    finally:
+                        db.set_progress_handler(None,0)
+            with patch.object(org_store,"database",counted), patch.object(
+                    org_peer_resources,"_scope",wraps=org_peer_resources._scope) as scopes:
+                result=call(self.reader,host)
+            self.assertEqual([call.args[2] for call in scopes.call_args_list],[self.member,"coordinator"])
+            return result,len(work)
+
+        def retained():
+            with self.f.db() as db:
+                return ([tuple(row) for row in db.execute("SELECT * FROM org_peer_host_jobs")],
+                        [tuple(row) for row in db.execute("SELECT * FROM org_peer_use WHERE resource='services'")])
+
+        prior=retained()
+        current,queued_work=measured(self.result)
+        self.assertEqual(current,queued)
+        self.assertEqual(retained(),prior)
+        self.call(self.manager,"host_finish",host=offer["host"],id=queued["id"],
+                  state="succeeded",response={"value":"Synthetic result"})
+        prior=retained()
+        done,settled_work=measured(self.result)
+        self.assertEqual(done,dict(id=queued["id"],state="succeeded",response={"value":"Synthetic result"}))
+        self.assertEqual(measured(self.request)[0],done)
+        self.assertEqual(retained(),prior)
+        with self.assertRaises(ValueError):
+            self.request(self.reader,host,arguments={"different":"Synthetic request"})
+        self.assertEqual(retained(),prior)
+        print(f"exact signed host result work: queued {queued_work}, settled {settled_work}")
+        use,=self.manager.overview()["events"]
+        self.manager.restrict(use["id"],operation="hold-requester",reason="Review current receipt")
+        with self.assertRaises(ValueError):
+            self.result(self.reader,host)
+        with self.assertRaises(ValueError):
+            self.request(self.reader,host)
+        self.assertEqual(retained(),prior)
+
+    @skipUnless(PG_URL,"Use isolated loopback PostgreSQL.")
+    def test_exact_host_result_reuses_only_current_requester_scope_postgres(self):
+        from studio import pg_workspace
+        # The local mail/owner fixture intentionally clears the environment.
+        with patch.dict(os.environ,{"STUDIO_TEST_PG_URL":PG_URL}):
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+        with patch.object(pg_workspace,"_initial_image",return_value=self.f.path.read_bytes()):
+            self.f.path=self.f.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        self.test_exact_host_result_reuses_only_current_requester_scope()
 
     def test_title_is_no_grant_and_replacing_offer_cannot_revive_work(self):
         reader=agent_arrival.public_key(self.agent)

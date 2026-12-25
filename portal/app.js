@@ -348,6 +348,7 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
       lead_id:row.sender,title:row.title});
     if(conversation()===row.thread){
       if($("detail").dataset.side)tools.collapse();
+      rail.showChat();
       inboxTarget=row;
       if(messageCursor)openPage(null);else refresh();
     }else{

@@ -270,6 +270,22 @@ function openMemberContact(id,profile=true,restore,beforeOpen){
   if(restore&&(opening||beforeOpen)&&$("detail").open){returnHistory=null;returnMemberFocus={restore};}
   if(profile)tools.profile();else chat.focusComposer();
 }
+// A prefilled request is only a draft, not permission to replace another
+// message. The existing exact DM navigation restores its parked draft.
+function openDraftContact(actor,question){
+  const existing=plainDrafts.has("dm:"+actor)||conversation()==="dm:"+actor&&chat.hasDraft();
+  const reason=openMemberContact(actor,false);
+  if(reason){
+    if($("detail").open)text("receipt",reason);else notice(reason);
+    return;
+  }
+  if(existing){
+    text("receipt","Your existing draft is preserved. Finish or clear it before starting this request.");
+    return;
+  }
+  $("draft").value=question;
+  chat.resize();
+}
 function switchReason(){
   // Once the exact post is on the wire, its late receipt already belongs
   // to the captured request and original conversation. A deliberately
@@ -365,12 +381,7 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
 });
 const learning=learningPanel({api,expires,members:()=>roster,owner:()=>owner()&&!retired,
   reviewSharing:()=>hosting.reviewGoal(),sharingState:()=>hosting.goalState(),
-  ask(actor,question){
-    if(!roster.has(actor)||busy||retired||!owner())return;
-    inspect(actor);
-    $("draft").value=question;
-    chat.resize();$("draft").focus();
-  }
+  ask:openDraftContact
 });
 let openSharing=false;
 const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings",
@@ -1674,9 +1685,7 @@ function drawBriefing(next){
         review:id=>{focusJob=id;issues.select(id);location.hash="engineering";},
         ask(actor,ref,title,prompt){
           if(!roster.has(actor))return;
-          inspect(actor);
-          $("draft").value=prompt||"Catch me up on "+ref+" — "+title+".";
-          chat.resize();$("draft").focus();
+          openDraftContact(actor,prompt||"Catch me up on "+ref+" — "+title+".");
         }
       },returningWork);
       returningWork=undefined;

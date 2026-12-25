@@ -13,6 +13,10 @@ export function dollars(micros){
   return "$"+digits.slice(0,-6).replace(/\B(?=(\d{3})+(?!\d))/g,",")+"."+
     digits.slice(-6).replace(/0+$/,"").padEnd(2,"0");
 }
+// A known free subset still has a reported subtotal. A zero peak with
+// every attempt unpriced does not establish a reported price.
+export const hasReportedCost=r=>r.reported_micros!=null&&
+  (!r.unknown||r.reported_micros>0||r.unknown<r.attempts);
 const unitCost=(amount,spent)=>spent>0&&amount===0?"Less than $0.000001":dollars(amount);
 const label=s=>String(s||"").replaceAll("_"," ");
 const identity=(people,id)=>people.has(id)?people.get(id).name+" ("+id+")":id;
@@ -300,7 +304,7 @@ function progressProjection({progress,costs}){
   return {headline,studies,wait};
 }
 function progressView({headline,studies,wait}){
-  const box=detail("Studies and decisions",headline);
+  const box=detail("Studies and decisions",headline);box.classList.add("learn-progress");
   if(studies)box.append(facts(studies));
   if(wait)box.append(facts(wait),note("The average covers questions you answered in the last 30 days. Open Work to review decisions."));
   return box;
@@ -382,7 +386,7 @@ function costView(costs,people){
   };
   for(const [key,c] of Object.entries(costs)){
     const [title,outcome,role]=kinds[key]||[operations[key]||label(key),"Confirmed operations","Member"];
-    const price=r=>r.unknown&&!r.reported_micros?"Unknown":dollars(r.reported_micros);
+    const price=r=>hasReportedCost(r)?dollars(r.reported_micros):"Unknown";
     const line=r=>facts([
       ["Attempts",r.attempts],[key==="studies"?"Stopped":"Failed or cancelled",r.failed||null],
       ["Pending",r.pending||null],[outcome,outcome?r.outcomes:null],

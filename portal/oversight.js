@@ -1,5 +1,5 @@
 import { $, node, button, elementPlacement, ownedReader, localTimestamp as stamp } from "./ui.js";
-import { dollars, operations } from "./learning.js";
+import { dollars, hasReportedCost, operations } from "./learning.js";
 
 const names={...operations,private_patch:"Prepare a private patch",ordinary:"Historical hosted model calls",helper:"Historical hosted child calls",
   tasks:"Reviewed tasks",unscored:"Other tasks",tools:"Tool adoptions",tool_runs:"Tool runs",
@@ -54,7 +54,7 @@ function usageCost(r){
   if(!r.unknown)return money(r.reported_micros);
   const unpriced=r.unknown-(r.unallocated_attempts||0);
   return [unpriced&&unpriced+" unpriced",r.unallocated_attempts&&"Shared cost split unknown",
-    r.reported_micros>0&&dollars(r.reported_micros)+" reported"].filter(Boolean).join(" · ");
+    hasReportedCost(r)&&dollars(r.reported_micros)+" reported"].filter(Boolean).join(" · ");
 }
 
 const repairState={checked:"Checked",mismatch:"Mismatch",unconfirmed:"Needs evidence"};

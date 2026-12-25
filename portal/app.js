@@ -6,7 +6,7 @@ import { chatPanel, roleGuidance } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
-import { drawWork, reconcileWorkContacts, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, decisionWait, decisionPrompt } from "./work.js";
+import { drawWork, reconcileWorkContacts, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, decisionWait, decisionPrompt, captureWorkMore } from "./work.js";
 import { voicePanel } from "./voice.js";
 import { meetVideoSettings } from "./call-media.js";
 import { learningPanel } from "./learning.js";
@@ -1713,6 +1713,7 @@ function drawBriefing(next){
   briefingCoordinator=coordinator;
   briefing=next;
   if(view==="activity"){
+    const moreHandoff=prior?captureWorkMore():null;
     reconcileWorkContacts(id=>roster.has(id));
     const visible=cards.slice(0,maxWork);
     // Only the displayed Work cards and their current labels/actions can
@@ -1748,6 +1749,7 @@ function drawBriefing(next){
     $("show-more").hidden=maxWork>=cards.length&&!next.more_projects;
     const more=maxWork>=cards.length&&next.more_projects?"More projects":"Show more";
     if($("show-more").textContent!==more)text("show-more",more);
+    moreHandoff?.();
     if(revealProjects){
       revealProjects=false;
       $("initiatives-title").scrollIntoView({block:"start"});

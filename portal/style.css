@@ -722,16 +722,16 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn-facts{display:grid;grid-template-columns:minmax(7rem,20%) minmax(0,1fr);gap:7px 14px;margin:14px 0}
 .learn-facts dt{color:var(--muted)}
 .learn-facts dd{margin:0;white-space:pre-wrap;max-width:68ch}
-/* A saved Study's labels and values need reading space at enlarged text sizes,
-   not a fixed narrow label column. Keep other fact groups unchanged. */
-#experiments [data-study-id]{container:study-facts/inline-size}
+/* Saved Studies and decision progress need reading space at enlarged text
+   sizes, not a fixed narrow label column. Keep other fact groups unchanged. */
+#experiments :is([data-study-id],.learn-progress){container:learning-facts/inline-size}
 @media(min-width:521px){
-  #experiments [data-study-id]>.learn-facts{
+  #experiments :is([data-study-id],.learn-progress)>.learn-facts{
     grid-template-columns:minmax(max(7rem,6.5em),20%) minmax(0,1fr)
   }
-  @container study-facts (max-width:20em){
-    #experiments [data-study-id]>.learn-facts{display:block}
-    #experiments [data-study-id]>.learn-facts dt{margin-top:9px}
+  @container learning-facts (max-width:20em){
+    #experiments :is([data-study-id],.learn-progress)>.learn-facts{display:block}
+    #experiments :is([data-study-id],.learn-progress)>.learn-facts dt{margin-top:9px}
   }
 }
 .learn fieldset{border:0;padding:0;margin:12px 0 0;max-width:42rem;display:grid;gap:14px}

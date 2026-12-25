@@ -221,10 +221,25 @@ function focusedDecisionSummary(){
   const active=document.activeElement;
   return active.matches("#owner-wait > summary")?active:null;
 }
+function focusedWorkMore(){
+  return document.activeElement===$("show-more")?document.activeElement:null;
+}
 function watchWorkReader(){
   return initiativeReader??=watchReaderScroll({events:document,scrollEvents:window,
-    focused:()=>focusedInitiativeAction()||focusedDecisionSummary(),
+    focused:()=>focusedInitiativeAction()||focusedDecisionSummary()||focusedWorkMore(),
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+}
+// A passive read can retire the focused last page control. Capture before
+// the list reflows and reveal only while the reader still owns that position.
+export function captureWorkMore(){
+  const more=focusedWorkMore();
+  if(!more)return;
+  const reveal=visibleWorkRead(more)&&watchWorkReader().focused()!==more;
+  return ()=>{
+    if(!more.hidden||![more,document.body].includes(document.activeElement))return;
+    const title=$("initiatives-title");title.tabIndex=-1;
+    focusWorkRead(title,reveal);
+  };
 }
 
 function initiative(item,{memberName,measurements,elapsed,review,ask,available,details,decide,storyboard,coordinator}){

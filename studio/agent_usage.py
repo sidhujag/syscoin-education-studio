@@ -24,13 +24,19 @@ def snapshot(db, actor, now):
                sum(cost/1000000),sum(cost%1000000)
                FROM agent_model_runs WHERE actor=? AND started>? AND started<=?"""
 
-    def window(seconds):
-        n, attempts, pending, missing, unpriced, *sums = db.execute(query, (actor, now-seconds, now)).fetchone()
+    def window(start, end):
+        n, attempts, pending, missing, unpriced, *sums = db.execute(query, (actor, start, end)).fetchone()
         return dict(requests=n, dispatches=attempts, retries=attempts-n, pending=pending,
                     missing_tokens=missing, missing_prices=unpriced, input_tokens=_total(*sums[:2]),
                     output_tokens=_total(*sums[2:4]), known_micros=_total(*sums[4:]))
 
-    return dict(hour=window(3600), day=window(86400))
+    # The day includes the hour. Seek disjoint intervals and add the reports,
+    # preserving None only when neither interval reported that field.
+    hour = window(now-3600, now)
+    earlier = window(now-86400, now-3600)
+    day = {key: None if value is None and earlier[key] is None else
+           (value or 0) + (earlier[key] or 0) for key, value in hour.items()}
+    return dict(hour=hour, day=day)
 
 
 def _describe(period, row):

@@ -679,6 +679,7 @@ function cardState(p){
 }
 function personCard(p,cls=""){
   const card=cardState(p),b=node("button","person "+cls);
+  const taskKey=hasRail()&&card.assignment?.key;
   b.dataset.member=card.id; b.dataset.sector=card.sector;
   const body=node("span","copy");
   body.append(node("strong","",card.name),node("small","",card.role));
@@ -690,7 +691,7 @@ function personCard(p,cls=""){
   const activity=node("span","time"+(card.active?" active":""),card.detail);
   activity.dataset.state=card.status;
   body.append(activity);
-  if(cls&&card.assignment){
+  if(cls&&card.assignment&&!taskKey){
     const task=node("span","person-task",card.assignment.title);
     const label=(card.assignment.active?"Assigned":"Last task")+" · "+card.assignment.when;
     if(card.detail!==label)task.prepend(node("span","person-task-label",label));
@@ -699,7 +700,19 @@ function personCard(p,cls=""){
   if(card.phase)b.dataset.phase=card.phase;
   b.append(avatar(p),body);
   b.onclick=e=>{inspect(card.id);if(!e.detail&&owner())chat.focusComposer();};
-  return b;
+  if(!taskKey)return b;
+  // The same current assignment opens directly from either roster view.
+  const row=node("div","directory-contact"),task=node("button","task-jump");
+  const copy=node("span","",card.assignment.title);
+  const label=(card.assignment.active?"Assigned":"Last task")+" · "+card.assignment.when;
+  if(card.detail!==label)copy.prepend(node("span","person-task-label",label));
+  task.append(copy);task.dataset.taskKey=taskKey;
+  task.title=task.ariaLabel=(card.assignment.active?"Assigned to ":"Last task for ")+card.name+" · "+card.assignment.title;
+  task.onclick=()=>{
+    if(!hasRail()||roster.get(card.id)?.assignment?.key!==taskKey)return;
+    inspect(card.id);tools.tasks(taskKey);
+  };
+  row.append(b,task);return row;
 }
 // The shared manager index is also used by the directory and contact panel.
 function reportBranch(person,ancestors=new Set(),lead=false){
@@ -774,19 +787,7 @@ function directory(){
   const visibleMark=filtered&&!owner()&&!hasRail()?JSON.stringify([people.map(cardState),empty]):null;
   if(visibleMark!==null&&visibleMark===directoryRendered&&$("people").childElementCount)return;
   directoryRendered=null;
-  $("people").replaceChildren(...people.map(p=>{
-    const person=personCard(p);
-    if(!hasRail()||!p.assignment?.key)return person;
-    const row=node("div","directory-contact");
-    const task=node("button","task-jump",p.assignment.title);
-    task.dataset.taskKey=p.assignment.key;
-    task.title=task.ariaLabel=(p.assignment.active?"Assigned to ":"Last task for ")+p.name+" · "+p.assignment.title;
-    task.onclick=()=>{
-      if(!hasRail()||!roster.has(p.id))return;
-      inspect(p.id);tools.tasks(p.assignment.key);
-    };
-    row.append(person,task);return row;
-  }));
+  $("people").replaceChildren(...people.map(p=>personCard(p)));
   if(!people.length)$("people").append(node("p","",empty));
   directoryRendered=visibleMark;
 }

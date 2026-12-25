@@ -132,6 +132,104 @@ class Archive(TestCase):
     def test_lost_ack_commits_its_lesson_once(self):
         self._lost(True)
 
+    def _local_pages(self, *, lost=False):
+        c = self.fixture(mail.Context)
+        c.actor.memory(enabled=True)
+        for i in range(9):
+            c.actor.remember(f"Cypress ordinary note {i}.")
+        event = c.f.owner(body=QUESTION)["event_id"]
+        calls = []
+
+        def choose(route, prompt, **kw):
+            packet = json.loads(prompt)
+            calls.append(packet)
+            if len(calls) == 1:
+                return mail.decision("history", dict(query="Cypress", cursor="", open=[]))
+            if len(calls) == 2:
+                return mail.decision("history", dict(query="Cypress", cursor=packet["local_history"]["cursor"], open=[]))
+            return mail.decision("answer", ANSWER)
+
+        c.model.side_effect = choose
+        self.assertEqual(c.wake(cold=True), "ready")
+        self.assertEqual(c.wake(cold=True), "ready")
+        before = []
+
+        def send(packet):
+            if packet["action"] == "deliver":
+                before.extend(runs(c.actor))
+            result = c.p.exchange(packet)
+            if lost and packet["action"] == "deliver":
+                raise TimeoutError("Lost committed reply")
+            return result
+
+        self.assertEqual(c.wake(cold=True, send=send), "check slot" if lost else "completed")
+        self.assertEqual(len(before), 3)
+        if lost:
+            self.assertEqual(runs(c.actor), before)
+        self.assertEqual(c.wake(cold=True), "idle")
+        after = runs(c.actor)
+        self.assertEqual(audit(before), audit(after))
+        self.assertEqual([(row["text"], row["proposed"]) for row in after], [("", None)] * 3)
+        self.assertEqual([row["request_id"].partition(":")[0] for row in after],
+                         ["mail-choose", "mail-memory", "mail-memory"])
+        self.assertEqual(len(c.requests("deliver")), 1)
+        self.assertEqual(c.f.history()[-1]["body"], ANSWER)
+        with c.actor.store() as db:
+            observations = agent_messages.observations(c.actor, pending=False)["items"]
+            self.assertEqual([(item["id"], item["text"]) for item in observations],
+                             [(event, QUESTION), (c.f.history()[-1]["id"], ANSWER)])
+            self.assertFalse(db.execute("SELECT 1 FROM agent_pending_insights").fetchone())
+        self.assertEqual(c.model.call_count, 3)
+
+    def test_local_history_pages_compact_only_after_delivery(self):
+        self._local_pages()
+
+    def test_local_history_pages_compact_after_lost_ack(self):
+        self._local_pages(lost=True)
+
+    def test_local_history_compaction_does_not_sweep_another_turn(self):
+        from studio import agent_inference
+        c = self.fixture(mail.Context)
+        c.actor.memory(enabled=True)
+        with c.actor.store(write=True) as db:
+            agent_inference.grant(db, c.actor.actor, route="llama:test", private=True, calls=8)
+        for i in range(9):
+            c.actor.remember(f"Cypress ordinary note {i}.")
+
+        def turn(question):
+            c.f.owner(body=question)
+            calls = []
+
+            def choose(route, prompt, **kw):
+                packet = json.loads(prompt)
+                calls.append(packet)
+                if len(calls) == 1:
+                    return mail.decision("history", dict(query="Cypress", cursor="", open=[]))
+                if len(calls) == 2:
+                    return mail.decision("history", dict(query="Cypress", cursor=packet["local_history"]["cursor"], open=[]))
+                return mail.decision("answer", ANSWER)
+
+            c.model.side_effect = choose
+            self.assertEqual(c.wake(cold=True), "ready")
+            self.assertEqual(c.wake(cold=True), "ready")
+            self.assertEqual(c.wake(cold=True), "completed")
+
+        # Simulate a separate already-delivered turn whose archive is still
+        # retained by an older worker. A later exact acknowledgement may
+        # compact only its own chain, not every local memory receipt.
+        with patch.object(archive, "compact", return_value=False):
+            turn(QUESTION)
+        unrelated = runs(c.actor)
+        self.assertEqual(len(unrelated), 3)
+        self.assertTrue(all(row["text"] for row in unrelated))
+        turn("Please check the other earlier notes.")
+        rows = runs(c.actor)
+        self.assertEqual(rows[:3], unrelated)
+        self.assertEqual([(row["text"], row["proposed"]) for row in rows[3:]], [("", None)] * 3)
+        self.assertEqual(c.wake(cold=True), "idle")
+        self.assertEqual(len(c.requests("deliver")), 2)
+        self.assertEqual(c.model.call_count, 6)
+
     def test_archived_history_lookup_reopens_the_signed_source(self):
         x = self.fixture(memory.OwnerMemory)
         first = x.ask("The latest compiler target is Magnolia.")

@@ -7,7 +7,7 @@ import json
 import re
 
 from . import agent_arrival, agent_inference as ai, agent_local, agent_shared, agent_store
-from . import agent_template, client_roster
+from . import agent_template, client_json, client_roster
 from .agent_decisions import Choices
 from .agent_store import digest, encode
 from .client_dialogue import mail_text as _text
@@ -66,13 +66,12 @@ field of arguments. Status and cancel take '{}'. Do not start over to amend a ru
         return guide, _object(action=dict(type="string",enum=["answer",*self.methods]),text=words,arguments=args)
 
     def unpack(self, value):
-        from .client_provider import _unique
         if value["action"]=="answer":
             return _text(value["text"],1200), dict(action="answer")
         entry = self.methods[value["action"]]
         args = value["arguments"]
         if isinstance(args,str):
-            args = json.loads(args or "{}",object_pairs_hook=_unique)
+            args = json.loads(args or "{}",object_pairs_hook=client_json.unique,parse_float=client_json.number)
         if not isinstance(args,dict):
             raise ValueError("Supply a resource operation.")
         agent_store._check(args)

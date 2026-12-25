@@ -1,4 +1,4 @@
-import { $, node, button, localTimestamp as stamp } from "./ui.js";
+import { $, node, button, elementPlacement, localTimestamp as stamp } from "./ui.js";
 import { dollars, operations } from "./learning.js";
 
 const names={...operations,private_patch:"Prepare a private patch",ordinary:"Historical hosted model calls",helper:"Historical hosted child calls",
@@ -107,6 +107,10 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
   form.append(body);dialog.append(form);
   buttons.append(close);
   let pending,waiting=false,done=false,confirmed,scope=repairScope(item,version);
+  function focusFeedback(target,reveal){
+    target.focus({preventScroll:true});
+    if(reveal&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",inline:"nearest"});
+  }
   function update(data){
     const latest=data?.calculation_repairs?.find(row=>row.work===item.work&&row.failed_work===item.failed_work);
     if(!active()||!latest){done=true;dialog.close();return;}
@@ -115,6 +119,7 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
     if(scope===next)return;
     scope=next;
     const prior=document.activeElement,removing=content.contains(prior)||fields.contains(prior)||prior===submit;
+    const reveal=removing&&elementPlacement(prior)?.full;
     title.textContent=repairLabel(latest);
     content.replaceChildren(repairResults(latest));
     if(!done||(confirmed&&latest.status!==confirmed)){
@@ -124,7 +129,7 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
       // Only a control removed by this revision needs the safe Close
       // launcher. A reader already on the title or receipt stays there.
       if(removing&&[prior,document.body].includes(document.activeElement)&&!prior.getClientRects().length)
-        close.focus({preventScroll:true});
+        focusFeedback(close,reveal);
     }
   }
   const replace=item.status==="checked"&&item.can_recheck===true;
@@ -196,26 +201,31 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
           revision:item.revision,expected:expected.value.trim(),controls:"["+controls.join(",")+"]"};
       }
       const prior=document.activeElement;
-      let owned=prior===submit||fields.contains(prior);
+      let owned=prior===submit||fields.contains(prior),reveal=owned&&elementPlacement(prior)?.full;
       const moved=()=>{owned=false;};
       status.textContent="Checking…";
-      // The footer remains visible while the form is disabled. Park only
-      // the actual submitted keyboard focus, without scrolling the reader.
+      // Park only the submitted focus, revealing it if the prior control
+      // was in view. A short or enlarged form can also scroll its footer.
       if(owned){
-        status.tabIndex=-1;status.focus({preventScroll:true});
+        status.tabIndex=-1;focusFeedback(status,reveal);
         owned=document.activeElement===status;
         if(owned)status.addEventListener("blur",moved,{once:true});
       }
       waiting=fields.disabled=submit.disabled=close.disabled=true;
+      const outer=dialog.scrollTop,inner=body.scrollTop;
+      // Capture before rendering the result: a changed status or hidden
+      // fields can reflow the form without a newer reading action.
+      const keepReveal=()=>{reveal=reveal&&dialog.scrollTop===outer&&body.scrollTop===inner;};
       try{
         const result=await api("calculation-check",pending);
         if(!active()||!dialog.open)return;
         if(!result?.ok||result.work!==item.work||typeof result.passed!=="boolean"||result.version!==version)throw Error();
-        done=true;fields.hidden=submit.hidden=true;
+        keepReveal();done=true;fields.hidden=submit.hidden=true;
         confirmed=result.passed?"checked":"mismatch";
         status.textContent=result.passed?"All results matched.":"Results differed. Repair credit remains on hold.";
       }catch(error){
         if(!active()||!dialog.open)return;
+        keepReveal();
         if(error.status===409){
           done=true;fields.hidden=submit.hidden=true;
           status.textContent="The work changed. Reopen the review to check the latest version.";
@@ -229,7 +239,7 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
         status.removeEventListener("blur",moved);
       }
       if(owned&&document.activeElement===status&&active()&&dialog.open)
-        (done?close:submit).focus({preventScroll:true});
+        focusFeedback(done?close:submit,reveal);
       if(done)refresh();
     };
   }

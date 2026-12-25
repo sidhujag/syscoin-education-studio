@@ -19996,3 +19996,145 @@ for(const width of [320,1180])for(const mode of ["retry same","revision conflict
  }
  assert.equal(posts.length,mode==="retry same"?2:1);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
 });
+
+async function enlargeCalculation(review){
+ await review.evaluate(dialog=>{
+  const nodes=[dialog,...dialog.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+  for(const [el,size] of sizes)el.style.setProperty("font-size",size*2+"px","important");
+ });
+}
+const calculationGeometry=target=>target.evaluate(el=>{
+ const p=el.closest("dialog"),d=p.getBoundingClientRect(),r=el.getBoundingClientRect(),body=p.querySelector(".review-body"),
+   b=body.getBoundingClientRect(),a=document.activeElement;
+ const bodyTop=body.contains(el)?b.top+body.clientTop:-Infinity,bodyBottom=body.contains(el)?b.top+body.clientTop+body.clientHeight:Infinity;
+ const top=Math.max(0,d.top+p.clientTop,bodyTop),bottom=Math.min(innerHeight,d.top+p.clientTop+p.clientHeight,bodyBottom);
+ return {text:el.textContent,active:a.tagName+":"+a.textContent.slice(0,60),focused:a===el,
+   top:r.top,bottom:r.bottom,dialogTop:top,dialogBottom:bottom,bodyTop:b.top,bodyBottom:b.bottom,
+   dialogScroll:p.scrollTop,dialogMax:p.scrollHeight-p.clientHeight,bodyScroll:body.scrollTop,bodyMax:body.scrollHeight-body.clientHeight,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+   full:r.top>=top&&r.bottom<=bottom&&r.left>=0&&r.right<=innerWidth,
+   disabled:!!el.disabled,viewport:[innerWidth,innerHeight]};
+});
+for(const [width,height] of [[320,240],[320,340],[568,300]])test("Calculation enlarged keyboard · uncertain current receipt "+width+"×"+height,async t=>{
+ const {p,posts,handlers,repair,review,fill,submit}=await repairDesk(t,width);
+ await p.setViewportSize({width,height});await enlargeCalculation(review);await fill();
+ const status=review.locator(".learn-message"),close=review.getByRole("button",{name:"Close",exact:true});
+ let ready=Promise.withResolvers(),held=Promise.withResolvers();
+ t.after(()=>held.resolve({status:503,error:"Synthetic receipt unavailable"}));
+ handlers["calculation-check"]=request=>{ready.resolve(request);return held.promise;};
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await calculationGeometry(submit);assert.ok(before.full&&before.hit&&before.focused,JSON.stringify(before));
+ await p.keyboard.press("Enter");const request=await ready.promise;
+ const pending=await calculationGeometry(status);
+ held.resolve({status:503,error:"Synthetic receipt unavailable"});
+ await status.filter({hasText:"Check unconfirmed"}).waitFor();
+ const retry=review.getByRole("button",{name:"Check receipt",exact:true});
+ await retry.waitFor();await p.waitForFunction(()=>!document.querySelector(".repair-review form>.buttons button:last-child").disabled);
+ const after=await calculationGeometry(retry);
+ assert.equal(posts.length,1);assert.deepEqual(posts[0].body,request);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+ assert.ok(pending.focused&&pending.full&&pending.hit,JSON.stringify(pending));
+ assert.ok(after.focused&&after.full&&after.hit&&!after.disabled,JSON.stringify(after));
+ await p.keyboard.press("Tab");const tab=await calculationGeometry(close);assert.ok(tab.focused&&tab.full&&tab.hit,JSON.stringify(tab));
+ await p.keyboard.press("Shift+Tab");const back=await calculationGeometry(retry);assert.ok(back.focused&&back.full&&back.hit,JSON.stringify(back));
+ ready=Promise.withResolvers();held=Promise.withResolvers();
+ await p.keyboard.press("Enter");assert.deepEqual(await ready.promise,request);
+ assert.equal(posts.length,2);assert.deepEqual(posts.map(row=>row.body),[request,request]);
+ if(height===240)held.resolve({status:409,error:"Synthetic stale receipt"});
+ else{
+  Object.assign(repair,{revision:1,status:"checked",method:"owner",can_check:false,cases:[{origin:"failure",passed:true,input:[1,5],expected:3,actual:3},...JSON.parse(request.controls).map(row=>({...row,origin:"control",passed:true,actual:row.expected}))]});
+  held.resolve({ok:true,work:17,version:7,passed:true});
+ }
+ await status.filter({hasText:height===240?"The work changed":"All results matched"}).waitFor();
+ if(height!==240)await review.getByText("Case 2 · Matched").waitFor();
+ await p.waitForFunction(()=>!document.querySelector(".repair-review form>.buttons button:last-child").disabled);
+ const terminal=await calculationGeometry(close);assert.ok(terminal.focused&&terminal.full&&terminal.hit,JSON.stringify(terminal));
+ assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});
+
+for(const [width,height] of [[320,240],[320,340],[568,300]])test("Calculation enlarged keyboard · wheel reaches receipt footer "+width+"×"+height,async t=>{
+ const {p,posts,handlers,review,fill,submit}=await repairDesk(t,width);
+ await p.setViewportSize({width,height});await enlargeCalculation(review);await fill();
+ const status=review.locator(".learn-message"),close=review.getByRole("button",{name:"Close",exact:true});
+ handlers["calculation-check"]=()=>({status:503,error:"Synthetic receipt unavailable"});
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ await p.keyboard.press("Enter");await status.filter({hasText:"Check unconfirmed"}).waitFor();await p.waitForFunction(()=>!document.querySelector(".repair-review form>.buttons button:last-child").disabled);
+ const retry=review.getByRole("button",{name:"Check receipt",exact:true});
+ // Wheel over visible status/footer, rather than calling scrollIntoView
+ // on the hidden action. Start at the modal top as an ordinary reader.
+ await review.evaluate(el=>{el.scrollTop=0;});
+ const before=await calculationGeometry(retry);
+ const glyph=last=>status.evaluate((el,last)=>{
+   const d=el.closest("dialog"),b=d.getBoundingClientRect(),node=el.firstChild,len=node.textContent.length,range=document.createRange();
+   range.setStart(node,last?len-3:0);range.setEnd(node,last?len:5);const r=range.getBoundingClientRect();
+   return r.top>=b.top+d.clientTop&&r.bottom<=b.top+d.clientTop+d.clientHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+ },last);
+ assert.ok(await glyph(false),"First receipt word must be readable from the top");
+ const placement=await status.evaluate(el=>{const r=el.getBoundingClientRect(),d=el.closest("dialog"),b=d.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(r.top,b.top+d.clientTop)+Math.min(r.bottom,b.top+d.clientTop+d.clientHeight))/2};});
+ await p.mouse.move(placement.x,placement.y);await p.mouse.wheel(0,2000);
+ if(before.dialogMax)await p.waitForFunction(()=>{const d=document.querySelector(".repair-review");return Math.abs(d.scrollTop-(d.scrollHeight-d.clientHeight))<=1;});
+ const after=await calculationGeometry(retry),afterClose=await calculationGeometry(close);
+ assert.ok(await glyph(true),"Last receipt word must be readable at the footer");
+ assert.equal(posts.length,1);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+ assert.ok(after.full&&after.hit&&afterClose.full&&afterClose.hit,JSON.stringify({after,afterClose}));
+});
+
+for(const [width,height] of [[320,240],[320,340],[568,300]])test("Calculation enlarged keyboard · passive current field "+width+"×"+height,async t=>{
+ const {p,posts,repair,review,fill,submit}=await repairDesk(t,width);await p.setViewportSize({width,height});await enlargeCalculation(review);await fill();
+ const field=review.getByLabel("Case 2 expected"),close=review.getByRole("button",{name:"Close",exact:true});
+ await field.evaluate(el=>{el.focus();el.scrollIntoView({block:"center",behavior:"instant"});});
+ const before=await calculationGeometry(field);
+ assert.ok(before.focused&&before.hit&&before.full,JSON.stringify(before));
+ repair.revision++;repair.can_check=false;repair.method="arithmetic";repair.cases=[{origin:"failure",passed:true,expected:null,actual:null,derived:true}];
+ await p.clock.fastForward(13000);await review.getByText(/This evidence changed/).waitFor();await submit.waitFor({state:"hidden"});
+ const after=await calculationGeometry(close);
+ assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+ assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({before,after}));
+});
+
+for(const height of [240,340])for(const newer of ["wheel","title"])test("Calculation enlarged keyboard · preserve newer "+newer+" at 320×"+height,async t=>{
+ const {p,posts,handlers,review,fill,submit}=await repairDesk(t,320);
+ await p.setViewportSize({width:320,height});await enlargeCalculation(review);await fill();
+ const ready=Promise.withResolvers(),held=Promise.withResolvers(),status=review.locator(".learn-message"),title=review.locator("h2");
+ t.after(()=>held.resolve({status:503,error:"Synthetic receipt unavailable"}));
+ handlers["calculation-check"]=request=>{ready.resolve(request);return held.promise;};
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await calculationGeometry(submit);assert.ok(before.full&&before.hit&&before.focused,JSON.stringify(before));
+ await p.keyboard.press("Enter");const request=await ready.promise,pending=await calculationGeometry(status);
+ assert.ok(pending.focused&&pending.hit&&pending.full,JSON.stringify(pending));
+ if(newer==="wheel"){
+  assert.ok(pending.dialogMax>0);
+  const r=await status.boundingBox(),down=pending.dialogScroll===0,expected=down?pending.dialogMax:0;
+  await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,down?2000:-2000);
+  await p.waitForFunction(expected=>Math.abs(document.querySelector(".repair-review").scrollTop-expected)<=1,expected);
+  assert.notEqual((await calculationGeometry(status)).dialogScroll,pending.dialogScroll);
+ }else{
+  await title.evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));
+  const point=await title.evaluate(el=>{
+    const r=el.getBoundingClientRect(),body=el.closest(".review-body").getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();
+    return {x:r.x+r.width/2,y:(Math.max(r.top,body.top,d.top)+Math.min(r.bottom,body.bottom,d.bottom))/2};
+  });
+  await p.mouse.click(point.x,point.y);assert.ok(await title.evaluate(el=>el===document.activeElement));
+ }
+ const deliberate=await calculationGeometry(newer==="wheel"?status:title);
+ held.resolve({status:503,error:"Synthetic receipt unavailable"});await status.filter({hasText:"Check unconfirmed"}).waitFor();
+ await p.waitForFunction(()=>!document.querySelector(".repair-review form>.buttons button:last-child").disabled);
+ const target=newer==="wheel"?review.getByRole("button",{name:"Check receipt",exact:true}):title,after=await calculationGeometry(target);
+ assert.ok(after.focused,JSON.stringify({deliberate,after}));
+ assert.equal(after.dialogScroll,deliberate.dialogScroll);assert.equal(after.bodyScroll,deliberate.bodyScroll);
+ assert.equal(posts.length,1);assert.deepEqual(posts[0].body,request);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});
+
+for(const width of [320,1180])test("Calculation enlarged keyboard · ordinary viewport keeps footer fixed "+width,async t=>{
+ const {p,posts,handlers,review,fill,submit}=await repairDesk(t,width);await p.setViewportSize({width,height:340});await fill();
+ const status=review.locator(".learn-message"),close=review.getByRole("button",{name:"Close",exact:true}),body=review.locator(".review-body");
+ handlers["calculation-check"]=()=>({status:503,error:"Synthetic receipt unavailable"});
+ await submit.focus();await p.keyboard.press("Enter");await status.filter({hasText:"Check unconfirmed"}).waitFor();
+ await p.waitForFunction(()=>!document.querySelector(".repair-review form>.buttons button:last-child").disabled);
+ const retry=review.getByRole("button",{name:"Check receipt",exact:true}),before=await calculationGeometry(retry);
+ assert.ok(before.focused&&before.hit&&before.full&&before.dialogMax===0&&before.bodyScroll>0,JSON.stringify(before));
+ const r=await body.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-4000);
+ await p.waitForFunction(()=>document.querySelector(".repair-review .review-body").scrollTop===0);
+ const after=await calculationGeometry(retry),other=await calculationGeometry(close);
+ assert.ok(after.focused&&after.full&&after.hit&&other.full&&other.hit&&after.dialogScroll===0&&after.dialogMax===0,JSON.stringify({before,after,other}));
+ assert.equal(posts.length,1);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});

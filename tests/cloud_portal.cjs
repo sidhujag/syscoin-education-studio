@@ -15203,3 +15203,101 @@ for(const [width,height] of [[320,240],[568,280],[1180,340]])for(const [imageWid
   await dialog.waitFor({state:"hidden"});
   assert.ok(posts.length>=1&&posts.every(row=>row.op==="media"));assert.equal(posts.filter(row=>row.body.part===0).length,1);
 });
+
+async function ordinaryPeerFixture(t,width){
+ const page=await portal(t,{width}),{p,open,handlers}=page,data=peerPage();
+ const earlier={...data,before:0,records:[{...data.records[0],id:3,title:"Older ordinary note",body:"Synthetic public summary."}]};
+ const fresh=(_member,before,_job,q)=>q?.get("resource")==="attention"?{...data,before:0,records:[{...data.records[0],title:"Flagged ordinary note"}]}:before?earlier:data;
+ handlers.peers=fresh;await open("/#activity");await p.click("#peers > summary");await p.getByText("Try a smaller sample",{exact:true}).waitFor();
+ return {...page,data,earlier,fresh,panel:p.locator("#peers"),refresh:p.locator("#peer-refresh")};
+}
+for(const width of [320,1180])for(const mode of ["success","failure","empty"])test("Peer work keyboard · read-only Refresh retains visible keyboard context after "+mode+" at "+width,async t=>{
+ const {p,refresh,handlers,data,panel,posts,reads}=await ordinaryPeerFixture(t,width),pending=Promise.withResolvers(),started=Promise.withResolvers();const n=reads.filter(op=>op==="peers").length;
+ handlers.peers=()=>{started.resolve();return pending.promise;};await refresh.focus();await p.keyboard.press("Enter");await started.promise;assert.ok(await refresh.isDisabled());
+ assert.ok(await p.locator("#peer-status").evaluate(el=>el===document.activeElement));
+ pending.resolve(mode==="failure"?{status:503,error:"Private backend text"}:mode==="empty"?{...data,before:0,records:[],counts:{open:0,active:0,checked:0,uses:0,attention:0}}:data);
+ if(mode==="failure")await panel.getByText(/Couldn’t load peer work/).waitFor();else if(mode==="empty")await panel.getByText(/No one has shared work/).waitFor();else await panel.getByText("Try a smaller sample",{exact:true}).waitFor();
+ await p.waitForSelector("#peer-refresh:enabled");assert.equal(reads.filter(op=>op==="peers").length,n+1);
+ assert.ok(await refresh.evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight),await p.evaluate(()=>document.activeElement.tagName));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const dir of ["older","newer"])test("Peer work keyboard · read-only removed "+dir+" cursor returns safe visible keyboard context at "+width,async t=>{
+ const {p,panel,posts}=await ordinaryPeerFixture(t,width);
+ if(dir==="newer"){await p.click("#peer-older");await panel.getByText("Older ordinary note",{exact:true}).waitFor();}
+ const action=p.locator("#peer-"+dir);await action.focus();await p.keyboard.press("Enter");await action.waitFor({state:"hidden"});
+ const current=dir==="older"?"Older ordinary note":"Try a smaller sample";await panel.getByText(current,{exact:true}).waitFor();
+ const focus=await p.evaluate(()=>{const e=document.activeElement,r=e.getBoundingClientRect();return {id:e.id,tag:e.tagName,visible:r.top>=0&&r.bottom<=innerHeight};});
+ const choices=dir==="older"?["peer-refresh","peer-newer"]:["peer-refresh","peer-older"];
+ assert.ok(choices.includes(focus.id)&&focus.visible,JSON.stringify(focus));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Peer work keyboard · attention snapshot replacement retains safe keyboard context at "+width,async t=>{
+ const {p,panel,posts}=await ordinaryPeerFixture(t,width);const flag=panel.getByRole("button",{name:"1 needs attention",exact:true});await flag.focus();await p.keyboard.press("Enter");
+ await panel.getByText("Flagged ordinary note",{exact:true}).waitFor();const next=panel.getByRole("button",{name:"Show all records",exact:true});
+ const focus=await p.evaluate(()=>({id:document.activeElement.id,tag:document.activeElement.tagName,text:document.activeElement.textContent?.slice(0,40)}));
+ assert.ok(await next.evaluate(el=>el===document.activeElement)||focus.id==="peer-refresh",JSON.stringify(focus));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Peer work keyboard · delayed read respects deliberately moved focus at "+width,async t=>{
+ const {p,refresh,handlers,data,panel,posts}=await ordinaryPeerFixture(t,width),pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.peers=()=>{started.resolve();return pending.promise;};
+ await refresh.focus();await p.keyboard.press("Enter");await started.promise;const outside=p.locator("#workspace-work");await outside.focus();pending.resolve(data);await panel.getByText("Try a smaller sample",{exact:true}).waitFor();
+ assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Peer work keyboard · empty counts and disabled paging retain clean read-only status at "+width,async t=>{
+ const {p,handlers,data,panel,refresh,posts,reads}=await ordinaryPeerFixture(t,width);
+ handlers.peers=()=>({...data,before:0,records:[],counts:{open:0,active:0,checked:0,uses:0,attention:0}});await refresh.click();await panel.getByText(/No one has shared work/).waitFor();
+ assert.match(await p.textContent("#peer-status"),/Stopped · As of/);assert.equal(await p.textContent("#peer-counts"),"0 open · 0 active · 0 checked by peers · 0 uses");
+ assert.ok(await p.isHidden("#peer-older")&&await p.isHidden("#peer-newer"));assert.equal(await panel.locator("#peer-records details").count(),0);
+ const checked=reads.filter(op=>op==="peers").length;await p.clock.fastForward(16000);assert.equal(reads.filter(op=>op==="peers").length,checked);
+ handlers.peers=()=>({available:false,records:[]});await refresh.click();await panel.getByText(/once the team is formed/).waitFor();assert.equal(await p.textContent("#peer-counts"),"");assert.equal(await p.textContent("#peer-records"),"");assert.ok(await refresh.isEnabled());
+ assert.doesNotMatch(await panel.innerText(),/undefined|null|private digest/);assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["goal changed","unavailable"])test("Peer work keyboard · terminal "+mode+" reset returns to visible refresh at "+width,async t=>{
+ const {p,refresh,handlers,data,panel,posts}=await ordinaryPeerFixture(t,width);
+ const action=mode==="goal changed"?p.locator("#peer-older"):refresh;
+ handlers.peers=()=>mode==="goal changed"?{...data,goal:"goal:changed"}:{available:false,records:[]};
+ await action.focus();await p.keyboard.press("Enter");await panel.getByText(mode==="goal changed"?/The goal changed/:/once the team is formed/).waitFor();
+ assert.ok(await refresh.evaluate(el=>el===document.activeElement&&!el.disabled&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+ assert.equal(await p.textContent("#peer-records"),"");assert.ok(await p.isHidden("#peer-older")&&await p.isHidden("#peer-newer"));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Peer work keyboard · deliberate move back to loading status is newer focus at "+width,async t=>{
+ const {p,refresh,handlers,data,panel,posts}=await ordinaryPeerFixture(t,width),pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.peers=()=>{started.resolve();return pending.promise;};
+ await refresh.focus();await p.keyboard.press("Enter");await started.promise;const status=p.locator("#peer-status");assert.ok(await status.evaluate(el=>el===document.activeElement));
+ await p.locator("#workspace-work").focus();await status.focus();pending.resolve(data);await panel.getByText("Try a smaller sample",{exact:true}).waitFor();
+ assert.ok(await status.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Peer work keyboard · retained paging control and vanished attention toggle have safe targets at "+width,async t=>{
+ const {p,handlers,data,earlier,panel,refresh,posts}=await ordinaryPeerFixture(t,width);
+ handlers.peers=(_member,before,_job,q)=>q?.get("resource")==="attention"?{...data,before:0,records:[],counts:{...data.counts,attention:0}}:
+    before?{...earlier,before:3}: {...data,counts:{...data.counts,attention:0}};
+ const older=p.locator("#peer-older");await older.focus();await p.keyboard.press("Enter");await panel.getByText("Older ordinary note",{exact:true}).waitFor();
+ assert.ok(await older.evaluate(el=>el===document.activeElement&&!el.disabled));
+ const flag=panel.getByRole("button",{name:"1 needs attention",exact:true});await flag.focus();await p.keyboard.press("Enter");await panel.getByText("Nothing needs attention right now.",{exact:true}).waitFor();
+ const showAll=panel.getByRole("button",{name:"Show all records",exact:true});assert.ok(await showAll.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");
+ await panel.getByText("Try a smaller sample",{exact:true}).waitFor();assert.equal(await showAll.count(),0);assert.ok(await refresh.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,340],[1180,280]])test("Peer work keyboard · deliberate offscreen pager keeps scroll when cursor disappears at "+width+"x"+height,async t=>{
+ const {p,handlers,earlier,panel,refresh,posts}=await ordinaryPeerFixture(t,width);await p.setViewportSize({width,height});
+ const older=p.locator("#peer-older"),status=p.locator("#peer-status");await older.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const original=await older.boundingBox();assert.ok(original.y>=0&&original.y+original.height<=height,JSON.stringify(original));
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.peers=()=>{started.resolve();return pending.promise;};await p.keyboard.press("Enter");await started.promise;
+ assert.ok(await status.evaluate(el=>el===document.activeElement));
+ const before=await status.evaluate(el=>{window.scrollTo(0,0);let r=el.getBoundingClientRect();if(r.top<innerHeight&&r.bottom>0){window.scrollBy(0,r.bottom+20);r=el.getBoundingClientRect();}return {y:scrollY,top:r.top,bottom:r.bottom};});
+ assert.ok(before.top>=height||before.bottom<=0,JSON.stringify(before));assert.ok(await status.evaluate(el=>el===document.activeElement));
+ pending.resolve(earlier);await panel.getByText("Older ordinary note",{exact:true}).waitFor();await p.waitForSelector("#peer-refresh:enabled");
+ const after=await refresh.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:el===document.activeElement}));
+ assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,340],[1180,280]])test("Peer work keyboard · deliberate partly clipped filter keeps scroll when toggle disappears at "+width+"x"+height,async t=>{
+ const {p,handlers,data,panel,refresh,posts}=await ordinaryPeerFixture(t,width);await p.setViewportSize({width,height});
+ handlers.peers=()=>({...data,before:0,records:[],counts:{...data.counts,attention:0}});await panel.getByRole("button",{name:"1 needs attention",exact:true}).click();
+ await panel.getByText("Nothing needs attention right now.",{exact:true}).waitFor();const showAll=panel.getByRole("button",{name:"Show all records",exact:true}),status=p.locator("#peer-status");
+ await showAll.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const original=await showAll.boundingBox();assert.ok(original.y>=0&&original.y+original.height<=height,JSON.stringify(original));
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.peers=()=>{started.resolve();return pending.promise;};await p.keyboard.press("Enter");await started.promise;
+ assert.ok(await status.evaluate(el=>el===document.activeElement));
+ const before=await status.evaluate(el=>{let r=el.getBoundingClientRect();window.scrollBy(0,r.bottom-8);r=el.getBoundingClientRect();if(!(r.top<0&&r.bottom>0)){window.scrollBy(0,r.top-(innerHeight-8));r=el.getBoundingClientRect();}return {y:scrollY,top:r.top,bottom:r.bottom};});
+ assert.ok(before.top<0&&before.bottom>0||before.top<height&&before.bottom>height,JSON.stringify(before));assert.ok(await status.evaluate(el=>el===document.activeElement));
+ pending.resolve({...data,counts:{...data.counts,attention:0}});await panel.getByText("Try a smaller sample",{exact:true}).waitFor();await p.waitForSelector("#peer-refresh:enabled");
+ const after=await refresh.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:el===document.activeElement}));
+ assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});

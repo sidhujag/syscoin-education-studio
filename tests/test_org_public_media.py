@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from studio import (cloud_public as worker, org_briefs, org_grants as grants,
                     org_public as ledger, org_social, org_store as store)
-from tests import historical_workspace_fixture as scripted, test_storyboard as scenes
+from tests import historical_workspace_fixture as scripted, test_storyboard as scenes, test_org_public as historical
 from tests.test_org_grants import payload
 
 
@@ -46,16 +46,6 @@ class Handoff(TestCase):
                               max_micros=400000,limit_micros=800000)
                 grants.manage(db,self.f.now,grant,[dict(action=action,target=target)])
 
-    def offer(self,actor="marketing",**ctx):
-        schema=dict(required=[],properties={})
-        with self.board.db() as db:
-            ledger.offer(db,store.member(db,actor),ctx,schema,self.f.now)
-        return ctx
-
-    def submit(self,actor,ctx,d):
-        with self.board.db() as db:
-            return ledger.apply(db,store.member(db,actor),ctx,{"public_post":d},self.f.now)
-
     def view(self):
         with self.board.db() as db:
             return ledger.view(db,self.f.now)
@@ -71,23 +61,24 @@ class Handoff(TestCase):
         self.board.save(story,links)
         self.board.approve(self.board.args())
 
-    def draft(self,prior=0,body=COPY):
-        ctx=self.offer()
-        offer=ctx["media_revisions"][0]
-        track=next(t for t in offer["tracks"] if t["language"]=="es")
-        return ctx,dict(action="media_correct" if prior else "media_draft",provider=self.provider,
-            stage=offer["stage"],source=offer["source"],copy=body,digest=track["digest"],post_id=prior)
+    def historical_media(self,prior=0,body=COPY,*,state="handoff"):
+        # Restore the exact prior delegated media receipt. The current runtime
+        # rechecks every render, but has no authoring/approval path.
+        from studio import org_public_media as media
+        with self.board.db() as db:
+            binding,_,_=media._render(db,self.f.now,"marketing",self.board.project,self.board.work,"es")
+            publication=ledger._publication(db,self.f.now,binding["stage"],binding["source"])
+            ident=historical.historical_post(db,self.f.now,provider=self.provider,prior=prior,body=body,
+                    stage=binding["stage"],source=binding["source"],publication=publication,state=state,binding=binding)
+        return next(p for p in self.view()["posts"] if p["id"]==ident)
 
     def handoff(self,prior=0,body=COPY):
-        self.assertIn("awaits independent review",self.submit("marketing",*self.draft(prior,body)))
-        ctx=self.offer("coordinator")
-        reviewed=ctx["post_reviews"][0]
-        p=self.view()["posts"][0]
-        self.assertEqual(p["digest"],reviewed["digest"])
-        self.assertRaises(store.Conflict,self.edit,p)
-        d=dict(action="approve",post_id=p["id"],digest=p["digest"])
-        self.assertIn("handoff",self.submit("coordinator",ctx,d))
-        return self.view()["posts"][0]
+        return self.historical_media(prior,body)
+
+    def authorized(self,row):
+        with self.board.db() as db:
+            post=db.execute("SELECT * FROM org_public_posts WHERE id=?",(row["id"],)).fetchone()
+            return ledger.authorization(db,self.f.now,ledger.account(db,post["provider"]),post)
 
     def file(self,p):
         return dict(format="svg",sha256=p["media"]["svg_sha256"])
@@ -107,25 +98,20 @@ class Handoff(TestCase):
                 db.execute(research_feed.SCHEMA)
                 cloud_readings._save(db,("syscoin/syscoin","releases"),self.f.now,entries,"",0)
         publish([first])
-        self.assertFalse(self.offer().get("media_revisions"))
+        from studio import org_public_media as media
+        with self.board.db() as db,self.assertRaises(store.Conflict):
+            media._render(db,self.f.now,"marketing",self.board.project,self.board.work,"es")
         publish([first,second])
         post=self.handoff()
         publish([first])
         self.assertRaises(store.Conflict,self.edit,post)
 
-    def test_autonomous_worker_to_captioned_custodian_handoff(self):
+    def test_historical_reviewed_captioned_custodian_handoff(self):
         self.board.save(links=org_briefs.marketing(None,self.f.now)["sources"])
         self.board.attach()
         self.board.manager()
-        ctx,d=self.draft()
-        self.f.ask("marketing","Prepare this reviewed Spanish lesson for the custodian.")
-        self.assertIn("awaits independent review",self.submit("marketing",ctx,d))
-        p=self.view()["posts"][0]
-        self.assertEqual(p["state"],"review")
-        review=self.offer("coordinator")
-        decision=dict(action="approve",post_id=p["id"],digest=p["digest"],provider="",stage="",copy="",source="")
-        reviewed=review["post_reviews"][0]["media"]
-        self.assertIn("handoff",self.submit("coordinator",review,decision))
+        p=self.handoff()
+        reviewed=self.authorized(p)["media"]
         self.assertEqual(reviewed["review"],"manager")
         self.assertEqual([f["caption"] for f in reviewed["frames"]],scenes.lesson()["subtitles"]["es"])
         self.f.restart()
@@ -145,36 +131,31 @@ class Handoff(TestCase):
         self.assertEqual(ledger.digest(packet["frames"]),reviewed["panels_sha256"])
         self.assertEqual(self.f.one("SELECT count(*) FROM org_grant_claims")[0],0)
 
-    def test_offer_and_review_scope_never_fall_back_to_text(self):
+    def test_media_render_needs_exact_author_and_review_no_new_central_authoring(self):
+        from studio import org_public_media as media
         self.board.save()
-        self.assertNotIn("media_revisions",self.offer())
+        with self.board.db() as db,self.assertRaises(store.Conflict):
+            media._render(db,self.f.now,"marketing",self.board.project,self.board.work,"es")
         self.board.approve(self.board.args())
-        ctx,d=self.draft()
-        for special in ("group_request","huddle","simulation","voice_request","reading_project"):
-            self.assertNotIn("media_revisions",self.offer(**{special:{}}))
-        self.assertNotIn("media_revisions",self.offer("engineering"))
-        for change in [dict(action="draft"),dict(digest="wrong"),dict(stage="guide"),
-                       dict(source="https://syscoin.org/other"),dict(provider="reddit")]:
-            self.assertIsInstance(self.submit("marketing",ctx,dict(d,**change)),store.Held)
-        self.assertIsInstance(self.submit("marketing",{},d),store.Held)
-        self.assertIsInstance(self.submit("engineering",ctx,d),store.Held)
+        with self.board.db() as db:
+            for actor,language in (("engineering","es"),("marketing","unavailable")):
+                with self.assertRaises(store.Conflict):
+                    media._render(db,self.f.now,actor,self.board.project,self.board.work,language)
+        with self.assertRaises(ValueError):
+            worker.edit(SimpleNamespace(swarm=self.f.swarm),dict(action="draft",provider=self.provider,copy=COPY))
         self.assertFalse(self.view()["posts"])
-        self.board.action(self.board.args(),"hold")
-        self.assertIsInstance(self.submit("marketing",ctx,d),store.Held)
 
     def test_review_lost_when_held_cleared_or_reapproved_with_identical_pin(self):
         self.approved()
-        self.submit("marketing",*self.draft())
-        p=self.view()["posts"][0]
-        ctx=self.offer("coordinator")
+        p=self.historical_media(state="review")
+        self.assertIsNotNone(self.authorized(p))
         self.board.action(self.board.args(),"hold")
-        self.assertFalse(self.offer("coordinator").get("post_reviews"))
+        self.assertIsNone(self.authorized(p))
         self.board.action(self.board.args(),"release")
         self.board.approve(self.board.args())
         self.assertEqual(self.board.args()["pin"],p["media"]["pin"])
         self.assertNotEqual(self.board.args()["review_id"],p["media"]["review_id"])
-        self.assertIsInstance(self.submit("coordinator",ctx,
-            dict(action="approve",post_id=p["id"],digest=p["digest"])),store.Held)
+        self.assertIsNone(self.authorized(p))
         self.assertRaises(store.Conflict,self.edit,p)
         self.assertFalse(worker.tick(SimpleNamespace(swarm=self.f.swarm),lambda:self.f.now))
         self.assertRaises(store.Conflict,self.edit,p)
@@ -223,15 +204,19 @@ class Handoff(TestCase):
         self.edit(p)
         self.edit(p,"media_file",**self.file(p))
         self.f.now+=1
-        def collect(ident):
-            with self.board.db() as db:
-                item=dict(id=ident,at=self.f.now,text="@StudioSample Which testnet should I select?")
-                return ledger.collect(db,ledger.account(db,"x"),[item],self.f.now)
-        self.assertEqual(collect("811"),1)
+        # Previously observed support question, not a new ingestion path.
+        from studio import org_cases
+        with self.board.db() as db:
+            question=org_cases.act(db,self.f.now,dict(action="case_create",approved=True,lead_id="community",
+                url="https://x.com/i/web/status/811",title="Historical question",criteria="Independent confirmation",
+                next_action="Review manually.",due_at=self.f.now+60,call_budget=0))
+            db.execute("INSERT INTO org_public_questions(provider,account_id,source,at,case_id,topic) VALUES('x','42','x:811',?,?,'old-topic')",
+                       (self.f.now,question["case_id"]))
         with self.assertRaisesRegex(ValueError,"receipt"):
             self.edit(p,"media_confirm",remote="811",**self.file(p))
         self.edit(p,"media_confirm",remote="812",**self.file(p))
-        self.assertEqual(collect("812"),0)
+        with self.board.db() as db:
+            self.assertTrue(ledger.reserved(db,"x","812"))
         self.assertEqual(self.view()["posts"][0]["state"],"attested")
         self.assertEqual(len(self.view()["questions"]),1)
 
@@ -251,8 +236,6 @@ class Handoff(TestCase):
         self.f.now+=5
         self.approved()
         body="The example is a proposal. Check the revised scope."
-        ctx,d=self.draft(p["id"],body)
-        self.assertIsInstance(self.submit("marketing",ctx,dict(d,action="correct",digest="")),store.Held)
         fixed=self.handoff(p["id"],body)
         self.assertIn("Correction to "+old["url"],fixed["text"])
         self.assertNotEqual(fixed["media"]["pin"],old["media"]["pin"])
@@ -324,27 +307,22 @@ class Handoff(TestCase):
         self.assertRaises(store.Conflict,self.edit,p,"media_confirm",remote="122",**self.file(p))
         self.assertEqual(self.view()["posts"][0]["media"]["file_sha256"],"a"*64)
 
-    def test_missing_caption_evidence_or_revocation_prevents_manager_approval(self):
+    def test_missing_caption_evidence_or_revocation_prevents_historical_authorization(self):
         self.approved()
-        self.submit("marketing",*self.draft())
-        ctx=self.offer("coordinator")
-        row=ctx["post_reviews"][0]
-        d=dict(action="approve",post_id=row["id"],digest=row["digest"])
-        row["media"]["frames"].pop()
-        self.assertIsInstance(self.submit("coordinator",ctx,d),store.Held)
-        ctx=self.offer("coordinator")
+        row=self.historical_media(state="review")
+        self.assertIsNotNone(self.authorized(row))
+        self.f.update("UPDATE org_public_media SET binding=json_set(binding,'$.panels_sha256','changed') WHERE post=?",row["id"])
+        self.assertIsNone(self.authorized(row))
         self.f.update("UPDATE org_grants SET status='revoked' WHERE action='publish'")
-        self.assertFalse(self.offer("coordinator").get("post_reviews"))
-        self.assertIsInstance(self.submit("coordinator",ctx,d),store.Held)
+        self.assertIsNone(self.authorized(row))
         self.assertEqual(self.view()["posts"][0]["state"],"review")
 
-    def test_media_only_correction_can_keep_copy_but_never_repeat_identical_panels(self):
+    def test_historical_media_only_correction_preserves_copy_and_exact_changed_panels(self):
         self.approved()
         p=self.handoff()
         self.edit(p)
         self.edit(p,"media_file",**self.file(p))
         self.edit(p,"media_confirm",remote="112",**self.file(p))
-        self.assertIsInstance(self.submit("marketing",*self.draft(p["id"])),store.Held)
         revised=scenes.lesson()
         revised["subtitles"]["es"][0]="Una propuesta describe un posible cambio."
         self.approved(revised)

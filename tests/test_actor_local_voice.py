@@ -459,3 +459,168 @@ class ActorLocalCalls(TestCase):
             self.assertNotEqual(worker["ice"]["credential"],next_worker["ice"]["credential"])
             self.assertNotEqual(worker["ice"]["username"],next_worker["ice"]["username"])
             direct.assert_not_called();ring.assert_not_called()
+
+    def test_external_renderer_signed_exact_appearance_and_wire(self):
+        self.external_renderer(postgres=False)
+
+    def test_external_renderer_signed_exact_appearance_and_wire_postgres(self):
+        self.external_renderer(postgres=True)
+
+    def external_renderer(self, *, postgres):
+        import asyncio
+        from contextlib import asynccontextmanager, nullcontext
+        from studio import cloud, call_media, client_live, agent_store, org_arrivals
+        if postgres:
+            from tests.pg_fixture import pg_pool
+            from studio import pg_workspace
+            pool=self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=self.team.path.read_bytes()):
+                self.team.path=self.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        actor=self.members[0]
+        client=agent_appearance.Client(self.agents[0],self.team.exchange)
+        old=self.media[actor]
+        # A different provider may issue the same opaque strings as Anam.
+        pair=dict(provider="local-renderer",avatar_id="face-1",voice_id="voice-1")
+        candidate=client.propose(test_appearance.png((190,80,90)),rights="synthetic",media=pair,previous=1)
+        expected=dict(pair,appearance_digest=candidate["sha256"],appearance_revision="2")
+        current=client.render_capabilities()
+        client.render_capabilities(previous=current["revision"],inventory=[old,expected],policy=None)
+        self.assertEqual(client.review(candidate,decision="accept")["state"],"accepted")
+        self.assertEqual(cloud_voice.media_for(self.service,actor),old)
+        with self.assertRaises(ValueError):
+            client.ready(candidate,media_id=client_live.media_id(dict(expected,provider="wrong-renderer")))
+        client.ready(candidate,media_id=client_live.media_id(expected))
+        self.assertEqual(client.activate(candidate)["state"],"active")
+        self.assertEqual(cloud_voice.media_for(self.service,actor),expected)
+        # The same opaque ID on a second seat in the *same* provider is not
+        # a distinct appearance, even when the other source image differs.
+        colleague=agent_appearance.Client(self.agents[1],self.team.exchange)
+        conflicting=colleague.propose(test_appearance.png((199,90,91)),rights="synthetic",media=pair,previous=1)
+        with self.assertRaises(ValueError):
+            client.review(conflicting,application=agent_arrival.call(self.agents[1],"status",{},self.team.exchange)["id"],decision="accept")
+        with self.team.db() as db:
+            workspace=agent_arrival._public(org_arrivals._signer(db))
+            self.assertEqual(call_media.camera_source(actor,"",db=db),{"stream":client_live.media_id(expected)})
+        self.service.pool=SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *a:[])))
+        nonce="b"*64
+        dispatch_nonce="c"*64
+        sent=[]
+        @asynccontextmanager
+        async def channel(identity):
+            outgoing=iter([dict(type="ready",nonce=nonce),dict(type="dispatch",nonce=dispatch_nonce),
+                           dict(type="private",id="external-renderer-session",sdp=self.sdp(answer=True),voice_transport="worker_relay")])
+            async def receive(): return next(outgoing)
+            async def send(data):
+                sent.append(data)
+                if data["type"]=="open":
+                    claim=agent_arrival._verify(workspace,client_live.LABEL,data["authorization"])
+                    self.assertEqual(claim["content"],agent_store.digest(data["packet"]))
+                    self.assertEqual(claim["member"],actor)
+                    self.assertEqual(claim["nonce"],nonce)
+                    self.assertEqual(data["packet"]["session"]["model"],"rendered")
+                    self.assertEqual(data["packet"]["session"]["audio"]["output"]["voice"],client_live.media_id(expected))
+                else:
+                    proof=agent_arrival._verify(workspace,client_live.DISPATCH,data["authorization"])
+                    fields=agent_arrival._verify(workspace,client_live.LABEL,sent[0]["authorization"])
+                    self.assertEqual(proof["binding"],agent_store.digest(fields))
+                    self.assertEqual(proof["nonce"],dispatch_nonce)
+            yield receive,send
+        def local(binding,config,sdp,**kw):
+            self.assertEqual(binding.route,paired.WORKER)
+            return asyncio.run(paired._private(binding,config,sdp,channel=channel(binding),**kw))
+        with patch.dict(os.environ,STUDIO_TURN=json.dumps(self.relay_config())),patch.object(paired,"private",side_effect=local),patch.object(client_live,"sdk") as direct:
+            messages=json.loads(cloud.Service.owner_action(self.service,"messages",{},actor).body)
+            self.assertTrue(messages["voice"] and messages["voice_camera"])
+            self.assertEqual(messages["voice_provider"],pair["provider"])
+            data,auth,_=self.prepared(0)
+            answer=cloud_voice.start(self.service,data,**auth)
+            self.assertEqual(answer["voice_transport"],"worker_relay")
+            self.assertTrue(answer["private_transcript"])
+            self.assertEqual(len(sent),2)
+            direct.assert_not_called()
+            current=client.render_capabilities()
+            client.render_capabilities(previous=current["revision"],inventory=[old],policy=None)
+            with self.assertRaises(ValueError): cloud_voice.media_for(self.service,actor)
+            with self.team.db() as db:
+                row=db.execute("SELECT * FROM org_calls WHERE ticket=?",(data["ticket"],)).fetchone()
+                self.assertFalse(org_appearance.call_current(db,row))
+        cloud_voice.end(self.service,data["ticket"])
+        current=client.render_capabilities()
+        client.render_capabilities(previous=current["revision"],inventory=[expected],policy=None)
+        self.external_meet(client,actor,expected)
+        self.service.vault.for_sector.assert_not_called()
+
+    def external_meet(self,client,actor,expected):
+        """Same external renderer sends actual PCM and JPEG over the current Meet visit."""
+        import asyncio
+        from base64 import b64encode
+        from io import BytesIO
+        from PIL import Image
+        from studio import cloud_meet, cloud_meet_stage, call_media, client_live, org_attendance
+        from tests import meet_fixtures, test_meet_receipts
+        with patch.dict(os.environ,STUDIO_LIVE_OPERATOR="fixture"), \
+                patch.object(paired,"route",return_value="fixture-route"), \
+                patch.object(paired,"operator",return_value=agent_arrival.public_key(self.agents[0])):
+            self.assertFalse(agent_arrival.voice(self.agents[0],self.team.exchange,enabled=False)["enabled"])
+            self.assertTrue(self.consent(0,worker=True,meet=True)["enabled"])
+            client.ready(client.status()["canonical"],media_id=client_live.media_id(expected))
+            visit=meet_fixtures.event(actor,self.team.now)
+            with self.team.db() as db:
+                db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                     VALUES(?,'email','agentmail',?,?,'fixture',?)""",(actor,actor,visit.address,self.team.now))
+                visit=org_attendance.sync(db,{actor:visit},self.team.now)[actor]
+            opts=call_media.settings(self.service,dict(action="visuals",member=actor),authorize=lambda:True)
+            call_media.settings(self.service,dict(action="visuals",member=actor,revision=opts["revision"],
+                  binding=opts["binding"],camera=True,present=False),authorize=lambda:True)
+            cloud_voice.reserve(self.service,actor,visit.ticket,room=visit.room,invitation=visit)
+            cloud_meet._name(self.service,visit)
+            bot="bot_external"
+            cloud_meet._bot(self.service,visit.ticket,bot)
+            binding=cloud_voice.credential(self.service,visit.ticket,address=visit.address)
+            profile=cloud_voice.preflight(self.service,visit.ticket,address=visit.address,admitted=True,expected=binding)
+            self.assertEqual(profile["model"],"rendered")
+            self.assertEqual(profile["audio"],dict(output={"voice":client_live.media_id(expected)},format={"type":"audio/pcm","rate":24000}))
+            cloud_voice.mark_live(self.service,visit.ticket,"external-meet-session")
+            with self.team.db() as db:
+                stage=cloud_meet_stage.Stage(visit,"synthetic-stage",None)
+                stage.permission(db)
+                self.assertTrue(stage.camera and stage.live)
+            import time
+            stage.ack_until=time.monotonic()+5
+            stage.show_camera(True,"external-camera")
+            self.assertTrue(stage.visible)
+            image=BytesIO();Image.new("RGB",(1280,720),(8,9,10)).save(image,format="JPEG")
+            jpeg=b64encode(image.getvalue()).decode()
+            frame=test_meet_receipts.FRAME
+            def allowed():
+                with self.team.db() as db:
+                    return cloud_meet_stage.current_visit(db,self.service,visit,bot,1) is not None
+            self.assertTrue(allowed())
+            batches=[]
+            def record(batch):
+                self.assertNotIn("lines",batch)
+                batches.append(batch)
+                return dict(events=[],relay_until=86400000)
+            async def exercise():
+                received=asyncio.Event()
+                class Peer(test_meet_receipts.Peer):
+                    async def __aiter__(inner):
+                        yield json.dumps(dict(trigger="realtime_audio.mixed",bot_id=bot,data=dict(sample_rate=24000,chunk=frame)))
+                        await inner.done.wait()
+                peer=Peer()
+                class Renderer:
+                    async def send(inner,event):
+                        if event["type"]=="session.input_audio.append":
+                            self.assertEqual(event["audio"],frame);received.set()
+                    async def __aiter__(inner):
+                        await received.wait()
+                        yield SimpleNamespace(type="session.output_audio.delta",delta=frame)
+                        yield SimpleNamespace(type="session.output_video.delta",delta=jpeg)
+                        self.assertEqual(peer.frames,[frame]);self.assertEqual(stage.latest[1],jpeg)
+                        yield SimpleNamespace(type="session.closed",reason="close_requested",usage=SimpleNamespace(seconds=2))
+                async with asyncio.timeout(5):
+                    await cloud_meet.relay(peer,Renderer(),bot,actor,cloud_meet.Floor(),record,stage=stage,permitted=allowed)
+            asyncio.run(exercise())
+            self.assertTrue(any(row.get("terminal") and row.get("seconds")==2 for row in batches))
+            self.assertNotIn(jpeg,str(batches));self.assertNotIn(frame,str(batches))
+            cloud_voice.end(self.service,visit.ticket)

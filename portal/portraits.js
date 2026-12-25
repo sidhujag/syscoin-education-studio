@@ -169,14 +169,23 @@ export function workspacePortraits({api,refresh,owner,state,member}){
     if(fromSetup&&setup.hidden)$("setup-coordinator").focus({preventScroll:true});
     if(card.hidden)return;
     const members=data.members.map(p=>[p.name+" · "+p.id,p.id]);
-    const next=JSON.stringify(members);
+    const next=JSON.stringify(members),id=select.value;
+    const focused=document.activeElement===edit,before=focused&&edit.getBoundingClientRect();
     if(signature!==next){
       signature=next;
-      const id=select.value;
       select.replaceChildren(new Option("You · Owner","owner"),...members.map(args=>new Option(...args)));
       if(member(id))select.value=id;
     }
     showChoice();
+    // A retired or agent-managed profile no longer owns the old edit action.
+    // Return to the current selector without undoing a newer focus or scroll.
+    if(focused&&(select.value!==id||edit.hidden)){
+      select.focus({preventScroll:true});
+      if(before.top>=0&&before.bottom<=innerHeight&&document.activeElement===select){
+        const r=select.getBoundingClientRect();
+        if(r.top<0||r.bottom>innerHeight)select.scrollIntoView({block:"center",behavior:"instant"});
+      }
+    }
   }
   function show(p){
     profile.hidden=!(p?.appearance_managed||portraitImage(p?.portrait));

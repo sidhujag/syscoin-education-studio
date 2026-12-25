@@ -12,7 +12,7 @@ after(()=>browser?.close());
 async function fixture(t,{role="owner",width=390,height=740,setup=false,managed=false}={}){
   const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",
     isMobile:width<500,hasTouch:width<500});
-  const now=Math.floor(Date.now()/1000),errors=[],writes=[],state={};
+  const now=Math.floor(Date.now()/1000),errors=[],writes=[],reads=[],state={};
   await p.clock.install({time:new Date(now*1000)});
   p.setDefaultTimeout(3500);
   p.on("pageerror",e=>errors.push(e.message));
@@ -53,6 +53,8 @@ async function fixture(t,{role="owner",width=390,height=740,setup=false,managed=
         if(state.failure)return await route.abort();
         return await route.fulfill({json:{member_id:target.id,portrait:target.portrait}});
       }
+      reads.push(op);
+      if(op==="snapshot"&&state.snapshot_wait){state.snapshot_started?.();await state.snapshot_wait;}
       const data={
         session:user,snapshot:snapshot(),settings:{independent:true,version:1,founder_pending:setup,budget:0,key:null},
         messages:{member:"coordinator",items:items.slice(0,2)},conversations:{channels:[room]},
@@ -67,7 +69,7 @@ async function fixture(t,{role="owner",width=390,height=740,setup=false,managed=
   const shot=async name=>{
     if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"portrait-"+name+"-"+width+".png")});
   };
-  return {p,agent,guest,owner,room,state,writes,shot};
+  return {p,agent,other,members,guest,owner,room,state,writes,reads,shot};
 }
 
 const openProfile=async p=>{
@@ -221,4 +223,53 @@ test("Portraits · a managed pending agent has no stock portrait editor",async t
   await p.locator(".portrait-profile").filter({hasText:"Awaiting reviewed appearance"}).waitFor();
   assert.ok(await p.isHidden(".portrait-profile button"));
   assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["removed","managed","same","moved","clipped","offscreen"])test("Portraits · current Settings edit identity after passive "+mode+" at "+width,async t=>{
+  const {p,owner,other,members,state,writes,reads}=await fixture(t,{width,height:340});
+  owner.portrait="p05";
+  await p.click("#prefs");await p.click("#portraits summary");
+  const select=p.locator("#portraits select"),edit=p.locator("#portraits .portrait-row button"),summary=p.locator("#portraits summary");
+  await select.selectOption("lab");
+  await select.focus();await p.keyboard.press("Tab");
+  const bounds=el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,visible:el.matches(":focus-visible"),top:r.top,bottom:r.bottom,y:scrollY,
+    hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};};
+  await edit.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  const before=await edit.evaluate(bounds);
+  assert.ok(before.focus&&before.visible&&before.top>=0&&before.bottom<=340&&before.hit,JSON.stringify(before));
+  assert.equal(await select.inputValue(),"lab");
+  let deliberate;
+  if(mode==="offscreen"||mode==="clipped"){
+    await edit.evaluate((el,mode)=>mode==="offscreen"?scrollTo({top:0,behavior:"instant"}):
+      scrollBy({top:el.getBoundingClientRect().top-(innerHeight-6),behavior:"instant"}),mode);
+    deliberate=await edit.evaluate(bounds);
+    assert.ok(deliberate.focus&&(mode==="offscreen"?deliberate.top>=340:deliberate.top<340&&deliberate.bottom>340));
+  }
+  const priorReads=reads.length;
+  if(mode==="moved"){
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();
+    t.after(()=>pending.resolve());state.snapshot_wait=pending.promise;state.snapshot_started=started.resolve;
+    const timing=p.clock.fastForward(5200);await started.promise;
+    await summary.focus();members.splice(members.indexOf(other),1);
+    pending.resolve();await timing;
+  }else{
+    if(mode==="managed"){other.appearance_managed=true;other.appearance_status="Agent-managed appearance";}
+    else if(mode==="same")other.name="River J. Updated";
+    else members.splice(members.indexOf(other),1);
+    await p.clock.fastForward(5200);
+  }
+  if(mode==="managed")await edit.waitFor({state:"hidden"});
+  else if(mode==="same")await p.waitForFunction(()=>document.querySelector("#portraits select option[value=lab]").textContent.includes("Updated"));
+  else await p.waitForFunction(()=>document.querySelector("#portraits select").value==="owner");
+  const target=mode==="same"?edit:mode==="moved"?summary:select,after=await target.evaluate(bounds);
+  assert.deepEqual(writes,[]);
+  assert.ok(reads.slice(priorReads).every(op=>["session","snapshot","settings"].includes(op)));
+  assert.ok(after.focus&&after.visible,JSON.stringify(after));
+  if(deliberate){
+    assert.ok(Math.abs(after.y-deliberate.y)<=1,JSON.stringify({deliberate,after}));
+    if(mode==="offscreen")assert.ok(after.top>=340);
+  }
+  else assert.ok(after.top>=0&&after.bottom<=340&&after.hit,JSON.stringify(after));
+  assert.equal(await p.locator(".portrait-picker").count(),0);
+  assert.ok(await fits(p));
 });

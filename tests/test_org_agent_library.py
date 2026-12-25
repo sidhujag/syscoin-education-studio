@@ -1,6 +1,7 @@
 """Shared reference lookup on disposable signed placements. No external providers."""
+import os
 import sqlite3
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_history, agent_wasm, org_agent_library as library, org_knowledge as knowledge
@@ -699,3 +700,285 @@ class Credit(TestCase):
         self.assertEqual(status(), (1, 1, True))
         f.b.withdraw(key, grant=b["grant"], operation="retract-check")
         self.assertEqual(status(), (0, 0, False))
+
+
+class LiteralNames(TestCase):
+    def test_query_preserves_literal_project_name(self):
+        self._check(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_query_preserves_literal_project_name_postgres(self):
+        self._check(postgres=True)
+
+    def _check(self, *, postgres):
+        from studio.agent_resources import Client
+        f = peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w = f.w
+        actor, private_actor = w.members
+        with w.db(write=True) as db:
+            def note(title, **fields):
+                return knowledge.remember(db, now=w.now, sector="engineering", kind="note",
+                                          title=title, body="Review notes.", source=DOCS, **fields)
+            related = note("Syscoin observer", shared=True)
+            other = note("Quartz incident", shared=True)
+            private = note("Syscoin confidential budget", member_id=private_actor)
+            db.execute("UPDATE org_members SET role='Syscoin observer' WHERE id=?", (actor,))
+            db.execute("UPDATE org_members SET role='Quartz incident' WHERE id=?", (private_actor,))
+        client=Client(f.a.agent,w.transport)
+        args=dict(grant=client.catalog()["resources"]["knowledge"], purpose="Find records.")
+        got=client.knowledge(query="Syscoin incident", **args)["notes"]
+        self.assertEqual({n["id"] for n in got}, {related, other})
+        with w.db() as db:
+            got=knowledge.search(db,"Syscoin incident",only_scope="shared")
+            self.assertEqual({n["id"] for n in got},{related,other})
+            self.assertNotIn(private,{n["id"] for n in got})
+            self.assertEqual([p["id"] for p in org_semantic.people(db,"Syscoin",None,visible=[actor])],[actor])
+            self.assertEqual(org_semantic.people(db,"Syscoin",None,visible=[private_actor]),[])
+
+
+class QueryCoverage(TestCase):
+    def test_scoped_query_keeps_distinctive_visible_match(self):
+        self._check(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_scoped_query_keeps_distinctive_visible_match_postgres(self):
+        self._check(postgres=True)
+
+    def _check(self, *, postgres):
+        from studio.agent_resources import Client
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        with w.db(write=True) as db:
+            def note(title, body, **fields):
+                return knowledge.remember(db,sector="engineering",kind=fields.pop("kind","note"),title=title,
+                                          body=body,source=fields.pop("source",DOCS),now=w.now,**fields)
+            hidden=note("Incident","Private incident budget.",member_id=w.members[1])
+            masked=note("Weekly redacted","Read https://docs.example.org/a?code=incident",shared=True)
+            incident=note("Operations finding","The incident affected the build.",shared=True)
+            for i in range(12):
+                note(f"Syscoin weekly {i}","Ordinary weekly information.",kind="core",shared=True)
+        reader=Client(f.a.agent,w.transport)
+        args=dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Find relevant incident.")
+        def check(required, first=None):
+            got=reader.knowledge(query="Syscoin incident",**args)["notes"]
+            self.assertIn(required,{r["id"] for r in got})
+            self.assertNotIn(masked,{r["id"] for r in got})
+            self.assertNotIn(hidden,{r["id"] for r in got})
+            if first is not None:
+                self.assertEqual(got[0]["id"],first)
+            with w.db() as db:
+                got=knowledge.search(db,"Syscoin incident",only_scope="shared",limit=10)
+                self.assertIn(required,{r["id"] for r in got})
+                self.assertNotIn(hidden,{r["id"] for r in got})
+                if first is not None:
+                    self.assertEqual(got[0]["id"],first)
+        check(incident)
+        with w.db(write=True) as db:
+            both=note("Joint finding","The incident affected the build.",source="Syscoin public log",shared=True)
+        check(both,both)
+
+
+class QueryPaging(TestCase):
+    def test_signed_discovery_keeps_one_distinctive_hit_across_bounded_pages(self):
+        self._check(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_signed_discovery_keeps_one_distinctive_hit_across_bounded_pages_postgres(self):
+        self._check(postgres=True)
+
+    def _check(self, *, postgres):
+        from studio import agent_apps, app_native, org_apps
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
+            app_native.App("studio.fixture","Fixture","Test",lambda ctx:iter(())),))
+        w.service.swarm.org_index=object()
+        with w.db(write=True) as db:
+            def note(title, body, **fields):
+                return knowledge.remember(db,sector="engineering",kind="note",title=title,
+                                          body=body,source=DOCS,now=w.now,**fields)
+            private=note("Private incident","Personal docket.",member_id=w.members[1])
+            masked=note("Masked report","Read https://docs.example.org/a?code=incident",shared=True)
+            rare=note("Operations finding","Public observation. "*20+"Incident affected the build.",shared=True)
+            common=[note(f"Syscoin weekly {i}","Ordinary weekly information.",shared=True) for i in range(107)]
+        query="Syscoin incident"
+        actor=w.members[0]
+        with w.db() as db:
+            rows=list(library._notes(db,actor,query,None,100))
+            ids=[row["id"] for row in rows]
+            self.assertEqual(ids,[row["id"] for row in library._notes(db,actor,query,None,100)])
+            self.assertEqual(len(ids),101)
+            self.assertEqual(len(ids),len(set(ids)))
+            self.assertIn(rare,ids[:100])
+            self.assertFalse({private,masked}&set(ids))
+            self.assertEqual(ids[0],common[-1])
+        client=agent_apps.Client(f.a.agent,w.transport)
+        pages, cursor=[],0
+        while cursor is not None:
+            result=client.discover(query,kinds=["note"],cursor=cursor)
+            pages.extend(item["id"] for item in result["items"])
+            cursor=result["next"]
+        self.assertTrue(result["truncated"])
+        self.assertEqual(len(pages),len(set(pages)))
+        self.assertEqual(set(pages),{f"knowledge:{key}" for key in ids})
+        self.assertEqual(client.discover(f"knowledge:{rare}",kinds=["note"])["items"][0]["id"],
+                         f"knowledge:{rare}")
+
+
+class HybridCoverage(TestCase):
+    def test_weighted_hybrid_candidate_survives_lexical_shortlist(self):
+        self._check(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_weighted_hybrid_candidate_survives_lexical_shortlist_postgres(self):
+        self._check(postgres=True)
+
+    def _check(self, *, postgres):
+        from studio.agent_resources import Client
+        from tests.test_pg_vectors import Encoder
+        if postgres:
+            self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        query="atlas delta"
+        with w.db(write=True) as db:
+            def note(title, body, **fields):
+                return knowledge.remember(db,sector="engineering",kind=fields.pop("kind","note"),
+                                          title=title,body=body,source=fields.pop("source","Public log"),
+                                          now=w.now,**fields)
+            high=note("Atlas finding","The package needed another check.",kind="core",shared=True)
+            common=[note(f"Weekly {i}","Routine notes.",source="Atlas delta public log",shared=True)
+                    for i in range(40)]
+            meaning=note("Mountain inspection","The alpine observation was useful.",shared=True)
+            hidden=note("Private mountain","The alpine site is unrelated.",member_id=w.members[1])
+        index=org_semantic.Index(Encoder())
+        index.families=("note",)
+        self.assertEqual(index.update(w.workspace,100),43)
+        vector=index.query(query)
+        w.service.swarm.org_index=index
+        client=Client(f.a.agent,w.transport)
+        args=dict(grant=client.catalog()["resources"]["knowledge"],purpose="Find relevant findings.")
+        with w.db() as db:
+            if postgres:
+                self.assertIsNotNone(db.vectors)
+            # Exact same authorized input, actual current vector index.
+            self.assertEqual(set(org_semantic.notes(db,"n.shared=1",(),vector,10)),{meaning})
+            text=knowledge.search(db,query,only_scope="shared",limit=3)
+            self.assertEqual(text[0]["id"],common[-1])  # lexical coverage
+            blended=knowledge.search(db,query,only_scope="shared",limit=3,vector=vector)
+            self.assertEqual([r["id"] for r in blended],[meaning,high,common[-1]])
+            self.assertEqual([r["score"] for r in blended],[26,14,8])
+            self.assertNotIn(hidden,{r["id"] for r in blended})
+        signed=client.knowledge(query=query,**args)["notes"]
+        self.assertEqual([r["id"] for r in signed[:3]],[meaning,high,common[-1]])
+        self.assertNotIn(hidden,{r["id"] for r in signed})
+
+
+    def test_hybrid_missing_word_representative_uses_weighted_order(self):
+        self._representative(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_hybrid_missing_word_representative_uses_weighted_order_postgres(self):
+        self._representative(postgres=True)
+
+    def _representative(self, *, postgres):
+        from studio.agent_resources import Client
+        from tests.test_pg_vectors import Encoder
+        if postgres:
+            self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        query="atlas delta"
+        with w.db(write=True) as db:
+            def note(title, body, source="Public log", kind="note"):
+                return knowledge.remember(db,sector="engineering",kind=kind,title=title,
+                                          body=body,source=source,now=w.now,shared=True)
+            high=note("Delta finding","The distinctive finding.")
+            low=note("Routine finding","Routine body.",source="Atlas delta public log")
+            common=[note(f"Atlas weekly {i}","Generic content.",kind="core") for i in range(12)]
+            meaning=note("Mountain inspection","The alpine observation was useful.")
+        index=org_semantic.Index(Encoder())
+        index.families=("note",)
+        self.assertEqual(index.update(w.workspace,100),15)
+        vector=index.query(query)
+        w.service.swarm.org_index=index
+        client=Client(f.a.agent,w.transport)
+        args=dict(grant=client.catalog()["resources"]["knowledge"],purpose="Compare authorized findings.")
+        with w.db() as db:
+            if postgres:
+                self.assertIsNotNone(db.vectors)
+            text=knowledge.search(db,query,only_scope="shared",limit=10)
+            self.assertEqual(text[0]["id"],low)
+            owner=knowledge.search(db,query,only_scope="shared",limit=10,vector=vector)
+        signed=client.knowledge(query=query,**args)["notes"]
+        expected=[meaning,*reversed(common[-8:]),high]
+        self.assertEqual([r["id"] for r in owner],expected)
+        self.assertEqual([r["id"] for r in signed],expected)
+        self.assertEqual(owner[-1]["score"],12)
+        # A configured vector with no current semantic hits must not switch
+        # the ordinary literal page to weighted hybrid ranking.
+        from struct import pack
+        opposite=(vector[0],pack("<ff",-1,0).ljust(1536,b"\0"))
+        with w.db() as db:
+            self.assertEqual(knowledge.search(db,query,only_scope="shared",limit=10,vector=opposite),text)
+        with patch.object(index,"query",return_value=opposite):
+            signed_text=client.knowledge(query=query,**args)["notes"]
+        self.assertEqual([r["id"] for r in signed_text],[r["id"] for r in text])
+
+    def test_semantic_extra_retains_its_lexical_weight(self):
+        self._semantic_extra(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_semantic_extra_retains_its_lexical_weight_postgres(self):
+        self._semantic_extra(postgres=True)
+
+    def _semantic_extra(self, *, postgres):
+        from studio.agent_resources import Client
+        from tests.test_pg_vectors import Encoder
+        if postgres:
+            self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        query="atlas delta"
+        with w.db(write=True) as db:
+            def note(title, body, **fields):
+                return knowledge.remember(db,sector="engineering",kind=fields.pop("kind","note"),
+                                          title=title,body=body,source="Public log",now=w.now,**fields)
+            release=note("Release finding","The alpine delta observation was distinctive.",shared=True)
+            meaning=note("Mountain inspection","The alpine observation was useful.",shared=True)
+            hidden=note("Private release","The alpine atlas delta observation was private.",member_id=w.members[1])
+            common=[note(f"Atlas weekly {i}","Generic content.",shared=True) for i in range(42)]
+            delta=note("Delta finding","Routine review.",shared=True)
+        index=org_semantic.Index(Encoder())
+        index.families=("note",)
+        self.assertEqual(index.update(w.workspace,100),46)
+        vector=index.query(query)
+        w.service.swarm.org_index=index
+        client=Client(f.a.agent,w.transport)
+        args=dict(grant=client.catalog()["resources"]["knowledge"],purpose="Find relevant findings.")
+        with w.db() as db:
+            if postgres:
+                self.assertIsNotNone(db.vectors)
+            self.assertEqual(set(org_semantic.notes(db,"n.shared=1",(),vector,10)),{release,meaning})
+            text=knowledge.search(db,query,only_scope="shared",limit=10)
+            self.assertNotIn(release,{r["id"] for r in text})
+            owner=knowledge.search(db,query,only_scope="shared",limit=10,vector=vector)
+        signed=client.knowledge(query=query,**args)["notes"]
+        expected=[release,meaning,delta,*reversed(common[-7:])]
+        self.assertEqual([r["id"] for r in signed],expected)
+        self.assertEqual([r["id"] for r in owner],expected)
+        self.assertEqual([r["score"] for r in owner[:3]],[34,26,12])
+        self.assertIn("delta (body +8)",owner[0]["reason"])
+        self.assertNotIn(hidden,{r["id"] for r in owner+signed})

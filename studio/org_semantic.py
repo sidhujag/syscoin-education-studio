@@ -380,7 +380,7 @@ def people(db, text, vector, *, visible=None, limit=6):
         similar = matches(db, "person", f"""SELECT m.id,v.part,v.vector AS link FROM org_members m
                 JOIN org_vectors v ON v.family='person' AND v.ref=m.id AND v.model=?
                 WHERE {where}""", args, vector, limit*3)
-    words = set(knowledge._terms(text[:240])) - {"Syscoin"}
+    words = set(knowledge._terms(text[:240]))
     ranked = []
     for row in db.execute(f"SELECT m.* FROM org_members m WHERE {where}", args):
         key = row["id"]

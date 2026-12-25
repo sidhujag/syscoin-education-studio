@@ -75,7 +75,10 @@ def _public_safe(account,value):
 
 
 def _profile(media):
-    return client_live.profiles(encode({"local":media}))["local"]
+    profile=client_live.profiles(encode({"local":media}))["local"]
+    if client_live.provider(profile)!=_PROVIDER:
+        raise ValueError("This account supports only Anam rendering identities.")
+    return profile
 
 
 def remember(db, account, media):

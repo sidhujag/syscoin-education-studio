@@ -102,7 +102,8 @@ def offer(profile, *, camera=False, share=True, worker=False):
              "Share only what everyone here may see. Keep private content, credentials and other "
              "people’s screens out. A request is not proof of display.")
     if camera:
-        if profile.get("model") == "anam":
+        from . import client_live
+        if client_live.rendered(profile.get("model")):
             guide += ' Your live camera starts off. Use {"camera":true} or {"camera":false} independently.'
         else:
             guide += (' Your optional static portrait starts hidden. Use {"camera":true} to show it '

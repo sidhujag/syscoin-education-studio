@@ -8,8 +8,8 @@ before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROM
 after(()=>browser?.close());
 const site="https://results.example.invalid";
 
-async function mount(t,width,result,{height=width===320?568:846,inline=false}={}){
-  const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
+async function mount(t,width,result,{height=width===320?568:846,inline=false,locale}={}){
+  const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block",locale});
   p.setDefaultTimeout(3000);
   const errors=[];
   p.on("pageerror",e=>errors.push(e.message));
@@ -328,6 +328,54 @@ for(const width of [320,390,1180])test("Native table keeps ordinary words readab
   await p.locator(".ap-json summary").click();
   assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
   assert.deepEqual(await p.evaluate(()=>actions),["tools","describe","call"]);
+});
+
+const snapshotDateCases=[
+  ...[320,568,1180].flatMap(width=>[1,2].flatMap(scale=>["en-US","de-DE","ja-JP"].map(locale=>[width,340,scale,locale]))),
+  [320,220,2,"de-DE"],[320,220,2,"ja-JP"]
+];
+for(const [width,height,scale,locale] of snapshotDateCases)test("Pass33 passive snapshot · localized date remains readable at "+width+"x"+height+" text="+scale+" "+locale,async t=>{
+ const updated=1800000000,data={note:"Example reading evidence."};
+ const p=await mount(t,width,{summary:"Saved reading observation.",data,updated},{height,inline:true,locale});
+ const footer=p.locator(".ap-card>.ap-foot"),date=footer.locator("small"),open=footer.locator(".ap-open");
+ await footer.evaluate((el,scale)=>{
+   const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+   nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ const expected=await p.evaluate(updated=>new Date(updated*1000).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}),updated);
+ assert.equal(await date.innerText(),expected,"Preserve the browser's exact localized saved date");
+ const layout=await footer.evaluate(el=>{
+   const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};};
+   const date=el.querySelector("small"),open=el.querySelector(".ap-open"),tokens=[];
+   for(const match of date.firstChild.textContent.matchAll(/\S+/g)){
+     const r=document.createRange();r.setStart(date.firstChild,match.index);r.setEnd(date.firstChild,match.index+match[0].length);
+     tokens.push({token:match[0],boxes:[...r.getClientRects()].map(b=>({x:b.x,w:b.width,y:b.y,h:b.height}))});
+   }
+   return {footer:rect(el),date:rect(date),open:rect(open),text:date.textContent,tokens,root:document.documentElement.scrollWidth};
+ });
+ if(process.env.STUDIO_PASS33_GEOMETRY)console.log("PASS33 SNAPSHOT "+JSON.stringify({width,height,scale,locale,layout}));
+ await footer.scrollIntoViewIfNeeded();
+ if(process.env.STUDIO_PASS33_CAPTURE&&width===320&&scale===2)await p.screenshot({path:"/tmp/studio-pass33-date-"+locale+"-"+width+"x"+height+"-fixed.png"});
+ assert.deepEqual(layout.tokens.filter(t=>t.boxes.length!==1),[],"An ordinary localized date or time token must not split");
+ assert.equal(layout.root,width,"No page horizontal overflow");
+ assert.ok(await date.evaluate(el=>{
+   const r=document.createRange();r.selectNodeContents(el);
+   const lines=[...r.getClientRects()];
+   return lines.length>0&&lines.every(b=>b.left>=0&&b.right<=innerWidth&&b.top>=0&&b.bottom<=innerHeight&&
+     el.contains(document.elementFromPoint((b.left+b.right)/2,(b.top+b.bottom)/2)));
+ }),"The actual localized saved date must be readable in the viewport");
+ // The existing Open control remains reachable by native keyboard focus.
+ // Don't activate it: this scope uses no record reads or operations.
+ await p.keyboard.press("Tab");
+ assert.ok(await open.evaluate(el=>{
+   const r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+   const text=range.getBoundingClientRect(),visibleHeight=Math.min(r.bottom,innerHeight)-Math.max(r.top,0);
+   return document.activeElement===el&&r.left>=0&&r.right<=innerWidth&&visibleHeight>=44&&
+     text.left>=0&&text.right<=innerWidth&&text.top>=0&&text.bottom<=innerHeight&&range.getClientRects().length===1&&
+     el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));
+ }),"The existing Open control remains intact and keyboard reachable");
+ await check(p,"pass33-passive-snapshot-"+width+"-"+height+"-"+scale+"-"+locale);
+ assert.deepEqual(await p.evaluate(()=>actions),[]);
 });
 
 for(const [width,height,scale] of [

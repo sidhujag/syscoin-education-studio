@@ -68,7 +68,10 @@ def lookup(db, query):
         name=_words(row["name"])
         role=_words(row["role"])
         terms_in_role=(role | _words(row["region"])) & terms
-        score=(name<=terms,len(terms & name),role<=terms,len(terms_in_role))
+        # A printable symbol-only label has no search words; it cannot be an
+        # exact subset match for every unrelated question or region.
+        score=(bool(name) and name<=terms,len(terms & name),
+               bool(role) and role<=terms,len(terms_in_role))
         if any(score):
             found.append((score,row))
     found.sort(key=lambda x:x[0],reverse=True)

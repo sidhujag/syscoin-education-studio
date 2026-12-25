@@ -54,10 +54,10 @@ function browser({root,api,name,openChat,current,changed}){
     const row=at&&Array.from(box.querySelectorAll(".task-card,.task-conversation,[data-work-control]")).find(el=>
       at.key?el.dataset.key===at.key:at.source?el.dataset.source===at.source:at.action&&el.dataset.workControl===at.action);
     if(row){
-      scroller.scrollTop+=offset(row)-at.y;
+      if(reveal)scroller.scrollTop+=offset(row)-at.y;
       row.focus({preventScroll:true});
       const y=offset(row),height=embedded?innerHeight:root.clientHeight;
-      if(y>=height||y+row.offsetHeight<=0)row.scrollIntoView({block:"nearest",behavior:"instant"});
+      if(reveal&&(y>=height||y+row.offsetHeight<=0))row.scrollIntoView({block:"nearest",behavior:"instant"});
       return;
     }
     if(at?.action){
@@ -292,9 +292,9 @@ function browser({root,api,name,openChat,current,changed}){
       else list(box,data);
       const top=root.scrollTop,focus=document.activeElement;
       const active=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focus):null;
-      // Retry and Tasks can be focused while a passive recovery is in flight.
-      // Their safe replacement should not bring an offscreen reading position back.
-      const reveal=!["retry","tasks"].includes(active?.action)||inView(focus);
+      // Recover Retry, Tasks or Back without revealing deliberately offscreen
+      // focus from the failed view. Explicit navigation keeps its usual reveal.
+      const reveal=!active||!signature.startsWith("error:")||inView(focus);
       root.replaceChildren(box);
       if(quiet&&!active){
         root.scrollTop=top;

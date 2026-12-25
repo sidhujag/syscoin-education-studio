@@ -16632,3 +16632,35 @@ for(const width of [320,1180])test("Task filters · passive failure and recovery
   assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Task filters · an error Back remains offscreen after a passive recovery at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width),original=handlers.worklog;
+  handlers.briefing=()=>({threads:[],retired:[],items:Array.from({length:24},(_,i)=>({
+    id:100+i,category:"Project",lead_id:"eng",title:"Planning work "+i,status:"active",updated_at:now-i}))});
+  let failure=false;
+  handlers.worklog=(...args)=>failure?{status:503,error:"Task records temporarily unavailable"}:original(...args);
+  await open("/#activity");
+  await p.click("#task-directory > summary");
+  const work=p.locator("#directory-work"),card=work.locator(".task-card");
+  await card.waitFor();await card.press("Enter");
+  const back=work.locator(".task-back");
+  await back.waitFor();
+  await p.click("#show-more");await p.click("#show-more");
+  await p.waitForFunction(()=>document.querySelectorAll("#initiatives article").length===24);
+  await pauseAfterSetup(p);await back.focus();
+  await p.locator("#initiatives article").last().evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));
+  const measure=el=>el.evaluate(el=>({bottom:el.getBoundingClientRect().bottom,y:scrollY,focus:document.activeElement===el}));
+  const reading=p.locator("#initiatives article").last(),position=()=>reading.evaluate(el=>el.getBoundingClientRect().bottom);
+  const prior=await position();
+  assert.ok((await measure(back)).bottom<=0);
+  failure=true;await p.clock.fastForward(18000);
+  await work.getByRole("button",{name:"Retry",exact:true}).waitFor();
+  const failed=await measure(back);
+  assert.ok(failed.focus&&failed.bottom<=0);
+  assert.ok(Math.abs(await position()-prior)<2);
+  failure=false;await p.clock.fastForward(18000);await work.locator(".task-title").waitFor();
+  const recovered=await measure(back);
+  assert.ok(recovered.focus&&recovered.bottom<=0);
+  assert.ok(Math.abs(await position()-prior)<2);
+  assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
+});

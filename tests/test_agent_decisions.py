@@ -789,3 +789,140 @@ class Decisions(TestCase):
         goal = self.a.goal(OBJECTIVE, text=LOG)
         self.assertEqual(self.decide(goal)["state"], "interrupted")
         self.assertEqual(self.a.run(goal=goal)["receipt"]["route"], "local:extractive")
+
+
+@ENGINE
+class AutomaticHandoffs(TestCase):
+    def fixture(self, kind):
+        f=kind()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        return f
+
+    def cold(self, agent):
+        return Agent(agent.path)
+
+    def shared_workspace(self, fixture):
+        pass
+
+    def _summary_hold(self, *, selected):
+        f=self.fixture(Decisions)
+        agent=f.a
+        agent.synthesize("Artifact",CASES,objective=OBJECTIVE)
+        if selected:
+            goal=agent.goal(OBJECTIVE,text="Release crate[home]",tool="Artifact")
+            f.reply("select:1",body="crate[home]")
+            choice=agent.run(goal=goal,decide=True,route=LLAMA)
+            self.assertEqual(choice["state"],"ready")
+            self.assertEqual(self.cold(agent).run(goal=goal)["state"],"ready")
+        else:
+            goal=agent.goal(OBJECTIVE,tool="Artifact",**source_ref.record("Release crate[home]"))
+            self.assertEqual(agent.run(goal=goal,route="bm25:passages",steps=2)["state"],"ready")
+            choice=None
+        # A priced but entirely synthetic grant makes a stale automatic
+        # summary observably reserve more work. No real endpoint is used.
+        self.enterContext(patch.dict(os.environ,{"DECISION_HANDOFF_TEST":"synthetic-ordinary-handoff-test"}))
+        f.grant(route=OPENAI,key_env="DECISION_HANDOFF_TEST",payer="fixture-paid",
+                budget_micros=100000,input_rate=1000,output_rate=1000,efforts=["low"])
+        agent.prefer(OPENAI)
+        with agent.store() as db:
+            original=db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0]
+            self.assertEqual(tuple(db.execute("SELECT state,phase FROM goals WHERE id=?",(goal,)).fetchone()),
+                             ("ready","summarize"))
+        ordinary=decisions.agent_local.run
+        held=[]
+        def overlap(*args,**kwargs):
+            # A distinct cold named worker attempts an unavailable route.
+            # The hold is a real runtime result, not an edited database row.
+            held.append(ordinary(self.cold(agent),goal=goal,route="llama:not-granted",effort="",steps=1))
+            self.assertEqual(held[-1]["state"],"held")
+            return ordinary(*args,**kwargs)
+        with patch.object(decisions.agent_local,"run",side_effect=overlap), \
+                patch.object(agent_models,"complete",return_value=("home",(10,4))) as model:
+            result=self.cold(agent).run(decide=True)
+            self.assertEqual(result["state"],"held")
+            model.assert_not_called()
+        with agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,phase,reason FROM goals WHERE id=?",(goal,)).fetchone()),
+                             ("held","summarize",held[0]["reason"]))
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],original)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+        self.assertEqual(self.cold(agent).run(decide=True)["state"],"idle")
+        with patch.object(agent_models,"complete",return_value=("home",(10,4))) as model:
+            result=self.cold(agent).run(goal=goal)
+            self.assertEqual((result["text"],result["receipt"]["route"]),("home",OPENAI))
+            self.assertEqual(result.get("decision"),choice)
+            self.assertEqual(self.cold(agent).run(goal=goal,decide=True),result)
+            model.assert_called_once()
+        with agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],original+1)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+
+    def test_selected_summary_does_not_override_a_new_named_hold(self):
+        self._summary_hold(selected=True)
+
+    def test_regular_summary_does_not_override_a_new_named_hold(self):
+        self._summary_hold(selected=False)
+
+    def test_automatic_decision_chain_preserves_a_disconnected_worker_hold(self):
+        from tests.test_agent_discovery import Methods
+        f=self.fixture(Methods)
+        self.shared_workspace(f)
+        f.native()
+        agent=f.agent
+        agent.prefer(LLAMA)
+        goal=f.goal()
+        f.h.reply("use:1")
+        ordinary=decisions.agent_local.run
+        held=[]
+        def overlap(*args,**kwargs):
+            # The selected shared method is available to the connected
+            # worker, but a separate cold named worker detects its absence.
+            held.append(ordinary(self.cold(agent),goal=goal,route="",effort="",steps=1))
+            self.assertEqual(held[-1]["state"],"help")
+            return ordinary(*args,**kwargs)
+        with patch.object(f.reader,"use_shared",wraps=f.reader.use_shared) as tool:
+            with patch.object(decisions.agent_local,"run",side_effect=overlap):
+                result=agent.run(decide=True,steps=3)
+            self.assertEqual(result["state"],"help")
+            tool.assert_not_called()
+            with agent.store() as db:
+                self.assertEqual(db.execute("SELECT reason FROM goals WHERE id=?",(goal,)).fetchone()[0],held[0]["reason"])
+            self.assertEqual(agent.run(decide=True)["state"],"idle")
+            recovered=agent.run(goal=goal,steps=2)
+            self.assertEqual(recovered["text"],"driver")
+            self.assertEqual(recovered["decision"],result["decision"])
+            tool.assert_called_once()
+            self.assertEqual(agent.run(goal=goal),recovered)
+        f.h.llama.request.assert_called_once()
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+class PostgresAutomaticHandoffs(AutomaticHandoffs):
+    def setUp(self):
+        from tests.pg_fixture import pg_pool
+        self.pool=self.enterContext(pg_pool())
+        with self.pool.connection() as pg:
+            self.schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        self.secret=os.urandom(32)
+
+    def fixture(self, kind):
+        from studio.agent_postgres import Postgres
+        create=Agent.create
+        with patch.object(Agent,"create",side_effect=lambda path,name,**kw:
+                          create(Postgres(self.pool,"handoff",self.secret),name,**kw)):
+            return super().fixture(kind)
+
+    def cold(self, agent):
+        from studio.agent_postgres import Postgres
+        from studio.pg_store import Pool
+        pool=Pool(self.pool.fixture_dsn,schema=self.schema)
+        self.addCleanup(pool.close)
+        return Agent(Postgres(pool,"handoff",self.secret))
+
+    def shared_workspace(self, fixture):
+        from studio.pg_workspace import Workspace
+        with patch("studio.pg_workspace._initial_image",return_value=fixture.team.read_bytes()):
+            fixture.team=Workspace(self.pool,None)
+        fixture.reader=Studio(fixture.team,"engineering",clock=lambda:fixture.now)
+        fixture.agent.connect(fixture.reader,reconcile=False)

@@ -331,7 +331,8 @@ def run(agent, *, goal, route, effort, steps):
         return first
     # The first-step override is spent. Check the current objective preference
     # afresh for any summary, including a switch proposed by this decision.
-    result = agent_local.run(agent, goal=first["goal"], route="", effort="", steps=steps - 1)
+    result = agent_local.run(agent, goal=first["goal"], route="", effort="", steps=steps - 1,
+                             selection=_still_ready if not goal else None)
     return dict(result, decision=first)
 
 
@@ -408,7 +409,8 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
                 # This is the pending ordinary step, not a new decision request.
                 return dict(goal=goal, state=row["state"], reason=row["reason"], request_id=ordinary_key)
             if not first:
-                return _Ordinary(goal) if saved else _Ordinary(goal, route, effort)
+                return (_Ordinary(goal, ready_only=automatic) if saved else
+                        _Ordinary(goal, route, effort, ready_only=automatic))
         if not first or row["phase"] not in ("learn", "plan", "answer"):
             raise ValueError("Choose a fresh personal goal.")
         objective = client_expenses.objective_id(row["objective"])

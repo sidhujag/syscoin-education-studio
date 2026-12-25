@@ -2654,6 +2654,33 @@ for(const width of [320,568,1180])for(const surface of ["timeline","jobs"])for(c
   assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="snapshot").length,beforeReads+1);
 });
 
+for(const width of [320,1180])for(const surface of ["timeline","jobs"])test("Pass22 passive shared keyboard · "+surface+" trusted ArrowUp at "+width,async t=>{
+  const {p,snapshot,row,posts,handlers,reads}=await passiveReadingRows(t,width,surface),focused=row(10),marker=row(9);
+  await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const initial=await passiveReadingGeometry(focused);assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=initial.h,JSON.stringify(initial));
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.snapshot=()=>{started.resolve();return pending.promise;};
+  const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"),previous=await p.textContent("#sync");
+  const beforeReads=reads.filter(op=>op==="snapshot").length,tick=p.clock.fastForward(5200);await started.promise;
+  await p.evaluate(()=>{window.ultra147Key=null;window.addEventListener("keydown",e=>window.ultra147Key={trusted:e.isTrusted,key:e.key},{once:true,capture:true,passive:true});});
+  await p.keyboard.press("ArrowUp");
+  await p.waitForFunction(y=>scrollY<=y-35,initial.y);
+  await p.waitForTimeout(160);
+  assert.deepEqual(await p.evaluate(()=>window.ultra147Key),{trusted:true,key:"ArrowUp"});
+  const before=await passiveReadingGeometry(focused);
+  assert.ok(before.focus&&before.top>=0&&before.bottom<=before.h,JSON.stringify({initial,before}));
+  assert.ok(before.y<initial.y-30);
+  const mark=await marker.evaluate(el=>{const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return {top:r.top,bottom:r.bottom,x,y,hit:el.contains(document.elementFromPoint(x,y))};});
+  assert.ok(mark.hit&&mark.top>=0&&mark.bottom<=340,JSON.stringify(mark));
+  const list=surface==="timeline"?snapshot.activity:snapshot.projects,item=list.splice(10,1)[0];
+  if(surface==="jobs")item.updated_at=now-10000;
+  list.push(item);pending.resolve(snapshot);await tick;await (await response).finished();
+  await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,previous);
+  const after=await passiveReadingGeometry(focused),markAfter=await marker.evaluate((el,pt)=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,hit:el.contains(document.elementFromPoint(pt.x,pt.y))};},mark);
+  assert.ok(after.focus,JSON.stringify(after));
+  assert.ok(markAfter.hit&&Math.abs(markAfter.top-mark.top)<=1&&after.top>=after.h,JSON.stringify({before,mark,after,markAfter}));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="snapshot").length,beforeReads+1);
+});
+
 for(const [width,surface] of [[320,"timeline"],[1180,"jobs"]])for(const mode of ["untrusted event","wheel then refocus","wheel before next read"])test("Pass22 passive shared wheel ownership · "+surface+" "+mode+" at "+width,async t=>{
   const {p,snapshot,row,posts,handlers,reads}=await passiveReadingRows(t,width,surface),focused=row(10);
   await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
@@ -2681,6 +2708,37 @@ for(const [width,surface] of [[320,"timeline"],[1180,"jobs"]])for(const mode of 
   await settle();const after=await passiveReadingGeometry(focused);
   assert.ok(after.focus&&after.top>=0&&after.bottom<=after.h,JSON.stringify({before,after}));
   assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="snapshot").length,calls+(mode==="wheel before next read"?2:1));
+});
+
+
+for(const [width,surface] of [[320,"timeline"],[1180,"jobs"]])for(const mode of ["untrusted event","keyboard then refocus","keyboard before next read"])test("Pass22 passive shared keyboard ownership · "+surface+" "+mode+" at "+width,async t=>{
+  const {p,snapshot,row,posts,handlers,reads}=await passiveReadingRows(t,width,surface),focused=row(10);
+  await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const calls=reads.filter(op=>op==="snapshot").length;
+  const begin=async()=>{
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.snapshot=()=>{started.resolve();return pending.promise;};
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"),previous=await p.textContent("#sync"),tick=p.clock.fastForward(5200);await started.promise;
+    return async()=>{pending.resolve(snapshot);await tick;await (await response).finished();await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,previous);};
+  };
+  let settle=await begin();
+  if(mode==="untrusted event"){
+    const event=await focused.evaluate(el=>{const e=new KeyboardEvent("keydown",{bubbles:true,key:"ArrowUp"});el.dispatchEvent(e);
+      scrollBy({top:-35,behavior:"instant"});return {trusted:e.isTrusted,key:e.key};});
+    assert.deepEqual(event,{trusted:false,key:"ArrowUp"});
+  }else{
+    const y=await p.evaluate(()=>scrollY);await p.keyboard.press("ArrowUp");
+    await p.waitForFunction(y=>scrollY<=y-35,y);await p.waitForTimeout(160);
+    const scrolled=await passiveReadingGeometry(focused);assert.ok(scrolled.focus&&scrolled.top>=0&&scrolled.bottom<=scrolled.h,JSON.stringify(scrolled));
+    if(mode==="keyboard then refocus"){
+      const other=p.locator("#work-back");await other.focus();assert.ok(await other.evaluate(el=>el===document.activeElement));
+      await focused.focus();
+    }else{await settle();settle=await begin();}
+  }
+  const before=await passiveReadingGeometry(focused);assert.ok(before.focus&&before.top>=0&&before.bottom<=before.h,JSON.stringify(before));
+  const list=surface==="timeline"?snapshot.activity:snapshot.projects,item=list.splice(10,1)[0];if(surface==="jobs")item.updated_at=now-10000;list.push(item);
+  await settle();const after=await passiveReadingGeometry(focused);
+  assert.ok(after.focus&&after.top>=0&&after.bottom<=after.h,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="snapshot").length,calls+(mode==="keyboard before next read"?2:1));
 });
 
 

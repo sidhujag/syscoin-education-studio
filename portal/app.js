@@ -956,21 +956,40 @@ function viewerSharedControl(){
   const focused=document.activeElement;
   return focused.closest("#timeline,#jobs")&&focused.matches("button[data-shared-row][data-member]")?focused:null;
 }
-// While this ordinary read is pending, a real wheel gesture relinquishes
-// automatic reveal for its actual focused row, even if it is still visible.
+// While an ordinary read is pending, deliberate reader scrolling releases
+// automatic reveal for the actual focused row, even if it is still visible.
 // A newer focus choice or a later read does not inherit that gesture.
-function watchViewerSharedWheel(){
+function watchViewerSharedScroll(){
   if(owner()||view!=="activity"||$("shared-activity").hidden)return;
-  let wheelFocus=null;
-  const wheel=e=>{if(e.isTrusted&&e.deltaY&&!e.ctrlKey)wheelFocus=viewerSharedControl();};
-  const moved=e=>{if(e.target!==wheelFocus)wheelFocus=null;};
+  let scrollFocus=null,keyScroll=null;
+  const wheel=e=>{if(e.isTrusted&&e.deltaY&&!e.ctrlKey)scrollFocus=viewerSharedControl();};
+  const keydown=e=>{
+    const focus=viewerSharedControl();
+    if(e.isTrusted&&focus&&e.target===focus&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&
+       ["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(e.key))
+      keyScroll={focus,y:scrollY};
+  };
+  const rememberKeyboard=()=>{
+    // A trusted key alone is not a scroll: the viewport must actually move.
+    if(keyScroll&&viewerSharedControl()===keyScroll.focus&&scrollY!==keyScroll.y)
+      scrollFocus=keyScroll.focus;
+  };
+  const moved=e=>{
+    if(e.target!==scrollFocus)scrollFocus=null;
+    if(e.target!==keyScroll?.focus)keyScroll=null;
+  };
   window.addEventListener("wheel",wheel,{capture:true,passive:true});
+  window.addEventListener("keydown",keydown,{capture:true,passive:true});
+  window.addEventListener("scroll",rememberKeyboard,{capture:true,passive:true});
   document.addEventListener("focusin",moved,true);
-  return {focused:()=>wheelFocus,close(){window.removeEventListener("wheel",wheel,true);document.removeEventListener("focusin",moved,true);}};
+  return {focused(){rememberKeyboard();return scrollFocus;},close(){
+    window.removeEventListener("wheel",wheel,true);window.removeEventListener("keydown",keydown,true);
+    window.removeEventListener("scroll",rememberKeyboard,true);document.removeEventListener("focusin",moved,true);
+  }};
 }
-function viewerSharedFocus(wheelFocus){
+function viewerSharedFocus(scrollFocus){
   const focused=viewerSharedControl();if(!focused)return;
-  const section=focused.closest("#timeline,#jobs"),scrolled=focused===wheelFocus;
+  const section=focused.closest("#timeline,#jobs"),scrolled=focused===scrollFocus;
   const reveal=sharedViewerVisible(focused)&&!scrolled;
   return {...sharedViewerIdentity(section,focused),focused,reveal,marker:!reveal?sharedViewerMarker(section,scrolled?focused:null):null};
 }
@@ -994,8 +1013,8 @@ function restoreViewerSharedFocus(anchor){
     }
   }
 }
-function render(wheelFocus=null){
-  const viewerFocus=viewerDirectoryFocus(),sharedFocus=viewerSharedFocus(wheelFocus),active=memberFocus();
+function render(scrollFocus=null){
+  const viewerFocus=viewerDirectoryFocus(),sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   const onboarding=owner()&&state.founder_pending===true;
   if($("members").textContent!==String(roster.size))text("members",roster.size);
@@ -2175,7 +2194,7 @@ function watchReply(member,id,responders){
 
 async function refresh(verified,overview=false,signal,skipMessages=false){
   if(retired||document.hidden)return;
-  let pending=true,sharedWheel;
+  let pending=true,sharedScroll;
   const seq=++refreshNumber, v=version, member=selected;
   // An overview hint must not postpone the periodic session and Meet checks.
   if(!overview){clearTimeout(tick);tick=null;}
@@ -2201,7 +2220,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       return;
     }
     const messages=overview||skipMessages?null:readChat(auth);
-    sharedWheel=watchViewerSharedWheel();
+    sharedScroll=watchViewerSharedScroll();
     const snapshot=read("snapshot");
     // A slow briefing needn't stall an explicitly requested section.
     const early=!state&&view==="activity"&&owner()&&Promise.all([auth,snapshot]).then(([user,next])=>{
@@ -2242,7 +2261,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     showWorkspace(user);
     if($("alert").querySelector(".opening-workspace"))notice();
     if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
-    render(sharedWheel?.focused());
+    render(sharedScroll?.focused());
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
     if(prefs)drawSettings(prefs);
     if(brief)drawBriefing(brief);
@@ -2281,7 +2300,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       $("workspace-notice").append(" ",retry);
     }
   }finally{
-    sharedWheel?.close();
+    sharedScroll?.close();
     pending=false;
     if(seq===refreshNumber&&!retired){
       if(member)chat.showDelivery();

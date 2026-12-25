@@ -29696,3 +29696,66 @@ for(const width of [320,1180])test("Knowledge direct author collision updates ex
  await exact.press("Enter");await p.waitForSelector("#messages:has-text('Hello from eng')");
  assert.equal(terms.filter(q=>q.item).length,count+1);assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const mode of ["accepted","changed"])test("Independent Knowledge contact returns source before earlier History "+mode+" "+width,async t=>{
+ const {p,row,item,handlers,posts}=await libraryDesk(t,width);
+ Object.assign(item,{version:"1",author:"eng",byline:"Sam"});
+ handlers.briefing=()=>({items:[],threads:[{thread:"dm:eng",preview:"Earlier Sam",created_at:now}],retired:[]});
+ await enterHistory(p);await p.locator('#conversations [data-thread="dm:eng"]').press("Enter");await p.waitForSelector("#messages:has-text('Hello from eng')");
+ await p.fill("#draft","Keep this draft.");await p.locator("#draft").evaluate(e=>e.setSelectionRange(3,9));
+ await p.locator("#top-knowledge").press("Enter");await row.waitFor();await row.locator(".kb-card").press("Enter");
+ const detail=p.locator("#knowledge-detail"),action=detail.getByRole("button",{name:"Message Sam",exact:true});
+ await action.waitFor();if(mode==="changed")item.revision++;await action.press("Enter");
+ if(mode==="changed"){
+   await detail.locator(".kb-feedback").getByText(/reference changed/).waitFor();
+   assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+   await p.locator("#knowledge-close").press("Enter");await p.locator("#close").press("Enter");
+   await p.locator("#chat-history").waitFor({state:"visible"});assert.equal(await p.locator("#knowledge").evaluate(e=>e.open),false);
+   await p.locator('#conversations [data-thread="dm:eng"]').press("Enter");
+   await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep this draft.");
+   assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[3,9]);assert.deepEqual(posts,[]);return;
+ }
+ await p.locator("#knowledge").waitFor({state:"hidden"});await p.waitForSelector("#messages:has-text('Hello from eng')");
+ assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+ await p.locator("#close").press("Enter");
+ await detail.getByRole("heading",{name:item.title,exact:true}).waitFor();
+ const info=await p.evaluate(()=>({knowledge:document.querySelector("#knowledge").open,history:document.querySelector("#chat-history").open,active:document.activeElement?.id,sourceHit:!!document.elementFromPoint(...(()=>{const r=document.querySelector("#knowledge-detail h3").getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})())?.closest("#knowledge")}));
+ console.log("SAME_HISTORY",JSON.stringify({width,info}));
+ assert.equal(info.history,false,"The direct author back should return to immediately preceding Knowledge, not simultaneously reopen older History.");
+ assert.ok(info.knowledge&&info.sourceHit,JSON.stringify(info));
+ await p.locator("#knowledge-close").press("Enter");await p.locator("#show-chats").press("Enter");
+ await p.locator('#rail-dms [data-thread="dm:eng"]').press("Enter");
+ await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep this draft.");
+ assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[3,9]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["stationary","return"])test("Independent Knowledge passive collision reader "+width+" "+mode,async t=>{
+ const {p,row,item,handlers,posts,reads,terms}=await libraryDesk(t,width);
+ const display=width===320?"Sam":"Sam Alex";
+ const initial=handlers.snapshot();initial.members.find(m=>m.id==="eng").name=display;handlers.snapshot=()=>initial;
+ const refresh=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");await p.clock.fastForward(16000);await(await refresh).finished();await p.clock.fastForward(100);
+ Object.assign(item,{version:"1",author:"eng",byline:display,title:"Verify ＠Sam’s current independently checked build and compare the exact reference output with a second current result",body:"Long retained source detail. ".repeat(180)});
+ await p.setViewportSize({width,height:340});
+ await p.locator("#top-knowledge").press("Enter");await row.waitFor();await row.locator(".kb-card").press("Enter");
+ const detail=p.locator("#knowledge-detail"),action=detail.getByRole("button",{name:"Message "+display,exact:true});
+ await action.waitFor();
+ await action.evaluate(el=>{el.style.setProperty("font-size","32px","important");el.style.whiteSpace="normal";const port=el.closest("#knowledge-detail"),r=el.getBoundingClientRect(),b=port.getBoundingClientRect();port.scrollTop+=r.bottom-b.bottom+1;el.focus({preventScroll:true});});
+ const geometry=async()=>detail.evaluate(port=>{const el=[...port.querySelectorAll("button")].find(e=>e.innerText.startsWith("Message Sam")),r=el.getBoundingClientRect(),b=port.getBoundingClientRect();return {focus:el===document.activeElement,y:port.scrollTop,top:r.top,bottom:r.bottom,height:r.height,clipTop:Math.max(0,b.top),clipBottom:Math.min(innerHeight,b.bottom),x:(b.left+b.right)/2,mid:(Math.max(0,b.top)+Math.min(innerHeight,b.bottom))/2,label:el.innerText};});
+ const before=await geometry(); assert.ok(before.focus&&before.top>=before.clipTop&&before.bottom<=before.clipBottom,JSON.stringify(before));
+ const original=handlers.snapshot,started=Promise.withResolvers(),held=Promise.withResolvers(),snap=original();
+ const other=snap.members.find(p=>p.id==="dev-1");other.name=display;other.role="Lead";
+ handlers.snapshot=async()=>{started.resolve();await held.promise;return snap;};t.after(()=>held.resolve());
+ const count=terms.filter(q=>q.item).length,chatReads=reads.filter(op=>op==="messages").length;
+ const originalMessages=handlers.messages,refreshThreads=[];handlers.messages=(member,...args)=>{refreshThreads.push(member);return originalMessages(member,...args);};
+ const tick=p.clock.fastForward(16000);await started.promise;await tick;
+ if(mode==="return"){
+  await p.mouse.move(before.x,before.mid);await p.mouse.wheel(0,30);await p.waitForFunction(y=>document.querySelector("#knowledge-detail").scrollTop>y,before.y);await p.waitForTimeout(100);
+  const away=await geometry();await p.mouse.wheel(0,before.y-away.y);await p.waitForFunction(y=>document.querySelector("#knowledge-detail").scrollTop===y,before.y);await p.waitForTimeout(100);
+ }
+ const chosen=await geometry();held.resolve();await detail.getByRole("button",{name:"Message "+display+" · eng",exact:true}).waitFor();
+ const after=await geometry();console.log("KNOWLEDGE_PASSIVE_COLLISION",JSON.stringify({width,mode,before,chosen,after}));
+ assert.ok(after.height>before.height,"collision must grow visible label");
+ assert.ok(after.focus);
+ if(mode==="return")assert.equal(after.y,chosen.y,"deliberate wheel away and return releases automatic reveal");
+ else assert.ok(after.bottom<=after.clipBottom);
+ assert.equal(terms.filter(q=>q.item).length,count);assert.equal(reads.filter(op=>op==="messages").length,chatReads+1);assert.deepEqual(refreshThreads,["coordinator"]);assert.deepEqual(posts,[]);
+});

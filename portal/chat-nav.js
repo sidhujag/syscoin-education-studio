@@ -320,7 +320,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     modal.setAttribute("aria-labelledby","person");
   }
   return {
-    clear,recheck,showChat,reference:library.reference,
+    clear,recheck,showChat,reference:library.reference,watchContacts:library.watchContacts,
     begin(fresh=false){
       labelExit($("close"));
       if(!allowed())return clear();
@@ -337,10 +337,10 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       for(const id of ["chat-count","rail-count"]){$(id).hidden=!total;text(id,total>99?"99+":total||"");}
       draw();
     },
-    update(){
+    update(reader){
       $("show-chats").hidden=$("open-knowledge").hidden=!allowed();
       if(!allowed())return clear();
-      library.updateContact();
+      library.updateContact(reader);
       if(!modal.open)return;
       layout();draw();
     },

@@ -1,4 +1,4 @@
-import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader } from "./ui.js";
+import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
@@ -88,7 +88,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor;
-  let sourceFocus,pagingTransfer,checkAuthor;
+  let sourceFocus,pagingTransfer,authorContact;
   function sourcePosition(){
     const link=document.activeElement;
     if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
@@ -178,7 +178,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     activeRow=null;
   }
   function resetDetail(){
-    sourceFocus=checkAuthor=null;
+    sourceFocus=authorContact=null;
     resetInline();pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
     list.querySelector("[aria-current]")?.removeAttribute("aria-current");
@@ -313,23 +313,35 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           reader?.close();
         }
       });
-      checkAuthor=()=>{
-        if(!current()||message.hidden)return;
-        const name=eligible(),focused=document.activeElement===message,visible=focused&&elementPlacement(message)?.full;
-        if(name){
-          if(message.textContent!=="Message "+name){
-            message.textContent="Message "+name;
-            if(visible&&!elementPlacement(message)?.full)message.scrollIntoView({block:"nearest",behavior:"instant"});
+      const revealAuthor=control=>{
+        const placement=elementPlacement(control);
+        if(!placement||placement.full||placement.rect.height>placement.clip.bottom-placement.clip.top)return;
+        const {rect,clip}=placement,delta=rect.top<clip.top?Math.floor(rect.top-clip.top):Math.ceil(rect.bottom-clip.bottom);
+        if(delta)detail.scrollBy({top:delta,behavior:"instant"});
+      };
+      authorContact={
+        watch(){
+          if(current()&&document.activeElement===message&&elementPlacement(message)?.full)
+            return watchFocusedReader(message,{port:detail,current});
+        },
+        refresh(reader){
+          if(!current()||message.hidden)return;
+          const name=eligible(),focused=document.activeElement===message;
+          const visible=focused&&reader?.reveal()&&elementPlacement(message)?.full;
+          if(name){
+            if(message.textContent!=="Message "+name){
+              message.textContent="Message "+name;
+              if(visible)revealAuthor(message);
+            }
+            return;
           }
-          return;
+          if(focused){
+            feedback.textContent="This person is no longer available. Refresh this reference.";
+            feedback.tabIndex=-1;feedback.focus({preventScroll:true});
+          }
+          message.hidden=true;
+          if(visible&&document.activeElement===feedback)revealAuthor(feedback);
         }
-        if(focused){
-          feedback.textContent="This person is no longer available. Refresh this reference.";
-          feedback.tabIndex=-1;feedback.focus({preventScroll:true});
-        }
-        message.hidden=true;
-        if(visible&&document.activeElement===feedback&&!elementPlacement(feedback)?.full)
-          feedback.scrollIntoView({block:"nearest",behavior:"instant"});
       };
       actions.append(message);
     }
@@ -659,7 +671,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     e.preventDefault();find();
   });
   return {
-    find,reference:key=>show({key,term:key}),updateContact:()=>checkAuthor?.(),
+    find,reference:key=>show({key,term:key}),
+    watchContacts:()=>authorContact?.watch(),updateContact:reader=>authorContact?.refresh(reader),
     clear(){close(false);open.hidden=top.hidden=true;},
     chatChanged(){
       top.hidden=!thread()||!allowed();

@@ -267,7 +267,7 @@ function openMemberContact(id,profile=true,restore,beforeOpen){
     apps?.leave();
     if($("detail").dataset.side==="discussion")tools.collapse();
   }
-  if(restore&&(opening||beforeOpen)&&$("detail").open)returnMemberFocus={restore};
+  if(restore&&(opening||beforeOpen)&&$("detail").open){returnHistory=null;returnMemberFocus={restore};}
   if(profile)tools.profile();else chat.focusComposer();
 }
 function switchReason(){
@@ -2354,7 +2354,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
   let pending=true,sharedScroll;
   const seq=++refreshNumber, v=version, member=selected;
   const archiveReader=owner()&&view==="engineering"?issues.watchReading():null;
-  const contactReader=owner()&&view==="activity"?(tools.watchWorkContacts()||peers.watchContacts()):null;
+  const contactReader=owner()?(rail.watchContacts()||(view==="activity"?(tools.watchWorkContacts()||peers.watchContacts()):null)):null;
   const findReader=owner()?apps?.watchContacts():null;
   // An overview hint must not postpone the periodic session and Meet checks.
   if(!overview){clearTimeout(tick);tick=null;}
@@ -2387,7 +2387,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       if(!pending||v!==version||seq!==refreshNumber||!currentSession(user))return;
       adoptRoster(next);
       inbox.update(next.inbox);
-      rail.update();
+      rail.update(contactReader);
     });
     const [user,next,prefs,,engineering,brief]=await Promise.all([auth,snapshot,
       owner()&&view==="settings"?read("settings"):null,
@@ -2417,7 +2417,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     tools.update(view==="activity",overview,contactReader);
     if(!early){
       inbox.update(next.inbox);
-      rail.update();
+      rail.update(contactReader);
     }
     decisions.check(next.inbox,brief?.items);
     showWorkspace(user);

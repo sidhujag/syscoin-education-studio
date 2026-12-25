@@ -347,6 +347,10 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),labe
     }
   }
 }
+// Equivalence is not a rendering transform: joiners, variation selectors
+// and decomposed script text can be meaningful. Omit only a wholly blank
+// visual name when an exact identity is available beside it.
+export const authoredDisplayName=text=>visibleName(text)?text:"";
 // Display labels stay unchanged. Discovery tolerates accent, apostrophe and
 // word-order differences. Match the apostrophe aliases in client_roster._name_key
 // without rewriting an independent member's displayed name or a channel query.

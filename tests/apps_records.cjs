@@ -366,6 +366,21 @@ for(const width of [320,1180])test("Pass184 passive report Unicode quotes distin
   await check(p,"pass184-unicode-keys-"+width);
 });
 
+for(const width of [320,1180])test("Passive report invisible control facts preserve raw keys at "+width,async t=>{
+  const data={plain:"Visible","plain\u0080":"Control suffix","\u0080":"First blank","\u009f":"Second blank",
+    "A B":"Visible space","A\t\u0080B":"Collapsed space","word":"Visible text","wo\ufeffrd":"Invisible separator",ordinary_label:"Ordinary label","日本語":"Ordinary Japanese"};
+  const p=await mount(t,width,{summary:"Saved report",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");
+  const facts=p.locator(".ap-result>.ap-values");await facts.waitFor();
+  const terms=facts.locator(":scope>dt");
+  assert.deepEqual(await terms.allTextContents(),['"plain"','"plain\\u0080"','"\\u0080"','"\\u009f"',
+    '"A\\u0020B"','"A\\t\\u0080B"','"word"','"wo\\ufeffrd"',"Ordinary label","日本語"]);
+  assert.deepEqual(await facts.locator(":scope>dd").allInnerTexts(),Object.values(data));
+  await p.locator(".ap-json summary").press("Enter");
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+});
+
 for(const width of [320,1180])test("Pass184 passive exact table names distinguish repeated ASCII spaces in accessibility at "+width,async t=>{
   const data={"A B":{columns:["Name","Count"],rows:[["First",1]]},
     "A  B":{columns:["Name","Count"],rows:[["Second",2]]},

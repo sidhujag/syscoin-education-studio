@@ -69,9 +69,11 @@ def historical_agenda(db, actor, now):
 
 
 def schema(manager, reads):
-    from studio import org_affect
+    from studio import client_dialogue
     text = {"type":"string"}
-    spec = _object(title=text, report=text, focus=org_affect.focus_schema(), outlook=text,
+    fields=dict(step=text,inspired_by={"type":"integer"},feeling=_choice(*client_dialogue.MOOD_UPDATES))
+    focus={"anyOf":[text,_object(**fields),_object(**fields,performance=client_dialogue.performance_schema())]}
+    spec = _object(title=text, report=text, focus=focus, outlook=text,
         memory=_perspective_schema(),
         signal=_choice("progress","waiting","blocked","owner"), revisit_minutes=_agenda_schema(),
         messages={"type":"array","items":_object(to=text, subject=text, body=text)},

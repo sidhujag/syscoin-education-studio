@@ -612,8 +612,10 @@ class _Relay:
                     or not await asyncio.to_thread(self.grant.current)
                     or not getattr(self.live,"tool_current",lambda _call:True)(call)):
                 return
-            if value.get("state")=="read" and not await asyncio.to_thread(self.native.current):
+            if value.get("state")=="read" and not await asyncio.to_thread(self.native.result_current,call):
                 value=dict(state="unavailable")
+            if not await asyncio.to_thread(self.grant.current) or not getattr(self.live,"tool_current",lambda _call:True)(call):
+                return
             response=dict(type="function_call_output",call_id=call,output=agent_store.encode(value))
             try:
                 _result(response,False)
@@ -928,7 +930,7 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
         _require(first.type=="session.started")
         sid = _id(first.session.id)
         relay = _Relay(grant,live,speaker.send if private else send,names,sid,worker=speaker if private else None,native=native)
-        if private:
+        if private or native is not None:
             live.private_tool_context=relay.current_tool_results
         attached=False
         try:

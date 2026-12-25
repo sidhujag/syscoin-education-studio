@@ -776,26 +776,39 @@ class NativeReader:
             return dict(state="unavailable")
 
 
+    def _source_current(self,record,authorized,current):
+        try:
+            read_current(lambda:recheck(self.agent,[record],current=authorized),current)
+            return current()
+        except (OSError,ValueError,TypeError,KeyError):
+            return False
+
+    def result_current(self,call):
+        """Requalify only this tool output after a potentially slow observer."""
+        record=next((r for r in self.records if r["call_id"]==call),None)
+        return bool(record and self.current() and self._source_current(record,self.current,self.current))
+
     def current_results(self,ids):
         """Qualify prior raw tool outputs for a fresh renderer model request."""
         def approved():
             with self.agent.store() as db:
                 return self.authorized(db)
-        visible=set()
+        visible={}
         if approved():
             for record in self.records:
-                if record["call_id"] not in ids:
-                    continue
-                try:
-                    read_current(lambda:recheck(self.agent,[record],current=self.authorized),approved)
-                    visible.add(record["call_id"])
-                except (OSError,ValueError,TypeError,KeyError):
-                    pass
+                if record["call_id"] in ids and self._source_current(record,self.authorized,approved):
+                    visible[record["call_id"]]=record
         # Recheck the actual live grant after the potentially slow source
         # reads, even if the optional Apps allowance was withdrawn.
         if not read_current(self.observer,lambda:True):
             raise ValueError("Check the current call authority.")
-        return visible if approved() else set()
+        if not approved():
+            return set()
+        # That observer can itself outlive the shared result. Requalify
+        # only still-visible exact native source receipts before exposure.
+        current={call for call,record in visible.items() if record["kind"]!="call"
+                 or self._source_current(record,self.authorized,approved)}
+        return current if approved() else set()
 
 
 def execute(agent,goal,step,plan,config,route,*,current):

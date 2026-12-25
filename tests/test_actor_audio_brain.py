@@ -562,6 +562,53 @@ class ActorAudio(IsolatedAsyncioTestCase):
         await self.close()
         self.assertEqual(self.calls,1)
 
+    async def native_measurement(self):
+        entered,release,calls,signed=self.native_fixture()
+        release.set()
+        await self.open()
+        await self.native_choice("catalog","catalog")
+        value=await self.native_result("catalog")
+        for name,call in (("inspect_app","app"),("inspect_operation","schema")):
+            selected,=[item["id"] for item in value["choices"] if item["name"]==name]
+            await self.native_choice(selected,call)
+            value=await self.native_result(call)
+        selected,=[item["id"] for item in value["choices"] if item["name"]=="measure"]
+        return selected,calls
+
+    async def test_native_output_source_withdrawn_during_final_voice_observer(self):
+        selected,calls=await self.native_measurement()
+        original=agent_live.Grant.observer_current
+        changed=False
+        def withdraw(grant,*args,**kwargs):
+            nonlocal changed
+            current=original(grant,*args,**kwargs)
+            if self.native_reader.records and self.native_reader.records[-1]["call_id"]=="read" and not changed:
+                changed=True
+                self.native_source_current=False
+            return current
+        with patch.object(agent_live.Grant,"observer_current",withdraw):
+            await self.native_choice(selected,"read")
+            result=await self.native_result("read")
+        self.assertTrue(changed)
+        self.assertEqual(result,{"state":"unavailable"})
+        self.assertEqual(calls,[{}])
+        await self.close()
+
+    async def test_renderer_native_source_withdrawn_during_final_voice_observer(self):
+        selected,calls=await self.native_measurement()
+        await self.native_choice(selected,"read")
+        value=await self.native_result("read")
+        self.assertEqual(value["observations"][-1]["result"]["data"],{"count":42})
+        original=self.native_reader.observer
+        def withdraw():
+            current=original()
+            self.native_source_current=False
+            return current
+        self.native_reader.observer=withdraw
+        self.assertEqual(await asyncio.to_thread(self.native_reader.current_results,{"read"}),set())
+        self.assertEqual(calls,[{}])
+        await self.close()
+
     async def test_live_native_lost_ack_reads_only_original_receipt(self):
         entered,release,calls,signed=self.native_fixture(lost=True)
         release.set()

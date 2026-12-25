@@ -519,7 +519,7 @@ class Live(TestCase):
         calls=[]
         self.grant.native_reader=lambda:SimpleNamespace(choose=lambda choice,call:
             (calls.append((choice,call)) or dict(state="read",observations=[{"private":"Local count 42"}],choices=[])),
-            current=lambda:True,close=lambda:None)
+            current=lambda:True,result_current=lambda _call:True,close=lambda:None)
         original=self.send
         async def send(command):
             await original(command)
@@ -549,7 +549,7 @@ class Live(TestCase):
         def choose(choice,call):
             release.wait(4)
             return dict(state="read",observations=[{"private":"Unsent result"}])
-        self.grant.native_reader=lambda:SimpleNamespace(choose=choose,current=lambda:True,close=closed.set)
+        self.grant.native_reader=lambda:SimpleNamespace(choose=choose,current=lambda:True,result_current=lambda _call:True,close=closed.set)
         async def emit(data):
             await self.studio(data)
             if data["type"]=="session.started":

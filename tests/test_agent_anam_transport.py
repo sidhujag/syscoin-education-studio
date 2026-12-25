@@ -200,6 +200,35 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.peer.client.connect_async.assert_not_awaited()
         self.assertEqual(self.worker.rows("agent_model_runs"),[])
 
+    async def test_meet_native_catalog_reaches_only_current_actor_renderer_brain(self):
+        from types import SimpleNamespace as NS
+        from studio import app_native,cloud_assembly,org_apps
+        app=app_native.App("studio.measurement","Exact native measurement","Current native measurement.",
+            lambda ctx:[app_native.Tool("measure","Measure","Read the count.",
+                lambda ctx,args:app_native.Reply("Current count",dict(count=42)),
+                recheck=lambda ctx,stamp:True)] if ctx.agent else [])
+        hub=org_apps.Hub(native=(app,))
+        service=NS(swarm=NS(db_path=self.worker.f.path,model_provider="local",org_apps=hub),
+                   config=NS(deployment="test-build"),apps=hub)
+        original=self.worker.f.send
+        def exchange(packet):
+            return cloud_assembly.exchange(service,packet) if packet["action"]=="apps" else original(packet)
+        exchange.studio_origin=original.studio_origin
+        self.enterContext(patch.object(agent_arrival,"https",return_value=exchange))
+        self.enterContext(patch.object(cloud_assembly,"time",NS(time=lambda:self.worker.now)))
+        self.worker.agent.continuation(dict(route=self.worker.cfg.live_route,effort="low",steps=9,
+            budget_micros=100000,studio_actions=["apps"]))
+        self.responses[:]=[[dict(tool(),name="studio_native",arguments='{"choice":"catalog"}')],
+                           ["I have the catalog."]]
+        self.assertEqual((await self.open())["type"],"session.started")
+        await self.peer.words("user1","Check the native catalog.")
+        await until(lambda:len(self.requests)==2 and self.live.reply.done(),duration=6)
+        self.assertIn("Exact native measurement",str(self.requests[1]["input"]))
+        self.assertNotIn("Exact native measurement",str(self.external))
+        self.assertNotIn("studio_native",str(self.external))
+        await self.commands.put(dict(type="session.close"))
+        await self.ledger()
+
     async def test_meeting_receives_the_selected_camera_and_actual_audio(self):
         from tests.test_meet_receipts import Peer
         self.assertEqual((await self.open())["type"],"session.started")

@@ -253,11 +253,11 @@ def _retire(db, keys):
     return count
 
 
-def _pending_iteration_links(db,request,scope,origins):
-    """A pending lesson can depend on earlier exact private work decisions."""
+def _pending_iteration_links(db,request,scope,origins,*,validate=False):
+    """Earlier exact private decisions; validate their sources before learning."""
     from . import agent_local,agent_outcomes
     if scope!="personal" or not (work:=origins.get("work")) or not agent_outcomes.installed(db):
-        return None
+        return {}
     goal=work[0]
     row=db.execute("""SELECT g.step,p.identity FROM goals g CROSS JOIN person p
         JOIN agent_model_runs r ON r.actor=p.actor
@@ -268,7 +268,12 @@ def _pending_iteration_links(db,request,scope,origins):
     if row and request==agent_local.decision_key(row["identity"],goal,row["step"]):
         # The draft already contains the current decision's direct sources.
         # Only earlier, receipt-bound checkpoints are missing until commit.
-        return iteration_context(db,goal,row["step"],_receipt_links=True)
+        return iteration_context(db,goal,row["step"],_receipt_links=not validate)
+    return {}
+
+
+def _draft_proof(draft):
+    return {k:draft[k] for k in ("parents","origins") if k in draft}
 
 
 def _scrub_pending(db,keys,memo):
@@ -284,7 +289,7 @@ def _scrub_pending(db,keys,memo):
         if not keys.isdisjoint(_reflection_dependencies(db,dict(
                 scope=scope,parents=encode(draft.get("parents",[])),origins=encode(origins)),memo,
                 lineage=_pending_iteration_links(db,request,scope,origins))):
-            data["draft"]={k:draft[k] for k in ("parents","origins") if k in draft}
+            data["draft"]=_draft_proof(draft)
             db.execute("UPDATE agent_pending_insights SET data=? WHERE request=?",(encode(data),request))
 
 
@@ -1482,6 +1487,12 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
     if not frame.source:
         return
     candidate = frame.candidate(draft)
+    # A source can be discarded during a later inference. Its earlier
+    # checkpoint is absent from the current frame, but still underlies the
+    # proposed lesson. Preserve the settled receipt and pins, not new prose.
+    if (iteration and candidate.get("topic") and _pending_iteration_links(
+            db,request,frame.scope,candidate.get("origins",{}),validate=True) is None):
+        candidate=_draft_proof(candidate)
     observation_source=json.loads(frame.source).get("observations")
     if observation_source:
         # Observation lessons stay in the encrypted local mind. They are

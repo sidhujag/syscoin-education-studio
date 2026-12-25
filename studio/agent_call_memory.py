@@ -440,36 +440,48 @@ def shared_context_current(grant,pins):
     return shared==shared_context_visible(grant,shared)
 
 
-def shared_context_visible(grant,pins):
-    """Exact shared source pins from one signed current projection snapshot."""
-    from . import agent_arrival as wire, agent_messages, agent_observation_turn as attention
-    visible={}
-    # Several renderer pages can carry different historical versions of one
-    # ID. Only the actual current local pin may participate in the common read.
+def shared_context_plan(grant,pins):
+    """Exact local source and authored receipt pins for one boundary."""
+    from . import agent_messages, agent_observation_turn as attention
     wanted={}
     for page in (pins,) if isinstance(pins,dict) else pins:
         for ident,stamp in page.items():
             wanted.setdefault(ident,set()).add(stamp)
+    expected,own={},{}
     if not wanted:
-        return visible
-    agent=grant._agent
+        return expected,own
+    with grant._agent.store() as db:
+        keys=list(wanted)
+        items=[item for start in range(0,len(keys),128)
+               for item in attention.open_ids(db,grant._agent,keys[start:start+128])
+               if item["body_stamp"] in wanted[item["id"]]]
+        own=_own_replies(db,items)
+        for item in items:
+            row=attention._row(db,grant._agent,item)
+            if row and row["payload"] is not None:
+                expected[item["source_id"]]=(item,agent_messages.event_body_stamp(
+                    item["scope"],json.loads(row["payload"])))
+    return expected,own
+
+
+def match_shared(expected,events,authored):
+    """The workspace returns only projection digests; local raw pins remain private."""
+    return {item["id"]:item["body_stamp"] for key,(item,stamp) in expected.items()
+            if events.get(str(key))==stamp or authored.get(str(key))==stamp}
+
+
+def shared_context_visible(grant,pins):
+    """Exact shared source pins from one signed current projection snapshot."""
+    from . import agent_arrival as wire, agent_messages
+    visible={}
     try:
-        with agent.store() as db:
-            keys=list(wanted)
-            items=[item for start in range(0,len(keys),128)
-                   for item in attention.open_ids(db,agent,keys[start:start+128])
-                   if item["body_stamp"] in wanted[item["id"]]]
-            own=_own_replies(db,items)
-            expected={}
-            for item in items:
-                row=attention._row(db,agent,item)
-                if row and row["payload"] is not None:
-                    expected[item["source_id"]]=(item,agent_messages.event_body_stamp(
-                        item["scope"],json.loads(row["payload"])))
+        expected,own=shared_context_plan(grant,pins)
+        if not expected:
+            return visible
         transport=wire.https(grant._cfg.origin)
-        stamps=agent_messages.event_stamps(agent,transport,list(expected)) if expected else {}
+        stamps=agent_messages.event_stamps(grant._agent,transport,list(expected))
         for key,(item,stamp) in expected.items():
-            if stamps.get(key)==stamp or item["id"] in own and _own_reply_visible(agent,transport,item,own[item["id"]]):
+            if stamps.get(key)==stamp or item["id"] in own and _own_reply_visible(grant._agent,transport,item,own[item["id"]]):
                 visible[item["id"]]=item["body_stamp"]
     except (OSError,ValueError,KeyError,TypeError,wire.Superseded):
         pass

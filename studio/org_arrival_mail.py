@@ -723,6 +723,9 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         from . import cloud_voice
         if service is None:
             raise store.Conflict("Voice tools are unavailable.")
+        if set(data)=={"ticket","observer","sources"} and data["observer"] is True:
+            from . import cloud_operator_live
+            return cloud_operator_live.source_receipt(db,service,applicant,now,data)
         return cloud_voice.worker_tool(db,service,applicant,now,data,vector=vector)
     if action == "leave":
         return _leave(db, now, applicant)

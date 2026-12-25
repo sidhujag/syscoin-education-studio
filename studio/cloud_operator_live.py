@@ -116,6 +116,47 @@ def receipt(db, applicant, ticket, *, observer=False, deployment=None):
     return result
 
 
+def source_receipt(db,service,applicant,now,data):
+    """One coherent signed workspace snapshot for voice and every selected source."""
+    from . import agent_messages, client_live, cloud_apps, org_arrival_mail, org_agent_chat
+    checks=client_live.source_checks(data["sources"])
+    ticket=data["ticket"]
+    def observer():
+        return receipt(db,applicant,ticket,observer=True,deployment=service.config.deployment)
+    result=observer()
+    empty=dict(events={},authored={},native=[])
+    if result["state"]!="open" or not result["authorized"]:
+        return dict(result,sources=empty)
+    events={}
+    if checks["events"]:
+        try:
+            events=org_arrival_mail.handle(db,now,applicant,"events",dict(ids=checks["events"]))["stamps"]
+        except (ValueError,PermissionError):
+            pass
+    authored={}
+    scope=(wire._public(org_arrivals._signer(db)),applicant["reference"],applicant["member"])
+    for key,parent,checksum in checks["authored"]:
+        try:
+            if parent=="chat-post":
+                reply=org_agent_chat.exchange(db,now,applicant,dict(action="receipt",operation=checksum))
+                confirmed=(reply.get("receipt") or {}).get("event_id")
+            else:
+                reply=org_arrival_mail.handle(db,now,applicant,"poll",dict(receipt=parent,checksum=checksum))
+                confirmed=reply.get("event")
+            original=reply.get("observation")
+            if (confirmed==key and isinstance(original,dict) and original.get("id")==key
+                    and original.get("sender")==scope[2] and (parent=="chat-post" or original.get("reply_to")==parent)):
+                authored[str(key)]=agent_messages.event_body_stamp(scope,original)
+        except (ValueError,PermissionError,KeyError,TypeError):
+            continue
+    native=cloud_apps.current_native_sources(db,now,service,applicant,checks["native"])
+    # The already locked snapshot also fences concurrent source/voice edits.
+    # Recheck the existing final wall-clock voice expiry, no separate RPC.
+    result=observer()
+    return dict(result,sources=dict(events=events,authored=authored,native=native)
+                if result["state"]=="open" and result["authorized"] else empty)
+
+
 def _witness(db, now, actor, ids):
     """Attest only to current, exact owner sources for the member on this call."""
     from . import agent_history, agent_memory, org_agent_history, org_spoken

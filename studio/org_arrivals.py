@@ -194,7 +194,7 @@ def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment=""
         from . import org_recruitment
         return org_recruitment.exchange(db, now, row, data, recruit_key)
     if action == "voice" and handler:
-        if set(data)=={"ticket","tool"} and state=="placed":
+        if set(data) in ({"ticket","tool"},{"ticket","observer","sources"}) and state=="placed":
             return handler(db,now,row,action,data,vector=vector)
         from . import org_voice_access
         return org_voice_access.exchange(db, now, row, data, state, deployment=deployment)

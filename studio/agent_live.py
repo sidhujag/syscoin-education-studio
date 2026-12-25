@@ -357,7 +357,7 @@ class Grant:
         # argument is implied by access to the live voice route.
         config=dict(config,studio_actions=["apps"])
         return studio.NativeReader(self._agent,wire.https(self._cfg.origin),config,current=current,
-                                   observer=self.observer_current,ticket=self.ticket)
+                                   observer=self.observer_current,ticket=self.ticket,snapshot=self.source_snapshot)
 
     def cooldown(self, seconds):
         _require(type(seconds) is int and 0 < seconds <= 2**31)
@@ -397,8 +397,11 @@ class Grant:
 
     def context_fresh(self,pins):
         """Reopen exact authority for newly exposed or changed shared context."""
-        from . import agent_call_memory
-        return agent_call_memory.shared_context_current(self,pins)
+        from .agent_studio_turn import read_current
+        try:
+            return read_current(lambda:self.source_snapshot(pins,[]),self.current)[0]==pins
+        except (OSError,ValueError,TypeError,KeyError):
+            return False
 
     def local_recall_allowed(self):
         return self.context_access()
@@ -426,19 +429,41 @@ class Grant:
         # Local metadata stays in the relay; only the selected result travels.
         return {"result":result,"pins":pins,"shared":shared}
 
-    def current_recall(self,value,pins,shared):
+    def source_snapshot(self,shared,native):
+        """One signed voice/selected-source proof; all raw content and turn pins remain local."""
         from . import agent_call_memory
+        _require(self.current())
+        expected,own=agent_call_memory.shared_context_plan(self,shared)
+        checks=client_live.source_checks(dict(events=list(expected),
+            authored=[[key,*own[item["id"]]] for key,(item,_) in expected.items() if item["id"] in own],
+            native=native))
+        transport=wire.https(self._cfg.origin)
+        reply=wire.call(self._agent,"voice",dict(ticket=self.ticket,observer=True,sources=checks),transport)
+        result=reply["result"]
+        if (reply["state"]!="placed" or reply["member"]!=self._record["member"]
+                or result.get("authorized") is not True or result.get("state")!="open"):
+            raise ValueError("Check the current call authority.")
+        values=result["sources"]
+        event_keys={str(key) for key in expected}
+        own_keys={str(key) for key,(item,_) in expected.items() if item["id"] in own}
+        native_keys={item["request_id"] for item in native}
+        _require(isinstance(values,dict) and set(values)=={"events","authored","native"}
+                 and all(isinstance(values[k],dict) and values[k].keys()<=keys
+                         and all(wire._hex(stamp,64) for stamp in values[k].values())
+                         for k,keys in (("events",event_keys),("authored",own_keys)))
+                 and isinstance(values["native"],list) and all(isinstance(key,str) for key in values["native"])
+                 and set(values["native"])<=native_keys and len(set(values["native"]))==len(values["native"])
+                 and self.current())
+        return agent_call_memory.match_shared(expected,values["events"],values["authored"]),set(values["native"])
+
+    def current_recall(self,value,pins,shared):
         if not self.current():
             return None
-        visible=agent_call_memory.shared_context_visible(self,shared)
-        # Shared lookup can outlive the voice observer; the observer can in
-        # turn outlive the original shared audience. Recheck only still
-        # visible exact shared sources after that final observer receipt.
-        # Private-only recall adds no signed read.
-        if shared and not self.observer_current():
+        try:
+            from .agent_studio_turn import read_current
+            visible=read_current(lambda:self.source_snapshot(shared,[]),self.current)[0] if shared else {}
+        except (OSError,ValueError,TypeError,KeyError):
             return None
-        if visible:
-            visible=agent_call_memory.shared_context_visible(self,visible)
         return self.recall_current(value,pins,visible)
 
     def recall_current(self,value,pins,visible):

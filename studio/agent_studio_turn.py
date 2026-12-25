@@ -698,10 +698,11 @@ def read_current(read,current):
 
 class NativeReader:
     """A bounded, actor-local session view. No provider request or new store."""
-    def __init__(self,agent,wire,config,*,current,observer,ticket):
+    def __init__(self,agent,wire,config,*,current,observer,ticket,snapshot):
         from threading import Event
         self.agent,self.wire,self.config=agent,wire,config
         self.authorized,self.observer,self.ticket=current,observer,ticket
+        self.snapshot=snapshot
         self.stopped=Event()
         self.records=[]
         self.limit=(config["steps"]-1)//2
@@ -776,44 +777,41 @@ class NativeReader:
             return dict(state="unavailable")
 
 
-    def _source_current(self,record,authorized,current):
-        try:
-            read_current(lambda:recheck(self.agent,[record],current=authorized),current)
-            return current()
-        except (OSError,ValueError,TypeError,KeyError):
-            return False
-
-    def result_current(self,call):
-        """Requalify only this tool output after a potentially slow observer."""
-        record=next((r for r in self.records if r["call_id"]==call),None)
-        return bool(record and self.current() and self._source_current(record,self.current,self.current))
-
     def approved_results(self):
-        # A prior own result can be requalified after this optional reader
-        # stopped taking new choices, but never after its approval changed.
+        # Retained local results do not permit a new choice after approval changes.
         with self.agent.store() as db:
             return self.authorized(db)
 
-    def visible_results(self,ids):
+    def selected_results(self,ids):
         if not self.approved_results():
             return {}
-        return {record["call_id"]:record for record in self.records
-                if record["call_id"] in ids and self._source_current(record,self.authorized,self.approved_results)}
+        return {record["call_id"]:record for record in self.records if record["call_id"] in ids}
 
-    def confirm_results(self,visible):
-        """Requalify only still-visible exact receipts after the voice check."""
+    @staticmethod
+    def source_checks(records):
+        checks={}
+        for record in records.values():
+            if record["kind"]!="call":
+                continue
+            value,plan=record["value"],record["plan"]
+            fields={k:value[k] for k in ("app","revision","tool","version","request_id")}
+            if "data" in value:
+                fields["source_stamp"]=value["source_stamp"]
+                if plan["tool"].get("protocol",{}).get("channel")=="reference-search":
+                    fields["query"]=plan["arguments"]["query"]
+            checks[fields["request_id"]]=fields
+        return list(checks.values())
+
+    def checked_results(self,records,valid):
         if not self.approved_results():
             return set()
-        current={call for call,record in visible.items() if record["kind"]!="call"
-                 or self._source_current(record,self.authorized,self.approved_results)}
-        return current if self.approved_results() else set()
+        return {call for call,record in records.items()
+                if record["kind"]!="call" or record["value"]["request_id"] in valid}
 
     def current_results(self,ids):
-        """Qualify prior raw tool outputs for a fresh renderer model request."""
-        visible=self.visible_results(ids)
-        if not read_current(self.observer,lambda:True):
-            raise ValueError("Check the current call authority.")
-        return self.confirm_results(visible)
+        records=self.selected_results(ids)
+        _,valid=read_current(lambda:self.snapshot({},self.source_checks(records)),lambda:True)
+        return self.checked_results(records,valid)
 
 
 def execute(agent,goal,step,plan,config,route,*,current):

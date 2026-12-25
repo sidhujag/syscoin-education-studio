@@ -569,8 +569,10 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         action("message",member_id=self.member,body="Independent private owner source.")
         def exchange(packet):
             with self.worker.f.db() as db:
-                return org_arrivals.exchange(db,self.worker.now,packet,handler=org_arrival_mail.handle,
-                                             deployment="test-build")
+                from functools import partial
+                service=NS(config=NS(deployment="test-build"))
+                return org_arrivals.exchange(db,self.worker.now,packet,
+                    handler=partial(org_arrival_mail.handle,service=service),deployment="test-build")
         exchange.studio_origin=self.worker.f.send.studio_origin
         self.enterContext(patch.object(agent_arrival,"https",return_value=exchange))
         agent_messages.catch_up(self.worker.agent,exchange)
@@ -592,30 +594,22 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.04)
             self.assertIn(secret,context)
             from threading import get_ident
-            original=agent_live.Grant.observer_current
-            from studio import agent_call_memory
-            check_source=agent_call_memory.shared_context_visible
-            changed=checked=False
+            changed=False
             boundary_thread=None
             def check():
-                nonlocal boundary_thread,checked
+                nonlocal boundary_thread
                 boundary_thread=get_ident()
-                checked=False
                 return self.live.private_input_context("",set())[0]
-            def fresh(grant,pins):
-                nonlocal checked
-                current=check_source(grant,pins)
-                if get_ident()==boundary_thread:
-                    checked=bool(current)
-                return current
-            def withdraw(grant,*args,**kwargs):
+            original=exchange
+            def withdraw(packet):
                 nonlocal changed
-                current=original(grant,*args,**kwargs)
-                if get_ident()==boundary_thread and checked and not changed:
+                if (get_ident()==boundary_thread and packet["action"]=="voice" and packet["data"].get("sources")
+                        and not changed):
                     changed=True
                     action("remove_group",members=[self.member],group_id=room,revision=1)
-                return current
-            with patch.object(agent_live.Grant,"observer_current",withdraw),patch.object(agent_call_memory,"shared_context_visible",fresh):
+                return original(packet)
+            withdraw.studio_origin=exchange.studio_origin
+            with patch.object(agent_arrival,"https",return_value=withdraw):
                 for _ in range(20):
                     context=await asyncio.to_thread(check)
                     if changed:
@@ -655,8 +649,10 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         source=action("message",member_id=self.member,body=retained)["event_id"]
         def exchange(packet):
             with self.worker.f.db() as db:
-                return org_arrivals.exchange(db,self.worker.now,packet,handler=org_arrival_mail.handle,
-                                             deployment="test-build")
+                from functools import partial
+                service=NS(config=NS(deployment="test-build"))
+                return org_arrivals.exchange(db,self.worker.now,packet,
+                    handler=partial(org_arrival_mail.handle,service=service),deployment="test-build")
         exchange.studio_origin=self.worker.f.send.studio_origin
         self.enterContext(patch.object(agent_arrival,"https",return_value=exchange))
         agent_messages.catch_up(self.worker.agent,exchange)
@@ -694,17 +690,17 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                 finally:
                     boundary_thread=None
             self.live.private_input_context=wrapped
-            original=agent_live.Grant.observer_current
-            def withdraw(grant,*args,**kwargs):
+            original=exchange
+            def withdraw(packet):
                 nonlocal changed,observers
-                current=original(grant,*args,**kwargs)
-                if boundary_thread==get_ident():
+                if boundary_thread==get_ident() and packet["action"]=="voice" and packet["data"].get("sources"):
                     observers+=1
                     if not changed:
                         changed=True
                         action("remove_group",members=[self.member],group_id=room,revision=1)
-                return current
-            with patch.object(agent_live.Grant,"observer_current",withdraw):
+                return original(packet)
+            withdraw.studio_origin=exchange.studio_origin
+            with patch.object(agent_arrival,"https",return_value=withdraw):
                 await self.peer.words("mixed-user","Check the owner source.")
                 await until(lambda:len(self.requests)>=3 and self.live.reply.done())
             self.assertTrue(changed)

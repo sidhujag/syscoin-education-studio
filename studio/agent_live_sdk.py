@@ -584,7 +584,6 @@ class _Relay:
 
     def current_renderer_context(self,_query,ids):
         """One exact fresh input boundary for ambient and private tool data."""
-        from . import agent_call_memory
         from .agent_studio_turn import read_current
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
         if not context and not ids:
@@ -600,15 +599,12 @@ class _Relay:
             entry=recall[call]
             groups.setdefault(agent_store.encode(entry), (entry,set()))[1].add(call)
         required=[shared if context else {},*(entry[2] for entry,_ in groups.values())]
-        visible=agent_call_memory.shared_context_visible(self.grant,required)
-        native_visible=self.native.visible_results(native) if self.native and native else {}
-        # Reopen the union of current shared sources in a single signed
-        # snapshot after the final observer, not separately per output page.
+        records=self.native.selected_results(native) if self.native and native else {}
+        visible,valid=({},set())
         if (self.native and native) or any(required):
-            if not read_current(self.grant.observer_current,self.grant.current):
-                raise ValueError("Check the current call authority.")
-        visible=agent_call_memory.shared_context_visible(self.grant,visible)
-        native_allowed=self.native.confirm_results(native_visible) if self.native and native else set()
+            checks=self.native.source_checks(records) if self.native else []
+            visible,valid=read_current(lambda:self.grant.source_snapshot(required,checks),self.grant.current)
+        native_allowed=self.native.checked_results(records,valid) if self.native and native else set()
         allowed=set()
         for (page,pins,shared_pins,_),calls in groups.values():
             current=self.grant.recall_current(page,pins,
@@ -639,13 +635,13 @@ class _Relay:
             # app/source read. Even an unavailable result must not trigger
             # another model response after voice revocation.
             from .agent_studio_turn import read_current
-            if (value is None or self.draining or not await asyncio.to_thread(
-                        read_current,self.grant.observer_current,self.grant.current)
-                    or not await asyncio.to_thread(self.grant.current)
-                    or not getattr(self.live,"tool_current",lambda _call:True)(call)):
+            if value is None or self.draining or not await asyncio.to_thread(self.grant.current):
                 return
-            if value.get("state")=="read" and not await asyncio.to_thread(self.native.result_current,call):
-                value=dict(state="unavailable")
+            if value.get("state")=="read":
+                if call not in await asyncio.to_thread(self.native.current_results,{call}):
+                    value=dict(state="unavailable")
+            elif not await asyncio.to_thread(read_current,self.grant.observer_current,self.grant.current):
+                return
             if not await asyncio.to_thread(self.grant.current) or not getattr(self.live,"tool_current",lambda _call:True)(call):
                 return
             response=dict(type="function_call_output",call_id=call,output=agent_store.encode(value))

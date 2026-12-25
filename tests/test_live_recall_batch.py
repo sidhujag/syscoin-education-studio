@@ -31,10 +31,10 @@ class RecallBatch(TestCase):
         self.signed.clear()
         with patch.object(self.grant,"observer_current",return_value=True) as observer:
             self.assertEqual(relay.current_tool_results(calls),calls)
-            self.assertEqual([p["action"] for p in self.signed],["events","events"])
+            self.assertEqual([p["action"] for p in self.signed],["events"])
             observer.assert_called_once()
             self.assertEqual(relay.current_tool_results(calls),calls)
-            self.assertEqual([p["action"] for p in self.signed],["events"]*4)
+            self.assertEqual([p["action"] for p in self.signed],["events"]*2)
             self.assertEqual(observer.call_count,2)
         self.agent.consume_observations([key],retain=False)
         self.assertEqual(relay.current_tool_results(calls),set())
@@ -81,7 +81,7 @@ class RecallBatch(TestCase):
         with patch.object(self.grant,"observer_current",return_value=True) as observer, \
                 patch.object(self.grant,"recall_current",wraps=self.grant.recall_current) as local:
             self.assertEqual(relay.current_tool_results({"first","last"}),{"first","last"})
-            self.assertEqual([p["action"] for p in self.signed],["events"]*2)
+            self.assertEqual([p["action"] for p in self.signed],["events"])
             observer.assert_called_once()
             self.assertEqual(local.call_count,2)
 

@@ -5011,6 +5011,52 @@ for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel or 
   assert.deepEqual(await p.evaluate(()=>resourceReveals),[]);assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
 });
 
+for(const [width,height,nextWidth,nextHeight] of [[1180,420,320,340],[568,320,320,240]])for(const mode of ["stationary","real wheel","real wheel after","canceled wheel after","newer focus"])test("Resources · owned pending resize "+mode+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height});
+  const refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status"),count=reads.filter(op=>op==="resources").length;
+  await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await resourceRefreshGeometry(refresh);assert.ok(before.focus&&before.top>=0&&before.bottom<=height&&before.hit,JSON.stringify(before));
+  const started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+  handlers.resources=async()=>{started.resolve();await held.promise;return {status:503,error:"Synthetic unavailable"};};
+  await p.keyboard.press("Enter");await started.promise;await p.waitForSelector("#resource-refresh:disabled");
+  assert.ok(await status.evaluate(el=>el===document.activeElement));
+  const parked=await resourceRefreshGeometry(status);assert.ok(parked.focus&&parked.hit&&parked.top>=0&&parked.bottom<=height);
+  await p.evaluate(()=>{window.resourceMotion=[];for(const type of ["wheel","keydown","touchmove"])document.addEventListener(type,e=>{if(e.isTrusted)resourceMotion.push([type,e.deltaY||0]);},{capture:true,passive:true});window.resourceOwnedReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(["resource-refresh","resource-status"].includes(this.id))resourceOwnedReveals.push(this.id);return original.apply(this,args);};});
+  if(mode==="real wheel"){await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,-50);await p.waitForFunction(y=>scrollY<y-20,parked.y);await p.waitForTimeout(180);}
+  const outside=p.locator("#prefs");if(mode==="newer focus")await outside.focus();
+  await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
+  const resized=await resourceRefreshGeometry(status);
+  if(mode.endsWith("wheel after")){
+    assert.ok(resized.focus&&resized.hit&&resized.top>=0&&resized.bottom<=nextHeight,JSON.stringify(resized));
+    // The resize's own reveal must not consume a later deliberate gesture.
+    await p.evaluate(()=>{resourceOwnedReveals.length=0;});
+    if(mode==="canceled wheel after")await p.evaluate(()=>document.addEventListener("wheel",e=>e.preventDefault(),{once:true,passive:false}));
+    await p.mouse.move(nextWidth/2,nextHeight/2);await p.mouse.wheel(0,-50);
+    await p.waitForFunction(()=>resourceMotion.some(([kind,delta])=>kind==="wheel"&&delta===-50));
+    if(mode==="real wheel after")await p.waitForFunction(y=>scrollY<y-20,resized.y);
+    await p.waitForTimeout(180);
+    if(mode==="canceled wheel after")assert.equal(await p.evaluate(()=>scrollY),resized.y);
+  }
+  const rotated=await resourceRefreshGeometry(status),trace=await p.evaluate(()=>({input:resourceMotion,reveal:resourceOwnedReveals}));
+  console.log("RESOURCE_OWNED_PENDING",JSON.stringify({mode,width,nextWidth,before,parked,rotated,trace}));
+  if(mode==="stationary"||mode==="canceled wheel after"){if(mode==="stationary")assert.deepEqual(trace.input,[]);else assert.ok(trace.input.some(([kind,delta])=>kind==="wheel"&&delta===-50));assert.ok(rotated.focus&&rotated.hit&&rotated.top>=0&&rotated.bottom<=nextHeight,JSON.stringify(rotated));}
+  else if(mode==="real wheel"||mode==="real wheel after"){assert.ok(trace.input.some(([kind,delta])=>kind==="wheel"&&delta===-50));assert.ok(rotated.focus);assert.deepEqual(trace.reveal,[]);}
+  else {assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(trace.input,[]);assert.deepEqual(trace.reveal,[]);}
+  held.resolve();await p.waitForSelector("#resource-refresh:enabled");await p.getByText("Synthetic unavailable",{exact:true}).waitFor();
+  assert.ok(await p.isHidden("#resource-body"));const failed=await resourceRefreshGeometry(refresh);
+  console.log("RESOURCE_OWNED_SETTLED",JSON.stringify({mode,width,nextWidth,before,parked,rotated,failed,trace:await p.evaluate(()=>({input:resourceMotion,reveal:resourceOwnedReveals}))}));
+  if(mode==="stationary"||mode==="canceled wheel after"){assert.ok(failed.focus&&failed.top>=0&&failed.bottom<=nextHeight&&failed.hit,JSON.stringify({before,failed}));}
+  else {
+    if(mode==="newer focus")assert.ok(await outside.evaluate(el=>el===document.activeElement));
+    else {assert.ok(failed.focus);const max=await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight);assert.ok(Math.abs(failed.y-Math.min(rotated.y,max))<=1);}
+    assert.deepEqual(await p.evaluate(()=>resourceOwnedReveals),[]);
+    assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);return;
+  }
+  handlers.resources=()=>inventory;await p.keyboard.press("Enter");await p.waitForSelector("#resource-body");await p.waitForSelector("#resource-refresh:enabled");
+  const after=await resourceRefreshGeometry(refresh);assert.ok(after.focus&&after.top>=0&&after.bottom<=nextHeight&&after.hit,JSON.stringify({before,failed,after}));
+  assert.equal(await status.textContent(),"");assert.equal(reads.filter(op=>op==="resources").length,count+2);assert.deepEqual(posts,[]);
+});
+
 test("Resources · explicit Refresh closed read cannot reclaim reopened keyboard context",async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width:320});
   const refresh=p.locator("#resource-refresh"),section=p.locator("#resources > summary"),status=p.locator("#resource-status"),outside=p.locator("#prefs"),count=reads.filter(op=>op==="resources").length;

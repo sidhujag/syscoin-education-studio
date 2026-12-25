@@ -104,7 +104,7 @@ def _tools(db, actor, now):
     return cards
 
 
-def _permissions(db, actor, now):
+def _permissions(db, actor, now, *, deployment=""):
     """Show grant IDs from Learning. Never echo grant prose or account targets."""
     if not org_grants.installed(db):
         return
@@ -116,6 +116,8 @@ def _permissions(db, actor, now):
         return
     targets = {(t["action"], t["target"]): t for t, _ in cloud_learning._targets(db, now)}
     managed = org_grants.managed(db)
+    from . import org_peer_services
+    stale = org_peer_services.stale_approvals(db,now,deployment,[r["id"] for r in rows],actor=actor)
     for key, action, target in rows:
         # Recheck the saved reporting path and the live operator. Team access
         # cannot confer use of another member's dedicated connection.
@@ -132,7 +134,9 @@ def _permissions(db, actor, now):
         spent, held, used = org_grants._usage(db, now, key)
         remaining = max(0, grant["limit_micros"] - spent - held)
         left = max(0, grant["day_limit"] - used)
-        if not offer:
+        if key in stale:
+            status = "paused"
+        elif not offer:
             status = "unavailable"
         elif not left:
             status = "daily_limit"
@@ -170,7 +174,9 @@ def _attention(db, actor, now, view):
                 yield f"Unconfirmed operations · {count}. Check provider records before retrying."
             else:
                 yield f"Operations in progress · {count}. Wait for a receipt before repeating."
-    if any(p["status"] != "active" for p in view["permissions"]):
+    if any(p["status"] == "paused" for p in view["permissions"]):
+        yield "A permission needs a new approval. Review it in Learning."
+    if any(p["status"] not in ("active","paused") for p in view["permissions"]):
         yield "A permission is limited. Check its target and remaining allowance in Learning."
     if record := org_enrollment_signup.record(db, actor):
         status = org_enrollment_signup._state(db, record, now)
@@ -198,7 +204,8 @@ def view(db, swarm, member, now):
         raise org_store.Conflict("Choose a current member.")
     result = dict(member=member, as_of=now, mode="independent", model=_inference(db,member),
                   settings=dict(voice=prefs.speaker, recall=prefs.recall), decisions=_decisions(db, member),
-                  tools=_tools(db, member, now), permissions=list(_permissions(db, member, now)),
+                  tools=_tools(db, member, now), permissions=list(_permissions(db, member, now,
+                      deployment=getattr(swarm,"org_deployment",""))),
                   usage=list(_usage(db, member, now)))
     result["attention"] = list(_attention(db, member, now, result))
     return result

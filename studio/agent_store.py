@@ -249,7 +249,7 @@ def _create_store(path):
 
 @contextmanager
 def _new(path):
-    from . import agent_inference, agent_tools, client_expenses
+    from . import agent_activity, agent_inference, agent_tools, client_expenses
     with _create_store(path) as db:
         for sql in _SCHEMA:
             db.execute(sql)
@@ -257,6 +257,7 @@ def _new(path):
         db.execute("INSERT INTO device(singleton) VALUES(1)")
         client_expenses.install(db)
         agent_inference.install(db)
+        agent_activity.install(db)
         agent_tools.install(db)
         yield db
         actor = db.execute("SELECT actor FROM person").fetchone()[0]

@@ -1,35 +1,9 @@
 """Deliver a new DM as silent context for the same member's active Meet visit."""
 import asyncio
-from bisect import bisect_right
-from itertools import count
 import secrets
 import time
-from weakref import WeakValueDictionary
 
 from . import cloud_live_screen, org_meet_chat, org_store as store, org_voice_access
-
-
-# The relay observes both kinds of Live events on one loop. Their database
-# writes can finish in either order. Only the in-process relay can tag a
-# segment, never the JSON transcript API. No clock or network timestamps.
-_order=count(1)
-
-
-class Segment(dict):
-    def observed(self,bot,actor):
-        self.source=(bot,actor)
-        self.order=next(_order)
-
-
-def speech_cursors(service,call,lines):
-    guide=getattr(service,"_meet_guidance",{}).get(call["ticket"])
-    if not guide or guide.visit!=call["id"]:
-        return {}
-    # The recorder runs on a separate thread from observe().
-    timeline=tuple(guide.timeline)
-    return {i:timeline[bisect_right(timeline,line.order,key=lambda pair:pair[0])-1][1]
-            for i,line in enumerate(lines) if isinstance(line,Segment)
-            and line.source==(guide.bot,call["actor"])}
 
 
 def _parts(text,name,*,owner):
@@ -64,7 +38,6 @@ class Guidance:
         self.ready=asyncio.Event()
         self.submitted={}
         self.writes=set()
-        self.timeline=[]
 
     def _claim(self):
         # Reserve the message before checking the connection for each send.
@@ -72,16 +45,8 @@ class Guidance:
         with store.database(self.service.swarm.db_path,write=True) as db:
             if not org_voice_access.connected(db,self.invite.ticket,self.service.config.deployment):
                 return None
-            item=org_meet_chat.claim(db,int(time.time()),self.invite,self.bot,
-                                     self.service.config.deployment,revision,config=self.service.config)
-            if item and not self.timeline:
-                self.visit,cursor=db.execute("SELECT id,dm_cursor FROM org_calls WHERE ticket=?",
-                                             (self.invite.ticket,)).fetchone()
-                self.timeline.append((0,cursor))
-                # Keep only this active visit's integer ordering markers.
-                visits=vars(self.service).setdefault("_meet_guidance",WeakValueDictionary())
-                visits[self.invite.ticket]=self
-            return item
+            return org_meet_chat.claim(db,int(time.time()),self.invite,self.bot,
+                                       self.service.config.deployment,revision,config=self.service.config)
 
     def _current(self,message):
         # A hosted write can commit and spend time returning its receipt.
@@ -123,8 +88,6 @@ class Guidance:
         message,pending=item
         pending.remove(key)
         if not pending:
-            if self.timeline and message>self.timeline[-1][1]:
-                self.timeline.append((next(_order),message))
             task=asyncio.create_task(self._save(message))
             self.writes.add(task)
             task.add_done_callback(self.writes.discard)

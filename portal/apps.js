@@ -1012,23 +1012,32 @@ export function createApps(host){
       if(!complete&&(more.disabled||notice.querySelector("button")))return;
       notice.textContent=Array.from(out.children).some(el=>!el.hidden)?"":term?"No matching updates on this page.":empty;
     }
-    async function load(append=false){
+    async function load(append=false,retryFrom=null){
       clearTimeout(timer);
       const number=++seq;
+      const move=append&&document.activeElement===more||retryFrom===document.activeElement;
+      let completeFocus=null,follow=false;
       if(!append){out.replaceChildren();next=0;loaded=0;more.hidden=true;}
       if(!local&&Array.from(v.query||"").length>160){
         notice.textContent="Use up to 160 characters.";return;
       }
-      more.disabled=true;progressInStatus(notice,"Loading…","Still loading results…");
-      const prior=out.childElementCount,move=append&&document.activeElement===more;
+      // Keep only the page launcher's focus while it is disabled or removed.
+      // Moving to another control during the read cancels the handoff.
+      progressInStatus(notice,"Loading…","Still loading results…");
+      if(move){notice.tabIndex=-1;notice.focus({preventScroll:true});}
+      more.disabled=true;
+      const prior=out.childElementCount;
       try{
         do{
           const page=await read(next);
           if(!live(token)||number!==seq)return;
+          follow=move&&document.activeElement===notice;
           if(filter)filters(filter,input);
           if(page.restart){
             out.replaceChildren();more.hidden=true;
-            notice.replaceChildren("Search order changed. ",button("Start from the first page",reset,"ap-link"));
+            const restart=button("Start from the first page",()=>{input.focus();reset();},"ap-link");
+            notice.replaceChildren("Search order changed. ",restart);
+            if(follow)completeFocus=restart;
             return;
           }
           // A later page can be slow or fail. Never flash unrelated rows
@@ -1053,16 +1062,22 @@ export function createApps(host){
         more.hidden=next==null;
         if(!out.childElementCount&&!notice.textContent)notice.textContent=v.query?"No matches. Try a different search.":empty;
         if(local)filterRows(true);
-        if(move&&[more,document.body].includes(document.activeElement)){
+        if(follow){
           const first=Array.from(out.children).slice(prior).find(el=>!el.hidden);
-          (first?.querySelector("button")||first||(more.hidden?input:more)).focus();
+          completeFocus=first?.querySelector("button")||first||(more.hidden?input:more);
         }
       }catch(e){
         if(!live(token)||number!==seq)return;
+        follow=move&&document.activeElement===notice;
         if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
-        notice.replaceChildren(message(e)+" ",button("Try again",()=>load(append),"ap-link"));
+        const retry=button("Try again",()=>load(append,retry),"ap-link");
+        notice.replaceChildren(message(e)+" ",retry);
+        if(follow)completeFocus=retry;
       }finally{
-        if(number===seq)more.disabled=false;
+        if(number===seq){
+          more.disabled=false;
+          if(live(token)&&completeFocus&&[notice,document.body].includes(document.activeElement))completeFocus.focus();
+        }
       }
     }
     // A snapshot can arrive between keystrokes. Retain this actual input,

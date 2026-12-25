@@ -431,3 +431,54 @@ test("Same provider and operation keep the installation visible before and after
   assert.deepEqual(calls.filter(c=>c.action==="resolve").map(c=>c.app),["south"]);
   await shot("same-provider-form");
 });
+
+for(const width of [320,1180])test("Lesson paging · keyboard restart and deliberate focus recovery at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,search,calls,state,rows}=await mount(t,width);
+  const lesson=rows.find(r=>r.kind==="solution"),extra={...lesson,id:"report:8",reference:"report:8",title:"A second lesson"};
+  let restart=true,started,pending;
+  state.hook=data=>{
+    if(data.action!=="discover"||data.kinds?.[0]!=="solution")return;
+    if(!data.cursor)return {items:[lesson],next:7};
+    if(restart)return {items:[],next:null,restart:"Order changed"};
+    if(pending){started.resolve();return pending.promise;}
+    return {items:[extra],next:null};
+  };
+  await directory();await panel.getByLabel("Filter results").selectOption("lessons");await find();
+  await pick(lesson.title).waitFor();const more=button("Show more");await more.waitFor();
+  await more.focus();await p.keyboard.press("Enter");
+  const reset=button("Start from the first page");await reset.waitFor();
+  assert.ok(await reset.evaluate(el=>el===document.activeElement),"restart action lost keyboard focus");
+  restart=false;await p.keyboard.press("Enter");await pick(lesson.title).waitFor();await more.waitFor();
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  await more.focus();await p.keyboard.press("Enter");await pick(extra.title).waitFor();
+  assert.ok(await pick(extra.title).evaluate(el=>el===document.activeElement));
+  await find();await pick(lesson.title).waitFor();await more.waitFor();
+  started=Promise.withResolvers();pending=Promise.withResolvers();
+  await more.focus();await p.keyboard.press("Enter");await started.promise;
+  await search.focus();pending.resolve({items:[extra],next:null});await pick(extra.title).waitFor();
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.ok(calls.every(r=>["catalog","discover"].includes(r.action)),JSON.stringify(calls));
+  assert.equal(await panel.getByLabel("Filter results").inputValue(),"lessons");
+});
+
+for(const width of [320,1180])test("Lesson paging · failed read keeps cursor and keyboard retry at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,search,calls,state,rows}=await mount(t,width);
+  const lesson=rows.find(r=>r.kind==="solution"),extra={...lesson,id:"report:8",reference:"report:8",title:"A second lesson"};
+  state.hook=data=>data.action==="discover"&&data.kinds?.[0]==="solution"?
+    (data.cursor?{items:[extra],next:null}:{items:[lesson],next:7}):null;
+  let fail=true,attempts=0;
+  await p.route("**/api/studio?op=apps",route=>{
+    const data=route.request().postDataJSON();
+    if(data.action==="discover"&&data.kinds?.[0]==="solution"&&data.cursor){
+      attempts++;if(fail)return route.fulfill({status:503,json:{error:"Synthetic unavailable"}});
+    }
+    return route.fallback();
+  });
+  await directory();await panel.getByLabel("Filter results").selectOption("lessons");await find();await pick(lesson.title).waitFor();
+  const more=button("Show more");await more.waitFor();await more.focus();await p.keyboard.press("Enter");
+  const retry=button("Try again");await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));assert.equal(await pick(lesson.title).count(),1);
+  fail=false;await p.keyboard.press("Enter");await pick(extra.title).waitFor();
+  assert.ok(await pick(extra.title).evaluate(el=>el===document.activeElement));assert.equal(attempts,2);
+  assert.equal(await search.inputValue(),"release");assert.ok(calls.every(r=>["catalog","discover"].includes(r.action)));
+});

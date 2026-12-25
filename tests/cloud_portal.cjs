@@ -20490,13 +20490,18 @@ test("Knowledge filter keyboard · deliberate horizontal wheel stays put until n
   // Dispatch acknowledgement precedes native compositor scrolling. Hold the
   // actual boundary through a quiet interval before a separate gesture,
   // including platforms where a boundary wheel has no scrollend event.
-  const settleBoundary=async expected=>{
-    for(let frame=0;frame<5;frame++){
+  const settleBoundary=async (expected,frames=5)=>{
+    for(let frame=0;frame<frames;frame++){
       await p.waitForTimeout(60);
       assert.equal(await strip.evaluate(el=>el.scrollLeft),expected);
     }
   };
   await settleBoundary(prior.scroll);
+  // Release the wheel target and keep sampling before a separate touch
+  // gesture. The compositor can retain its wheel latch after a quiet
+  // boundary, particularly in headless mobile emulation.
+  await p.mouse.move(point.x+point.width/2,point.y-12);
+  await settleBoundary(prior.scroll,20);
   const boundary=await filterPosition(guides);
   assert.deepEqual(boundary,prior);
   // The mobile-width fixture has native touch enabled. Use a separate real

@@ -29595,8 +29595,9 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
 
-for(const width of [320,1180])for(const surface of ["Inbox","Work"])for(const mode of ["success","repeat failure","withdrawn","changed","newer focus","dismiss","role loss","definite","route change","withdrawn before retry"])test("Decision read Retry · "+surface+" "+mode+" at "+width,async t=>{
+for(const width of [320,1180])for(const surface of ["Inbox","Work"])for(const mode of ["success","repeat failure","withdrawn","changed","newer focus","refocused status","refocused status short","dismiss","role loss","definite","route change","withdrawn before retry"])test("Decision read Retry · "+surface+" "+mode+" at "+width,async t=>{
   const {p,open,handlers,posts,items,detail,dialog,user,config}=await decisionFixture(t,width);
+  if(mode==="refocused status short")await p.setViewportSize({width,height:340});
   const original=handlers.briefing,entered=Promise.withResolvers(),held=Promise.withResolvers();
   let detailReads=0;t.after(()=>held.resolve(detail));
   handlers.briefing=(...args)=>{
@@ -29636,6 +29637,7 @@ for(const width of [320,1180])for(const surface of ["Inbox","Work"])for(const mo
     await p.clock.fastForward(16000);
     await dialog.getByText(/no longer current/).waitFor();
   }else if(mode==="newer focus"){await p.keyboard.press("Tab");assert.ok(await later.evaluate(el=>document.activeElement===el));}
+  else if(mode.startsWith("refocused status")){await p.keyboard.press("Tab");assert.ok(await later.evaluate(el=>document.activeElement===el));await status.click();assert.ok(await status.evaluate(el=>document.activeElement===el));}
   else if(mode==="dismiss"){await later.click();await dialog.waitFor({state:"detached"});}
   else if(mode==="role loss"){
     user.role="viewer";await p.clock.fastForward(16000);await p.waitForSelector("#prefs",{state:"hidden"});
@@ -29653,7 +29655,15 @@ for(const width of [320,1180])for(const surface of ["Inbox","Work"])for(const mo
     }
     await answer.waitFor();assert.match(await dialog.innerText(),/Can we release the build\?/);
     assert.ok(await old.evaluate(el=>el.isConnected));assert.ok(await send.isDisabled());
-    assert.ok(await (mode==="newer focus"?later:answer).evaluate(el=>document.activeElement===el));
+    if(mode.startsWith("refocused status")){
+      assert.ok(await status.evaluate(el=>document.activeElement===el&&el.textContent.trim()&&el.getBoundingClientRect().height>0));
+      assert.match(await status.textContent(),/loaded/i);
+      assert.ok(await status.evaluate(el=>{const r=el.getBoundingClientRect(),box=el.closest("dialog").getBoundingClientRect();return r.top>=box.top&&r.bottom<=box.bottom&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+      await p.keyboard.press("Tab");
+      assert.ok(await dialog.locator("summary").evaluate(el=>document.activeElement===el));
+      await p.keyboard.press("Tab");
+      assert.ok(await answer.evaluate(el=>document.activeElement===el));
+    }else assert.ok(await (mode==="newer focus"?later:answer).evaluate(el=>document.activeElement===el));
     assert.equal(detailReads,mode==="repeat failure"?3:2);
   }
   assert.deepEqual(posts,[]);

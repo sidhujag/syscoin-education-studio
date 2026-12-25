@@ -410,6 +410,12 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       content.append(label,node("small","","Private direction only. Permissions and external systems stay unchanged."));
       status.textContent="";
       reader?.handoff(input);
+      // A deliberate return to the parked status cannot reacquire the old
+      // keyboard handoff. Keep that current focus meaningful instead.
+      if(document.activeElement===status){
+        status.after(content);
+        status.textContent="Decision loaded. Enter your answer below.";
+      }
     }
     retry.onclick=()=>read(retry);
     await read();

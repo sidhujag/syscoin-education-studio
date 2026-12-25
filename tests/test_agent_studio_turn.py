@@ -1192,8 +1192,16 @@ class ObservationStudio(TestCase):
         self.assertEqual(self.calls,[{}])
         self.assertEqual(self.model.call_count,5)
         self.assertEqual(len(self.agent.reflections("Measurement experience")),1)
+        with self.agent.store() as db:
+            proof=agent_studio_turn.attention_origin(db,result["goal"])
+            self.assertTrue(proof)
         self.agent.consume_observations(source_ids,retain=False)
         self.assertEqual(self.agent.reflections("Measurement experience"),[])
+        with self.agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE topic='Measurement experience'").fetchone())
+            self.assertNotIn(b"The observed measurement was 42 at the time of that inquiry.",db.serialize())
+            self.assertEqual(agent_studio_turn.attention_origin(db,result["goal"]),proof)
+            self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(result["goal"],)).fetchone()[0],"completed")
         self.assertEqual(self.calls,[{}])
 
     def test_deferred_original_observation_does_not_become_native_lesson(self):

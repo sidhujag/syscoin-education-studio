@@ -6,7 +6,7 @@ import unicodedata
 
 from . import client_terms, org_agent_history, org_arrivals, org_delivery, org_guides
 from . import org_knowledge as knowledge, org_meet_history, org_meet_memory
-from . import org_peer_dialogue, org_peer_resources as resources, org_peers, org_store as store
+from . import org_peer_access, org_peer_dialogue, org_peer_resources as resources, org_peers, org_store as store
 from .agent_history import PURPOSE
 from .agent_store import digest, encode
 
@@ -66,9 +66,11 @@ def title_query(db, text):
 
 
 def _access(db, now, actor):
-    org_agent_history._placement(db, now, actor)
-    scope = resources._scope(db, now, actor)
+    _, scope = org_agent_history._placement_scope(db, now, actor)
+    # The placement already validated the current seat in this transaction.
     # An older Start can permit personal history without opening shared resources.
+    if not org_peer_access.active(db):
+        scope = None
     live = scope if scope and scope.direction else None
     return scope, {key: resources._token(db, live, key) for key in ("knowledge", "tools")}
 

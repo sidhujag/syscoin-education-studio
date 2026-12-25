@@ -1143,6 +1143,12 @@ class Iterative(agent_local.Personal):
             prior=studio_turn.load(db,self.goal,step.key)
         try:
             return studio_turn.execute(self.agent,self.goal,step.key,plan,config,route,current=current)
+        except studio_turn.Waiting:
+            with self.agent.store() as db:
+                if not current(db):
+                    raise _Wait("held","Check the original service capability and inputs.") from None
+            raise _Wait("ready","Await the original signed service receipt; no new invocation.",
+                        retry_at=agent_local.now()+30) from None
         except (ValueError,OSError,KeyError,TypeError) as error:
             delay=0
             with self.agent.store(write=True) as db:

@@ -198,9 +198,19 @@ def _work_reflection_links(db,key,expected):
 
 
 def _reflection_dependencies(db,row,memo):
-    """Existing parent and explicit typed history links, never text matches."""
+    """Existing parent and exact source ancestry, never text matches."""
+    from . import agent_observation_turn as attention,agent_messages
     parents=list(json.loads(row["parents"]))
-    records=list(json.loads(row["origins"]).get("local_records",{}).items())
+    origins=json.loads(row["origins"])
+    def observations(pages):
+        parents.extend(i["id"] for page in pages.values() for i in page["items"])
+    observations(origins.get("observations",{}))
+    # An owner conversation's numeric source IDs belong to this exact
+    # placement only. Never match a same-numbered record from another seat.
+    if origins.get("events") and row["scope"]==owner(db) and (scope:=agent_messages._scope(db)):
+        parents.extend(attention.qualify("studio_chat",int(event),scope,{})
+                       for event in origins["events"])
+    records=list(origins.get("local_records",{}).items())
     seen=set()
     for key,stamp in records:
         if not isinstance(key,str) or not isinstance(stamp,str) or not stamp:
@@ -210,11 +220,14 @@ def _reflection_dependencies(db,row,memo):
         seen.add((key,stamp))
         if key.startswith("reflection:"):
             parents.append(key.removeprefix("reflection:"))
+        elif key.partition(":")[0] in attention.SOURCES:
+            parents.append(key)
         elif ":" not in key:
             if (key,stamp) not in memo:
                 memo[key,stamp]=_work_reflection_links(db,key,stamp)
             links=memo[key,stamp]
             parents.extend(links.get("parents",{}))
+            observations(links.get("observations",{}))
             records.extend(links.get("local_records",{}).items())
     return list(dict.fromkeys(parents))
 
@@ -226,7 +239,7 @@ def _retire(db, keys):
     # makes a removed premise valid again.
     memo={}
     links=[(r["id"],_reflection_dependencies(db,r,memo))
-           for r in db.execute("SELECT id,parents,origins FROM agent_insights")]
+           for r in db.execute("SELECT id,scope,parents,origins FROM agent_insights")]
     while True:
         children = {key for key, parents in links if keys.intersection(parents)} - keys
         if not children:
@@ -247,7 +260,8 @@ def _scrub_pending(db,keys,memo):
         data=json.loads(raw)
         draft=data["draft"]
         if not keys.isdisjoint(_reflection_dependencies(db,dict(
-                parents=encode(draft.get("parents",[])),origins=encode(draft.get("origins",{}))),memo)):
+                scope=data.get("scope"),parents=encode(draft.get("parents",[])),
+                origins=encode(draft.get("origins",{}))),memo)):
             data["draft"]={k:draft[k] for k in ("parents","origins") if k in draft}
             db.execute("UPDATE agent_pending_insights SET data=? WHERE request=?",(encode(data),request))
 
@@ -260,6 +274,13 @@ def forget(db, key):
     if count:
         db.execute("UPDATE agent_mind SET revision=revision+1")
     return count
+
+
+def forget_observations(db,ids):
+    """Retire only learned material linked to an explicitly discarded local source."""
+    if ids and _present(db):
+        return _retire(db,set(ids))
+    return 0
 
 
 def _strength(row, now):
@@ -285,7 +306,7 @@ def _evict(db, rows):
     """Drop cached text, retaining the opaque links needed for later withdrawal."""
     memo={}
     dropped={r["id"]:_reflection_dependencies(db,r,memo) for r in rows}
-    for row in db.execute("SELECT id,parents,origins FROM agent_insights").fetchall():
+    for row in db.execute("SELECT id,scope,parents,origins FROM agent_insights").fetchall():
         key=row["id"]
         if key in dropped:
             continue
@@ -614,7 +635,11 @@ def open_reflection(db,ident,memo=None):
             sources=[*origins.get("work",()),*origins.get("notes",{}),*origins.get("local_records",{}),
                      *(i["id"] for page in origins.get("observations",{}).values()
                        for i in page["items"])]
-            links=[dict(id="reflection:"+k,relation="parent") for k in json.loads(row["parents"])]
+            from . import agent_observation_turn as attention
+            parents=json.loads(row["parents"])
+            links=[dict(id="reflection:"+k,relation="parent") for k in parents
+                   if k.partition(":")[0] not in attention.SOURCES]
+            sources.extend(k for k in parents if k.partition(":")[0] in attention.SOURCES)
             links.extend(dict(id=k,relation="source") for k in dict.fromkeys(sources))
             if links:
                 record["links"]=links
@@ -1393,7 +1418,7 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
         if _receipt_links:
             # Internal erasure/eviction only: receipt-authenticated references
             # are still useful after their source becomes unavailable.
-            return dict(parents=parents,local_records=local_records)
+            return dict(parents=parents,local_records=local_records,observations=observations)
         for key,expected in parents.items():
             row=db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'", (key,)).fetchone()
             if not row:

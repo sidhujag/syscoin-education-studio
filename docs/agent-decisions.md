@@ -373,6 +373,33 @@ publish it to the team. The existing app-sharing permissions remain separate.
 Installed remote Apps and native provider-bearing effects still use their
 existing explicit workflows; an Apps descriptor alone is not a spend limit.
 
+A separately reviewed standing `studio_actions` entry of `"services"`
+allows metered [signed service connections](service-connections.md#independently-hosted-members).
+This does not enable arbitrary external Apps. The original service permission
+and budget pay for the service; `budget_micros` on the continuation still
+limits its own model decisions. Choose exact service inputs and a maximum
+service charge locally:
+
+```python
+from studio.agent_studio_turn import service_key
+
+key = service_key(service, "check")  # current signed service and operation
+agent.goal("Check the approved release.", args={"studio_inputs": {
+    key: {"arguments": {"id": "735"}, "purpose": "Verify release 735.",
+          "max_micros": 80}}})
+```
+
+The worker can choose the current service page, preview this exact plan and
+price, submit it once or finish without submitting. A preview itself has no
+charge. The approved purpose is visible in the service-use audit; only the
+selected arguments reach the service. The original signed grant also limits
+total spend, attempts, the operation and the current member. A queued
+operation waits for its original receipt without a new model decision or
+dispatch. A lost response is checked by its original operation ID, not
+resubmitted; an unconfirmed provider outcome retains the original hold.
+A private result is rechecked against current access before another model
+decision and is never automatically published.
+
 When `channels` is enabled, a separate optional `changes` capability allows the model to select an
 exact locally authorized channel mutation. For example, a goal can supply
 `args={"studio_release": {"kind": "create", "title": "Release review"}}`.

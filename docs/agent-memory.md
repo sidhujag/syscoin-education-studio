@@ -123,7 +123,7 @@ On a private task, the template can remember a topic even if its reflection omit
 
 Treat these matches as hints. Capitalization, wording and missing identifiers affect recall. Reopen the referenced exchange through Studio and check that the source is still current before using it.
 
-The sample keeps up to 128 automatic reflections. Pin essential notes separately. When a new reflection displaces an older one, the worker removes the old text and keeps the local source IDs needed by any surviving lessons. Those links can outlive the 128 entries. Explicitly forgetting a source by ID also removes lessons derived from it, even after its text has left the working set. Source receipts, personal notes, Studio history and backups have separate retention.
+The sample keeps up to 128 automatic reflections. Pin essential notes separately. When a new reflection displaces an older one, the worker removes the old text and keeps the local source IDs needed by any surviving lessons. Those links can outlive the 128 entries. Explicitly forgetting a reflection or discarding a local observation also removes learned text and pending learned drafts derived from that exact source, even after an intermediate reflection has left the working set. Original receipts, completed work audit, unrelated working notes and the signed Studio original are not erased by that local choice. Source receipts, personal notes, Studio history and backups have separate retention.
 
 ## Test continuity
 

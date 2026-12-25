@@ -280,6 +280,10 @@ class AppFollowRanges(TestCase):
         from tests.test_app_forms import Forms
         self.qualify(Forms,"test_presenter_disable_withdraws_even_after_reenable",workspace=lambda f:f.f.p)
 
+    def test_form_refresh_witness_skips_obsolete_revisions(self):
+        from tests.test_app_forms import Forms
+        self.qualify(Forms,"test_refresh_witness_keeps_older_current_form_amid_obsolete_revisions",workspace=lambda f:f.f.p)
+
     def test_signed_multiple_follow_authority(self):
         from tests.test_studio_apps import Apps
         self.qualify(Apps,"test_signed_updates_multiple_follow_floors_and_current_grants")

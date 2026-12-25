@@ -644,9 +644,11 @@ def stamp(db, now, hub, actor, room_id):
     installed = org_peer_access.installed(db, "org_app_cards")
     revisions = store.compact(hub.card_revisions(db))
     if room_id is None and actor == "owner":
-        return _stamp(view, policy, revisions, installed=installed)
+        return _stamp(view, policy, revisions, installed=installed,
+                      forms=_forms_possible(db, revisions, installed))
     store.integer(room_id, 1, _MAX, "group")
-    return _stamp(view, policy, revisions, f"group:{room_id}", _stay(db, actor, room_id), installed=installed)
+    return _stamp(view, policy, revisions, f"group:{room_id}", _stay(db, actor, room_id), installed=installed,
+                  forms=_forms_possible(db, revisions, installed))
 
 
 def _stamp_rows(db, revisions, thread=None, after=0, *, installed=None):
@@ -699,7 +701,15 @@ def _visible_form(view, thread, author, app, revision, after):
     return any(view.card(row) for row in _rows(db, condition, args, "ORDER BY c.event DESC", installed=True))
 
 
-def _stamp(view, policy, revisions, thread=None, after=0, *, installed):
+def _forms_possible(db, revisions, installed):
+    # A retained form needs a currently installed external App. The app
+    # index can reject archives from other installations without reading
+    # their room and author keys.
+    return installed and revisions != "{}" and db.execute("""SELECT 1 FROM org_app_cards
+        WHERE app IN (SELECT key FROM json_each(?)) LIMIT 1""", (revisions,)).fetchone() is not None
+
+
+def _stamp(view, policy, revisions, thread=None, after=0, *, installed, forms):
     if not installed:
         return digest([policy, 0])
     db = view.db
@@ -707,7 +717,7 @@ def _stamp(view, policy, revisions, thread=None, after=0, *, installed):
                    if view.card(row)), 0)
     # Only currently installed external Apps can back a form. Interactive
     # cards are independent and have already been considered above.
-    if revisions == "{}":
+    if not forms:
         return digest([policy, latest])
     # A snapshot survives its author's personal opt-out; an older blank form
     # made under that grant does not. Witness only currently visible forms,
@@ -729,4 +739,6 @@ def channel_stamps(db, now, hub, actor, grants):
     policy = hub.policy(db, now, actor)
     installed = org_peer_access.installed(db, "org_app_cards")
     revisions = store.compact(hub.card_revisions(db))
-    return {g["id"]: _stamp(view, policy, revisions, f"group:{g['id']}", g["joined_after"], installed=installed) for g in grants}
+    forms = bool(grants) and _forms_possible(db, revisions, installed)
+    return {g["id"]: _stamp(view, policy, revisions, f"group:{g['id']}", g["joined_after"],
+                           installed=installed, forms=forms) for g in grants}

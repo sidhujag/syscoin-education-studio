@@ -330,8 +330,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   function directory(){
     const q=normalize(input.value.trim()),match=(...texts)=>normalize(texts.join(" ")).includes(q);
-    const current=JSON.stringify([overview.name,overview.portrait,overview.channels.map(g=>[g.id,g.title]),overview.members,
-      q?overview.tasks:overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
+    const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(p=>match(p.name,p.role));
+    const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state)):[];
+    // Unmatched records cannot change a filtered list. Include the names of
+    // workers on matching tasks even when those members are themselves hidden.
+    const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,g.title]),members,
+      q?tasks.map(t=>[t,t.workers.map(id=>member(id)?.name)]):overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
     if(current===directoryVersion)return;
     directoryVersion=current;
     myProfile();
@@ -346,15 +350,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const section=(heading,entries)=>{
       if(entries.length)rows.push(node("h3","ph-label",heading),...entries);
     };
-    section("Channels",overview.channels.filter(g=>match(g.title)).map(g=>{
+    section("Channels",channels.map(g=>{
       const b=button("ph-nav","",e=>choose(g.id===main.id?main:chat(g.id),e));
       b.dataset.anchor="channel:"+g.id;
       b.prepend(node("span","ph-hash","#"),node("span","",g.title));
       if(main.id===g.id)b.setAttribute("aria-current","page");
       return b;
     }));
-    section("Members",overview.members.filter(p=>match(p.name,p.role)).map(memberButton));
-    if(q)section("Tasks",(overview.tasks||[]).filter(t=>match(t.title,t.state)).map(taskButton));
+    section("Members",members.map(memberButton));
+    if(q)section("Tasks",tasks.map(taskButton));
     if(!rows.length)rows.push(node("p","ph-empty",q?"No matches":"No channels or members to show."));
     if(q&&(pages.length||overview.before))rows.push(taskPager());
     replaceDirectory(list,rows);
@@ -409,6 +413,43 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     const offset=this.page===pages.length?el.children[1]?.scrollTop:0;
     this.page=pages.length;
+    // The public Tasks panel may change because another task or member was
+    // updated. Keep exact unchanged rows in the existing scroll container.
+    if(type==="tasks"&&el.children[1]){
+      const current=el.children[1],active=document.activeElement;
+      const owned=current.contains(active)&&active.matches(".ph-task[data-anchor]");
+      const r=owned&&active.getBoundingClientRect(),b=current.getBoundingClientRect();
+      const visibleFocus=owned&&r.top>=Math.max(0,b.top+current.clientTop)&&
+        r.bottom<=Math.min(innerHeight,b.top+current.clientTop+current.clientHeight);
+      const previous=new Map([...current.children].map(row=>[row.dataset.anchor,row]));
+      const rows=[...content.children].map(row=>{
+        const old=previous.get(row.dataset.anchor);
+        return row.dataset.anchor&&old?.isEqualNode(row)?old:row;
+      });
+      el.querySelector(".ph-heading small").textContent=head.querySelector(".ph-heading small").textContent;
+      updateRows(current,rows);
+      const pager=el.querySelector(":scope > .ph-pages");
+      if(paged){
+        const next=taskPager();
+        if(!pager)el.append(next);else if(!pager.isEqualNode(next))pager.replaceWith(next);
+      }else pager?.remove();
+      current.scrollTop=offset||0;
+      if(owned&&[active,document.body].includes(document.activeElement)){
+        const target=rows.find(row=>row.dataset.anchor===active.dataset.anchor)||el.querySelector("#ph-current");
+        if(!target.matches("button"))target.tabIndex=-1;
+        if(document.activeElement!==target)target.focus({preventScroll:true});
+        if(visibleFocus&&current.contains(target)){
+          const rect=target.getBoundingClientRect(),bounds=current.getBoundingClientRect(),top=bounds.top+current.clientTop;
+          const bottom=top+current.clientHeight;
+          if(rect.top<top||rect.bottom>bottom){
+            target.scrollIntoView({block:"nearest",behavior:"instant"});
+            const after=target.getBoundingClientRect(),delta=after.top<top?Math.floor(after.top-top):after.bottom>bottom?Math.ceil(after.bottom-bottom):0;
+            if(after.height<=current.clientHeight&&delta&&Math.abs(delta)<=1)current.scrollTop+=delta;
+          }
+        }
+      }
+      return;
+    }
     el.replaceChildren(head,content);
     if(paged)el.append(taskPager());
     content.scrollTop=offset||0;

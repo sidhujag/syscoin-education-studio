@@ -152,6 +152,38 @@ class CloudView(TestCase):
         self.assertFalse(roster()["working"])
         self.assertNotIn("live",roster(True))
 
+    def test_restored_turn_marker_requires_exact_current_group_stay(self):
+        from studio import cloud_presence, org_chat
+        with org_store.database(self.path,write=True) as db:
+            db.execute("UPDATE org_control SET enabled=1")
+            key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
+                VALUES('engineering',?,?,?,'fixture','working','Org worker 1')""",
+                (org_store.settings(db)["epoch"],NOW-1,NOW+60)).lastrowid
+            room=org_chat.change(db,NOW,dict(action="create_group",title="Release review",
+                                            members=["engineering","protocol"]))["group_id"]
+            def revision():
+                return db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            def mark(ref=key):
+                cloud_presence._mark(db,"engineering","turn",ref,"Reading messages",
+                                     threads=[f"group:{room}"],groups=[(room,revision())])
+            def read():
+                return cloud_presence.read(db,NOW).get("engineering")
+            current=[dict(label="Reading messages",threads=[f"group:{room}"])]
+            mark()
+            self.assertEqual(read(),current)
+            org_chat.change(db,NOW,dict(action="add_group",group_id=room,revision=revision(),members=["rpc"]))
+            self.assertIsNone(read())
+            mark()
+            self.assertEqual(read(),current)
+            # A current-looking marker for the wrong turn cannot reveal a
+            # thread, and a fresh group revision cannot restore an old stay.
+            mark(key+1)
+            self.assertIsNone(read())
+            mark()
+            org_chat.change(db,NOW,dict(action="remove_group",group_id=room,revision=revision(),members=["engineering"]))
+            mark()
+            self.assertIsNone(read())
+
     def test_provider_block_hides_ordinary_leases_without_hiding_private_replies(self):
         from studio import cloud_presence, org_capacity
         def turn(db, actor, result, *, private=False):

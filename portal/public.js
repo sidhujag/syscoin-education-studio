@@ -32,7 +32,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   const section=$("project-accounts"), form=$("project-connect");
   const selector=$("project-service");
   const provider=()=>selector.value;
-  let state, history, locked=true, uncertain=false, epoch=0;
+  let state, history, locked=true, uncertain=false, epoch=0, readOnlyMark=null;
   const selected=()=>state?.accounts.find(a=>a.provider===provider());
   const editing=()=>section.open&&(history?.page>1||!!history?.changed);
   const blocked=()=>locked||uncertain||!fresh()||!state||section.hidden||!visible();
@@ -42,14 +42,43 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     if(section.open)$("project-result").scrollIntoView({block:"nearest"});
   }
 
+  function focusedChannel(){
+    const summary=document.activeElement;
+    if(summary?.matches("#project-receipts details[data-channel-receipt] > summary"))
+      return {key:summary.parentElement.dataset.channelReceipt,bounds:summary.getBoundingClientRect()};
+  }
+  function showReceiptFocus(target,same=false,bounds=null,from=null){
+    const active=document.activeElement;
+    // A summary may remain active until the browser processes its hidden
+    // ancestor. Permit only that exact hidden prior element, not newer focus.
+    if(active!==document.body&&(!from||active!==from||active.getClientRects().length))return;
+    if(!target?.getClientRects().length)return;
+    target.focus({preventScroll:true});
+    if(same&&bounds.bottom>0&&bounds.top<innerHeight&&scrollY)scrollBy(0,target.getBoundingClientRect().top-bounds.top);
+    const after=target.getBoundingClientRect();
+    if(!same||bounds.top>=0&&bounds.bottom<=innerHeight&&(after.top<0||after.bottom>innerHeight)){
+      target.scrollIntoView({block:"nearest",behavior:"instant"});
+      // Complete only this intended reveal if nearest scrolling rounds a
+      // fractional edge outside the viewport. Deliberate scroll stays put.
+      if(document.activeElement!==target)return;
+      const revealed=target.getBoundingClientRect();
+      if(revealed.height<=innerHeight){
+        const correction=revealed.top<0?Math.floor(revealed.top):revealed.bottom>innerHeight?Math.ceil(revealed.bottom-innerHeight):0;
+        if(correction)scrollBy({top:correction,behavior:"instant"});
+      }
+    }
+  }
   function reset(){
-    ++epoch;uncertain=false;state=history=null;
+    const previous=document.activeElement;
+    const follow=visible()&&(focusedChannel()||previous===section.querySelector(":scope > summary"));
+    ++epoch;uncertain=false;state=history=readOnlyMark=null;
     section.open=false;
     section.hidden=true;
     form.reset();
     $("project-receipts").replaceChildren();
     $("project-totals").open=false;$("project-measures").replaceChildren();
     text("project-current","");text("project-result","");text("project-next","");
+    if(follow)showReceiptFocus($("resources").querySelector(":scope > summary"),false,null,previous);
   }
   function lock(value=locked){
     locked=value;
@@ -184,7 +213,17 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   }
   function receipts(){
     const list=$("project-receipts");
+    const data=history||state,page=history?.page||1,total=data.question_pages?.[provider()];
+    // Channel receipts are explanatory records with no receipt actions.
+    // Leave unchanged records in place on unrelated server reports. Keep
+    // the existing rebuild path for every action-bearing collection.
+    const mark=!history&&!state.posts.length&&!data.questions.length&&!(total>1)?
+      JSON.stringify([state,provider(),(state.channels||[]).map(r=>[name(r.author||r.operator),r.reviewer&&name(r.reviewer)])]):null;
+    if(mark!==null&&mark===readOnlyMark)return;
+    readOnlyMark=null;
+    const focused=focusedChannel();
     const expanded=new Set([...list.querySelectorAll("details[open]")].map(b=>b.dataset.ref));
+    const expandedChannels=new Set([...list.querySelectorAll("details[data-channel-receipt][open]")].map(b=>b.dataset.channelReceipt));
     list.replaceChildren();
     const account=selected();
     function item(row,ref,status){
@@ -198,6 +237,10 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       const title=(local?"Local feed":"Mastodon")+" · @"+r.handle+(r.id?" · "+r.mode+" #"+r.id:"");
       const delivery=r.state||r.account_state;
       const block=item({},title,delivery==="verified"?(local?"local file verified":"status verified"):delivery);
+      // Use the read-only account/job identity, not a human-readable label or
+      // destination. Account revisions and other jobs cannot inherit focus.
+      const key=JSON.stringify([r.provider,r.account_id||null,r.account_id?null:r.handle,r.revision,r.id??null,r.mode??null]);
+      block.dataset.channelReceipt=key;if(expandedChannels.has(key))block.open=true;
       block.append(node("p","",[r.destination,r.account_id&&"Account "+r.account_id,r.revision&&"v"+r.revision,
         "By "+name(r.author||r.operator),r.reviewer&&"Reviewer "+name(r.reviewer),
         r.remote&&"Receipt "+r.remote,r.media&&"Attachment "+r.media].filter(Boolean).join(" · ")));
@@ -239,7 +282,6 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       }));
       list.append(block);
     }
-    const data=history||state,page=history?.page||1,total=data.question_pages?.[provider()];
     if(total>1){
       const nav=node("div","buttons");
       nav.append(node("span","","Questions · "+page+" of "+total));
@@ -265,7 +307,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       const saveDraft=correcting=>{
         const draft=prompt(correcting?"Draft an in-place correction. Saving clears the prior verification and confirmation.":"Write the exact public answer. This does not send it.",q.draft);
         if(!draft)return;
-        const evidence=prompt("Cite the supporting public Syscoin or GitHub page.",q.citation);
+        const evidence=prompt("Cite a public GitHub repository page or Syscoin documentation without query parameters.",q.citation);
         if(evidence)send({...base,action:"draft_answer",draft,evidence,...(correcting?{correcting:true}:{})});
       };
       if(q.status==="answered")block.append(button("Draft a correction",()=>saveDraft(true)));
@@ -284,6 +326,12 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
         }));
       }
       list.append(block);
+    }
+    readOnlyMark=mark;
+    if(focused&&visible()&&section.open){
+      const matches=[...list.querySelectorAll("details[data-channel-receipt]")].filter(row=>row.dataset.channelReceipt===focused.key);
+      const same=matches.length===1&&matches[0].querySelector(":scope > summary");
+      showReceiptFocus(same||section.querySelector(":scope > summary"),!!same,focused.bounds);
     }
   }
   function draw(data,refreshed=false){

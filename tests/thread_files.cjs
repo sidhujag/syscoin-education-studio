@@ -29,7 +29,20 @@ class Element{
     this.children=[];this.append(...nodes);
   }
   replaceWith(n){this.parent.insertBefore(n,this);this.remove();}
-  contains(n){return n===this||!!n.parent&&this.contains(n.parent);}
+  contains(n){return n===this||!!n?.parent&&this.contains(n.parent);}
+  matches(sel){
+    return sel.split(",").some(s=>{
+      const [last,...ancestors]=s.trim().split(/\s+/).reverse();
+      const match=(el,part)=>part[0]==="."?el.className.split(" ").includes(part.slice(1)):el.tag===part;
+      if(!match(this,last))return false;
+      let p=this.parent;
+      for(const ancestor of ancestors){
+        while(p&&!match(p,ancestor))p=p.parent;
+        if(!p)return false;p=p.parent;
+      }
+      return true;
+    });
+  }
   querySelectorAll(sel){
     return this.children.filter(n=>n instanceof Element).flatMap(n=>{
       const matches=sel.split(",").some(s=>s[0]==="."?n.className.split(" ").includes(s.slice(1)):n.tag===s);
@@ -37,7 +50,7 @@ class Element{
     });
   }
   querySelector(sel){return this.querySelectorAll(sel)[0];}
-  focus(){this.focused=true;}
+  focus(){this.focused=true;document.activeElement=this;}
   async play(){this.playing=true;}
   pause(){this.playing=false;}
   load(){this.unloaded=true;}
@@ -50,7 +63,9 @@ async function fixture(t){
   const {threadFiles}=await import("../portal/thread-files.js");
   const nodes={},blobs=new Map(),saved=[],jumps=[],calls=[],observers=[];
   const get=id=>nodes[id]??=Object.assign(new Element("div"),{id,attached:true});
-  global.document={getElementById:get,createElement:tag=>{
+  // jsdom-free fixture: a live document defaults to its body, not undefined.
+  const body=new Element("body");
+  global.document={body,activeElement:body,getElementById:get,createElement:tag=>{
     const el=new Element(tag);
     el.click=()=>{if(el.download)saved.push([el.download,blobs.get(el.href)]);else return el.onclick?.();};
     return el;

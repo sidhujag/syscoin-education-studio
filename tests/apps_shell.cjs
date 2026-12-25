@@ -1101,3 +1101,88 @@ for(const [width,loss] of [[320,"first save"],[390,"none"],[1320,"catalog"]]){
     assert.deepEqual(writes,[]);
   });
 }
+
+for(const width of [320,1180])test("Agent-authored private DM form uses the ordinary chat response and exact retry at "+width,async t=>{
+  const {p,dm,card,history,requests,writes,state}=await mount(t,{width});
+  Object.assign(card,{app:"",mode:"interactive",revision:"immutable-card",stamp:"signed-private-card",
+    name:"Choose build",summary:"Which build should I review?",author:"Sam",receiver:"eng",
+    data:{columns:["Build","State"],rows:[["A","Ready"],["B","Waiting"]]},
+    choices:undefined,counts:undefined,choice:undefined,can_respond:true,audience:"Private · Owner and Sam",
+    actions:[{id:"choose",label:"Choose build",inputSchema:{type:"object",properties:{
+      build:{type:"string",title:"Build",enum:["A","B"]}},required:["build"],additionalProperties:false}}]});
+  history.at(-1).body="Shared an interactive message.";
+  const delivered=new Map();let lost=true;
+  state.hook=body=>{
+    if(body.action!=="respond")return;
+    if(!delivered.has(body.request_id))delivered.set(body.request_id,structuredClone(body));
+    if(lost){lost=false;return {error:"lost-receipt"};}
+    return {event:card.event,submitted:true};
+  };
+  await dm();
+  const row=p.locator('#messages [data-message="39"]');
+  await row.getByRole("table").waitFor();assert.match(await row.innerText(),/Private · Owner and Sam/);
+  const choose=row.getByRole("button",{name:"Choose build",exact:true});
+  await choose.press("Enter");const field=row.getByLabel("Build",{exact:true});
+  assert.ok(await field.evaluate(el=>el===document.activeElement));await field.selectOption({label:"B"});
+  assert.equal(requests.filter(r=>r.action==="respond").length,0);
+  await row.getByRole("button",{name:"Send privately",exact:true}).press("Enter");
+  const retry=row.getByRole("button",{name:"Retry same response",exact:true});await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");
+  const status=row.getByText("Sent privately.",{exact:true});await status.waitFor();
+  assert.ok(await status.evaluate(el=>el===document.activeElement));
+  const sent=requests.filter(r=>r.action==="respond");assert.equal(sent.length,2);assert.deepEqual(sent[0],sent[1]);
+  assert.deepEqual(sent[0].values,{build:"B"});assert.equal(sent[0].event,39);assert.equal(sent[0].stamp,"signed-private-card");
+  assert.equal(delivered.size,1);assert.equal(await row.getByLabel("Build",{exact:true}).count(),0);
+  await choose.press("Enter");const cancel=row.getByRole("button",{name:"Cancel",exact:true});
+  await cancel.press("Enter");assert.ok(await choose.evaluate(el=>el===document.activeElement));
+  await choose.press("Enter");await field.selectOption({label:"A"});
+  const started=Promise.withResolvers(),response=Promise.withResolvers();
+  state.hook=body=>{if(body.action!=="respond")return;started.resolve();return response.promise;};
+  await row.getByRole("button",{name:"Send another privately",exact:true}).press("Enter");await started.promise;
+  const draft=p.locator("#draft");await draft.focus();await draft.fill("Keep this separate chat draft.");
+  response.resolve({event:card.event,submitted:true});await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));assert.equal(await draft.inputValue(),"Keep this separate chat draft.");
+  assert.equal(requests.filter(r=>r.action==="respond").length,3);
+  assert.equal(requests.filter(r=>["call","describe","share","vote"].includes(r.action)).length,0);
+  // A pending receipt still owns focus but does not own the reader's scroll.
+  // Keep the same response and keyboard retry accessible without jumping back.
+  await choose.press("Enter");await field.selectOption({label:"A"});
+  const waiting=Promise.withResolvers(),receipt=Promise.withResolvers();
+  state.hook=body=>{if(body.action!=="respond")return;waiting.resolve();return receipt.promise;};
+  await row.getByRole("button",{name:"Send another privately",exact:true}).press("Enter");await waiting.promise;
+  const pending=row.getByText("Sending privately…",{exact:true});
+  await pending.waitFor();assert.ok(await pending.evaluate(el=>el===document.activeElement));
+  const messages=p.locator("#messages");
+  await messages.hover();
+  const bottom=await messages.evaluate(el=>el.scrollTop);
+  await p.mouse.wheel(0,-500);
+  await p.waitForFunction(bottom=>document.querySelector("#messages").scrollTop<bottom-300,bottom);
+  await p.waitForTimeout(150);
+  const readPosition=await messages.evaluate(el=>el.scrollTop);
+  assert.ok(await pending.evaluate(el=>el.getBoundingClientRect().top>=document.querySelector("#messages").getBoundingClientRect().bottom));
+  receipt.resolve({error:"lost-receipt"});await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  assert.equal(await messages.evaluate(el=>el.scrollTop),readPosition);
+  state.hook=body=>body.action==="respond"?{event:card.event,submitted:true}:undefined;
+  await retry.press("Enter");await status.waitFor();
+  const attempts=requests.filter(r=>r.action==="respond");
+  assert.equal(attempts.length,5);assert.deepEqual(attempts[3],attempts[4]);
+  // A sliver of pending status is not sufficient permission to jump either.
+  await choose.press("Enter");await field.selectOption({label:"B"});
+  const clipping=Promise.withResolvers(),confirmation=Promise.withResolvers();
+  state.hook=body=>{if(body.action!=="respond")return;clipping.resolve();return confirmation.promise;};
+  await row.getByRole("button",{name:"Send another privately",exact:true}).press("Enter");await clipping.promise;
+  await pending.waitFor();
+  const clippedPosition=await pending.evaluate(el=>{
+    const box=document.querySelector("#messages");
+    box.scrollTop+=el.getBoundingClientRect().top-box.getBoundingClientRect().bottom+5;
+    const r=el.getBoundingClientRect(),edge=box.getBoundingClientRect().bottom;
+    if(r.top>=edge||r.bottom<=edge||document.activeElement!==el)throw Error("Expected clipped focused status");
+    return box.scrollTop;
+  });
+  confirmation.resolve({event:card.event,submitted:true});await status.waitFor();
+  assert.ok(await status.evaluate(el=>el===document.activeElement));
+  assert.equal(await messages.evaluate(el=>el.scrollTop),clippedPosition);
+  assert.equal(requests.filter(r=>r.action==="respond").length,6);
+  assert.deepEqual(writes,[]);
+});

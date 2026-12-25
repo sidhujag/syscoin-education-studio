@@ -187,7 +187,7 @@ class EmptyArchives(TestCase):
             current=org_groups.groups(db,self.f.now)[group]
             self.assertEqual((current["last"],current["count"],current["archived"]),(event,1,True))
 
-    def test_survey_cleanup_after_empty_archive_does_not_claim_its_reminder(self):
+    def test_empty_archive_cleanup_never_claims_an_unrelated_poll_or_reminder(self):
         from studio import org_agenda
         self.f.update("UPDATE org_control SET started_at=?", self.f.now)
         self.empty()
@@ -197,16 +197,15 @@ class EmptyArchives(TestCase):
             org_agenda.apply(db,store.member(db,actor),self.f.now,
                 dict(action="new",id=0,title=title,minutes=90,repeat_minutes=0))
         self.f.now+=13
-        self.rooms.room(title="Check",body=title)
+        active=self.rooms.room(title="Check",body=title)
         self.f.stop()
         preview=self.info()
-        self.assertTrue(preview["items"])
-        self.assertEqual(preview["reminders"],[])
+        self.assertFalse({"items","reminders","digest"}&preview.keys())
         self.submit(archives=preview["empty_archives"]["digest"],all=True)
         self.f.restart()
         second=self.info()
-        self.assertEqual(second["reminders"],[])
-        self.assertEqual(preview["digest"],second["digest"])
-        self.submit(digest=second["digest"],selected=[r["key"] for r in second["items"]])
+        self.assertFalse({"items","reminders","digest"}&second.keys())
+        with self.assertRaises(ValueError):
+            self.submit(digest="reviewed",selected=["group:"+str(active)])
         with self.db() as db:
             self.assertEqual(db.execute("SELECT title FROM org_agenda").fetchone()[0],title)

@@ -176,3 +176,16 @@ Regression inventory for this retirement (all fixtures are offline):
 | `test_org_guide_audience` | Retain eight cases of current guide/study audience, reader denial, historical unassigned reviewer choice and withdrawal, recommendation/controls and scoped negative. |
 | `test_org_guide_methods` | Retain all 11 cases of voluntary trial documents, current approvals, independent sources, revision/withdrawal, reputation and current lineage; no hosted offers required. |
 | `test_org_learning` | Unchanged current direct lifecycle suite, including all members' proposals, competing proposals, exact outcome arithmetic, evidence/permission checks, shared/private lessons, simulation and independent reviews. |
+
+The separate owner conversation organizer no longer interprets message text as
+an old central inbox-setup poll. The retired `org_inboxes.survey` keyword
+classifier and matching reminder/reflection/focus/wake mutation branch of
+`org_chat_cleanup.move` were its last production consumers; the API no longer
+offers poll candidates or accepts their old selection payload. The owner UI
+continues to show generic quiet channels, exact empty archives, and existing
+Trash batches. Restore still uses the original archived records and never
+queues work. No existing message, archive, reminder, or historical record is
+purged or migrated. Current shared DMs/groups, signed event replay, generic
+archive selection and restore remain covered. The old keyword and staged
+poll-deletion tests now check non-selection, no cue change, exact historical
+restore, and the actual authenticated owner route and browser controls.

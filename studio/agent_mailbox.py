@@ -411,13 +411,17 @@ class Tools:
                     db.execute("UPDATE personal_mail_replies SET state='held',body=NULL WHERE observation=? AND state IN ('draft','ready')",
                                (old["id"],))
 
-    def read(self,*,purpose,since=None):
-        """Untrusted screened plaintext excerpts only; no attachments/codes."""
-        p,key,epoch=self._start(purpose)
+    def _screened_read(self,p,key,epoch,since):
         items=self._read(p,key,epoch,since)
         with self.agent.store(write=True) as db:
             self._guard(db,p,key,epoch)
             self._suppress(db,p,items)
+        return items
+
+    def read(self,*,purpose,since=None):
+        """Untrusted screened plaintext excerpts only; no attachments/codes."""
+        p,key,epoch=self._start(purpose)
+        items=self._screened_read(p,key,epoch,since)
         # Do not pass native routing proofs, links or untrusted private code to models.
         return {"source":"untrusted_mail","items":[{k:item[k] for k in ("id","at","redacted","sender","title","text")}
                                                 for item in items]}
@@ -515,7 +519,11 @@ class Tools:
             with self.agent.store() as db:
                 self._guard(db,p,key,epoch)
                 cursor=db.execute("SELECT cursor FROM personal_mail_poll WHERE mailbox=?",(mailbox,)).fetchone()[0]
-            items=self.read(purpose=purpose,since=cursor)["items"]
+            # Verify and read the same original inbox and permission;
+            # reselecting by purpose could open a replacement mailbox using
+            # this retired send's cursor after the earlier local check.
+            _verify(p,key,check=lambda:self._check(p,key,epoch))
+            items=self._screened_read(p,key,epoch,cursor)
             latest=max([cursor,*[item["at"] for item in items]])
             with self.agent.store(write=True) as db:
                 self._guard(db,p,key,epoch)

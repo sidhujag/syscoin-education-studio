@@ -718,6 +718,47 @@ class Mailbox(TestCase):
         self.configure(self_owned=True,key_id=None,recipients=[],daily=0,replace=True)
         self.assertEqual(self.agent.mailbox.read(purpose=PURPOSE)["items"],[])
 
+    def test_original_send_cannot_read_replacement_mailbox_after_cursor(self):
+        from contextlib import contextmanager
+        from studio.agent import Agent
+        self.configure()
+        original=Agent.store
+        replacement="second@agentmail.to"
+        changed=[]
+
+        @contextmanager
+        def opened(agent,write=False):
+            statements=[]
+            with original(agent,write=write) as db:
+                db.set_trace_callback(statements.append)
+                try:
+                    yield db
+                finally:
+                    db.set_trace_callback(None)
+            # The actual old inbox's cursor was read after checking its
+            # allowance. Replace it after that transaction, before any
+            # subsequent transport, with a genuine verified distinct inbox.
+            if not changed and any("SELECT cursor FROM personal_mail_poll" in q for q in statements):
+                changed.append(True)
+                self.meta.update(inbox_id=replacement,api_key_id="key-2")
+                self.address=replacement
+                self.listed=[dict(inbox_id=replacement,email=replacement,status="active")]
+                self.configure(inbox=replacement,key_id="key-2",address=replacement,replace=True)
+                self.requests.clear()
+
+        with patch.object(Agent,"store",opened):
+            with self.assertRaises(ValueError):
+                self.send()
+        self.assertEqual(changed,[True])
+        self.assertEqual(self.requests,[])
+        self.assertFalse(self.sent)
+        self.assertIsNone(self.agent.mailbox.receipt("first"))
+        # The replacement is fully usable by a fresh deliberate current
+        # operation; the old operation never reads or reserves against it.
+        self.assertEqual(self.send("fresh")["state"],"accepted")
+        self.assertEqual(len(self.sent),1)
+        self.assertTrue(any("second%40agentmail.to/messages" in p for p in self.requests))
+
     def test_send_preflight_stop_during_tls_is_definitively_unsent(self):
         self.configure()
         # Initial two key checks + four suppression reads precede the
@@ -1653,3 +1694,4 @@ class PostgresSent(TestCase):
     test_recovery_stop_during_exact_receipt_tls_without_resend=Mailbox.test_recovery_stop_during_exact_receipt_tls_without_resend
     test_self_owned_verify_rotation_during_tls_cannot_reanimate_old_generation=Mailbox.test_self_owned_verify_rotation_during_tls_cannot_reanimate_old_generation
     test_send_preflight_stop_during_tls_is_definitively_unsent=Mailbox.test_send_preflight_stop_during_tls_is_definitively_unsent
+    test_original_send_cannot_read_replacement_mailbox_after_cursor=Mailbox.test_original_send_cannot_read_replacement_mailbox_after_cursor

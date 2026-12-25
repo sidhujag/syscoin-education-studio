@@ -10734,6 +10734,38 @@ async function chatDesk(t,width){
   return {...fixture,queries,start,channel,aster,rail};
 }
 
+for(const width of [320,1180])test("Chats rail · a new search starts a fresh loading timer at "+width,async t=>{
+  const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+  const original=handlers.conversations,oldStarted=Promise.withResolvers(),oldRead=Promise.withResolvers();
+  const newStarted=Promise.withResolvers(),newRead=Promise.withResolvers();
+  t.after(()=>{oldRead.resolve();newRead.resolve();});
+  handlers.conversations=async(...args)=>{
+    const result=original(...args),term=args[3].get("search");
+    if(term==="old"){oldStarted.resolve();await oldRead.promise;return {...result,channels:[{id:99,title:"Stale channel"}]};}
+    if(term==="Café & QA"){newStarted.resolve();await newRead.promise;}
+    return result;
+  };
+  await start();await pauseAfterSetup(p);
+  const status=p.locator("#rail-channels .rail-empty");
+  await p.fill("#rail-search","old");assert.equal(await status.textContent(),"Loading…");
+  await p.clock.fastForward(151);await oldStarted.promise;
+  await p.clock.fastForward(1850);assert.equal(await status.textContent(),"Still loading channels…");
+  const old=await status.elementHandle();
+  await p.fill("#rail-search","Café & QA");
+  assert.equal(await status.textContent(),"Loading…");
+  assert.equal(await old.evaluate(el=>el.isConnected),false);
+  await p.clock.fastForward(151);await newStarted.promise;
+  oldRead.resolve();
+  await p.clock.fastForward(1800);
+  assert.equal(await status.textContent(),"Loading…");
+  assert.equal(await p.locator('#rail-channels [data-thread="group:99"]').count(),0);
+  await p.clock.fastForward(50);assert.equal(await status.textContent(),"Still loading channels…");
+  newRead.resolve();await p.waitForSelector('#rail-channels [data-thread="group:25"]');
+  assert.equal(await status.count(),0);
+  assert.ok(await p.isVisible("#rail-search:focus"));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Chats rail · failed paging retries the requested page and clears stale intent at "+width,async t=>{
   const {p,start,handlers,queries,channel,aster,rail,reads,posts}=await chatDesk(t,width);
   const original=handlers.conversations,cursor="c".repeat(34),cursor2="d".repeat(34);

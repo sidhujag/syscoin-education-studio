@@ -249,6 +249,10 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   }
   function resetSearch(){
     cancelRead();
+    // A new search needs its own loading status and delay, not the
+    // placeholder (and elapsed timer) belonging to a canceled read.
+    const previous=$("rail-channels").firstElementChild;
+    if(rowKeys.get(previous)==="loading")previous.remove();
     stack=[];page=null;limit=40;signature="";loaded=0;expanded=false;failed=null;
     for(const button of sections)expand(button,true);
     scroller.scrollTop=0;

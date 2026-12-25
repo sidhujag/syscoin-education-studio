@@ -1236,3 +1236,48 @@ test("A slow guest preview clears on dismissal without losing the draft",async t
   assert.equal(await p.locator(".ph-frame .still-loading,.ph-frame img").count(),0);
   assert.equal(await urls(p),0);assert.equal(await draft.inputValue(),"An unsent idea");
 });
+
+for(const width of [320,1180])test("Participant workspace · filtered directory Older read retains keyboard context at "+width,async t=>{
+ const p=await passiveDirectory(t,width);
+ await p.evaluate(async()=>{fixture.pages={
+  first:{tasks:[{key:"peer:3",title:"Current public note",workers:["ana"],state:"open"}],before:"10"},
+  "10":{tasks:[{key:"peer:8",title:"Earlier public note",workers:["ana"],state:"open"}],before:""}
+ };await home.refresh();});
+ const search=p.getByRole("searchbox");await search.fill("public note");
+ const list=p.locator(".ph-list"),older=list.getByRole("button",{name:"Older tasks",exact:true});await older.focus();
+ const before=await older.evaluate(el=>{const r=el.getBoundingClientRect(),pane=el.closest(".ph-list"),b=pane.getBoundingClientRect();return {focus:el===document.activeElement,visible:r.top>=Math.max(0,b.top+pane.clientTop)&&r.bottom<=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight)};});
+ assert.ok(before.focus&&before.visible,JSON.stringify(before));
+ await p.evaluate(()=>fixture.calls.length=0);await older.press("Enter");await list.getByText("Earlier public note",{exact:true}).waitFor();
+ const after=await search.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,tag:document.activeElement.tagName,visible:r.top>=0&&r.bottom<=innerHeight};});
+ assert.ok(after.focus&&after.visible,JSON.stringify({before,after}));assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-list").length),1);await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])for(const mode of ["visible","offscreen"])test("Participant workspace · filtered directory retained pager preserves "+mode+" reader intent at "+width,async t=>{
+ const p=await passiveDirectory(t,width);await p.setViewportSize({width,height:460});
+ await p.evaluate(async()=>{fixture.pages={first:{tasks:Array.from({length:30},(_,i)=>({key:"peer:"+(i+10),title:"Public note "+i,state:"open",workers:["ana"]})),before:"10"}};await home.refresh();});
+ const search=p.getByRole("searchbox");await search.fill("public note");
+ const list=p.locator(".ph-list"),older=list.getByRole("button",{name:"Older tasks",exact:true});
+ await older.focus();
+ if(mode==="offscreen")await list.evaluate(el=>el.scrollTop=0);
+ const geometry=el=>{const r=el.getBoundingClientRect(),pane=el.closest(".ph-list"),b=pane.getBoundingClientRect();return {focus:el===document.activeElement,y:pane.scrollTop,top:r.top,bottom:r.bottom,paneTop:b.top+pane.clientTop,paneBottom:b.top+pane.clientTop+pane.clientHeight};};
+ const before=await older.evaluate(geometry);
+ assert.ok(before.focus&&(mode==="offscreen"?before.top>=before.paneBottom:before.top>=before.paneTop&&before.bottom<=before.paneBottom),JSON.stringify(before));
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.pages.first.tasks[29].title="Public note updated";await home.refresh();});
+ const after=await older.evaluate(geometry);
+ assert.ok(after.focus&&(mode==="offscreen"?after.y===before.y&&after.top>=after.paneBottom:after.top>=after.paneTop&&after.bottom<=after.paneBottom),JSON.stringify({before,after}));
+ assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-list").length),1);await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])test("Participant workspace · delayed filtered directory Older read respects newer search focus at "+width,async t=>{
+ const p=await passiveDirectory(t,width);
+ await p.evaluate(async()=>{fixture.pages={
+  first:{tasks:[{key:"peer:3",title:"Current public note",workers:["ana"],state:"open"}],before:"10"},
+  "10":{tasks:[{key:"peer:8",title:"Earlier public note",workers:["ana"],state:"open"}],before:""}
+ };await home.refresh();});
+ const search=p.getByRole("searchbox");await search.fill("public note");const older=p.locator(".ph-list").getByRole("button",{name:"Older tasks",exact:true});
+ await p.evaluate(()=>{fixture.calls.length=0;fixture.holdDirectory=true;});await older.focus();await older.press("Enter");await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ await search.focus();await search.evaluate(el=>el.setSelectionRange(1,4,"backward"));assert.ok(await search.evaluate(el=>el===document.activeElement));
+ await p.evaluate(()=>fixture.releaseDirectory());await p.locator(".ph-list").getByText("Earlier public note",{exact:true}).waitFor();
+ assert.deepEqual(await search.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el===document.activeElement]),["public note",1,4,"backward",true]);
+ assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-list").length),1);await noParticipantWrites(p);
+});

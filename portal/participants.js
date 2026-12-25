@@ -94,7 +94,8 @@ function restoreRowFocus(control,reveal,pane){
 function replaceDirectory(list,rows,fallback){
   const scroll=list.scrollTop,bounds=list.getBoundingClientRect(),anchors=new Map();
   const active=document.activeElement,focus=list.contains(active)&&active.dataset.anchor;
-  const reveal=focus&&fullyVisible(active,list);
+  const pageFocus=list.contains(active)&&active.dataset.pageKey;
+  const reveal=(focus||pageFocus)&&fullyVisible(active,list);
   if(scroll&&bounds.height){
     for(const row of list.children){
       const box=row.getBoundingClientRect();
@@ -109,8 +110,9 @@ function replaceDirectory(list,rows,fallback){
     if(anchors.has(key))moves.push(row.getBoundingClientRect().top-anchors.get(key));
   }
   if(moves.length)list.scrollTop+=moves.sort((a,b)=>a-b)[Math.floor(moves.length/2)];
-  if(focus){
-    const row=rows.find(row=>row.dataset.anchor===focus);
+  if((focus||pageFocus)&&[active,document.body].includes(document.activeElement)){
+    const row=pageFocus?[...list.querySelectorAll("[data-page-key]")].find(control=>control.dataset.pageKey===pageFocus):
+      rows.find(row=>row.dataset.anchor===focus);
     restoreRowFocus(row||fallback,reveal,row?list:null);
   }
 }
@@ -325,14 +327,21 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       node("small","",names.join(", ")||(item.workers.length?"":"Unassigned")));
     return b;
   }
-  function taskPager(){
+  function taskPager(directory=false){
     const row=node("div","ph-pages");
     const turn=path=>{wanted=path;return refresh();};
-    if(pages.length){
-      row.append(button("ph-inline","Newer tasks",()=>turn(pages.slice(0,-1))));
-      if(pages.length>1)row.append(button("ph-inline","Latest",()=>turn([])));
+    function page(label,path){
+      const control=button("ph-inline",label,()=>turn(path()));
+      // Only the filtered directory needs a descendant focus anchor. A
+      // changed cursor is a different target, even when its label matches.
+      if(directory)control.dataset.pageKey=JSON.stringify([label,path()]);
+      return control;
     }
-    if(overview.before)row.append(button("ph-inline","Older tasks",()=>turn([...pages,overview.before])));
+    if(pages.length){
+      row.append(page("Newer tasks",()=>pages.slice(0,-1)));
+      if(pages.length>1)row.append(page("Latest",()=>[]));
+    }
+    if(overview.before)row.append(page("Older tasks",()=>[...pages,overview.before]));
     return row;
   }
   function myProfile(){
@@ -385,7 +394,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     section("Members",members.map(memberButton));
     if(q)section("Tasks",tasks.map(taskButton));
     if(!rows.length)rows.push(node("p","ph-empty",q?"No matches":"No channels or members to show."));
-    if(q&&(pages.length||overview.before))rows.push(taskPager());
+    if(q&&(pages.length||overview.before))rows.push(taskPager(true));
     replaceDirectory(list,rows,input);
   }
   input.oninput=()=>{list.scrollTop=0;directory();};

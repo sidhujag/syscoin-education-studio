@@ -109,6 +109,25 @@ def progress_scale(test, agent, goal):
             test.assertEqual(dense["counts"],{"completed":1,"ready":500})
             test.assertLess(ticks,small+1500)
             test.assertFalse(any(key in str(dense) for key in (goal,ids[0],"Quartz")))
+            # Fill the current placement with ordinary completed goals. The
+            # actual terminal iteration still needs its exact receipt, while
+            # a second loop-marked result without that receipt must not count.
+            db.execute("UPDATE goals SET state='completed',phase='done',step=1 WHERE id LIKE 'progress-archive-%'")
+            db.executemany("INSERT INTO agent_goal_scope VALUES(?,?)",((key,scope) for key in ids[1100:]))
+            broken=ids[-1]
+            db.execute("""INSERT INTO agent_goal_loops(goal,config,route,effort)
+                SELECT ?,config,route,effort FROM agent_goal_loops WHERE goal=?""",(broken,goal))
+            sql=[]
+            db.set_trace_callback(sql.append)
+            try:
+                with patch.object(agent_recall,"iteration_receipt",wraps=agent_recall.iteration_receipt) as receipts:
+                    completed,work=instruction_count(db,read)
+            finally:
+                db.set_trace_callback(None)
+            test.assertEqual(completed["counts"],{"completed":11400})
+            test.assertCountEqual([c.args[1] for c in receipts.call_args_list],[goal,broken])
+            test.assertLess(len(sql),200)  # No per-ordinary-goal schema or loop query.
+            test.assertFalse(any(key in completed["latest"] for key in ("id","iterative")))
         finally:
             db.execute("ROLLBACK TO progress_scale")
             db.execute("RELEASE progress_scale")

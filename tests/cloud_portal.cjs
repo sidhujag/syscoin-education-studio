@@ -2007,6 +2007,30 @@ for(const width of [320,1180])for(const [mode,position] of [["removed","offscree
   assert.deepEqual(after.reveals,[]);assert.equal(requests.length,count+1);assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Review keyboard · failed read reveals fully visible pager's whole heading at "+width,async t=>{
+  const {p,open,data,job,handlers,requests,posts}=await engineering(t,{width});
+  await p.setViewportSize({width,height:420});
+  const title="Historical tested engineering work. Review the exact patch, build checks and independent test evidence before deciding.";
+  data.jobs=Array.from({length:12},(_,i)=>({...job,id:100-i,case_id:100-i,title}));data.before=89;
+  await open("/#engineering");await pauseAfterSetup(p);
+  const pager=p.locator("#older-jobs");await pager.focus();
+  const before=await pager.evaluate(el=>{
+    el.scrollIntoView({block:"center",behavior:"instant"});const r=el.getBoundingClientRect();
+    return {top:r.top,bottom:r.bottom,heading:document.querySelector("#engineering-board h2").getBoundingClientRect().bottom,
+      height:innerHeight,focused:el===document.activeElement};
+  });
+  assert.ok(before.focused&&before.top>=0&&before.bottom<=before.height&&before.heading<0,JSON.stringify(before));
+  const count=requests.length,read=handlers.engineering;
+  handlers.engineering=(...args)=>{read(...args);return {status:503,error:"Synthetic read failure"};};
+  await p.clock.fastForward(5100);await p.waitForSelector("#older-jobs:disabled");
+  await p.clock.fastForward(32); // allow the reconnect banner and next rendering frame to settle
+  const after=await p.locator("#engineering-board h2").evaluate(el=>{
+    const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,height:innerHeight};
+  });
+  assert.ok(after.focus&&after.top>=0&&after.bottom<=after.height,JSON.stringify({before,after}));
+  assert.equal(requests.length,count+1);assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+});
+
 async function resourcesPage(t,options={}){
   const scope=await portal(t,options);
   const {handlers,p,open,reads}=scope;

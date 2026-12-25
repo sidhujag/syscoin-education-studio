@@ -18,11 +18,23 @@ export function engineeringPanel({api,access,notice}){
     target.scrollIntoView({block:"nearest",behavior:"instant"});
     // Nearest scrolling can round a viewport edge to a whole CSS pixel.
     // Correct only the subpixel residue on the focus we meant to reveal.
-    const r=target.getBoundingClientRect();
-    if(document.activeElement===target&&r.height<=innerHeight){
-      const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
-      if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
-    }
+    const correct=()=>{
+      const r=target.getBoundingClientRect();
+      if(document.activeElement===target&&r.height>0&&r.height<=innerHeight){
+        const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+        if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+      }
+    };
+    correct();
+    // A reconnect notice can reflow above the intentionally revealed heading
+    // before the next paint. Recheck only its edge residue, not a newer scroll.
+    const y=scrollY,top=target.getBoundingClientRect().top+y,guard=new AbortController();
+    for(const type of ["pointerdown","keydown","wheel","focusin"])
+      document.addEventListener(type,()=>guard.abort(),{capture:true,once:true,signal:guard.signal});
+    requestAnimationFrame(()=>{
+      const current=!guard.signal.aborted;guard.abort();
+      if(current&&(scrollY===y||Math.abs(target.getBoundingClientRect().top+scrollY-top)>1))correct();
+    });
   }
   function inView(el){
     const r=el.getBoundingClientRect();

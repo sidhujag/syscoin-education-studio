@@ -578,11 +578,14 @@ class Mailbox(TestCase):
         self.candidate=dict(inbox_id=INBOX,message_id="sent-lost",labels=[],to=[CONTACT],subject="Build",
                             text="The build passed.",timestamp=self.f.now,**{"from":INBOX})
         fields=dict(purpose=PURPOSE,to=CONTACT,subject="Build",text="The build passed.",candidate="sent-lost",confirmed=True)
-        for labels in ("not-sent", "sent", {"sent":True}, ["sent",123], ["not-sent"]):
+        for labels in ("not-sent", "sent", {"sent":True}, ["sent",123], ["not-sent"],
+                       ["sent","received"], ["draft","sent"]):
             self.candidate["labels"]=labels
             with self.subTest(labels=labels), self.assertRaises(ValueError):
                 self.agent.mailbox.recover("first",**fields)
             self.assertEqual(self.agent.mailbox.receipt("first"),dict(state="unknown",remote=None))
+            with self.agent.store() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM personal_mail_observations").fetchone())
             with self.assertRaises(ValueError):
                 self.send("later")
             self.assertEqual(len(self.sent),1)

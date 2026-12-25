@@ -674,7 +674,8 @@ class Tools:
         labels=data.get("labels")
         _require(data.get("inbox_id")==p["inbox"] and data.get("message_id")==candidate
                  and isinstance(labels,list) and all(isinstance(label,str) for label in labels)
-                 and "sent" in labels and not data.get("cc") and not data.get("bcc")
+                 and "sent" in labels and not {"received","draft"}.intersection(labels)
+                 and not data.get("cc") and not data.get("bcc")
                  and store.digest([p["inbox"],org_outbound._mailbox(data.get("from"))])==original["mailbox"]
                  and org_outbound._one(data.get("to"),to)
                  and (org_outbound._hash(p["inbox"],org_mail._id(data.get("thread_id")))==reply_plan[1]

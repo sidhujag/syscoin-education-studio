@@ -59,7 +59,7 @@ def _pending(row,hold):
 
 
 def _queue(db,key,now):
-    """Pick the same actionable item for the worker, Learning and @access.
+    """Pick the same actionable item for the worker and Learning.
 
     A temporarily stale CI review can become current after another proposal.
     Keep its place behind a newer open review or job. Held submissions still

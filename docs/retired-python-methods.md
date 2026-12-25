@@ -1419,6 +1419,12 @@ This is a static comparison of the previous release `3c70d62240c9dbdefe84fa4aa7e
 
 ### `test_org_access.py`
 
+The old private hosted-model permission menu is retired. Current owner revision, scope, budget and retained pause evidence are tested in `test_org_access.py` and signed inventory/revocation in `test_peer_services.py` and `test_service_inventory_snapshot.py`.
+
+- `MemberAccess.test_private_access_tracks_visible_changes_and_expiry_only`
+- `MemberAccess.test_discover_scope_limits_and_unavailable_integration_without_secrets`
+- `MemberAccess.test_private_coordinator_only_no_shared_or_simulated_authority` (context guard retained)
+
 - `MemberAccess.test_autonomous_allocation_uses_existing_handoff_and_preserves_exact_scope`
 - `MemberAccess.test_cold_http_owner_then_no_message_worker_and_reopened_owner_receipt`
 - `MemberAccess.test_departed_grantee_does_not_get_an_invented_pause_receipt`

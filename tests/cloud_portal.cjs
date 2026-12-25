@@ -16442,7 +16442,9 @@ test("Chat resize · docked Knowledge's same reader remains in the top dialog",a
  const {p,posts,reads,row}=await libraryDesk(t,1180);await p.fill("#draft","Keep this exact draft in the conversation.");
  await p.click("#top-knowledge");await row.waitFor();const grip=p.locator(".side-size");await grip.waitFor();await grip.focus();await p.keyboard.press("ArrowRight");assert.ok(await grip.evaluate(el=>el===document.activeElement));
  const count=reads.length;await p.setViewportSize({width:320,height:760});await grip.waitFor({state:"hidden"});
- assert.ok(await p.locator("#knowledge").evaluate(el=>el.open&&el.contains(document.activeElement)&&document.activeElement.getClientRects().length>0));
+ // The CSS breakpoint precedes the media-query callback that undocks the reader.
+ await p.waitForFunction(()=>{const el=document.getElementById("knowledge");return el.open&&el.matches(":modal")&&el.contains(document.activeElement)&&document.activeElement.getClientRects().length>0;});
+ assert.ok(await p.locator("#knowledge").evaluate(el=>el.open&&el.matches(":modal")&&el.contains(document.activeElement)&&document.activeElement.getClientRects().length>0));
  await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this exact draft in the conversation.");assert.equal(reads.length,count);assert.deepEqual(posts,[]);
 });
 

@@ -16,6 +16,12 @@ def rooms(db):
     return {r[0] for r in db.execute("SELECT id FROM org_closed_chats")} if installed(db) else set()
 
 
+def exclude_closed(db, key):
+    """Fence an exact selected room without loading every deleted room ID."""
+    return (f" AND NOT EXISTS (SELECT 1 FROM org_closed_chats z WHERE z.id={key})"
+            if installed(db) else "")
+
+
 def _deleted(db):
     batches=[dict(r) for r in db.execute("""SELECT t.id,t.at,t.rooms,t.posts,coalesce(e.id,json_extract(t.originals,'$.archives[0]')) AS first_message,
             e.member_id AS sender,e.peer_id AS recipient FROM org_chat_trash t

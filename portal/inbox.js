@@ -9,7 +9,7 @@ function decisionLabel(title){
 // notification watermark live on this device. Never put chat text in OS alerts.
 export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,version,unread}){
   const dialog=$("chat-inbox"),alerts=new Map(),reads=new Map(),sent=new Map();
-  const opt="studio.chat.alerts",mark="studio.chat.last",list=$("inbox-items");
+  const opt="studio.chat.alerts",mark="studio.chat.last",list=$("inbox-items"),readingMarks=new WeakMap();
   let current=[],ready=false,hiddenTimer,serial=0,rendered="",cleanupSeq=0;
   let unavailable=false,watching=null,releaseLock,offpage=0;
   function supported(){return !unavailable&&typeof Notification==="function"&&typeof Notification.requestPermission==="function";}
@@ -125,10 +125,55 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       if(delta&&Math.abs(delta)<=1)box.scrollTop+=delta;
     }
   }
+  function readingClip(){
+    const a=scrollBounds(list),b=scrollBounds(dialog),l=list.getBoundingClientRect(),d=dialog.getBoundingClientRect();
+    return {top:Math.max(a.top,b.top),bottom:Math.min(a.bottom,b.bottom),
+      left:Math.max(0,l.left+list.clientLeft,d.left+dialog.clientLeft),
+      right:Math.min(innerWidth,l.left+list.clientLeft+list.clientWidth,d.left+dialog.clientLeft+dialog.clientWidth)};
+  }
+  // An offscreen keyboard selection is not the record the reader is
+  // looking at. Retain a unique, actually visible, unchanged head only.
+  function readingMarkers(prior){
+    const clip=readingClip(),r=prior?.getBoundingClientRect();
+    // Preserve the existing deliberate clipped-row behavior. When focus is
+    // outside the list, the visible metadata itself owns the reading point.
+    if(r&&r.bottom>clip.top&&r.top<clip.bottom)return [];
+    const rows=[...list.querySelectorAll("button[data-thread]")],markers=[];
+    for(const row of rows){
+      const b=row.getBoundingClientRect(),top=Math.max(b.top,clip.top),bottom=Math.min(b.bottom,clip.bottom),
+        left=Math.max(b.left,clip.left),right=Math.min(b.right,clip.right);
+      if(top>=bottom||left>=right||!row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)))continue;
+      const thread=row.dataset.thread,key=readingMarks.get(row);
+      if(key!==undefined&&rows.filter(el=>el.dataset.thread===thread).length===1)markers.push({thread,key,top:b.top,clipTop:clip.top});
+    }
+    return markers;
+  }
+  function restoreReadingMarker(rows,markers){
+    const retained=[];
+    for(const anchor of markers){
+      const matches=rows.filter(row=>row.dataset.thread===anchor.thread);
+      if(matches.length===1&&readingMarks.get(matches[0])===anchor.key)retained.push({anchor,row:matches[0]});
+    }
+    if(!retained.length)return;
+    const {anchor,row}=retained[0];
+    const delta=row.getBoundingClientRect().top-anchor.top;
+    if(Math.abs(delta)>1)list.scrollTop+=delta;
+    // A changing unread-count notice moves the nested list's visible window.
+    // Old screen coordinates can then leave an unchanged reading row wholly
+    // clipped. Keep the relative window instead when its central exact marker is lost.
+    const clip=readingClip(),shift=clip.top-anchor.clipTop;
+    const middle=retained[Math.floor(retained.length/2)].row,r=middle.getBoundingClientRect(),
+      top=Math.max(r.top,clip.top),bottom=Math.min(r.bottom,clip.bottom),
+      left=Math.max(r.left,clip.left),right=Math.min(r.right,clip.right);
+    if(Math.abs(shift)>1&&(top>=bottom||left>=right||
+       !middle.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2))))list.scrollTop-=shift;
+  }
   function render(total){
-    const prior=list.contains(document.activeElement)?document.activeElement:null;
+    const active=document.activeElement,prior=list.contains(active)?active:null;
     const focused=prior?.dataset.thread,wasVisible=prior&&fullyVisible(prior);
     const scroll=dialog.open?list.scrollTop:0,outer=dialog.open?dialog.scrollTop:0;
+    // At the very top, new unread heads should remain available immediately.
+    const markers=dialog.open&&!wasVisible&&scroll>0?readingMarkers(prior):[];
     unread?.(total,current);
     for(const id of ["work-count","team-count","inbox-count"]){
       $(id).hidden=!total;text(id,total>99?"99+":total||"");
@@ -144,12 +189,15 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const key=JSON.stringify([current.map(r=>[r.id,r.count,name(r.sender),r.title]),!current.length&&!!offpage]);
     if(key===rendered){
       if(wasVisible&&document.activeElement===prior)reveal(prior);
+      else if(dialog.open&&document.activeElement===active&&markers.length)
+        restoreReadingMarker([...list.querySelectorAll("button[data-thread]")],markers);
       return;
     }
     rendered=key;
     const rows=current.map(row=>{
       const button=node("button","lineitem"),copy=node("span","copy");
       button.dataset.thread=row.thread;
+      readingMarks.set(button,JSON.stringify([row.thread,row.id,row.sender,name(row.sender),row.kind,row.title,row.count]));
       const group=row.title||"channel #"+row.thread.slice(6);
       copy.append(node("strong","",name(row.sender)),node("small","",
         row.kind==="decision"?decisionLabel(row.title):
@@ -167,7 +215,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       const target=rows.find(b=>b.dataset.thread===focused)||$("inbox-close");
       target.focus({preventScroll:true});
       if(wasVisible)reveal(target);
-    }
+      else if(document.activeElement===target)restoreReadingMarker(rows,markers);
+    }else if(!prior&&dialog.open&&document.activeElement===active)restoreReadingMarker(rows,markers);
   }
   function seen(){
     presence();

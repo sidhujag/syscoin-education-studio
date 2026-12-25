@@ -126,11 +126,19 @@ def menu(db,row,config,records):
         elif kind in ("channels","invitations") and "channels" in caps:
             field="before"
             cursor=data.get("before")
+        elif kind=="contacts" and "channels" in caps:
+            field="after"
+            cursor=data.get("after")
         else:
             continue
-        if type(cursor) is not int or cursor<=0:
-            continue
-        plan=dict(previous,**{field:cursor})
+        if field=="after":
+            if not isinstance(cursor,str) or not cursor or not isinstance(data.get("grant"),str):
+                continue
+            plan=dict(previous,after=cursor,grant=data["grant"])
+        else:
+            if type(cursor) is not int or cursor<=0:
+                continue
+            plan=dict(previous,**{field:cursor})
         if digest(plan) not in used and plan not in methods.values():
             _offer(methods,kind,**{k:v for k,v in plan.items() if k!="studio"})
     # Inspect the newest page first. Older page results remain available as
@@ -234,7 +242,7 @@ def describe(plan):
     if kind=="channel":
         return dict(name="inspect_channel",group_id=plan["group_id"],purpose="Inspect the current shared channel.")
     if kind in ("catalog","channels","invitations","contacts","card"):
-        if "cursor" in plan or "before" in plan:
+        if "cursor" in plan or "before" in plan or "after" in plan:
             return dict(name="more_"+kind,purpose="Read the next signed Studio capability page.")
         return dict(name=kind,purpose="Read current signed Studio capability metadata.")
     return dict(name=kind,purpose="Submit the exact locally authorized shared change; no model-composed input is released.")
@@ -313,8 +321,10 @@ def _compact(plan,result):
         result={k:result[k] for k in ("name","title","description","version","inputSchema","effect","fresh","protocol","source_check") if k in result}
     elif kind=="call":
         result={k:result[k] for k in ("app","revision","tool","version","request_id","state","summary","data","timestamps","source_stamp") if k in result}
-    elif kind in ("channels","invitations","contacts"):
+    elif kind in ("channels","invitations"):
         result=dict(items=result["items"],before=result.get("before",0))
+    elif kind=="contacts":
+        result={k:result[k] for k in ("items","after","grant")}
     agent_store._check(result)
     if len(encode(result).encode())>_MAX_RESULT:
         raise ValueError("Choose a smaller Studio result.")
@@ -349,7 +359,7 @@ def recheck(agent,records,*,current):
             continue
         plan=record["plan"]
         kind=record["kind"]
-        if kind not in ("call","card","channel"):
+        if kind not in ("call","card","channel","contacts"):
             continue
         if wire is None:
             wire=transport(agent)
@@ -367,6 +377,11 @@ def recheck(agent,records,*,current):
             reply=agent_chat.Client(agent,wire,before_dispatch=current).card(plan["event"])
             if reply["stamp"]!=record["value"]["stamp"]:
                 raise ValueError("The original card changed.")
+        elif kind=="contacts":
+            reply=agent_chat.Client(agent,wire,before_dispatch=current).contacts(
+                after=plan.get("after",""),grant=plan.get("grant"))
+            if _compact(plan,reply)!=record["value"]:
+                raise ValueError("The original contacts page changed.")
         else:
             # Current membership, not possession of an earlier channel view.
             reply=agent_chat.Client(agent,wire,before_dispatch=current).get(plan["group_id"])
@@ -439,7 +454,7 @@ def execute(agent,goal,step,plan,config,route,*,current):
     elif kind=="channel":
         result=chat.get(plan["group_id"])
     elif kind=="contacts":
-        result=chat.contacts()
+        result=chat.contacts(after=plan.get("after",""),grant=plan.get("grant"))
     elif kind=="card":
         result=chat.card(plan["event"])
     elif attempted:

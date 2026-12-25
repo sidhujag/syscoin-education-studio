@@ -62,13 +62,18 @@ def _offer(client, cfg, *, check_idle=False):
             raise
         if reply["idle"]:
             return None, offer["audience"]
-    result = client.resource(offer)
-    if (type(result) is not dict or set(result) != {"host", "expires", "probe"}
-            or result["probe"] is not True or not wire._hex(result["host"], 64)
-            or type(result["expires"]) is not int or result["expires"] <= 0):
+    try:
+        result = client.resource(offer)
+        if (type(result) is not dict or set(result) != {"host", "expires", "probe"}
+                or result["probe"] is not True or not wire._hex(result["host"], 64)
+                or type(result["expires"]) is not int or result["expires"] <= 0):
+            raise ValueError("Check the signed host offer.")
+    except wire.Superseded:
+        raise
+    except (OSError, ValueError):
         if prior:
             _forget(client, stamp, prior["host"])
-        raise ValueError("Check the signed host offer.")
+        raise
     host = result["host"]
     # Remember only a signed capability for these exact terms and placement.
     if not prior or prior["host"] != host:

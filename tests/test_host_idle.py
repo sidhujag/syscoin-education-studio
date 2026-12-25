@@ -200,6 +200,75 @@ class Idle(TestCase):
         self.assertEqual(self.h.sweep(send=unavailable), "check host")
         self.warm()
 
+    def test_incomplete_renewal_forgets_only_the_unconfirmed_offer(self):
+        self.warm()
+        offer = org_peer_hosts._offer
+        for mode, result in (("list", []), ("null", None), ("lost", None)):
+            with self.subTest(mode=mode):
+                before, _, _ = self.snapshot()
+                self.clock.NOW += 90
+
+                def malformed(*args):
+                    offer(*args)  # The server commits the real renewal before signing the result.
+                    return result
+
+                def lost(packet):
+                    reply = self.h.send(packet)
+                    if packet["data"]["action"] == "host_offer":
+                        raise TimeoutError
+                    return reply
+
+                with patch.object(org_peer_hosts, "_offer", offer if mode=="lost" else malformed):
+                    self.assertEqual(self.h.sweep(send=lost if mode=="lost" else None), "check host")
+                self.assertEqual(self.actions(), ["host_idle", "host_offer"])
+                after, local, _ = self.snapshot()
+                self.assertEqual(after, (before[0]+1, self.clock.NOW+180, before[2]))
+                self.assertEqual(local, after[0])
+                with self.h.provider.store() as db:
+                    self.assertIsNone(db.execute("SELECT 1 FROM operator_host").fetchone())
+                self.warm()  # A fresh signed offer is required even though the server is idle.
+
+    def test_superseded_renewal_does_not_forget_the_current_offer(self):
+        self.warm()
+        self.clock.NOW += 90
+        with self.h.provider.store() as db:
+            before = tuple(db.execute("SELECT stamp,host FROM operator_host").fetchone())
+
+        def overlap(packet):
+            reply = self.h.send(packet)
+            if packet["data"]["action"] == "host_offer":
+                self.h.hosts(agent_resources.Client(self.h.provider, self.h.send))
+            return reply
+
+        self.assertEqual(self.h.sweep(send=overlap), "check host")
+        self.assertEqual(self.actions(), ["host_idle", "host_offer", "hosts"])
+        with self.h.provider.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT stamp,host FROM operator_host").fetchone()), before)
+        self.assertEqual(self.h.sweep(), "idle")
+        self.assertEqual(self.actions(), ["host_idle"])
+
+    def test_failed_renewal_does_not_forget_new_terms(self):
+        self.warm()
+        self.clock.NOW += 90
+        cfg = replace(self.h.cfg, label="New host terms")
+        with self.h.provider.store() as db:
+            before = tuple(db.execute("SELECT stamp,host FROM operator_host").fetchone())
+
+        def overlap(packet):
+            reply = self.h.send(packet)
+            if packet["data"]["action"] == "host_offer":
+                self.assertEqual(self.h.sweep(cfg=cfg), "idle")
+                raise TimeoutError
+            return reply
+
+        self.assertEqual(self.h.sweep(send=overlap), "check host")
+        self.assertEqual(self.actions(), ["host_idle", "host_offer", "host_offer", "host_pull"])
+        with self.h.provider.store() as db:
+            after = tuple(db.execute("SELECT stamp,host FROM operator_host").fetchone())
+        self.assertNotEqual(after, before)
+        self.assertEqual(self.h.sweep(cfg=cfg), "idle")
+        self.assertEqual(self.actions(), ["host_idle"])
+
     def test_lost_finish_receipt_precedes_idle_even_with_an_empty_remote_queue(self):
         self.warm()
         ref = self.h.request(method="capacity", args={})

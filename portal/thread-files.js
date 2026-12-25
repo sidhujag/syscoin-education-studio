@@ -170,8 +170,17 @@ export function threadFiles({root,api,name,jump}){
       Math.abs(parked.scroll-next.limit)<=1&&Math.abs(next.scroll-next.limit)<=1;
   }
   function adoptBoundaryRounding(parked,next){
-    if(atClampedEnd(parked,next)&&parked.scroll-next.scroll>0&&parked.scroll-next.scroll<=1)
-      parked.scroll=next.scroll;
+    const step=parked.scroll-next.scroll;
+    if(!atClampedEnd(parked,next)||step<=0||step>1||root.childElementCount!==1||
+       shell.parentElement!==root||root.scrollWidth>root.clientWidth)return;
+    // CSSOM scrollHeight/clientHeight round separately. For this single
+    // flow shell, use its unrounded rendered end and the pane's padding
+    // edge. Treat a step closer to that edge as reaching the boundary,
+    // not as departing from it. A near-end step away is different.
+    const style=getComputedStyle(root),bounds=root.getBoundingClientRect(),content=shell.getBoundingClientRect();
+    const gap=content.bottom+parseFloat(getComputedStyle(shell).marginBottom)+parseFloat(style.paddingBottom)-
+      (bounds.bottom-parseFloat(style.borderBottomWidth));
+    if(Math.abs(gap)<Math.abs(gap-step))parked.scroll=next.scroll;
   }
   const boundaryWheelWindow=500; // Same bounded wheel-motion window as watchReaderScroll.
   function acceptReaderGesture(parked,event,dir,from,sample){

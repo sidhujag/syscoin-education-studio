@@ -804,6 +804,9 @@ export function createApps(host){
       }
     }
     if(reloadSearch?.())return;
+    // An exact Open that has already failed is no longer in flight. A
+    // passive revision must not activate its explicit Retry or reopen it.
+    if(v.kind==="match"&&v.nativeOpenFailure&&main.childElementCount)return;
     if(main.childElementCount)remember();
     delete v.result;delete v.viewStamp;
     if(v.kind==="match"&&matchFocus){
@@ -1444,6 +1447,18 @@ export function createApps(host){
     const tool={name,version,title:toolTitle,effect,fresh};
     resolvedMatch({kind:"tool",title:app.name,app,tool,prepared:item},opening);
   }
+  function showNativeOpenFailure(v,failure=v.nativeOpenFailure){
+    // Keep only the public terminal message and the next explicit action,
+    // not an earlier schema, permission or result.
+    v.nativeOpenFailure=failure;
+    const next=button(failure.retry?"Try again":"Back to results",()=>{
+      if(current()!==v||v.nativeOpenFailure!==failure||!next.isConnected||!valid(origin))return;
+      if(!failure.retry)return back();
+      delete v.nativeOpenFailure;paint();
+    },failure.retry?"ap-retry":"ap-primary");
+    next.dataset.returnKey=failure.retry?"native-open-retry":"native-open-back";
+    main.append(hint(failure.text),next);
+  }
   async function matchPage(v,token){
     const {ref,openNative}=v,{kind,id}=ref,changed=changedMatch,exact=()=>exactMatch(ref);
     function action(title,go){
@@ -1492,6 +1507,7 @@ export function createApps(host){
       return;
     }
     if(openNative){
+      if(v.nativeOpenFailure)return showNativeOpenFailure(v);
       const opening=watchMatchFocus(top.querySelector(".ap-heading"),v.matchFollow);
       delete v.matchFollow;
       try{
@@ -1501,9 +1517,7 @@ export function createApps(host){
         return await openMatch(hit,token,opening);
       }catch(e){
         if(!live(token))return;
-        if(!definite(e))throw e;
-        main.append(hint(message(e)),button("Back to results",back,"ap-primary"));
-        return;
+        return showNativeOpenFailure(v,{text:message(e),retry:!definite(e)});
       }finally{opening.finish();}
     }
     const hit=await exact();

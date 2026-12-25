@@ -326,8 +326,8 @@ class Study:
         return current
 
     def _pins(self, db):
-        pins = {methods.validation(db,self.agent.actor,m,objective=self.goal)["receipt_id"]
-                for m in methods.pinned(db,self.agent.actor,objective=self.goal)}
+        pins = {check["receipt_id"]
+                for _,check in methods._pinned_checks(db,self.agent.actor,objective=self.goal)}
         return {target:self.commitment(target,ref) for target,ref in db.execute(
             "SELECT entry,ref FROM peer_validations WHERE binding=?",(digest(self.binding),))
             if ref in pins}

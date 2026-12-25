@@ -196,7 +196,7 @@ def _work_reflection_links(db,key,expected):
     return {}
 
 
-def _reflection_dependencies(db,row,memo):
+def _reflection_dependencies(db,row,memo,*,lineage=None):
     """Existing parent and exact source ancestry, never text matches."""
     from . import agent_observation_turn as attention,agent_messages
     parents=list(json.loads(row["parents"]))
@@ -210,6 +210,10 @@ def _reflection_dependencies(db,row,memo):
         parents.extend(attention.qualify("studio_chat",int(event),scope,{})
                        for event in origins["events"])
     records=list(origins.get("local_records",{}).items())
+    if lineage:
+        parents.extend(lineage["parents"])
+        observations(lineage["observations"])
+        records.extend(lineage["local_records"].items())
     seen=set()
     for key,stamp in records:
         if not isinstance(key,str) or not isinstance(stamp,str) or not stamp:
@@ -249,6 +253,29 @@ def _retire(db, keys):
     return count
 
 
+def _pending_iteration_links(db,request,scope,origins,*,validate=False):
+    """Earlier exact private decisions; validate their sources before learning."""
+    from . import agent_local,agent_outcomes
+    if scope!="personal" or not (work:=origins.get("work")) or not agent_outcomes.installed(db):
+        return {}
+    goal=work[0]
+    row=db.execute("""SELECT g.step,p.identity FROM goals g CROSS JOIN person p
+        JOIN agent_model_runs r ON r.actor=p.actor
+        JOIN agent_model_steps s ON s.actor=r.actor AND s.usage_ref=r.usage_ref AND s.goal=g.id
+        WHERE g.id=? AND g.phase='iterate' AND g.step>0 AND g.context='private' AND g.memories='[]'
+        AND r.request_id=? AND r.state='completed' AND r.scope='private' AND r.kind='ordinary'
+        AND s.task='iteration'""",(goal,request)).fetchone()
+    if row and request==agent_local.decision_key(row["identity"],goal,row["step"]):
+        # The draft already contains the current decision's direct sources.
+        # Only earlier, receipt-bound checkpoints are missing until commit.
+        return iteration_context(db,goal,row["step"],_receipt_links=not validate)
+    return {}
+
+
+def _draft_proof(draft):
+    return {k:draft[k] for k in ("parents","origins") if k in draft}
+
+
 def _scrub_pending(db,keys,memo):
     # A completed inference can precede its outcome checkpoint. A forgotten
     # or evicted exact source cannot authorize the old draft anymore. Remove
@@ -258,10 +285,11 @@ def _scrub_pending(db,keys,memo):
             WHERE json_type(data,'$.draft.topic')='text'"""):
         data=json.loads(raw)
         draft=data["draft"]
+        scope,origins=data.get("scope"),draft.get("origins",{})
         if not keys.isdisjoint(_reflection_dependencies(db,dict(
-                scope=data.get("scope"),parents=encode(draft.get("parents",[])),
-                origins=encode(draft.get("origins",{}))),memo)):
-            data["draft"]={k:draft[k] for k in ("parents","origins") if k in draft}
+                scope=scope,parents=encode(draft.get("parents",[])),origins=encode(origins)),memo,
+                lineage=_pending_iteration_links(db,request,scope,origins))):
+            data["draft"]=_draft_proof(draft)
             db.execute("UPDATE agent_pending_insights SET data=? WHERE request=?",(encode(data),request))
 
 
@@ -1459,6 +1487,12 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
     if not frame.source:
         return
     candidate = frame.candidate(draft)
+    # A source can be discarded during a later inference. Its earlier
+    # checkpoint is absent from the current frame, but still underlies the
+    # proposed lesson. Preserve the settled receipt and pins, not new prose.
+    if (iteration and candidate.get("topic") and _pending_iteration_links(
+            db,request,frame.scope,candidate.get("origins",{}),validate=True) is None):
+        candidate=_draft_proof(candidate)
     observation_source=json.loads(frame.source).get("observations")
     if observation_source:
         # Observation lessons stay in the encrypted local mind. They are

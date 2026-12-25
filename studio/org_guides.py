@@ -119,12 +119,20 @@ def _methods(db,now,*,adopters=False,key=None):
     if not studies.installed(db):
         return results
     evidence=None
-    # A point lookup still checks every verdict for that guide, including its fallback.
-    where="json_extract(design,'$.guide_author') IS NOT NULL"
-    args=()
+    # Only a current head or its retained fallback can be recommended.
+    # Their reports still reopen all exact earlier evidence and ancestors.
+    heads = "SELECT 'guide:'||id||'/v:'||revision FROM org_guides WHERE withdrawn=0"
+    bases = """SELECT 'guide:'||json_extract(b.card,'$.id')||'/v:'||json_extract(b.card,'$.revision')
+        FROM org_guide_bases b JOIN org_guides g ON g.id=b.guide WHERE g.withdrawn=0"""
+    has_bases = _installed(db,"org_guide_bases")
+    where = "json_extract(design,'$.guide_author') IS NOT NULL"
+    args = ()
     if key is not None:
-        where+=" AND json_extract(design,'$.artifact') GLOB ?"
-        args=(f"guide:{key}/v:*",)
+        where += " AND json_extract(design,'$.artifact') GLOB ?"
+        args = (f"guide:{key}/v:*",key,key) if has_bases else (f"guide:{key}/v:*",key)
+        heads += " AND id=?"
+        bases += " AND g.id=?"
+    where += " AND json_extract(design,'$.artifact') IN ("+heads+(" UNION ALL "+bases if has_bases else "")+")"
     for row in db.execute(f"""SELECT *,json_extract(design,'$.artifact') AS artifact FROM org_studies
             WHERE {where} ORDER BY end DESC,id DESC""",args):
         artifact=row["artifact"]
@@ -226,7 +234,7 @@ def apply(db,who,context,result,now):
                                  example=card["example"])
         values=(card["title"],card["url"],card["summary"],card["example"],note,linked,now)
         trial=item["action"]=="trial_revision"
-        if trial and not (base:=_approved(row,_methods(db,now),_bases(db,key))):
+        if trial and not (base:=_approved(row,_methods(db,now,key=key),_bases(db,key))):
             raise ValueError
         if new:
             key=db.execute("INSERT INTO org_guides VALUES(NULL,?,?,1,?,?,?,?,?,?,?,0)",

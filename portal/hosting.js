@@ -24,7 +24,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   const invite=$("invite-agent"), value=$("invitation-value"), invitation=$("invitation"), reveal=$("invitation-reveal"), copy=$("invitation-copy");
   const heading=$("assembly-heading"), assembly=$("assembly"), refresh=$("hosting-refresh");
   text("invitation-site",location.origin);
-  let team=null, secret=null, forget;
+  let team=null, secret=null, forget, copyFocus;
   const independent=()=>team?.independent===true||settings()?.independent===true;
   const pauseState=()=>"shared work is paused";
   const founder=()=>team?.independent===true&&team.founder_pending===true;
@@ -161,7 +161,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     for(const b of invitations.querySelectorAll("button"))b.disabled=locked;
   }
   function hideInvitation(){
-    const focused=invitation.contains(document.activeElement);
+    const activeElement=document.activeElement;
+    const focused=invitation.contains(activeElement)&&(activeElement!==invitation||!copyFocus||copyFocus.owns());
+    copyFocus?.(false);copyFocus=null;
     clearTimeout(forget);secret=null;
     value.textContent="";value.hidden=invitation.hidden=true;
     reveal.hidden=copy.disabled=false;
@@ -202,7 +204,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     // Keep focus inside the invitation while Copy is disabled, so expiry
     // can hand it to the heading even before the clipboard settles.
     if(document.activeElement===copy)invitation.focus({preventScroll:true});
-    const current=secret, restore=captureFocus(()=>focusOn(secret?(value.hidden?reveal:value):heading,secret?invitation:assembly));
+    const current=secret, restore=copyFocus=captureFocus(()=>focusOn(secret?(value.hidden?reveal:value):heading,secret?invitation:assembly));
     let settled=false;copy.disabled=true;
     try{
       await navigator.clipboard.writeText(current.value);
@@ -214,7 +216,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
       settled=true;copy.disabled=false;
       say(value.hidden?"Copy unavailable. Use Reveal once, then select and copy the code manually.":
         "Copy unavailable. Copy the revealed invitation manually.");
-    }finally{restore(settled);}
+    }finally{if(copyFocus===restore)copyFocus=null;restore(settled);}
   };
   const goal=$("shared-goal"), save=$("shared-save"), pause=$("shared-pause");
   let latest=null, edited=null, checking=null, suspended=null;
@@ -446,10 +448,12 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     let moved=false;
     const interacted=e=>{if(e.type!=="focusin"||e.target!==prior&&e.target!==document.body)moved=true;};
     for(const type of events)document.addEventListener(type,interacted,true);
-    return current=>{
+    const owns=()=>!moved&&active()&&(document.activeElement===prior||document.activeElement===document.body);
+    const finish=current=>{
       for(const type of events)document.removeEventListener(type,interacted,true);
-      if(current&&!moved&&active()&&(document.activeElement===prior||document.activeElement===document.body))restore();
+      if(current&&owns())restore();
     };
+    return Object.assign(finish,{owns});
   }
   function captureInvitationFocus(kind,body){
     const prior=document.activeElement,action=invitationAction.get(prior);

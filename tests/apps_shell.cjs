@@ -250,6 +250,49 @@ test("Directory has no implied destination and only explicit pins add a shortcut
   assert.deepEqual(writes,[]);
 });
 
+test("A catalog refresh preserves the focused pin by app ID, then falls back on removal",async t=>{
+  const {p,app,channel,state}=await mount(t);
+  const second={...app,id:"second",name:"Second app",pinned:true};
+  app.pinned=true;
+  let items=[app,second];
+  state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Apps").click();await p.locator(".ap-row").first().waitFor();
+  await button(p,"Close Apps").click();
+  const pin=p.locator('#nav .apps-pin[data-app="lab"]');
+  await pin.focus();
+  const poll=async()=>{
+    const res=p.waitForResponse(r=>r.url().includes("op=snapshot"));
+    channel.app_revision++;
+    await p.clock.fastForward(6500);await res;
+  };
+  items=[second,{...app,name:"Build details"}];
+  await poll();
+  await p.waitForFunction(()=>document.querySelector('#nav .apps-pin[data-app="lab"]')?.textContent==="Build details");
+  assert.equal(await pin.evaluate(el=>document.activeElement===el),true);
+  assert.equal(await p.locator("#nav .apps-pin").first().getAttribute("data-app"),"second");
+  items=[second];
+  await poll();await pin.waitFor({state:"detached"});
+  assert.equal(await button(p,"Apps").evaluate(el=>document.activeElement===el),true);
+});
+
+test("An app picker stays inside a short panned visual viewport",async t=>{
+  const {p,dm}=await mount(t,{width:390,height:844});
+  await dm();await p.locator("#send .apps-add").click();
+  await p.locator(".apps-result").first().waitFor();
+  await p.evaluate(()=>{
+    const trigger=document.querySelector("#send .apps-add");
+    // Reproduce the launcher at the top edge when the software keyboard
+    // pans the visual viewport; there is no space above the launcher.
+    trigger.getBoundingClientRect=()=>({top:112,bottom:156,left:16,right:60,width:44,height:44});
+    Object.defineProperties(visualViewport,{height:{configurable:true,value:260},offsetTop:{configurable:true,value:108}});
+    visualViewport.dispatchEvent(new Event("resize"));
+  });
+  const menu=await p.locator(".apps-chooser").boundingBox();
+  assert.ok(menu&&menu.y>=116&&menu.y+menu.height<=360.5,JSON.stringify(menu));
+  const search=await p.getByLabel("Find an app").boundingBox();
+  assert.ok(search&&search.y>=116&&search.y+search.height<=360.5,JSON.stringify(search));
+});
+
 test("A first saved preference in a different session refreshes the open app once",async t=>{
   const {p,requests,channel,app}=await mount(t,{builtinsOnly:true});
   await button(p,"Apps").click();await p.locator(".ap-row").first().click();

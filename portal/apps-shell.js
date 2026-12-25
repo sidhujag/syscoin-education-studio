@@ -65,17 +65,34 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     if(key===titleKey)return;
     titleKey=key;
     const seen=new Set(),shortcuts=[];
+    const previous=new Map([...nav.querySelectorAll(".apps-pin")].map(b=>[b.dataset.app,b]));
+    const focused=nav.contains(document.activeElement)&&document.activeElement.closest(".apps-pin");
     for(const app of items){
-      if(seen.has(app.id))continue;
-      seen.add(app.id);
-      const b=button("",()=>launch(app,b),"apps-pin");
+      const id=String(app.id);
+      if(seen.has(id))continue;
+      seen.add(id);
+      const b=previous.get(id)||button("",null,"apps-pin");
+      b.dataset.app=id;
+      // Keep the same button (also the return target of an open panel),
+      // but never keep an outdated catalog item in its click handler.
+      b.onclick=()=>launch(app,b);
       const duplicate=items.some(a=>a.id!==app.id&&a.name===app.name);
       const title=duplicate?app.name+" · "+app.id:app.name;
-      b.append(glyph("pin"),node("span","",title));b.title=app.name+" · "+appSource(app);
+      if(!b.firstChild)b.append(glyph("pin"),node("span","",title));
+      else if(b.lastElementChild.textContent!==title)b.lastElementChild.textContent=title;
+      b.title=app.name+" · "+appSource(app);
       shortcuts.push(b);
     }
-    for(const pin of nav.querySelectorAll(".apps-pin"))pin.remove();
-    nav.append(...shortcuts);
+    for(const [id,pin] of previous)if(!seen.has(id))pin.remove();
+    let before=directory.nextElementSibling;
+    for(const pin of shortcuts){
+      if(pin!==before)nav.insertBefore(pin,before);
+      before=pin.nextElementSibling;
+    }
+    if(focused&&document.activeElement!==focused){
+      const next=focused.isConnected?focused:directory;
+      if(next.getClientRects().length)next.focus({preventScroll:true});
+    }
   }
   function placeNav(){
     if(!alive())return;
@@ -185,10 +202,21 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     }
     if(!picker)return;
     const box=picker.plus.getBoundingClientRect();
-    const bottom=Math.min(box.top-6,vp?vp.offsetTop+vp.height-8:innerHeight-8);
-    menu.style.left=Math.max(8,Math.min(innerWidth-menu.offsetWidth-8,box.left-6))+"px";
-    menu.style.bottom=(innerHeight-bottom)+"px";
-    menu.style.maxHeight=Math.max(120,bottom-(vp?.offsetTop||0)-8)+"px";
+    const top=(vp?.offsetTop||0)+8,bottom=(vp?vp.offsetTop+vp.height:innerHeight)-8;
+    const left=(vp?.offsetLeft||0)+8,right=(vp?vp.offsetLeft+vp.width:innerWidth)-8;
+    menu.style.maxWidth=Math.max(0,right-left)+"px";
+    menu.style.left=Math.max(left,Math.min(right-menu.offsetWidth,box.left-6))+"px";
+    const above=Math.min(bottom,box.top-6),below=Math.max(top,box.bottom+6);
+    // Prefer above the composer, but use the other side or the visible
+    // viewport itself if the keyboard or a pan leaves too little room.
+    if(above-top>=120&&above-top>=bottom-below){
+      menu.style.top="auto";menu.style.bottom=(innerHeight-above)+"px";
+      menu.style.maxHeight=(above-top)+"px";
+    }else{
+      const start=bottom-below>=120?below:top;
+      menu.style.top=start+"px";menu.style.bottom="auto";
+      menu.style.maxHeight=Math.max(0,bottom-start)+"px";
+    }
   }
   menu.oncancel=e=>{e.preventDefault();dismiss();};
   menu.onclick=e=>{

@@ -431,7 +431,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   // A person can leave and rejoin between polls. The channel may still be
   // listed even though their earlier thread is no longer readable. Check
-  // only outstanding replies, once per changed revision, one at a time.
+  // only outstanding replies, one at a time. A transient read failure
+  // leaves verification pending, with a delay to avoid hammering the API.
   async function checkDrafts(visit){
     if(checkingDrafts)return;
     checkingDrafts=true;
@@ -439,12 +440,18 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       for(const [key,item] of drafts){
         if(!isCurrent(visit))return;
         const [id,root]=key.split(":").map(Number),revision=channel(id)?.revision;
-        if(!root||!revision||revision===(item.checked??item.revision))continue;
+        if(!root||!revision||revision===(item.checked??item.revision)||
+           item.checkRetry?.revision===revision&&Date.now()<item.checkRetry.after)continue;
         if(detail?.id===id&&(detail.root||detail.thread)===root&&detail.el.getClientRects().length)continue;
-        item.checked=revision;
-        try{await api("channel-read",null,"&member=group:"+id+"&root="+root);}
-        catch(error){
-          if(error.status===409&&isCurrent(visit)&&channel(id)?.revision===revision&&drafts.get(key)===item)forget(key);
+        try{
+          await api("channel-read",null,"&member=group:"+id+"&root="+root);
+          if(isCurrent(visit)&&channel(id)?.revision===revision&&drafts.get(key)===item){
+            item.checked=revision;delete item.checkRetry;
+          }
+        }catch(error){
+          if(!isCurrent(visit)||channel(id)?.revision!==revision||drafts.get(key)!==item)continue;
+          if(error.status===409)forget(key);
+          else item.checkRetry={revision,after:Date.now()+5000};
         }
       }
     }finally{if(visit===epoch)checkingDrafts=false;}

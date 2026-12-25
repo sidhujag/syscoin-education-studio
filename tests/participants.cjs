@@ -323,9 +323,10 @@ test("Rejoin retires only a definitively unavailable thread draft, including a l
   assert.equal(await p.locator(".ph-side textarea").inputValue(),"");
 });
 
-test("Hidden drafts are checked once per revision, preserving accessible and temporarily offline replies",async t=>{
+test("Hidden drafts throttle transient checks and recheck on recovery at the same revision",async t=>{
   const p=await mount(t,1280),open=id=>p.locator(".ph-main [data-message='"+id+"'] .ph-reply").click();
   const draft=typed(p,"Reply in thread");
+  await p.clock.install();
   for(const id of [39,40]){
     await open(id);await draft.fill("Reply "+id);
     await button(p,"Back").click();
@@ -338,6 +339,11 @@ test("Hidden drafts are checked once per revision, preserving accessible and tem
   });
   const requests=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&c.query.includes("&root=")));
   assert.equal(requests.length,2);
+  await p.clock.fastForward(5100);
+  await p.evaluate(async()=>{await home.refresh();await home.refresh();});
+  const afterRecovery=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&c.query.includes("&root=")));
+  assert.equal(afterRecovery.length,3);
+  assert.match(afterRecovery.at(-1).query,/&root=40$/);
   await open(40);await draft.waitFor();assert.equal(await draft.inputValue(),"Reply 40");
   assert.ok(await button(p,"Use current audience").isVisible());
   await draft.fill("");

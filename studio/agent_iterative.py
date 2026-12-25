@@ -1129,6 +1129,7 @@ class Iterative(agent_local.Personal):
                             from . import agent_mailbox
                             agent_mailbox.approve_reply(db,self.agent,self.goal,step.key,reply)
                         attention.apply(db,self.agent,page,value["consider"])
+                        attention.considered(db,config,page)
                     except (ValueError,KeyError,TypeError):
                         raise _Wait("held","Check the original local observation consideration.") from None
                 if value["action"]=="local_attention":

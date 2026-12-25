@@ -331,14 +331,37 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
     saved=loop._standing(db)
     placement=scope(db)
     oversized=set()
+    failed=set()
+    considered=False
+    scope_key=""
     if saved and placement:
+        scope_key=agent_store.encode(list(placement))
+        considered=bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_attention_considered'").fetchone())
         oversized={row[0] for row in db.execute("""SELECT json_extract(l.config,'$.attention_page')
             FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
             WHERE json_extract(l.config,'$.local_attention')=1
               AND json_extract(l.config,'$.standing')=?
               AND json_extract(l.config,'$.attention_scope')=?
               AND g.state='help' AND g.step=0 AND g.reason=?""",
-            (saved["generation"],agent_store.encode(list(placement)),BUDGET_REASON))}
+            (saved["generation"],scope_key,BUDGET_REASON))}
+        # A paid failure is a known original exposure, not a successful
+        # disposition. Keep its exact input pins from the durable offer; a
+        # new composition must not quietly pay for those same items again.
+        from . import agent_inference,agent_local
+        for goal,offer in db.execute("""SELECT g.id,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
+            WHERE json_extract(l.config,'$.local_attention')=1
+              AND json_extract(l.config,'$.standing')=?
+              AND json_extract(l.config,'$.attention_scope')=?
+              AND g.state='failed' AND g.step=0 AND l.offer!=''""",
+            (saved["generation"],scope_key)):
+            receipt=agent_inference.receipt(db,agent.actor,agent_local.decision_key(agent.identity,goal,0))
+            if not receipt or receipt["state"]!="failed" or not receipt["dispatches"]:
+                continue
+            charge=receipt["cost_micros"] if receipt["cost_micros"] is not None else receipt["estimate_micros"]
+            if (charge or 0)>0:
+                page=json.loads(offer).get("local_observations")
+                if page:
+                    failed.update(agent_store.digest(item) for item in page["items"])
     def split(page):
         items=page["items"]
         if len(items)>1 and agent_store.digest(pin(page)) in oversized:
@@ -348,7 +371,32 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
         else:
             yield page
     for page in _pages(db,agent,config,byte_limit=byte_limit):
-        yield from split(page)
+        # Preserve the regular chronological page boundaries before ignoring
+        # considered items. Otherwise an unrelated earlier deletion can
+        # silently change the membership of a selected later page.
+        stamps={agent_store.digest(pin_item(item)):item for item in page["items"]}
+        previous=failed.intersection(stamps)
+        if considered:
+            previous.update(r[0] for r in db.execute("""SELECT stamp FROM agent_attention_considered
+                WHERE generation=? AND scope=? AND stamp IN (SELECT value FROM json_each(?))""",
+                (saved["generation"],scope_key,agent_store.encode(list(stamps)))))
+        items=[item for stamp,item in stamps.items() if stamp not in previous]
+        if items:
+            yield from split(dict(page,items=items))
+
+
+def considered(db,config,page):
+    """Record only exact input fingerprints after a settled decision.
+
+    Deferred items stay pending and source-readable. A new item pin or a
+    new reviewed standing generation can be considered independently. The
+    receipt and the local disposition commit in this same transaction.
+    """
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_attention_considered(
+        generation TEXT NOT NULL, scope TEXT NOT NULL, stamp TEXT NOT NULL,
+        PRIMARY KEY(generation,scope,stamp)) WITHOUT ROWID""")
+    db.executemany("INSERT OR IGNORE INTO agent_attention_considered VALUES(?,?,?)",
+        ((config["standing"],agent_store.encode(page["scope"]),agent_store.digest(item)) for item in page["items"]))
 
 
 def offer(db,agent,config,*,byte_limit=_MAX_BYTES):

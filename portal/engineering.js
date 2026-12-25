@@ -92,7 +92,7 @@ export function engineeringPanel({api,access,notice}){
   function confirmMotion(){
     const y=scrollY,row=readingControl();
     if(reader!==row)reader=null;
-    if(motion&&(motion.row!==row||performance.now()-motion.at>500))motion=null;
+    if(motion&&(motion.row!==row||motion.keyEvent?.defaultPrevented||performance.now()-motion.at>500))motion=null;
     if(motion&&y!==motion.y&&(!motion.dir||Math.sign(y-motion.y)===motion.dir)){
       reader=row;motion=null;
     }
@@ -106,7 +106,10 @@ export function engineeringPanel({api,access,notice}){
       if(e.ctrlKey||!e.deltaY)return;
       dir=Math.sign(e.deltaY);
     }else if(e.type==="keydown"){
-      if(e.ctrlKey||e.metaKey||e.altKey||!Object.hasOwn(scrollingKey,e.key))return;
+      // Like ordinary page movement, native Ctrl/Meta+Home/End only
+      // releases the viewport when its actual scroll position changes.
+      const edge=e.key==="Home"||e.key==="End";
+      if(e.target!==row||e.altKey||(!edge&&(e.ctrlKey||e.metaKey))||!Object.hasOwn(scrollingKey,e.key))return;
       dir=scrollingKey[e.key];from=scrollY;
     }else if(e.touches.length!==1){motion=null;return;}
     else if(e.type==="touchstart")from=scrollY;
@@ -114,7 +117,7 @@ export function engineeringPanel({api,access,notice}){
     // A compositor scroll can precede delivery of the corresponding input.
     // A boundary gesture without any movement does not acquire the viewport.
     if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){motion=null;return;}
-    motion={row,y:from,at:performance.now(),dir};confirmMotion();
+    motion={row,y:from,at:performance.now(),dir,keyEvent:e.type==="keydown"?e:null};confirmMotion();
   }
   for(const type of ["wheel","keydown","touchstart","touchmove"])
     document.addEventListener(type,observeMotion,{capture:true,passive:true});

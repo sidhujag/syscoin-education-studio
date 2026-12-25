@@ -4994,7 +4994,7 @@ for(const width of [320,1180])test("Review keyboard · failed read reveals fully
   assert.equal(requests.length,count+1);assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const [mode,motion] of [...["removed","failed"].flatMap(mode=>["stationary","wheel return","wheel small"].map(motion=>[mode,motion])),...["latest wheel","newer focus","boundary","key","forced color wheel"].map(motion=>["failed",motion])])test("Pass60 Review pager genuine reader "+width+" "+mode+" "+motion,async t=>{
+for(const width of [320,1180])for(const [mode,motion] of [...["removed","failed"].flatMap(mode=>["stationary","wheel return","wheel small","modified end","modified boundary","modified canceled"].map(motion=>[mode,motion])),...["latest wheel","newer focus","boundary","key","forced color wheel"].map(motion=>["failed",motion])])test("Pass60 Review pager genuine reader "+width+" "+mode+" "+motion,async t=>{
  const {p,open,data,job,handlers,requests,posts}=await engineering(t,{width});await p.setViewportSize({width,height:420});
  const title=motion==="forced color wheel"?"Tested engineering work and evidence":"Historical tested engineering work. Review the exact patch, build checks and independent test evidence before deciding.";
  data.jobs=Array.from({length:12},(_,i)=>({...job,id:100-i,case_id:100-i,title}));data.before=89;
@@ -5011,12 +5011,17 @@ for(const width of [320,1180])for(const [mode,motion] of [...["removed","failed"
  const geometry=()=>p.evaluate(pagerID=>{const el=document.getElementById(pagerID),b=el.getBoundingClientRect(),head=document.querySelector("#engineering-board h2").getBoundingClientRect(),marker=[...document.querySelectorAll("#job-list button")].find(row=>{const r=row.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;});
   return {y:scrollY,max:document.documentElement.scrollHeight-innerHeight,top:b.top,bottom:b.bottom,h:innerHeight,heading:head.bottom,focused:document.activeElement===el,marker:marker&&{id:marker.textContent,top:marker.getBoundingClientRect().top}};},pagerID);
  await pager.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ if(motion==="modified end"||motion==="modified canceled")await p.evaluate(()=>scrollBy({top:-25,behavior:"instant"}));
  const before=await geometry();
  assert.ok(before.focused&&before.top>=0&&before.bottom<=before.h&&before.heading<0&&before.marker,JSON.stringify(before));
  const held=Promise.withResolvers(),started=Promise.withResolvers(),read=handlers.engineering;handlers.engineering=(...args)=>{read(...args);started.resolve();return held.promise;};t.after(()=>held.resolve(data));
  const count=requests.length;await p.clock.fastForward(5100);await started.promise;
  if(motion==="boundary"){await p.mouse.move(width/2,180);await p.mouse.wheel(0,60);await p.waitForTimeout(100);assert.equal((await geometry()).y,before.y);}
- else if(motion==="key"){await p.keyboard.press("ArrowUp");await p.clock.runFor(400);await p.waitForFunction(y=>scrollY<y,before.y);for(let i=0,last=(await geometry()).y,settled=0;i<12&&settled<3;i++){await p.clock.runFor(100);await p.waitForTimeout(100);const y=(await geometry()).y;settled=y===last?settled+1:0;last=y;}}
+ else if(motion==="modified boundary"||motion==="modified canceled"){
+   if(motion==="modified canceled")await pager.evaluate(el=>el.addEventListener("keydown",e=>{if(e.key==="End")e.preventDefault();}));
+   await p.keyboard.press("Control+End");await p.clock.runFor(400);await p.waitForTimeout(100);assert.equal((await geometry()).y,before.y);
+ }
+ else if(motion==="key"||motion==="modified end"){await p.keyboard.press(motion==="key"?"ArrowUp":"Control+End");await p.clock.runFor(400);await p.waitForFunction(({y,down})=>down?scrollY>y:scrollY<y,{y:before.y,down:motion==="modified end"});for(let i=0,last=(await geometry()).y,settled=0;i<12&&settled<3;i++){await p.clock.runFor(100);await p.waitForTimeout(100);const y=(await geometry()).y;settled=y===last?settled+1:0;last=y;}}
  else if(motion!=="stationary"){
    await p.mouse.move(width/2,180);await p.mouse.wheel(0,motion==="wheel small"?-60:-25);await p.waitForFunction(y=>scrollY<y,before.y);await p.waitForTimeout(80);
    if(motion==="wheel return"){await p.mouse.wheel(0,before.y-(await geometry()).y+6);await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y);await p.waitForTimeout(80);}
@@ -5032,7 +5037,7 @@ for(const width of [320,1180])for(const [mode,motion] of [...["removed","failed"
  if(motion==="newer focus")assert.ok(after.newer);else assert.ok(after.focused);assert.equal(requests.length,count+1);assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
  // Removing the last-page pager can shorten the scrollport. Keep the exact
  // surviving marker apart from its unavoidable native end clamp.
- if(motion==="boundary"||motion==="stationary")assert.ok(after.heading[0]>=-1&&after.heading[1]<=after.h+1,JSON.stringify(after));
+ if(["boundary","stationary","modified boundary","modified canceled"].includes(motion))assert.ok(after.heading[0]>=-1&&after.heading[1]<=after.h+1,JSON.stringify(after));
  else{assert.deepEqual(after.reveals,[]);const clamp=mode==="removed"?Math.max(0,chosen.y-after.max):0;if(mode==="removed")assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));assert.ok(Math.abs(after.markerTop-chosen.marker.top-clamp)<=1,JSON.stringify({chosen,after}));}
 });
 

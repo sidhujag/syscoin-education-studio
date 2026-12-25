@@ -82,6 +82,36 @@ class TransportAuthority(TestCase):
         self.assertEqual(self.client.connections, 0)
         self.assertEqual(self.client.requests, [])
 
+    def test_connection_dropped_after_final_check_cannot_reopen(self):
+        checks = 0
+        def guard():
+            nonlocal checks
+            checks += 1
+            if checks == 2:
+                self.client.connected = False
+        with self.assertRaisesRegex(OSError,"Unexpected reconnect denied"):
+            feeds._https("social.example","/api/v1/statuses",guard,b"status=fixture",
+                         {"Authorization":"Bearer synthetic-private-key"},(200,))
+        self.assertEqual(self.client.connections,1)
+        self.assertEqual(self.client.requests,[])
+        self.assertTrue(self.client.closed)
+
+    def test_mastodon_driver_rechecks_its_resolver_after_tls(self):
+        token = "synthetic-private-key"
+        def credential():
+            return self.state.get("token",token)
+        driver = feeds.Mastodon("social.example","7","fixture",1,credential)
+        connect = self.client.connect
+        def rotate():
+            connect()
+            self.state["token"] = "different-test-value"
+        self.client.connect = rotate
+        with self.assertRaisesRegex(ValueError,"project connection"):
+            driver.submit("A synthetic check", "", "", "fixture", self.guard)
+        self.assertEqual(self.client.connections,1)
+        self.assertEqual(self.client.requests,[])
+        self.assertTrue(self.client.closed)
+
     def test_tls_failure_never_attempts_the_post(self):
         self.state["fail_connection"] = True
         with self.assertRaisesRegex(OSError, "TLS failure"):

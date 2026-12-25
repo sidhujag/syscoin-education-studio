@@ -452,6 +452,71 @@ class Platform(Checks):
             self.assertRaises(ValueError, p.submit, p.draft(TEXT))
         self.assertFalse(self.requests("/api/v1/statuses"))
 
+    def _credential_change_during_write_tls(self, change):
+        from studio import agent_cloud
+        p = self.authorize()
+        key = p.draft(TEXT)
+        account, = self.broker.data
+        _, label, provider = account
+        if change == "reinstall":
+            # The real encrypted broker renews this generation on deletion or
+            # replacement, even if the same bytes are later restored.
+            with self.agent.store(write=True) as db:
+                agent_cloud.connection_generation(db,label,provider,renew=True)
+        self.client.reset_mock()
+        self.expect(PROFILE, RECEIPT)
+        dial = 0
+        def connect():
+            nonlocal dial
+            dial += 1
+            if dial == 2:
+                if change == "rotate":
+                    self.broker.data[account] = "different-test-value"
+                elif change == "remove":
+                    del self.broker.data[account]
+                else:
+                    with self.agent.store(write=True) as db:
+                        agent_cloud.connection_generation(db,label,provider,renew=True)
+        self.client.connect.side_effect = connect
+        self.assertRaises(ValueError,p.submit,key)
+        self.assertEqual(dial,2)
+        self.assertEqual(len(self.requests("/api/v1/accounts/verify_credentials")),1)
+        self.assertFalse(self.requests("/api/v1/statuses"))
+        # A claimed write stays fenced, even after restoring the secret and
+        # opening a cold worker; never silently re-post an uncertain attempt.
+        self.broker.data[account] = self.token["access_token"]
+        self.assertEqual(self.open().submit(key)["state"],"unknown")
+        self.assertFalse(self.requests("/api/v1/statuses"))
+        self.assertEqual(dial,2)
+
+    def test_credential_rotation_during_write_tls_prevents_old_bearer(self):
+        self._credential_change_during_write_tls("rotate")
+
+    def test_credential_removal_during_write_tls_prevents_old_bearer(self):
+        self._credential_change_during_write_tls("remove")
+
+    def test_same_credential_reinstall_during_write_tls_fences_old_generation(self):
+        self._credential_change_during_write_tls("reinstall")
+
+    def test_credential_removal_during_verify_tls_prevents_request(self):
+        p = self.authorize()
+        key = p.draft(TEXT)
+        self.client.reset_mock()
+        self.expect(PROFILE)
+        self.client.connect.side_effect = self.broker.data.clear
+        self.assertRaises(ValueError,p.submit,key)
+        self.assertFalse(self.client.request.called)
+        self.assertEqual(p.status(key)["state"],"draft")
+
+    def test_pkce_removal_during_oauth_tls_prevents_token_request(self):
+        self.begin()
+        self.expect(self.token,PROFILE)
+        self.client.connect.side_effect = self.broker.data.clear
+        self.assertRaises(ValueError,self.profile.complete,self.callback,"operator-only")
+        self.assertFalse(self.requests("/oauth/token"))
+        self.assertRaises(ValueError,self.open().complete,self.callback,"operator-only")
+        self.assertFalse(self.requests("/oauth/token"))
+
     def test_upload_and_resume_same_draft_one_post_and_correction(self):
         p = self.authorize(media=True)
         key = p.draft(TEXT, video=VIDEO, rights=True, description="Captioned sample")

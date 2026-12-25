@@ -115,9 +115,29 @@ def _verified_copy(row, target, result):
     return receipt
 
 
+def _secret_key(agent, profile, purpose):
+    return ("social." + store.digest([agent.identity, profile["nonce"], purpose])[:32],
+            "mastodon:" + profile["host"])
+
+
+def _secret_generation(agent, profile, purpose):
+    # A secret rotation or removal/reinstallation changes this generation
+    # independently of the profile and its publication grant.
+    from . import agent_cloud
+    with agent.store() as db:
+        return agent_cloud.connection_generation(db, *_secret_key(agent, profile, purpose))
+
+
+def _check_secret(agent, profile, purpose, expected, generation):
+    same = _secret(agent, profile, purpose,
+                   use=lambda current: isinstance(current,str) and current.isascii()
+                   and compare_digest(current,expected))
+    _require(same and _secret_generation(agent,profile,purpose)==generation,
+             "Check the personal credential.")
+
+
 def _secret(agent, profile, purpose, *, value=None, use=None, forget=False):
-    label = "social." + store.digest([agent.identity, profile["nonce"], purpose])[:32]
-    provider = "mastodon:" + profile["host"]
+    label, provider = _secret_key(agent, profile, purpose)
     if forget:
         return _broker().forget_secret(agent, label, provider)
     if use:
@@ -198,6 +218,7 @@ class Personal:
 
         def exchange(verifier):
             def guard():
+                _check_secret(self.agent,p,"pkce",verifier,generation)
                 self._guard(p)
                 _require(self.now() < p["deadline"], "Authorization expired.")
             body = urlencode(dict(grant_type="authorization_code", client_id=p["client"],
@@ -210,6 +231,7 @@ class Personal:
             _secret(self.agent, p, "account", value=row["access_token"])
 
         try:
+            generation = _trusted(lambda: _secret_generation(self.agent,p,"pkce"))
             _trusted(lambda: _secret(self.agent, p, "pkce", use=exchange))
         finally:
             _trusted(lambda: _secret(self.agent, p, "pkce", forget=True))
@@ -223,19 +245,20 @@ class Personal:
                          "Renew this personal permission.")
 
     def _session(self, p, guard, operation, *, provision=False):
-        def use(token):
-            uid, name, note = feeds.disclosed_bot(p["host"], token, guard)
+        def use(token, generation):
+            def pinned():
+                _check_secret(self.agent,p,"account",token,generation)
+                return token
+            check = feeds._credential_guard(guard,pinned,token)
+            uid, name, note = feeds.disclosed_bot(p["host"], token, check)
             _require(name == p["handle"] and (not p["uid"] or p["uid"] == uid)
                      and note.partition("\n")[0].strip() == DISCLOSURE, "Check the personal bot identity.")
-            def pinned():
-                same = _secret(self.agent, p, "account", use=lambda value: compare_digest(value, token))
-                _require(same, "Check the personal credential.")
-                return token
             return operation(feeds.Mastodon(p["host"], uid, name, 1, pinned))
         def run():
             guard()
             if p.get("host"):
-                return _secret(self.agent, p, "account", use=use)
+                generation = _secret_generation(self.agent,p,"account")
+                return _secret(self.agent,p,"account",use=lambda token: use(token,generation))
             driver = _PersonalFolder(Path(p["directory"]), p["uid"], p["handle"])
             driver.verify(guard, provision=provision)
             return operation(driver)

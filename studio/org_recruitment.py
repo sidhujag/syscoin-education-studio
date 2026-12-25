@@ -2,7 +2,7 @@
 import hmac
 
 from . import agent_arrival as wire, org_arrivals as arrivals, org_email_invites as email, org_formation, org_peer_access
-from . import org_peer_placement, org_peers, org_shared_work, org_store as store, org_team_plan
+from . import org_peer_placement, org_peers, org_shared_work, org_store as store, org_team_plan, org_roster
 from .agent_store import digest, encode, identifier
 
 
@@ -15,10 +15,13 @@ def _authority(db, now, row, grant):
     sharing = org_shared_work.access(db, ctl)
     if not (ctl["staffing"] and sharing["explicit"] and sharing["enabled"]):
         raise store.Conflict(_CHANGED)
-    scope = org_peer_access.Scope(db, now, row["member"])
-    if grant != scope.grant:
+    # Only the current issuer's exact seat is needed here, not the board
+    # revision map used by full placement plans.
+    actor = row["member"]
+    scope = org_peer_access.Scope(db, now, actor, _lineage=org_roster._lineage(db, actor))
+    if grant != scope.eligible_seat(actor).grant:
         raise store.Conflict(_CHANGED)
-    return len(scope._members)
+    return db.execute("SELECT count(*) FROM org_members WHERE active=1").fetchone()[0]
 
 
 def private_profile(db, reference, profile):

@@ -434,7 +434,24 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       // receipt arrives (or while the owner reads an accepted/uncredited result).
       // Hide the empty board, but keep only that pending/result dialog. Explicit
       // navigation/role/session reset still calls clear and closes everything.
-      if(!dialog?.open||receiptDialog!==dialog||!ready())return clear();
+      if(!dialog?.open||receiptDialog!==dialog||!ready()){
+        const summary=panel.querySelector(":scope > summary"),focused=document.activeElement;
+        const owned=focused===summary||panel.contains(focused)&&focused.matches('button[data-action^="decline-"]');
+        const rect=owned&&focused.getBoundingClientRect(),reveal=owned&&rect.top>=0&&rect.bottom<=innerHeight;
+        const y=scrollY;
+        clear();
+        if(owned){
+          const heading=$("initiatives-title");
+          heading.tabIndex=-1;heading.focus({preventScroll:true});
+          if(reveal){
+            heading.scrollIntoView({block:"nearest",behavior:"instant"});
+            const r=heading.getBoundingClientRect();
+            const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+            if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+          }else if(scrollY!==y)scrollTo({top:y,behavior:"instant"});
+        }
+        return;
+      }
       shown=null;benchmarks=[];registry=null;outdated.clear();
       panel.hidden=true;panel.replaceChildren();
       return;

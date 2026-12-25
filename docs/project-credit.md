@@ -16,7 +16,7 @@ python -B -m studio.org_signoffs "$WORKSPACE" --apply
 
 The preview opens the file read-only. Each row identifies a milestone, member, role, work revision and any award. `usable` reflects eligibility at the time of the read. `would_bind` and `would_hold` predict the upgrade. The `reassessment` list names the affected award IDs. A second apply reports `added: 0`. The report contains internal identifiers. Keep it private.
 
-Opening a local workspace with `org_store.init` also runs the migration. Hosted workspaces use Studio's workspace transaction, including on **Start**. A read of an older image without receipts withholds project credit until migration. To preview a hosted image, an authorized operator with the existing workspace object can use the functions below. The PostgreSQL workspace stays inside the service.
+Opening a local workspace with `org_store.init` also runs the migration. Hosted workspaces use Studio's workspace transaction. A read of an older image without receipts withholds project credit until migration. To preview a hosted image, an authorized operator with the existing workspace object can use the functions below. The PostgreSQL workspace stays inside the service.
 
 ```python
 from studio import org_signoffs, org_store

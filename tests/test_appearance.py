@@ -126,6 +126,13 @@ class Appearance(TestCase):
             self.assertEqual(self.aster.read(second,application=other_id),self.second)
 
         self.assertEqual(selected(),self.application)
+        original=candidates()
+        with team.db() as db:
+            db.execute("DROP INDEX org_active_role")
+        self.assertEqual(candidates(),original)
+        self.assertEqual(selected(),self.application)
+        with org_store.database(team.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
         # Preserve the same ambiguity boundary as signed status and reads.
         with team.db() as db:
             org_arrivals.invite(db,team.now,batch=team.batch)

@@ -253,6 +253,60 @@ class Connections(TestCase):
         self.assertTrue(self.ready().requests.empty())
         self.http.assert_not_called()
 
+    def test_authenticated_renewal_waits_for_actual_media_and_selected_signed_request(self):
+        from studio import client_ring
+        media_started,media_done=Event(),Event()
+        released=asyncio.Event()
+        async def voice(slot,link,read,write):
+            self.assertEqual(slot,hiring.PARENT)
+            await write(dict(type="private",id="synthetic-session",sdp="v=0",voice_transport="worker_relay"))
+            media_started.set()
+            await released.wait()
+            media_done.set()
+        self.manager.voice=voice
+        self.manager.sync(self.f.fleet,[hiring.PARENT],capabilities={hiring.PARENT:["voice"]})
+        peer=self.ready()
+        original_send=peer.send
+        async def send(raw):
+            data=client_ring.decode(raw)
+            if data.get("type")=="voice":
+                peer.requests.put(data)
+            else:
+                await original_send(raw)
+        peer.send=send
+        peer.push(dict(type="ring",id="a"*32))
+        self.assertTrue(media_started.wait(3))
+        self.assertEqual(peer.requests.get(timeout=3)["frame"]["type"],"private")
+        peer.mode="hold"
+        with ThreadPoolExecutor(1) as executor:
+            wait=executor.submit(self.status)
+            requested=peer.requests.get(timeout=3)
+            peer.push(dict(type="renew"))
+            peer.push(dict(type="changed",area="chat"))
+            self.assertEqual(self.events.get(timeout=3),(hiring.PARENT,"chat"))
+            session=self.manager._sessions[hiring.PARENT]
+            self.assertFalse(session.retiring)
+            self.assertFalse(peer.closed.is_set())
+            self.assertFalse(wait.done())
+            peer.loop.call_soon_threadsafe(released.set)
+            self.assertTrue(media_done.wait(3))
+            deadline=time.monotonic()+3
+            while not session.retiring and time.monotonic()<deadline:
+                time.sleep(.01)
+            self.assertTrue(session.retiring)
+            self.assertFalse(peer.closed.is_set())
+            self.assertIsNone(stream.request(self.origin,self.observe()))
+            self.assertFalse(wait.done())
+            peer.push(peer.response(requested))
+            self.assertEqual(wait.result(3)["state"],"placed")
+        self.assertTrue(peer.closed.wait(3))
+        replacement=self.ready()
+        self.assertIsNot(replacement,peer)
+        self.assertNotEqual(replacement.proof["nonce"],peer.proof["nonce"])
+        self.assertEqual(self.status()["state"],"placed")
+        self.assertEqual(replacement.requests.get(timeout=3)["id"],1)
+        self.http.assert_not_called()
+
     def test_loss_of_slot_stops_queued_sends_and_never_revives_old_session(self):
         peer = self.start()
         peer.mode = "hold"

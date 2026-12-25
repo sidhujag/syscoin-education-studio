@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,ownedReader} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -549,6 +549,11 @@ export function createApps(host){
   body.append(main);frame.append(top,tabs,body,bar);host.root.replaceChildren(frame);
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map(),contactChecks=new WeakMap();
+  let receiptReader;
+  function releaseReceiptReader(job){
+    if(!receiptReader||job&&receiptReader.job!==job)return;
+    receiptReader.reader.close();receiptReader=null;
+  }
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
   let discovery=false,reloadSearch,settingsChange=0,checking,providerView,matchFocus;
   const installs=new Map();
@@ -593,7 +598,7 @@ export function createApps(host){
   }
   function clear(){
     session++;pinRead++;discovery=false;close();
-    installs.clear();
+    releaseReceiptReader();installs.clear();
     for(const map of [drafts,calls,sends,votes])map.clear();
     for(const slot of cards.keys())slot.replaceChildren();
     cards.clear();
@@ -2744,24 +2749,42 @@ export function createApps(host){
     }
     function render(attempt,item,error){
       const job=votes.get(c.event),prior=document.activeElement;
-      // Only the active form/receipt owns this keyboard handoff. A reader
-      // who moved to another control must not be followed by a late result.
-      const owned=mounted()&&(editor.contains(prior)||notice.contains(prior));
-      const reveal=owned&&elementPlacement(prior)?.full;
-      buttons.forEach(b=>b.disabled=!c.can_respond||!!job&&!job.done);
-      if(!job){
-        notice.textContent=error|| (sent?"You already sent a response.":"");
-        if(owned&&error){notice.tabIndex=-1;focus(notice,reveal===true);}
-        return;
+      const parked=receiptReader?.notice===notice&&receiptReader.job===attempt?receiptReader:null;
+      function draw(){
+        buttons.forEach(b=>b.disabled=!c.can_respond||!!job&&!job.done);
+        if(!job){
+          notice.textContent=error|| (sent?"You already sent a response.":"");
+          return notice;
+        }
+        if(job.done)sent=true;
+        dropResponse(view);editing=null;editor.replaceChildren();
+        notice.textContent=job.done?"Sent privately.":job.pending?"Sending privately…":"Delivery unconfirmed.";
+        let retry;
+        if(!job.done&&!job.pending){
+          retry=button("Retry same response",()=>send(job.body,job),"ap-link");notice.append(" ",retry);
+        }
+        return retry||notice;
       }
-      if(job.done)sent=true;
-      dropResponse(view);editing=null;editor.replaceChildren();
-      notice.textContent=job.done?"Sent privately.":job.pending?"Sending privately…":"Delivery unconfirmed.";
-      let retry;
-      if(!job.done&&!job.pending){
-        retry=button("Retry same response",()=>send(job.body,job),"ap-link");notice.append(" ",retry);
+      if(parked){
+        // This exact attempt owns the receipt only until its first blur.
+        parked.reader.beforeApply();parked.reader.handoff(draw());
+        releaseReceiptReader(attempt);return;
       }
-      if(owned){notice.tabIndex=-1;focus(retry||notice,reveal===true);}
+      if(job===attempt&&job?.pending&&attempt.body.stamp===c.stamp&&mounted()&&
+         (editor.contains(prior)||prior!==notice&&notice.contains(prior))){
+        const hold={job:attempt,notice};
+        const port=notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed")||document.scrollingElement;
+        const reader=ownedReader(prior,{port,current:()=>receiptReader===hold&&mounted()});
+        if(reader){
+          releaseReceiptReader();hold.reader=reader;receiptReader=hold;
+          // The first status is empty and hidden. Populate it while the
+          // editor still owns focus. A Retry already has a visible status:
+          // park before replacing its focused child.
+          if(!notice.textContent)notice.textContent="Sending privately…";
+          reader.park(notice,draw);return;
+        }
+      }
+      draw();
     }
     async function send(body,retry){
       const prior=votes.get(c.event),context=host.origin(slot);
@@ -2781,7 +2804,7 @@ export function createApps(host){
         job.pending=false;
         if(definite(e))votes.delete(c.event);
         updateVotes(job,null,definite(e)&&mounted()?message(e):"");
-      }
+      }finally{releaseReceiptReader(job);}
     }
   }
   function updateVotes(job,item,error){
@@ -2791,6 +2814,9 @@ export function createApps(host){
     }
   }
   return {open,find,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear,
+    relocateReceipt(focus,setup){
+      return receiptReader&&receiptReader.notice===focus?receiptReader.reader.relocate(setup):setup();
+    },
     refreshMembers(){
       for(const input of host.root.querySelectorAll('input[role="combobox"]'))refreshMemberLookup(input);
       for(const control of host.root.querySelectorAll("button[data-contact]"))contactChecks.get(control)?.();

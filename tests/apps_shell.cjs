@@ -1102,8 +1102,7 @@ for(const [width,loss] of [[320,"first save"],[390,"none"],[1320,"catalog"]]){
   });
 }
 
-for(const width of [320,1180])test("Agent-authored private DM form uses the ordinary chat response and exact retry at "+width,async t=>{
-  const {p,dm,card,history,requests,writes,state}=await mount(t,{width});
+function signedPrivateCard(card,history){
   Object.assign(card,{app:"",mode:"interactive",revision:"immutable-card",stamp:"signed-private-card",
     name:"Choose build",summary:"Which build should I review?",author:"Sam",receiver:"eng",
     data:{columns:["Build","State"],rows:[["A","Ready"],["B","Waiting"]]},
@@ -1111,6 +1110,9 @@ for(const width of [320,1180])test("Agent-authored private DM form uses the ordi
     actions:[{id:"choose",label:"Choose build",inputSchema:{type:"object",properties:{
       build:{type:"string",title:"Build",enum:["A","B"]}},required:["build"],additionalProperties:false}}]});
   history.at(-1).body="Shared an interactive message.";
+}
+for(const width of [320,1180])test("Agent-authored private DM form uses the ordinary chat response and exact retry at "+width,async t=>{
+  const {p,dm,card,history,requests,writes,state}=await mount(t,{width});signedPrivateCard(card,history);
   const delivered=new Map();let lost=true;
   state.hook=body=>{
     if(body.action!=="respond")return;
@@ -1185,4 +1187,150 @@ for(const width of [320,1180])test("Agent-authored private DM form uses the ordi
   assert.equal(await messages.evaluate(el=>el.scrollTop),clippedPosition);
   assert.equal(requests.filter(r=>r.action==="respond").length,6);
   assert.deepEqual(writes,[]);
+});
+
+for(const [width,height,scale,mode] of [[320,340,1,"wheel"],[1180,340,1,"wheel"],[320,340,2,"wheel"],[568,300,2,"wheel"],
+  [320,340,1,"boundary"],[1180,340,1,"boundary"],[320,340,1,"pointer"],[1180,340,1,"newer"],
+  [320,340,1,"refocus"],[1180,340,1,"refocus"],[320,340,1,"key"]])test("Signed DM pending receipt · "+mode+" at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,dm,card,history,requests,writes,state}=await mount(t,{width,height});signedPrivateCard(card,history);await dm();
+  const row=p.locator('#messages [data-message="39"]'),pane=p.locator("#messages"),draft=p.locator("#draft");
+  await row.getByRole("table").waitFor();await draft.fill("Keep this separate draft.");
+  if(scale===2)await row.evaluate(()=>{
+    const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/apps.css"));
+    for(const [s,size] of [[".ap-card",28],[".ap-card .ap-copy strong",28],[".ap-card .ap-copy small,.ap-card .ap-snapshot,.ap-card .ap-hint",24],
+      [".ap-card .ap-btn",28],[".ap-card .ap-field",28],[".ap-card .ap-field :is(input,select)",32],[".ap-card [role=status]",26]])
+      sheet.insertRule(s+"{font-size:"+size+"px!important}",sheet.cssRules.length);
+  });
+  const choose=row.getByRole("button",{name:"Choose build",exact:true}),field=row.getByLabel("Build",{exact:true}),
+    send=row.getByRole("button",{name:"Send privately",exact:true}),notice=row.locator(".ap-card>[role=status]"),
+    retry=row.getByRole("button",{name:"Retry same response",exact:true});
+  const started=Promise.withResolvers(),completion=Promise.withResolvers();t.after(()=>completion.resolve({error:"Synthetic lost receipt"}));
+  state.hook=body=>{if(body.action!=="respond")return;started.resolve();return completion.promise;};
+  await choose.focus();await p.keyboard.press("Enter");await field.selectOption({label:"B"});
+  if(mode==="pointer")await send.click();
+  else{await p.keyboard.press("Tab");assert.ok(await send.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");}
+  await started.promise;await notice.getByText("Sending privately…",{exact:true}).waitFor();
+  const geometry=target=>target.evaluate(el=>{
+    const pane=document.querySelector("#messages"),pr=pane.getBoundingClientRect(),r=el.getBoundingClientRect(),
+      top=Math.max(0,pr.top+pane.clientTop),bottom=Math.min(innerHeight,pr.top+pane.clientTop+pane.clientHeight);
+    return {focus:el===document.activeElement,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      full:r.top>=top-.5&&r.bottom<=bottom+.5,y:pane.scrollTop,limit:pane.scrollHeight-pane.clientHeight,slack:bottom-r.bottom};
+  });
+  const before=await geometry(notice);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+  const moving=mode==="wheel"||mode==="key";
+  if(moving||mode==="boundary"){
+    await pane.evaluate((el,key)=>{window.receiptGesture=false;el.addEventListener(key?"keydown":"wheel",e=>receiptGesture=e.isTrusted,{once:true,capture:true});},mode==="key");
+    if(mode==="key")await p.keyboard.press("ArrowUp");
+    else{
+      // Keep the entire pending status in view, with only a small reading
+      // margin. A later Retry is taller, but must not steal this viewport.
+      const delta=mode==="boundary"?70:-Math.floor(before.slack-5);
+      assert.ok(mode==="boundary"?Math.abs(before.y-before.limit)<=1:delta<=-8,JSON.stringify({before,delta}));
+      await pane.hover();await p.mouse.wheel(0,delta);
+    }
+    await p.waitForFunction(()=>receiptGesture===true);
+    if(moving)await p.waitForFunction(y=>document.querySelector("#messages").scrollTop<y-3,before.y);
+    assert.ok(await pane.evaluate(async el=>{
+      let last=el.scrollTop,stable=0;
+      for(let i=0;i<90&&stable<4;i++){await new Promise(requestAnimationFrame);const y=el.scrollTop;stable=y===last?stable+1:0;last=y;}
+      return stable===4;
+    }),"Native reader scroll settles");
+  }else if(mode==="newer"||mode==="refocus"){
+    await draft.click();assert.ok(await draft.evaluate(el=>el===document.activeElement));
+    if(mode==="refocus")await notice.click();
+  }
+  const chosen=await geometry(notice);
+  if(moving)assert.ok(chosen.focus&&chosen.full&&chosen.hit&&chosen.y<before.y-3,JSON.stringify({before,chosen}));
+  if(mode==="boundary")assert.equal(chosen.y,before.y);
+  if(mode==="refocus")assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
+  completion.resolve({error:"Synthetic lost receipt"});await retry.waitFor();
+  const after=await geometry(retry);
+  if(mode==="newer")assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  else if(mode==="refocus"){
+    assert.ok(await notice.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Tab");assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  }else{
+    assert.ok(after.focus,JSON.stringify(after));
+    if(moving)assert.equal(after.y,chosen.y,JSON.stringify({before,chosen,after}));
+    else assert.ok(after.full&&after.hit,JSON.stringify(after));
+  }
+  const responses=requests.filter(r=>r.action==="respond");assert.equal(responses.length,1);
+  assert.deepEqual([responses[0].event,responses[0].stamp,responses[0].button,responses[0].values],[39,"signed-private-card","choose",{build:"B"}]);
+  assert.equal(await draft.inputValue(),"Keep this separate draft.");assert.deepEqual(writes,[]);
+});
+
+for(const mode of ["inline resize","inline reader after resize","full resize","full modal resize","full reader resize","full newer resize","full refocus resize","retry resize","clipped origin"])test("Signed card owned receipt · "+mode,async t=>{
+  const full=mode.startsWith("full "),retrying=mode==="retry resize",clipped=mode==="clipped origin";
+  const readerBefore=mode==="full reader resize",newer=mode==="full newer resize",refocus=mode==="full refocus resize";
+  const {p,dm,card,history,requests,writes,state}=await mount(t,{width:clipped?320:mode==="full modal resize"?568:1180,height:420});
+  signedPrivateCard(card,history);if(full)card.data.rows=Array.from({length:10},(_,i)=>["Build "+(i+1),"Ready for review"]);
+  await dm();const row=p.locator('#messages [data-message="39"]'),draft=p.locator("#draft");await row.getByRole("table").waitFor();
+  await draft.fill("Keep this separate draft.");
+  if(full)await row.getByRole("button",{name:"Open",exact:true}).press("Enter");
+  const box=full?p.locator(".apps-host"):row,pane=full?box.locator(".ap-scroll"):p.locator("#messages");
+  const choose=box.getByRole("button",{name:"Choose build",exact:true}),field=box.getByLabel("Build",{exact:true}),
+    send=box.getByRole("button",{name:"Send privately",exact:true}),notice=box.locator(".ap-card>[role=status]"),
+    retry=box.getByRole("button",{name:"Retry same response",exact:true});await choose.waitFor();
+  if(mode==="inline resize")await row.evaluate(()=>{
+    const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/apps.css"));
+    for(const [s,size] of [[".ap-card",28],[".ap-card .ap-copy strong",28],[".ap-card .ap-copy small,.ap-card .ap-snapshot,.ap-card .ap-hint",24],
+      [".ap-card .ap-btn",28],[".ap-card .ap-field",28],[".ap-card .ap-field :is(input,select)",32],[".ap-card [role=status]",26]])
+      sheet.insertRule(s+"{font-size:"+size+"px!important}",sheet.cssRules.length);
+  });
+  const geometry=target=>target.evaluate(el=>{
+    const pane=el.closest(".ap-scroll,#messages"),p=pane.getBoundingClientRect(),r=el.getBoundingClientRect(),
+      top=Math.max(0,p.top+pane.clientTop),bottom=Math.min(innerHeight,p.top+pane.clientTop+pane.clientHeight);
+    return {focus:el===document.activeElement,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      full:r.top>=top-.5&&r.bottom<=bottom+.5,y:pane.scrollTop,max:pane.scrollHeight-pane.clientHeight,top:r.top,bottom:r.bottom,paneTop:top,paneBottom:bottom};
+  });
+  await choose.focus();await p.keyboard.press("Enter");await field.selectOption({label:"B"});await p.keyboard.press("Tab");
+  const origin=await geometry(send);assert.ok(origin.focus&&origin.full&&origin.hit,JSON.stringify(origin));
+  await pane.evaluate(el=>{window.signedResizeTrace={reveals:[],wheel:[]};el.addEventListener("wheel",e=>{if(e.isTrusted)signedResizeTrace.wheel.push(e.deltaY);},{capture:true,passive:true});
+    const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(el.contains(this)&&this.closest(".ap-card"))signedResizeTrace.reveals.push(this.textContent);return original.apply(this,args);};});
+  if(clipped){
+    await pane.hover();await p.mouse.wheel(0,-Math.max(45,Math.ceil(origin.paneBottom-origin.bottom+15)));
+    await p.waitForFunction(y=>document.querySelector("#messages").scrollTop<y-20,origin.y);await p.waitForTimeout(180);
+    const chosen=await geometry(send);assert.ok(chosen.focus&&!chosen.full,JSON.stringify({origin,chosen}));
+  }
+  const started=Promise.withResolvers(),completion=Promise.withResolvers();t.after(()=>completion.resolve({error:"Synthetic lost receipt"}));
+  let attempt=0;state.hook=body=>{if(body.action!=="respond")return;if(retrying&&!attempt++)return {error:"First receipt lost"};started.resolve();return completion.promise;};
+  await p.keyboard.press("Enter");
+  if(retrying){await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");}
+  await started.promise;await notice.getByText("Sending privately…",{exact:true}).waitFor();
+  const parked=await geometry(notice);assert.ok(parked.focus,JSON.stringify(parked));
+  const close=full?box.getByRole("button",{name:"Close Apps",exact:true}):null;
+  if(clipped)assert.deepEqual(await p.evaluate(()=>signedResizeTrace.reveals),[]);
+  else assert.ok(parked.full&&parked.hit,JSON.stringify(parked));
+  if(readerBefore){
+    await pane.hover();await p.mouse.wheel(0,-70);await p.waitForFunction(y=>document.querySelector(".apps-host .ap-scroll").scrollTop<y-30,parked.y);await p.waitForTimeout(180);
+  }
+  if(newer||refocus){
+    for(let i=0;i<5&&!await close.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+    assert.ok(await close.evaluate(el=>el===document.activeElement));
+    if(refocus){await notice.click();assert.ok(await notice.evaluate(el=>el===document.activeElement));}
+  }
+  await p.evaluate(()=>signedResizeTrace.reveals.length=0);
+  if(!clipped){await p.setViewportSize({width:320,height:340});await p.waitForTimeout(180);}
+  const resized=await geometry(notice);
+  if(newer)assert.ok(await close.evaluate(el=>el===document.activeElement));
+  else if(readerBefore||refocus||clipped)assert.ok(resized.focus,JSON.stringify({parked,resized}));
+  else assert.ok(resized.focus&&resized.full&&resized.hit,JSON.stringify({parked,resized}));
+  if(readerBefore||newer||refocus||clipped)assert.deepEqual(await p.evaluate(()=>signedResizeTrace.reveals),[]);
+  await p.evaluate(()=>signedResizeTrace.reveals.length=0);
+  if(mode==="inline reader after resize"){
+    await pane.hover();await p.mouse.wheel(0,-40);await p.waitForFunction(y=>document.querySelector("#messages").scrollTop<y-10,resized.y);await p.waitForTimeout(180);
+  }
+  const chosen=await geometry(notice);if(!newer)assert.ok(chosen.focus,JSON.stringify(chosen));
+  completion.resolve(retrying?{event:card.event,submitted:true}:{error:"Synthetic lost receipt"});const target=retrying?box.getByText("Sent privately.",{exact:true}):retry;
+  await target.waitFor();const after=await geometry(target),trace=await p.evaluate(()=>signedResizeTrace);console.log("SIGNED_CARD_OWNED_RESIZE",JSON.stringify({mode,origin,parked,resized,chosen,after,trace}));
+  if(newer){assert.ok(await close.evaluate(el=>el===document.activeElement));assert.deepEqual(trace.reveals,[]);}
+  else if(refocus){assert.ok(await notice.evaluate(el=>el===document.activeElement));assert.deepEqual(trace.reveals,[]);await p.keyboard.press("Tab");assert.ok(await retry.evaluate(el=>el===document.activeElement));}
+  else{
+    assert.ok(after.focus,JSON.stringify(after));
+    if(mode==="inline reader after resize"||readerBefore||clipped){assert.deepEqual(trace.reveals,[]);assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));}
+    else assert.ok(after.full&&after.hit,JSON.stringify(after));
+  }
+  const responses=requests.filter(r=>r.action==="respond");assert.equal(responses.length,retrying?2:1);if(retrying)assert.deepEqual(responses[0],responses[1]);
+  assert.deepEqual([responses[0].event,responses[0].stamp,responses[0].button,responses[0].values],[39,"signed-private-card","choose",{build:"B"}]);
+  assert.equal(await draft.inputValue(),"Keep this separate draft.");assert.deepEqual(writes,[]);
 });

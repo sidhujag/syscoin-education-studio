@@ -265,7 +265,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     root.classList.toggle("apps-expanded",expanded);
     if(root.open&&modal===full())return;
     const focus=root.contains(document.activeElement)?document.activeElement:null;
-    preserve(()=>{
+    panel.relocateReceipt(focus,()=>preserve(()=>{
       root.close();
       // A modal can enter the top layer from its own conversation. Keep its
       // parent stable so resizing never reloads an open provider document.
@@ -275,7 +275,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       focus?.focus({preventScroll:true});
       if(focus?.contentWindow)focus.contentWindow.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-focus"},"*");
       position();
-    });
+    }));
   }
   function show(wide,launcher){
     if(launcher){returnTo=launcher;active=origin(launcher);}

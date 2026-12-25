@@ -722,7 +722,7 @@ function reportBranch(person,ancestors=new Set(),lead=false){
 }
 const plannedDepartments=()=>owner()?state.departments||[]:[];
 function directory(){
-  const term=$("find").value.trim().normalize().toLowerCase();
+  const term=$("find").value.trim();
   const team=filter?state.members.filter(p=>p.sector===filter):state.members;
   const purpose=plannedDepartments().find(d=>d.name===filter)?.purpose;
   $("department-purpose").hidden=!purpose;

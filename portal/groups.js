@@ -128,7 +128,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     text("group-total",create&&!n?"":n+" "+(n===1?"person":"people"));
   }
   function list(){
-    const term=search.value.trim().normalize().toLowerCase();
+    const term=search.value.trim();
     const peopleShown=people.filter(p=>mode==="remove"?group.members.includes(p.id):
       !group?.members.includes(p.id)||reports.has(p.id)).filter(p=>matchesMember(p,term));
     const content=peopleShown.slice(0,100).map(p=>{

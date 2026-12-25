@@ -30,7 +30,6 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     task:(key,back)=>tools.openTask(key,back),
     showChat(){if(current()&&phone.matches&&showList)toggleList(false);}
   });
-  const fold=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();
   function visible(){
     return current()&&!rail.hidden;
   }
@@ -131,7 +130,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   function draw(){
     if(!visible())return;
     const people=roster(),order=new Set([...(page?.recent||[]),...people.keys()]);
-    const term=fold(query.value.trim());
+    const term=query.value.trim();
     const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&matchesMember(p,term));
     const list=contacts.slice(0,limit);
     const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait]),contacts.length,[...counts]]);

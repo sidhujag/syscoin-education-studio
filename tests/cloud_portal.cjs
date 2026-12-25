@@ -10730,16 +10730,27 @@ async function chatDesk(t,width){
 
 for(const width of [320,1180])test("Member discovery · Team, Group and Chats agree at "+width,async t=>{
   const {p,open,handlers,posts,reads,queries}=await chatDesk(t,width);
-  const person=handlers.snapshot().members.find(p=>p.id==="eng");person.name="Sám";
-  await open();await p.fill("#find","engineering sam");
-  assert.deepEqual(await p.locator("#people strong").allTextContents(),["Sám"]);
+  const [coordinator,lead,developer]=handlers.snapshot().members;
+  coordinator.name="Nora O'Brien";lead.name="Sám";developer.name="Dára O’Connor";
+  const searches=[["engineering sam","Sám"],
+    ...["'","‘","’","‛","ʼ","ʻ"].map(mark=>["developer dara o"+mark+"connor","Dára O’Connor"]),
+    ["o’Brien nora","Nora O'Brien"],["o'brien nora","Nora O'Brien"]];
+  async function check(input,names){
+    for(const [term,name] of searches){
+      await p.fill(input,term);
+      assert.deepEqual(await p.locator(names).allTextContents(),[name],term);
+    }
+  }
+  await open();await check("#find","#people strong");
   await p.click("#workspace-work");await p.click("#new-group");
-  await p.fill("#group-find","engineering sam");
-  assert.deepEqual(await p.locator("#group-people .copy strong").allTextContents(),["Sám"]);
+  await check("#group-find","#group-people .copy strong");
   await p.click("#group-close");await p.click("#show-chats");
-  await p.fill("#rail-search","engineering sam");
-  assert.deepEqual(await p.locator("#rail-dms .rail-name").allTextContents(),["Sám"]);
-  // Channel discovery still sends the original term, including punctuation.
+  await check("#rail-search","#rail-dms .rail-name");
+  // Local name folding must not change an authorized channel search term.
+  const raw="O’Brien";
+  const requested=p.waitForResponse(r=>new URL(r.url()).searchParams.get("search")===raw);
+  await p.fill("#rail-search",raw);await requested;
+  assert.equal(queries.at(-1).search,raw);
   await p.fill("#rail-search","Café & QA");await p.waitForSelector("#rail-channels [data-thread='group:25']");
   assert.equal(queries.at(-1).search,"Café & QA");
   assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);

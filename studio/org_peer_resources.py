@@ -288,13 +288,30 @@ def overview(db, actor, now, *, before=0, current=None):
         return dict(events=[],before=0)
     entries,active=[],{}
     where, args = ("id<?", [before]) if before else ("1", [])
+    source = "org_peer_use"
     if not view.owner:
-        # The original supervisor receipt is an exact lower bound; retain
-        # the current reporting-line check before exposing any row.
+        # Exclude former reporting branches before checking old supervisor
+        # receipts. This is only a conservative prefilter; _can_review still
+        # checks the current lineage and exact historic supervisor binding.
+        children = {}
+        for member, info in view._members.items():
+            children.setdefault(info["parent_id"], []).append(member)
+        descendants, pending = {actor}, [actor]
+        for parent in pending:
+            for child in children.get(parent, ()):
+                if child not in descendants:
+                    descendants.add(child)
+                    pending.append(child)
+        descendants.discard(actor)
+        where += " AND actor IN (SELECT value FROM json_each(?))"
+        args.append(store.compact(sorted(descendants)))
+        # Keep the descending rowid stream for dense current history instead
+        # of sorting all qualifying actor-index entries before a bounded page.
+        source += " NOT INDEXED"
         where += " AND EXISTS (SELECT 1 FROM json_each(supervisors) WHERE key=? AND value=?)"
         args.extend((actor,view.seat(actor).key))
-    for row in db.execute("""SELECT id,actor,name,resource,purpose,summary,at,reference,binding,supervisors
-            FROM org_peer_use WHERE """+where+" ORDER BY id DESC",args):
+    for row in db.execute(f"""SELECT id,actor,name,resource,purpose,summary,at,reference,binding,supervisors
+            FROM {source} WHERE """+where+" ORDER BY id DESC",args):
         if _can_review(db,view,row):
             if len(entries)==16:
                 return dict(events=entries,before=entries[-1]["id"])

@@ -172,6 +172,90 @@ class Review(TestCase):
         self.send(new,"knowledge",grant=grant,purpose="Current task after role review",query="Synthetic local references",ids=[])
         self.assertEqual(self.one("SELECT count(*) FROM sqlite_master WHERE name='org_peer_use_current'"),1)
 
+    def test_historical_overview_filters_former_reports_before_receipt_review(self):
+        former = Client(self.p.submit("Former worker"), self.p.exchange)
+        preview = self.founder.placements()
+        plan = current(preview["packet"])
+        applicant = next(r for r in preview["packet"]["applications"] if r["name"] == "Former worker")
+        plan["Former worker"] = place(applicant["application"], plan["Lead"]["application"],
+                                      "engineering", role="Build support")
+        self.assertEqual(self.founder.place(preview, dict(placements=list(plan.values())),
+                                          operation="former-worker")["placed"], 1)
+        former_id = former.sync()["actor"]
+        active = self.search("Current worker evidence.")["use"]
+        grant = self.send(former, "catalog")["resources"]["knowledge"]
+        self.p.now += 1
+        old = self.send(former, "knowledge", grant=grant, purpose="Previous branch evidence.",
+                        query="Synthetic local references", ids=[])["use"]
+        self.assertEqual([r["id"] for r in self.send(self.manager, "overview")["events"]], [old, active])
+        self.p.now += 1
+        preview = self.founder.placements()
+        plan = current(preview["packet"])
+        plan["Former worker"].update(sector="community", manager=plan["Other"]["application"])
+        self.assertEqual(self.founder.place(preview, dict(placements=list(plan.values())),
+                                          operation="transfer-worker")["changed"], 1)
+        self.assertFalse(self.send(self.other, "overview")["events"])
+        for manager in (self.manager, self.other):
+            with self.assertRaises((ValueError, store.Conflict)):
+                self.send(manager, "inspect", id=old)
+
+        def measure(before=0):
+            with self.p.db() as db:
+                work = []
+                db.execute("PRAGMA query_only=ON")
+                db.set_progress_handler(lambda: work.append(1) or 0, 100)
+                try:
+                    page = resources.overview(db, self.lead, self.p.now, before=before)
+                finally:
+                    db.set_progress_handler(None, 0)
+                    db.execute("PRAGMA query_only=OFF")
+            signed = self.send(self.manager, "overview", **({"before": before} if before else {}))
+            self.assertEqual(signed, page)
+            self.assertTrue(all(r["actor"] != former_id for r in page["events"]))
+            return page, len(work)
+
+        def copies(event, count, prefix):
+            with self.p.db() as db:
+                row = db.execute("""SELECT at,actor,name,resource,purpose,summary,reference,binding,
+                    supervisors,request,result_digest FROM org_peer_use WHERE id=?""", (event,)).fetchone()
+                db.executemany("""INSERT INTO org_peer_use(at,actor,name,resource,purpose,summary,
+                    reference,binding,supervisors,request,result_digest,operation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    ((*tuple(row), f"{prefix}-{i}") for i in range(count)))
+
+        small, small_work = measure()
+        self.assertEqual([r["id"] for r in small["events"]], [active])
+        copies(old, 24000, "former-history")
+        large, large_work = measure()
+        self.assertEqual(large, small)
+        # Former reporting lines must not trigger thousands of exact lineage
+        # rechecks. Keep a generous bounded-per-row SQL prefilter budget.
+        self.assertLess(large_work, small_work + 2400)
+        copies(active, 24000, "current-history")
+        dense, dense_work = measure()
+        self.assertEqual(len(dense["events"]), 16)
+        self.assertTrue(dense["before"])
+        self.assertLessEqual(dense_work, small_work + 40)
+        second, second_work = measure(dense["before"])
+        self.assertEqual(len(second["events"]), 16)
+        self.assertLess(second["events"][0]["id"], dense["events"][-1]["id"])
+        self.assertLessEqual(second_work, small_work + 40)
+        with self.p.db() as db:
+            # The owner still has historical authority; old and new managers
+            # must neither gain that receipt nor lose current page order.
+            receipt = resources.inspect(db, self.p.now, None, old)
+            self.assertEqual((receipt["id"], receipt["actor"]), (old, former_id))
+            self.assertEqual(resources.overview(db, None, self.p.now, before=old + 1)["events"][0]["id"], old)
+            db.execute("DROP INDEX IF EXISTS org_peer_use_current")
+            db.execute("DROP INDEX IF EXISTS org_peer_use_latest")
+            db.execute("DROP INDEX IF EXISTS org_active_role")
+            schema = db.execute("PRAGMA schema_version").fetchone()[0]
+        self.assertEqual(measure()[0], dense)
+        self.assertEqual(measure(dense["before"])[0], second)
+        with self.p.db() as db:
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0], schema)
+            self.assertFalse(db.execute("""SELECT 1 FROM sqlite_master WHERE name IN
+                ('org_peer_use_current','org_peer_use_latest','org_active_role')""").fetchone())
+
     def test_current_category_latest_id_seek_and_time_fallback(self):
         first = self.search("Current category use.")["use"]
         now = self.p.now

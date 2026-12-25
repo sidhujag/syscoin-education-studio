@@ -221,14 +221,19 @@ def _messages(db, now, thread, before, query):
     yield from sorted(heads,key=lambda item:item["id"],reverse=True)
 
 
-def read(db, actor, now, data):
+def read(db, actor, now, data, *, scope=None):
     """Use an authenticated actor, never an identity supplied in data. No cursor writes."""
     if (isinstance(data,dict) and data.get("action")=="conversations"
             and set(data)<={"action","thread","before","query"} and not data.get("query")
             and isinstance(data.get("thread"),str) and re.fullmatch(_TASK,data["thread"])):
         from . import org_task_threads, org_worklog
         key = data["thread"][5:]
-        view = org_worklog.View(db,now,actor)
+        # A signed task lookup may already have proved this exact current
+        # resource scope. Standalone oversight still establishes its own.
+        if scope is not None and (scope.db is not db or scope.now!=now or scope.actor!=actor
+                or scope.owner or not getattr(scope,"grant",None) or not scope.enabled):
+            scope=None
+        view = org_worklog.View(db,now,actor,scope=scope)
         if not view.card(key):
             raise store.Conflict("This task is not available.")
         page = org_task_threads.linked(db,now,actor,key,data.get("before",0))

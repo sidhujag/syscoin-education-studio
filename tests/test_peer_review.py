@@ -339,13 +339,15 @@ class Review(TestCase):
                     value=review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
                 finally:
                     db.set_trace_callback(None)
-                return value,sum("SELECT * FROM org_peer_limits" in sql for sql in statements)
+                return (value,sum("SELECT * FROM org_peer_limits" in sql for sql in statements),
+                        sum("org_peer_use_latest" in sql and "LIMIT 16" in sql for sql in statements))
             with patch.object(resources,"_limit",scalar):
-                prior,queries=limits_read()
-            current,batched=limits_read()
+                prior,queries,_=limits_read()
+            current,batched,heads=limits_read()
             self.assertEqual(current,prior)
             self.assertGreater(queries,200)
             self.assertEqual(batched,1)
+            self.assertEqual(heads,1)
             leaf=leaves[-1]
             def path():
                 scope=org_peer_access.Scope(db,self.p.now,self.lead)
@@ -428,9 +430,15 @@ class Review(TestCase):
                 schema=db.execute("PRAGMA schema_version").fetchone()[0]
                 db.execute("PRAGMA query_only=ON")
                 self.assertFalse(db.in_transaction)
+                statements=[]
+                db.set_trace_callback(statements.append)
                 self.assertEqual(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),first)
+                self.assertEqual(sum("org_peer_use_latest" in sql and "LIMIT 16" in sql for sql in statements),3)
                 db.execute("BEGIN")
+                statements.clear()
                 self.assertEqual(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),first)
+                self.assertEqual(sum("org_peer_use_latest" in sql and "LIMIT 16" in sql for sql in statements),1)
+                db.set_trace_callback(None)
                 self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
                 self.assertEqual(resources.seats.installed(db,"org_peer_limits"),not legacy)
 

@@ -736,3 +736,96 @@ class LiteralNames(TestCase):
             self.assertNotIn(private,{n["id"] for n in got})
             self.assertEqual([p["id"] for p in org_semantic.people(db,"Syscoin",None,visible=[actor])],[actor])
             self.assertEqual(org_semantic.people(db,"Syscoin",None,visible=[private_actor]),[])
+
+
+class QueryCoverage(TestCase):
+    def test_scoped_query_keeps_distinctive_visible_match(self):
+        self._check(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_scoped_query_keeps_distinctive_visible_match_postgres(self):
+        self._check(postgres=True)
+
+    def _check(self, *, postgres):
+        from studio.agent_resources import Client
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        with w.db(write=True) as db:
+            def note(title, body, **fields):
+                return knowledge.remember(db,sector="engineering",kind=fields.pop("kind","note"),title=title,
+                                          body=body,source=fields.pop("source",DOCS),now=w.now,**fields)
+            hidden=note("Incident","Private incident budget.",member_id=w.members[1])
+            masked=note("Weekly redacted","Read https://docs.example.org/a?code=incident",shared=True)
+            incident=note("Operations finding","The incident affected the build.",shared=True)
+            for i in range(12):
+                note(f"Syscoin weekly {i}","Ordinary weekly information.",kind="core",shared=True)
+        reader=Client(f.a.agent,w.transport)
+        args=dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Find relevant incident.")
+        def check(required, first=None):
+            got=reader.knowledge(query="Syscoin incident",**args)["notes"]
+            self.assertIn(required,{r["id"] for r in got})
+            self.assertNotIn(masked,{r["id"] for r in got})
+            self.assertNotIn(hidden,{r["id"] for r in got})
+            if first is not None:
+                self.assertEqual(got[0]["id"],first)
+            with w.db() as db:
+                got=knowledge.search(db,"Syscoin incident",only_scope="shared",limit=10)
+                self.assertIn(required,{r["id"] for r in got})
+                self.assertNotIn(hidden,{r["id"] for r in got})
+                if first is not None:
+                    self.assertEqual(got[0]["id"],first)
+        check(incident)
+        with w.db(write=True) as db:
+            both=note("Joint finding","The incident affected the build.",source="Syscoin public log",shared=True)
+        check(both,both)
+
+
+class QueryPaging(TestCase):
+    def test_signed_discovery_keeps_one_distinctive_hit_across_bounded_pages(self):
+        self._check(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_signed_discovery_keeps_one_distinctive_hit_across_bounded_pages_postgres(self):
+        self._check(postgres=True)
+
+    def _check(self, *, postgres):
+        from studio import agent_apps, app_native, org_apps
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
+            app_native.App("studio.fixture","Fixture","Test",lambda ctx:iter(())),))
+        w.service.swarm.org_index=object()
+        with w.db(write=True) as db:
+            def note(title, body, **fields):
+                return knowledge.remember(db,sector="engineering",kind="note",title=title,
+                                          body=body,source=DOCS,now=w.now,**fields)
+            private=note("Private incident","Personal docket.",member_id=w.members[1])
+            masked=note("Masked report","Read https://docs.example.org/a?code=incident",shared=True)
+            rare=note("Operations finding","Public observation. "*20+"Incident affected the build.",shared=True)
+            common=[note(f"Syscoin weekly {i}","Ordinary weekly information.",shared=True) for i in range(107)]
+        query="Syscoin incident"
+        actor=w.members[0]
+        with w.db() as db:
+            rows=list(library._notes(db,actor,query,None,100))
+            ids=[row["id"] for row in rows]
+            self.assertEqual(ids,[row["id"] for row in library._notes(db,actor,query,None,100)])
+            self.assertEqual(len(ids),101)
+            self.assertEqual(len(ids),len(set(ids)))
+            self.assertIn(rare,ids[:100])
+            self.assertFalse({private,masked}&set(ids))
+            self.assertEqual(ids[0],common[-1])
+        client=agent_apps.Client(f.a.agent,w.transport)
+        pages, cursor=[],0
+        while cursor is not None:
+            result=client.discover(query,kinds=["note"],cursor=cursor)
+            pages.extend(item["id"] for item in result["items"])
+            cursor=result["next"]
+        self.assertTrue(result["truncated"])
+        self.assertEqual(len(pages),len(set(pages)))
+        self.assertEqual(set(pages),{f"knowledge:{key}" for key in ids})
+        self.assertEqual(client.discover(f"knowledge:{rare}",kinds=["note"])["items"][0]["id"],
+                         f"knowledge:{rare}")

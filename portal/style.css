@@ -160,6 +160,13 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .panel p,dialog>p{margin:14px 0 20px;max-width:65ch}
 .lineitem{border:0;border-top:1px solid var(--hair);padding:16px 2px;border-radius:0;width:100%}
 .lineitem small:last-child{font-size:12px}
+@media(max-width:390px){
+  /* Give long Work titles the reading column at compact/text-enlarged
+     sizes. Age is secondary metadata, not a competing third column. */
+  #shared-activity .lineitem{display:grid;grid-template-columns:minmax(0,1fr);gap:4px 13px;align-items:start}
+  #shared-activity .lineitem:has(>.avatar){grid-template-columns:auto minmax(0,1fr)}
+  #shared-activity .lineitem>.avatar{grid-row:1/span 2}
+}
 .empty{text-align:center;padding:38px 0}
 form>label,#routes label{display:block;margin:19px 0 6px}
 .limits{display:flex;gap:12px;flex-wrap:wrap;margin-top:19px}

@@ -401,6 +401,66 @@ class Mailbox(TestCase):
         self.assertEqual(len(self.sent),1)
         self.assertNotIn(text,str(self.agent.history("larch")))
 
+    def test_reconfiguration_stopped_during_verification_cannot_restore_mailbox(self):
+        self.configure()
+        self.requests.clear()
+        original=self.provider
+        changed=False
+        def provider(host,key,path,**kw):
+            nonlocal changed
+            result=original(host,key,path,**kw)
+            if path=="/v0/auth/me" and not changed:
+                changed=True
+                self.agent.mailbox.stop()
+            return result
+        with patch.object(org_mail,"_request",side_effect=provider):
+            self.assertRaises(ValueError,self.configure,replace=True)
+        self.assertTrue(changed)
+        self.assertEqual(self.requests,["/v0/auth/me"])
+        with self.agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM personal_mailbox").fetchone())
+            self.assertFalse(agent_cloud._read(db,"mail","agentmail"))
+        # A new, explicitly confirmed setup after stop may proceed normally.
+        self.configure()
+        self.assertEqual(self.agent.mailbox.status()["purpose"],PURPOSE)
+
+    def test_newer_mailbox_setup_wins_during_older_verification(self):
+        self.configure()
+        changed=False
+        original=self.provider
+        def provider(host,key,path,**kw):
+            nonlocal changed
+            result=original(host,key,path,**kw)
+            if path!="/v0/auth/me" and not changed:
+                changed=True
+                self.configure(replace=True,purpose="New read-only approval",recipients=[],daily=0)
+            return result
+        with patch.object(org_mail,"_request",side_effect=provider):
+            self.assertRaises(ValueError,self.configure,replace=True)
+        self.assertTrue(changed)
+        self.assertEqual(self.agent.mailbox.status()["purpose"],"New read-only approval")
+        self.assertFalse(self.agent.mailbox.status()["send"])
+        self.assertRaises(ValueError,self.send)
+        self.assertFalse(self.sent)
+
+    def test_credential_generation_retires_reconfiguration_before_commit(self):
+        self.configure()
+        original=self.provider
+        changed=False
+        def provider(host,key,path,**kw):
+            nonlocal changed
+            result=original(host,key,path,**kw)
+            if path!="/v0/auth/me" and not changed:
+                changed=True
+                agent_cloud.forget_secret(self.agent,"mail","agentmail")
+            return result
+        with patch.object(org_mail,"_request",side_effect=provider):
+            self.assertRaises(ValueError,self.configure,replace=True)
+        self.assertTrue(changed)
+        with self.agent.store() as db:
+            self.assertFalse(agent_cloud._read(db,"mail","agentmail"))
+        self.assertRaises(ValueError,self.agent.mailbox.status)
+
     def test_wrong_scope_and_unrestricted_key_rejected_before_store(self):
         self.meta["inbox_id"]="other@agentmail.to"
         with self.assertRaises(ValueError):
@@ -1418,6 +1478,9 @@ class PostgresSent(TestCase):
     test_exact_recovery_captures_accepted_own_mail_once=Mailbox.test_exact_recovery_captures_accepted_own_mail_once
     test_accepted_worker_reply_retains_own_mail_before_draft_compaction=Mailbox.test_accepted_worker_reply_retains_own_mail_before_draft_compaction
     test_receipt_after_rotation_does_not_rebind_original_outgoing_memory=Mailbox.test_receipt_after_rotation_does_not_rebind_original_outgoing_memory
+    test_reconfiguration_stopped_during_verification_cannot_restore_mailbox=Mailbox.test_reconfiguration_stopped_during_verification_cannot_restore_mailbox
+    test_newer_mailbox_setup_wins_during_older_verification=Mailbox.test_newer_mailbox_setup_wins_during_older_verification
+    test_credential_generation_retires_reconfiguration_before_commit=Mailbox.test_credential_generation_retires_reconfiguration_before_commit
     local_mail_placement_attention=Mailbox.local_mail_placement_attention
     test_local_mail_considered_once_across_signed_placement_changes=Mailbox.test_local_mail_considered_once_across_signed_placement_changes
     test_paid_mail_failure_fence_survives_signed_placement_changes=Mailbox.test_paid_mail_failure_fence_survives_signed_placement_changes

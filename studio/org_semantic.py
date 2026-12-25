@@ -9,6 +9,7 @@ import heapq
 import logging
 import math
 import operator
+import sqlite3
 
 from . import org_knowledge as knowledge
 
@@ -242,16 +243,26 @@ def _similarity(query, blob):
     return score if math.isfinite(score) and -1.001<=score<=1.001 else -1
 
 
+def _threshold(model):
+    return (.65 if model.startswith("apple-nl-sentence:es") else .37
+            if model.startswith("apple-nl-sentence:") else .28)
+
+
 def _best(rows, vector, limit):
     """Keep a bounded list of document matches, even in a large workspace."""
     if not vector:
         return {}
     model, raw = vector
-    threshold = (.65 if model.startswith("apple-nl-sentence:es") else .37
-                 if model.startswith("apple-nl-sentence:") else .28)
+    threshold = _threshold(model)
     def candidates():
         for ident,part,blob in rows:
-            score = _similarity(raw,blob)
+            try:
+                score = _similarity(raw,blob)
+            except (TypeError, ValueError, OverflowError):
+                # The optional derived cache may contain malformed eligible
+                # rows as well as excluded ones. Ignore only that unusable
+                # window; it must not suppress another valid document.
+                continue
             if score >= threshold:
                 yield score,ident,part
     matches = {}
@@ -272,10 +283,48 @@ def matches(db, family, select, args, vector, limit):
     return _best(db.execute(select, (vector[0], *args)), vector, limit)
 
 
-def notes(db, active, args, vector, limit):
-    return matches(db, "note", f"""SELECT n.id,v.part,v.vector AS link FROM org_notes n
-            JOIN org_vectors v ON v.ref=n.id AND v.family='note' AND v.model=?
-            WHERE {active}""", args, vector, limit)
+def _notes_select(active, *, by_refs=False):
+    # A bounded set of note IDs can probe the vector primary key directly.
+    # ref has no affinity; equality with n.id would scan the entire family
+    # for each batch. Preserve both integer and canonical decimal text
+    # references, as in _pending(). Keep the ordinary vector-first plan
+    # available for unrestricted searches over a sparse derived cache.
+    join = "CROSS JOIN" if by_refs else "JOIN"
+    ref = "v.ref IN (n.id, CAST(n.id AS TEXT))" if by_refs else "v.ref=n.id"
+    return f"""SELECT n.id,v.part,v.vector AS link FROM org_notes n
+            {join} org_vectors v ON {ref} AND v.family='note' AND v.model=?
+            WHERE {active}"""
+
+
+def possible_notes(db, active, args, vector, *, by_refs=False):
+    """Unordered threshold candidates, with no top-k or cross-document ranking.
+
+    This is only a necessary condition for semantic relevance. The caller
+    still screens every candidate and ranks authorized public vectors anew.
+    None means a failed prefilter: the caller must use its full screen.
+    """
+    if not vector:
+        return set()
+    model, raw = vector
+    threshold = _threshold(model)
+    select = _notes_select(active, by_refs=by_refs)
+    if native := getattr(db, "vectors", None):
+        prefilter = getattr(native, "possible", None)
+        return prefilter(db, "note", select, args, vector, threshold) if prefilter else None
+    try:
+        return {ident for ident, _, blob in db.execute(select, (model, *args))
+                if _similarity(raw, blob) >= threshold}
+    except (sqlite3.Error, TypeError, ValueError, OverflowError):
+        # This derived-cache scan runs before the public text screen. A
+        # malformed or unavailable cache row may belong to a note the
+        # caller would exclude. Never let an optional prefilter deny that
+        # caller's eligible results; rank the fully screened batch normally.
+        LOG.warning("Local meaning prefilter unavailable. Checking references normally.")
+        return None
+
+
+def notes(db, active, args, vector, limit, *, by_refs=False):
+    return matches(db, "note", _notes_select(active, by_refs=by_refs), args, vector, limit)
 
 
 def _public_matches(db, family, vector, limit):

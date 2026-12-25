@@ -78,15 +78,20 @@ CREATE TABLE IF NOT EXISTS org_inherited_groups (
 _LOCATION = {12:"title", 8:"body", 4:"source", 2:"related concept"}
 
 
-def _index(db, ident, title, body, source):
+def _weights(title, body, source, *, terms=_terms):
     # Each concept counts once, at its strongest location. Repetition adds no points.
     weights = {}
     for value, weight in ((title, 12), (body, 8), (source, 4)):
-        for term in _terms(value, index=True):
+        for term in terms(value, index=True):
             weights.setdefault(term, weight)
     for term in tuple(weights):
         for related in _RELATED.get(term, ()):
             weights.setdefault(related, 2)
+    return weights
+
+
+def _index(db, ident, title, body, source):
+    weights = _weights(title, body, source)
     db.executemany("INSERT INTO org_note_terms(term,note_id,weight) VALUES(?,?,?)",
                    ((term, ident, weight) for term, weight in weights.items()))
 

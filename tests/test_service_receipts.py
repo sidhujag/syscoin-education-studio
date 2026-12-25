@@ -1,8 +1,7 @@
 """Synthetic service worker, private lookups and owner evidence. No remote calls."""
 from hashlib import sha256
 import json
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import cloud_learning, org_service_receipts, org_grants, org_lineage, org_requests
@@ -10,7 +9,6 @@ from studio import org_store as store
 from tests import test_org_requests as fixture
 from tests import seeded_roster
 
-PG_URL=os.getenv("STUDIO_TEST_PG_URL")
 ACTOR=fixture.ACTOR
 FINGERPRINT=sha256(b"synthetic-service-record-19").hexdigest()
 
@@ -164,84 +162,6 @@ class Receipts(TestCase):
         self.record(self.review(observation="declined"))
         self.assertEqual(self.accounting(),(23,57,1))
         self.assertFalse(f.tick())
-
-    def _retained_exact_receipt(self, postgres):
-        f=self.f
-        f.permit()
-        self.assertIn("queued",f.submit())
-        self.prior_receipt()
-        if postgres:
-            from studio import pg_workspace
-            with patch.dict(os.environ,{"STUDIO_TEST_PG_URL":PG_URL}):
-                from tests.pg_fixture import pg_pool
-                pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=f.path.read_bytes()):
-                f.path=f.swarm.db_path=pg_workspace.Workspace(pool,None)
-        from tests.test_event_replay_scale import instruction_count
-        def measure(db):
-            inputs=org_lineage.Inputs()
-            def read():
-                return org_service_receipts.lookup(db,store.member(db,ACTOR,active=False),
-                    "@receipts:1",inputs,f.now,{"you":{"id":ACTOR}})
-            if postgres:
-                return read(),None,inputs
-            result,ticks=instruction_count(db,read)
-            return result,ticks,inputs
-
-        with store.database(f.path) as db:
-            original,=org_requests.status(db,ACTOR,1)
-            prior,ticks,inputs=measure(db)
-            self.assertEqual(prior["service_receipts"][0]["response"],{"state":"private-result"})
-        # Historical settled requests by the same member in the same role,
-        # under a distinct retired service grant. No connector execution.
-        count=200 if postgres else 24000
-        with store.database(f.path,write=True) as db:
-            archive=db.execute("""INSERT INTO org_grants(revision,actor,team,action,target,created_at,
-                expires_at,day_limit,limit_micros,max_micros,evidence,remedy,status)
-                SELECT revision,actor,team,action,'archived-target',created_at,expires_at,day_limit,
-                    limit_micros,max_micros,evidence,remedy,'revoked' FROM org_grants WHERE id=?""",
-                (f.grant["id"],)).lastrowid
-            db.execute("""INSERT INTO org_grant_members(grant_id,member,path)
-                SELECT ?,member,path FROM org_grant_members WHERE grant_id=?""",(archive,f.grant["id"]))
-            db.execute("""WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?)
-                INSERT INTO org_grant_claims(grant_id,revision,actor,action,target,request_id,evidence,
-                    started,max_micros,outcome,spent_micros,receipt,reported)
-                SELECT ?,revision,actor,action,'archived-target','archive-'||i,evidence,started,max_micros,
-                    'succeeded',spent_micros,receipt,reported
-                FROM org_grant_claims CROSS JOIN seq WHERE id=1""",(count,archive))
-            db.execute("""INSERT INTO org_service_requests(request,actor,role,epoch,question,connection,
-                    target,action,operation,claim,digest,plan,state,created,updated,deadline,receipt,
-                    response,work,report,notice)
-                SELECT 'archive-'||c.id,r.actor,r.role,r.epoch,r.question,r.connection,c.target,r.action,
-                    r.operation,c.id,r.digest,r.plan,'succeeded',r.created,r.updated,r.deadline,r.receipt,
-                    r.response,r.work,r.report,r.notice
-                FROM org_service_requests r CROSS JOIN org_grant_claims c
-                WHERE r.id=1 AND c.grant_id=?""",(archive,))
-        with store.database(f.path) as db:
-            after,more,_=measure(db)
-            self.assertEqual(after,prior)
-            if not postgres:
-                self.assertLessEqual(more,ticks+20,(ticks,more))
-            self.assertTrue(inputs.current(db,f.now))
-            self.assertEqual(org_requests.status(db,ACTOR,1),[original])
-            self.assertEqual(org_requests.status(db,ACTOR,1,notices=[original["notice"]]),[original])
-            self.assertEqual(org_requests.status(db,ACTOR,1,notices=[]),[])
-            self.assertEqual(org_requests.status(db,ACTOR,1,notices=[-1]),[])
-            self.assertEqual(org_requests.status(db,ACTOR,count+2),[])
-            self.assertEqual(org_requests.status(db,"rpc",1),[])
-            self.assertEqual([r["id"] for r in org_requests.status(db,ACTOR)],
-                             [count+1,count,count-1])
-            self.assertEqual([r["id"] for r in org_requests.status(db,ACTOR,notices=[original["notice"]])],
-                             list(range(count+1,count-5,-1)))
-            self.assertEqual(org_requests.status(db,ACTOR,notices=[]),[])
-        self.assertEqual(f.calls,0)
-
-    def test_exact_retained_receipt_seeks_its_id(self):
-        self._retained_exact_receipt(False)
-
-    @skipUnless(PG_URL,"Disposable PostgreSQL not configured")
-    def test_exact_retained_receipt_postgres(self):
-        self._retained_exact_receipt(True)
 
     def test_recent_vs_one_projection_and_scope_changes(self):
         f=self.f

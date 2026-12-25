@@ -1020,7 +1020,14 @@ def _work(db, key):
 def _source_who(body):
     if body.get("direction")=="outgoing":
         return "self"
+    if claimed:=body.get("claimed_sender"):
+        return "claimed sender: "+claimed
     return body.get("name") or body.get("role") or body.get("sender") or "correspondent"
+
+
+def _source_search(body, line):
+    # The existing exact source supplies attribution as data, not authority.
+    return "\n".join(filter(None,(body.get("claimed_sender"),line)))
 
 
 def _observation_detail(db, origins, focus, links, terms):
@@ -1041,9 +1048,10 @@ def _observation_detail(db, origins, focus, links, terms):
             if (not opened or opened["body"].get("superseded")
                     or not (line:=agent_recall.observation_text(opened))):
                 continue
-            matched=focus.intersection(agent_recall._terms(line))
+            search=_source_search(opened["body"],line)
+            matched=focus.intersection(agent_recall._terms(search))
             if not (focus and (focus<=matched or len(matched)>=2)
-                    or links.intersection(_labels(line))):
+                    or links.intersection(_labels(search))):
                 continue
             excerpt=agent_recall._snippet(line,terms)
             if excerpt:
@@ -1079,9 +1087,10 @@ def _retained_sources(db, query, focus, links, terms, origins, count):
         if (item["id"] in seen or item["body"].get("superseded")
                 or not (line:=agent_recall.observation_text(item))):
             continue
-        matched=focus&agent_recall._terms(line)
+        search=_source_search(item["body"],line)
+        matched=focus&agent_recall._terms(search)
         if not (focus and (focus<=matched or len(matched)>=2)
-                or links.intersection(_labels(line))):
+                or links.intersection(_labels(search))):
             continue
         if not (excerpt:=agent_recall._snippet(line,terms)):
             continue
@@ -1158,7 +1167,7 @@ def observation(db, page, prompt, now):
     for item in prompt.get("local_observations",()):
         if item.get("withheld") or item.get("superseded"):
             continue
-        labels.extend(item[k] for k in ("name","title","text") if isinstance(item.get(k),str))
+        labels.extend(item[k] for k in ("name","title","text","claimed_sender") if isinstance(item.get(k),str))
         callback = item.get("coordination", {}).get("facts",{}).get("values",{})
         labels.extend(v for v in callback.values() if isinstance(v,str))
     query = "\n".join(labels)

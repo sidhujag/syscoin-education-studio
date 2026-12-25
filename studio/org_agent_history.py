@@ -59,6 +59,21 @@ def source_filter(db):
     return extra
 
 
+def _pair_threads(db, params, names, indexed):
+    pairs = [org_chat.pair(params["actor"], other) for other in names if other != params["actor"]]
+    if not indexed or not pairs:
+        return pairs
+    # One covering seek discards empty pair intervals before preparing their
+    # full history cursors. Only the existing stream decides event visibility.
+    floor = " AND l.event_id>?" if "after" in params else ""
+    args = [store.compact(pairs), params["before"]]
+    if floor:
+        args.append(params["after"])
+    return [row[0] for row in db.execute(f"""SELECT value FROM json_each(?) p
+        WHERE EXISTS (SELECT 1 FROM org_chat_log l INDEXED BY org_chat_history
+                      WHERE l.thread=p.value AND l.event_id<?{floor})""", args)]
+
+
 def _candidates(db, params, names):
     # Narrow the search before resolving exact messages. Never search the
     # coordinator's oversight index or use a model-supplied conversation key.
@@ -121,17 +136,17 @@ def _candidates(db, params, names):
     # Seek only those exact pair threads and current group memberships, then
     # merge each existing thread index lazily in event order. No shared
     # conversation outside this actor's scope needs to be scanned.
-    source="org_chat_log l INDEXED BY org_chat_history JOIN org_events e ON e.id=l.event_id"
+    indexed = bool(db.execute("SELECT 1 FROM pragma_index_list('org_chat_log') WHERE name='org_chat_history'").fetchone())
+    source = "org_chat_log l" + (" INDEXED BY org_chat_history" if indexed else "") + " JOIN org_events e ON e.id=l.event_id"
     streams=[stream("l.thread=:direct",params,source)]
     for room,after in db.execute("SELECT group_id,joined_after FROM org_chat_members WHERE member_id=?",
                                  (params["actor"],)):
         # A pre-join event cannot pass the final membership check.
         streams.append(stream("l.thread=:selected AND l.event_id>:joined",dict(
             params,selected="group:"+str(room),joined=after),source))
-    for other in names:
-        if other!=params["actor"]:
-            streams.append(stream("l.thread=:selected AND :actor IN (e.member_id,e.peer_id)",
-                dict(params,selected=org_chat.pair(params["actor"],other)),source))
+    for selected in _pair_threads(db, params, names, indexed):
+        streams.append(stream("l.thread=:selected AND :actor IN (e.member_id,e.peer_id)",
+            dict(params,selected=selected),source))
     yield from merge(*streams,key=lambda r:r["id"],reverse=not forward)
 
 

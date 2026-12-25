@@ -1446,8 +1446,15 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["clipped",
    const box=await pane.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,mode==="wheel"?-10000:10000);
    if(mode==="wheel")await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop===0);
  }else if(mode==="native return keys"){
-   await p.keyboard.press("Control+Home");await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop===0);
-   await p.keyboard.press("Control+End");await p.waitForFunction(()=>{const el=document.querySelector(".ap-scroll");return Math.abs(el.scrollTop-el.scrollHeight+el.clientHeight)<=1.5;});
+   // Unmodified Home/End use the native reader on both platforms. The
+   // endpoint can become visible before the smooth gesture finishes.
+   const settle=async()=>assert.ok(await pane.evaluate(async el=>{
+     let last=el.scrollTop,stable=0;
+     for(let i=0;i<90&&stable<4;i++){await new Promise(requestAnimationFrame);const y=el.scrollTop;stable=y===last?stable+1:0;last=y;}
+     return stable===4;
+   }),"Native vertical scroll settles");
+   await p.keyboard.press("Home");await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop===0);await settle();
+   await p.keyboard.press("End");await p.waitForFunction(()=>{const el=document.querySelector(".ap-scroll");return Math.abs(el.scrollTop-el.scrollHeight+el.clientHeight)<=1.5;});await settle();
  }
  await p.waitForTimeout(150);const chosen=await geometry();
  if(mode==="clipped"||mode==="wheel")assert.equal(chosen.y,0);else assert.equal(chosen.y,pending.y,JSON.stringify({pending,chosen}));

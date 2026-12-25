@@ -41,6 +41,10 @@ def _binary(data):
     return values.tobytes()
 
 
+def _pair(ref, doc):
+    return (doc, str(ref)) if type(doc) is int and doc > 0 else None
+
+
 class Store:
     def __init__(self, pg):
         self.pg = pg
@@ -62,17 +66,37 @@ class Store:
         if reset:
             self.pg.execute("DELETE FROM studio_vectors")
         else:
-            # Repair a partial cache restore on a cold restart. A whole DB
-            # backup normally restores the links and their windows together.
-            documents = self.pg.execute("""SELECT doc,count(*) FROM studio_vectors
-                                           GROUP BY doc""")
-            saved = {doc: count for doc, count in documents}
-            for family, ref, doc, part in db.execute(
-                    "SELECT family,ref,vector,part FROM org_vectors WHERE part LIKE '@windows:%'"):
-                if part != PART + str(saved.pop(doc, 0)):
-                    db.execute("DELETE FROM org_vectors WHERE family=? AND ref=?", (family, ref))
-            if saved:
-                self.pg.execute("DELETE FROM studio_vectors WHERE doc=ANY(%s)", (list(saved),))
+            # A whole DB backup normally restores links and windows together.
+            # Repair a partial restore before declaring any source indexed.
+            self._repair(db, db.execute("SELECT family,ref,vector,model,part FROM org_vectors"))
+
+    def _repair(self, db, links, pending=None):
+        """Retain only complete, unambiguous native documents and their links."""
+        links = list(links)
+        saved = {}
+        if pending is None or links:
+            query = "SELECT doc,family,source,model,count(*) FROM studio_vectors"
+            args = ()
+            if pending is not None:
+                query += " WHERE doc=ANY(%s)"
+                args = (list({row[2] for row in links}),)
+            for doc, family, source, model, count in self.pg.execute(
+                    query + " GROUP BY doc,family,source,model", args):
+                # A single opaque ID must never contain multiple owners or models.
+                saved[doc] = None if doc in saved else (family, source, PREFIX + model, PART + str(count))
+        kept = set()
+        for family, ref, doc, model, part in links:
+            pair = _pair(ref, doc)
+            # Native publication uses the source's own ID type. An old text
+            # alias of a numeric ID would otherwise strand the pending queue.
+            canonical = type(ref) is (str if family == "person" else int)
+            if pair and canonical and saved.get(doc) == (family, pair[1], model, part):
+                kept.add(doc)
+            else:
+                db.execute("DELETE FROM org_vectors WHERE family=? AND ref=? AND part=?", (family, ref, part))
+        discard = (set(saved) if pending is None else pending) - kept
+        if discard:
+            self.pg.execute("DELETE FROM studio_vectors WHERE doc=ANY(%s)", (list(discard),))
 
     def publish(self, db, documents):
         if not documents:
@@ -98,11 +122,20 @@ class Store:
     def flush(self, db):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_vector_purge'").fetchone():
             return
-        pending = [r[0] for r in db.execute("SELECT doc FROM org_vector_purge")]
+        pending = {r[0] for r in db.execute("SELECT doc FROM org_vector_purge")}
         if pending:
             try:
                 with self.pg.transaction():
-                    self.pg.execute("DELETE FROM studio_vectors WHERE doc=ANY(%s)", (pending,))
+                    # Removing a corrupt alias must not purge the actual owner's
+                    # document. Conversely, a stale alias cannot keep an orphan.
+                    db.execute("""CREATE INDEX IF NOT EXISTS org_vector_native_doc ON org_vectors(vector)
+                                  WHERE typeof(vector)='integer'""")
+                    # The unary + disables the purge column's integer affinity,
+                    # so SQLite probes the untyped vector key for each retired ID.
+                    links = db.execute("""SELECT v.family,v.ref,v.vector,v.model,v.part
+                        FROM org_vector_purge p CROSS JOIN org_vectors v
+                        WHERE v.vector=+p.doc AND typeof(v.vector)='integer'""")
+                    self._repair(db, links, pending)
             except Exception:
                 # A missing index cannot prevent a withdrawal. Unlinked vectors
                 # cannot participate and the next writer retries the deletion.
@@ -144,8 +177,8 @@ class Store:
         # A derived cache can have duplicate or misbound opaque links after
         # partial recovery. The caller's SQLite selector authorizes an exact
         # (document, source) pair, not every source sharing that document ID.
-        eligible = {(doc, str(ref)) for ref, _, doc in db.execute(select, (PREFIX + model, *args))
-                    if type(doc) is int and doc > 0}
+        eligible = {pair for ref, _, doc in db.execute(select, (PREFIX + model, *args))
+                    if (pair := _pair(ref, doc))}
         if not eligible:
             return {}
         # No ANN index. In particular, private near-neighbors cannot exhaust

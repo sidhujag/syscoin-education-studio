@@ -875,8 +875,11 @@ class AutomaticHandoffs(TestCase):
         held=[]
         def overlap(*args,**kwargs):
             with agent.store() as db:
-                self.assertEqual(tuple(db.execute("SELECT state,step,lease,deadline FROM goals WHERE id=?",
-                                                  (goal,)).fetchone()),("routing",0,"",0))
+                state,step,marker,deadline=db.execute("SELECT state,step,lease,deadline FROM goals WHERE id=?",
+                                                     (goal,)).fetchone()
+                self.assertEqual((state,step,deadline),("routing",0,0))
+                self.assertTrue(marker)
+                self.assertEqual(marker,kwargs["preclaim"])
             held.append(original(self.cold(agent),goal=goal,route="llama:not-granted",effort="",steps=1))
             self.assertEqual(held[-1]["state"],"held")
             return original(*args,**kwargs)
@@ -989,6 +992,220 @@ class AutomaticHandoffs(TestCase):
         with agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
 
+    def _fresh_ordinary(self, **options):
+        agent=self.fixture(Decisions).a
+        agent.prefer("local:extractive")
+        return agent,agent.goal(OBJECTIVE,text=LOG,**options)
+
+    def _handoff_row(self,agent,goal):
+        with agent.store() as db:
+            return tuple(db.execute("SELECT state,phase,step,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone())
+
+    def _pause_after_ordinary_selection(self,agent,goal,*,state,steps=None,synthetic=False,pause=True):
+        original=decisions._decide
+        selected,release=Event(),Event()
+        def overlap(*args,**kwargs):
+            handoff=original(*args,**kwargs)
+            self.assertIsInstance(handoff,decisions._Ordinary)
+            self.assertTrue(handoff.preclaim)
+            self.assertEqual(self._handoff_row(agent,goal)[3:],(handoff.preclaim,0))
+            selected.set(); self.assertTrue(release.wait(15))
+            return handoff
+        completion=dict(return_value=("home",(10,4))) if synthetic else dict(wraps=agent_models.complete)
+        with patch.object(decisions,"_decide",side_effect=overlap), \
+                patch.object(agent_models,"complete",**completion) as model,ThreadPoolExecutor(1) as pool:
+            stale=pool.submit(self.cold(agent).run,decide=True,steps=steps)
+            try:
+                self.assertTrue(selected.wait(15))
+                if pause:
+                    self.cold(agent).pause()
+                self.cold(agent).resume(recover=True)
+            finally:
+                release.set()
+            self.assertEqual(stale.result(15)["state"],state)
+            model.assert_not_called()
+        self.assertEqual(self._handoff_row(agent,goal)[3:],("",0))
+
+    def test_pause_or_explicit_recovery_invalidates_fresh_ordinary_selection(self):
+        for pause in (True,False):
+            with self.subTest(pause=pause):
+                if pause:
+                    agent,goal=self._fresh_ordinary()
+                else:
+                    goal=agent.goal(OBJECTIVE,text=LOG)
+                self._pause_after_ordinary_selection(agent,goal,state="interrupted",pause=pause)
+                self.assertEqual(self.cold(agent).run(decide=True)["state"],"held")
+                with patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+                    done=self.cold(agent).run(goal=goal,route="bm25:passages")
+                    self.assertEqual((done["state"],done["receipt"]["route"]),("completed","bm25:passages"))
+                    model.assert_called_once()
+
+    def test_newer_named_selection_with_same_checkpoint_cannot_be_replaced(self):
+        agent,goal=self._fresh_ordinary()
+        first=decisions._decide(agent,"","","",None,True,scheduled=True)
+        old=self._handoff_row(agent,goal)
+        newer=decisions._decide(self.cold(agent),goal,"bm25:passages","",None,True,scheduled=True)
+        live=self._handoff_row(agent,goal)
+        self.assertEqual(old[:3],live[:3])
+        self.assertNotEqual(first.preclaim,newer.preclaim)
+        self.assertEqual(live[3:],(newer.preclaim,0))
+        with patch.object(decisions,"_decide",return_value=first), \
+                patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+            self.assertEqual(self.cold(agent).run(decide=True)["state"],"interrupted")
+            model.assert_not_called()
+        self.assertEqual(self._handoff_row(agent,goal),live)
+        # The newer process may also die before adopting its marker. A cold
+        # automatic poll holds the unspent override; the operator may name it.
+        self.assertEqual(self.cold(agent).run(decide=True)["state"],"held")
+        self.assertEqual(self._handoff_row(agent,goal)[3:],("",0))
+        with patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+            done=self.cold(agent).run(goal=goal,route="bm25:passages",decide=True)
+            self.assertEqual((done["state"],done["receipt"]["route"]),("completed","bm25:passages"))
+            model.assert_called_once()
+
+    def test_restricted_automatic_ready_selection_does_not_survive_pause(self):
+        agent,goal=self._fresh_ordinary(context="minimal")
+        self._pause_after_ordinary_selection(agent,goal,state="ready")
+        with patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+            self.assertEqual(self.cold(agent).run(decide=True)["state"],"completed")
+            model.assert_called_once()
+
+    def test_saved_ordinary_plan_selection_does_not_survive_pause(self):
+        agent,goal,receipt=self._saved_ordinary_plan()
+        self._pause_after_ordinary_selection(agent,goal,state="interrupted",steps=3,synthetic=True)
+        with agent.store() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT usage_ref FROM agent_model_runs")],[receipt])
+            self.assertFalse(db.execute("SELECT 1 FROM agent_tool_runs WHERE phase='run'").fetchone())
+        with patch.object(agent_models,"complete",return_value=("home",(10,4))) as model:
+            self.assertEqual(self.cold(agent).run(decide=True,steps=1)["state"],"ready")
+            model.assert_not_called()
+            self.assertEqual(self.cold(agent).run(decide=True,steps=2)["text"],"home")
+            model.assert_called_once()
+        with agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+
+    def test_automatic_structured_tail_does_not_survive_pause(self):
+        f=self.fixture(Decisions)
+        agent=f.a
+        agent.synthesize("Artifact",CASES,objective=OBJECTIVE)
+        agent.prefer(LLAMA)
+        goal=agent.goal(OBJECTIVE,text="Release crate[home]",tool="Artifact")
+        f.reply("select:1",body="crate[home]")
+        ordinary,complete=decisions.agent_local.run,agent_models.complete
+        selected,release=Event(),Event()
+        def overlap(*args,**kwargs):
+            row=self._handoff_row(agent,goal)
+            self.assertEqual(row[:3],("ready","tool",1))
+            self.assertTrue(kwargs["preclaim"])
+            self.assertEqual(row[3:],(kwargs["preclaim"],0))
+            selected.set(); self.assertTrue(release.wait(15))
+            return ordinary(*args,**kwargs)
+        def answer(route,prompt,**kwargs):
+            return complete(route,prompt,**kwargs) if kwargs.get("schema") else ("home",(10,4))
+        with patch.object(decisions.agent_local,"run",side_effect=overlap), \
+                patch.object(agent_models,"complete",side_effect=answer) as model,ThreadPoolExecutor(1) as pool:
+            stale=pool.submit(self.cold(agent).run,decide=True,steps=3)
+            try:
+                self.assertTrue(selected.wait(15))
+                self.cold(agent).pause(); self.cold(agent).resume(recover=True)
+            finally:
+                release.set()
+            stopped=stale.result(15)
+            self.assertEqual(stopped["state"],"ready")
+            self.assertEqual(stopped["decision"]["state"],"ready")
+            model.assert_called_once()
+        with agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_tool_runs WHERE phase='run'").fetchone())
+        with patch.object(agent_models,"complete",return_value=("home",(10,4))) as model:
+            done=self.cold(agent).run(goal=goal,steps=2)
+            self.assertEqual((done["text"],done["decision"]),("home",stopped["decision"]))
+            model.assert_called_once()
+        f.llama.request.assert_called_once()
+
+    def test_preclaim_rollback_and_duplicate_cannot_release_adopted_lease(self):
+        agent,goal=self._fresh_ordinary()
+        handoff=decisions._decide(agent,"","","",None,True,scheduled=True)
+        self.assertTrue(handoff.preclaim)
+        initial=self._handoff_row(agent,goal)
+        def rollback(*args):
+            raise RuntimeError("Before claim commit")
+        with self.assertRaisesRegex(RuntimeError,"Before claim commit"):
+            decisions.agent_local.run(self.cold(agent),goal=goal,route=handoff.route,effort=handoff.effort,
+                                      steps=1,selection=rollback,preclaim=handoff.preclaim)
+        self.assertEqual(self._handoff_row(agent,goal),initial)
+        with self.assertRaises(ValueError):
+            self.cold(agent).reply_policy(goal,recover=False)
+        self.assertEqual(self._handoff_row(agent,goal),initial)
+        entered,release=Event(),Event()
+        complete=agent_models.complete
+        def answer(*args,**kwargs):
+            row=self._handoff_row(agent,goal)
+            self.assertEqual(row[3],handoff.preclaim)
+            self.assertGreater(row[4],decisions.agent_local.now())
+            entered.set(); self.assertTrue(release.wait(15))
+            return complete(*args,**kwargs)
+        with patch.object(decisions,"_decide",return_value=handoff), \
+                patch.object(agent_models,"complete",side_effect=answer) as model,ThreadPoolExecutor(1) as pool:
+            running=pool.submit(self.cold(agent).run,decide=True)
+            try:
+                self.assertTrue(entered.wait(15))
+                active=self._handoff_row(agent,goal)
+                self.assertEqual(self.cold(agent).run(decide=True)["state"],"busy")
+                self.assertEqual(self._handoff_row(agent,goal),active)
+            finally:
+                release.set()
+            done=running.result(15)
+            self.assertEqual(done["state"],"completed")
+            self.assertEqual(self.cold(agent).run(decide=True),done)
+            model.assert_called_once()
+        self.assertEqual(self._handoff_row(agent,goal)[3:],("",0))
+
+    def test_manual_reconsideration_supersedes_unclaimed_summary(self):
+        agent=self.fixture(Decisions).a
+        tool=agent.synthesize("Artifact",CASES,objective=OBJECTIVE)
+        goal=agent.goal(OBJECTIVE,tool="Artifact",**source_ref.record("Release crate[home]"))
+        self.assertEqual(agent.run(goal=goal,route="bm25:passages",steps=2)["state"],"ready")
+        with agent.store() as db:
+            step,raw=db.execute("SELECT step,receipt FROM checkpoints WHERE goal=? AND phase='tool'",(goal,)).fetchone()
+            observed=json.loads(raw)["usage_ref"]
+        handoff=decisions._decide(agent,"","","",None,True,scheduled=True)
+        initial=self._handoff_row(agent,goal)
+        self.assertEqual(initial[3:],(handoff.preclaim,0))
+        cold=self.cold(agent)
+        with self.assertRaises(ValueError):
+            cold.replan(goal,tool=tool["id"],observed="not-this-observation")
+        self.assertEqual(self._handoff_row(agent,goal),initial)
+        cold.replan(goal,tool=tool["id"],observed=observed)
+        live=self._handoff_row(agent,goal)
+        self.assertEqual(live,("ready","plan",step+2,"",0))
+        with patch.object(decisions,"_decide",return_value=handoff),patch.object(agent_models,"complete") as model:
+            self.assertEqual(self.cold(agent).run(decide=True)["state"],"ready")
+            model.assert_not_called()
+        self.assertEqual(self._handoff_row(agent,goal),live)
+        self.assertEqual(self.cold(agent).run(goal=goal,steps=3)["text"],"home")
+
+    def test_manual_peer_cancellation_supersedes_unclaimed_tool(self):
+        from tests.test_agent_reply_recovery import Recovery, discovery
+        from studio import agent_wasm
+        f=self.fixture(Recovery)
+        agent=f.agent
+        goal,question=f.ask(shared=False)
+        f.answer(question)
+        agent.synthesize(discovery.NAME,discovery.fixture.CASES,objective=discovery.NAME)
+        agent.sync()
+        self.assertEqual(f.reopen().run()["next"],"tool")
+        handoff=decisions._decide(f.reopen(),"","","",None,True,scheduled=True)
+        self.assertEqual(self._handoff_row(agent,goal)[3:],(handoff.preclaim,0))
+        self.assertEqual(self.cold(agent).reply_policy(goal,recover=False)["reply_policy"],"manual")
+        with agent.store() as db:
+            row=db.execute("SELECT state,phase,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()
+            self.assertEqual(tuple(row),("help","tool","",0))
+        with patch.object(decisions,"_decide",return_value=handoff), \
+                patch.object(agent_wasm,"run",side_effect=AssertionError("No retired tool")):
+            self.assertEqual(self.cold(agent).run(decide=True)["state"],"help")
+        f.t.h.llama.request.assert_called_once()
+
     def test_automatic_decision_chain_preserves_a_disconnected_worker_hold(self):
         from tests.test_agent_discovery import Methods
         f=self.fixture(Methods)
@@ -1034,8 +1251,12 @@ class PostgresAutomaticHandoffs(AutomaticHandoffs):
     def fixture(self, kind):
         from studio.agent_postgres import Postgres
         create=Agent.create
-        with patch.object(Agent,"create",side_effect=lambda path,name,**kw:
-                          create(Postgres(self.pool,"handoff",self.secret),name,**kw)):
+        slots=[]
+        def independent(path,name,**kw):
+            slot="handoff" if not slots else f"handoff-{len(slots)}"
+            slots.append(slot)
+            return create(Postgres(self.pool,slot,self.secret),name,**kw)
+        with patch.object(Agent,"create",side_effect=independent):
             return super().fixture(kind)
 
     def cold(self, agent):

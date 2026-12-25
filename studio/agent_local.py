@@ -124,7 +124,7 @@ def require_route(db, goal, key):
     # Consume the automatic wake once. Only a named, explicit selection may
     # replace an interrupted override that never reached its reservation.
     reason = "No model receipt was saved. Name this goal and choose its route to continue."
-    db.execute("UPDATE goals SET state='route_check',reason=? WHERE id=?", (reason, goal))
+    db.execute("UPDATE goals SET state='route_check',reason=?,lease='',deadline=0 WHERE id=?", (reason, goal))
     return dict(state="held", goal=goal, request_id=key, reason=reason)
 
 
@@ -496,10 +496,11 @@ class Personal:
                         **route_notice(db, self.agent.actor, self.goal))
 
 
-def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, assigned=None, after_release=None):
+def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, assigned=None, after_release=None,
+        preclaim=""):
     if steps is not None and (type(steps) is not int or steps < 1):
         raise ValueError("Choose a positive number of steps.")
-    lease = uuid4().hex
+    lease = preclaim or uuid4().hex
     with agent.store(write=True) as db:
         if db.execute("SELECT paused FROM person").fetchone()[0]:
             return {"state": "paused", "reason": "Resume the agent to continue."}
@@ -519,6 +520,16 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                 return {"state": "idle", "reason": "Add a goal or inspect held work."}
         if row["state"] == "completed":
             return _completed(db, row)
+        if preclaim:
+            if row["lease"]!=preclaim:
+                return dict(state="interrupted" if row["state"]=="routing" else row["state"],goal=row["id"])
+            if row["deadline"]!=0:
+                return dict(state="busy" if row["deadline"]>now() else "interrupted",goal=row["id"])
+            # Consume only our unclaimed marker under this existing writer.
+            # Keep the selected row for the initial selector below. Either
+            # the same transaction adopts its token as a timed lease or an
+            # early return releases it. Rollback leaves the original marker.
+            db.execute("UPDATE goals SET lease='' WHERE id=? AND lease=? AND deadline=0",(row["id"],preclaim))
         from . import agent_iterative
         iterative = agent_iterative.active(row)
         if steps is None:

@@ -10606,6 +10606,46 @@ test("Member standing · stale results, a failed read and a withdrawn award stay
   assert.deepEqual(posts,[]);
 });
 
+
+for(const width of [320,1180])test("Pass24 diagnostic · unchanged public member description retains selected text at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const members=handlers.snapshot().members;
+ await open();await p.click("#team-people");await p.locator('#people [data-member="eng"]').click();
+ const description=p.locator("#description");await description.waitFor();await p.waitForSelector("#person-more");
+ const original=await description.evaluateHandle(el=>el.firstChild);
+ const before=await description.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);return getSelection().toString();});assert.ok(before.length>0);
+ await description.evaluate(el=>{window.descriptionRemoved=0;new MutationObserver(rs=>{for(const r of rs)descriptionRemoved+=r.removedNodes.length;}).observe(el,{childList:true});});
+ const count=reads.length,stamp=await p.textContent("#sync");members.find(m=>m.id==="dev-1").name="Unrelated member";
+ await p.clock.fastForward(5200);await p.waitForFunction(t=>document.getElementById("sync").textContent!==t,stamp);
+ const after=await p.evaluate(()=>({removed:descriptionRemoved,selection:getSelection().toString()}));
+ const retained=await original.evaluate(el=>el.isConnected);
+ console.log(JSON.stringify({width,before,...after,retained,reads:reads.slice(count)}));
+ assert.deepEqual(reads.slice(count),["session","snapshot"]);assert.deepEqual(posts,[]);
+ assert.equal(after.removed,0);assert.ok(retained);assert.equal(after.selection,before);
+});
+
+for(const width of [320,1180])test("Pass24 diagnostic · changed public member role, report and activity update without moving newer focus at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const snap=handlers.snapshot,members=snap().members;
+ await open();await p.click("#team-people");await p.locator('#people [data-member="eng"]').click();
+ const description=p.locator("#description"),close=p.locator("#close");await description.waitFor();await p.waitForSelector("#person-more");
+ const original=await description.evaluateHandle(el=>el.firstChild);
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.snapshot=()=>{started.resolve();return pending.promise;};
+ const count=reads.length,tick=p.clock.fastForward(5200);await started.promise;
+ await close.focus();assert.ok(await close.evaluate(el=>el===document.activeElement));
+ const member=members.find(m=>m.id==="eng");member.role="Reviewer";member.working=false;member.last_at=now-60;
+ members.find(m=>m.id==="coordinator").name="Updated manager";
+ handlers.snapshot=snap;pending.resolve(snap());await tick;
+ await description.getByText(/Reviewer.*Reports to Updated manager.*Shared/i).waitFor();
+ assert.doesNotMatch(await description.textContent(),/Working now/);assert.ok(!await original.evaluate(el=>el.isConnected));
+ assert.ok(await close.evaluate(el=>el===document.activeElement));assert.deepEqual(reads.slice(count),["session","snapshot"]);
+ const current=await description.evaluateHandle(el=>el.firstChild),selected=await description.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);return getSelection().toString();});
+ const stamp=await p.textContent("#sync"),nextCount=reads.length;members.find(m=>m.id==="dev-1").name="Other display name";
+ await p.clock.fastForward(5200);await p.waitForFunction(t=>document.getElementById("sync").textContent!==t,stamp);
+ assert.ok(await current.evaluate(el=>el.isConnected));assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
+ assert.ok(await close.evaluate(el=>el===document.activeElement));assert.deepEqual(reads.slice(nextCount),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
 test("Member standing · viewer and older sessions make no profile read",async t=>{
   for(const role of ["viewer","owner"]){
     const {p,open,reads,user}=await portal(t,{role,width:320});

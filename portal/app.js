@@ -1663,8 +1663,9 @@ function memberStatus(){
   $("profile-methods").hidden=!(apps&&owner()&&!thread&&p);
   if(thread||!p)return clearSchedule();
   const manager=roster.get(p.manager_id);
-  text("description",memberRole(p)+(manager?" · Reports to "+manager.name:"")+
-    " · "+(activityLabel(p)||lastActivity(p)));
+  const description=memberRole(p)+(manager?" · Reports to "+manager.name:"")+
+    " · "+(activityLabel(p)||lastActivity(p));
+  if(owner()||$("description").textContent!==description)text("description",description);
   text("profile-work",p.assignment?(p.assignment.active?"Assigned":"Last task")+" · "+elapsed(p.assignment.at)+
     "\n"+p.assignment.title:"View tasks and discussions");
   if(!owner()||retired||memberDetails?.member!==p.id)return clearSchedule();

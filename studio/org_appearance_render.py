@@ -239,11 +239,11 @@ def _media_conflict(db,target,pair):
 def options(db,now,founder,target,candidate=None):
     if _duplicate(db,target,candidate):
         return []
-    used={pair["voice_id"] for pair in _reserved_media(db,target) if client_live.provider(pair)=="anam"}
     declared=declaration(db,target)
     grant=declared["policy"]
     if not grant or not _compatible(db,grant,target,founder) or now>=grant["expires"] or _spent(db,target,grant["id"])>=grant["limit"]:
         return []
+    used={pair["voice_id"] for pair in _reserved_media(db,target) if client_live.provider(pair)=="anam"}
     return [option(grant,voice,model,declared["policy_revision"]) for voice in grant["voices"] if voice not in used
             for model in grant["models"]][:16]
 

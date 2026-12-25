@@ -233,11 +233,11 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
       ready=active();
       close();
     },
-    handoff(next){
+    handoff(next,preserve){
       if(!ready||!current()||!next||next.disabled||!next.getClientRects().length||
          !(document.activeElement===target||document.activeElement===document.body&&!target.getClientRects().length))return;
       next.focus({preventScroll:true});
-      if(reveal&&document.activeElement===next)show(next);
+      if(document.activeElement===next){if(reveal)show(next);else preserve?.();}
       ready=false;
     },
     close(){ready=false;owned=false;close();}

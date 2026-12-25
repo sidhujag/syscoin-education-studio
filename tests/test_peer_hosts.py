@@ -488,6 +488,18 @@ class Queue(TestCase):
         self.assertLessEqual(ticks,baseline+500)
         jobs=provider.resource(dict(action="host_pull",host=host["host"]))["jobs"]
         self.assertEqual([j["id"] for j in jobs],[request["id"]])
+        # A full queue from one requester needs its scope once, but each
+        # exact use receipt must still survive the per-job check.
+        same=[request]+[requester.resource(dict(action="host_request",host=host["host"],grant=host["grant"],
+            operation=f"same-{i}",method="review",purpose="Check build",arguments={"step":i})) for i in range(4)]
+        with patch.object(org_peer_resources,"_scope",wraps=org_peer_resources._scope) as scopes:
+            jobs=provider.resource(dict(action="host_pull",host=host["host"]))["jobs"]
+        self.assertEqual([j["id"] for j in jobs],[j["id"] for j in same[:4]])
+        self.assertEqual([call.args[2] for call in scopes.call_args_list],[provider_id,requester_id])
+        with org_store.database(p.path,write=True) as db:
+            db.execute("DELETE FROM org_peer_use WHERE resource='services' AND reference=?",(-same[1]["id"],))
+        self.assertEqual([j["id"] for j in provider.resource(dict(action="host_pull",host=host["host"]))["jobs"]],
+                         [j["id"] for i,j in enumerate(same) if i!=1])
 
         # The owner form binds every current recipient in its own snapshot.
         # Growing the roster should not re-read an unchanged reporting root.
@@ -509,7 +521,10 @@ class Queue(TestCase):
             return dict(action="host_request",host=host["host"],grant=host["grant"],operation=operation,
                         method="review",purpose="Check build",arguments={"step":step})
         first=request_body(shared,"wide-first",1)
-        expected=[requester.resource(first),colleague.resource(request_body(second,"wide-second",2))]
+        expected=[requester.resource(first),colleague.resource(request_body(second,"wide-second",2)),
+                  requester.resource(request_body(shared,"wide-third",3)),
+                  colleague.resource(request_body(second,"wide-fourth",4))]
+        colleague_id=agent_arrival.call(colleague.agent,"status",{},p.exchange)["member"]
         self.assertEqual(requester.resource(first),expected[0])
         packet=agent_arrival._request(provider.agent,"resource",dict(action="host_idle",host=shared["host"]),"")
         with org_store.database(p.path) as db:
@@ -522,20 +537,26 @@ class Queue(TestCase):
             self.assertEqual(sum(c.args[0]==raw for c in loads.call_args_list),2)
         def pull():
             return provider.resource(dict(action="host_pull",host=shared["host"]))["jobs"]
-        self.assertEqual([(j["id"],j["arguments"]["step"]) for j in pull()],
+        with patch.object(org_peer_resources,"_scope",wraps=org_peer_resources._scope) as scopes:
+            jobs=pull()
+        self.assertEqual([(j["id"],j["arguments"]["step"]) for j in jobs],
                          [(j["id"],i+1) for i,j in enumerate(expected)])
+        self.assertEqual([call.args[2] for call in scopes.call_args_list],[provider_id,requester_id,colleague_id])
         with p.db() as db:
             actor=db.execute("SELECT member FROM org_arrivals WHERE public_key=?",(audience[8],)).fetchone()[0]
             db.execute("UPDATE org_members SET role='New assignment' WHERE id=?",(actor,))
         fresh_approval=approval()
         self.assertEqual({key for key in wide_approval if fresh_approval[key]!=wide_approval[key]},{actor})
         self.assertFalse(provider.resource(dict(action="host_check",host=shared["host"],id=expected[1]["id"]))["current"])
-        self.assertEqual([j["id"] for j in pull()],[expected[0]["id"]])
+        self.assertEqual([j["id"] for j in pull()],[expected[0]["id"],expected[2]["id"]])
         self.assertEqual(requester.resource(first),expected[0])
         self.assertEqual(provider.resource(dict(action="host_finish",host=shared["host"],id=expected[0]["id"],
                                               state="succeeded",response={"checked":True})),
                          dict(id=expected[0]["id"],state="succeeded"))
         self.assertEqual(requester.resource(first),dict(id=expected[0]["id"],state="succeeded",response={"checked":True}))
+        self.assertEqual([j["id"] for j in pull()],[expected[2]["id"]])
+        self.assertEqual(provider.resource(dict(action="host_finish",host=shared["host"],id=expected[2]["id"],
+                                              state="failed",response={})),dict(id=expected[2]["id"],state="failed"))
         self.assertEqual(pull(),[])
         self.assertEqual(provider.resource(dict(action="host_idle",host=shared["host"])),{"idle":True})
 

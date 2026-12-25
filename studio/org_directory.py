@@ -26,10 +26,12 @@ def _person(row):
     return {key:row[key] for key in ("name","role","region") if row[key]}
 
 
-def position(db, actor):
-    path=org_roster._lineage(db,actor)
-    reports=db.execute("SELECT name,role,region FROM org_members WHERE parent_id=? AND active ORDER BY name",
-                       (actor,))
+def position(db, actor, *, members=None):
+    path=org_roster._lineage(db,actor,members=members)
+    # An optional roster is the same current, name-ordered lookup snapshot.
+    reports=(db.execute("SELECT name,role,region FROM org_members WHERE parent_id=? AND active ORDER BY name",
+                        (actor,)) if members is None else
+             (row for row in members.values() if row["parent_id"]==actor))
     return {"management_chain":[_person(r) for r in path[1:]],
             "direct_reports":[_person(r) for r in reports]}
 
@@ -64,7 +66,9 @@ def lookup(db, query):
     """Resolve names and roles across branches. Do not silently pick one of two namesakes."""
     terms=_words(query)
     found=[]
-    for row in db.execute("SELECT id,name,role,region FROM org_members WHERE active ORDER BY name"):
+    members={r["id"]:r for r in db.execute("""SELECT id,parent_id,rank,sector,name,role,region
+                                            FROM org_members WHERE active ORDER BY name""")}
+    for row in members.values():
         name=_words(row["name"])
         role=_words(row["role"])
         terms_in_role=(role | _words(row["region"])) & terms
@@ -75,7 +79,7 @@ def lookup(db, query):
         if any(score):
             found.append((score,row))
     found.sort(key=lambda x:x[0],reverse=True)
-    return [dict(_person(row),**position(db,row["id"])) for _,row in found[:6]]
+    return [dict(_person(row),**position(db,row["id"],members=members)) for _,row in found[:6]]
 
 
 def search(db, query):

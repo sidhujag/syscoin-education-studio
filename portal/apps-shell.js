@@ -335,9 +335,19 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const key=JSON.stringify(card);
     if(projections.get(slot)===key)return;
     projections.set(slot,key);
-    const focus=slot.contains(document.activeElement)?[...slot.querySelectorAll("button")].indexOf(document.activeElement):-1;
+    const prior=document.activeElement,owned=slot.contains(prior)&&slot.dataset.appEvent===String(card.event);
+    const focus=owned&&slot.dataset.appStamp===card.stamp&&prior.dataset.returnKey;
+    const reveal=owned&&elementPlacement(prior)?.full;
     panel.card(slot,card);
-    if(focus>=0)slot.querySelectorAll("button")[focus]?.focus({preventScroll:true});
+    // A changed projection can retire an action or an editor. Never use a
+    // button position as identity, or move focus from a different reader.
+    if(owned&&!prior.isConnected&&document.activeElement===document.body){
+      const controls=[...slot.querySelectorAll("[data-return-key]")].filter(el=>!el.disabled&&el.ariaDisabled!=="true"&&el.getClientRects().length);
+      const target=controls.find(el=>el.dataset.returnKey===focus)||controls.find(el=>el.dataset.returnKey==="open-card");
+      target?.focus({preventScroll:true});
+      if(reveal&&target===document.activeElement&&!elementPlacement(target)?.full)
+        target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    }
   }
   // A participant can keep older pages above the live page. Recheck those
   // projections in batches only after the host signals a change. No per-card

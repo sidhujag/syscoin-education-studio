@@ -190,6 +190,7 @@ function study(item,people,ask,commit,now){
   const box=detail("#"+item.id+" · "+item.title,state+" · "+item.subject+
     (needsCost?" · Cost unconfirmed":"")+
     (active&&includes.length?" · Overlap needs review":""));
+  if(Number.isSafeInteger(item.id))box.dataset.studyId=String(item.id);
   if(item.simulated)box.append(note("Simulated exercise. Excluded from measured results."));
   const version=item.deployment,work=item.deliverable;
   box.append(facts([
@@ -867,8 +868,25 @@ function section(box,draw,{api,expires,members,owner,ask}){
     team=signature(people);offset=data.now*1000-Date.now();
     asOf.textContent="Updated "+date(data.now);
     const mailOpen=body.querySelector("#correspondence")?.open;
+    // Restore only the reader's study disclosures within this section. Do not
+    // keep the old evidence or reopen nested editors after a new snapshot.
+    const reading=!saved&&box.id==="experiments";
+    const openStudies=reading?new Set([...body.querySelectorAll(":scope > details[data-study-id][open]")]
+      .map(item=>item.dataset.studyId)):null;
+    const focused=document.activeElement;
+    const focusedStudy=reading&&focused?.tagName==="SUMMARY"&&focused.parentElement?.parentElement===body?
+      focused.parentElement.dataset.studyId:undefined;
     stale=false;dirty=false;body.replaceChildren();
     draw(body,data,people,commit,now,ask);
+    if(openStudies){
+      let studySummary=null;
+      for(const item of body.querySelectorAll(":scope > details[data-study-id]")){
+        if(openStudies.has(item.dataset.studyId))item.open=true;
+        if(focusedStudy===item.dataset.studyId)studySummary=item.querySelector(":scope > summary");
+      }
+      if(focusedStudy!==undefined&&document.activeElement===document.body)
+        (studySummary||box.querySelector(":scope > summary")).focus({preventScroll:true});
+    }
     for(const editor of body.querySelectorAll("[data-attempt]")){
       const prior=drafts.get(editor.dataset.attempt);
       if(!prior)continue;

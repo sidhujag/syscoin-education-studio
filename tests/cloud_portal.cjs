@@ -15882,3 +15882,90 @@ for(const width of [320,1320])for(const focus of ["detail","back","close"])test(
   }
   assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Pass16 passive Learning · retain expanded evidence when read-only snapshot refreshes at "+width,async t=>{
+  const {p,inspect,posts,data,handlers,reads}=await learningPage(t,width,"activity");
+  await inspect("Faster first transfer");await inspect("Saved method");
+  const detail=title=>p.locator("#experiments summary").filter({hasText:title}).first().locator("..");
+  assert.equal(await detail("Faster first transfer").evaluate(el=>el.open),true);
+  assert.equal(await detail("Saved method").evaluate(el=>el.open),true);
+  const old=reads.filter(name=>name==="learning").length;
+  data.studies[3].lesson="New verified reading evidence";
+  const refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
+  await refresh.click();
+  await p.waitForFunction(()=>[...document.querySelectorAll("#experiments .learn-item")].some(e=>e.textContent.includes("New verified reading evidence")));
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  assert.equal(reads.filter(name=>name==="learning").length,old+1);
+  assert.deepEqual(posts,[]);
+  assert.equal(await detail("Faster first transfer").evaluate(el=>el.open),true,"Unchanged current study should remain expanded");
+  assert.equal(await detail("Saved method").evaluate(el=>el.open),true,"Updated evidence should remain expanded");
+  assert.match(await detail("Saved method").innerText(),/New verified reading evidence/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
+for(const width of [320,1180])test("Pass16 passive Learning · latest reader choice survives delayed reordered snapshot at "+width,async t=>{
+  const {p,inspect,posts,data,handlers,reads}=await learningPage(t,width,"activity");
+  await inspect("Faster first transfer");
+  const summary=title=>p.locator("#experiments summary").filter({hasText:title}).first();
+  const open=title=>summary(title).locator("..").evaluate(el=>el.open);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  const refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
+  const old=reads.filter(name=>name==="learning").length;
+  await refresh.click();await started.promise;
+  await summary("Faster first transfer").focus();await p.keyboard.press("Enter"); // deliberately close
+  await summary("Saved method").focus();await p.keyboard.press("Enter"); // deliberately open later
+  assert.equal(await open("Faster first transfer"),false);assert.equal(await open("Saved method"),true);
+  const saved=data.studies[3];
+  late.resolve({...data,studies:[{...saved,id:12,title:"New method",lesson:"New item"},
+    {...saved,lesson:"Fresh reading result"},...data.studies.slice(0,3)]});
+  await p.waitForFunction(()=>[...document.querySelectorAll("#experiments .learn-item")].some(e=>e.textContent.includes("Fresh reading result")));
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  assert.equal(reads.filter(name=>name==="learning").length,old+1);
+  assert.deepEqual(posts,[]);
+  assert.equal(await open("Faster first transfer"),false);
+  assert.equal(await open("Saved method"),true);
+  assert.equal(await open("New method"),false);
+  assert.equal(await summary("Saved method").evaluate(el=>document.activeElement===el),true);
+  assert.match(await summary("Saved method").locator("..").innerText(),/Fresh reading result/);
+});
+
+for(const width of [320,1180])test("Pass16 passive Learning · failed read retains details, removed study has safe focus at "+width,async t=>{
+  const {p,inspect,posts,data,handlers}=await learningPage(t,width,"activity");
+  const summary=title=>p.locator("#experiments summary").filter({hasText:title}).first();
+  const refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
+  await inspect("Faster first transfer");await inspect("Saved method");
+  handlers.learning=()=>({status:503,error:"fixture read unavailable"});
+  await refresh.click();
+  await p.getByText("Could not refresh. Check your connection and try again.",{exact:true}).waitFor();
+  assert.equal(await summary("Saved method").locator("..").evaluate(el=>el.open),true);
+  assert.equal(await summary("Faster first transfer").locator("..").evaluate(el=>el.open),true);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  await refresh.click();await started.promise;
+  await summary("Saved method").focus();
+  late.resolve({...data,studies:data.studies.slice(0,3).concat({...data.studies[3],id:12,title:"Replacement study"})});
+  await p.getByText("Replacement study",{exact:false}).first().waitFor();
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  assert.equal(await summary("Saved method").count(),0);
+  assert.equal(await summary("Replacement study").locator("..").evaluate(el=>el.open),false);
+  assert.equal(await summary("Faster first transfer").locator("..").evaluate(el=>el.open),true);
+  assert.equal(await p.locator("#experiments>summary").evaluate(el=>document.activeElement===el),true);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Pass16 passive Learning · delayed refresh respects focus outside evidence at "+width,async t=>{
+  const {p,inspect,posts,data,handlers}=await learningPage(t,width,"activity");
+  await inspect("Saved method");
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  await p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+  const current=p.locator("#experiments>summary");
+  await current.focus();
+  late.resolve({...data,studies:data.studies.map(s=>s.id===10?{...s,lesson:"Refreshed evidence"}:s)});
+  await p.waitForFunction(()=>[...document.querySelectorAll("#experiments .learn-item")].some(e=>e.textContent.includes("Refreshed evidence")));
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  assert.equal(await current.evaluate(el=>document.activeElement===el),true);
+  assert.equal(await p.locator("#experiments summary").filter({hasText:"Saved method"}).first().locator("..").evaluate(el=>el.open),true);
+  assert.deepEqual(posts,[]);
+});

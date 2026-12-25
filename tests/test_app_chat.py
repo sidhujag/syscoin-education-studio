@@ -38,9 +38,11 @@ class Hub:
             return dict(name="Bookings", provider="Lab", summary=self.summary, data=self.data,
                         tool="openings", updated=123)
 
-    def viewer(self, db, now, actor, app, *, tool=None):
-        return dict(revision="rev", enabled=actor in self.enabled,
-                    permissions=dict(invoke=actor in self.invoke and tool == "openings"))
+    def access(self, db, now, actor, app):
+        return SimpleNamespace(install=SimpleNamespace(profile={"revision": "rev"}),
+            enabled=actor in self.enabled, authority=(actor, app),
+            permits=lambda kind, tool: tool == "openings" and actor in
+                (self.invoke if kind == "invoke" else self.present))
 
     def subscriptions(self, db, now, actor):
         return {"desk": self.follow[actor]} if actor in self.follow and actor in self.enabled else {}

@@ -1136,14 +1136,33 @@ export function createApps(host){
         notice.textContent="Use up to 160 characters.";releasePark(park);return;
       }
       more.disabled=true;progressInStatus(notice,"Loading…","Still loading results…");
-      if(park){park.pending=body.scrollTop;park.reader.reset();}
+      const paneLayout=()=>[innerWidth,innerHeight,body.clientWidth,body.clientHeight].join(":");
+      const paneLimit=()=>Math.max(0,body.scrollHeight-body.clientHeight);
+      if(park){park.pending=body.scrollTop;park.layout=paneLayout();park.limit=paneLimit();park.reader.reset();}
       const rememberScroll=()=>{
+        if(!park)return;
         // A boundary gesture is not a reading move, but an actual trip
-        // away and back still is. Confirm it before rendering the response.
-        if(park&&(park.reader.snapshot()===notice||body.scrollTop!==park.pending)){
-          park.scroll=body.scrollTop;park.reveal=false;
-        }
+        // away and back still is. A responsive pane may also natively
+        // clamp or retain its exact end without any reader input.
+        const scroll=body.scrollTop,layout=paneLayout(),limit=paneLimit();
+        const moved=park.reader.snapshot()===notice;
+        const boundary=layout!==park.layout&&Math.abs(scroll-limit)<=1&&
+          (park.pending>limit&&scroll<park.pending||Math.abs(park.pending-park.limit)<=1);
+        if(moved||scroll!==park.pending&&!boundary)park.reveal=false;
+        if(!park.reveal&&(moved||scroll!==park.pending))park.scroll=scroll;
+        park.pending=scroll;park.layout=layout;park.limit=limit;
       };
+      if(park){
+        const options={passive:true,signal:park.guard.signal};
+        window.addEventListener("resize",()=>{
+          if(paneLayout()!==park.layout)rememberScroll();
+        },options);
+        // Sample same-size raw scrolling before a later resize can clamp
+        // away the evidence of the reader's chosen offset.
+        body.addEventListener("scroll",()=>{
+          if(paneLayout()===park.layout&&body.scrollTop!==park.pending)rememberScroll();
+        },options);
+      }
       const prior=out.childElementCount,move=append&&document.activeElement===more;
       try{
         do{

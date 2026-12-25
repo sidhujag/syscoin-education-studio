@@ -22,6 +22,12 @@ function readerLanguage(el,spanish){
   if(spanish)el.lang="es";else el.removeAttribute("lang");
   return el;
 }
+function readerPhase(spanish,es,en,dates){
+  const row=node("small");
+  if(spanish)row.append(readerLanguage(node("span","",es),true),dates);
+  else row.textContent=en+dates;
+  return row;
+}
 const labels={invited:"Invited",active:"Participating",withdrawn:"Withdrawn",declined:"Declined",revoked:"Removed",cancelled:"Cancelled"};
 function field(form,title,name,limit=0,choices=null,required=true){
   const label=node("label","",title);
@@ -507,7 +513,8 @@ export function communityPanel(api){
     if(readInfo.textContent)children.unshift(readInfo);
     if(can_invite)children.push(invitation(null,projects,now));
     for(const p of projects){
-      const es=p.kind==="es-zksys",box=section(p.label+(es?" · zkSYS en español":""));
+      const es=p.kind==="es-zksys",box=section(p.label);
+      if(es)box.querySelector("summary").append(readerLanguage(node("span",""," · zkSYS en español"),true));
       box.dataset.project=p.id;
       const readOnly=!owner&&!can_invite&&!p.members.length;
       if(readOnly)readingProjects.add(box);
@@ -520,9 +527,8 @@ export function communityPanel(api){
         node("small","","First build by "+date(p.initial_end)+". Return 24 hours to seven days after the witnessed build."),
         node("small","","Observation closes "+date(p.end)),
         node("p","answer","Observer · "+p.observer));
-      else box.append(node("small","",
-        (es&&!owner?"Primera semana · ":"Initial week · ")+date(p.start)+" – "+date(p.initial_end)),
-        node("small","",(es&&!owner?"Seguimiento · ":"Follow-up · ")+date(p.initial_end)+" – "+date(p.end)));
+      else box.append(readerPhase(es&&!owner,"Primera semana · ","Initial week · ",date(p.start)+" – "+date(p.initial_end)),
+        readerPhase(es&&!owner,"Seguimiento · ","Follow-up · ",date(p.initial_end)+" – "+date(p.end)));
       if(p.archived)box.append(readerLanguage(node("small","",es&&!owner?"Esta muestra o invitación cambió. Ya no se aceptan nuevos envíos.":
         "This sample or invitation changed. New submissions are closed."),es&&!owner));
       if(owner){

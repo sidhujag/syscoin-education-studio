@@ -1109,7 +1109,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail .chat-head:has(#rail-toggle:not([hidden])){gap:2px;padding:9px 6px;flex-wrap:nowrap}
  #detail .chat-head:has(#rail-toggle:not([hidden])) #chat-avatar{display:none}
  #detail .chat-head:has(#rail-toggle:not([hidden])) .identity{margin-left:0;flex:1 1 0}
- #detail .chat-head:has(#rail-toggle:not([hidden])) #sector:not(.identity){white-space:nowrap}
+ #detail .chat-head:has(#rail-toggle:not([hidden])) #sector{white-space:nowrap}
  #detail .chat-head:has(#rail-toggle:not([hidden])) #manage-group{padding-inline:6px;font-size:12px}
  #detail .chat-head:has(#rail-toggle:not([hidden])) #profile-toggle{font-size:16px}
  #detail .chat-head:has(#rail-toggle:not([hidden])) .icon{width:36px;height:40px}
@@ -1145,7 +1145,12 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #detail #manage-group svg{display:none}
 #detail .chat-head #profile-toggle{font-size:17px}
 #detail .chat-head #sector{font-size:12px}
-#detail .chat-head #sector.identity{white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
+/* Exact duplicate-name identity has its own compact line, rather than
+   wrapping a repeated long role/status into the conversation's height. */
+#detail .chat-head:has(#chat-member-key:not([hidden])){flex-wrap:wrap}
+#detail .chat-head:has(#chat-member-key:not([hidden])) .identity{min-width:0}
+#detail .chat-head:has(#chat-member-key:not([hidden])) #sector{white-space:nowrap}
+#chat-member-key{flex:0 0 100%;min-width:0;color:var(--muted);overflow-wrap:anywhere;line-height:1.2;font-size:12px}
 #detail .chat-head #top-knowledge{
  display:flex;align-items:center;justify-content:center;gap:7px;min-width:max-content;width:auto;height:40px;padding:0 10px;
  color:var(--mint);font-size:14px}

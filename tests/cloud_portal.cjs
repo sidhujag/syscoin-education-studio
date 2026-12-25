@@ -6740,6 +6740,26 @@ for(const width of [320,1180])for(const mode of ["reorder wheel","reorder clippe
   if(mode.startsWith("reorder"))assert.equal(after.open,true);
   assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
 });
+for(const width of [320,1180])test("Pass20 passive Outcomes scroll · visible summary after deliberate wheel at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await passiveOutcomePage(t,width);await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),target=outcomeSummary(section,20);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+  const before=await ownOutcome(p,target);
+  await target.evaluate(el=>{window.outcomeOwned=el.parentElement;});
+  await p.mouse.move(width/2,170);await p.mouse.wheel(0,-60);
+  await p.waitForFunction(y=>scrollY<y,before.y);
+  const prior=await outcomeGeometry(target);
+  assert.ok(prior.focus&&prior.open&&prior.top>=0&&prior.bottom<=prior.height&&prior.y<before.y,JSON.stringify({before,prior}));
+  const outcomes=data.outcomes.filter((row,i)=>i!==20);outcomes.push(data.outcomes[20]);
+  late.resolve({...data,outcomes});await waitOutcomeRefresh(p);
+  const after=await outcomeGeometry(target);
+  assert.ok(after.focus&&after.open&&after.top>=after.height,JSON.stringify({prior,after}));
+  assert.equal(after.y,prior.y,JSON.stringify({prior,after}));
+  assert.ok(await target.evaluate(el=>el.parentElement===window.outcomeOwned));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
+});
 for(const width of [320,1180])for(const mode of ["failure","mixed","newer row"])test("Pass20 passive Outcomes current reader · "+mode+" at "+width,async t=>{
   const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
     board.studies=mode==="mixed"?[{...board.studies[1],id:7,status:"inconclusive",title:"Archived lesson"}]:[];

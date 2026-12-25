@@ -747,7 +747,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
       if(form&&!sharing)form.disabled=true;
     }
   }
-  function show(data,saved=null){
+  function show(data,saved=null,wheelOwner=null){
     if(!valid(data))throw Error();
     // A file picker cannot be restored from text. Keep the existing editor
     // only while the server still offers exactly that independent attempt.
@@ -774,7 +774,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
     const reveal=previous&&previous.top>=0&&previous.bottom<=innerHeight;
     const outcomeRect=focusedOutcome?focused.getBoundingClientRect():null;
-    const revealOutcome=outcomeRect&&outcomeRect.width>0&&outcomeRect.height>0&&outcomeRect.top>=0&&
+    const revealOutcome=focused!==wheelOwner&&outcomeRect&&outcomeRect.width>0&&outcomeRect.height>0&&outcomeRect.top>=0&&
       outcomeRect.bottom<=innerHeight&&outcomeRect.left>=0&&outcomeRect.right<=innerWidth;
     const outcomes=reading?outcomePlan(body,data.outcomes):null;
     stale=false;dirty=false;
@@ -829,18 +829,28 @@ function section(box,draw,{api,expires,members,owner,ask}){
     if(!here()||loading||saving)return;
     if(manual&&dirty&&!pending&&!confirm("Discard unsaved changes and refresh?"))return;
     const seq=++serial;
+    let wheelOwner=null;
+    const wheelGuard=new AbortController();
+    if(box.id==="experiments")window.addEventListener("wheel",event=>{
+      // A real reader scroll releases auto-reveal, even while the focused
+      // outcome still fits. A different focused outcome owns its own reveal.
+      const active=document.activeElement;
+      if(event.isTrusted&&(event.deltaX||event.deltaY)&&active?.tagName==="SUMMARY"&&
+         active.parentElement?.parentElement===body&&outcomeKeys.has(active.parentElement))wheelOwner=active;
+    },{capture:true,passive:true,signal:wheelGuard.signal});
     loading=true;controls();showProgress(message,"Loading…","Still loading experiments…");
     try{
       const data=await api("learning");
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
-      show(data);
+      show(data,null,wheelOwner);
       message.textContent=pending?"Still awaiting confirmation. Check the list before retrying.":"";
     }catch{
       if(seq!==serial)return;
       stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
+      wheelGuard.abort();
       if(seq===serial){loading=false;controls();}
     }
   }

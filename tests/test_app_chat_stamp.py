@@ -18,7 +18,7 @@ class Refresh:
             with w.db(write=True) as db:
                 rooms = []
                 # The recipient reads two rooms; a third room is not invited.
-                for title in ("Visible form", "Quiet results", "Uninvited form"):
+                for title in ("Visible form", "Quiet results", "Uninvited form", "Visible older branch"):
                     room = org_chat.change(db, w.now, dict(action="create_group", title=title,
                                            members=["coordinator", w.members[0]]))["group_id"]
                     rooms.append(room)
@@ -61,7 +61,7 @@ class Refresh:
                     self.assertEqual(result, {room:org_app_chat.stamp(db,w.now,hub,guest_id,room)
                                               for room in result})
                     owner_stamp = org_app_chat.stamp(db,w.now,hub,"owner",None)
-                self.assertEqual(set(result),set(rooms[:2]))
+                self.assertEqual(set(result),{rooms[0],rooms[1],rooms[3]})
                 return result, owner_stamp
 
             def human_cards():
@@ -87,16 +87,24 @@ class Refresh:
                 source = tool.get("form_source",f"form:{version}:{TOOL['name']}")
                 form = post(rooms[0], source, "form")
                 post(rooms[2], source, "form")
-                prejoin = post(rooms[1], source, "form")
-                with w.db(write=True) as db:
-                    self.assertEqual(org_people.change(db, w.now, dict(action="add",group_id=rooms[1],
-                        revision=1,email="reader@example.org",name="Human Reader"),
-                        owner="owner@example.org")["id"],guest_id)
-                # This new reply is in an older, inaccessible discussion.
-                post(rooms[1], source, "form", root=prejoin["event"])
+                for room in (rooms[1],rooms[3]):
+                    prejoin = post(room, source, "form")
+                    with w.db(write=True) as db:
+                        self.assertEqual(org_people.change(db,w.now,dict(action="add",group_id=room,
+                            revision=1,email="reader@example.org",name="Human Reader"),
+                            owner="owner@example.org")["id"],guest_id)
+                    if room == rooms[3]:
+                        visible_older = post(room,source,"form")
+                    # A newer reply is in an older, inaccessible discussion.
+                    post(room,source,"form",root=prejoin["event"])
                 api(dict(CALL,**target,version=version))
                 snapshot = post(rooms[0], REQ, "snapshot")
                 post(rooms[1], REQ, "snapshot")
+                latest_branch = post(rooms[3], REQ, "snapshot")
+                def branch_cards():
+                    return [m["app_card"]["event"] for m in cloud_people.route(service,guest,"channel-read",{},
+                            destination(rooms[3])["thread"])["items"] if "app_card" in m]
+                self.assertEqual(set(branch_cards()),{visible_older["event"],latest_branch["event"]})
                 previous, owner_previous = stamps()
                 cards = client.shared(destination(rooms[0]))["items"]
                 self.assertEqual([c["event"] for c in cards],[snapshot["event"],form["event"]])
@@ -110,6 +118,8 @@ class Refresh:
                 api(dict(action="preferences",enabled=False,**target))
                 current, owner_current = stamps()
                 self.assertEqual(current[rooms[1]],previous[rooms[1]])
+                self.assertEqual(branch_cards(),[latest_branch["event"]])
+                self.assertNotEqual(current[rooms[3]],previous[rooms[3]])
                 self.assertNotEqual(owner_current,owner_previous)
                 self.assertEqual(client.shared(destination(rooms[0]))["items"],[cards[0]])
                 self.assertEqual([c["event"] for c in human_cards()],[snapshot["event"]])
@@ -144,35 +154,41 @@ class Refresh:
                     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
                                            ("org_app_form_refresh",)).fetchone())
 
-                def work():
+                def work(room=rooms[1]):
                     with w.db() as db:
                         steps = []
                         if not self.postgres:
                             db.set_progress_handler(lambda: steps.append(1) or 0,100)
                         try:
-                            value = org_app_chat.stamp(db,w.now,service.apps.read(),guest_id,rooms[1])
+                            value = org_app_chat.stamp(db,w.now,service.apps.read(),guest_id,room)
                         finally:
                             if not self.postgres:
                                 db.set_progress_handler(None,0)
                         return value,len(steps)
 
-                before, small_work = work()
-                if not self.postgres:
+                def retain(room, example, count):
                     with w.db(write=True) as db:
-                        count = 12000
                         floor = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
-                        seq = db.execute("SELECT max(seq) FROM org_app_cards").fetchone()[0]
-                        example = db.execute("SELECT max(event) FROM org_app_cards WHERE thread=? AND mode='snapshot'",
-                                             (destination(rooms[1])["thread"],)).fetchone()[0]
                         db.execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?)
                             INSERT INTO org_events(id,member_id,kind,title,body,created_at)
-                            SELECT ?+i,'owner','group','','Shared an app result.',? FROM n""",(count,floor,w.now))
+                            SELECT ?+i,e.member_id,e.kind,e.title,e.body,e.created_at FROM n CROSS JOIN org_events e
+                            WHERE e.id=?""",(count,floor,example))
                         db.execute("""INSERT INTO org_chat_log(event_id,thread,inferred)
-                            SELECT id,?,0 FROM org_events WHERE id>?""",(destination(rooms[1])["thread"],floor))
+                            SELECT id,?,0 FROM org_events WHERE id>?""",(destination(room)["thread"],floor))
                         db.execute("""INSERT INTO org_app_cards(event,actor,thread,root,parent,app,revision,source,checksum,mode,updated,seq)
-                            SELECT e.id,c.actor,c.thread,c.root,c.parent,c.app,c.revision,c.source,c.checksum,c.mode,c.updated,?+e.id-?
-                            FROM org_events e CROSS JOIN org_app_cards c WHERE c.event=? AND e.id>?""",
-                            (seq,floor,example,floor))
+                            SELECT e.id,c.actor,c.thread,c.root,c.parent,c.app,c.revision,c.source,c.checksum,c.mode,c.updated,0
+                            FROM org_events e CROSS JOIN org_app_cards c WHERE c.event=? AND e.id>?""",(example,floor))
+                        db.execute("""INSERT INTO org_app_posts(actor,request,checksum,event)
+                            SELECT actor,'retained_app_request_'||event,checksum,event FROM org_app_cards WHERE event>?""",(floor,))
+                        db.execute("""UPDATE org_app_cards SET seq=(SELECT id FROM org_app_posts p WHERE p.event=org_app_cards.event)
+                            WHERE event>?""",(floor,))
+
+                before, small_work = work()
+                if not self.postgres:
+                    with w.db() as db:
+                        example = db.execute("SELECT max(event) FROM org_app_cards WHERE thread=? AND mode='snapshot'",
+                                             (destination(rooms[1])["thread"],)).fetchone()[0]
+                    retain(rooms[1],example,12000)
                     after, large_work = work()
                     self.assertNotEqual(before,after)
                     self.assertLess(large_work,small_work+30)
@@ -199,6 +215,28 @@ class Refresh:
                     self.assertTrue(indexed(db))
                 # The publication was in a different room.
                 self.assertEqual(work()[0],after)
+                if not self.postgres:
+                    # Thousands of ordinary repeats of a still-current form
+                    # must cost only one exact visible witness; Disable skips
+                    # the pair, not every card, even behind a newer result.
+                    small_form = work(rooms[0])[1]
+                    retain(rooms[0],new["event"],12000)
+                    post(rooms[0],REQ,"snapshot")
+                    current_form, large_form = work(rooms[0])
+                    self.assertLess(large_form,small_form+30)
+                    api(dict(action="preferences",enabled=False,**target))
+                    disabled, disabled_work = work(rooms[0])
+                    self.assertNotEqual(disabled,current_form)
+                    self.assertLess(disabled_work,small_form+30)
+                    api(dict(action="preferences",enabled=True,**target))
+                    # The exact old-grant fallback is a source-only check,
+                    # not thousands of full audience/card projections.
+                    original = org_app_chat._View.card
+                    with patch.object(org_app_chat._View,"card",autospec=True,side_effect=original) as projections:
+                        old, old_epoch_work = work(rooms[0])
+                    self.assertEqual(old,disabled)
+                    self.assertLessEqual(projections.call_count,3)
+                    self.assertLess(old_epoch_work,small_form+7000)
             service.swarm.org_api_request.assert_not_called()
 
 

@@ -22335,3 +22335,69 @@ for(const width of [320,1180])test("Pass29 passive filtered Worklog · empty old
   assert.deepEqual(queries.map(x=>[x.member,!!x.before]),[["coordinator",false],["coordinator",true],["coordinator",false],["coordinator",false],["coordinator",false]]);
   assert.deepEqual(posts,[]);
 });
+
+for(const [width,height,scale] of [
+  [320,760,1],[568,760,1],[1180,760,1],[320,760,2],[568,760,2],[1180,760,2],[320,220,2],[568,220,2]
+])test("Pass34 passive method · mixed-language reading directions at "+width+"x"+height+" text="+scale,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{width});
+ const mixed="1. اقرأ الدرس.\nStep 2: Compare.\n3. تحقق من المثال.",ltr="Paso 1: lee.\nStep 2: Compare.";
+ const record={actor:"eng",name:"Sam",audience:"studio",created:now-60,state:"active",target:0,
+   kind:"contribution",format:"recipe",checks:1,uses:0,source:"Inert reading example",reason:"Illustrative"};
+ const data={goal:"goal:example",enabled:false,now,before:0,counts:{open:0,active:2,checked:1,uses:0,attention:0},
+   records:[{...record,id:9,title:"Mixed reading steps",body:mixed},{...record,id:8,title:"Latin reading steps",body:ltr}]};
+ handlers.peers=()=>data;
+ await p.setViewportSize({width,height});
+ await open("/#activity");await p.locator("#peers > summary").click();
+ const results=[];
+ for(const [title,body,directions] of [["Mixed reading steps",mixed,["rtl","ltr","rtl"]],["Latin reading steps",ltr,["ltr","ltr"]]]){
+   const summary=p.locator("#peer-records summary").filter({has:p.getByText(title,{exact:true})});
+   await summary.waitFor();await summary.press("Enter");
+   assert.ok(await summary.evaluate(el=>el===document.activeElement&&el.parentElement.open));
+   const text=summary.locator("..").locator(".peer-text");
+   assert.equal(await text.textContent(),body);
+   await text.evaluate((el,scale)=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*scale+"px","important"),scale);
+   const metric=await text.evaluate(el=>{
+     const n=el.firstChild,b=el.getBoundingClientRect(),rect=r=>({x:r.x-b.x,y:r.y-b.y,w:r.width,h:r.height});
+     let pos=0;const rows=n.textContent.split("\n").map(row=>{
+       const tokens=[...row.matchAll(/[\p{L}]+|\d+|[:.]/gu)].map(match=>{
+         const r=document.createRange();r.setStart(n,pos+match.index);r.setEnd(n,pos+match.index+match[0].length);
+         return {token:match[0],boxes:[...r.getClientRects()].map(rect)};
+       });pos+=row.length+1;return {row,tokens};
+     });
+     return {width:b.width,height:b.height,rows,overflow:el.scrollWidth>el.clientWidth+1,
+       pageWidth:document.documentElement.scrollWidth,viewportWidth:innerWidth};
+   });
+   results.push({title,metric});
+   // The whole short example must be reachable in the ordinary reader,
+   // while scrolling does not steal the native disclosure's keyboard focus.
+   await text.scrollIntoViewIfNeeded();
+   const visible=await text.evaluate(el=>{
+     const n=el.firstChild,range=document.createRange();range.selectNodeContents(n);
+     const lines=[...range.getClientRects()].filter(r=>r.width&&r.height);
+     return lines.length>0&&lines.every(r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
+       el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)));
+   });
+   assert.ok(visible,"Actual mixed-direction reading text remains reachable in the viewport");
+   assert.ok(await summary.evaluate(el=>el===document.activeElement),"Reading scroll preserves exact keyboard focus");
+   if(process.env.STUDIO_PASS34_CAPTURE&&width===320&&height===760&&scale===2&&title==="Mixed reading steps")
+     await p.screenshot({path:"/tmp/studio-pass34-method-bidi-fixed-320-text2.png"});
+   await summary.scrollIntoViewIfNeeded();await p.keyboard.press("Enter");
+   assert.ok(await summary.evaluate(el=>el===document.activeElement&&!el.parentElement.open));
+ }
+ if(process.env.STUDIO_PASS34_GEOMETRY)console.log("PASS34 METHOD "+JSON.stringify({width,height,scale,results}));
+ for(const [index,entry] of results.entries()){
+   assert.ok(!entry.metric.overflow&&entry.metric.pageWidth===entry.metric.viewportWidth);
+   const directions=index===0?["rtl","ltr","rtl"]:["ltr","ltr"];
+   assert.equal(entry.metric.rows.length,directions.length);
+   for(const [i,row] of entry.metric.rows.entries()){
+     assert.ok(row.tokens.every(t=>t.boxes.length===1),"Short ordinary words remain intact");
+     const points=row.tokens.map(t=>t.boxes[0]);
+     assert.ok(points.every(t=>t.y===points[0].y),"Each instructional line is one visible line");
+     const starts=points.map(t=>t.x);
+     const correct=starts.slice(1).every((x,j)=>directions[i]==="rtl"?x<starts[j]:x>starts[j]);
+     assert.ok(correct,"Ordinary number markers, punctuation and words must follow their own paragraph direction: "+JSON.stringify({row,direction:directions[i]}));
+   }
+ }
+ assert.equal(reads.filter(name=>name==="peers").length,1);
+ assert.deepEqual(posts,[]);
+});

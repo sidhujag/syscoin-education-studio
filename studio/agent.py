@@ -552,8 +552,12 @@ class Agent:
             from . import agent_outcomes, agent_iterative
             evaluations = agent_outcomes.evaluations(db, self.actor)
             local = set(agent_store.local_goals(db))
+            # One read-only policy projection for the whole personal snapshot.
+            policies = {}
+            if goals and db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone():
+                policies = {r["goal"]:r for r in db.execute("SELECT goal,config,route,effort FROM agent_goal_loops")}
             for goal in goals:
-                if spec := agent_iterative.policy(db, goal["id"]):
+                if spec := policies.get(goal["id"]):
                     config = json.loads(spec["config"])
                     goal["loop"] = dict(step_limit=config["steps"], remaining_steps=max(0,config["steps"]-goal["step"]),
                         budget_micros=config["budget_micros"], reserved_micros=agent_iterative._spent(db,self.actor,goal["id"]),

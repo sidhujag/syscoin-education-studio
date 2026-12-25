@@ -9,10 +9,10 @@ below. That project has a 24-hour enrollment period and its own measure,
 
 ## Run a feedback or onboarding project
 
-1. Open **Start an opt-in project**. Choose community feedback or Spanish zkSYS testnet onboarding. Give the project a short label and a brief safe for every invited participant to read. Include a vetted Spanish testnet guide for onboarding. You can select a completed earlier cohort of the same type for comparison.
+1. Open **Start an opt-in project**. Choose **Community feedback** for a general project, or explicitly select Spanish zkSYS testnet onboarding for that exercise. Give the project a short label and a brief safe for every invited participant to read. Include a vetted Spanish testnet guide for onboarding. Use **No baseline** for a new standalone project. Selecting a completed earlier cohort does not register a new study.
 2. Enter one approved viewer address and confirm. Sharing a brief or owner reply requires a recent owner sign-in. Use **Invite one more viewer** to include another person in the same cohort. The scope and dates stay fixed.
 3. Each invitee can join voluntarily with an optional credit name, decline or withdraw later. Only the owner and the individual see that person's posts, progress and replies. Participation grants no access to private chats, credentials, management, engineering controls or other participants’ submissions.
-4. A participant can submit a proposal or ask for help, optionally citing a public Syscoin GitHub discussion or X post. Studio validates the link format without retrieving the source. The link alone establishes neither authorship nor a verified public answer. An invitation supports up to 20 submissions.
+4. A participant can submit a proposal or ask for help, optionally citing a public Syscoin GitHub issue or pull request, X post or canonical Reddit comment link. Studio validates the link format without retrieving the source. The link alone establishes neither authorship nor a verified public answer. An invitation supports up to 20 submissions.
 5. Each question opens a case for Community. Spanish cases go to the active manager for Spanish-speaking communities when available. Aster and the lead see a generated topic and next action during regular work. The owner can read the full question under the project, review the proposed answer and share a reply with that person. Only the original participant can confirm a solution or ask again. A linked public support obligation requires its own verification.
 
 The owner can remove access to an invitation even after removing a viewer from the allowlist. Removal or withdrawal clears the participant's posts, credit and progress from the project, removes private-only cases and recalculates the aggregate observations. Independent support or engineering records remain. The invitation keeps a project-specific identity digest and a final state to prevent accidental re-enrollment. A later trial requires a new invitation and consent. Removing a Google viewer blocks sign-in. Use **Remove invitation** as well to withdraw that person's data from a project.
@@ -29,9 +29,9 @@ The initial week starts when the owner creates the project. In the Spanish exerc
 
 ### Optional reading confirmation
 
-For a Spanish zkSYS study, use the exact approved tutorial as the public invitation. The study must register the current manager-approved brief revision or reuse a verified Studio-wide guide whose entire instruction is its summary. Studio never adds private work to the invitation. Register the study before the first relevant action.
+For an eligible previously registered Spanish zkSYS study, the recorded tutorial is the exact approved invitation revision or verified shared guide. Studio never adds private work to the invitation. The former registration workflow is not available for new studies.
 
-A participant who joins can select **Leí la guía de arriba** before starting or contributing. They can also skip it and continue normally. Confirmation applies only to eligible studies already open for that invitation. It records the participant’s own statement and gives no credit for an attempt or return. Withdrawal or removal deletes the confirmation.
+When the invitation offers it, a participant who joins can select **Leí la guía de arriba** before starting or contributing. They can also skip it and continue normally. Confirmation applies only to eligible studies already open for that invitation. It records the participant’s own statement and gives no credit for an attempt or return. Withdrawal or removal deletes the confirmation.
 
 After two weeks, **Work → Experiments & outcomes** shows a separate comparison among people who confirmed reading and then started. It requires at least five such people, the declared minimum and complete results for that measure. The main cohort counts include everyone eligible for the measure, regardless of reading confirmation. Only a repeat of the same method and revision in a compatible cohort can show an earlier reader comparison. These groups are self-selected and cannot establish causation.
 
@@ -56,11 +56,17 @@ Studio still shows follow-ups when participants fail to finish setup. A Spanish
 onboarding guide cannot advance on follow-ups alone. Both cohorts must have
 complete setup reports and at least one reported success for this comparison.
 
-## Register and review a two-week comparison
+## Read existing two-week comparisons
 
-During week one, Studio can propose a comparison against a completed cohort of the same type. Joining alone leaves registration open. The study must start before the first relevant action, even if its outcome is unknown. The cutoff is the first reported attempt for onboarding, the first contribution or attempt for returns, and the first question for either question measure. A late registration can describe observations but cannot support adoption. A joined person without a reported outcome still counts as missing for onboarding.
+Studio retains previously registered comparisons against a completed cohort of
+the same type. A new Community project alone does not register a comparison.
+An existing study must have been registered before the first relevant action:
+the first reported attempt for onboarding, contribution or attempt for returns,
+or the first question for either question measure. A late registration cannot
+support adoption, and a joined person without a reported outcome remains missing
+for onboarding.
 
-The study closes after both weeks. A useful negative finding can be reviewed, rejected and shared with its scope. A favorable comparison still needs independent review. A reviewed method applies to the measured cohort and reported behavior. It does not demonstrate that anyone used a blockchain. Withdrawal in either cohort removes the finding from shared lessons.
+The observation window closes after both weeks. A negative finding and its scope may remain in the existing review record. A favorable comparison requires independent review. A reviewed method applies to the measured cohort and reported behavior. It does not demonstrate that anyone used a blockchain. Withdrawal in either cohort removes the finding from shared lessons.
 
 The study budget is a limit for evaluating the method. It grants no spending authority. Without a declared budget, the comparison can proceed with unknown cost. For a declared budget, including zero, a favorable result waits for the owner to record the final study cost in Learning. Enter zero only when the complete cost is confirmed free. Leave unknown costs unreported. The reported amount is the owner's attestation. Studio does not infer it from enrollment, unrelated model calls or the budget itself.
 

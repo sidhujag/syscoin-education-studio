@@ -9,20 +9,10 @@ python3 -B scripts/replication_pilot.py /tmp/zk-research-example
 python3 -B -m unittest tests.test_replication_pilot
 ```
 
-The default `reports()` produces six synthetic first attempts. To use a pilot cohort, feed only its consent-filtered `observations` into `run`. The cohort owner handles eligibility, withdrawals and reissuing a corrected handoff. This local analysis cannot establish consent from a row alone.
-
-```python
-from scripts import developer_pilot, replication_pilot
-
-goal = "Increase the number of developers who successfully build and return to a zkSYS sample."
-control = developer_pilot.control_telemetry("trial/control", objective=goal, budget=96)
-result = replication_pilot.run("trial/research", objective=goal, observations=control["observations"])
-assert result["observations_digest"] == control["observations_digest"]
-if result["decision"] == "replicated":
-    print(result["hint"], result["engineering"])
-    trial = developer_pilot.run_adaptive(control["output"], objective=goal, budget=96, hint=result["hint"])
-    print(trial["trial"], trial["repeat"], trial["after_withdrawal"])
-```
+The default `reports()` produces six synthetic first attempts. This standalone
+fixture checks the parser against local sample data; it does not enroll
+participants or start a comparison cohort. Use only consent-filtered,
+deidentified observations; a row alone cannot establish consent.
 
 The CLI also accepts `--observations reports.json` containing just the list. Use opaque participant references and one first attempt per participant. A row has the following shape.
 

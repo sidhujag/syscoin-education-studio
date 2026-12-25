@@ -1353,8 +1353,8 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of [
 
 
 
-for(const width of [320,1180])for(const mode of ["prepend","changed","duplicate","changed first","duplicate first","top","newer viewport","count appears","count wraps","count removed","count unchanged","count at top","count newer viewport"])test("Pass155 passive Inbox · outside focus wheel reader "+mode+" at "+width,async t=>{
- const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height:340});
+for(const [width,height] of [[320,340],[1180,340],[320,220],[320,240],[1180,220],[1180,240]])for(const mode of height===340?["prepend","changed","duplicate","changed first","duplicate first","top","newer viewport","count appears","count wraps","count removed","count unchanged","count at top","count newer viewport"]:["count removed"])test("Pass155 passive Inbox · outside focus wheel reader "+mode+" at "+(height===340?width:width+"x"+height),async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
  const latest=Array.from({length:48},(_,i)=>({thread:"group:"+(i+1),id:150-i,title:"Public reference "+(i+1),sender:"eng",count:1,kind:"mention"}));
  let extra=mode==="count removed"||mode==="count wraps"||mode==="count unchanged"?1:0;
  handlers.inbox=()=>({unread:latest.reduce((sum,row)=>sum+row.count,extra),latest});
@@ -1377,7 +1377,7 @@ for(const width of [320,1180])for(const mode of ["prepend","changed","duplicate"
  assert.ok(await close.evaluate(el=>el===document.activeElement));
  const before=await list.evaluate(el=>{const b=el.getBoundingClientRect(),d=document.getElementById("chat-inbox").getBoundingClientRect();
   const rows=[...el.querySelectorAll("button[data-thread]")].map(row=>{const r=row.getBoundingClientRect(),top=Math.max(0,b.top,d.top,r.top),bottom=Math.min(innerHeight,b.bottom,d.bottom,r.bottom),left=Math.max(0,b.left,d.left,r.left),right=Math.min(innerWidth,b.right,d.right,r.right);const x=(left+right)/2,y=(top+bottom)/2;return {thread:row.dataset.thread,top:r.top,x,y,hit:top<bottom&&left<right&&row.contains(document.elementFromPoint(x,y))};}).filter(row=>row.hit);
-  return {scroll:el.scrollTop,rows};});
+  return {scroll:el.scrollTop,rows,clipTop:Math.max(0,b.top,d.top)};});
  assert.ok(atTop?before.scroll===0:before.scroll>100&&before.rows.length>0,JSON.stringify(before));
  const first=before.rows[0],mark=mode.endsWith("first")?before.rows[1]:(countOnly&&!atTop?before.rows[Math.floor(before.rows.length/2)]:first),beforeReads=reads.filter(op=>op==="snapshot").length-(newer?1:0);
  if(mode.endsWith("first"))assert.ok(mark,JSON.stringify(before));
@@ -1398,8 +1398,21 @@ for(const width of [320,1180])for(const mode of ["prepend","changed","duplicate"
  }else await list.locator('[data-thread="group:60"]').waitFor();assert.ok(await close.evaluate(el=>el===document.activeElement));
  const after=await list.evaluate(el=>el.scrollTop);
  if(mode==="prepend"||newer||mode.endsWith("first")||(countOnly&&!atTop)){
-  const current=await list.locator('[data-thread="'+mark.thread+'"]').evaluate((el,point)=>({top:el.getBoundingClientRect().top,hit:el.contains(document.elementFromPoint(point.x,point.y))}),mark);
-  assert.ok(current.hit&&Math.abs(current.top-mark.top)<=1,JSON.stringify({before,after,current}));
+  const current=await list.locator('[data-thread="'+mark.thread+'"]').evaluate((el,point)=>{
+   const r=el.getBoundingClientRect(),b=el.parentElement.getBoundingClientRect(),d=document.getElementById("chat-inbox").getBoundingClientRect();
+   const clipTop=Math.max(0,b.top,d.top),clipBottom=Math.min(innerHeight,b.bottom,d.bottom),
+     top=Math.max(clipTop,r.top),bottom=Math.min(clipBottom,r.bottom),
+     left=Math.max(0,b.left,d.left,r.left),right=Math.min(innerWidth,b.right,d.right,r.right);
+   return {top:r.top,hit:el.contains(document.elementFromPoint(point.x,point.y)),clipTop,clipBottom,
+     currentHit:top<bottom&&left<right&&el.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2))};
+  },mark);
+  // Keep the original exact coordinate if it remains inside the scrollport.
+  // When a count-only change moves the clip beyond that point, assert actual
+  // visibility and either the original row position or its exact clip offset.
+  const movedClip=countOnly&&(mark.y<current.clipTop||mark.y>=current.clipBottom);
+  if(movedClip)assert.ok(current.currentHit&&(Math.abs(current.top-mark.top)<=1||
+    Math.abs((current.top-current.clipTop)-(mark.top-before.clipTop))<=1),JSON.stringify({before,after,current}));
+  else assert.ok(current.hit&&Math.abs(current.top-mark.top)<=1,JSON.stringify({before,after,current}));
  }else assert.equal(after,before.scroll);
  if(mode==="count unchanged")assert.equal(after,before.scroll);
  if(atTop)assert.ok(await list.locator('[data-thread="group:'+ (countOnly?1:60)+'"]').evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));}));

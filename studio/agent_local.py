@@ -417,7 +417,10 @@ class Personal:
             if not connection:
                 try:
                     record = agent_tools.execute(db, self.agent.actor, tool["id"], tool["version"], value,
-                                                 objective=self.objective, request_id=step.key, now=now())
+                                                 objective=self.objective, request_id=step.key, now=now(),
+                                                 defer_unavailable=True)
+                except agent_tools.RunnerUnavailable as exc:
+                    raise _Wait("held", str(exc)) from None
                 except ValueError:
                     raise _Wait("help", "Choose an active tool compatible with the input type and size.") from None
         if connection:

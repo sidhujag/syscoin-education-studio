@@ -103,6 +103,87 @@ class UnavailablePracticeCases:
                 self.assertEqual(Agent(self.a.path).run(goal=goal,steps=1),first)
         self.assertEqual(self.authored(),original)
 
+    def planned_reader(self):
+        tool=self.a.synthesize("reader",EXAMPLES,objective=QUESTION)
+        self.assertTrue(tool["ok"])
+        goal=self.a.goal(QUESTION,text=LOG,tool="reader",selection=source_ref.locate(LOG,"crate[stdio]"))
+        self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+        with self.a.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT phase,state FROM goals WHERE id=?",(goal,)).fetchone()),("tool","ready"))
+        return tool,goal
+
+    def tool_runs(self):
+        with self.a.store() as db:
+            return [tuple(r) for r in db.execute("SELECT ref,result FROM agent_tool_runs WHERE phase='run' ORDER BY rowid")]
+
+    def test_named_private_tool_waits_for_known_missing_runner(self):
+        with patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+            _,goal=self.planned_reader()
+            before=model.call_count
+            self.assertGreater(before,0)
+            with self.a.store() as db:
+                original_plan=[tuple(r) for r in db.execute(
+                    "SELECT request_id,usage_ref,state,dispatches FROM agent_model_runs ORDER BY rowid")]
+            self.assertTrue(original_plan)
+            # The optional package is not present before any new child
+            # process. This is not an ambiguous failed execution receipt.
+            with patch.object(agent_wasm,"engine_path",return_value=None):
+                with patch("subprocess.run",side_effect=AssertionError("No engine dispatch.")):
+                    first=Agent(self.a.path).run(goal=goal,steps=1)
+                    self.assertEqual((first["state"],first["reason"]),("held",agent_wasm.UNAVAILABLE))
+                    self.assertEqual(Agent(self.a.path).run(goal=goal,steps=1),first)
+            self.assertEqual(self.tool_runs(),[])
+            self.assertEqual(Agent(self.a.path).run()["state"],"idle")
+            with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as sandbox:
+                self.assertEqual(Agent(self.a.path).run(goal=goal,steps=1)["state"],"ready")
+                self.assertEqual(sandbox.call_count,1)
+            self.assertEqual(model.call_count,before)
+            with self.a.store() as db:
+                self.assertEqual([tuple(r) for r in db.execute(
+                    "SELECT request_id,usage_ref,state,dispatches FROM agent_model_runs ORDER BY rowid")],original_plan)
+            original,=self.tool_runs()
+            self.assertTrue(json.loads(original[1])["ok"])
+            with patch.object(agent_wasm,"run",side_effect=AssertionError("No duplicate tool.")):
+                result=Agent(self.a.path).run(goal=goal)
+                self.assertEqual((result["state"],result["text"]),("completed","stdio"))
+                self.assertEqual(Agent(self.a.path).run(goal=goal),result)
+            self.assertEqual(model.call_count,before+1)
+            self.assertEqual(self.tool_runs(),[original])
+
+    def test_committed_private_tool_receipt_recovers_without_runner(self):
+        _,goal=self.planned_reader()
+        with patch.object(agent_local.Personal,"_save",side_effect=RuntimeError("Lost checkpoint")):
+            with self.assertRaisesRegex(RuntimeError,"Lost checkpoint"):
+                Agent(self.a.path).run(goal=goal,steps=1)
+        original,=self.tool_runs()
+        self.assertTrue(json.loads(original[1])["ok"])
+        with patch.object(agent_wasm,"engine_path",return_value=None),patch.object(agent_wasm,"run",side_effect=AssertionError("No duplicate execution.")):
+            self.assertEqual(Agent(self.a.path).run(goal=goal,steps=1)["state"],"ready")
+            self.assertEqual(Agent(self.a.path).run(goal=goal)["text"],"stdio")
+        self.assertEqual(self.tool_runs(),[original])
+
+    def test_attempted_private_tool_failure_is_not_retried(self):
+        _,goal=self.planned_reader()
+        with patch.object(agent_wasm.subprocess,"run",side_effect=OSError("Synthetic child response unavailable.")) as child:
+            first=Agent(self.a.path).run(goal=goal,steps=1)
+            self.assertEqual((first["state"],first["reason"]),("failed",agent_wasm.UNAVAILABLE))
+            child.assert_called_once()
+        original,=self.tool_runs()
+        self.assertFalse(json.loads(original[1])["ok"])
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No retry of a recorded execution.")):
+            self.assertEqual(Agent(self.a.path).run(goal=goal,steps=1),first)
+        self.assertEqual(self.tool_runs(),[original])
+
+    def test_missing_runner_hold_cannot_override_tool_rollback(self):
+        tool,goal=self.planned_reader()
+        with patch.object(agent_wasm,"engine_path",return_value=None):
+            self.assertEqual(Agent(self.a.path).run(goal=goal,steps=1)["state"],"held")
+        self.assertEqual(self.tool_runs(),[])
+        self.a.rollback_tool(tool["id"],tool["version"],reason="Withdraw before execution.")
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No withdrawn tool.")):
+            self.assertEqual(Agent(self.a.path).run(goal=goal,steps=1)["state"],"help")
+        self.assertEqual(self.tool_runs(),[])
+
     def test_cold_unavailable_practice_does_not_reactivate_reverted_version(self):
         goal,original=self.unavailable()
         name=original[1]["name"]

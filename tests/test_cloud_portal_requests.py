@@ -152,6 +152,57 @@ class PortalRequests(TestCase):
         item,=self.client.get(API+"briefing").json()["research"]
         self.assertEqual(item["trial_rule"]["target"],0.375)
 
+    def test_historical_subject_decisions_use_authoritative_keys_and_correctable_errors(self):
+        from studio import org_research
+        actor="protocol-research"
+        path=self.service.swarm.db_path
+        with org_store.database(path,write=True) as db:
+            # Seed a past proposal rather than reopening hosted creation.
+            receipt=org_research._create(db,1_800_000_000,org_store.member(db,actor),"Compare",
+                "Compare both subjects.","Cited result per subject.",["(Bitcoin)","Straße"],rule=None)
+            ident=receipt["scope_id"]
+            db.execute("UPDATE org_research_scopes SET origin=? WHERE id=?",(actor,ident))
+            db.execute("UPDATE org_research_versions SET decision='propose',reviewer=?,trial_rule='{}' WHERE scope=?",(actor,ident))
+
+        def saved():
+            with org_store.database(path) as db:
+                return (tuple(db.execute("SELECT revision,open FROM org_research_scopes WHERE id=?",(ident,)).fetchone()),
+                        *[db.execute("SELECT count(*) FROM "+table).fetchone()[0]
+                          for table in ("org_research_versions","org_receipts","org_events","org_turns")])
+
+        base=dict(version=1,member_id=actor,scope_id=ident,scope_revision=1,decision="confirm",
+                  reason="Preserve the required subjects.",trial_rule=None)
+        valid=dict(base,request_id="subject-valid",subjects=["Bitcoin","STRASSE",
+                   *(chr(0x20BB7+i)*60 for i in range(6))])
+        before=saved()
+        self.service.identity.validate.return_value=SimpleNamespace(role="viewer")
+        self.post("research-scope",valid,403)
+        self.service.identity.validate.return_value=self.owner
+        for key,subjects in (("duplicate",["Bitcoin","(BITCOIN)","STRASSE"]),
+                             ("missing",["Bitcoin"]),("long",["Bitcoin","STRASSE","𠮷"*61])):
+            with self.subTest(key=key):
+                error=self.post("research-scope",dict(base,request_id="subject-"+key,subjects=subjects),400)
+                self.assertEqual((error["code"],error["field"]),("research_subjects","subjects"))
+                self.assertEqual(saved(),before)
+
+        confirmed=self.post("research-scope",valid)
+        self.assertEqual(confirmed["scope_revision"],2)
+        item,=self.client.get(API+"briefing").json()["research"]
+        self.assertEqual(item["subjects"],valid["subjects"])
+        after=saved()
+        self.assertEqual(self.post("research-scope",valid),confirmed)
+        self.post("research-scope",dict(valid,request_id="subject-stale"),409)
+        self.assertEqual(saved(),after)
+
+        narrower=dict(base,decision="amend",scope_revision=2,subjects=["Bitcoin"],
+                      brief="Compare both subjects.",criterion="Cited result per subject.",request_id="subject-narrow")
+        error=self.post("research-scope",narrower,400)
+        self.assertEqual((error["code"],error["field"]),("research_subjects","criterion"))
+        self.assertEqual(saved(),after)
+        amended=self.post("research-scope",dict(narrower,criterion="Cited result for Bitcoin.",request_id="subject-amend"))
+        self.assertEqual(amended["scope_revision"],3)
+        self.assertEqual(saved()[-1],before[-1])  # no new hosted turn
+
     def test_knowledge_list_and_source_are_repeatable_owner_reads(self):
         before=self.state()
         listing=self.client.get(API+"knowledge&kind=guide")

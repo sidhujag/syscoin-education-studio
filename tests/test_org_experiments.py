@@ -1,14 +1,10 @@
-"""Agent study contracts. All people, cohorts, clocks and model replies are synthetic."""
+"""Historical reviewer eligibility and direct study actions, not a hosted scheduler."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
 
-from tests import historical_brain_fixture as brain
-from studio import model, org_experiments as experiments, org_learning as studies
-from studio import org_store as store
-from tests import test_org_learning
-from tests import seeded_roster
+from studio import org_experiments as history, org_learning as studies, org_store as store
+from tests import seeded_roster, test_org_learning
 
 NOW=test_org_learning.NOW
 DESIGN=dict(action="propose",source="owner",title="Label the network",
@@ -22,12 +18,14 @@ ADOPT=dict(action="decide",decision="adopt",share=True,reason="The within-cohort
            lesson="Keep the explicit network label in this guide. Check other audiences separately.")
 
 
-def packet(db,now,actor,**data):
-    who=store.member(db,actor)
-    context=dict({"you":dict(id=actor),"messages":[]},**data)
-    schema=brain._object()
-    guide=experiments.offer(db,who,now,context,schema)
-    return context,schema,guide
+
+def historical_offers(db):
+    """Seed the existing historical reader's schema; never execute a hosted turn."""
+    studies.install(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS org_study_offers(
+        actor TEXT NOT NULL REFERENCES org_members(id), study INTEGER NOT NULL,
+        revision INTEGER NOT NULL, offered INTEGER NOT NULL, declined INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(actor,study,revision))""")
 
 
 class AgentStudies(TestCase):
@@ -37,476 +35,103 @@ class AgentStudies(TestCase):
         self.now=NOW
         self.db=self.enterContext(store.database(self.path,write=True))
         self.db.execute("UPDATE org_control SET enabled=1,budget=96")
-        experiments.install(self.db)
-        experiments.install(self.db)
+        studies.install(self.db)
 
-    def offer(self,actor,**fields):
-        return packet(self.db,self.now,actor,**fields)
+    def propose(self,actor="rpc",**extra):
+        return studies.act(self.db,self.now,actor,dict(DESIGN,**extra))
 
-    def send(self,actor,choice,*,ctx=None,valid=True):
-        if ctx is None:
-            ctx,schema,_=self.offer(actor)
-            if valid:
-                self.assertTrue(model._matches({"study":choice},schema),str(choice))
-        return experiments.apply(self.db,store.member(self.db,actor),self.now,ctx,{"study":choice})
-
-    def action(self,actor,choice,**fields):
-        ctx,schema,_=self.offer(actor)
-        task=ctx["experiments"]["task"]
-        self.assertEqual(task["step"],choice)
-        if choice in ("resolve","start"):
-            fields.setdefault("reviewers",task["candidates"][:task["required_reviews"]])
-        decision=dict(fields,action=choice)
-        self.assertTrue(model._matches({"study":decision},schema))
-        receipt=self.send(actor,decision,ctx=ctx)
-        self.assertIn("recorded",receipt)
-        return studies.get(self.db,self.now,task["id"])
-
-    def start(self,author="rpc",**extra):
-        self.assertIn("recorded",self.send(author,dict(DESIGN,**extra)))
-        return self.action("coordinator" if extra.get("consequential") else author,"start")
+    def action(self,row,actor,operation,**fields):
+        return studies.act(self.db,self.now,actor,dict(action=operation,id=row["id"],revision=row["revision"],**fields))
 
     def paired(self,**extra):
         design=test_org_learning.with_control(self.db,self.now,dict(DESIGN,artifact="activity",**extra))
-        return self.start(**design)
+        row=self.propose(**design)
+        reviews=["community","developers"] if row["consequential"] else []
+        return self.action(row,"coordinator" if row["consequential"] else "rpc","start",reviewers=reviews)
 
     def close_window(self,row,numerator=5):
-        studies.act(self.db,self.now,"owner",dict(action="observe",id=row["id"],revision=row["revision"],
-                      numerator=numerator,denominator=6,source_ref="owner-report"))
+        self.action(row,"owner","observe",numerator=numerator,denominator=6,source_ref="owner-report")
         self.now=row["end"]
         return studies.get(self.db,self.now,row["id"])
 
-    def test_all_42_roles_get_distinct_choices_without_soliciting_participation(self):
-        objectives=set()
-        members=self.db.execute("SELECT id FROM org_members WHERE active").fetchall()
-        self.assertEqual(len(members),42)
-        for index,(actor,) in enumerate(members):
-            context,schema,_=brain.prepare(self.db,store.member(self.db,actor),{},self.now)
-            experiments.offer(self.db,store.member(self.db,actor),self.now,context,schema)
-            self.assertNotIn("Test one quickstart",str(context))
-            objectives.add(context["experiments"]["objective"])
-            idea=dict(DESIGN,subject="Distinct case "+str(index))
-            self.assertTrue(model._matches(idea,schema["properties"]["study"]))
-            self.assertIn("recorded",self.send(actor,idea,ctx=context))
-        self.assertEqual(len(objectives),42)
-        self.assertEqual(len(studies.view(self.db,self.now)),42)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM org_events").fetchone()[0],0)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM org_turns").fetchone()[0],0)
+    def review(self,row,who,decision="verify",ref="independent-check"):
+        return self.action(row,who,"review",decision=decision,receipt=row["receipt"],
+                           evidence_ref=ref,reason="Independent comparison of the counts.")
 
-    def test_quiet_turns_stop_reader_and_unrelated_mail_do_not_schedule(self):
-        self.assertEqual(experiments.due(self.db,self.now),set())
-        measured=dict(priority="Check reply delays",measure="Existing evidence")
-        ctx,_,_=self.offer("rpc",shared_outcome=measured,messages=[dict(body="Which build is current?")])
-        self.assertNotIn("experiments",ctx)
-        self.assertEqual(measured["measure"],"Existing evidence")
-        self.assertIsNone(self.send("rpc","none"))
-        self.assertNotIn("study",self.offer("rpc")[1]["properties"])
-        self.now+=store.DAY*30
-        self.assertNotIn("study",self.offer("rpc")[1]["properties"])
-        self.assertIn("study",self.offer("rpc",messages=[dict(body="Could we compare the two studies?")])[1]["properties"])
-        self.db.execute("INSERT INTO org_reading(member_id) VALUES('rpc')")
-        self.assertNotIn("study",self.offer("rpc",messages=[dict(body="Study?")])[1]["properties"])
-        ctx=self.offer("community")[0]
-        self.db.execute("UPDATE org_control SET enabled=0")
-        self.assertNotIn("study",self.offer("community")[1]["properties"])
-        self.assertEqual(experiments.due(self.db,self.now),set())
-        self.assertIn("held",self.send("community",DESIGN,ctx=ctx))
-        self.assertFalse(studies.view(self.db,self.now))
+    def test_explicit_study_action_never_starts_central_work(self):
+        self.assertFalse(history._active(self.db))
+        row=self.propose()
+        self.assertEqual(row["status"],"proposed")
+        self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
+        for table in ("org_study_offers","org_study_turns"):
+            self.assertFalse(self.db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(table,)).fetchone())
 
-    def test_early_wake_consumed_once_even_on_dropped_answer_and_defer_is_not_a_vote(self):
-        self.send("rpc",DESIGN)
-        self.assertEqual(experiments.due(self.db,self.now),{"rpc"})
-        who=store.member(self.db,"rpc")
-        ctx=self.offer("rpc")[0]
-        for _ in range(3):
-            experiments.sent(self.db,who,self.now,ctx)
-        self.assertEqual(experiments.due(self.db,self.now),set())
-        self.now+=store.DAY
-        self.assertEqual(experiments.due(self.db,self.now),set())
-        self.assertIsNone(self.send("rpc","none"))
-        self.assertEqual(studies.view(self.db,self.now)[0]["status"],"proposed")
-        self.assertEqual(experiments.due(self.db,self.now),set())
+    def test_exact_scoped_revision_and_authority_do_not_change_other_study(self):
+        first=self.action(self.propose(subject="CLI"),"rpc","start")
+        second=self.action(self.propose("protocol",subject="SDK"),"protocol","start")
+        with self.assertRaises(PermissionError):
+            self.action(second,"rpc","stop_study",reason="The wrong fixture.")
+        with self.assertRaises(ValueError):
+            studies.act(self.db,self.now,"rpc",dict(action="stop_study",reason="No ID."))
+        refreshed=self.action(first,"owner","observe",numerator=1,denominator=6,source_ref="Updated count")
+        with self.assertRaises(store.Conflict):
+            self.action(first,"rpc","stop_study",reason="Stale revision.")
+        self.action(refreshed,"rpc","stop_study",reason="No more test devices.")
+        self.assertEqual(studies.get(self.db,self.now,second["id"])["status"],"running")
+
+    def test_historical_unassigned_review_is_readable_only_by_current_invited_actor(self):
+        row=self.close_window(self.paired())
+        historical_offers(self.db)
+        people=history._people(self.db)
+        reviewer,step=history._route(self.db,row,people)
+        self.assertEqual(step,"review")
+        self.assertNotEqual(reviewer,"rpc")
+        # The exact old decline row remains part of the read-only routing rule.
+        self.db.execute("INSERT INTO org_study_offers VALUES(?,?,?,?,1)",
+                        (reviewer,row["id"],row["revision"],self.now))
+        selected,step=history._route(self.db,row,history._people(self.db))
+        self.assertEqual(step,"review")
+        self.assertNotEqual(selected,reviewer)
+        reviewed=self.review(row,selected)
+        self.assertTrue(reviewed["verified"])
+        self.assertEqual(history._route(self.db,reviewed,history._people(self.db)),("rpc","decide"))
         self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
 
-    def test_overlaps_require_aster_and_serial_authority(self):
-        self.send("engineering",DESIGN)
-        ctx=self.offer("engineering")[0]
-        self.send("rpc",DESIGN)
-        self.assertFalse(experiments.current(self.db,self.now,ctx))
-        self.assertIn("held",self.send("engineering",dict(action="start",reviewers=["marketing"]),ctx=ctx))
-        self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
-        self.action("coordinator","start")
-        self.action("coordinator","stop_study",reason="A comparison already covers this audience.")
-        self.assertEqual(experiments.due(self.db,self.now),set())
-        self.assertEqual({r["status"] for r in studies.view(self.db,self.now)},{"running","stopped"})
-
-    def test_wrong_basis_points_hold_without_free_credit_and_valid_negative_can_be_shared(self):
+    def test_negative_verification_can_share_but_never_adopt(self):
         row=self.close_window(self.paired(),1)
-        reviewer,=row["assigned_reviewers"]
-        self.assertEqual(experiments.due(self.db,self.now),{reviewer})
-        self.assertEqual(experiments.tick(self.db,self.now),1)
-        ctx=self.offer(reviewer)[0]
-        self.assertNotIn("meets_threshold",ctx["experiments"]["task"])
-        self.assertIn("held",self.send("rpc",GOOD,ctx=ctx))
-        self.assertIn("held",self.send(reviewer,dict(GOOD,finding="missed",change_bp=-100),ctx=ctx))
-        self.assertFalse(studies.get(self.db,self.now,row["id"])["verified"])
-        self.assertIn("held",self.send(reviewer,dict(GOOD,change_bp=-1667),ctx=ctx))
-        self.assertIn("recorded",self.send(reviewer,dict(GOOD,change_bp=-1667,finding="missed",
-                                  reason="One of six versus two of six. Negative change."),ctx=ctx))
-        decision=self.offer("rpc")[0]
-        self.assertIn("held",self.send("rpc",ADOPT,ctx=decision))
-        self.assertIn("recorded",self.send("rpc",dict(ADOPT,decision="reject",lesson="The label confused readers.",
-            reason="The trial fell short."),ctx=decision))
-        self.assertEqual(studies.summary(self.db,self.now)["verified"],1)
-        self.assertIsNone(studies.summary(self.db,self.now)["spend_micros"])
-        other=self.offer("engineering")[0]
-        self.assertEqual(other["experiments"]["lessons"][0]["decision"],"reject")
-        self.assertIn("recorded",self.send("engineering",dict(action="challenge",id=row["id"],
-                                                            reason="The two revisions used different wording."),ctx=other))
-        self.assertFalse(experiments.current(self.db,self.now,other))
-        self.assertEqual(studies.lessons(self.db,self.now),[])
-        self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
-        self.action("coordinator","resolve",reason="Recheck the source against the revised label.")
-        self.assertFalse(studies.get(self.db,self.now,row["id"])["verified"])
+        self.assertFalse(row["meets_threshold"])
+        with self.assertRaises(PermissionError):
+            self.review(row,"rpc")
+        checked=self.review(row,"developers")
+        self.assertTrue(checked["verified"])
+        with self.assertRaises(store.Conflict):
+            self.action(checked,"rpc","decide",decision="adopt",reason="Unsupported",lesson="Wrong.",share=True)
+        rejected=self.action(checked,"rpc","decide",decision="reject",reason="Trial fell short.",
+                             lesson="Label confused readers.",share=True)
+        self.assertEqual(studies.lessons(self.db,self.now)[0]["id"],rejected["id"])
+        disputed=self.action(rejected,"engineering","challenge",reason="Recheck the wording.")
+        self.assertFalse(studies.lessons(self.db,self.now))
+        resolved=self.action(disputed,"coordinator","resolve",reason="Independent recheck.")
+        self.assertFalse(resolved["verified"])
         self.assertFalse(self.db.execute("SELECT 1 FROM org_milestones").fetchone())
 
-    def test_voluntary_review_decline_and_replacement(self):
+    def test_stale_review_replaced_and_stopped_study_cannot_be_verified(self):
         row=self.close_window(self.paired(consequential=True))
-        reviewer,second=row["assigned_reviewers"]
-        self.assertEqual(experiments.due(self.db,self.now),{reviewer})
-        self.assertIn("declined",self.send(reviewer,dict(action="decline")))
-        self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
-        card=self.offer("coordinator")[0]["experiments"]["task"]
-        self.assertNotIn(reviewer,card["candidates"])
-        self.assertNotIn("rpc",card["candidates"])
-        self.assertNotIn("reviewers",card)
-        row=self.action("coordinator","resolve",reason="The first reviewer declined.")
-        a,b=row["assigned_reviewers"]
-        self.assertNotEqual(a,reviewer)
-        first=self.offer(a)[0]
-        self.assertIn("recorded",self.send(a,GOOD,ctx=first))
-        self.assertFalse(experiments.current(self.db,self.now,first))
-        self.assertEqual(experiments.due(self.db,self.now),{b})
-        self.assertIn("recorded",self.send(b,GOOD))
-        self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
-        self.assertIn("recorded",self.send("coordinator",ADOPT))
-        self.assertEqual(len(studies.lessons(self.db,self.now)),1)
+        first,second=row["assigned_reviewers"]
+        self.db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?",(self.now,first))
+        fresh=self.action(row,"coordinator","resolve",reviewers=["marketing",second],reason="New current reviewer.")
+        with self.assertRaises(store.Conflict):
+            self.review(row,second)
+        stopped=self.action(fresh,"owner","stop_study",reason="Source unavailable.")
+        with self.assertRaises(store.Conflict):
+            self.review(stopped,second)
+        self.assertFalse(stopped["verified"])
 
-    def test_stale_reviewer_and_withdrawn_offer(self):
-        row=self.close_window(self.paired())
-        reviewer,=row["assigned_reviewers"]
-        ctx=self.offer(reviewer)[0]
-        self.db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?",(self.now,reviewer))
-        self.assertFalse(experiments.current(self.db,self.now,ctx))
-        self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
-        row=self.action("coordinator","resolve",reason="Select a current reviewer.")
-        new,=row["assigned_reviewers"]
-        card=self.offer(new)[0]
-        studies.act(self.db,self.now,"owner",dict(action="stop_study",id=row["id"],
-                    revision=row["revision"],reason="Observation source unavailable."))
-        self.assertIn("held",self.send(new,GOOD,ctx=card))
-        self.assertFalse(studies.get(self.db,self.now,row["id"])["verified"])
-        self.assertFalse(experiments.due(self.db,self.now))
-
-    def test_submitted_data_cannot_grant_powers_observe_for_owner_or_bypass_simulation(self):
-        ctx=self.offer("rpc")[0]
-        for change in (dict(actor="owner"),dict(lead_id="engineering"),dict(source="simulation"),
-                       dict(action="observe"),dict(action="review"),dict(source="community")):
-            self.assertIn("held",self.send("rpc",dict(DESIGN,**change),ctx=ctx))
-        self.assertIn("recorded",self.send("rpc",DESIGN,ctx=ctx))
-        row=self.action("rpc","start")
-        self.assertIn("held",self.send("rpc",dict(action="observe",id=row["id"],revision=row["revision"],
-            numerator=100,denominator=100,source_ref="self"),valid=False))
-        self.now=row["end"]
-        self.assertEqual(experiments.tick(self.db,self.now),1)
-        self.assertEqual(studies.view(self.db,self.now)[0]["status"],"inconclusive")
-        self.assertFalse(experiments.due(self.db,self.now))
-        self.assertEqual(self.offer("rpc")[0]["experiments"]["last_attempt"]["status"],"inconclusive")
+    def test_explicit_share_uses_actual_authority_and_existing_review(self):
+        row=self.review(self.close_window(self.paired()),"developers")
+        private=self.action(row,"rpc","decide",decision="adopt",reason="Threshold met.",lesson="Use exact label.",share=False)
         self.assertFalse(studies.lessons(self.db,self.now))
-
-    def test_unknown_cost_blocks_budgeted_adoption_even_after_valid_review(self):
-        row=self.close_window(self.paired(budget_micros=100_000))
-        reviewer,=row["assigned_reviewers"]
-        self.assertIn("recorded",self.send(reviewer,GOOD))
-        ctx=self.offer("rpc")[0]
-        self.assertIsNone(ctx["experiments"]["task"]["spend_micros"])
-        self.assertIn("held",self.send("rpc",ADOPT,ctx=ctx))
-        self.assertIn("recorded",self.send("rpc",dict(ADOPT,decision="revise",
-            reason="Recheck with cost receipts.",lesson="Costs need a recorded source."),ctx=ctx))
-
-    def test_explicit_number_never_stops_an_unrelated_study(self):
-        active=self.start()
-        self.send("engineering",dict(DESIGN,subject="Separate exercise"))
-        owner=self.offer("coordinator",messages=[dict(body="Stop study #1. The endpoint is offline.")])[0]
-        other=self.offer("marketing",messages=[dict(body="Review study #1.")])[0]
-        self.assertNotIn("can_propose",owner["experiments"])
-        self.assertTrue(owner["experiments"]["can_stop"])
-        self.assertFalse(other["experiments"]["can_stop"])
-        stop=dict(action="stop_study",reason="The endpoint is offline.")
-        self.assertIn("held",self.send("marketing",stop,ctx=other))
-        unavailable=self.offer("coordinator",messages=[dict(body="Did you stop experiment #999?")])[0]
-        self.assertEqual(unavailable["experiments"]["unavailable"],999)
-        self.assertIn("held",self.send("coordinator",stop,ctx=unavailable))
-        self.assertIn("recorded",self.send("coordinator",stop,ctx=owner))
-        self.assertFalse(experiments.current(self.db,self.now,other))
-        self.assertEqual(studies.get(self.db,self.now,active["id"])["status"],"stopped")
-        self.assertEqual(studies.get(self.db,self.now,2)["status"],"proposed")
-
-    def test_mixed_numbers_require_a_scoped_id_and_keep_the_pending_assignment(self):
-        studies.act(self.db,self.now,"rpc",dict(DESIGN,subject="CLI",consequential=True))
-        self.start("protocol",subject="SDK")
-        stop=dict(action="stop_study",reason="Wrong SDK fixture.")
-        messages=[dict(body="Check study #1. Stop study #2.")]
-        ctx,schema,_=self.offer("coordinator",messages=messages)
-        self.assertNotIn("task",ctx["experiments"])
-        self.assertTrue(model._matches({"study":"none"},schema))
-        for invalid in (stop,dict(stop,id=3),dict(stop,id=True),dict(action="start",reviewers=["marketing"])):
-            self.assertFalse(model._matches({"study":invalid},schema))
-            self.assertIn("held",self.send("coordinator",invalid,ctx=ctx))
-        self.assertIn("Study #2",self.send("coordinator",dict(stop,id=2),ctx=ctx))
-        self.assertEqual(studies.get(self.db,self.now,2)["status"],"stopped")
-        self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
-        self.assertEqual(self.offer("coordinator")[0]["experiments"]["task"]["id"],1)
-
-    def test_mixed_actions_follow_each_members_permissions_and_current_revision(self):
-        first=self.start("rpc",subject="CLI")
-        self.start("protocol",subject="SDK")
-        ctx,schema,_=self.offer("rpc",messages=[dict(body="¿Cómo va el estudio #2?")],
-                               voice_request=dict(source="Studio call",request="Detén el experimento 1. ¿Y el estudio 999?"))
-        stop=dict(action="stop_study",reason="No more test devices.")
-        self.assertTrue(model._matches({"study":dict(stop,id=1)},schema))
-        for choice in (stop,dict(stop,id=2),dict(stop,id=999)):
-            self.assertIn("held",self.send("rpc",choice,ctx=ctx))
-        studies.act(self.db,self.now,"owner",dict(action="observe",id=1,revision=first["revision"],
-                    numerator=1,denominator=6,source_ref="Updated count"))
-        self.assertFalse(experiments.current(self.db,self.now,ctx))
-        self.assertIn("held",self.send("rpc",dict(stop,id=1),ctx=ctx))
-        self.assertEqual([r["status"] for r in studies.view(self.db,self.now)],["running","running"])
-
-    def test_mixed_stop_share_and_challenge_use_separate_id_lists_on_the_wire(self):
-        from studio import cloud_provider
-        row=self.close_window(self.paired())
-        self.send(row["assigned_reviewers"][0],GOOD)
-        self.send("rpc",dict(ADOPT,share=False))
-        other=self.start("protocol",subject="SDK")
-        messages=[dict(body=f"Compare study #{row['id']} and experiment #{other['id']}.")]
-        ctx,schema,_=self.offer("coordinator",messages=messages)
-        share=dict(action="share",id=row["id"])
-        self.assertFalse(model._matches({"study":dict(share,id=other["id"])},schema))
-        self.assertFalse(model._matches({"study":dict(action="stop_study",id=row["id"],reason="Old.")},schema))
-        self.assertIn("recorded",self.send("coordinator",share,ctx=ctx))
-        self.assertEqual(studies.lessons(self.db,self.now)[0]["id"],row["id"])
-        ctx=self.offer("coordinator",messages=messages)[0]
-        challenge=dict(action="challenge",id=other["id"],reason="Check the baseline.")
-        self.assertIn("recorded",self.send("coordinator",challenge,ctx=ctx))
-        self.assertTrue(studies.get(self.db,self.now,other["id"])["contested"])
-
-    def test_repeated_number_keeps_single_choice_and_oversized_request_never_truncates(self):
-        self.start()
-        stop=dict(action="stop_study",reason="No device.")
-        many=" ".join(f"Study #{n}." for n in range(1,experiments._MAX_REQUESTS+2))
-        ctx,schema,_=self.offer("coordinator",messages=[dict(body=many)])
-        self.assertNotIn("study",schema["properties"])
-        self.assertIn("held",self.send("coordinator",stop,ctx=ctx))
-        ctx=self.offer("coordinator",messages=[dict(body="Study #1?"),dict(body="Stop experiment 1.")])[0]
-        self.assertEqual(ctx["experiments"]["requested"]["id"],1)
-        self.assertIn("recorded",self.send("coordinator",stop,ctx=ctx))
-
-    def test_partial_references_do_not_default_to_the_first_study(self):
-        self.start("rpc",subject="CLI")
-        self.start("protocol",subject="SDK")
-        stop=dict(action="stop_study",reason="Wrong SDK fixture.")
-        for lines in (["Keep study #1 running. Stop #2."],["Keep study #1 running.","Stop #2."],
-                      ["Keep study 1 running. Stop 2 instead, the SDK used the wrong fixture."],
-                      ["Mantén el estudio 1.","Detén el 2, por favor."],
-                      ["Keep study #1 running. Stop the second study."],["Compare studies #1 and #2."]):
-            with self.subTest(lines=lines):
-                ctx,schema,guide=self.offer("coordinator",messages=[dict(body=s) for s in lines])
-                self.assertNotIn("study",schema["properties"])
-                self.assertIn("Ask",guide)
-                self.assertIn("held",self.send("coordinator",stop,ctx=ctx))
-        self.assertEqual([r["status"] for r in studies.view(self.db,self.now)],["running","running"])
-        text="Keep project #1, work #1 and task #1. Stop study #2 due to issue #36 in PR #8."
-        ctx=self.offer("coordinator",messages=[dict(body=text)])[0]
-        self.assertIn("Study #2",self.send("coordinator",stop,ctx=ctx))
-        self.assertEqual(studies.get(self.db,self.now,1)["status"],"running")
-
-    def test_full_labels_resolve_before_a_scheduled_turn_and_allow_measurements(self):
-        self.start("rpc",subject="CLI")
-        self.start("protocol",subject="SDK")
-        studies.act(self.db,self.now,"engineering",dict(DESIGN,subject="Release",consequential=True))
-        for label in ("study No. 2","study number 2","experiment ID: 2","estudio número 2","experimento n.º 2"):
-            with self.subTest(label=label):
-                text=f"Check {label}. 2/6 in 14 days, 12.5% below target. $7.25 for 3 of 5 runs. See issue #601 and release 3.1.9."
-                ctx=self.offer("coordinator",messages=[dict(body=text)])[0]
-                self.assertEqual(ctx["experiments"]["requested"]["id"],2)
-                self.assertIsNone(self.send("coordinator","none",ctx=ctx))
-                self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
-        ctx=self.offer("coordinator",messages=[dict(body="Detén el estudio número 2, por favor.")])[0]
-        stop=dict(action="stop_study",reason="Study No. 2 used the wrong fixture in build #8.")
-        self.assertIn("Study #2",self.send("coordinator",stop,ctx=ctx))
-        self.assertEqual(self.action("coordinator","start")["id"],3)
-
-    def test_a_second_message_does_not_supply_a_unit_for_the_first_study_number(self):
-        self.start("rpc",subject="CLI")
-        ctx=self.offer("coordinator",messages=[dict(body="Check study 1"),dict(body="Hours are in UTC.")])[0]
-        self.assertEqual(ctx["experiments"]["requested"]["id"],1)
-
-    def test_a_second_message_cannot_supply_the_study_number(self):
-        studies.act(self.db,self.now,"engineering",dict(DESIGN,consequential=True))
-        for first in ("Check the study", "Revisa el estudio", "Check study #", "Mira el experimento n.º"):
-            with self.subTest(first=first):
-                ctx,schema,_=self.offer("coordinator",messages=[dict(body=first),dict(body="1 is the sample size.")])
-                self.assertNotIn("task",ctx.get("experiments",{}))
-                self.assertNotIn("stop_study",str(schema))
-                self.assertIsNone(self.send("coordinator","none",ctx=ctx))
-                self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
-
-    def test_unnumbered_conversation_does_not_inherit_the_next_assignment(self):
-        studies.act(self.db,self.now,"engineering",dict(DESIGN,consequential=True))
-        for text in ("Stop the second study.","Stop study No. unknown.","How did the experiment go?","Stop study #2.5."):
-            with self.subTest(text=text):
-                ctx,schema,_=self.offer("coordinator",messages=[dict(body=text)])
-                self.assertNotIn("task",ctx.get("experiments",{}))
-                self.assertNotIn("stop_study",str(schema))
-                self.assertIsNone(self.send("coordinator","none",ctx=ctx))
-                self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
-        design=self.offer("coordinator",messages=[dict(body="Can you propose a study?")])[0]
-        self.assertTrue(design["experiments"]["can_propose"])
-        self.assertEqual(self.action("coordinator","start")["id"],1)
-
-    def test_study_measurement_is_not_a_scheduled_assignment(self):
-        studies.act(self.db,self.now,"engineering",dict(DESIGN,consequential=True))
-        for unit in ("1 day","1 %","1 percent","1\u00a0%","1 / 5","1 of 6","1 día","1 por ciento",
-                     "1 segundo","1 minuto","1 hora","1 hr","1 seg","1 mes","1 año",
-                     "1 month","1 year","1 USD","1 SYS","1 euro","1 dólar","1 €"):
-            with self.subTest(unit=unit):
-                ctx,schema,_=self.offer("coordinator",messages=[dict(body=f"Study {unit} of the results.")])
-                self.assertNotIn("task",ctx.get("experiments",{}))
-                self.assertNotIn("stop_study",str(schema))
-                self.assertTrue(ctx["experiments"]["can_propose"])
-                self.assertIsNone(self.send("coordinator","none",ctx=ctx))
-                self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
-        ctx=self.offer("coordinator",messages=[dict(body="Stop study #1 after release #7.")])[0]
-        self.assertEqual(ctx["experiments"]["task"]["id"],1)
-        for sentence in ("Revisa el experimento 1 hora después del lanzamiento.",
-                         "Check study 1 hour after launch."):
-            ctx=self.offer("coordinator",voice_request=dict(source="Studio call",request=sentence))[0]
-            self.assertNotIn("task",ctx.get("experiments",{}))
-        # A marked ID is unambiguous even when a time unit follows it.
-        ctx=self.offer("coordinator",messages=[dict(body="Revisa el estudio #1 horas después.")])[0]
-        self.assertEqual(ctx["experiments"]["task"]["id"],1)
-
-    def test_time_and_cost_questions_leave_the_numbered_proposal_due(self):
-        self.start("rpc",subject="CLI")
-        self.start("protocol",subject="SDK")
-        studies.act(self.db,self.now,"engineering",dict(DESIGN,subject="Release",consequential=True))
-        questions=[f"¿Puedes revisar el experimento 3 {unit} después del lanzamiento?"
-                   for unit in ("segundos","minutos","horas","semanas","meses","años")]
-        questions.extend(("Can we review the study 3 hours after launch?", "Check the study 3 seconds later.",
-                          "Did we allocate the study 3 SYS per participant?", "Did we charge the study 3 cents?",
-                          "¿Asignamos al estudio 3 euros por informe?", "¿Costó el estudio 3 dólares?",
-                          "Can we review the experiment 3 business days after launch?",
-                          "Did we charge the study 3 US dollars or 3 pounds per report?",
-                          "¿Costó el experimento 3 libras esterlinas por informe?",
-                          "Can we measure the experiment 3 release cycles later?",
-                          "¿Podemos repetir el experimento 3 ciclos más tarde?",
-                          "Did we charge the study 3 or 4 USD for compute?",
-                          "How much did we allocate to the study: 3 SYS or 4 SYS?",
-                          "¿Puedes revisar el experimento 3 o 4 horas después del lanzamiento?",
-                          "Did the experiment 3, 4 and 5 days later show a difference?"))
-        for question in questions:
-            with self.subTest(question=question):
-                ctx,schema,_=self.offer("coordinator",messages=[dict(body=question)])
-                self.assertNotIn("task",ctx.get("experiments",{}))
-                self.assertNotIn("stop_study",str(schema))
-                self.assertIsNone(self.send("coordinator","none",ctx=ctx))
-                self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
-        self.assertEqual(self.action("coordinator","start")["id"],3)
-
-    def test_bare_status_lookup_cannot_consume_a_matching_scheduled_offer(self):
-        studies.act(self.db,self.now,"engineering",dict(DESIGN,consequential=True))
-        ctx=self.offer("coordinator",messages=[dict(body="How is study 1?")])[0]
-        self.assertEqual(ctx["experiments"]["requested"]["id"],1)
-        self.assertNotIn("task",ctx["experiments"])
-        self.assertIsNone(self.send("coordinator","none",ctx=ctx))
-        self.assertEqual(experiments.due(self.db,self.now),{"coordinator"})
-        self.assertEqual(self.action("coordinator","start")["id"],1)
-
-    def test_conflicting_reason_holds_scheduled_single_and_mixed_stops(self):
-        self.start("rpc",subject="CLI")
-        self.start("protocol",subject="SDK")
-        studies.act(self.db,self.now,"engineering",dict(DESIGN,subject="Release",consequential=True))
-        for text,fields,reason in (
-                ("Study #1?",{},"Study #2 only."),
-                ("Study #1?",{},"Stop #2 only."),
-                ("Study 1 and study 2.",dict(id=1),"El estudio número 2 usó otros datos."),
-                ("",{},"Stop experiment No. 2.")):
-            with self.subTest(text=text):
-                ctx=self.offer("coordinator",messages=[dict(body=text)] if text else [])[0]
-                stop=dict(action="stop_study",reason=reason,**fields)
-                self.assertIn("different study",self.send("coordinator",stop,ctx=ctx))
-        self.assertEqual([studies.get(self.db,self.now,i)["status"] for i in (1,2,3)],
-                         ["running","running","proposed"])
-        owner=studies.get(self.db,self.now,2)
-        direct=studies.act(self.db,self.now,"owner",dict(action="stop_study",id=2,revision=owner["revision"],
-                           reason="Duplicate of study #1."))
-        self.assertEqual(direct["status"],"stopped")
-
-    def test_delayed_share_uses_real_authority_and_existing_review(self):
-        row=self.close_window(self.paired())
-        self.send(row["assigned_reviewers"][0],GOOD)
-        self.send("rpc",dict(ADOPT,share=False))
-        self.assertFalse(studies.lessons(self.db,self.now))
-        for actor,can_share in (("marketing",False),("rpc",True)):
-            ctx=self.offer(actor,messages=[dict(body=f"Publish internally the result of study #{row['id']}")])[0]
-            self.assertEqual(ctx["experiments"].get("can_share",False),can_share)
-            if not can_share:
-                self.assertNotIn(ADOPT["lesson"],str(ctx))
-            outcome=self.send(actor,dict(action="share"),ctx=ctx)
-            self.assertIn("recorded" if can_share else "held",outcome)
-        self.assertEqual(studies.lessons(self.db,self.now)[0]["lesson"],ADOPT["lesson"])
-
-    def test_backlog_rotates_and_both_limits_hold_until_rolling_expiry(self):
-        for i in range(3):
-            studies.act(self.db,self.now,"rpc",dict(DESIGN,subject="Manual study "+str(i)))
-        for ident in (1,2):
-            self.assertEqual(experiments.due(self.db,self.now),{"rpc"})
-            ctx=self.offer("rpc")[0]
-            self.assertEqual(ctx["experiments"]["task"]["id"],ident)
-            self.assertIsNone(self.send("rpc","none",ctx=ctx))
-        self.assertFalse(experiments.due(self.db,self.now))
-        self.assertEqual(self.offer("rpc")[0]["experiments"]["task"]["id"],3)
-        actors=[r[0] for r in self.db.execute("SELECT id FROM org_members WHERE id!='rpc' LIMIT 11")]
-        for actor in actors:
-            studies.act(self.db,self.now,actor,dict(DESIGN,subject=actor))
-        for actor in actors[:-1]:
-            self.assertIn(actor,experiments.due(self.db,self.now))
-            self.send(actor,"none")
-        self.now+=store.DAY-1
-        self.assertFalse(experiments.due(self.db,self.now))
-        self.now+=1
-        self.assertEqual(experiments.due(self.db,self.now),{"rpc",actors[-1]})
-        self.assertEqual(self.offer("rpc")[0]["experiments"]["task"]["id"],3)
-        self.send("rpc","none")
-        self.assertEqual(self.offer("rpc")[0]["experiments"]["task"]["id"],1)
-        self.send("rpc","none")
-        self.assertEqual(self.offer("rpc")[0]["experiments"]["task"]["id"],2)
-
-    def test_a_rejection_blocks_adoption_until_new_independent_counts(self):
-        row=self.close_window(self.paired())
-        invited,=row["assigned_reviewers"]
-        self.assertIn("recorded",self.send(invited,dict(GOOD,finding="reject",change_bp=0,
-            reason="The control reference is ambiguous.")))
-        ctx=self.offer("coordinator")[0]
-        self.assertIn("ambiguous",str(ctx["experiments"]["task"]["dissent"]))
-        self.assertIn("held",self.send("coordinator",ADOPT,ctx=ctx))
-        self.now+=store.DAY  # Deferred actions are available on a later routine turn only.
-        row=self.action("coordinator","resolve",reason="Reviewed the owner reference. Recheck the denominator.")
-        self.assertFalse(row["verified"])
-        self.assertIn("recorded",self.send(row["assigned_reviewers"][0],GOOD))
-        self.assertIn("recorded",self.send("rpc",ADOPT))
-        final=studies.get(self.db,self.now,row["id"])
-        self.assertEqual([r["decision"] for r in final["reviewers"]],["reject","resolve","verify"])
-        self.assertNotEqual(final["reviewers"][0]["evidence_ref"],final["reviewers"][-1]["evidence_ref"])
-        self.assertFalse(final["reviewers"][0]["current"])
+        with self.assertRaises(PermissionError):
+            self.action(private,"marketing","share")
+        shared=self.action(private,"rpc","share")
+        self.assertEqual(studies.lessons(self.db,self.now)[0]["lesson"],shared["lesson"])

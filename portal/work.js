@@ -13,34 +13,43 @@ const labels={
   unknown:"Checking provider receipt",limit:"Session budget reached",rejected:"Provider declined"
 };
 
-export function decisionWait(info,now,memberName,same){
+const waitHistoryProjection=new WeakMap();
+export function decisionWait(info,now,memberName){
   const panel=$("owner-wait");
   if(!info||!(info.open||info.history.length)){
+    waitHistoryProjection.delete(panel);
     panel.hidden=true;panel.open=false;panel.replaceChildren();return;
   }
   panel.hidden=false;
-  if(!same||!panel.firstChild){
-    const stats=[info.answered_30d+" answered"];
-    if(info.mean_seconds_30d!=null)stats.push(waitTime(info.mean_seconds_30d)+" average wait");
-    if(info.superseded_30d)stats.push(info.superseded_30d+" superseded");
-    panel.replaceChildren(node("summary"),node("small","","Past 30 days · "+stats.join(" · ")),
+  const stats=[info.answered_30d+" answered"];
+  if(info.mean_seconds_30d!=null)stats.push(waitTime(info.mean_seconds_30d)+" average wait");
+  if(info.superseded_30d)stats.push(info.superseded_30d+" superseded");
+  const history=info.history.map(row=>{
+    const label="Decision #"+row.id;
+    if(row.status!=="answered")return [label+" · "+(row.status==="superseded"?"Superseded":"Unavailable")];
+    const via=row.route==="direct"?"direct":"via the coordinator";
+    return [label+" · "+memberName(row.lead_id)+" · "+via+" · "+row.title,
+      "Answered in "+waitTime(row.wait_seconds)+" · "+new Date(row.answered_at*1000).toLocaleString()];
+  });
+  // Other Work reads need not replace unchanged historical report content.
+  const projection=JSON.stringify([stats,info.unavailable||0,history]);
+  let summary=panel.firstChild;
+  if(!summary||waitHistoryProjection.get(panel)!==projection){
+    if(!summary){summary=node("summary");panel.append(summary);}
+    for(const child of [...panel.childNodes])if(child!==summary)child.remove();
+    panel.append(node("small","","Past 30 days · "+stats.join(" · ")),
       node("small","","Time starts when a member asks you directly or the coordinator refers the question to you."));
     if(info.unavailable)panel.append(node("small","",info.unavailable+" unavailable · Excluded from answer times"));
-    for(const row of info.history){
-      const label="Decision #"+row.id;
-      if(row.status!=="answered"){
-        panel.append(node("small","",label+" · "+(row.status==="superseded"?"Superseded":"Unavailable")));
-        continue;
-      }
-      const via=row.route==="direct"?"direct":"via the coordinator";
-      const line=node("small","",label+" · "+memberName(row.lead_id)+" · "+via+" · "+row.title);
-      line.append(node("br"),document.createTextNode("Answered in "+waitTime(row.wait_seconds)+" · "+
-        new Date(row.answered_at*1000).toLocaleString()));
+    for(const [headline,detail] of history){
+      const line=node("small","",headline);
+      if(detail)line.append(node("br"),document.createTextNode(detail));
       panel.append(line);
     }
+    waitHistoryProjection.set(panel,projection);
   }
-  panel.firstChild.textContent="Owner decisions · "+(info.open?
+  const heading="Owner decisions · "+(info.open?
     info.open+" waiting · oldest "+waitTime(now-info.oldest_at):"None waiting");
+  if(summary.textContent!==heading)summary.textContent=heading;
   for(const label of $("initiatives").querySelectorAll("[data-wait]"))
     label.textContent="Waiting "+waitTime(now-Number(label.dataset.wait));
 }

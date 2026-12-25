@@ -2,9 +2,16 @@
 from unittest import TestCase
 
 from studio import org_briefs, org_experiments as experiments, org_learning as studies
-from studio import org_store as store, org_work
-from tests import test_org_experiments as agents, test_org_learning as fixtures, test_storyboard
+from studio import org_store as store, org_work, org_study_evidence as pins
+from tests import test_org_learning as fixtures, test_storyboard
 from tests import seeded_roster
+
+def repeat_design(origin,subject,**changes):
+    """A fresh exact community repeat uses current explicit design fields."""
+    fields=("method","minimum","threshold","stop_rule","stop_loss","tools","cases",
+            "title","hypothesis","source","artifact","consequential","metric","direction")
+    return dict({k:origin[k] for k in fields},action="propose",prior_id=origin["id"],
+                subject=subject,budget_micros=None,**changes)
 
 
 class Controls(TestCase):
@@ -13,7 +20,7 @@ class Controls(TestCase):
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.db=f.db
-        experiments.install(self.db)
+        studies.install(self.db)
         self.db.execute("UPDATE org_control SET enabled=1,budget=96")
 
     def test_disputed_pilot_invalidates_every_later_comparison_before_tick(self):
@@ -49,15 +56,14 @@ class Controls(TestCase):
         pilot=f.read(trial)
         self.assertEqual((pilot["status"],pilot["baseline_source"]),("inconclusive","proposal"))
         self.assertFalse(pilot["verified"] or pilot["receipt"] or pilot["meets_threshold"])
-        self.assertFalse(experiments.due(self.db,f.now))
         with self.assertRaises(store.Conflict):
             f.verify(pilot)
-        packet=agents.packet(self.db,f.now,"rpc")[0]
-        control,=packet["experiments"]["owner_controls"]
-        self.assertNotIn(fixtures.SAMPLE["source_ref"],str(packet))
+        controls=pins.controls(self.db,f.now,"rpc")
+        control,=controls
+        self.assertNotIn(fixtures.SAMPLE["source_ref"],str(controls))
         self.assertEqual(control["baseline"],dict(numerator=6,denominator=10))
         self.assertEqual(control["baseline_ref"],f"study:{trial['id']}")
-        self.assertNotIn("owner_controls",agents.packet(self.db,f.now,"marketing")[0]["experiments"])
+        self.assertEqual(pins.controls(self.db,f.now,"marketing"),[])
         for changes in (dict(subject="Another audience"),dict(metric="another_metric"),dict(direction="down"),
                         dict(baseline=dict(numerator=5,denominator=10)),
                         dict(baseline=dict(numerator=6,denominator=10,cost_micros=1)),
@@ -69,9 +75,8 @@ class Controls(TestCase):
         self.assertEqual(paired["baseline_cost_micros"],fixtures.SAMPLE["cost_micros"])
         self.assertEqual(paired["baseline"]["ended_at"],pilot["end"])
         f.call(pilot,"stop_study","owner",reason="The source report was corrected.")
-        self.assertFalse(experiments.current(self.db,f.now,packet))
+        self.assertEqual(pins.controls(self.db,f.now,"rpc"),[])
         self.assertEqual(f.read(paired)["status"],"withdrawn")
-        self.assertFalse(experiments.due(self.db,f.now))
         self.assertEqual(studies.tick(self.db,f.now),1)
         self.assertEqual(studies.tick(self.db,f.now),0)
 
@@ -86,9 +91,8 @@ class Controls(TestCase):
         self.assertFalse(row["verified"] or row["artifact_verified"])
         with self.assertRaises(store.Conflict):
             f.call(row,"decide",**fixtures.LEARN)
-        ctx=agents.packet(self.db,f.now,"coordinator")[0]
-        self.assertIn("held",experiments.apply(self.db,store.member(self.db,"coordinator"),f.now,ctx,
-                                                  dict(study=agents.ADOPT)))
+        with self.assertRaises(store.Conflict):
+            f.call(row,"decide","coordinator",**fixtures.LEARN)
         self.assertFalse(studies.lessons(self.db,f.now))
 
     def test_owner_cannot_change_the_predeclared_threshold_on_an_exact_repeat(self):
@@ -113,10 +117,11 @@ class Controls(TestCase):
                 f.propose(author,artifact=artifact)
         retained=f.call(f.verify(f.due(artifact=ref)),"decide",**fixtures.LEARN)
         self.assertTrue(retained["artifact_verified"] and retained["shared"])
-        packet=agents.packet(self.db,f.now,"community")[0]
-        self.assertNotIn("Internal fixture",str(packet))
+        current=studies.lessons(self.db,f.now,actor="community")
+        self.assertIn(retained["id"],[r["id"] for r in current])
+        self.assertNotIn("Internal fixture",str(current))
         calculate(ident)
-        self.assertFalse(experiments.current(self.db,f.now,packet))
+        self.assertFalse(studies.lessons(self.db,f.now,actor="community"))
         self.assertEqual(f.read(retained)["status"],"withdrawn")
         self.assertFalse(studies.lessons(self.db,f.now))
         self.assertEqual(studies.tick(self.db,f.now),1)
@@ -155,7 +160,7 @@ class Succession(TestCase):
         trial.setUp()
         self.f=f=trial.f
         with store.database(f.path,write=True) as db:
-            experiments.install(db)
+            studies.install(db)
             db.execute("UPDATE org_control SET enabled=1,budget=96")
         control,self.treatment=f.viewers[:6],f.viewers[6:]
         self.control=f.invite(control[0])
@@ -185,28 +190,26 @@ class Succession(TestCase):
         f=self.f
         project=f.invite(user,baseline=baseline or self.control)
         with store.database(f.path,write=True) as db:
-            who=store.member(db,self.successor)
-            ctx=agents.packet(db,f.now,self.successor)[0]
-            option=next(it for it in ctx["experiments"]["methods"] if it["metric"]=="onboarding_completion")
-            self.assertEqual(option["id"],earlier["id"])
-            self.assertNotIn("Private name",str(ctx))
-            reuse=dict(action="reuse",prior_id=option["id"],subject=project,budget_micros=None)
-            self.assertIn("held",experiments.apply(db,who,f.now,ctx,dict(study=dict(reuse,threshold=1))))
-            self.assertIn("proposed",experiments.apply(db,who,f.now,ctx,dict(study=reuse)))
-            self.assertIn("held",experiments.apply(db,who,f.now,ctx,dict(study=reuse)))
-            item=studies.view(db,f.now)[0]
+            current=studies.get(db,f.now,earlier["id"],self.successor)
+            self.assertEqual(current["receipt"],earlier["receipt"])
+            self.assertFalse(experiments._retired(db,f.now,current))
+            self.assertNotIn("Private name",str(studies.lessons(db,f.now,actor=self.successor,limit=20)))
+            design=repeat_design(current,project)
+            with self.assertRaises(store.Conflict):
+                studies.act(db,f.now,self.successor,dict(design,threshold=1))
+            item=studies.act(db,f.now,self.successor,design)
             self.assertEqual((item["method_use"],item["reused_from"]),("planned",earlier["id"]))
             self.assertEqual(item["method_digest"],earlier["method_digest"])
             self.assertEqual(item["method_version"],earlier["method_version"])
             self.assertEqual((item["lead_id"],item["collaborators"]), (self.successor,[]))
             self.assertFalse(item["verified"] or item["reviewers"] or item["assigned_reviewers"])
-            admin=store.member(db,"coordinator")
-            ctx=agents.packet(db,f.now,"coordinator")[0]
-            task=ctx["experiments"]["task"]
-            self.assertEqual(task["id"],item["id"])
-            self.assertEqual(task["required_reviews"],2)
-            start=dict(action="start",reviewers=task["candidates"][:2])
-            self.assertIn("recorded",experiments.apply(db,admin,f.now,ctx,dict(study=start)))
+            self.assertEqual(item["required_reviews"],2)
+            # A wrong role may not start; the coordinator selects independent reviewers.
+            with self.assertRaises(PermissionError):
+                studies.act(db,f.now,"rpc",dict(action="start",id=item["id"],revision=item["revision"],
+                                               reviewers=["protocol-research","engineering-tools"]))
+            studies.act(db,f.now,"coordinator",dict(action="start",id=item["id"],revision=item["revision"],
+                                                    reviewers=["protocol-research","engineering-tools"]))
             row=studies.get(db,f.now,item["id"])
             self.assertEqual(row["method_use"],"registered")
             self.assertEqual(studies.history(db,f.now,row["id"])[-1]["evidence_ref"],"method:"+row["method_digest"])
@@ -250,15 +253,15 @@ class Succession(TestCase):
         f=self.f
         project=f.invite(f.b,baseline=self.control)
         with store.database(f.path,write=True) as db:
-            ctx=agents.packet(db,f.now,self.successor)[0]
+            origin=studies.get(db,f.now,self.original["id"],self.successor)
+            design=repeat_design(origin,project)
             studies.act(db,f.now,"rpc",dict(action="challenge",id=self.original["id"],
                 revision=self.original["revision"],reason="Check whether the counting rules changed."))
-            self.assertFalse(experiments.current(db,f.now,ctx))
-            action=dict(action="reuse",prior_id=self.original["id"],subject=project,budget_micros=None)
-            self.assertIn("held",experiments.apply(db,store.member(db,self.successor),f.now,ctx,dict(study=action)))
-            methods=agents.packet(db,f.now,self.successor)[0]["experiments"]["methods"]
-            self.assertNotIn(self.original["id"],[item["id"] for item in methods])
-            self.assertIn(self.other["id"],[item["id"] for item in methods])
+            with self.assertRaises((store.Conflict,ValueError)):
+                studies.act(db,f.now,self.successor,design)
+            lessons=studies.lessons(db,f.now,actor=self.successor,limit=20)
+            self.assertNotIn(self.original["id"],[item["id"] for item in lessons])
+            self.assertIn(self.other["id"],[item["id"] for item in lessons])
 
     def failed_repeat(self,*,baseline=None):
         f=self.f
@@ -285,9 +288,10 @@ class Succession(TestCase):
             self.assertFalse(failed["meets_threshold"])
         f.invite(f.b,baseline=self.control)
         with store.database(f.path) as db:
-            packet=agents.packet(db,f.now,self.successor)[0]["experiments"]
-            self.assertEqual(packet["lessons"][0]["decision"],"reject")
-            self.assertNotIn("onboarding_completion",[m["metric"] for m in packet["methods"]])
+            lessons=studies.lessons(db,f.now,actor=self.successor,limit=20)
+            self.assertEqual(lessons[0]["decision"],"reject")
+            self.assertNotIn(self.original["id"],[m["id"] for m in lessons])
+            self.assertTrue(experiments._retired(db,f.now,studies.get(db,f.now,self.original["id"])))
 
     def test_repeat_against_the_winner_also_retires_it_for_its_original_control(self):
         f=self.f
@@ -304,14 +308,12 @@ class Succession(TestCase):
         with store.database(f.path) as db:
             for subject in (original,changed):
                 with self.subTest(subject=subject):
-                    messages=[dict(body=f"Which study of onboarding_completion applies to {subject}?")]
-                    info=agents.packet(db,f.now,"marketing",messages=messages)[0]["experiments"]
-                    offered=[item["id"] for item in info["methods"]]
-                    lessons=[item["id"] for item in info.get("lessons",())]
-                    self.assertNotIn(self.original["id"],offered)
-                    self.assertNotIn(self.original["id"],lessons)
-                    self.assertIn(self.other["id"],offered)
-                    self.assertEqual(failed["id"] in lessons,subject==changed)
+                    with self.assertRaises(store.Conflict):
+                        studies.act(db,f.now,"marketing",repeat_design(self.original,subject))
+                    lessons=studies.lessons(db,f.now,actor="marketing",limit=20)
+                    self.assertNotIn(self.original["id"],[m["id"] for m in lessons])
+                    self.assertIn(self.other["id"],[m["id"] for m in lessons])
+                    self.assertIn(failed["id"],[m["id"] for m in lessons])
 
     def test_private_negative_retires_offer_until_withdrawn_without_publishing_the_review(self):
         self.check_private_negative(self.control)
@@ -324,13 +326,10 @@ class Succession(TestCase):
         row=self.failed_repeat(baseline=baseline)
         project=f.invite(f.b,baseline=self.control)
         actor="marketing"
-        def ask(db,subject):
-            messages=[dict(body=f"Which study of onboarding_completion applies to {subject}?")]
-            return agents.packet(db,f.now,actor,messages=messages,shared_outcome=dict(priority="Test one quickstart"))[0]
         with store.database(f.path,write=True) as db:
-            earlier=ask(db,project)
-            self.assertIn(self.original["id"],[m["id"] for m in earlier["experiments"]["methods"]])
-            self.assertEqual(earlier["experiments"]["lessons"][0]["id"],self.original["id"])
+            earlier=studies.get(db,f.now,self.original["id"],actor)
+            self.assertIn(self.original["id"],[m["id"] for m in studies.lessons(db,f.now,actor=actor,limit=20)])
+            self.assertFalse(experiments._retired(db,f.now,earlier))
             decision=dict(decision="reject",reason="Private review of setup failures.",
                           lesson="Private follow-up on the label.",share=False)
             failed=self.keep(db,row["id"],decision)
@@ -338,24 +337,18 @@ class Succession(TestCase):
             self.assertFalse(failed["shared"] or failed["meets_threshold"])
         seeded_roster.init(f.path,f.now)
         with store.database(f.path,write=True) as db:
-            self.assertFalse(experiments.current(db,f.now,earlier))
-            reuse=dict(action="reuse",prior_id=self.original["id"],subject=project,budget_micros=None)
-            result=experiments.apply(db,store.member(db,actor),f.now,earlier,dict(study=reuse))
-            self.assertIsInstance(result,store.Held)
-            for subject in (project,self.original["subject"]):
-                packet=ask(db,subject)
-                info=packet["experiments"]
-                offered=[m["id"] for m in info["methods"]]
-                self.assertNotIn(self.original["id"],offered)
-                self.assertIn(self.other["id"],offered)
-                self.assertNotIn(self.original["id"],[m["id"] for m in info.get("lessons",())])
-                self.assertNotIn(f"Study #{self.original['id']} ·",packet["shared_outcome"]["priority"])
-                self.assertNotIn(decision["lesson"],str(packet))
-                self.assertNotIn(decision["reason"],str(packet))
-            self.assertNotIn(row["id"],[m["id"] for m in studies.lessons(db,f.now)])
+            self.assertTrue(experiments._retired(db,f.now,earlier))
+            with self.assertRaises(store.Conflict):
+                studies.act(db,f.now,actor,repeat_design(earlier,project))
+            lessons=studies.lessons(db,f.now,actor=actor,limit=20)
+            self.assertNotIn(self.original["id"],[m["id"] for m in lessons])
+            self.assertIn(self.other["id"],[m["id"] for m in lessons])
+            self.assertNotIn(decision["lesson"],str(lessons))
+            self.assertNotIn(decision["reason"],str(lessons))
+            self.assertNotIn(row["id"],[m["id"] for m in lessons])
             self.assertTrue(studies.get(db,f.now,self.original["id"])["shared"])
             studies.act(db,f.now,"owner",dict(action="stop_study",id=row["id"],
                         revision=failed["revision"],reason="Withdraw the repeat."))
-            restored=ask(db,project)["experiments"]
-            self.assertIn(self.original["id"],[m["id"] for m in restored["methods"]])
-            self.assertEqual(restored["lessons"][0]["id"],self.original["id"])
+            restored=studies.lessons(db,f.now,actor=actor,limit=20)
+            self.assertIn(self.original["id"],[m["id"] for m in restored])
+            self.assertFalse(experiments._retired(db,f.now,studies.get(db,f.now,self.original["id"])))

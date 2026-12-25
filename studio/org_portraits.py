@@ -26,10 +26,14 @@ def _agents(db):
         return {}
     counts = dict.fromkeys(CHOICES, 0)
     result, missing = {}, []
-    query = ("""SELECT m.id,p.portrait FROM org_members m
-                LEFT JOIN org_portraits p ON p.actor=m.id""" if _installed(db)
-             else "SELECT m.id,NULL FROM org_members m")
-    for actor, code in db.execute(query+" WHERE m.active ORDER BY m.rank!='coordinator',m.rowid"):
+    objects = {r[0] for r in db.execute("""SELECT name FROM sqlite_master
+               WHERE name IN ('org_portraits','org_active_role')""")}
+    # The pinned-portrait join can otherwise scan the retired roster. Reuse
+    # the existing active-role index, retaining roster order and legacy reads.
+    source = "org_members m" + (" INDEXED BY org_active_role" if "org_active_role" in objects else "")
+    query = (f"SELECT m.id,p.portrait FROM {source} LEFT JOIN org_portraits p ON p.actor=m.id"
+             if "org_portraits" in objects else f"SELECT m.id,NULL FROM {source}")
+    for actor, code in db.execute(query+" WHERE m.active=1 ORDER BY m.rank!='coordinator',m.rowid"):
         if code in counts:
             result[actor] = code
             counts[code] += 1

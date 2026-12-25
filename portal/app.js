@@ -537,7 +537,7 @@ function clean(){
   for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
   notice();
   returnMemberFocus=null;
-  expandedBranches.clear();reportsByManager.clear();rosterMode="hierarchy";teamRendered=null;sharedRowsRendered.clear();
+  expandedBranches.clear();reportsByManager.clear();rosterMode="hierarchy";teamRendered=directoryRendered=null;sharedRowsRendered.clear();
   viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
   decisions.close();
@@ -744,6 +744,7 @@ function directory(){
   $("team-map").hidden=!hierarchy;
   $("people").hidden=hierarchy;
   if(hierarchy){
+    directoryRendered=null;
     $("people").replaceChildren();
     $("root").replaceChildren(personCard(first,"leader"));
     $("branches").replaceChildren(...directReports(first.id).map(p=>reportBranch(p,new Set([first.id]),true)));
@@ -751,6 +752,12 @@ function directory(){
   }
   $("root").replaceChildren();
   $("branches").replaceChildren();
+  const empty=team.length?"No matching members.":filter?"No members in this department yet.":"No agents have joined yet.";
+  // Only the filtered, passive viewer directory can reuse this projection.
+  // Owner/task controls and the hierarchy keep their current rendering paths.
+  const visibleMark=filtered&&!owner()&&!hasRail()?JSON.stringify([people.map(cardState),empty]):null;
+  if(visibleMark!==null&&visibleMark===directoryRendered&&$("people").childElementCount)return;
+  directoryRendered=null;
   $("people").replaceChildren(...people.map(p=>{
     const person=personCard(p);
     if(!hasRail()||!p.assignment?.key)return person;
@@ -764,8 +771,8 @@ function directory(){
     };
     row.append(person,task);return row;
   }));
-  if(!people.length)$("people").append(node("p","",team.length?"No matching members.":
-    filter?"No members in this department yet.":"No agents have joined yet."));
+  if(!people.length)$("people").append(node("p","",empty));
+  directoryRendered=visibleMark;
 }
 function selectDepartment(group){
   filter=group;
@@ -799,7 +806,7 @@ function sharedRows(id,rows,empty){
 }
 // A refresh can replace the member buttons. The same person can appear in
 // the org chart, directory and shared Work, so restore the original row too.
-let returnMemberFocus=null,teamRendered=null;
+let returnMemberFocus=null,teamRendered=null,directoryRendered=null;
 function memberFocus(){
   const button=document.activeElement,section=button?.closest("#root,#branches,#people,#filters,#timeline,#jobs");
   if(!section)return;
@@ -856,11 +863,45 @@ function restoreMemberFocus(anchor){
     if(r.top<0||r.bottom>innerHeight)target.scrollIntoView({block:"center",behavior:"instant"});
   }
 }
+// Passive viewer directory reads may reposition a visible selection but
+// must not reclaim focus or scroll from a reader who moved elsewhere.
+function viewerDirectoryVisible(control){
+  const r=control.getBoundingClientRect(),strip=control.closest("#filters");
+  const bounds=strip?.getBoundingClientRect();
+  return r.height>0&&r.width>0&&r.top>=0&&r.bottom<=innerHeight&&
+    r.left>=Math.max(0,bounds?.left??0)&&r.right<=Math.min(innerWidth,bounds?.right??innerWidth);
+}
+function viewerDirectoryFocus(){
+  if(view!=="team"||owner()||hasRail()||$("directory").hidden)return;
+  const focused=document.activeElement;
+  const group=focused.closest("#filters")&&focused.dataset.group;
+  const id=focused.closest("#people")&&focused.dataset.member;
+  const clear=focused===$("directory-clear");
+  if(group==null&&!id&&!clear)return;
+  return {focused,group,id,clear,visible:viewerDirectoryVisible(focused)};
+}
+function restoreViewerDirectoryFocus(anchor){
+  if(view!=="team"||owner()||hasRail()||$("directory").hidden||$("detail").open)return;
+  if(document.activeElement!==document.body&&document.activeElement!==anchor.focused)return;
+  const available=el=>el&&!el.disabled&&el.getClientRects().length;
+  const same=anchor.clear?$("directory-clear"):anchor.group!=null
+    ?[...$("filters").children].find(el=>el.dataset.group===anchor.group)
+    :[...$("people").querySelectorAll("[data-member]")].find(el=>el.dataset.member===anchor.id);
+  const fallback=anchor.group!=null?[...$("filters").children].find(el=>el.dataset.group===""):$("find");
+  const target=available(same)?same:available(fallback)?fallback:$("find");
+  if(!available(target))return;
+  if(document.activeElement!==target)target.focus({preventScroll:true});
+  if(anchor.visible&&!viewerDirectoryVisible(target)){
+    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    const b=target.getBoundingClientRect(),delta=b.top<0?Math.floor(b.top):b.bottom>innerHeight?Math.ceil(b.bottom-innerHeight):0;
+    if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+  }
+}
 function render(){
-  const active=memberFocus();
+  const viewerFocus=viewerDirectoryFocus(),active=memberFocus();
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   const onboarding=owner()&&state.founder_pending===true;
-  text("members",roster.size);
+  if($("members").textContent!==String(roster.size))text("members",roster.size);
   const outside=state.members.some(p=>p.independent);
   const pause=$("work-paused"),compact=view==="activity";
   const savedGoal=owner()&&!onboarding&&outside&&(view==="team"||compact)&&typeof state.shared_work?.goal==="string"
@@ -873,16 +914,17 @@ function render(){
     if(compact)$("sync").after(pause);else $("team").before(pause);
     pause.querySelector("a").textContent=compact?"Shared work paused · Settings":"Settings";
   }
-  text("working-label","Working now");
+  if($("working-label").textContent!=="Working now")text("working-label","Working now");
   const activeMembers=state.members.filter(workingNow);
-  text("working",activeMembers.length);
+  if($("working").textContent!==String(activeMembers.length))text("working",activeMembers.length);
   // The roster distinguishes Studio-observed activity from self-reports.
   const reported=activeMembers.filter(p=>!p.working).length;
   const counts=["idle","waiting","paused","unknown"].map(kind=>
     state.members.filter(p=>!p.working&&reportedActivity(p)===kind).length+" "+kind);
   const summary=state.members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+
     " reported working · "+counts.join(" · "):"Studio-observed activity";
-  $("working").title=$("working").ariaLabel=summary;
+  if($("working").title!==summary)$("working").title=summary;
+  if($("working").ariaLabel!==summary)$("working").ariaLabel=summary;
   $("team-threads").hidden=!historyAllowed()||hasRail();
   $("rail-history").hidden=!historyAllowed();
   $("new-group").hidden=hasRail();
@@ -931,7 +973,10 @@ function render(){
     }
     if(active?.row&&active.section.id==="timeline"&&timeline)restoreMemberFocus(active);
   }
-  if(teamChanged)restoreMemberFocus(active);
+  if(teamChanged){
+    if(viewerFocus)restoreViewerDirectoryFocus(viewerFocus);
+    else restoreMemberFocus(active);
+  }
 }
 function waitForSettings(){
   delete $("settings").dataset.ready;
@@ -2416,6 +2461,9 @@ $("logout").onclick=async()=>{
   catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}
 };
 document.addEventListener("visibilitychange",()=>{
+  // While the opening read is pending or failed, leave its status and explicit
+  // retry in place. Visibility refresh belongs to the initialized workspace.
+  if(!session||!currentUser)return;
   if(!document.hidden&&session&&!currentSession(session))return;
   meetRead=null;chat.showDelivery();
   inbox.visibility();
@@ -2452,5 +2500,11 @@ window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
     if(channelsOnly()||location.hash==="#channels"&&session.channels)notice();
     navigate(session);
   }
-  catch{if(!retired) {notice("Studio is unavailable. Refresh to reconnect.");}}
+  catch{
+    if(retired)return;
+    notice("Studio is unavailable. Check your connection.");
+    const retry=node("button","quiet","Retry now");retry.type="button";
+    retry.onclick=()=>location.reload();
+    $("workspace-notice").append(" ",retry);
+  }
 })();

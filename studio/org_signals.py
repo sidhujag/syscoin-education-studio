@@ -96,24 +96,3 @@ def same_public_reading(db, now, observed, subject):
                 body = body.partition("\n")[2]
         return report["status"], body
     return meaning(current) == meaning(observed)
-
-
-
-def snapshot(db, now, *, audience="owner"):
-    if audience not in ("owner", "coordinator", "engineering", "marketing"):
-        return {}
-    result = {}
-    if audience != "engineering":
-        from . import org_weekly
-        weekly = _read(org_weekly.snapshot, db, now, None)
-        if weekly is not None:
-            from . import org_adoption
-            adoption = _read(org_adoption.snapshot, db, now)
-            if adoption is not None:
-                weekly["adoption"] = adoption
-            result["weekly"] = weekly
-    if audience != "marketing":
-        result["research"] = _read(_research, db, now)
-        result["testnet"] = _read(_testnet, db, None, now) or {
-            "status": "unavailable", "summary": "", "observed_at": None}
-    return result

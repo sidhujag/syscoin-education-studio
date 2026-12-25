@@ -697,6 +697,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn>summary{font-size:17px;font-weight:550}
 .learn .buttons{flex-wrap:wrap;margin-top:12px}
 .learn>.buttons:first-of-type{justify-content:space-between;margin-top:4px}
+#experiments .buttons button[aria-disabled=true]{opacity:.52;cursor:default}
 .learn h3{margin:19px 0 8px;color:var(--mint);font-size:14px}
 .learn-item{border-top:1px solid var(--hair);padding:13px 0}
 .learn-item:last-child{padding-bottom:3px}

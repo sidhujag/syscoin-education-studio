@@ -34,6 +34,7 @@ function browser({root,api,name,openChat,current,changed}){
   const display=(names,key)=>names?.[key]||name(key)||key;
   const embedded=root.id==="directory-work";
   const scroller=embedded?document.scrollingElement:root;
+  const outputKeys=new WeakMap();
   const offset=el=>el.getBoundingClientRect().top-(embedded?0:root.getBoundingClientRect().top);
   // Remember a position and an identifier, not the old list or its contents.
   // Only a fresh authorized page can supply the card or source on return.
@@ -46,11 +47,19 @@ function browser({root,api,name,openChat,current,changed}){
     const r=el.getBoundingClientRect(),b=readingBounds();
     return r.width>0&&r.height>0&&r.left>=b.left&&r.right<=b.right&&r.top>=b.top&&r.bottom<=b.bottom;
   }
-  function readingFocus(el){return {fullyVisible:fullyVisible(el),scroll:scroller.scrollTop};}
-  function focusReading(el,reading){
+  function readingFocus(el){
+    const r=el.getBoundingClientRect(),b=readingBounds();
+    return {fullyVisible:fullyVisible(el),offscreen:r.bottom<=b.top||r.top>=b.bottom,scroll:scroller.scrollTop};
+  }
+  function focusReading(el,reading,keepAnchor=false){
     el.focus({preventScroll:true});
     if(document.activeElement!==el)return;
-    if(!reading.fullyVisible){scroller.scrollTop=reading.scroll;return;}
+    if(!reading.fullyVisible){
+      // A still-current source can be offscreen while the reader looks at
+      // other evidence. Let native visual anchoring follow that content.
+      if(!keepAnchor)scroller.scrollTop=reading.scroll;
+      return;
+    }
     if(!fullyVisible(el)){
       el.scrollIntoView({block:"nearest",behavior:"instant"});
       const r=el.getBoundingClientRect(),b=readingBounds();
@@ -58,9 +67,31 @@ function browser({root,api,name,openChat,current,changed}){
       if(delta&&Math.abs(delta)<=1)scroller.scrollBy({top:delta,behavior:"instant"});
     }
   }
+  // A visual reading position can differ from keyboard focus. Keep an exact
+  // current article, not a raw scroll offset, when an offscreen source survives.
+  function outputAnchor(){
+    const rows=[...root.querySelectorAll(".task-update")].filter(row=>outputKeys.has(row));
+    const b=readingBounds();
+    for(const row of rows){
+      const r=row.getBoundingClientRect(),top=Math.max(r.top,b.top),bottom=Math.min(r.bottom,b.bottom),
+        left=Math.max(r.left,b.left),right=Math.min(r.right,b.right);
+      if(top>=bottom||left>=right||!row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)))continue;
+      const key=outputKeys.get(row);
+      if(rows.filter(el=>outputKeys.get(el)===key).length===1)return {key,y:offset(row)};
+    }
+  }
+  function restoreOutputAnchor(box,at){
+    if(!at)return;
+    const rows=[...box.querySelectorAll(".task-update")].filter(row=>outputKeys.get(row)===at.key);
+    if(rows.length===1){
+      const delta=offset(rows[0])-at.y;
+      if(Math.abs(delta)>1)scroller.scrollTop+=delta;
+    }
+  }
   function anchor(el){
     const action=el.dataset.workControl,at={key:el.dataset.key,source:el.dataset.source,action,y:offset(el)};
     if(action?.startsWith("detail:")||action==="retry")at.reading=readingFocus(el);
+    if(at.reading?.offscreen&&action?.startsWith("detail:source:"))at.article=outputAnchor();
     return at;
   }
   function action(caption,run,key,cls){
@@ -73,7 +104,10 @@ function browser({root,api,name,openChat,current,changed}){
     if(row){
       if(at.reading){
         if(at.reading.fullyVisible)scroller.scrollTop+=offset(row)-at.y;
-        focusReading(row,at.reading);return;
+        const keepAnchor=at.reading.offscreen&&at.action?.startsWith("detail:source:");
+        focusReading(row,at.reading,keepAnchor);
+        if(keepAnchor&&document.activeElement===row)restoreOutputAnchor(box,at.article);
+        return;
       }
       scroller.scrollTop+=offset(row)-at.y;
       row.focus({preventScroll:true});
@@ -227,6 +261,7 @@ function browser({root,api,name,openChat,current,changed}){
       box.append(node("h4","","Submissions"));
       for(const out of data.outputs){
         const post=node("article","task-update");
+        if(Number.isSafeInteger(out.id)&&Number.isSafeInteger(out.version))outputKeys.set(post,JSON.stringify([out.id,out.version]));
         post.append(node("strong","",out.title),node("small","",out.name+" · v"+out.version),node("p","task-copy",out.body));
         const assessment=out.contested?"Contested":out.recommended?"Used by a peer":"Reported";
         post.append(node("small","",assessment+" · "+operatorGroupEvidence(out.checks,out.uses)));

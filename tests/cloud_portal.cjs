@@ -16080,6 +16080,39 @@ for(const width of [320,1180])test("Work passive · visible evidence stays visib
   const after=await link.evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,y:scrollY,h:innerHeight,focus:el===document.activeElement};});
   assert.ok(after.focus&&after.top>=0&&after.bottom<=after.h,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Work passive · visual anchor · offscreen evidence focus at "+width,async t=>{
+  const {p,root,outputs,link,posts,reads}=await passiveCurrentWorklog(t,width,{evidence:true,extras:8,height:460});
+  const marker=root.locator("article.task-update").filter({hasText:"Extra evidence 4"}).locator("strong");
+  await link.focus();await marker.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  const before=await marker.evaluate(el=>{const r=el.getBoundingClientRect(),a=document.activeElement.getBoundingClientRect(),x=r.left+Math.min(r.width/2,20),y=r.top+r.height/2;return {scroll:scrollY,top:r.top,bottom:r.bottom,sourceTop:a.top,sourceBottom:a.bottom,focus:document.activeElement.matches('a.citation[href="https://example.invalid/evidence"]'),hit:el.contains(document.elementFromPoint(x,y)),x,y};});
+  assert.ok(before.focus&&before.sourceBottom<0&&before.top>=0&&before.bottom<=460&&before.hit,JSON.stringify(before));
+  const readCount=reads.filter(op=>op==="worklog").length;
+  outputs.unshift({id:99,title:"New ordinary receipt",name:"Sam",version:1,body:"Additional reading material ".repeat(40),checks:0,uses:0});
+  await currentWorklogTick(p);await root.getByText("New ordinary receipt",{exact:true}).waitFor({state:"attached"});
+  const after=await marker.evaluate((el,prior)=>{const r=el.getBoundingClientRect(),a=document.activeElement.getBoundingClientRect();return {scroll:scrollY,top:r.top,bottom:r.bottom,sourceTop:a.top,sourceBottom:a.bottom,focus:document.activeElement.matches('a.citation[href="https://example.invalid/evidence"]'),hit:el.contains(document.elementFromPoint(prior.x,prior.y))};},before);
+  assert.equal(reads.filter(op=>op==="worklog").length,readCount+1);assert.deepEqual(posts,[]);
+  assert.ok(after.focus&&after.sourceBottom<0&&after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+});
+
+for(const width of [320,1180])for(const mode of ["updated anchor version","duplicate anchor identity"])test("Work passive · visual anchor · "+mode+" at "+width,async t=>{
+  const {p,root,outputs,link,posts,reads}=await passiveCurrentWorklog(t,width,{evidence:true,extras:8,height:460});
+  const item=outputs[6];item.body="A long plain reading paragraph with no active controls. ".repeat(160);await currentWorklogTick(p);
+  const article=root.locator("article.task-update").filter({hasText:"Extra evidence 4"});
+  await link.focus();await article.evaluate(el=>{const r=el.getBoundingClientRect();scrollBy(0,r.top+r.height/2-innerHeight/2);});
+  const before=await article.evaluate(el=>{const r=el.getBoundingClientRect(),a=document.activeElement.getBoundingClientRect(),x=r.left+r.width/2,y=innerHeight/2;return {scroll:scrollY,top:r.top,bottom:r.bottom,sourceBottom:a.bottom,focus:document.activeElement.matches('a.citation[href="https://example.invalid/evidence"]'),hit:el.contains(document.elementFromPoint(x,y))};});
+  assert.ok(before.focus&&before.sourceBottom<0&&before.top<0&&before.bottom>460&&before.hit,JSON.stringify(before));
+  const beforeReads=reads.filter(op=>op==="worklog").length;
+  if(mode==="updated anchor version"){
+    item.version++;outputs.unshift({id:99,title:"New ordinary receipt",name:"Sam",version:1,body:"Additional reading material ".repeat(40),checks:0,uses:0});
+  }else outputs.unshift({...item});
+  await currentWorklogTick(p);
+  const after=await article.last().evaluate(el=>{const r=el.getBoundingClientRect();return {scroll:scrollY,top:r.top,bottom:r.bottom,focus:document.activeElement.matches('a.citation[href="https://example.invalid/evidence"]')};});
+  assert.equal(await article.count(),mode==="duplicate anchor identity"?2:1);
+  assert.ok(after.focus&&after.scroll===before.scroll&&Math.abs(after.top-before.top)>50,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="worklog").length,beforeReads+1);
+});
+
 for(const width of [320,1180])test("Work passive · deliberate newer focus during passive evidence update is retained at "+width,async t=>{
   const {p,root,outputs,link,handlers,fresh,posts}=await passiveCurrentWorklog(t,width,{evidence:true});await link.focus();
   const pending=Promise.withResolvers(),started=Promise.withResolvers();let args;handlers.worklog=(...a)=>{args=a;started.resolve();return pending.promise;};

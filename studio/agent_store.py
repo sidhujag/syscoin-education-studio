@@ -249,7 +249,7 @@ def _create_store(path):
 
 @contextmanager
 def _new(path):
-    from . import agent_inference, agent_tools, client_expenses
+    from . import agent_activity, agent_inference, agent_tools, client_expenses
     with _create_store(path) as db:
         for sql in _SCHEMA:
             db.execute(sql)
@@ -257,6 +257,7 @@ def _new(path):
         db.execute("INSERT INTO device(singleton) VALUES(1)")
         client_expenses.install(db)
         agent_inference.install(db)
+        agent_activity.install(db)
         agent_tools.install(db)
         yield db
         actor = db.execute("SELECT actor FROM person").fetchone()[0]
@@ -303,7 +304,8 @@ def export(db, path, *, include_outgoing=False):
     if records := agent_relay.snapshot(db, include_outgoing):
         data["relay"] = records
     _check(data)
-    raw = encode(dict(data=data, sha256=digest(data))).encode()
+    checksum = digest(data)
+    raw = encode(dict(data=data, sha256=checksum)).encode()
     if len(raw) > _MAX_TRANSFER:
         raise ValueError("Agent archive exceeds 64 MiB.")
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -315,7 +317,7 @@ def export(db, path, *, include_outgoing=False):
     except BaseException:
         Path(path).unlink(missing_ok=True)
         raise
-    return {"archive": str(path), "sha256": digest(data)}
+    return {"archive": str(path), "sha256": checksum}
 
 
 def restore(path, archive):

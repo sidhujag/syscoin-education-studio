@@ -810,8 +810,41 @@ function listRow(key,p,title,when){
 // Preserve the public Work rows when nothing displayed has changed. When a
 // row changes, its stable record key and current assignee govern focus, not
 // its index in the newly sorted list.
-const sharedRowsRendered=new Map();
+const sharedRowsRendered=new Map(),viewerSharedMarks=new WeakMap();
+function sharedAge(row,at){
+  const age=row.lastElementChild,label=elapsed(at);
+  if(age.textContent===label)return false;
+  age.textContent=label;return true;
+}
+// The public viewer rows have no mutable controls. Reuse exact unchanged
+// display projections and update the relative time independently.
+function viewerSharedRows(id,rows,empty){
+  const target=$(id),marks=rows.map(([key,person,title])=>JSON.stringify([
+    key,person?.id,person?.name,person?.sector,person?.portrait,title]));
+  const signature=JSON.stringify(marks);
+  if(sharedRowsRendered.get(id)===signature&&target.childElementCount===(rows.length||1)){
+    let changed=false;
+    rows.forEach((item,i)=>{changed=sharedAge(target.children[i],item[3])||changed;});return changed;
+  }
+  sharedRowsRendered.set(id,signature);
+  if(!rows.length){target.replaceChildren(node("p","empty",empty));return true;}
+  const unique=new Map(),counts=new Map();
+  for(const row of target.children){
+    const mark=viewerSharedMarks.get(row);
+    if(mark!==undefined)unique.set(mark,unique.has(mark)?null:row);
+  }
+  for(const mark of marks)counts.set(mark,(counts.get(mark)||0)+1);
+  const next=rows.map((item,i)=>{
+    const mark=marks[i],same=counts.get(mark)===1&&unique.get(mark);
+    const row=same||listRow(...item);viewerSharedMarks.set(row,mark);sharedAge(row,item[3]);return row;
+  });
+  const keep=new Set(next);
+  for(const row of [...target.children])if(!keep.has(row))row.remove();
+  next.forEach((row,i)=>{if(target.children[i]!==row)target.insertBefore(row,target.children[i]||null);});
+  return true;
+}
 function sharedRows(id,rows,empty){
+  if(!owner())return viewerSharedRows(id,rows,empty);
   const target=$(id);
   const signature=JSON.stringify(rows.map(([key,person,title,when])=>[
     key,person?.id,person?.name,person?.sector,person?.portrait,title,elapsed(when)]));
@@ -913,8 +946,97 @@ function restoreViewerDirectoryFocus(anchor){
     if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
   }
 }
-function render(){
-  const viewerFocus=viewerDirectoryFocus(),active=memberFocus();
+// Unlike a profile's explicit return, a passive Work refresh should never
+// reveal a deliberately clipped or offscreen selection. The visible record
+// being read is independent of keyboard focus.
+function sharedViewerVisible(row){
+  const r=row.getBoundingClientRect();return r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth;
+}
+function sharedViewerIdentity(section,row){return {section,key:row.dataset.sharedRow,member:row.dataset.member};}
+function sharedViewerMatches({section,key,member}){
+  return [...section.querySelectorAll("[data-shared-row]")].filter(row=>row.dataset.sharedRow===key&&row.dataset.member===member);
+}
+function sharedViewerMarker(section,exclude){
+  // Prefer a visible record in the reader's current section, then the
+  // adjacent public list. Require an actual hit and an unambiguous key.
+  for(const list of [section,$(section.id==="jobs"?"timeline":"jobs")])for(const row of list.querySelectorAll("[data-shared-row]")){
+    if(row===exclude)continue;
+    const r=row.getBoundingClientRect(),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom),left=Math.max(0,r.left),right=Math.min(innerWidth,r.right);
+    if(top>=bottom||left>=right||!row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)))continue;
+    const key=sharedViewerIdentity(list,row);
+    if(sharedViewerMatches(key).length===1)return {...key,top:r.top};
+  }
+}
+function viewerSharedControl(){
+  if(owner()||view!=="activity"||$("detail").open||$("shared-activity").hidden)return null;
+  const focused=document.activeElement;
+  return focused.closest("#timeline,#jobs")&&focused.matches("button[data-shared-row][data-member]")?focused:null;
+}
+// While an ordinary read is pending, deliberate reader scrolling releases
+// automatic reveal for the actual focused row, even if it is still visible.
+// A newer focus choice or a later read does not inherit that gesture.
+function watchViewerSharedScroll(){
+  if(owner()||view!=="activity"||$("shared-activity").hidden)return;
+  let intent=null,motion=null,touch=null,viewport=scrollY;
+  const confirm=()=>{
+    const y=scrollY;
+    if(intent&&performance.now()-intent.at>500)intent=null;
+    if(intent&&viewerSharedControl()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
+    viewport=y;
+  };
+  const begin=(e,dir,from=viewport)=>{
+    const row=viewerSharedControl();
+    if(!e.isTrusted||!dir||!row)return;
+    const y=scrollY,end=Math.max(0,document.scrollingElement.scrollHeight-innerHeight);
+    if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
+    // Passive wheel/touch input may arrive just after compositor motion;
+    // a real gesture with no viewport movement is not a request to scroll.
+    intent={row,dir,y:from,at:performance.now()};confirm();
+  };
+  const direction={ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
+  const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(e.deltaY));};
+  const key=e=>{if(e.target===viewerSharedControl()&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&Object.hasOwn(direction,e.key))begin(e,direction[e.key]);};
+  const startTouch=e=>{const row=viewerSharedControl();touch=e.isTrusted&&e.touches.length===1&&row?{row,y:e.touches[0].clientY,scroll:viewport}:null;};
+  const moveTouch=e=>{
+    if(!e.isTrusted||!touch||e.touches.length!==1||viewerSharedControl()!==touch.row){touch=null;return;}
+    const y=e.touches[0].clientY;begin(e,Math.sign(touch.y-y),touch.scroll);touch.y=y;touch.scroll=scrollY;
+  };
+  const endTouch=()=>{touch=null;};
+  const moved=e=>{if(e.target!==(motion||intent?.row||touch?.row)){intent=motion=touch=null;}viewport=scrollY;};
+  const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
+  for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],["touchend",endTouch],["touchcancel",endTouch],["focusin",moved]])
+    document.addEventListener(type,fn,options);
+  window.addEventListener("scroll",confirm,options);
+  return {focused(){confirm();return viewerSharedControl()===motion?motion:null;},close(){guard.abort();}};
+}
+function viewerSharedFocus(scrollFocus){
+  const focused=viewerSharedControl();if(!focused)return;
+  const section=focused.closest("#timeline,#jobs"),scrolled=focused===scrollFocus;
+  const reveal=sharedViewerVisible(focused)&&!scrolled;
+  return {...sharedViewerIdentity(section,focused),focused,reveal,marker:!reveal?sharedViewerMarker(section,scrolled?focused:null):null};
+}
+function restoreViewerSharedFocus(anchor){
+  if(owner()||view!=="activity"||$("detail").open||$("shared-activity").hidden)return;
+  if(document.activeElement!==document.body&&document.activeElement!==anchor.focused)return;
+  const rows=sharedViewerMatches(anchor),current=rows.length===1&&rows[0].matches("button")?rows[0]:null;
+  const target=current||anchor.section.parentElement.querySelector("h2");
+  if(!target?.getClientRects().length)return;
+  if(document.activeElement!==target)target.focus({preventScroll:true});
+  if(document.activeElement!==target)return;
+  if(anchor.reveal&&!sharedViewerVisible(target)){
+    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    const r=target.getBoundingClientRect(),delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+    if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+  }else if(!anchor.reveal&&anchor.marker){
+    const matches=sharedViewerMatches(anchor.marker);
+    if(matches.length===1){
+      const delta=matches[0].getBoundingClientRect().top-anchor.marker.top;
+      if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
+    }
+  }
+}
+function render(scrollFocus=null){
+  const viewerFocus=viewerDirectoryFocus(),sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   const onboarding=owner()&&state.founder_pending===true;
   if($("members").textContent!==String(roster.size))text("members",roster.size);
@@ -978,19 +1100,21 @@ function render(){
     workSections();
     const timeline=sharedRows("timeline",state.activity.map(e=>["event:"+(e.id??JSON.stringify([e.member_id,e.kind,e.at])),
       roster.get(e.member_id),labels[e.kind]||"Activity",e.at]),"Shared updates will appear here as the team works.");
+    let jobsChanged=false;
     if(!$("shared-projects").hidden){
       // Case and project IDs are allocated independently; never confuse them
       // when a poll changes their ordering or lead.
       const work=[...state.projects.map(j=>["project",j]),...state.cases.map(j=>["case",j])]
         .sort(([,a],[,b])=>b.updated_at-a.updated_at);
-      const jobs=sharedRows("jobs",work.map(([kind,j])=>[kind+":"+(j.id??j.title),roster.get(j.lead_id),
+      jobsChanged=sharedRows("jobs",work.map(([kind,j])=>[kind+":"+(j.id??j.title),roster.get(j.lead_id),
         j.title+" · "+j.status.replaceAll("_"," "),j.updated_at]),"No shared projects or cases yet.");
-      if(active?.row&&active.section.id==="jobs"&&jobs)restoreMemberFocus(active);
+      if(!sharedFocus&&active?.row&&active.section.id==="jobs"&&jobsChanged)restoreMemberFocus(active);
     }else{
       // Detailed owners already see their projects in the briefing.
       $("jobs").replaceChildren();sharedRowsRendered.delete("jobs");
     }
-    if(active?.row&&active.section.id==="timeline"&&timeline)restoreMemberFocus(active);
+    if(sharedFocus&&(timeline||jobsChanged))restoreViewerSharedFocus(sharedFocus);
+    else if(!sharedFocus&&active?.row&&active.section.id==="timeline"&&timeline)restoreMemberFocus(active);
   }
   if(teamChanged){
     if(viewerFocus)restoreViewerDirectoryFocus(viewerFocus);
@@ -1057,10 +1181,12 @@ function drawSettings(next){
   $("remote-chat").hidden=!!next.founder_pending||!coordinatorId();
   drawConnections(next);
   const offline=next.worker_online===false;
-  text("heartbeat",(offline?"Studio service offline":"Studio service online")+" · "+
-    (next.last_seen?"Last heartbeat "+elapsed(next.last_seen).toLowerCase():"No heartbeat yet"));
+  const heartbeat=(offline?"Studio service offline":"Studio service online")+" · "+
+    (next.last_seen?"Last heartbeat "+elapsed(next.last_seen).toLowerCase():"No heartbeat yet");
+  if($("heartbeat").textContent!==heartbeat)text("heartbeat",heartbeat);
   $("worker-warning").hidden=!offline;
-  if(offline)text("worker-warning","Check the Studio service and its database connection. Independent agents can continue working locally.");
+  const warning="Check the Studio service and its database connection. Independent agents can continue working locally.";
+  if(offline&&$("worker-warning").textContent!==warning)text("worker-warning",warning);
   $("media-usage").hidden=!next.media?.bytes;
   if(next.media)text("media-usage","Chat attachments · "+(next.media.bytes/1048576).toFixed(1)+" of "+next.media.limit/1048576+" MiB");
   hosting.update();
@@ -1552,8 +1678,12 @@ function drawBriefing(next){
       if(!e.detail)chat.focusComposer();
     };return btn;
   });
+  // A retained local filter can reopen on an incomplete unfiltered page.
+  // An empty slice cannot establish that no older matching chats exist.
+  const pageScope=!filterRemote&&(next.more_threads||chatPage>1)?" on this page.":".";
   $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty",
-    chatKind==="archived"?"No archived channels.":chatKind==="stale"?"No stale channels.":"Team chats will appear here.")]));
+    ({archived:"No archived channels.",stale:"No stale channels.",dm:"No direct conversations"+pageScope,
+      group:"No channel conversations"+pageScope,pair:"No conversations between agents"+pageScope})[chatKind]||"Team chats will appear here.")]));
   $("chat-back").hidden=chatPage===1;
   $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);
@@ -2169,7 +2299,7 @@ function returnWorkRetry(owned,target){
 }
 async function refresh(verified,overview=false,signal,skipMessages=false){
   if(retired||document.hidden)return;
-  let pending=true;
+  let pending=true,sharedScroll;
   const seq=++refreshNumber, v=version, member=selected;
   const archiveReader=owner()&&view==="engineering"?issues.watchReading():null;
   // An overview hint must not postpone the periodic session and Meet checks.
@@ -2196,6 +2326,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       return;
     }
     const messages=overview||skipMessages?null:readChat(auth);
+    sharedScroll=watchViewerSharedScroll();
     const snapshot=read("snapshot");
     // A slow briefing needn't stall an explicitly requested section.
     const early=!state&&view==="activity"&&owner()&&Promise.all([auth,snapshot]).then(([user,next])=>{
@@ -2212,6 +2343,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
         (historyOpen()&&chatPage>1?"&page="+chatPage:"")+(projectPage>1||historyOpen()&&chatPage>1?"&project_page="+projectPage:"")):null,early]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(!currentSession(user))return;
+    const scrollFocus=sharedScroll?.focused();
     const archiveFocus=archiveReader?.focused();
     stream.start();
     if(!early)adoptRoster(next);
@@ -2238,7 +2370,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     const retryFocus=takeWorkRetry();
     if($("alert").querySelector(".opening-workspace"))notice();
     if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
-    render();
+    render(scrollFocus);
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
     if(prefs)drawSettings(prefs);
     if(brief)drawBriefing(brief);
@@ -2281,6 +2413,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       $("workspace-notice").append(" ",retry);returnWorkRetry(retryFocus,retry);
     }
   }finally{
+    sharedScroll?.close();
     pending=false;
     if(seq===refreshNumber&&!retired){
       if(member)chat.showDelivery();

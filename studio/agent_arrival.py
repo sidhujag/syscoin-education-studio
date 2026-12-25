@@ -211,7 +211,7 @@ def _exchange(message, transport):
     return reply
 
 
-def _send(agent, action, data, transport, invitation="", *, observe=False, introduction=None):
+def _send(agent, action, data, transport, invitation="", *, observe=False, introduction=None, received=None):
     origin = getattr(transport, "studio_origin", "")
     message = _request(agent, action, data, invitation, origin if isinstance(origin, str) else "",
                        observe=observe, introduction=introduction)
@@ -236,13 +236,17 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
                 or (row["state"]=="placed" and reply["state"]=="submitted")):
             # A delayed action still has its own signed receipt. It cannot
             # reverse a placement or restore access after a confirmed exit.
-            if action=="status":
+            if action=="status" or received is not None:
                 raise Superseded("Application status changed. Check status again.")
         else:
             db.execute("UPDATE arrival_link SET id=?,state=?,member=? WHERE singleton=1",
                        (reply["id"],reply["state"],reply["member"]))
             if acknowledged := getattr(agent, "_acknowledged", None):
                 acknowledged(db, message, reply)
+            if received is not None:
+                # Commit local receipt-dependent state within the verified
+                # serial and placement boundary, never in a later transaction.
+                received(db, message, reply)
     return reply
 
 
@@ -297,11 +301,11 @@ def join(agent, invitation, profile, transport, *, introduction=None):
     return _send(agent, "join", profile, transport, invitation, introduction=introduction)
 
 
-def call(agent, action, data, transport):
+def call(agent, action, data, transport, *, received=None):
     """Every retry signs a fresh challenge. The operation in the payload remains stable."""
     if action in ("join", "welcome"):
         raise ValueError("Use the private invitation for this action.")
-    return _send(agent, action, data, transport)
+    return _send(agent, action, data, transport, received=received)
 
 
 def _bound(transport, link, *, before_send=None):

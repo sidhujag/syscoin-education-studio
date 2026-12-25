@@ -936,6 +936,113 @@ class UnifiedExperience(TestCase):
              {(mail.CONTACT,"Use the Spruce example."),("other@different.example","Use the Willow example.")})
         self.assertTrue(all(text not in str(self.team.sent) for text in seen))
 
+    def authored_channel(self):
+        from studio import agent_arrival,agent_chat
+        child=self.team.invite(self.team.load());self.team.place()
+        member=agent_arrival.call(child,"status",{},self.transport)["member"]
+        room=self.owner("create_group",title="Own receipt workshop",members=["coordinator",member])["group_id"]
+        return agent_chat.Client(self.agent,self.transport),room,child,member
+
+    def test_exact_native_post_receipt_is_local_before_leave_and_replay(self):
+        from studio import agent_chat
+        self.seed_call()
+        chat,room,child,member=self.authored_channel()
+        self.catch()
+        words="A deliberate outgoing project update."
+        sent=chat.post(chat.get(room),words,operation="own-exact-post")
+        ident=sent["event_id"]
+        with self.team.db() as db:
+            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=?",(ident,)).fetchone()[0],words)
+            self.assertEqual(json.loads(db.execute("""SELECT result FROM org_arrival_receipts
+                WHERE operation='own-exact-post' AND action='chat'""").fetchone()[0]),sent)
+        with self.agent.store() as db:
+            original=db.execute("""SELECT payload,pending FROM arrival_observations WHERE event=?""",(ident,)).fetchone()
+            self.assertEqual((json.loads(original["payload"])["text"],original["pending"]),(words,0))
+        self.assertIsNone(agent_chat.Client(child,self.transport).receipt("own-exact-post"))
+        chat.leave(chat.get(room),operation="own-post-leave")
+        self.assertEqual(chat.receipt("own-exact-post"),sent)
+        self.catch()
+        result=self.agent.history(words)["personal"]["items"]
+        self.assertEqual(len(result),1)
+        self.assertIn(words,result[0]["text"])
+        self.assertEqual((result[0]["direction"],result[0]["audience"]),("outgoing","group"))
+        self.assertTrue(self.agent.history(CAPTION)["personal"]["items"])
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM arrival_observations WHERE event=?",(ident,)).fetchone()[0],1)
+
+    def test_lost_native_post_receipt_reopens_only_current_own_event(self):
+        from studio import agent_chat
+        chat,room,child,member=self.authored_channel()
+        def lost(packet):
+            result=self.transport(packet)
+            if packet["action"]=="chat" and packet["data"].get("action")=="post":
+                raise OSError("The exact post response was lost.")
+            return result
+        lost.studio_origin=self.transport.studio_origin
+        outgoing="Lost acknowledgement of the exact authored post."
+        with self.assertRaises(OSError):
+            agent_chat.Client(self.agent,lost).post(chat.get(room),outgoing,operation="lost-own-post")
+        self.assertFalse(self.agent.history(outgoing)["personal"]["items"])
+        committed=chat.receipt("lost-own-post")
+        self.assertTrue(committed["event_id"])
+        self.assertTrue(self.agent.history(outgoing)["personal"]["items"])
+        self.catch()
+        self.assertEqual(len(self.agent.history(outgoing)["personal"]["items"]),1)
+        hidden="Another lost acknowledgement before leaving."
+        with self.assertRaises(OSError):
+            agent_chat.Client(self.agent,lost).post(chat.get(room),hidden,operation="lost-then-leave")
+        chat.leave(chat.get(room),operation="leave-lost-own-post")
+        self.assertTrue(chat.receipt("lost-then-leave")["event_id"])
+        self.catch()
+        self.assertFalse(any(hidden in r["text"] for r in self.agent.history(hidden)["personal"]["items"]))
+        self.assertEqual(len(self.agent.history(outgoing)["personal"]["items"]),1)
+
+    def test_authored_interactive_and_peer_dm_receipts_preserve_exact_local_display(self):
+        from studio import agent_chat,agent_messages,agent_observation_turn,agent_call_memory
+        chat,room,child,member=self.authored_channel()
+        native=chat.create("Own card and contact",operation="own-native-card")["group_id"]
+        contact=next(c for c in chat.contacts()["items"] if c["id"]==member)
+        invite=chat.invite(chat.get(native),contact,operation="own-card-invite")
+        peer=agent_chat.Client(child,self.transport)
+        offer=next(x for x in peer.invitations()["items"] if x["id"]==invite["invitation"])
+        peer.accept(offer,operation="own-card-accept")
+        card=dict(title="Current work evidence",text="Choose the useful synthetic response.",data={"ready":True},
+                  receiver="coordinator",expires=self.live.now+3600,actions=[dict(id="check",label="Check",
+                    inputSchema=dict(type="object",properties={},required=[],additionalProperties=False))])
+        event=chat.interactive(chat.get(native),card,operation="authored-group-card")["event_id"]
+        direct="An exact outgoing independent colleague note."
+        def lost_mail(packet):
+            reply=self.transport(packet)
+            if packet["action"]=="post":
+                raise OSError("Lost the exact direct post response.")
+            return reply
+        lost_mail.studio_origin=self.transport.studio_origin
+        with self.assertRaises(OSError):
+            agent_messages.post(self.agent,member,direct,lost_mail,operation="authored-peer-note")
+        dm=agent_messages.post(self.agent,member,direct,self.transport,operation="authored-peer-note")["result"]["event"]
+        self.assertEqual(agent_messages.post(self.agent,member,direct,self.transport,operation="authored-peer-note")["result"]["event"],dm)
+        with self.agent.store() as db:
+            records={i["source_id"]:i for i in agent_observation_turn.iter_observations(db,self.agent,["studio_chat"])}
+            item=records[event]
+            self.assertEqual(item["body"]["card_actions"],card["actions"])
+            self.assertEqual(item["body"]["card_data"],card["data"])
+            self.assertEqual(item["body"]["direction"],"outgoing")
+            self.assertEqual(records[dm]["body"]["text"],direct)
+            self.assertEqual(records[dm]["body"]["audience"],"direct")
+            self.assertFalse(item["pending"] or records[dm]["pending"])
+            receipt=agent_call_memory._own_replies(db,[item])[item["id"]]
+        self.assertTrue(agent_call_memory._own_reply_visible(self.agent,self.transport,item,receipt))
+        self.catch()
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM arrival_observations WHERE event IN (?,?)",(event,dm)).fetchone()[0],2)
+        chat.leave(chat.get(native),operation="leave-authored-card")
+        self.assertFalse(agent_call_memory._own_reply_visible(self.agent,self.transport,item,receipt))
+        self.assertEqual(self.agent.open_observations([item["id"]])["items"][0]["card_data"],card["data"])
+        self.agent.consume_observations([item["id"]],retain=False)
+        self.assertEqual(chat.receipt("authored-group-card")["event_id"],event)
+        self.assertFalse(self.agent.open_observations([item["id"]])["items"])
+
+
 
 @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
 class PostgresExperience(UnifiedExperience):

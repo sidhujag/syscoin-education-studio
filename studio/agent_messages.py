@@ -76,7 +76,9 @@ def post(agent, to, body, transport, *, operation, subject="", needs_reply=False
     data = dict(to=to, body=body, operation=operation, subject=subject, needs_reply=needs_reply)
     if supersedes is not None:
         data["supersedes"]=supersedes
-    return agent_arrival.call(agent, "post", data, transport)
+    reply=agent_arrival.call(agent, "post", data, transport)
+    reply["result"].pop("observation",None)
+    return reply
 
 
 _EVENT_CURSOR = b"event-cursor-v1"
@@ -417,10 +419,10 @@ def captured(db,link,event,source):
         (link["workspace"],link["reference"],link["member"],event,source)).fetchone())
 
 
-def _reply_receipt(db,scope,reply,*,parent=None,checksum=None):
+def _reply_receipt(db,scope,reply,*,parent=None,checksum=None,operation=None):
     db.execute("""CREATE TABLE IF NOT EXISTS arrival_observation_receipts(
         workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL, event INTEGER NOT NULL,
-        parent INTEGER, checksum TEXT, PRIMARY KEY(workspace,reference,member,event))""")
+        parent INTEGER, checksum TEXT, operation TEXT, PRIMARY KEY(workspace,reference,member,event))""")
     db.execute("""INSERT OR IGNORE INTO arrival_observation_receipts(workspace,reference,member,event)
         VALUES(?,?,?,?)""",(*scope,reply))
     if parent is not None:
@@ -441,6 +443,17 @@ def _reply_receipt(db,scope,reply,*,parent=None,checksum=None):
                 WHERE workspace=? AND reference=? AND member=? AND event=? AND parent=? AND checksum=?""",
                 (*scope,reply,parent,checksum)).fetchone():
                 raise ValueError("Check the original authored reply receipt.")
+    if operation is not None:
+        agent_store.identifier(operation)
+        if not any(r[1]=="operation" for r in db.execute("PRAGMA table_info(arrival_observation_receipts)")):
+            db.execute("ALTER TABLE arrival_observation_receipts ADD COLUMN operation TEXT")
+        db.execute("""UPDATE arrival_observation_receipts SET operation=?
+            WHERE workspace=? AND reference=? AND member=? AND event=? AND operation IS NULL""",
+                   (operation,*scope,reply))
+        if not db.execute("""SELECT 1 FROM arrival_observation_receipts
+            WHERE workspace=? AND reference=? AND member=? AND event=? AND operation=?""",
+                          (*scope,reply,operation)).fetchone():
+            raise ValueError("Check the original authored post receipt.")
     if _has_observations(db):
         db.execute("""UPDATE arrival_observations SET pending=0 WHERE workspace=? AND reference=?
             AND member=? AND event=? AND json_extract(payload,'$.sender')=?""",(*scope,reply,scope[2]))
@@ -487,6 +500,47 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None,chec
             or body is not None and mail_text(body,1200)!=item["text"]):
         raise ValueError("Check the original authored reply text.")
     _reply_receipt(db,scope,reply,parent=event,checksum=checksum)
+    _store_observations(db,scope,[item])
+
+
+def observe_post(db,reference,data,result,*,channel):
+    """Commit the direct ACK or receipt-only current authored event."""
+    if not isinstance(result,dict) or "observation" not in result:
+        return
+    scope=_scope(db)
+    item=result["observation"]
+    recovering=channel and data.get("action")=="receipt"
+    if channel:
+        outcome=result.get("receipt") if recovering else result
+        key=outcome.get("event_id") if isinstance(outcome,dict) else None
+        kind="group"
+        thread=None if recovering else "group:"+str(data["group_id"])
+    else:
+        key=result.get("event") if result.get("state")=="delivered" else None
+        kind="handoff"
+        thread="pair:"+":".join(sorted((scope[2],data["to"]))) if scope else None
+    required={"id","at","kind","thread","sender","name","title","text"}
+    optional={"subject","reply_to","supersedes","superseded_by","superseded","superseded_sources","attachment","card_content"}
+    if (not scope or scope[1]!=reference or not isinstance(item,dict) or not required<=item.keys()
+            or item.keys()-required-optional or type(key) is not int or not 0<key<2**63 or item["id"]!=key
+            or item["kind"]!=kind or item["sender"]!=scope[2] or type(item["at"]) is not int or item["at"]<=0
+            or any(type(item.get(k)) is not str for k in ("thread","name","title","text"))
+            or thread is not None and item["thread"]!=thread
+            or channel and not re.fullmatch(r"group:[1-9][0-9]*",item["thread"])):
+        raise ValueError("Check the original authored post receipt.")
+    from .client_dialogue import mail_text
+    if mail_text(item["text"],1200)!=item["text"] or not recovering and mail_text(data["body"],1200)!=item["text"]:
+        raise ValueError("Check the original authored post text.")
+    if "attachment" in item or "card_content" in item:
+        from . import client_cards
+        ref=item.get("attachment");card=item.get("card_content")
+        if (not channel or item["text"]!=client_cards.BODY or not isinstance(ref,dict)
+                or set(ref)!={"type","event","revision"} or ref["type"]!="interactive" or ref["event"]!=key
+                or not agent_arrival._hex(ref["revision"],64)
+                or not recovering and client_cards.display(data["attachment"])!=card):
+            raise ValueError("Check the original authored card receipt.")
+        client_cards.reply_attachment(card,scope[2],0)
+    _reply_receipt(db,scope,key,operation=data["operation"] if channel else None)
     _store_observations(db,scope,[item])
 
 

@@ -292,7 +292,7 @@ export const departmentName=key=>Object.hasOwn(departments,key)?departments[key]
 export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).join(" · ");
 // Current roster presentation only: use role for a name collision, then
 // preserve the exact ID wherever a complete display label would collide.
-export function memberDisambiguators(people,context=[]){
+export function memberDisambiguators(people,context=[],reserved=[]){
   const names=new Map(),roles=new Map(),key=s=>visibleName(s).toLowerCase();
   const roleKey=p=>JSON.stringify([key(p.name),key(memberRole(p))]);
   const members=[...people];
@@ -308,7 +308,7 @@ export function memberDisambiguators(people,context=[]){
   const named=p=>!key(p.name)||names.get(key(p.name))===null;
   const initial=new Map(members.filter(named).map(p=>[p.id,!key(p.name)||!memberRole(p)||roles.get(roleKey(p))===null?p.id:""]));
   const detail=(p,mark)=>mark?line(memberRole(p),mark):named(p)?memberRole(p):"";
-  const marks=identitySuffixes(members,p=>p.name,p=>p.id,{initial,labels:(p,mark)=>{
+  const marks=identitySuffixes(members,p=>p.name,p=>p.id,{initial,reserved,labels:(p,mark)=>{
     const full=detail(p,mark);
     // Reserve the final label in each existing presentation: full, compact,
     // exact chat header, accessible name and roster cards with a role line.
@@ -329,8 +329,15 @@ export const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu
 // Reserve complete rendered labels, not only the authored title. A caller
 // may supply its initial exact markers and the actual display projections.
 // Add suffixes only to still-ambiguous entries, keeping raw source values.
-export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),labels=(item,suffix)=>[line(visibleName(nameOf(item)),suffix)]}={}){
-  const current=[...items],suffixes=new Map(initial);
+export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),reserved=[],labels=(item,suffix)=>[line(visibleName(nameOf(item)),suffix)]}={}){
+  const current=[...items],suffixes=new Map(initial),held=new Map();
+  // The primary presentation may have exact previously confirmed labels.
+  // Reserve them by distinct ID without rendering or selecting old entries.
+  for(const [id,label] of reserved){
+    const key=visibleName(label).toLowerCase();
+    if(!held.has(key))held.set(key,id);
+    else if(held.get(key)!==id)held.set(key,null);
+  }
   for(;;){
     const groups=[];
     current.forEach((item,i)=>{
@@ -341,7 +348,8 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),labe
       });
     });
     const collisions=new Set();
-    for(const group of groups)for(const [key,indices] of group){
+    for(const [variant,group] of groups.entries())for(const [key,indices] of group){
+      if(variant===0&&held.has(key))for(const i of indices)if(held.get(key)!==current[i].id)collisions.add(i);
       if(key&&indices.length===1)continue;
       const plain=indices.filter(i=>!suffixes.has(current[i].id));
       for(const i of plain.length?plain:indices)collisions.add(i);

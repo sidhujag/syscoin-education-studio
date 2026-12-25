@@ -723,8 +723,9 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(!retry){
       if(!ready()||page?.group.revision!==group?.revision||!hasRecipients()||page.root.held)return;
       if(reviewed?.revision!==group.revision){
-        if(confirm("Use these channel members?\n"+recipientLabels(group,reviewed).join(", "))){
-          reviewed=rememberAudience(group);notice="Members reviewed. Send when ready.";controls();
+        const recipients=recipientLabels(group,reviewed);
+        if(confirm("Use these channel members?\n"+recipients.join(", "))){
+          reviewed=rememberAudience(group,recipients);notice="Members reviewed. Send when ready.";controls();
         }
         return;
       }

@@ -620,6 +620,66 @@ for(const width of [320,1180])test("Independent participant public Tasks removal
  assert.ok(await outside.evaluate(e=>e===document.activeElement));assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
 });
 
+
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],
+  [320,240,2],[568,220,2]])test("Public member detail · enlarged identity leaves a readable public task pane at "+width+"x"+height+" text="+scale,async t=>{
+  const p=await mount(t,width);await p.setViewportSize({width,height});
+  const name="Alexandra María Rivera Fernández de la Educación",role="Scientific documentation and educational reference reviewer";
+  await p.evaluate(async({name,role})=>{
+    Object.assign(fixture.info.members.find(m=>m.id==="ana"),{name,role});
+    fixture.info.tasks=[{key:"peer:3",title:"Read the public educational notes",state:"working",workers:["ana"],links:[]}];
+    await home.refresh();
+  },{name,role});
+  await menu(p,width);await p.locator('[data-anchor="member:ana"]').press("Enter");
+  const pane=p.locator(".ph-side"),title=pane.locator(".ph-heading h2"),body=pane.locator(".ph-content"),
+    task=body.getByText("Read the public educational notes",{exact:true}),back=pane.getByRole("button",{name:"Back",exact:true});
+  await task.waitFor({state:"attached"});
+  if(scale===2)await pane.evaluate(box=>{
+    const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
+  });
+  assert.equal(await title.textContent(),name);assert.equal(await pane.locator(".ph-heading small").textContent(),"Agent · "+role);
+  const taskButton=body.locator(".ph-task");await taskButton.focus();
+  const actual=await task.evaluate(el=>{
+    const body=el.closest(".ph-content"),panel=body.closest(".ph-panel"),space=panel.closest(".ph-space"),
+      button=el.closest(".ph-task"),text=el.firstChild;
+    const bounds=container=>{const r=container.getBoundingClientRect(),top=r.top+container.clientTop;
+      return {top,bottom:top+container.clientHeight};};
+    const visible=()=>{const b=bounds(body),p=bounds(panel),s=space.getBoundingClientRect();
+      return {top:Math.max(0,b.top,p.top,s.top),bottom:Math.min(innerHeight,b.bottom,p.bottom,s.bottom)};};
+    const unreadable=[];
+    for(const m of text.data.matchAll(/\S+/g)){
+      const range=document.createRange();range.setStart(text,m.index);range.setEnd(text,m.index+m[0].length);
+      const pieces=()=>[...range.getClientRects()].filter(r=>r.width&&r.height);
+      for(let i=0;i<pieces().length;i++){
+        for(const container of [body,panel]){
+          const r=pieces()[i],b=bounds(container),delta=r.top<b.top?Math.floor(r.top-b.top):r.bottom>b.bottom?Math.ceil(r.bottom-b.bottom):0;
+          if(delta)container.scrollBy({top:delta,behavior:"instant"});
+        }
+        // The participant workspace may itself be taller than a very short
+        // viewport. Reveal that viewport edge through the ordinary page scroll.
+        const r=pieces()[i],delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+        if(delta)scrollBy({top:delta,behavior:"instant"});
+        const after=pieces()[i],b=visible();
+        if(after.top<b.top-.5||after.bottom>b.bottom+.5)unreadable.push({word:m[0],glyphHeight:after.height,visibleHeight:b.bottom-b.top,top:after.top,bottom:after.bottom,clip:b});
+      }
+    }
+    const r=button.getBoundingClientRect(),b=visible(),top=Math.max(r.top,b.top),bottom=Math.min(r.bottom,b.bottom);
+    return {focused:button===document.activeElement,hit:bottom>top&&button.contains(document.elementFromPoint((r.left+r.right)/2,(top+bottom)/2)),
+      unreadable,bodyClient:body.clientHeight,bodyScroll:body.scrollHeight,bodyWidth:body.clientWidth,bodyX:body.scrollWidth,doc:document.documentElement.scrollWidth};
+  });
+  assert.ok(actual.focused&&actual.hit&&actual.unreadable.length===0&&actual.bodyX<=actual.bodyWidth&&actual.doc<=width,JSON.stringify(actual));
+  // Return from the public record without activating any task, link or write.
+  await back.focus();
+  const backHit=await back.evaluate(el=>{
+    const r=el.getBoundingClientRect(),panel=el.closest(".ph-panel").getBoundingClientRect();
+    return el===document.activeElement&&r.top>=Math.max(0,panel.top)-.5&&r.bottom<=Math.min(innerHeight,panel.bottom)+.5&&
+      el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  });
+  assert.ok(backHit);
+  assert.ok(await p.evaluate(()=>fixture.calls.every(r=>["channel-list","channel-read"].includes(r.op))));
+});
+
 test("Mobile viewer navigation, channel people and explicit zero states",async t=>{
   const p=await mount(t,320);
   await p.evaluate(()=>{

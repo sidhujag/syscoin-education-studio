@@ -119,7 +119,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .initiative .needed{color:var(--mint)}
 .trace{min-width:0;overflow-wrap:anywhere}
 .trace summary{cursor:pointer;color:var(--mint);font-size:14px}
-.trace .answer{white-space:pre-wrap}
+.trace .answer{white-space:pre-wrap;unicode-bidi:plaintext}
 .trace small,.trace code{display:block;margin-top:10px}
 #managed-card{margin:18px 0}
 #managed-card .row{flex-wrap:wrap}

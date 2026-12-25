@@ -191,6 +191,39 @@ class Pointers(MixedMemory):
         fresh.forget_reflection(pointer["id"])
         self.assertFalse(any(r["id"]==pointer["id"] for r in fresh.reflections("Orion")))
 
+    def test_old_learned_source_labels_remain_exact_not_lexical_aliases(self):
+        from studio import agent_memory
+        self.exchange("The Willow sample and Devon sizing require attention.",
+                      "Keep the current calibration.",topic="Calibration")
+        actor=self.f.c.actor
+        before=actor.reflections("Calibration")
+        self.assertEqual(len(before),1)
+        row_id=before[0]["id"]
+        with actor.store(write=True) as db:
+            row=db.execute("SELECT * FROM agent_insights WHERE id=?",(row_id,)).fetchone()
+            indexed=json.loads(row["terms"])
+            self.assertTrue(agent_memory._labels("The Willow sample and Devon sizing require attention.",writing=True)<=set(indexed))
+            indexed.append(agent_store.digest("bitcoin")[:16])
+            db.execute("UPDATE agent_insights SET terms=? WHERE id=?",(agent_store.encode(indexed),row_id))
+            db.execute("PRAGMA user_version=0")
+            old=dict(topic=row["topic"],insight=row["insight"],summary=row["summary"],
+                importance=row["importance"],terms=indexed,parents=json.loads(row["parents"]),
+                origins=json.loads(row["origins"]))
+        for query in ("Willow sample","Devon sizing"):
+            self.assertEqual(actor.reflections(query),before)
+        self.assertFalse(actor.reflections("Bitcoin"))
+        self.assertFalse(actor.reflections("BTC"))
+        with actor.store(write=True) as db:
+            agent_memory._refresh_terms(db)
+            db.execute("DELETE FROM agent_insights WHERE id=?",(row_id,))
+            agent_memory._remember(db,row_id,row["scope"],old,row["created"])
+        for query in ("Willow sample","Devon sizing"):
+            self.assertEqual(actor.reflections(query),before)
+        self.assertFalse(actor.reflections("Bitcoin"))
+        self.assertFalse(actor.reflections("BTC"))
+        actor.forget_reflection(row_id)
+        self.assertFalse(actor.reflections("Willow sample"))
+
     def test_legacy_pending_pointer_recovers_original_signed_receipt_only(self):
         self.exchange("The observatory uses a sundial.")
         source=self.exchange("Case 03. The Magnolia memo names buttercup as the launch color.")
@@ -294,3 +327,4 @@ class PostgresPointerUpgrade(MixedMemory):
 
     test_old_source_only_pointer_and_pending_hint_survive_literal_refresh=Pointers.test_old_source_only_pointer_and_pending_hint_survive_literal_refresh
     test_legacy_pending_pointer_recovers_original_signed_receipt_only=Pointers.test_legacy_pending_pointer_recovers_original_signed_receipt_only
+    test_old_learned_source_labels_remain_exact_not_lexical_aliases=Pointers.test_old_learned_source_labels_remain_exact_not_lexical_aliases

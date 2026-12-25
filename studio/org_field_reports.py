@@ -139,15 +139,16 @@ def matches(scope, query, limit=6, *, vector=None, before=None, reference=None):
             WHERE withdrawn IS NULL AND studio_title_key(title)=? AND id<? ORDER BY id DESC LIMIT ?""",
             (org_agent_library.title_query(db,topic),end,limit))]
     else:
-        order = "t.entry DESC"
-        args = (end,encode(terms))
-        if before is None:
-            order = "studio_title_key(f.title)=? DESC,SUM(t.weight) DESC,t.entry DESC"
-            args += (org_agent_library.title_query(db,topic),)
-        ranked = [r[0] for r in db.execute(f"""SELECT t.entry FROM org_field_terms t
-            JOIN org_field_reports f ON f.id=t.entry WHERE f.withdrawn IS NULL AND t.entry<?
-            AND t.term IN (SELECT value FROM json_each(?))
-            GROUP BY t.entry ORDER BY {order} LIMIT ?""",(*args,limit))]
+        with org_knowledge.literal_view(db) as index_db:
+            order = "t.entry DESC"
+            args = (end,encode(terms))
+            if before is None:
+                order = "studio_title_key(f.title)=? DESC,SUM(t.weight) DESC,t.entry DESC"
+                args += (org_agent_library.title_query(index_db,topic),)
+            ranked = [r[0] for r in index_db.execute(f"""SELECT t.entry FROM org_field_terms t
+                JOIN org_field_reports f ON f.id=t.entry WHERE f.withdrawn IS NULL AND t.entry<?
+                AND t.term IN (SELECT value FROM json_each(?))
+                GROUP BY t.entry ORDER BY {order} LIMIT ?""",(*args,limit))]
     if reference is None and topic and before is None and vector and len(ranked)<limit and not query.casefold().startswith("@guides"):
         ranked.extend(org_semantic.lessons(db,vector,limit))
     found = {}

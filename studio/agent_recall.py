@@ -426,14 +426,16 @@ def capture_page(db,agent,selector):
     found=model_page(db,agent,selector)
     pin=dict(binding=_history_binding(db,selector["query"],""),rows=[
         [record["id"],_page_source_stamp(db,agent,record["id"])] for record in found["items"]],
-        truncated=found["truncated"],cursor=found.get("cursor",""))
+        truncated=found["truncated"],cursor=found.get("cursor",""),
+        view=agent_store.digest([_record_stamp(row) for row in found["items"]]))
     return found,pin
 
 
 def restore_page(db,agent,selector,pin):
     """Read exactly the selected IDs, not the current top page of a changing query."""
     selection(selector)
-    if (not isinstance(pin,dict) or set(pin)!={"binding","rows","truncated","cursor"}
+    if (not isinstance(pin,dict) or set(pin) not in ({"binding","rows","truncated","cursor"},
+                                                        {"binding","rows","truncated","cursor","view"})
             or pin["binding"]!=_history_binding(db,selector["query"],"")
             or type(pin["truncated"])is not bool or type(pin["cursor"])is not str
             or not isinstance(pin["rows"],list) or len(pin["rows"])>6):
@@ -446,15 +448,34 @@ def restore_page(db,agent,selector,pin):
         ids.append(item[0])
     if selector["open"]:
         current=model_page(db,agent,dict(query="",cursor="",open=ids)) if ids else dict(items=[])
+        by_id={item["id"]:item for item in current["items"]}
     else:
-        current=page(db,selector["query"],limit=max(1,len(ids)),agent=agent,only=set(ids))
-    by_id={item["id"]:item for item in current["items"]}
+        # This is receipt recovery, not a new ranked search. An unchanged
+        # full source needs no current query match, and its original order
+        # was already selected. A newly saved page binds the exact excerpt.
+        terms=set(client_terms._terms(selector["query"]))
+        by_id={}
+        for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids)):
+            parts=tuple(_snippet(field,terms) for field in fields)
+            if not any(parts):
+                raise ValueError("A selected local memory changed.")
+            record=_record(key,source,at,parts,meta)
+            if parts!=fields:
+                if "view" not in pin and selector["query"]:
+                    # An old query-dependent excerpt cannot be proven
+                    # without the original projection digest.
+                    raise ValueError("Reopen the selected local excerpt.")
+                record["excerpt"]=True
+            by_id[key]=record
     if set(by_id)!=set(ids):
         raise ValueError("A selected local memory changed.")
     result=dict(items=[by_id[key] for key in ids],truncated=pin["truncated"])
     if pin["cursor"]:
         _before(pin["binding"],pin["cursor"],legacy=True)
         result["cursor"]=pin["cursor"]
+    if len(agent_store.encode(result).encode())>_BUDGET or ("view" in pin and
+            agent_store.digest([_record_stamp(row) for row in result["items"]])!=pin["view"]):
+        raise ValueError("A selected local memory changed.")
     return result
 
 

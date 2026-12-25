@@ -6,11 +6,12 @@ Ranking uses only the visible note, so private documents cannot change the
 order or score of an unrelated team's results.
 """
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from hashlib import sha256
 import json
 import math
 import re
+import sqlite3
 
 from . import org_roster
 from .client_terms import _terms, _words
@@ -109,6 +110,26 @@ def refresh_terms(db):
     from . import org_field_reports
     org_field_reports.refresh_terms(db)
     db.execute("PRAGMA user_version=1")
+
+
+@contextmanager
+def literal_view(db, *, needed=True):
+    """Only an indexed lexical lookup needs rebuilt terms on an old image.
+
+    Normal writers and explicit initialization persist the derived index.
+    Cold offline lookups instead use a disposable exact current snapshot,
+    leaving the caller's read transaction and original records unchanged.
+    """
+    if not needed or not terms_stale(db):
+        yield db
+        return
+    with closing(sqlite3.connect(":memory:")) as view:
+        view.deserialize(db.serialize())
+        view.row_factory = sqlite3.Row
+        with view:
+            refresh_terms(view)
+        view.execute("PRAGMA query_only=ON")
+        yield view
 
 
 def _identity(value):
@@ -452,67 +473,70 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
             similar = org_semantic.notes(db,active,args,vector,breadth)
         if not terms and not (similar or wanted):
             return []
-        marks = ",".join("?" for _ in terms) or "NULL"
-        # Signed reference searches rank whole titles before cutting the
-        # lexical shortlist. No score or matching reason changes.
-        priority, extra = "0", ()
-        if wanted:
-            priority, extra = "studio_title_key(n.title)=?", (wanted,)
-        # One ranked row per authorized lexical hit, including any bounded
-        # semantic candidate that was outside the initial lexical shortlist.
-        def aggregate(source):
-            return f"""SELECT t.note_id, sum(t.weight) + CASE n.kind WHEN 'core' THEN 2 WHEN 'lesson' THEN 1 ELSE 0 END AS score,
-                       group_concat(t.term || ':' || t.weight, '|') AS hits, count(*) AS coverage,
-                       n.created_at, {priority} AS exact
-                FROM {source} CROSS JOIN org_notes n ON n.id=t.note_id
-                WHERE t.term IN ({marks}) AND {active}
-                GROUP BY t.note_id"""
-        params = (*extra,*terms,*args)
-        if not terms and wanted:
-            # A complete title can contain only stop words, punctuation or a
-            # long technical identifier. Apply the same normalized comparison
-            # directly, never turn it into an unfiltered topic search.
-            rows = list(db.execute(f"""SELECT {_SELECT},0,'' FROM org_notes n
-                WHERE {active} AND {priority}
-                ORDER BY n.created_at DESC,n.id DESC LIMIT ?""", (*args,*extra,breadth)))
-        else:
-            # Hybrid results use weighted scores. Cut the lexical shortlist
-            # in that same order so a higher weighted hit cannot disappear
-            # before semantic scores are combined. Pure text uses coverage.
-            order = ("r.exact DESC," + ("" if similar else "r.coverage DESC,")
-                     + "r.score DESC,r.created_at DESC,r.note_id DESC")
-            ranked = ("WITH ranked AS (" + aggregate("org_note_terms t") +
-                      f" ORDER BY {order.replace('r.','')} LIMIT ?)")
-            output = f"""SELECT {_SELECT},r.score,r.hits FROM ranked r JOIN org_notes n ON n.id=r.note_id"""
-            rows = list(db.execute(f"{ranked} {output} ORDER BY {order}", (*params,breadth)))
-            if len(rows) >= limit and limit > 1 and len(terms) > 1:
-                missing = set(terms) - set().union(*(_hit_words(r) for r in rows[:limit]))
-                if missing:
-                    wanted_marks = ",".join("?" for _ in missing)
-                    # At most one winner per missing word, not a new unbounded
-                    # result scan or a count that can leak another audience.
-                    candidate_ranked = f"""WITH candidates AS (
-                        SELECT DISTINCT note_id FROM org_note_terms WHERE term IN ({wanted_marks})),
-                        ranked AS ({aggregate("candidates c CROSS JOIN org_note_terms t ON t.note_id=c.note_id")})"""
-                    winners = f""", winners AS (
-                        SELECT r.note_id, row_number() OVER (PARTITION BY t.term ORDER BY {order}) AS position
-                        FROM ranked r JOIN org_note_terms t ON t.note_id=r.note_id
-                        WHERE t.term IN ({wanted_marks}))
-                        {output} WHERE r.note_id IN
-                        (SELECT note_id FROM winners WHERE position=1) ORDER BY {order}"""
-                    seen = {row[0] for row in rows}
-                    rows.extend(row for row in db.execute(candidate_ranked+winners, (*sorted(missing),*params,*sorted(missing)))
-                                if row[0] not in seen)
-        extras = set(similar).difference(row[0] for row in rows)
-        if extras:
-            # A semantic hit may also have lexical weight below the cutoff.
-            # Probe only these bounded IDs through the same scoped aggregate.
-            rows.extend(db.execute(f"""WITH candidates AS (SELECT value AS note_id FROM json_each(?)),
-                        ranked AS ({aggregate("candidates c CROSS JOIN org_note_terms t ON t.note_id=c.note_id")})
-                        SELECT {_SELECT},coalesce(r.score,0),coalesce(r.hits,'')
-                        FROM candidates c JOIN org_notes n ON n.id=c.note_id
-                        LEFT JOIN ranked r ON r.note_id=n.id WHERE {active}""",
-                        (json.dumps(sorted(extras)),*params,*args)))
+        with literal_view(db, needed=bool(terms)) as index_db:
+            if index_db is not db and wanted:
+                title_query(index_db, sample)
+            marks = ",".join("?" for _ in terms) or "NULL"
+            # Signed reference searches rank whole titles before cutting the
+            # lexical shortlist. No score or matching reason changes.
+            priority, extra = "0", ()
+            if wanted:
+                priority, extra = "studio_title_key(n.title)=?", (wanted,)
+            # One ranked row per authorized lexical hit, including any bounded
+            # semantic candidate that was outside the initial lexical shortlist.
+            def aggregate(source):
+                return f"""SELECT t.note_id, sum(t.weight) + CASE n.kind WHEN 'core' THEN 2 WHEN 'lesson' THEN 1 ELSE 0 END AS score,
+                           group_concat(t.term || ':' || t.weight, '|') AS hits, count(*) AS coverage,
+                           n.created_at, {priority} AS exact
+                    FROM {source} CROSS JOIN org_notes n ON n.id=t.note_id
+                    WHERE t.term IN ({marks}) AND {active}
+                    GROUP BY t.note_id"""
+            params = (*extra,*terms,*args)
+            if not terms and wanted:
+                # A complete title can contain only stop words, punctuation or a
+                # long technical identifier. Apply the same normalized comparison
+                # directly, never turn it into an unfiltered topic search.
+                rows = list(index_db.execute(f"""SELECT {_SELECT},0,'' FROM org_notes n
+                    WHERE {active} AND {priority}
+                    ORDER BY n.created_at DESC,n.id DESC LIMIT ?""", (*args,*extra,breadth)))
+            else:
+                # Hybrid results use weighted scores. Cut the lexical shortlist
+                # in that same order so a higher weighted hit cannot disappear
+                # before semantic scores are combined. Pure text uses coverage.
+                order = ("r.exact DESC," + ("" if similar else "r.coverage DESC,")
+                         + "r.score DESC,r.created_at DESC,r.note_id DESC")
+                ranked = ("WITH ranked AS (" + aggregate("org_note_terms t") +
+                          f" ORDER BY {order.replace('r.','')} LIMIT ?)")
+                output = f"""SELECT {_SELECT},r.score,r.hits FROM ranked r JOIN org_notes n ON n.id=r.note_id"""
+                rows = list(index_db.execute(f"{ranked} {output} ORDER BY {order}", (*params,breadth)))
+                if len(rows) >= limit and limit > 1 and len(terms) > 1:
+                    missing = set(terms) - set().union(*(_hit_words(r) for r in rows[:limit]))
+                    if missing:
+                        wanted_marks = ",".join("?" for _ in missing)
+                        # At most one winner per missing word, not a new unbounded
+                        # result scan or a count that can leak another audience.
+                        candidate_ranked = f"""WITH candidates AS (
+                            SELECT DISTINCT note_id FROM org_note_terms WHERE term IN ({wanted_marks})),
+                            ranked AS ({aggregate("candidates c CROSS JOIN org_note_terms t ON t.note_id=c.note_id")})"""
+                        winners = f""", winners AS (
+                            SELECT r.note_id, row_number() OVER (PARTITION BY t.term ORDER BY {order}) AS position
+                            FROM ranked r JOIN org_note_terms t ON t.note_id=r.note_id
+                            WHERE t.term IN ({wanted_marks}))
+                            {output} WHERE r.note_id IN
+                            (SELECT note_id FROM winners WHERE position=1) ORDER BY {order}"""
+                        seen = {row[0] for row in rows}
+                        rows.extend(row for row in index_db.execute(candidate_ranked+winners, (*sorted(missing),*params,*sorted(missing)))
+                                    if row[0] not in seen)
+            extras = set(similar).difference(row[0] for row in rows)
+            if extras:
+                # A semantic hit may also have lexical weight below the cutoff.
+                # Probe only these bounded IDs through the same scoped aggregate.
+                rows.extend(index_db.execute(f"""WITH candidates AS (SELECT value AS note_id FROM json_each(?)),
+                            ranked AS ({aggregate("candidates c CROSS JOIN org_note_terms t ON t.note_id=c.note_id")})
+                            SELECT {_SELECT},coalesce(r.score,0),coalesce(r.hits,'')
+                            FROM candidates c JOIN org_notes n ON n.id=c.note_id
+                            LEFT JOIN ranked r ON r.note_id=n.id WHERE {active}""",
+                            (json.dumps(sorted(extras)),*params,*args)))
     results = []
     coverage = {}
     for row in rows:

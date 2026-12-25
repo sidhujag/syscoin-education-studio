@@ -145,10 +145,21 @@ class OrganizationKnowledge(TestCase):
         self.db.execute("PRAGMA user_version=0")
         self.db.execute("DELETE FROM org_note_terms WHERE term='da'")
         self.db.execute("INSERT INTO org_note_terms VALUES('da',?,12)",(wrong,))
+        self.db.executemany("""INSERT INTO org_notes(sector,kind,title,body,source,shared,
+            fingerprint,created_at) VALUES('engineering','note',?,'Archive note','Public log',1,?,1)""",
+            ((f"Older reference {i}", f"older-{i}") for i in range(12000)))
         self.db.commit()
         image=self.path.read_bytes()
-        with org_store.database(self.path) as db:
-            self.assertEqual([r["id"] for r in knowledge.search(db,"DA")],[literal])
+        with patch.object(knowledge,"_index",wraps=knowledge._index) as rebuild:
+            for _ in range(3):
+                with org_store.database(self.path) as db:
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],0)
+                    self.assertEqual(knowledge.search(db,"",limit=1)[0]["id"],wrong)
+            rebuild.assert_not_called()
+            with org_store.database(self.path) as db:
+                self.assertEqual([r["id"] for r in knowledge.search(db,"DA",rank_titles=True)],[literal])
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],0)
+            self.assertEqual(rebuild.call_count,12002)
         self.assertEqual(self.path.read_bytes(),image)
         org_store.init(self.path,now=0)
         self.assertEqual([r["id"] for r in self.find("DA")],[literal])

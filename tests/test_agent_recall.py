@@ -70,6 +70,38 @@ class Recall(TestCase):
         with a.store() as db,self.assertRaises(ValueError):
             agent_recall.restore_page(db,a,selector,dict(pin,cursor=legacy))
 
+    def test_exact_legacy_selection_does_not_repeat_live_alias_search(self):
+        self.agent.remember("Bitcoin transfer requires explicit approval.")
+        query=dict(query="Bitcoin",cursor="",open=[])
+        old=dict(query="BTC",cursor="",open=[])
+        with self.agent.store() as db:
+            selected,pin=agent_recall.capture_page(db,self.agent,query)
+            # Legacy aliases selected this exact source. The old pin saved
+            # only full source stamps and selected order, not the excerpt.
+            pin.pop("view")
+            pin["binding"]=agent_recall._history_binding(db,old["query"],"")
+            self.assertFalse(agent_recall.model_page(db,self.agent,old)["items"])
+            self.assertEqual(agent_recall.restore_page(db,self.agent,old,pin),selected)
+        with self.agent.store(write=True) as db:
+            db.execute("DELETE FROM memories WHERE id=?",(pin["rows"][0][0],))
+        with self.agent.store() as db,self.assertRaises(ValueError):
+            agent_recall.restore_page(db,self.agent,old,pin)
+
+    def test_new_exact_excerpt_pin_and_old_unreconstructable_excerpt(self):
+        self.agent.remember("Bitcoin. "+"Other material. "*150+"Transfer balance must be bounded.")
+        query=dict(query="Bitcoin",cursor="",open=[])
+        old=dict(query="BTC",cursor="",open=[])
+        with self.agent.store() as db:
+            selected,pin=agent_recall.capture_page(db,self.agent,query)
+            self.assertTrue(selected["items"][0]["excerpt"])
+            self.assertEqual(agent_recall.restore_page(db,self.agent,query,pin),selected)
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,self.agent,query,dict(pin,view="0"*64))
+            pin.pop("view")
+            pin["binding"]=agent_recall._history_binding(db,old["query"],"")
+            with self.assertRaisesRegex(ValueError,"Reopen the selected local excerpt"):
+                agent_recall.restore_page(db,self.agent,old,pin)
+
     def test_old_relevant_evidence_then_newer_correction_same_second(self):
         a = self.agent
         note = a.remember("Cypress budget is 12 seats.")
@@ -295,3 +327,5 @@ class PostgresRecallUpgrade(TestCase):
         self.agent=Agent.create(agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32)).slot("worker"),"Dan")
 
     test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens=Recall.test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens
+    test_exact_legacy_selection_does_not_repeat_live_alias_search=Recall.test_exact_legacy_selection_does_not_repeat_live_alias_search
+    test_new_exact_excerpt_pin_and_old_unreconstructable_excerpt=Recall.test_new_exact_excerpt_pin_and_old_unreconstructable_excerpt

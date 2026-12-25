@@ -459,12 +459,16 @@ def perspectives_current(db, scope, keys):
 def _opaque_source_tags(draft, indexed, origins):
     # An old source-only pointer deliberately retained no source prose. Its
     # opaque tags are navigation hints, not proof of a word in the source.
-    # Never carry a previous unverified vocabulary into ordinary learned text.
-    # Actual recall must still reopen its exact authorized source.
+    # Actual recall must still reopen its exact authorized source. Legacy
+    # word and phrase-label hashes shared a column. Pair labels hash a JSON
+    # pair, not a literal term; preserve opaque hints in a label-only
+    # namespace for ordinary learned records, never as lexical matches.
     pointer = (not (draft["insight"] or draft["summary"]) or origins.get("apps"))
     backed = any(origins.get(k) for k in ("events","work","notes","observations","local_records"))
-    return [tag for tag in indexed if tag.startswith("#") or
-            pointer and backed and re.fullmatch(r"[0-9a-f]{16}",tag)]
+    explicit=[tag for tag in indexed if tag.startswith("#")]
+    opaque=[tag for tag in indexed if re.fullmatch(r"[0-9a-f]{16}",tag)]
+    return explicit + (opaque if backed and pointer else
+                       ["label:"+tag for tag in opaque] if backed else [])
 
 
 def _literal_tags(db, row, indexed):
@@ -476,7 +480,15 @@ def _literal_tags(db, row, indexed):
     if row["scope"]=="personal" and work and (prior:=_work(db,work[0])):
         tags.update(_terms(_subject(prior[0])) | _labels(prior[1][:1000]))
     hints = _opaque_source_tags(row,indexed,origins)
-    return list(dict.fromkeys([*hints,*sorted(tags)]))[:64]
+    return _merge_tags(tags,hints)
+
+
+def _merge_tags(tags,hints):
+    # Keep the current lexical window independent of old opaque label hints.
+    combined=(*hints,*sorted(tags))
+    literal=list(dict.fromkeys(tag for tag in combined if not tag.startswith("label:")))[:64]
+    labels=list(dict.fromkeys(tag for tag in combined if tag.startswith("label:") and tag[6:] not in literal))[:64]
+    return [*literal,*labels]
 
 
 def _refresh_terms(db):
@@ -491,11 +503,13 @@ def _refresh_terms(db):
 def _ranked(db, scope, query, now, *, explicit=False, subject=""):
     terms = _terms(query)
     if scope != "personal":
-        terms.update(_labels(query))
+        labels=_labels(query)
+        terms.update(labels | {"label:"+tag for tag in labels if not tag.startswith("#")})
     identifiers = _references(terms)
     focus = _terms(subject) if subject else set()
     if focus:
-        focus.update(_labels(subject))
+        labels=_labels(subject)
+        focus.update(labels | {"label:"+tag for tag in labels if not tag.startswith("#")})
         terms.update(focus)
     candidates = []
     views = {} if explicit else _perspectives(db, scope)
@@ -1495,7 +1509,7 @@ def _remember(db, key, scope, draft, now):
     terms = draft.get("terms") or []
     if not draft.get("literal_terms"):
         hints=_opaque_source_tags(draft,terms,draft["origins"])
-        terms=list(dict.fromkeys([*hints,*sorted(_terms(topic+" "+body))[:36]]))[:64]
+        terms=_merge_tags(sorted(_terms(topic+" "+body))[:36],hints)
     terms = terms or sorted(_terms(topic + " " + body))[:36]
     work = draft["origins"].get("work", [])
     if scope == "personal" and work and (prior := _work(db, work[0])):
@@ -1503,9 +1517,9 @@ def _remember(db, key, scope, draft, now):
         # Only the current question can match pairs from an earlier input.
         subject = _terms(_subject(prior[0]))
         if len(subject) > 1:
-            terms = sorted(set(terms) | subject)[:64]
+            terms = _merge_tags(set(terms) | subject,[])
         links = _labels(prior[1][:1000]) - set(terms)
-        terms = (terms + sorted(links))[:64]
+        terms = _merge_tags(links,terms)
     # A concurrent answer can already have changed this view. Keep the
     # confirmed reply but do not fork an older interpretation.
     previous = draft.get("replaces")

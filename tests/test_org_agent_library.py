@@ -775,11 +775,15 @@ class LiteralIndex(TestCase):
             db.execute("INSERT OR REPLACE INTO org_field_terms VALUES('data availability',?,3)",(report,))
             original=[tuple(r) for r in db.execute("SELECT * FROM org_notes ORDER BY id")]
             reports=[tuple(r) for r in db.execute("SELECT * FROM org_field_reports ORDER BY id")]
-        if not postgres:
-            # Offline local fixture loads its existing workspace with the
-            # same canonical rebuild before any read.
-            with w.db(write=True) as db:
-                knowledge.refresh_terms(db)
+        with w.db() as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],0)
+            # Read-only signed view must find the original literal report even
+            # before the next writer persists the reconstructed index.
+            page=library.page(db,w.now,w.members[1],"DA")
+            self.assertEqual([r["id"] for r in page["notes"]],[correct])
+            self.assertEqual([r["id"] for r in page["lessons"]],[report])
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],0)
+            self.assertFalse(db.execute("SELECT 1 FROM org_field_terms WHERE term='da'").fetchone())
         reader=Client(f.b.agent,w.transport)
         args=dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Review hearing.")
         self.assertEqual([r["id"] for r in reader.knowledge(query="DA", **args)["notes"]],[correct])

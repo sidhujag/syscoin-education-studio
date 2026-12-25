@@ -107,16 +107,7 @@ def database(path, write=False):
         if write:
             knowledge.refresh_terms(db)
         elif knowledge.terms_stale(db):
-            # Read an old offline image without mutating its original file.
-            # Normal initialized stores already have the current derived index.
-            with closing(sqlite3.connect(":memory:")) as view:
-                view.deserialize(db.serialize())
-                view.row_factory = sqlite3.Row
-                with view:
-                    knowledge.refresh_terms(view)
-                view.execute("PRAGMA query_only=ON")
-                yield view
-            return
+            db.execute("PRAGMA query_only=ON")
         yield db
 
 

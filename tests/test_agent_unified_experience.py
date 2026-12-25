@@ -171,6 +171,19 @@ class UnifiedExperience(TestCase):
         result=self.agent.history("maintainer")["personal"]["items"]
         self.assertEqual([(r["id"],r["claimed_sender"]) for r in result],[(first["id"],mail.CONTACT)])
         self.assertEqual(self.agent.open_observations([first["id"]])["items"][0]["claimed_sender"],mail.CONTACT)
+        # Existing retained-source reflection and exact detail lookup use the
+        # same attribution and source pin, not a second stored mail copy.
+        from studio import agent_memory
+        self.agent.consume_observations([first["id"]],retain=True)
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=2,budget_micros=0,
+                                      observation_sources=["personal_mail"]))
+        with self.agent.store() as db:
+            terms={"maintainer"}
+            card,=agent_memory._retained_sources(db,"maintainer",terms,set(),terms,{},2)
+            self.assertEqual(card["view"]["who"],"claimed sender: "+mail.CONTACT)
+            self.assertEqual(card["view"]["source_id"],first["id"])
+            detail,=agent_memory._observation_detail(db,card["origins"],terms,set(),terms)
+            self.assertEqual((detail["id"],detail["who"]),(first["id"],"claimed sender: "+mail.CONTACT))
         self.agent.consume_observations([first["id"]],retain=False)
         self.assertFalse(self.agent.history("maintainer")["personal"]["items"])
         with self.agent.store() as db,self.assertRaises(ValueError):

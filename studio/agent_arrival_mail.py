@@ -46,9 +46,11 @@ def idle(agent, transport=None, *, mail_tools=False, resources=False, distinguis
         # Placement can have committed since the operator's last status read.
         if agent_arrival.call(agent, "status", {}, transport)["state"] != "placed":
             return "idle"
-    if mail_tools:
-        from . import agent_memory_mail
-        agent_memory_mail.reconcile(agent, transport)
+    # A settled reply may have a pending memory receipt even in plain mail
+    # with --decide, or after optional reads were disabled. Checking that
+    # exact receipt grants no new read, inference or delivery.
+    from . import agent_memory_mail
+    agent_memory_mail.reconcile(agent, transport)
     extra = dict(pushed=pushed) if pushed is not None else {}
     if decide:
         extra["decide"] = True

@@ -17945,6 +17945,93 @@ async function libraryDesk(t,width,previews=false){
   const row=p.locator("#knowledge-list .kb-entry").filter({has:p.locator('[data-item="method:2"]')});
   return {...desk,row,item,terms,config};
 }
+
+for(const [width,height,scale,forced,scheme] of [
+  [320,340,1,"none","dark"],[568,320,1,"none","dark"],[1180,340,1,"none","dark"],
+  [320,220,2,"none","dark"],[568,220,2,"none","dark"],[1180,340,2,"none","dark"],
+  [320,340,2,"active","light"],[568,320,2,"active","light"],[1180,340,2,"active","light"],
+  [320,220,2,"active","dark"],[568,220,2,"active","dark"],[1180,340,2,"active","dark"]
+])test("Pass46 passive empty Library search retains visible native focus at "+width+"x"+height+" text="+scale+" "+forced+" "+scheme,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  await p.emulateMedia({forcedColors:forced,colorScheme:scheme,reducedMotion:"reduce"});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  handlers.knowledge=(_a,_b,_c,q)=>{
+    assert.ok(!q.get("search")&&!q.has("item")&&!q.has("before")&&!q.get("kind"));
+    return {items:[],before:"",total:0,disputed:0};
+  };
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),search=box.locator("#knowledge-search"),label=box.locator(".kb-query label"),close=box.locator("#knowledge-close");
+  await box.locator("#knowledge-status").getByText("Nothing shared here yet.",{exact:true}).waitFor();
+  if(scale===2)await box.evaluate(el=>{
+    const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+  });
+  const visual=()=>search.evaluate(input=>{
+    const label=input.parentElement;
+    const rgb=value=>Array.from(value.matchAll(/[0-9.]+/g),m=>Number(m[0]));
+    let background=[0,0,0];
+    for(let n=label;n;n=n.parentElement){
+      const color=rgb(getComputedStyle(n).backgroundColor);
+      if(color.length>=3&&(color.length===3||color[3]===1)){background=color.slice(0,3);break;}
+    }
+    const light=v=>v.map(c=>{c/=255;return c<=.04045?c/12.92:Math.pow((c+.055)/1.055,2.4);})
+      .reduce((a,c,i)=>a+c*[.2126,.7152,.0722][i],0);
+    const contrast=(a,b)=>{
+      if(a.length===4)a=a.slice(0,3).map((v,i)=>v*a[3]+b[i]*(1-a[3]));
+      return (Math.max(light(a),light(b))+.05)/(Math.min(light(a),light(b))+.05);
+    };
+    const style=el=>{
+      const s=getComputedStyle(el),r=el.getBoundingClientRect();
+      return {border:s.borderTopColor,borderWidth:s.borderTopWidth,outline:s.outlineColor,outlineStyle:s.outlineStyle,
+        outlineWidth:s.outlineWidth,outlineOffset:s.outlineOffset,outlineContrast:contrast(rgb(s.outlineColor),background),
+        width:r.width,height:r.height,bounds:r.toJSON()};
+    };
+    const r=input.getBoundingClientRect();
+    return {focus:input===document.activeElement,focusVisible:input.matches(":focus-visible"),label:style(label),input:style(input),
+      hit:input.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),
+      within:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight};
+  });
+  await close.focus();
+  const idle=await visual();
+  const shot=async phase=>{
+    if(process.env.STUDIO_TEST_SHOTS&&forced==="active"&&width===320)
+      await label.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,scheme+"-"+phase+".png")});
+  };
+  await shot("idle");
+  // Real sequential focus, not a programmatic style class or an input event.
+  await p.keyboard.press("Tab");
+  const focused=await visual();
+  await shot("focused");
+  assert.ok(focused.focus&&focused.focusVisible&&focused.hit&&focused.within,JSON.stringify(focused));
+  for(const name of ["label","input"]){
+    assert.equal(focused[name].width,idle[name].width);
+    assert.equal(focused[name].height,idle[name].height);
+  }
+  if(forced==="active"){
+    assert.equal(idle.label.outlineStyle,"none");
+    assert.equal(focused.label.outlineStyle,"solid",JSON.stringify({idle,focused}));
+    assert.ok(parseFloat(focused.label.outlineWidth)>=2&&parseFloat(focused.label.outlineOffset)<=0&&
+      focused.label.outlineContrast>=3,JSON.stringify({idle,focused}));
+    assert.equal(focused.label.border,idle.label.border);
+  }else{
+    assert.equal(focused.label.outlineStyle,idle.label.outlineStyle);
+    assert.notEqual(focused.label.border,idle.label.border);
+    await close.focus();await search.click(); // Only local pointer focus; never enter a query.
+    const pointer=await visual();
+    assert.ok(pointer.focus&&pointer.hit);
+    assert.equal(pointer.label.border,focused.label.border);
+    assert.equal(pointer.label.outlineStyle,idle.label.outlineStyle);
+    assert.equal(pointer.label.width,idle.label.width);
+    assert.equal(pointer.label.height,idle.label.height);
+  }
+  assert.equal(await box.locator("#knowledge-status").textContent(),"Nothing shared here yet.");
+  assert.equal(await box.locator(".kb-entry").count(),0);
+  assert.equal(reads.filter(op=>op==="knowledge").length,1);
+  assert.deepEqual(posts,[]);
+});
 for(const width of [320,1180])test("Knowledge · category empty state describes only the selected type at "+width,async t=>{
   const {p,posts,handlers,item}=await libraryDesk(t,width),reads=[];
   const guide={...item,key:"starter:0123456789abcdef01234567",kind:"guide",title:"Starter guide",

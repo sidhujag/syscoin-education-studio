@@ -15909,7 +15909,9 @@ for(const width of [320,1180])test("Shared goal draft survives a declined naviga
 
 test("Shared goal 428 keeps only the draft until renewed exact preview and explicit save",async t=>{
   const f=await assemblyPage(t,{status:{...activeAssembly,access:{...accessView,goal:"Original direction"}}});
-  const {p,posts,team,user}=f;
+  const {p,posts,team,user,config}=f;
+  const sessionRead=freshUntil=>p.waitForResponse(async response=>new URL(response.url()).searchParams.get("op")==="session"&&
+    (await response.json()).fresh_until===freshUntil);
   await p.fill("#shared-goal","New direction");
   f.submit=body=>{
     assert.equal(body.preview,"shared-1");
@@ -15921,14 +15923,26 @@ test("Shared goal 428 keeps only the draft until renewed exact preview and expli
   assert.equal(await p.locator("#hosting").evaluate(e=>e.open),false);
   assert.ok(await p.isDisabled("#shared-save"));
   assert.equal(posts.length,1);
-  await p.clock.fastForward(11000);assert.equal(posts.length,1);
+  // The next refresh timer is scheduled only after the current read renders.
+  // A virtual-clock jump alone does not wait for those asynchronous reads.
+  config.worker_online=false;
+  const stale=sessionRead(now-1);
+  await p.clock.fastForward(11000);await stale;
+  await p.locator("#heartbeat").filter({hasText:"Studio service offline"}).waitFor();
+  assert.equal(posts.length,1);
   // The owner renewed their session without an action. A fresh server view
   // supplies a new preview; the former 428 does not authorize a retry.
-  user.fresh_until=now+300;
+  user.fresh_until=now+300;config.worker_online=true;
   team.access={...team.access,preview:"shared-2"};
   f.submit=body=>{assert.equal(body.preview,"shared-2");return commitAccess(team,body);};
-  await p.clock.fastForward(5100);
-  if(!await p.locator("#hosting").evaluate(e=>e.open))await p.click("#hosting > summary");
+  const renewed=sessionRead(user.fresh_until);
+  await p.clock.fastForward(5100);await renewed;
+  await p.waitForSelector("#reauth",{state:"hidden"});
+  if(!await p.locator("#hosting").evaluate(e=>e.open)){
+    const preview=p.waitForResponse(async response=>new URL(response.url()).searchParams.get("op")==="assembly"&&
+      response.request().method()==="GET"&&(await response.json()).access?.preview==="shared-2");
+    await p.click("#hosting > summary");await preview;
+  }
   await p.waitForSelector("#shared-save:enabled");
   assert.equal(await p.inputValue("#shared-goal"),"New direction");
   assert.equal(posts.length,1);

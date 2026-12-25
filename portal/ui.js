@@ -299,14 +299,14 @@ export function memberDisambiguators(people,context=[]){
   // Context can include an earlier known name for the same exact identity.
   // Count distinct IDs; render and reserve labels only for current members.
   const count=(map,value,id)=>{
-    if(!map.has(value))map.set(value,new Set());
-    map.get(value).add(id);
+    if(!map.has(value))map.set(value,id);
+    else if(map.get(value)!==id)map.set(value,null);
   };
   for(const p of [...members,...context]){
     count(names,key(p.name),p.id);count(roles,roleKey(p),p.id);
   }
-  const named=p=>!key(p.name)||names.get(key(p.name)).size>1;
-  const initial=new Map(members.filter(named).map(p=>[p.id,!key(p.name)||!memberRole(p)||roles.get(roleKey(p)).size>1?p.id:""]));
+  const named=p=>!key(p.name)||names.get(key(p.name))===null;
+  const initial=new Map(members.filter(named).map(p=>[p.id,!key(p.name)||!memberRole(p)||roles.get(roleKey(p))===null?p.id:""]));
   const detail=(p,mark)=>mark?line(memberRole(p),mark):named(p)?memberRole(p):"";
   const marks=identitySuffixes(members,p=>p.name,p=>p.id,{initial,labels:(p,mark)=>{
     const full=detail(p,mark);

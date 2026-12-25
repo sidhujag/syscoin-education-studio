@@ -13604,13 +13604,14 @@ for(const [width,height] of [[320,240],[568,280],[1180,340]])test("Public guide 
   assert.ok(await results.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await card.press("Enter");
   const detail=box.locator("#knowledge-detail"),pre=detail.locator(".kb-example"),source=detail.getByRole("link",{name:/Open source/});
-  await pre.waitFor();assert.equal(await detail.locator("h3").textContent(),guide.title);
+  await source.waitFor();assert.equal(await detail.locator("h3").textContent(),guide.title);
   assert.equal(await detail.locator(".kb-text").textContent(),guide.body);
-  assert.equal(await pre.textContent(),guide.example);
+  if(type==="guide")assert.equal(await pre.textContent(),guide.example);
+  else assert.equal(await pre.count(),0);
   assert.equal(await source.getAttribute("href"),guide.source);
   assert.ok(await box.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   assert.ok(await detail.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight>el.clientHeight));
-  assert.ok(await pre.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  if(type==="guide")assert.ok(await pre.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await source.focus();
   const visible=await source.evaluate(el=>{
     const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();
@@ -13622,7 +13623,7 @@ for(const [width,height] of [[320,240],[568,280],[1180,340]])test("Public guide 
   assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,2);
 });
 
-for(const [width,height] of [[568,280],[1180,340]])for(const mode of ["visible","clipped","offscreen","newer"])test("Public guide reading rotation · "+mode+" source narrows at "+width+"x"+height,async t=>{
+for(const type of ["guide","note"])for(const [width,height] of [[568,280],[1180,340]])for(const mode of ["visible","clipped","offscreen","newer"])test("Public "+type+" reading rotation · "+mode+" source narrows at "+width+"x"+height,async t=>{
   const {p,open,handlers,user,reads,posts}=await portal(t,{width});
   await p.setViewportSize({width,height});
   Object.assign(user,{conversations:true,briefing:true});
@@ -13634,6 +13635,10 @@ for(const [width,height] of [[568,280],[1180,340]])for(const mode of ["visible",
     body:"Read the complete passage before the example.\n\n"+"LongPublicIdentifier".repeat(14)+"\n\n"+"Read and compare the public reference. ".repeat(100),
     example:"Example output\n"+"0123456789abcdef".repeat(50)+"\nEnd of example",
     source:"https://"+"long-education-example.".repeat(4)+"example.invalid/public/guide/"+'a'.repeat(180),checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  // An ordinary published note has the same source affordance but no
+  // starter-guide example, checked date, or guide-specific identity.
+  if(type==="note")Object.assign(guide,{key:"knowledge:42",kind:"note",title:"Nota pública para comparar referencias y etiquetas largas · "+"abcdefghijklmnop".repeat(5),
+    byline:"Studio",scope:"Studio",version:"",checked:"",example:"",source:guide.source.replace("/guide/","/note/")});
   handlers.knowledge=(_member,_before,_job,q)=>q.has("item")?{item:guide}:{items:[guide],before:"",total:1,disputed:0};
   await open("/#activity");
   await p.locator("#open-knowledge").press("Enter");

@@ -146,30 +146,50 @@ def matching_guides(db, now, actor, scope, grants, query, limit, vector):
                                  project=lambda rows: _guides(scope, rows))
 
 
-def _notes(db, actor, query, vector, limit):
+def _note_hit(row, topic, terms):
+    item = _item(row, _NOTE)
+    # The underlying index is also used in the private owner workspace and
+    # contains original text. Do not match a hidden URL or title through an
+    # otherwise publishable row. An unchanged title/body can still supply a
+    # genuine semantic hit when only its source link was redacted.
+    if not item or not topic or all(item[k] == row[k] for k in ("title", "body", "source")):
+        return item
+    if title_key(item["title"]) == topic:
+        return item
+    if "match_offset" in row and all(item[k] == row[k] for k in ("title", "body")):
+        return item
+    visible = {term for k in ("title", "body", "source") for term in knowledge._terms(item[k], index=True)}
+    visible.update(related for term in tuple(visible) for related in knowledge._RELATED.get(term, ()))
+    if terms.intersection(visible):
+        return item
+
+
+def _notes(db, actor, query, vector, limit, *, ids=None):
     sector = store.member(db, actor)["sector"]
+    topic = title_key(query)
+    terms = set(islice(dict.fromkeys(knowledge._terms(query[:knowledge.MAX_QUERY])), knowledge.MAX_TERMS))
+    if len(terms) > 1:
+        terms.discard("Syscoin")
 
-    def search(ids=None):
+    def search(selected=None):
         return knowledge.search(db, query, only_scope="shared", member_id=actor, sector=sector,
-                                limit=knowledge.MAX_RESULTS, vector=vector, ids=ids, rank_titles=True)
+                                limit=knowledge.MAX_RESULTS, vector=vector, ids=selected, rank_titles=True)
 
-    rows = search()
+    rows = search(ids)
     for row in rows:
-        if item := _item(row, _NOTE):
+        if item := _note_hit(row, topic, terms):
             yield item
-    if len(rows) < knowledge.MAX_RESULTS:
+    if ids is not None or len(rows) < knowledge.MAX_RESULTS:
         return
     # The first shortlist can consist entirely of ineligible text. Only on
     # exhausting it, rank the remaining shared IDs under the same search rules.
     seen = {r["id"] for r in rows}
     remaining = (key for key, in db.execute("""SELECT id FROM org_notes WHERE shared=1
         AND withdrawn_at IS NULL AND superseded_by IS NULL""") if key not in seen)
-    topic = title_key(query)
-
     def extra():
         while batch := list(islice(remaining, knowledge.MAX_RESULTS)):
             for row in search(batch):
-                if item := _item(row, _NOTE):
+                if item := _note_hit(row, topic, terms):
                     yield bool(topic and title_key(item["title"]) == topic), row["score"], row["created_at"], row["id"], item
     for entry in nlargest(limit + 1, extra()):
         yield entry[-1]

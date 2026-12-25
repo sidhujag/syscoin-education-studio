@@ -101,6 +101,28 @@ class Library(TestCase):
                                       now=self.p.now)
         self.assertEqual([n["id"] for n in self.page()["notes"]], [new])
 
+    def test_signed_knowledge_search_and_ids_use_the_public_note_projection(self):
+        with self.p.db() as db:
+            visible = self.note(db, "Check the package.")
+            masked = self.note(db, "Read https://docs.example.org/input?code=opaqueMarker instead.",
+                               source="https://intranet.local/build")
+            hidden = self.note(db, "Confidential package revision.")
+            # Private-looking records must not consume the legacy route's
+            # result limit or expose their contents through any selector.
+            for i in range(11):
+                self.note(db, f"Confidential package {i}.")
+        reader = self.f.bob
+        scope = dict(grant=reader.catalog()["resources"]["knowledge"], purpose="Review build versions.")
+        expected = self.page()["notes"]
+        self.assertEqual([r["id"] for r in expected], [masked, visible])
+        self.assertEqual(reader.knowledge(query="Compiler", **scope)["notes"], expected)
+        self.assertEqual(reader.knowledge(query="", ids=[masked, hidden], **scope)["notes"], expected[:1])
+        self.assertEqual(reader.knowledge(query=f"knowledge:{masked}", **scope)["notes"], expected[:1])
+        self.assertFalse(reader.knowledge(query=f"knowledge:{hidden}", **scope)["notes"])
+        # The omitted URL should not match a query through the raw term index.
+        self.assertFalse(self.page("opaqueMarker")["notes"])
+        self.assertFalse(reader.knowledge(query="opaqueMarker", ids=[masked], **scope)["notes"])
+
     def test_only_live_studio_methods_with_current_evidence_no_artifacts(self):
         ref = self.tool()
         self.tool(target=self.t.post(self.f.ada, need(audience="team")), title="Team compiler")

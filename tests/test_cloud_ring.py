@@ -236,6 +236,38 @@ class Handoff(IsolatedAsyncioTestCase):
     async def test_bounded_stream_renews_after_durable_receipt_and_actual_media(self):
         await bounded_renewal(self,self.pool)
 
+    async def test_renewal_send_failure_ends_broken_connection_after_durable_receipt(self):
+        from studio import client_ring as codec,cloud_worker_stream
+        frames=asyncio.Queue()
+        calls=[]
+        ready=asyncio.Event()
+        class Socket:
+            async def send_text(socket,raw):
+                frame=codec.decode(raw)
+                if frame=={"type":"ready"}:
+                    ready.set()
+                elif frame=={"type":"renew"}:
+                    raise ConnectionError("Synthetic failed renewal transport.")
+                else:
+                    worker.message(frame)
+            async def receive(socket):
+                return {"type":"websocket.receive","text":await frames.get()}
+        async def inbound(frame):
+            await frames.put(codec.encode(frame))
+        async def answer(read,write):
+            calls.append(True)
+            await write(dict(type="error",status="refused"))
+        with patch.object(codec,"_MAX_RINGS",1):
+            async with codec.Router(inbound,answer) as worker:
+                stream=self.launch(cloud_worker_stream._run(Socket(),self.host,self.link,asyncio.Queue()))
+                await asyncio.wait_for(ready.wait(),2)
+                with self.assertRaises(live.Refused):
+                    await asyncio.wait_for(self.call(),4)
+                with self.assertRaisesRegex(ConnectionError,"failed renewal transport"):
+                    await asyncio.wait_for(stream,2)
+                self.retired()
+                self.assertEqual(calls,[True])
+
     async def test_exhausted_listener_with_failed_terminal_write_never_retries_ticket(self):
         from studio import client_ring as codec,cloud_worker_stream
         calls=[]

@@ -196,13 +196,13 @@ async def _run(socket, service, link, updates):
     async with client_ring.Router(send) as router:
         listener = asyncio.create_task(_voice(service, link, router))
         try:
-            await _pump(socket, service, link, updates, send, codec=client_ring, router=router)
+            await _pump(socket, service, link, updates, send, codec=client_ring, router=router,listener=listener)
         finally:
             listener.cancel()
             await asyncio.shield(asyncio.gather(listener, return_exceptions=True))
 
 
-async def _pump(socket, service, link, updates, send, *, codec=stream, router=None):
+async def _pump(socket, service, link, updates, send, *, codec=stream, router=None,listener=None):
     last = 0
     sequence = 0
     waiting = False
@@ -212,8 +212,14 @@ async def _pump(socket, service, link, updates, send, *, codec=stream, router=No
     change = asyncio.create_task(updates.get())
     try:
         while True:
-            done, _ = await asyncio.wait((incoming, change), timeout=max(0, heartbeat - clock()),
-                                         return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait((incoming,change,*((listener,) if listener else ())),
+                                         timeout=max(0,heartbeat-clock()),return_when=asyncio.FIRST_COMPLETED)
+            if listener in done:
+                # Normal renewal has stopped claims but the worker still
+                # owns its media drain. An actual failed send is a broken
+                # transport, not a permanently saturated healthy socket.
+                listener.result()
+                listener=None
             if incoming in done:
                 frame = incoming.result()
                 if router is not None and router.message(frame):

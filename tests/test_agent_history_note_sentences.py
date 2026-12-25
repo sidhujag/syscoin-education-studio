@@ -90,6 +90,31 @@ class NoteLocale:
         self.assertEqual(len(recall),2)
         self.assertTrue(all(len(r["text"].encode())>1000 for r in recall))
 
+    def test_adjacent_unicode_closing_punctuation_stays_with_the_complete_note_excerpt(self):
+        a=Agent.create(self.location("quotes"),"Reader")
+        cases=(("‹","›","؟"),("《","》","？"),("【","】","？"),
+               ("«","»","؟"),("「","」","？"),("（","）","？"))
+        for i,(opening,closing,stop) in enumerate(cases):
+            with self.subTest(closer=closing):
+                query=f"CopperTrail{i}"
+                quote=f"{opening}{query} هل اكتمل الاختبار{stop}{closing}"
+                note="هذا وصف تجربة افتراضية؟ "*45+quote+"متن "*400+"؟"
+                key=self.command("quotes","remember",note)["memory"]
+                page=self.command("quotes","history",query)["personal"]
+                self.assertEqual([r["id"] for r in page["items"]],[key])
+                row=page["items"][0]
+                self.assertTrue(row["excerpt"])
+                self.assertIn(quote,row["text"])
+                self.assertNotIn("متن",row["text"])
+                self.assertLessEqual(len(row["text"].encode()),1000)
+                raw=self.command("quotes","recall",query)["memories"]
+                self.assertEqual({item["id"]:item["text"] for item in raw},{key:note})
+                selector=dict(query=query,cursor="",open=[])
+                with a.store() as db:
+                    selected,pin=agent_recall.capture_page(db,a,selector)
+                    self.assertEqual(agent_recall.restore_page(db,a,selector,pin),selected)
+
+
 class SQLiteLocale(NoteLocale,TestCase): postgres=False
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Disposable PostgreSQL")
 class PostgresLocale(NoteLocale,TestCase): postgres=True

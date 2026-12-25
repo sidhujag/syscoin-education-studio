@@ -4,6 +4,7 @@ import binascii
 import heapq
 import json
 import re
+import unicodedata
 
 from . import agent_store, client_terms
 
@@ -11,8 +12,7 @@ from . import agent_store, client_terms
 _BUDGET = 9000
 _FIELD = 1000
 _NOTE_STOPS = "。！？।॥؟"
-# Group adjacent terminators and their trailing closing quotation marks.
-_NOTE_SENTENCES = re.compile(rf"""[^{_NOTE_STOPS}]*[{_NOTE_STOPS}]+["'”’»」』）)\]]*|[^{_NOTE_STOPS}]+$""")
+_NOTE_TERMINATORS = re.compile(rf"[{_NOTE_STOPS}]+")
 # Match explicit credential assignments, including those shorter than the
 # general text validator's minimum. A discussion of private work is allowed.
 _CREDENTIAL = re.compile(
@@ -308,6 +308,20 @@ def _terms(text):
     return set(client_terms._terms(text))
 
 
+def _note_sentences(text):
+    """Keep each adjacent terminator and Unicode closing punctuation with its sentence."""
+    start = 0
+    for match in _NOTE_TERMINATORS.finditer(text):
+        end = match.end()
+        # ASCII neutral quotes are Po, unlike Unicode final/closing punctuation.
+        while end < len(text) and (text[end] in "\"'" or unicodedata.category(text[end]) in ("Pe", "Pf")):
+            end += 1
+        yield text[start:end]
+        start = end
+    if start < len(text):
+        yield text[start:]
+
+
 def _snippet(text, terms, *, direct_note=False):
     if len(text.encode()) <= _FIELD:
         return text
@@ -318,7 +332,7 @@ def _snippet(text, terms, *, direct_note=False):
     if direct_note and not excerpt and any(stop in text for stop in _NOTE_STOPS):
         # Only recover a previously omitted, single-field note. Do not
         # reinterpret an already visible excerpt or a multi-field receipt.
-        parts = [piece.strip() for part in parts for piece in _NOTE_SENTENCES.findall(part) if piece.strip()]
+        parts = [piece.strip() for part in parts for piece in _note_sentences(part) if piece.strip()]
         excerpt = _excerpt(parts, terms)
     return excerpt
 

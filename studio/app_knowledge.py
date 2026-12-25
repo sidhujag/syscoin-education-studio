@@ -5,7 +5,7 @@ returns a public method for local inspection. It never runs the implementation.
 """
 from functools import partial
 
-from . import agent_history, org_agent_library as library, org_library_view
+from . import agent_history, agent_wasm, org_agent_library as library, org_library_view
 from . import org_peer_access, org_peer_resources as resources, org_peers, org_store as store
 from .agent_store import digest, encode
 from .app_native import Action, App, Reply, Tool
@@ -219,9 +219,11 @@ def _object(fields, *required):
 
 _ID = dict(type="integer", minimum=1, maximum=2**53 - 1)
 _HASH = dict(type="string", pattern="^[a-f0-9]{64}$")
-_CONTRACT = _object(dict(input=_text(20), output=_text(20)))
-_ARTIFACT = _object(dict(name=_text(72), purpose=_text(240), source=_text(24_576),
-                         contract=_CONTRACT, runtime=_text(80), abi=_text(80)))
+_TYPE = dict(type="string", enum=list(agent_wasm.TYPES))
+_CONTRACT = _object(dict(input=_TYPE, output=_TYPE))
+_ARTIFACT = _object(dict(name=_text(72), purpose=_text(240), source=_text(agent_wasm.LIMITS["source_bytes"]),
+                         contract=_CONTRACT, runtime=dict(_text(80), const="wasmtime==" + agent_wasm.ENGINE),
+                         abi=dict(_text(80), const=agent_wasm.ABI)))
 _SHARED = dict(target=_ID, title=_text(100), body=_text(800),
                cost_micros=dict(type=["integer", "null"], minimum=0, maximum=2**53 - 1))
 _METHOD = _object(dict(_SHARED, kind=dict(type="string", const="contribution"), source=_text(200),

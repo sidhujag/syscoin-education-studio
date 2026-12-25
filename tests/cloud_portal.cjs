@@ -14351,14 +14351,13 @@ for(const [width,height] of [[320,240],[568,280],[1180,340]])test("Public guide 
   assert.ok(await results.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await card.press("Enter");
   const detail=box.locator("#knowledge-detail"),pre=detail.locator(".kb-example"),source=detail.getByRole("link",{name:/Open source/});
-  await source.waitFor();assert.equal(await detail.locator("h3").textContent(),guide.title);
+  await pre.waitFor();assert.equal(await detail.locator("h3").textContent(),guide.title);
   assert.equal(await detail.locator(".kb-text").textContent(),guide.body);
-  if(type==="guide")assert.equal(await pre.textContent(),guide.example);
-  else assert.equal(await pre.count(),0);
+  assert.equal(await pre.textContent(),guide.example);
   assert.equal(await source.getAttribute("href"),guide.source);
   assert.ok(await box.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   assert.ok(await detail.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight>el.clientHeight));
-  if(type==="guide")assert.ok(await pre.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.ok(await pre.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await source.focus();
   const visible=await source.evaluate(el=>{
     const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();
@@ -14396,13 +14395,14 @@ for(const type of ["guide","note"])for(const [width,height] of [[568,280],[1180,
   assert.ok(await results.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await card.press("Enter");
   const detail=box.locator("#knowledge-detail"),pre=detail.locator(".kb-example"),source=detail.getByRole("link",{name:/Open source/});
-  await pre.waitFor();assert.equal(await detail.locator("h3").textContent(),guide.title);
+  await source.waitFor();assert.equal(await detail.locator("h3").textContent(),guide.title);
   assert.equal(await detail.locator(".kb-text").textContent(),guide.body);
-  assert.equal(await pre.textContent(),guide.example);
+  if(type==="guide")assert.equal(await pre.textContent(),guide.example);
+  else assert.equal(await pre.count(),0);
   assert.equal(await source.getAttribute("href"),guide.source);
   assert.ok(await box.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   assert.ok(await detail.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight>el.clientHeight));
-  assert.ok(await pre.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  if(type==="guide")assert.ok(await pre.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await source.focus();
   const visible=await source.evaluate(el=>{
     const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();

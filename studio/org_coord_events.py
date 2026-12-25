@@ -9,13 +9,25 @@ import json
 from . import org_peer_access, org_store as store
 
 
+_PLACED = """FROM org_arrivals a JOIN org_assembly b ON b.batch=a.batch AND b.state='active'
+    WHERE a.state='placed' AND a.sponsor=''"""
+
+
 def placement(db, actor, scope, *, capture=False):
     seat=scope.seat(actor) if capture else scope.eligible_seat(actor)
     if not seat or seat.reader:
         return None
-    return db.execute("""SELECT a.* FROM org_arrivals a JOIN org_assembly b
-        ON b.batch=a.batch AND b.state='active' WHERE a.member=? AND a.state='placed'
-        AND a.sponsor='' ORDER BY a.id DESC LIMIT 1""",(actor,)).fetchone()
+    return db.execute("SELECT a.* "+_PLACED+" AND a.member=? ORDER BY a.id DESC LIMIT 1",(actor,)).fetchone()
+
+
+def placements(db, actors, scope, *, capture=False):
+    """Exact current placed recipients, projected once for the supplied roster."""
+    eligible = scope.seat if capture else scope.eligible_seat
+    actors = [actor for actor in actors if (seat:=eligible(actor)) and not seat.reader]
+    if not actors:
+        return {}
+    return {row["member"]:row for row in db.execute("SELECT a.* FROM org_arrivals a WHERE id IN (SELECT max(a.id) "+
+        _PLACED+" AND a.member IN (SELECT value FROM json_each(?)) GROUP BY a.member)", (store.compact(actors),))}
 
 
 def emit(db, now, actor, kind, object_id, revision, facts, audience, *, expires=0):

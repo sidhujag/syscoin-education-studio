@@ -152,6 +152,38 @@ class Scenarios:
         with self.assertRaises(ValueError):
             self.ada.chat.invite(self.ada.chat.get(room),dict(moved,relation="direct report",manager=self.ids["Ada"]),operation="forged-contact")
 
+    def test_batched_channel_placements_match_exact_single_reads(self):
+        from studio import org_coord_events
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.join(room,self.ada,self.cam,"cam")
+        # The exact membership stay and current placement remain the signed
+        # audience. Compare the batch to the original per-member lookup.
+        def individual(db,actors,scope,*,capture=False):
+            return {actor:row for actor in actors
+                    if (row:=org_coord_events.placement(db,actor,scope,capture=capture))}
+        for paused in (False,True):
+            self.team.share(not paused)
+            current=self.ada.chat.get(room)
+            with patch.object(org_coord_events,"placements",individual):
+                self.assertEqual(self.ada.chat.get(room),current)
+            if not paused:
+                contacts=self.ada.chat.contacts()
+                with patch.object(org_coord_events,"placements",individual):
+                    self.assertEqual(self.ada.chat.contacts(),contacts)
+        self.team.share(True)
+        # Older replaced placement cannot revive a stale audience, batch or
+        # single. The signed contact list above used the exact current key.
+        with self.team.db() as db:
+            from studio import org_peer_access
+            actor=self.ids["Bob"]
+            db.execute("""INSERT INTO org_arrivals(batch,identity,state,member,reference,invite_hash,expires)
+                VALUES(?,'retired-projection','left',?,'retired-projection','fixture',0)""",(self.team.batch,actor))
+            scope=org_peer_access.Scope(db,self.team.now,self.ids["Ada"])
+            self.assertIsNone(org_coord_events.placement(db,actor,scope))
+            self.assertNotIn(actor,org_coord_events.placements(db,[actor,self.ids["Ada"]],scope))
+        self.assertNotIn(self.ids["Bob"],{r["id"] for r in self.ada.chat.contacts()["items"]})
+
     def test_current_sibling_contacts_can_coordinate_without_manager_relay(self):
         from tests.independent_fixtures import place
         def move_dan(to_ada, operation):

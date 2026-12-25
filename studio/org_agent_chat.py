@@ -59,10 +59,12 @@ def _room(db, now, room):
 
 def _members(db, room, scope, *, capture=False):
     members = []
-    for r in db.execute("""SELECT c.member_id id,c.joined_after,m.name,m.role
+    rows=list(db.execute("""SELECT c.member_id id,c.joined_after,m.name,m.role
         FROM org_chat_members c JOIN org_members m ON m.id=c.member_id AND m.active
-        WHERE c.group_id=? ORDER BY c.member_id""",(room,)):
-        a = _placed(db,r["id"],scope,capture=capture or not scope.enabled)
+        WHERE c.group_id=? ORDER BY c.member_id""",(room,)))
+    placements=org_coord_events.placements(db,(r["id"] for r in rows),scope,capture=capture or not scope.enabled)
+    for r in rows:
+        a = placements.get(r["id"])
         seat = scope.seat(r["id"])
         members.append(dict(id=r["id"],name=r["name"],role=r["role"],
                             stay=_stay(db,room,r["id"]), after=r["joined_after"],
@@ -105,10 +107,9 @@ def _open(view):
         raise store.Conflict("Reopen the channel before making this change.")
 
 
-def _contact(db, scope, issuer, actor, *, contacts=None):
+def _contact(db, scope, issuer, actor):
     from . import org_arrival_mail
-    if contacts is None:
-        contacts=org_arrival_mail._contacts(db,store.member(db,issuer))
+    contacts=org_arrival_mail._contacts(db,store.member(db,issuer))
     if actor not in contacts:
         return None
     a = _placed(db,actor,scope)
@@ -241,8 +242,8 @@ def _read(db, now, applicant, scope, data):
     if action=="contacts" and set(data) in ({"action"},{"action","after"},{"action","after","grant"}):
         from . import org_arrival_mail
         contacts=org_arrival_mail._contacts(db,store.member(db,actor))
-        items = [dict(c,seat=target[1]) for key,c in sorted(contacts.items())
-                 if (target:=_contact(db,scope,actor,key,contacts=contacts))]
+        placed = org_coord_events.placements(db,contacts,scope)
+        items = [dict(c,seat=scope.seat(key).grant) for key,c in sorted(contacts.items()) if key in placed]
         visible = {item["id"] for item in items} | {actor}
         for item in items:
             if item.get("manager") not in visible:

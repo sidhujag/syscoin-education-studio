@@ -775,7 +775,7 @@ for(const width of [320,1180])test("Community read recovery clears stale error w
   await note.fill("Unsent read-only question");await note.focus();await pauseAfterSetup(p);
   failed=true;
   await p.clock.fastForward(23000);await status.waitFor();
-  const notice=await status.textContent();assert.match(notice,/Could not/);
+  const notice=await status.textContent();assert.equal(notice,"No se pudieron actualizar los proyectos. Inténtalo de nuevo.");
   failed=false;
   const response=p.waitForResponse(r=>r.url().endsWith("op=community"));
   await p.clock.fastForward(23000);assert.equal((await response).status(),200);

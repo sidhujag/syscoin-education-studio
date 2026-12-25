@@ -1508,6 +1508,52 @@ async function readReply(p,data,actions=[]){
   await p.locator(".ap-result").waitFor();
 }
 
+for(const width of [320,1180])for(const status of ["untested","proven"])test("Knowledge evidence wording matches the dedicated reference view · "+status+" "+width,async t=>{
+  const p=await mount(t,width,width===320?568:844);
+  const published=status==="untested",expected=published?"Tests passed":"Used by another operator";
+  await p.evaluate(({published,status})=>{
+    const {app,read}=fx;app.id="studio.knowledge";app.name="Knowledge";
+    read.inputSchema.properties.ref={type:"string"};
+    const item={key:published?"tool:2":"method:2",kind:published?"tool":"method",title:"Check the build",
+      summary:"Check the missing target.",source:"Original procedure",scope:"Studio",byline:"Member",status,published};
+    fx.items=[item];fx.detail={...item,body:item.summary,version:"1",revision:1,checked:"",example:"",
+      evidence:published?[]:[{result:"used",independent:true,body:"Reused the method."}],
+      checks:published?0:1,uses:published?0:1,local_checks:0,local_uses:0};
+    fx.hook=d=>{
+      if(d.action!=="call")return;
+      const record={app:app.id,revision:app.revision,request_id:d.request_id,native:true,present:false,
+        effect:read.effect,version:read.version,tool:d.tool,updated:1800000000,state:"succeeded"};
+      if(d.arguments.ref)return {item:{...record,summary:item.title+" · "+item.status,data:fx.detail}};
+      const action={tool:{name:read.name,title:read.title,version:read.version,effect:read.effect,fresh:false},
+        label:"Open reference",target:item.title+" · "+item.key,arguments:{ref:item.key},row:0,group:"items"};
+      return {item:{...record,summary:"References found · 1",data:{items:fx.items},actions:[action]}};
+    };
+    fx.open();
+  },{published,status});
+  await text(p,"Check availability").click();await click(p,"View privately");
+  const row=p.locator(".ap-records>li");await row.waitFor();
+  assert.match(await row.innerText(),new RegExp(expected));
+  assert.doesNotMatch(await row.innerText(),new RegExp("\\b"+status+"\\b","i"));
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),{items:await p.evaluate(()=>fx.items)});
+  await row.getByRole("button",{name:/^Open reference/}).click();
+  const article=p.locator(".ap-article");await article.waitFor();
+  assert.equal(await p.locator(".ap-answer").innerText(),"Check the build");
+  assert.match(await article.innerText(),new RegExp(expected));
+  assert.match(await article.innerText(),new RegExp("Checks\\s+"+(published?0:1)+"\\s+Uses\\s+"+(published?0:1)));
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),await p.evaluate(()=>fx.detail));
+  assert.equal((await calls(p,"call")).length,2);await check(p,"knowledge-evidence-"+status+"-"+width);
+});
+test("A different native app keeps its own literal status value",async t=>{
+  const p=await mount(t,320,568),data={title:"Method report",summary:"Read field measurements.",body:"Read field measurements.",
+    kind:"method",key:"method:2",status:"proven",published:true};
+  await readReply(p,data);
+  assert.match(await p.locator(".ap-article").innerText(),/Proven/);
+  assert.doesNotMatch(await p.locator(".ap-article").innerText(),/Used by another operator/);
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
+});
 test("Duplicate titles have distinct Details names and unrelated results stay compact",async t=>{
   const p=await mount(t,320,568);
   const items=["Orchard schedule","New water line"," Orchard  schedule "].map((title,i)=>({

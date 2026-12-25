@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,button as control,line,labelPair,pathIcon,matchesMember,memberRole} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,button as control,line,labelPair,pathIcon,matchesMember,memberRole} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -100,8 +100,13 @@ function series(values,list){
   return div("series",plot,list);
 }
 function resultBody(result,choose){
-  const body=div("result",node("p","ap-answer",result.summary));
   const data=result.data;
+  // Native Knowledge's status codes describe evidence, not absolute proof.
+  // Other apps own their own status meanings, even with similar row shapes.
+  const knownEvidence=item=>result.native===true&&result.app==="studio.knowledge"&&
+    (item?.kind==="method"||item?.kind==="tool")?evidenceLabel(item):null;
+  const named=knownEvidence(data)&&result.summary===data.title+" · "+data.status;
+  const body=div("result",node("p","ap-answer",named?data.title:result.summary));
   if(data==null)return body;
   if(lostDigits(result)){
     body.append(hint("This browser can’t show the exact digits. Check the receipt in the SDK or a newer browser."));
@@ -144,7 +149,7 @@ function resultBody(result,choose){
       const repeated=key==="byline"&&text===item.scope||
         key==="kind"&&typeof item.scope==="string"&&item.scope.toLowerCase().endsWith(" "+text.toLowerCase());
       if(repeated||key==="status"&&text==="reference")details[key]=text;
-      else if(text)note.push(key==="kind"||key==="status"?label(text):text);
+      else if(text)note.push(key==="status"?(knownEvidence(item)||label(text)):key==="kind"?label(text):text);
       delete fields[key];
     }
     if(note.length)row.append(node("small",item.status==="contested"?"ap-contested":"",line(...note)));

@@ -812,13 +812,24 @@ function section(box,draw,{api,expires,members,owner,ask}){
       outcomeKeys.has(focused.parentElement)?focused.parentElement:null;
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
     const reveal=previous&&previous.top>=0&&previous.bottom<=innerHeight;
+    const studyViewport=previous&&!reveal?(()=>{
+      const rows=[...body.querySelectorAll(":scope > details[data-study-id]")];
+      const marker=rows.find(row=>{
+        const summary=row.querySelector(":scope > summary"),r=summary?.getBoundingClientRect();
+        return summary!==focused&&r&&r.top>=0&&r.bottom<=innerHeight&&
+          rows.filter(other=>other.dataset.studyId===row.dataset.studyId).length===1;
+      });
+      return {top:scrollY,left:scrollX,height:body.getBoundingClientRect().height,marker:marker?{
+        id:marker.dataset.studyId,text:marker.textContent,open:marker.open,
+        top:marker.querySelector(":scope > summary").getBoundingClientRect().top}:null};
+    })():null;
     const outcomeRect=focusedOutcome?focused.getBoundingClientRect():null;
     const revealOutcome=focused!==scrollOwner&&outcomeRect&&outcomeRect.width>0&&outcomeRect.height>0&&outcomeRect.top>=0&&
       outcomeRect.bottom<=innerHeight&&outcomeRect.left>=0&&outcomeRect.right<=innerWidth;
     const outcomes=reading?outcomePlan(body,data.outcomes):null;
     stale=false;dirty=false;
+    let retained=false;
     if(!staticOutcomes(body,data,outcomes)){
-      let retained=false;
       if(outcomes?.rows.some(Boolean)){
         const next=node("div");
         draw(next,data,people,commit,now,ask);
@@ -843,6 +854,20 @@ function section(box,draw,{api,expires,members,owner,ask}){
           const r=target.getBoundingClientRect();
           const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
           if(r.height<=innerHeight&&delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+        }else if(retained&&studyViewport&&document.activeElement===target){
+          // Keeping an unrelated Outcome attached can change the browser's
+          // scroll anchor when the surrounding Study rows are replaced.
+          // An already clipped/offscreen Study never requests auto-reveal.
+          const {top,left,height,marker}=studyViewport;
+          if(Math.abs(body.getBoundingClientRect().height-height)<1){
+            scrollTo({top,left,behavior:"instant"});
+          }else if(marker){
+            const matches=[...body.querySelectorAll(":scope > details[data-study-id]")].filter(row=>row.dataset.studyId===marker.id);
+            if(matches.length===1&&matches[0].textContent===marker.text&&matches[0].open===marker.open){
+              const r=matches[0].querySelector(":scope > summary").getBoundingClientRect();
+              scrollBy({top:r.top-marker.top,behavior:"instant"});
+            }
+          }
         }
       }
     }

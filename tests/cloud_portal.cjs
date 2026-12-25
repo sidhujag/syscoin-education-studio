@@ -7439,6 +7439,31 @@ for(const width of [320,1180])for(const mode of ["reorder","removed","offscreen"
 });
 
 
+for(const width of [320,1180])test("Pass17 passive Learning focus geometry · clipped study follows unchanged reading marker after growth at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+    board.studies=Array.from({length:25},(_,i)=>({...board.studies[1],id:100+i,title:"Archived study "+i}));
+  });
+  await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),summary=id=>section.locator('[data-study-id="'+id+'"]>summary');
+  const target=summary(110),late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+  await target.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});scrollBy({top:el.getBoundingClientRect().top-innerHeight+10,behavior:"instant"});});
+  const prior=await target.evaluate(el=>{
+    const r=el.getBoundingClientRect(),rows=[...el.parentElement.parentElement.querySelectorAll(":scope > details[data-study-id]")];
+    const marker=rows.find(row=>{const s=row.querySelector(":scope > summary"),b=s.getBoundingClientRect();return s!==el&&b.top>=0&&b.bottom<=innerHeight;});
+    return {top:r.top,bottom:r.bottom,y:scrollY,focus:document.activeElement===el,id:Number(marker.dataset.studyId),markerTop:marker.querySelector(":scope > summary").getBoundingClientRect().top};
+  });
+  assert.ok(prior.focus&&prior.top<340&&prior.bottom>340,JSON.stringify(prior));
+  const added=Array.from({length:4},(_,i)=>({...data.studies[0],id:200+i,title:"Additional archived study "+i}));
+  const studies=[...added,...data.studies.filter(row=>row.id!==110),data.studies[10]];
+  late.resolve({...data,studies});await waitOutcomeRefresh(p);
+  const after=await target.evaluate(el=>({focus:el===document.activeElement,y:scrollY}));
+  const markerTop=await summary(prior.id).evaluate(el=>el.getBoundingClientRect().top);
+  assert.ok(after.focus&&after.y>prior.y&&Math.abs(markerTop-prior.markerTop)<=1,JSON.stringify({prior,after,markerTop}));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
+});
 async function passiveOutcomePage(t,width,configure=()=>{}){
   return learningPage(t,width,"activity",board=>{
     board.studies=[];board.actions=[];board.targets=[];board.grants=[];

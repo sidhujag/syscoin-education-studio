@@ -90,14 +90,26 @@ def _messages(db, now, thread, before, query):
     if thread:
         restrictions += " AND l.thread=:thread AND l.event_id<:before"
         args.update(thread=thread,before=before or 2**63-1)
-    names = dict(db.execute("SELECT id,name FROM org_members"))
-    rooms = {}
-    if not thread.startswith("pair:"):
-        closed = org_chat_cleanup.rooms(db)
-        rooms = {r["id"]:dict(r) for r in db.execute(
-            "SELECT id,title,title AS original,created_at FROM org_chat_groups")
-            if r["id"] not in closed and (not thread or thread=="group:"+str(r["id"]))}
-    org_group_sources.mask(db,rooms)
+    names, rooms = {}, {}
+    room_query = title_query = None
+    def name_of(member):
+        if member not in names:
+            row = db.execute("SELECT name FROM org_members WHERE id=?",(member,)).fetchone()
+            names[member] = row[0] if row else None
+        return names[member]
+    def room_for(key):
+        nonlocal room_query, title_query
+        if key not in rooms:
+            if room_query is None:
+                room_query = ("SELECT id,title,title AS original,created_at FROM org_chat_groups g WHERE g.id=?"
+                              +org_chat_cleanup.exclude_closed(db,"g.id"))
+            row = db.execute(room_query,(key,)).fetchone() if 0<key<2**63 else None
+            rooms[key] = dict(row) if row else None
+            if rooms[key]:
+                if title_query is None:
+                    title_query = org_group_sources._link_query(db)
+                org_group_sources.mask(db,{key:rooms[key]},query=title_query)
+        return rooms[key]
     seen, stays = set(), {}
     sql = """SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
         FROM org_chat_log l CROSS JOIN org_events e ON e.id=l.event_id
@@ -127,11 +139,11 @@ def _messages(db, now, thread, before, query):
             continue
         if source in ("owner","studio") and not (kind=="group" and source=="owner"):
             continue
-        name = "Owner" if source=="owner" else names.get(source)
+        name = "Owner" if source=="owner" else name_of(source)
         needs_author_check = not name
         room = None
         if kind=="group" and peer is None and re.fullmatch(r"group:[1-9][0-9]{0,18}",ref):
-            room = rooms.get(int(ref[6:]))
+            room = room_for(int(ref[6:]))
             if not room or room["created_at"]>at:
                 continue
             # Resolve native room access once in this read transaction.
@@ -153,8 +165,8 @@ def _messages(db, now, thread, before, query):
             title = room["title"]
             if subject==room["original"]:
                 subject = ""
-        elif (kind in ("handoff","recognize","coach") and peer in names and peer not in ("owner","studio")
-              and peer!=source and ref==org_chat.pair(source,peer) and name):
+        elif (kind in ("handoff","recognize","coach") and isinstance(peer,str) and peer not in ("owner","studio")
+              and peer!=source and ref==org_chat.pair(source,peer) and name and name_of(peer) is not None):
             title = " · ".join(names[a] for a in sorted((source,peer)))
         else:
             continue

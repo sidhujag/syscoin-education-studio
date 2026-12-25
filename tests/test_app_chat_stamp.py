@@ -132,9 +132,13 @@ class Refresh:
             service.identity = SimpleNamespace(validate=lambda token, **kw: identities.get(token))
             key = "agent:" + agent_arrival.public_key(w.agents[0])
             config = w.root / "apps.json"
+            long_name, long_title = "a"*128, "😀"*200
+            bare_names = ("b"*127+"a", "b"*127+"b")
+            names = [TOOL["name"],long_name,*bare_names]
+            grant = dict(GRANT,invoke=names,present=names)
             entry = dict(id="resources", name="Room finder", description="Search meeting rooms.",
                          provider="Building team", revision="1", server=dict(command=["/opt/test-fixture"]),
-                         access={"owner":GRANT, guest_id:GRANT, key:GRANT})
+                         access={"owner":grant, guest_id:grant, key:grant})
             config.write_text(json.dumps(dict(installations=[entry, dict(entry,id="other",name="Other rooms")])))
             service.apps = service.swarm.org_apps = org_apps.Hub(config)
             target = dict(app="resources", revision=org_apps.Installation.configured(entry).profile["revision"])
@@ -178,7 +182,9 @@ class Refresh:
 
             with (patch.object(cloud_apps,"time",SimpleNamespace(time=lambda:w.now)),
                   patch.object(cloud_people,"time",SimpleNamespace(time=lambda:w.now)),
-                  patch.object(app_mcp,"discovery",return_value=[dict(TOOL,version=version)]),
+                  patch.object(app_mcp,"discovery",return_value=[dict(TOOL,version=version),
+                      dict(TOOL,name=long_name,title=long_title,version=version),
+                      *(dict(TOOL,name=n,title=n,version=version) for n in bare_names)]),
                   patch.object(app_mcp,"invoke",side_effect=invoke)):
                 api(dict(action="preferences",enabled=True,**target))
                 api(dict(action="preferences",enabled=True,**target),"guest")
@@ -251,9 +257,9 @@ class Refresh:
 
                 # A cold pre-index workspace still reads exactly the same
                 # cards. The next real publication installs the sparse index.
-                def indexed(db):
+                def indexed(db, name="org_app_form_refresh"):
                     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
-                                           ("org_app_form_refresh",)).fetchone())
+                                           (name,)).fetchone())
 
                 def work(room=rooms[1]):
                     with w.db() as db:
@@ -311,18 +317,60 @@ class Refresh:
                     self.assertFalse(indexed(db))
                 if not self.postgres:
                     self.assertGreater(old_work,large_work+100)
-                post(rooms[0],REQ,"snapshot")
+                previous_event = post(rooms[0],REQ,"snapshot")["event"]
                 with w.db() as db:
                     self.assertTrue(indexed(db))
                 # The publication was in a different room.
                 self.assertEqual(work()[0],after)
+
+                # Recover the exact existing publication behind newer cards of
+                # another source, without reading those unrelated results.
+                def publication(source=REQ):
+                    with w.db() as db:
+                        steps = []
+                        if not self.postgres:
+                            db.set_progress_handler(lambda: steps.append(1) or 0,100)
+                        try:
+                            value = org_app_chat.dispatch(db,w.now,service.apps.read(),"owner",
+                                dict(action="preview",source=source,destination=destination(rooms[0]),**target))
+                        finally:
+                            if not self.postgres:
+                                db.set_progress_handler(None,0)
+                        return value,len(steps)
+
+                small_form = work(rooms[0])[1]
+                previous, small_publication = publication()
+                self.assertEqual(previous["previous"]["mode"],"snapshot")
+                retain(rooms[0],new["event"],32 if self.postgres else 12000)
+                found, large_publication = publication()
+                self.assertEqual(found,previous)
+                if not self.postgres:
+                    self.assertLess(large_publication,small_publication+100)
+                with w.db(write=True) as db:
+                    db.execute("DROP INDEX org_app_publication")
+                    db.execute("SAVEPOINT publication_upgrade")
+                    org_app_chat._install(db)
+                    self.assertTrue(indexed(db,"org_app_publication"))
+                    db.execute("ROLLBACK TO publication_upgrade")
+                    db.execute("RELEASE publication_upgrade")
+                    self.assertFalse(indexed(db,"org_app_publication"))
+                self.assertEqual(publication()[0],previous)
+                with w.db() as db:
+                    self.assertFalse(indexed(db,"org_app_publication"))
+                    before_posts = db.execute("SELECT count(*) FROM org_app_posts").fetchone()[0]
+                # The first real write (even receipt recovery) upgrades the
+                # index, without publishing or consuming another receipt.
+                recovered = api(dict(action="share",source=REQ,destination=destination(rooms[0]),**target,
+                    mode=previous["previous"]["mode"],stamp=previous["stamp"],request_id=previous["previous"]["request_id"]))["item"]
+                self.assertEqual(recovered["event"],previous_event)
+                with w.db() as db:
+                    self.assertTrue(indexed(db,"org_app_publication"))
+                    self.assertEqual(db.execute("SELECT count(*) FROM org_app_posts").fetchone()[0],before_posts)
+                post(rooms[0],REQ,"snapshot")
                 if not self.postgres:
                     # Thousands of ordinary repeats of a still-current form
                     # must cost only one exact visible witness; Disable skips
                     # the pair, not every card, even behind a newer result.
-                    small_form = work(rooms[0])[1]
-                    retain(rooms[0],new["event"],12000)
-                    post(rooms[0],REQ,"snapshot")
                     current_form, large_form = work(rooms[0])
                     self.assertLess(large_form,small_form+30)
                     api(dict(action="preferences",enabled=False,**target))
@@ -338,6 +386,54 @@ class Refresh:
                     self.assertEqual(old,disabled)
                     self.assertLessEqual(projections.call_count,3)
                     self.assertLess(old_epoch_work,small_form+7000)
+
+                # A printable, full-size caption can be far larger in bytes
+                # than its form identifier. Recover it using the original source.
+                long_tool = api(dict(action="describe",**target,tool=long_name,version=version))["item"]
+                long_source = long_tool["form_source"]
+                self.assertGreater(len(long_source.encode()),1000)
+                long_form = post(rooms[0],long_source,"form")
+                self.assertEqual(long_form["summary"],long_title)
+                long_view = publication(long_source)[0]
+                self.assertIn("request_id",long_view["previous"])
+                # Real bare forms can share the same short version/name prefix.
+                # The remaining full source must still choose its own receipt.
+                bare = []
+                for name in bare_names:
+                    tool = api(dict(action="describe",**target,tool=name,version=version))["item"]
+                    self.assertNotIn("form_source",tool)
+                    bare.append(f"form:{tool['version']}:{tool['name']}")
+                self.assertEqual(bare[0][:80],bare[1][:80])
+                first = post(rooms[0],bare[0],"form")
+                first_view = publication(bare[0])[0]
+                second = post(rooms[0],bare[1],"form")
+                second_view = publication(bare[1])[0]
+                self.assertEqual(publication(bare[0])[0],first_view)
+                self.assertNotEqual(first_view["previous"]["request_id"],second_view["previous"]["request_id"])
+                self.assertEqual(publication(long_source)[0],long_view)
+                shared = client.shared(destination(rooms[0]),events=[long_form["event"],first["event"],second["event"]])["items"]
+                self.assertEqual({c["event"] for c in shared},{long_form["event"],first["event"],second["event"]})
+                self.assertEqual(next(c["summary"] for c in shared if c["event"]==long_form["event"]),long_title)
+
+                # Keep the ordinary exact receipt bounded behind distinct
+                # current long-label cards. The source prefix must not grow
+                # with their multibyte caption.
+                short_view,short_work=publication()
+                retain(rooms[0],long_form["event"],32 if self.postgres else 6000)
+                found,large_work=publication()
+                self.assertEqual(found,short_view)
+                if not self.postgres:
+                    self.assertLess(large_work,short_work+100)
+                self.assertEqual(publication(bare[0])[0],first_view)
+                self.assertEqual(publication(bare[1])[0],second_view)
+                with w.db() as db:
+                    if not self.postgres and db.execute("SELECT sqlite_compileoption_used('ENABLE_DBSTAT_VTAB')").fetchone()[0]:
+                        count = db.execute("SELECT count(*) FROM org_app_cards WHERE app!=''").fetchone()[0]
+                        size = db.execute("SELECT sum(pgsize) FROM dbstat WHERE name='org_app_publication'").fetchone()[0]
+                        self.assertLess(size,360*count+65536)
+                    definition = db.execute("SELECT sql FROM sqlite_master WHERE name='org_app_publication'").fetchone()[0]
+                    self.assertIn("substr(source,1,80)",definition)
+                self.assertEqual(len(calls),1)
             service.swarm.org_api_request.assert_not_called()
 
 

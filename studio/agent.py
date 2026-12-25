@@ -558,8 +558,8 @@ class Agent:
             mail = {c["goal"]: c["receipt"]["mail"]["objective"] for c in checkpoints
                     if c["phase"] == "answer" and "mail" in c["receipt"]}
             ledger = client_expenses.Ledger(db)
-            costs = {g["objective"]: ledger.result(client_expenses.objective_id(g["objective"]))
-                     for g in goals if g["id"] not in mail}
+            labels = dict.fromkeys(g["objective"] for g in goals if g["id"] not in mail)
+            costs = {label: ledger.result(client_expenses.objective_id(label)) for label in labels}
             # Repeated questions can have distinct message IDs but one expense
             # objective. Report that aggregate once, including on a held retry.
             seen = {row["objective"] for row in costs.values()}

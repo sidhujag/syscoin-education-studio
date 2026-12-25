@@ -143,12 +143,15 @@ def find(db, now, actor, action, target):
     return dict(row) if row else None
 
 
+# A missing price retains the ceiling, including on a failed operation.
+# A missing disposition holds the remainder even if partial spend was reported.
+_AMOUNTS = """coalesce(sum(spent_micros),0),
+    coalesce(sum(CASE WHEN spent_micros IS NULL THEN max_micros
+                      WHEN outcome='unknown' THEN max(max_micros-spent_micros,0) ELSE 0 END),0)"""
+
+
 def _usage(db, now, key):
-    # A missing price retains the ceiling, including on a failed operation.
-    # A missing disposition holds the remainder even if partial spend was reported.
-    return db.execute("""SELECT coalesce(sum(spent_micros),0),
-        coalesce(sum(CASE WHEN spent_micros IS NULL THEN max_micros
-                          WHEN outcome='unknown' THEN max(max_micros-spent_micros,0) ELSE 0 END),0),
+    return db.execute(f"""SELECT {_AMOUNTS},
         count(*) FILTER (WHERE started>? OR outcome IN ('pending','unknown'))
         FROM org_grant_claims WHERE grant_id=?""", (now-store.DAY, key)).fetchone()
 
@@ -162,6 +165,10 @@ def view(db, now):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_grant_pauses'").fetchone():
         pauses={r["grant_id"]:dict(actor=r["actor"],at=r["at"],cause=r["cause"])
                 for r in db.execute("SELECT * FROM org_grant_pauses")}
+    # The owner lists every permission. Read its lifetime amounts once, using
+    # the same accounting as the per-grant limit check (no daily count here).
+    amounts={key:(spent,held) for key,spent,held in db.execute(f"""SELECT grant_id,{_AMOUNTS}
+        FROM org_grant_claims GROUP BY grant_id""")}
     for row in db.execute("SELECT * FROM org_grants ORDER BY id DESC"):
         item = dict(row)
         if row["id"] in pauses:
@@ -182,7 +189,7 @@ def view(db, now):
             valid = find(db, now, operator, item["action"], item["target"])
             if not valid or valid["id"] != item["id"]:
                 item["status"] = "paused"
-        item["spent_micros"], item["held_micros"], _ = _usage(db, now, item["id"])
+        item["spent_micros"], item["held_micros"] = amounts.get(item["id"],(0,0))
         result.append(item)
     return result
 

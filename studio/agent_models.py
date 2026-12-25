@@ -8,7 +8,7 @@ import math
 import re
 from time import monotonic
 
-from . import model
+from . import model, text_rules
 
 
 LOCAL = ("local:extractive", "bm25:passages")
@@ -17,7 +17,7 @@ _WORD = re.compile(r"[\w]+(?:[.-]\w+)*", re.UNICODE)
 
 
 def _words(line):
-    return _WORD.findall(line.casefold())
+    return _WORD.findall(text_rules.canonical_casefold(line))
 
 
 def _rank(route, prompt, effort):

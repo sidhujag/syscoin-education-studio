@@ -187,8 +187,10 @@ class Ledger:
             self.portable_owners = _portable_owners(db, self.add)
 
     def _row(self, key):
-        return self.rows.setdefault(key, dict(objective=key, attempts=0, failed=0, outcomes=0, pending=0,
-            inputs=0, outputs=0, missing_usage=0, seconds=0, held_micros=0, kinds={}))
+        if (row := self.rows.get(key)) is None:
+            self.rows[key] = row = dict(objective=key, attempts=0, failed=0, outcomes=0, pending=0,
+                inputs=0, outputs=0, missing_usage=0, seconds=0, held_micros=0, kinds={})
+        return row
 
     def add(self, key, kind, charge, price, *, attempts=1, outcomes=0, failed=False,
             unknown=False, pending=False, inputs=0, outputs=0, held_micros=0, seconds=0, missing_usage=0):

@@ -1,7 +1,9 @@
 """Private phone and attended Meet observations stay on the original local worker."""
 import asyncio
+import os
+import threading
 from types import SimpleNamespace
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_anam_account, agent_call_memory, agent_live, agent_live_sdk, client_live
@@ -47,6 +49,151 @@ class CallMemory(IsolatedAsyncioTestCase):
         with self.agent.store() as db:
             rows=db.execute("SELECT event,observed FROM agent_private_captions ORDER BY rowid").fetchall()
             self.assertEqual([tuple(row) for row in rows],[("first",100),("second",102)])
+
+    async def test_late_caption_writer_failure_is_observed_after_valid_terminal(self):
+        from studio.agent_postgres import StoreError
+        for kind,opening,late,error in (("native",self.f.reserve,True,StoreError),
+                ("Anam",self.open,True,StoreError),("native",self.f.reserve,False,TimeoutError)):
+            with self.subTest(kind=kind,late=late):
+                grant=opening()
+                sid=f"late-local-write-{kind}-{late}"
+                grant.dispatch()
+                grant.settle({"session_id":sid},final=False)
+                grant.begin_observer(sid)
+                words="A private utterance actually received."
+                first=SimpleNamespace(type="session.input_transcript.delta",event_id="original-audio",
+                    start_ms=0,end_ms=100,delta=words)
+                terminal=SimpleNamespace(type="session.closed",session=SimpleNamespace(id=sid),
+                    reason="close_requested",usage=SimpleNamespace(seconds=3))
+                entered,release=threading.Event(),threading.Event()
+                finished=[]
+                sent=[]
+                class Stream:
+                    async def __aiter__(stream):
+                        yield first
+                        self.assertTrue(await asyncio.to_thread(entered.wait,3))
+                        yield terminal
+                    async def send(stream,event):
+                        return None
+                async def send(event):
+                    sent.append(event)
+                relay=agent_live_sdk._Relay(grant,Stream(),send,set(),sid,
+                    worker=object() if kind=="native" else None)
+                discard=relay._discard_context
+                async def drain():
+                    if finished:
+                        return await discard()
+                    writer=next(task for task in asyncio.all_tasks()
+                        if task.get_coro().__qualname__=="_Relay._remember")
+                    finished.append(writer)
+                    if late:
+                        release.set()
+                        await asyncio.wait({writer})
+                    else:
+                        # The local timeout itself, not the drain's own
+                        # three-second deadline, must also propagate.
+                        asyncio.get_running_loop().call_soon(release.set)
+                def fail(*args,**kwargs):
+                    entered.set()
+                    self.assertTrue(release.wait(3))
+                    raise error("Synthetic local caption write failure.")
+                async def watch():
+                    await asyncio.Event().wait()
+                with (patch.object(agent_live.Grant,"observer_current",return_value=True),
+                      patch.object(relay,"authorized",side_effect=watch),
+                      patch.object(agent_live.Grant,"remember_captions",side_effect=fail) as writes,
+                      patch.object(relay,"_discard_context",side_effect=drain)):
+                    try:
+                        with self.assertRaisesRegex(error,"Synthetic local caption write failure"):
+                            await relay.pump(asyncio.Queue().get)
+                    finally:
+                        release.set()
+                        await relay.finish_observer()
+                        # Baseline can finish the late writer without reading
+                        # its error. Retrieve it here, even when assertions fail.
+                        if finished and finished[0].done() and not finished[0].cancelled():
+                            finished[0].exception()
+                    writes.assert_called_once()
+                self.assertTrue(any(e["type"]=="session.closed" for e in sent))
+                with self.agent.store() as db:
+                    row=db.execute("SELECT state,seconds,final FROM agent_live_calls WHERE ticket=?",(grant.ticket,)).fetchone()
+                    self.assertEqual(tuple(row),("ended",3,1))
+                    self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(grant.ticket,)).fetchone()[0],"closed")
+                    self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_private_captions'").fetchone())
+                self.assertNotIn(words,str(self.f.f.sent))
+
+    async def test_optional_context_drain_does_not_masquerade_as_revoked_voice(self):
+        from studio import agent_arrival
+        original=agent_live.Grant.settle
+        for revoked in (False,True):
+            with self.subTest(revoked=revoked):
+                grant=self.f.reserve()
+                sid=f"context-terminal-{revoked}"
+                grant.dispatch()
+                grant.settle({"session_id":sid},final=False)
+                grant.begin_observer(sid)
+                speech=SimpleNamespace(type="session.input_transcript.delta",event_id="input",
+                    start_ms=1,end_ms=100,delta="Actual received input.")
+                output=SimpleNamespace(type="session.output_transcript.delta",event_id="output",
+                    start_ms=101,end_ms=200,delta="Actual unconfirmed output.")
+                terminal=SimpleNamespace(type="session.closed",session=SimpleNamespace(id=sid),
+                    reason="close_requested",usage=SimpleNamespace(seconds=3))
+                context_started,close_requested=asyncio.Event(),asyncio.Event()
+                settling,release=threading.Event(),threading.Event()
+                extra=[]
+                sent=[]
+                def saved():
+                    with self.agent.store() as db:
+                        return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_private_captions'").fetchone()
+                            and db.execute("SELECT count(*) FROM agent_private_captions WHERE ticket=?",(grant.ticket,)).fetchone()[0]==2)
+                class Stream:
+                    async def __aiter__(stream):
+                        await asyncio.wait_for(context_started.wait(),3)
+                        yield speech
+                        yield output
+                        async with asyncio.timeout(3):
+                            while not await asyncio.to_thread(saved):
+                                await asyncio.sleep(.01)
+                        if revoked:
+                            await asyncio.to_thread(agent_arrival.voice,self.agent,self.f.f.send,enabled=False)
+                            self.assertFalse(await asyncio.to_thread(grant.current))
+                            await asyncio.wait_for(close_requested.wait(),4)
+                        yield terminal
+                    async def send(stream,event):
+                        if event["type"]=="session.close":
+                            extra.append(event)
+                            release.set()
+                            close_requested.set()
+                async def send(event):sent.append(event)
+                relay=agent_live_sdk._Relay(grant,Stream(),send,set(),sid,worker=object())
+                async def context():
+                    context_started.set()
+                    if revoked:
+                        await asyncio.Event().wait()
+                    else:
+                        self.assertTrue(await asyncio.to_thread(settling.wait,3))
+                        self.assertTrue(relay.draining)
+                def settle(call,*args,**kw):
+                    if kw.get("final") and not revoked:
+                        settling.set()
+                        release.wait(.5)  # optional context finishes before the signed terminal
+                    return original(call,*args,**kw)
+                with (patch.object(agent_live.Grant,"observer_current",return_value=True),
+                      patch.object(relay,"refresh_context",side_effect=context),
+                      patch.object(agent_live.Grant,"settle",autospec=True,side_effect=settle)):
+                    await relay.pump(asyncio.Queue().get)
+                    await relay.finish_observer()
+                self.assertEqual(relay.authority_lost,revoked)
+                self.assertEqual(len(extra),int(revoked))
+                self.assertTrue(any(e["type"]=="session.closed" for e in sent))
+                with self.agent.store() as db:
+                    self.assertEqual(tuple(db.execute("SELECT state,seconds,final FROM agent_live_calls WHERE ticket=?",(grant.ticket,)).fetchone()),("ended",3,1))
+                    self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(grant.ticket,)).fetchone()[0],"unknown" if revoked else "closed")
+                    rows=db.execute("SELECT role,body FROM agent_private_captions WHERE ticket=? ORDER BY rowid",(grant.ticket,))
+                    expected=[("user",speech.delta)]+([] if revoked else [("draft",output.delta)])
+                    self.assertEqual([tuple(r) for r in rows],expected)
+                self.assertNotIn(speech.delta,str(self.f.f.sent))
+                self.assertNotIn(output.delta,str(self.f.f.sent))
 
     async def test_private_direct_captions_reopen_local_context_without_duplicate_or_meet_upload(self):
         grant=self.open()
@@ -621,3 +768,19 @@ class CallMemory(IsolatedAsyncioTestCase):
         grant.end_observer("quiet-call",closed=True)
         self.assertEqual(self.agent.reflections("Orion releases")[0]["insight"],"A manifest comparison helps test Orion releases.")
         self.assertNotIn(caption["delta"],str(self.f.f.sent))
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+class PostgresDrain(IsolatedAsyncioTestCase):
+    open=CallMemory.open
+    test_late_caption_writer_failure_is_observed_after_valid_terminal=CallMemory.test_late_caption_writer_failure_is_observed_after_valid_terminal
+    test_optional_context_drain_does_not_masquerade_as_revoked_voice=CallMemory.test_optional_context_drain_does_not_masquerade_as_revoked_voice
+
+    async def asyncSetUp(self):
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        class FixturePool:
+            db=SimpleNamespace(close=lambda:None)
+            connection=pool.connection
+        self.enterContext(patch("tests.test_agent_hiring._Pool",return_value=FixturePool()))
+        await CallMemory.asyncSetUp(self)

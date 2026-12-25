@@ -11917,6 +11917,178 @@ for(const width of [320,1180]){
   });
 }
 
+for(const width of [320,1180]){
+  test("First run · keyboard private code keeps focus through reveal, copy and dismiss at "+width,async t=>{
+    const f=await firstRun(t,{width,connected:false}),{p,team,posts}=f;
+    await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+    f.submit=()=>({...Object.assign(team,{founder_revision:team.founder_revision+1,founder_manual_expires:now+600}),
+      invitation:sampleInvite+team.founder_revision,expires:now+600});
+    await p.keyboard.press("Enter");await p.waitForSelector("#invitation");
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"invitation-reveal");
+    await setupTarget(p,"#invitation-reveal");
+    assert.equal(await p.textContent("#invitation-value"),"");
+    await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async()=>{throw Error("Denied");}}}));
+    await p.locator("#invitation-copy").press("Enter");
+    await p.locator("#assembly-message").filter({hasText:"Copy unavailable"}).waitFor();
+    assert.match(await p.textContent("#assembly-message"),/Reveal once/);
+    assert.equal(await p.textContent("#invitation-value"),"");
+    await setupTarget(p,"#invitation-reveal");
+    await p.keyboard.press("Enter");await p.waitForSelector("#invitation-value");
+    assert.equal(await p.textContent("#invitation-value"),sampleInvite+2);
+    await setupTarget(p,"#invitation-copy");
+    await p.keyboard.press("Enter");await p.locator("#assembly-message").filter({hasText:"Copy unavailable"}).waitFor();
+    await setupTarget(p,"#invitation-value");
+    assert.equal(await p.evaluate(()=>document.getSelection().toString()),sampleInvite+2);
+    await p.locator("#invitation-dismiss").press("Enter");await setupTarget(p,"#assembly-heading");
+    assert.equal(await p.textContent("#invitation-value"),"");assert.ok(await p.isHidden("#invitation"));
+    assert.ok(!(await p.evaluate(()=>document.getSelection().toString())).includes(sampleInvite));
+    // Replacing a previous invitation remains a separate explicit approval.
+    p.once("dialog",d=>d.accept());await p.locator("#invite-agent").press("Enter");
+    await setupTarget(p,"#invitation-reveal");
+    assert.equal(await p.textContent("#invitation-value"),"");
+    await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value=>{window.copied=value;}}}));
+    await p.locator("#invitation-copy").press("Enter");await setupTarget(p,"#assembly-heading");
+    assert.equal(await p.textContent("#invitation-value"),"");assert.equal(await p.evaluate(()=>window.copied),sampleInvite+3);
+    assert.deepEqual(posts.map(r=>r.body),[1,2].map(founder_revision=>({action:"invite",batch:team.batch,founder:true,founder_revision})));
+  });
+  test("First run · keyboard read retry returns to the newly available address at "+width,async t=>{
+    const f=await firstRun(t,{width}),{p,handlers,posts}=f;
+    const read=handlers.assembly;
+    handlers.assembly=()=>({status:503,error:"Unavailable."});
+    await p.locator("#setup-coordinator").press("Enter");await p.getByText(/Couldn’t check shared work/).waitFor();
+    await setupTarget(p,"#hosting-refresh");
+    handlers.assembly=read;
+    await p.keyboard.press("Enter");await p.waitForSelector("#email-send:enabled");
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"invite-address");
+    await setupTarget(p,"#invite-address");assert.deepEqual(posts,[]);
+  });
+  test("First run · keyboard email receipt lands on waiting status, not Reissue, at "+width,async t=>{
+    const f=await firstRun(t,{width}),{p,team,posts}=f;
+    await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-address");
+    f.submit=()=>{team.founder_revision++;team.email.invites=[{...pendingEmail,delivery:"queued"}];return team;};
+    await p.locator("#invite-address").fill(inviteAddress);await p.locator("#email-send").press("Enter");
+    await p.getByText("Waiting for your agent",{exact:true}).waitFor();
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"assembly-heading");
+    await setupTarget(p,"#assembly-heading");assert.ok(await p.isHidden("#email-invite"));
+    assert.ok(!(await p.innerText("#settings")).includes(inviteAddress));
+    assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress,founder:true,founder_revision:1}]);
+  });
+}
+
+test("First run · a lost keyboard code receipt returns to Refresh without retrying or revealing",async t=>{
+  const f=await firstRun(t,{connected:false}),{p,team,posts}=f;
+  await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+  f.submit=()=>{team.founder_revision++;team.founder_manual_expires=now+600;return "drop";};
+  await p.keyboard.press("Enter");await p.locator("#assembly-message").filter({hasText:"Refresh"}).waitFor();
+  await setupTarget(p,"#hosting-refresh");assert.equal(await p.textContent("#invitation-value"),"");
+  await p.keyboard.press("Enter");await p.waitForSelector("#coordinator-revoke:enabled");
+  await setupTarget(p,"#assembly-heading");assert.ok(await p.isHidden("#invitation"));assert.equal(posts.length,1);
+});
+
+test("First run · late invitation and clipboard receipts cannot take newer keyboard focus",async t=>{
+  const f=await firstRun(t,{connected:false}),{p,team,posts}=f;
+  await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+  const sent=Promise.withResolvers(),receipt=Promise.withResolvers();
+  f.submit=()=>{sent.resolve();return receipt.promise;};
+  await p.keyboard.press("Enter");await sent.promise;
+  await p.focus("#prefs");receipt.resolve({...Object.assign(team,{founder_revision:2,founder_manual_expires:now+600}),
+    invitation:sampleInvite,expires:now+600});
+  await p.waitForSelector("#invitation");assert.ok(await p.isVisible("#prefs:focus"));
+  assert.equal(await p.textContent("#invitation-value"),"");
+  await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:()=>new Promise(resolve=>window.finishCopy=resolve)}}));
+  await p.locator("#invitation-copy").press("Enter");await p.waitForFunction(()=>typeof window.finishCopy==="function");
+  await p.focus("#prefs");await p.evaluate(()=>window.finishCopy());
+  await p.waitForSelector("#invitation",{state:"hidden"});assert.ok(await p.isVisible("#prefs:focus"));
+  assert.equal(await p.textContent("#invitation-value"),"");assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])for(const moved of [false,true])test("First run · pending keyboard clipboard expires safely at "+width+" moved="+moved,async t=>{
+  const f=await firstRun(t,{width,connected:false}),{p,team,posts}=f;
+  await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+  await pauseAfterSetup(p);
+  const expires=await p.evaluate(()=>Math.ceil(Date.now()/1000)+8);
+  f.submit=()=>({...Object.assign(team,{founder_revision:2,founder_manual_expires:expires}),invitation:sampleInvite,expires});
+  await p.keyboard.press("Enter");await setupTarget(p,"#invitation-reveal");
+  await p.evaluate(deny=>{window.copies=[];Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:v=>{copies.push(v);return new Promise((resolve,reject)=>window.finishCopy=()=>deny?reject(Error("Denied")):resolve());}}});},width===1180);
+  await p.locator("#invitation-copy").press("Enter");await p.waitForFunction(()=>typeof window.finishCopy==="function");
+  if(moved)await p.focus("#prefs");
+  const remaining=await p.evaluate(expires=>expires*1000-Date.now(),expires);assert.ok(remaining>0);
+  await p.clock.fastForward(remaining+100);await p.waitForSelector("#invitation",{state:"hidden"});
+  const expired=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+  assert.equal(await p.textContent("#invitation-value"),"");
+  await p.evaluate(()=>window.finishCopy());await p.evaluate(()=>Promise.resolve());
+  const late=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+  assert.equal(await p.textContent("#invitation-value"),"");assert.ok(!(await p.textContent("#settings")).includes(sampleInvite));
+  assert.doesNotMatch(await p.textContent("#assembly-message"),/Copied|Copy unavailable/);
+  assert.deepEqual(await p.evaluate(()=>copies),[sampleInvite]);assert.equal(posts.length,1);
+  assert.deepEqual([expired,late],Array(2).fill(moved?"prefs":"assembly-heading"),"focus at expiry and after stale clipboard completion");
+});
+for(const [width,height] of [[320,240],[568,300]])test("First run · compact read retry reveals the whole focused address at "+width+"x"+height,async t=>{
+  const f=await firstRun(t,{width}),{p,handlers,posts}=f;await p.setViewportSize({width,height});
+  const original=handlers.assembly;handlers.assembly=()=>({status:503,error:"Unavailable."});
+  await p.locator("#setup-coordinator").press("Enter");await p.getByText(/Couldn’t check shared work/).waitFor();
+  await p.waitForSelector("#hosting-refresh:focus");handlers.assembly=original;
+  await p.keyboard.press("Enter");await p.waitForSelector("#invite-address:focus");
+  const box=await p.locator("#invite-address").evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:innerHeight};});
+  assert.ok(box.top>=0&&box.bottom<=box.height,JSON.stringify(box));assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,240],[390,260]])test("First run · compact Reveal presents the whole focused Copy at "+width+"x"+height,async t=>{
+  const f=await firstRun(t,{width,connected:false}),{p,team,posts}=f;await p.setViewportSize({width,height});
+  await p.locator("#setup-coordinator").press("Enter");await p.waitForSelector("#invite-agent.primary:focus");
+  f.submit=()=>({...Object.assign(team,{founder_revision:2,founder_manual_expires:now+600}),invitation:sampleInvite,expires:now+600});
+  await p.keyboard.press("Enter");await p.waitForSelector("#invitation-reveal:focus");
+  assert.equal(await p.textContent("#invitation-value"),"");
+  await p.keyboard.press("Enter");await p.waitForSelector("#invitation-copy:focus");
+  const box=await p.locator("#invitation-copy").evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:innerHeight};});
+  assert.ok(box.top>=0&&box.bottom<=box.height,JSON.stringify(box));
+  assert.equal(await p.textContent("#invitation-value"),sampleInvite);assert.equal(posts.length,1);
+});
+
+for(const denied of [false,true])test("First run · deliberate wheel preserves reader scroll at expiry, Copy "+(denied?"denied":"pending"),async t=>{
+  const f=await firstRun(t,{width:1180,connected:false}),{p,team,posts}=f;
+  await p.setViewportSize({width:1180,height:340});
+  await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+  const expiry=Math.floor(await p.evaluate(()=>Date.now()/1000))+60;
+  f.submit=()=>({...Object.assign(team,{founder_revision:team.founder_revision+1,founder_manual_expires:expiry}),
+    invitation:sampleInvite,expires:expiry});
+  await p.keyboard.press("Enter");await setupTarget(p,"#invitation-reveal");
+  await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:()=>new Promise((resolve,reject)=>{window.settleInvitationCopy=ok=>ok?resolve():reject(Error("Denied"));})}}));
+  await p.locator("#invitation-copy").press("Enter");await p.waitForFunction(()=>typeof window.settleInvitationCopy==="function");
+  const before=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
+  await p.mouse.move(20,50);await p.mouse.wheel(0,-500);
+  await p.waitForFunction(old=>scrollY<old,before.scroll);
+  if(denied){await p.evaluate(()=>window.settleInvitationCopy(false));await p.getByText(/Copy unavailable/).waitFor();}
+  const deliberate=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
+  await p.clock.fastForward(expiry*1000-(await p.evaluate(()=>Date.now()))+200);
+  await p.waitForSelector("#invitation",{state:"hidden"});assert.equal(await p.textContent("#invitation-value"),"");
+  const after=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
+  assert.equal(after.scroll,deliberate.scroll,"expiry must not override actual deliberate reader scrolling");
+  if(!denied)await p.evaluate(async()=>{window.settleInvitationCopy(true);await Promise.resolve();await Promise.resolve();});
+  assert.equal(await p.evaluate(()=>scrollY),deliberate.scroll);
+  assert.ok(!(await p.isVisible("#assembly-heading:focus")));assert.doesNotMatch(await p.textContent("#assembly-message"),/Copied\./);
+  assert.deepEqual(posts.map(r=>r.op),["assembly"]);
+});
+
+for(const wheel of [false,true])test("First run · revealed invitation expiry respects idle reader ownership, wheel="+wheel,async t=>{
+  const f=await firstRun(t,{width:1180,connected:false}),{p,team,posts}=f;
+  await p.setViewportSize({width:1180,height:340});
+  await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+  const expiry=Math.floor(await p.evaluate(()=>Date.now()/1000))+60;
+  f.submit=()=>({...Object.assign(team,{founder_revision:team.founder_revision+1,founder_manual_expires:expiry}),invitation:sampleInvite,expires:expiry});
+  await p.keyboard.press("Enter");await setupTarget(p,"#invitation-reveal");
+  await p.evaluate(()=>{window.copies=0;Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:()=>{copies++;throw Error('Unexpected copy');}}});});
+  await p.keyboard.press("Enter");await setupTarget(p,"#invitation-copy");assert.equal(await p.textContent("#invitation-value"),sampleInvite);
+  const before=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
+  if(wheel){await p.mouse.move(20,50);await p.mouse.wheel(0,-500);await p.waitForFunction(old=>scrollY<old,before.scroll);}
+  const deliberate=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));assert.equal(deliberate.focus,"invitation-copy");
+  await p.clock.fastForward(expiry*1000-(await p.evaluate(()=>Date.now()))+200);
+  await p.waitForSelector("#invitation",{state:"hidden"});assert.equal(await p.textContent("#invitation-value"),"");
+  const after=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
+  assert.equal(await p.evaluate(()=>copies),0);assert.equal(posts.length,1);
+  if(wheel){assert.equal(after.scroll,deliberate.scroll,"expiry must not override actual deliberate reader scrolling");assert.notEqual(after.focus,"assembly-heading");}
+  else await setupTarget(p,"#assembly-heading");
+});
+
 test("Coordinator succession · fresh authorization, private code, new immutable role",async t=>{
   const {p,open,config,handlers,user,posts}=await portal(t,{width:1150});
   const team={...pendingCoordinator(),founder_pending:false,founder_revision:2,placed:1,

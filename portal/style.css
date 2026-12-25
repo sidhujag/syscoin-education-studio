@@ -589,6 +589,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .storyboard :is(small,p){margin:0}
 .storyboard img{display:block;width:100%;max-width:48rem;aspect-ratio:16/9;border-radius:9px}
 .storyboard .buttons select{width:auto;max-width:100%;font-size:14px;padding:7px 10px;min-height:36px}
+.storyboard .caption-language{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;max-width:100%;overflow-wrap:anywhere}
+.storyboard .caption-language small{flex:none;max-width:100%}
 .storyboard .citation{font-size:14px}
 .storyboard>div:empty,.storyboard>small:empty{display:none}
 #attachments .analyze{display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer}

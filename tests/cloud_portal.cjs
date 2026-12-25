@@ -7452,13 +7452,19 @@ test("Storyboard keeps a completed review after the owner navigates away",async 
   const finish=await request;
   await p.click("[data-view=team]");await p.waitForSelector("#team");
   finish();await p.getByText("Clear hold").waitFor({state:"attached"});
-  await p.click("[data-view=activity]");await p.getByText(/On hold · original/).waitFor();
+  await p.click("[data-view=activity]");await p.getByText("On hold · Declared rights: Original",{exact:true}).waitFor();
   assert.equal(posts.length,1);
 });
 
-for(const width of [320,1180])test("Pass30 passive storyboard transcript distinguishes recorded claims and original captions at "+width,async t=>{
+for(const [width,height,scale,compact] of [
+  [320,760,1,false],[1180,760,1,false],
+  [320,340,1,true],[568,320,1,true],[320,340,2,true],
+  [320,220,2,true],[568,320,2,true],[1180,340,2,true]
+])test(compact?"Pass38 passive storyboard caption selector is legible at "+width+"x"+height+" text="+scale:
+  "Pass30 passive storyboard transcript distinguishes recorded claims and original captions at "+width,async t=>{
   const {p,open,user,handlers,posts,reads}=await portal(t,{width});
   user.briefing=true;
+  await p.setViewportSize({width,height});
   const frames=[
     {scene:"studio",caption:"An unclassified illustration",source:1},
     {scene:"workshop",caption:"Read the educational example",stage:"educational",source:2},
@@ -7498,14 +7504,77 @@ for(const width of [320,1180])test("Pass30 passive storyboard transcript disting
     const labels=await panel.locator(":scope > small.needed").innerText();
     const metadata=await panel.locator("ol li small").allTextContents();
     const language=panel.getByLabel("Caption language"),choices=await language.locator("option").allTextContents();
+    if(scale!==1)await panel.evaluate((el,scale)=>{
+      const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+      nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+    },scale);
     const fit=await language.evaluate(el=>{
       const probe=el.cloneNode(true);
       probe.style.cssText="position:absolute;width:max-content;max-width:none;visibility:hidden;pointer-events:none;";
+      probe.style.setProperty("font-size",getComputedStyle(el).fontSize,"important");
       el.after(probe);
-      const actual=el.getBoundingClientRect().width,intrinsic=probe.getBoundingClientRect().width;
-      probe.remove();return {actual,intrinsic};
+      const actual=el.getBoundingClientRect().width,intrinsic=probe.getBoundingClientRect().width,font=getComputedStyle(el).fontSize;
+      probe.remove();return {actual,intrinsic,font};
     });
-    assert.ok(fit.actual>=fit.intrinsic-1,JSON.stringify({width,choices,fit}));
+    assert.ok(fit.actual>=fit.intrinsic-1,JSON.stringify({width,height,scale,choices,fit}));
+    assert.equal(fit.font,14*scale+"px");
+    const languageOptions=await language.evaluate(el=>Array.from(el.options,option=>({
+      value:option.value,label:option.label,name:option.getAttribute("aria-label"),group:option.parentElement.label
+    })));
+    assert.deepEqual(languageOptions,detail.work.media.languages.map((tag,index)=>({
+      value:tag,label:tag==="und"?"Unspecified":tag.toUpperCase(),name:choices[index],group:index===0?"Original caption":"Translated captions"
+    })));
+    const kind=panel.locator(".caption-language small");
+    assert.equal(await language.inputValue(),detail.work.media.languages[0]);
+    assert.equal(await kind.textContent(),"Original caption");
+    assert.equal(await language.getAttribute("aria-describedby"),await kind.getAttribute("id"));
+    const assertLegible=async(expectedTag,expectedKind)=>{
+      assert.equal(await language.inputValue(),expectedTag);
+      assert.equal(await kind.textContent(),expectedKind);
+      const geometry=await language.evaluate(el=>{
+        const label=document.getElementById(el.getAttribute("aria-describedby")),box=el.getBoundingClientRect();
+        const probe=el.cloneNode(true);
+        probe.style.cssText="position:absolute;width:max-content;max-width:none;visibility:hidden;pointer-events:none;";
+        probe.style.setProperty("font-size",getComputedStyle(el).fontSize,"important");
+        el.after(probe);
+        const intrinsic=probe.getBoundingClientRect().width;probe.remove();
+        const range=document.createRange();range.selectNodeContents(label);
+        const lines=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+        const visible=r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;
+        const hit=(target,r)=>target.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));
+        // A native field can leave a padding/border sliver offscreen after
+        // the local transcript changes height. Require the complete padded
+        // reading region (including the native arrow), intrinsic width and hit,
+        // rather than an arbitrary border-pixel tolerance.
+        const style=getComputedStyle(el),px=name=>parseFloat(style[name]);
+        const readable={left:box.left,right:box.right,
+          top:box.top+px("borderTopWidth")+px("paddingTop"),
+          bottom:box.bottom-px("borderBottomWidth")-px("paddingBottom")};
+        return {label:el.selectedOptions[0].label,actual:box.width,intrinsic,
+          focus:document.activeElement===el&&el.matches(":focus-visible"),field:visible(readable)&&hit(el,readable),readable,
+          kind:lines.length>0&&lines.every(r=>visible(r)&&hit(label,r)),
+          kindRect:label.getBoundingClientRect().toJSON(),box:box.toJSON(),viewport:innerHeight,
+          rootOverflow:document.documentElement.scrollWidth-innerWidth};
+      });
+      assert.equal(geometry.label,expectedTag==="und"?"Unspecified":expectedTag.toUpperCase());
+      assert.ok(geometry.actual>=geometry.intrinsic-1&&geometry.focus&&geometry.field&&geometry.kind&&geometry.rootOverflow===0,
+        JSON.stringify({width,height,scale,expectedTag,expectedKind,geometry}));
+      if(process.env.STUDIO_TEST_SHOTS&&scale===2&&expectedTag==="pt-BR"){
+        await p.screenshot({path:require("node:path").join(process.env.STUDIO_TEST_SHOTS,"caption-"+width+"x"+height+"-text2.png")});
+      }
+    };
+    if(compact&&detail.work.story.subtitles){
+      // Genuine Tab from an inert citation, then the native selector's own
+      // arrow-key behavior. Neither citation nor action is activated.
+      await panel.locator("a").last().focus();await p.keyboard.press("Tab");
+      await assertLegible(detail.work.media.languages[0],"Original caption");
+      for(const tag of detail.work.media.languages.slice(1)){
+        await p.keyboard.press("ArrowDown");await assertLegible(tag,"Translated caption");
+        assert.deepEqual(await panel.locator("ol li p").allTextContents(),detail.work.story.subtitles[tag]);
+        assert.deepEqual(await panel.locator("ol li small").allTextContents(),metadata);
+      }
+      await p.keyboard.press("Home");await assertLegible(detail.work.media.languages[0],"Original caption");
+    }
     assert.deepEqual(await panel.locator("ol li p").allTextContents(),detail.work.story.frames.map(f=>f.caption));
     if(detail.work.story.subtitles?.es){
       await language.selectOption("es");
@@ -7719,7 +7788,7 @@ for(const width of [320,1180])test("Storyboard hold clearance and reassigned cor
   let question;
   p.once("dialog",d=>{question=d.message();return d.accept();});
   await p.getByText("Hold for correction").click();
-  await p.getByText(/On hold · original/).waitFor();
+  await p.getByText("On hold · Declared rights: Original",{exact:true}).waitFor();
   assert.match(question,/Work #9 in every project/);
   assert.equal(await p.getByText("Review rights and claims").count(),0);
   p.once("dialog",d=>d.dismiss());
@@ -7727,7 +7796,7 @@ for(const width of [320,1180])test("Storyboard hold clearance and reassigned cor
   assert.equal(posts.length,1);
   p.once("dialog",d=>{question=d.message();return d.accept();});
   await p.getByText("Clear hold").click();
-  await p.getByText(/Awaiting review · original/).waitFor();
+  await p.getByText("Awaiting review · Declared rights: Original",{exact:true}).waitFor();
   assert.match(question,/Each project will need a new review/);
   await p.getByText("Review rights and claims").waitFor();
   await p.getByText("Ask for revision").click();

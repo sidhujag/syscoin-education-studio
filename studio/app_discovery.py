@@ -56,8 +56,8 @@ def _concept(word):
 
 
 def _terms(value):
-    # Share AiDA's accent folding, phrase aliases and common word handling.
-    return frozenset(_concept(term) for term in client_terms._terms(_BOUNDARY.sub(" ", value), index=True))
+    # Share AiDA's accent folding and common word handling.
+    return frozenset(_concept(term) for term in client_terms._terms(_BOUNDARY.sub(" ", value)))
 
 
 def _analyse(ident="", name="", title="", provider="", description=""):
@@ -72,7 +72,7 @@ _index = lru_cache(maxsize=32768)(_analyse)
 # Many operation names can share a single description. Keep their small
 # token sets separate so a scan cannot evict every expensive description.
 _operation_terms = lru_cache(maxsize=32768)(_terms)
-_EXPANSIONS = frozenset(_CANONICAL.values()) | frozenset(client_terms._CONCEPTS)
+_EXPANSIONS = frozenset(_CANONICAL.values())
 
 
 def _literal(query, subjects, tail):

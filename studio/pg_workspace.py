@@ -134,6 +134,9 @@ class Workspace:
                     if org_spoken.installed(db) and not any(
                             col[1]=="after_event" for col in db.execute("PRAGMA table_info(org_spoken)")):
                         db.execute("ALTER TABLE org_spoken ADD COLUMN after_event INTEGER NOT NULL DEFAULT 0")
+                    from . import org_knowledge
+                    with db:
+                        org_knowledge.refresh_terms(db)
                     _persist(pg, image, db.serialize(), revision+1)
             elif not row or row[0] != FORMAT:
                 raise RuntimeError("Unsupported or missing Studio workspace. Restore before starting.")
@@ -217,6 +220,10 @@ class Workspace:
                 from . import org_roster
                 org_roster.upgrade(db)
             db.execute("PRAGMA foreign_keys=ON")
+            if write:
+                from . import org_knowledge
+                with db:
+                    org_knowledge.refresh_terms(db)
             if not write:
                 db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")

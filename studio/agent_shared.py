@@ -113,9 +113,8 @@ def fit_menu(entries, budget, *, query=""):
         terms=set(client_terms._terms(query))
         def relevance(item):
             entry=item[0]
-            labels=set(client_terms._terms(" ".join(str(entry.get(k,"")) for k in ("method","server")),
-                                          index=True,subphrases=True))
-            words=set(client_terms._terms(str(entry.get("description","")),index=True,subphrases=True))
+            labels=set(client_terms._terms(" ".join(str(entry.get(k,"")) for k in ("method","server"))))
+            words=set(client_terms._terms(str(entry.get("description",""))))
             return len(terms & (labels | words)),len(terms & labels)
         indexed.sort(key=relevance,reverse=True)
     result=[]

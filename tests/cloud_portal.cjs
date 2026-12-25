@@ -24851,3 +24851,61 @@ for(const width of [320,1180])test("Photo pending reader · boundary key after u
  assert.ok(await preview.evaluate(e=>e===document.activeElement));
  assert.equal(posts.filter(r=>r.op==="media"&&r.body.part===0).length,1);
 });
+
+for(const width of [320,1180])test("Chats rail · same-name current colleagues are visibly distinguishable at "+width,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Alex Reed",role:"Reviewer",sector:"engineering",portrait:null});
+ Object.assign(dev,{name:"Alex Reed",role:"Researcher",sector:"community",portrait:null});
+ await start();
+ const rowA=p.locator('#rail-dms [data-thread="dm:eng"]'),rowB=p.locator('#rail-dms [data-thread="dm:dev-1"]');await rowA.waitFor();await rowB.waitFor();
+ const labels=await Promise.all([rowA,rowB].map(r=>r.evaluate(el=>({visible:el.innerText,title:el.title,name:el.ariaLabel,full:el.scrollWidth<=el.clientWidth}))));
+ assert.notEqual(labels[0].visible,labels[1].visible,JSON.stringify(labels));
+ assert.match(labels[0].visible,/Reviewer/);assert.match(labels[1].visible,/Researcher/);
+ assert.ok(labels.every(label=>label.full));assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ assert.ok(await rowA.getAttribute("aria-label").then(text=>text.includes("Reviewer")));
+ assert.ok(await rowB.getAttribute("aria-label").then(text=>text.includes("Researcher")));
+ await rowB.click();await p.waitForSelector("#messages:has-text('Hello from dev-1')");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chats rail · same-role collision follows current roster and preserves exact focused unread identity at "+width,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Élodie Researcher",role:"Independent curriculum researcher",sector:"engineering",portrait:null});
+ Object.assign(dev,{name:"Second Researcher",role:eng.role,sector:eng.sector,portrait:null});
+ handlers.inbox=()=>({unread:1,latest:[{thread:"dm:eng",id:102,title:eng.name,sender:"eng",count:1,kind:"dm"}]});
+ await start();
+ const rowA=p.locator('#rail-dms [data-thread="dm:eng"]'),rowB=p.locator('#rail-dms [data-thread="dm:dev-1"]');
+ await rowA.waitFor();await rowA.scrollIntoViewIfNeeded();await rowA.focus();
+ assert.equal(await rowA.locator(".rail-contact-detail").count(),0);
+ assert.equal(await rowA.getAttribute("aria-label"),"Élodie Researcher, 1 unread");
+ dev.name="E\u0301lodie Researcher"; // Canonically equivalent visible name.
+ await p.clock.fastForward(5200);await rowA.locator(".rail-contact-detail").waitFor();
+ assert.ok(await rowA.evaluate(el=>el===document.activeElement));
+ assert.match(await rowA.locator(".rail-contact-detail").innerText(),/Engineering · eng$/);
+ assert.match(await rowB.locator(".rail-contact-detail").innerText(),/Engineering · dev-1$/);
+ assert.match(await rowA.getAttribute("aria-label"),/Engineering · eng, 1 unread$/);
+ await p.locator("#rail-dms").evaluate(el=>{
+  for(const n of el.querySelectorAll(".rail-contact-name .rail-name,.rail-contact-detail"))
+   n.style.setProperty("font-size",parseFloat(getComputedStyle(n).fontSize)*2+"px","important");
+ });
+ for(const row of [rowA,rowB]){
+  await row.scrollIntoViewIfNeeded();
+  const info=await row.evaluate(el=>{
+   const r=el.getBoundingClientRect(),detail=el.querySelector(".rail-contact-detail"),d=detail.getBoundingClientRect(),
+    text=detail.firstChild,last=document.createRange();last.setStart(text,text.length-3);last.setEnd(text,text.length);const g=last.getBoundingClientRect();
+   return {rowWidth:el.clientWidth,scroll:el.scrollWidth,rowBottom:r.bottom,detailBottom:d.bottom,
+    glyphBottom:g.bottom,glyphHit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))};
+  });
+  assert.ok(info.scroll<=info.rowWidth&&info.detailBottom<=info.rowBottom&&info.glyphBottom<=info.rowBottom&&info.glyphHit,JSON.stringify(info));
+ }
+ // Search the exact current ID: its disambiguation survives even though the
+ // other same-name row is no longer in the visible page.
+ await p.fill("#rail-search","dev-1");await rowB.waitFor();assert.equal(await rowA.count(),0);
+ assert.match(await rowB.locator(".rail-contact-detail").innerText(),/Engineering · dev-1$/);
+ await p.fill("#rail-search","");await rowB.waitFor();await rowA.scrollIntoViewIfNeeded();await rowA.focus();
+ dev.name="Second Researcher";await p.clock.fastForward(5200);
+ await rowA.locator(".rail-contact-detail").waitFor({state:"detached"});
+ assert.ok(await rowA.evaluate(el=>el===document.activeElement));assert.equal(await rowA.getAttribute("aria-label"),"Élodie Researcher, 1 unread");
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});

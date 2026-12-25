@@ -1000,6 +1000,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #chat-rail .rail-link[aria-current],#rail-shortcuts button.current{background:#1c3029;color:#82ebbe}
 .rail-link:has(.count) .rail-name{font-weight:650}
 .rail-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rail-contact-name{display:grid;flex:1;min-width:0;gap:2px;padding:4px 0}
+.rail-contact-name .rail-name{white-space:normal;overflow-wrap:anywhere}
+.rail-contact-detail{font-size:12px;color:#a2b4ac;line-height:1.35;overflow-wrap:anywhere}
 .rail-link .count,#rail-shortcuts .count{margin-left:auto;flex:none;padding:1px 6px;font-weight:600}
 .rail-face{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:8px;
  font-size:10px;font-weight:650;color:#99f0c8;background:#234539}

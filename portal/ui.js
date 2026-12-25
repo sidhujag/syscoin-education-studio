@@ -306,6 +306,10 @@ export function memberDisambiguators(people){
 // authored string. Keep the raw title as the navigation identity.
 export const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
   .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
+// Equivalence is not a rendering transform: joiners, variation selectors
+// and decomposed script text can be meaningful. Omit only a wholly blank
+// visual name when an exact identity is available beside it.
+export const authoredDisplayName=text=>visibleName(text)?text:"";
 // Check the complete rendered labels too: an authored title may be identical
 // to another title plus its generated identity. Add a suffix only to the
 // still-ambiguous entries until every label is distinct.

@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, showProgress, memberRole, memberDisambiguators, channelDisambiguators, visibleName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
+import { $, node, text, showProgress, memberRole, memberDisambiguators, channelDisambiguators, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -109,13 +109,15 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     }else{
       const mark=pathIcon("M10 3 6 21M18 3l-4 18M3 9h18M2 15h18");
       mark.setAttribute("width","19");mark.setAttribute("height","19");
-      b.append(mark);b.title=[detail?visibleName(row.title):row.title,detail].filter(Boolean).join(" · ");
+      b.append(mark);b.title=[detail?authoredDisplayName(row.title):row.title,detail].filter(Boolean).join(" · ");
     }
-    const channelName=!person&&detail?visibleName(row.title):row.title;
+    const channelName=!person&&detail?authoredDisplayName(row.title):row.title;
     const name=node("span","rail-name",channelName);
+    if(!person)name.dir="auto";
     if(detail){
       const copy=node("span","rail-contact-name");
-      copy.append(name,node("small","rail-contact-detail",detail));b.append(copy);
+      const identity=node("small","rail-contact-detail",detail);if(!person)identity.dir="ltr";
+      copy.append(name,identity);b.append(copy);
     }else b.append(name);
     const unread=counts.get(row.thread),count=unread>99?"99+":unread;
     if(unread)b.append(node("span","count",count));

@@ -1929,9 +1929,17 @@ for(const [width,height] of [[320,340],[320,500],[568,340],[1180,340]])for(const
  const row=p.locator('.ph-nav[data-anchor="channel:2"]');
  await row.locator("span").evaluateAll(els=>els.forEach(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important")));
  const hitSuffix=loc=>loc.evaluate(e=>{const text=e.firstChild,range=new Range();range.setStart(text,text.length-10);range.setEnd(text,text.length);return [...range.getClientRects()].every(r=>r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));});
+ const exact=duplicate?row.locator("bdi").last():row.locator("span").last();
  await row.focus();await row.scrollIntoViewIfNeeded();
- if(!await hitSuffix(row.locator("span").last())){await row.locator("span").last().evaluate(e=>e.scrollIntoView({block:"end"}));}
- assert.ok(await hitSuffix(row.locator("span").last()));
+ if(!await hitSuffix(exact)){await exact.evaluate(e=>e.scrollIntoView({block:"end"}));}
+ if(!await hitSuffix(exact)){
+   // Native nearest alignment can leave a fractional glyph edge. A real
+   // small reader wheel must be able to reach the entire exact suffix.
+   const pane=p.locator(".ph-list"),bounds=await pane.boundingBox();
+   await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,8);
+   await p.waitForFunction(()=>{const e=document.querySelector('.ph-nav[data-anchor="channel:2"] bdi:last-child');return !e||[...e.getClientRects()].every(r=>r.bottom<=innerHeight);});
+ }
+ assert.ok(await hitSuffix(exact),JSON.stringify(await exact.evaluate(e=>{const t=e.firstChild,r=new Range();r.setStart(t,t.length-10);r.setEnd(t,t.length);const pane=e.closest(".ph-list");return {text:t.textContent,rect:e.getBoundingClientRect().toJSON(),pane:pane.getBoundingClientRect().toJSON(),scroll:pane.scrollTop,limit:pane.scrollHeight-pane.clientHeight,glyphs:[...r.getClientRects()].map(b=>({rect:b.toJSON(),hit:document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)?.outerHTML}))};})));
  await row.press("Enter");await p.waitForFunction(()=>document.querySelector(".ph-main h2").textContent.includes("CROSS-TEAM"));
  await p.locator(".ph-main textarea:visible").waitFor();
  await p.locator(".ph-main .ph-heading h2,.ph-main .ph-heading small").evaluateAll(els=>els.forEach(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important")));
@@ -2003,5 +2011,24 @@ for(const [width,height,title] of [[320,310,"Release planning · cross-team curr
  await button(p,"Back").click();assert.equal(await main.inputValue(),"Keep main draft");
  await p.locator("[data-message='40'] .ph-reply").click();await draft.waitFor();
  assert.equal(await draft.inputValue(),"Preserve thread draft");
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
+for(const width of [320,1180])test("Participant channel labels · marked authored graphemes remain exact "+width,async t=>{
+ const p=await mount(t,width);
+ const values=["👩‍💻 Guide","👩‍💻 Guide","✈️ Flight","✈ Flight","Cafe\u0301","Café","دليلُ الإصدار","دليلُ الإصدار","한글 원문"];
+ await p.evaluate(async values=>{fixture.info.channels.splice(0,fixture.info.channels.length,...values.map((title,i)=>({id:i+1,title,revision:1,latest:0})));for(let id=3;id<=values.length;id++)fixture.messages[id]=[];await home.refresh();},values);
+ await menu(p,width);
+ const rows=p.locator(".ph-nav[data-anchor^='channel:']");
+ const shown=await rows.evaluateAll(els=>els.map(e=>({text:e.innerText,aria:e.getAttribute("aria-label")||e.innerText})));
+ console.log("CHANNEL_GRAPHEME_PARTICIPANT",JSON.stringify({width,shown,values}));
+ for(let i=0;i<values.length;i++){
+  assert.ok(shown[i].text.includes(values[i])&&shown[i].aria.includes(values[i]),JSON.stringify({i,shown:shown[i],value:values[i]}));
+  if(i===8){assert.doesNotMatch(shown[i].text,/Channel #/);continue;}
+  const row=rows.nth(i);const ax=await row.ariaSnapshot();assert.ok(ax.includes(values[i])&&ax.includes("Channel #"+(i+1)),ax);await row.press("Enter");await p.locator(".ph-main textarea").waitFor();
+  assert.equal(await p.locator(".ph-main h2").innerText(),"# "+values[i]);
+  assert.equal(await p.locator(".ph-main h2").getAttribute("aria-label"),"# "+values[i]+" · Channel #"+(i+1));
+  await menu(p,width);
+ }
  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
 });

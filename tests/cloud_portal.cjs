@@ -29623,3 +29623,25 @@ for(const width of [320,1180])test("Channel labels · nested authored identity s
  await p.locator("#rail-channels [data-thread='group:7']").press("Enter");await p.waitForFunction(()=>document.querySelector("#draft").value==="Draft 7");
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Channel labels · marked authored graphemes remain exact "+width,async t=>{
+ const {p,start,handlers,rail,posts}=await chatDesk(t,width);
+ const values=["👩‍💻 Guide","👩‍💻 Guide","✈️ Flight","✈ Flight","Cafe\u0301","Café","دليلُ الإصدار","دليلُ الإصدار","한글 원문"];
+ const rows=values.map((title,i)=>({id:i===0?7:24+i,title,updated_at:now-i}));
+ handlers.conversations=()=>({channels:rows,recent:["eng","coordinator"],before:null});
+ handlers.conversation=thread=>{const id=Number(thread.split(":")[1]),title=rows.find(c=>c.id===id).title;return {thread,group:{id,title,revision:1,members:["eng"]},items:[{id:100+id,member_id:"eng",body:"Exact "+id,created_at:now}]};};
+ await start();await p.locator("#rail-expand").click();
+ const shown=await p.locator("#rail-channels [data-thread]").evaluateAll(els=>els.map(e=>({title:e.querySelector(".rail-name").textContent,aria:e.getAttribute("aria-label"),detail:e.querySelector(".rail-contact-detail")?.textContent||""})));
+ console.log("CHANNEL_GRAPHEME_OWNER",JSON.stringify({width,shown,values}));
+ assert.deepEqual(shown.map(x=>x.title),values);
+ assert.equal(shown[8].detail,"");
+ for(const [i,row] of rows.entries()){
+  if(i===8)continue;
+  assert.ok(shown[i].aria.includes(row.title));assert.equal(shown[i].detail,"Channel #"+row.id);
+  const action=p.locator("#rail-channels [data-thread='group:"+row.id+"']");const ax=await action.ariaSnapshot();assert.ok(ax.includes(row.title)&&ax.includes("Channel #"+row.id),ax);
+  await action.press("Enter");await p.getByText("Exact "+row.id,{exact:true}).waitFor();
+  assert.equal(await p.textContent("#person"),row.title);assert.equal(await p.textContent("#chat-member-key"),"Channel #"+row.id);
+  await rail();
+ }
+ assert.deepEqual(posts,[]);
+});

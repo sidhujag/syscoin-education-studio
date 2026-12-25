@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {mentionDraft} from "./chat.js";
-import {avatarHue,avatarInitials,node,channelDisambiguators,visibleName,rememberPosition,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {avatarHue,avatarInitials,node,channelDisambiguators,authoredDisplayName,rememberPosition,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -146,7 +146,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const channelKey=id=>channelDisambiguators(overview?.channels||[]).get(id);
   const channelName=(g,labels=channelDisambiguators(overview?.channels||[]))=>{
     const identity=labels.get(g.id);
-    return identity?[visibleName(g.title),identity].filter(Boolean).join(" · "):g.title;
+    return identity?[authoredDisplayName(g.title),identity].filter(Boolean).join(" · "):g.title;
   };
   const member=id=>overview?.members.find(m=>m.id===id);
   const portraits=portraitPicker({api,refresh,members:()=>overview.members,person:id=>
@@ -394,7 +394,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     section("Channels",channels.map(g=>{
       const b=button("ph-nav","",e=>choose(g.id===main.id?main:chat(g.id),e));
       b.dataset.anchor="channel:"+g.id;
-      b.prepend(node("span","ph-hash","#"),node("span","",channelName(g,channelLabels)));
+      const name=node("span","",g.title),identity=channelLabels.get(g.id);
+      if(identity){
+        const authored=authoredDisplayName(g.title),marker=node("bdi","",identity);
+        marker.dir="ltr";
+        name.replaceChildren(...(authored?[node("bdi","",authored)," · "]:[]),marker);
+      }
+      b.prepend(node("span","ph-hash","#"),name);
       if(main.id===g.id)b.setAttribute("aria-current","page");
       return b;
     }));
@@ -571,17 +577,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const subtitle=(sub="")=>thread?"# "+channel(id).title:[channelKey(id),sub].filter(Boolean).join(" · ");
     function identifyHeading(header){
       const title=header.querySelector("h2"),identity=channelKey(id);
-      if(identity)title.ariaLabel=visibleName(title.textContent)+" · "+identity;
+      if(identity)title.ariaLabel=title.textContent+" · "+identity;
       else title.removeAttribute("aria-label");
       if(thread){
         // The secondary channel title in a thread is also a chat heading.
         // Isolate the exact ID from its long authored title, without making
         // either one a new control or a reason for another read.
-        const caption=header.querySelector("small"),name=identity?visibleName(channel(id).title):channel(id).title;
+        const caption=header.querySelector("small"),name=identity?authoredDisplayName(channel(id).title):channel(id).title;
         let context=caption.querySelector(".ph-thread-title"),marker=caption.querySelector(".ph-thread-key");
         if(!context){
           caption.classList.add("ph-thread-context");
-          context=node("span","ph-thread-title");marker=node("span","ph-thread-key");caption.replaceChildren(context,marker);
+          context=node("span","ph-thread-title");context.dir="auto";marker=node("span","ph-thread-key");marker.dir="ltr";caption.replaceChildren(context,marker);
         }
         if(context.textContent!=="# "+name)context.textContent="# "+name;
         if(marker.textContent!==(identity||""))marker.textContent=identity||"";

@@ -30,7 +30,7 @@ header{border-bottom:1px solid var(--hair);background:#0b1513d9}
 .brand b{color:var(--mint)}
 nav button,.quiet,.segments button{background:transparent;color:var(--muted);border-color:transparent;font-weight:550}
 nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pressed=true]{background:#21382f;color:var(--mint)}
-#account{max-width:230px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:13px}
+#account{max-width:230px;overflow-wrap:anywhere;text-align:end;color:var(--muted);font-size:13px}
 .tag{color:var(--muted);font-size:13px;margin-bottom:14px}
 #running,.time.active,.eyebrow,.pill{color:var(--mint);font-size:11px;letter-spacing:.085em;text-transform:uppercase;font-family:var(--mono)}
 #running{color:#efc492}

@@ -6738,10 +6738,24 @@ test("Voice admission never falls back to an unplaced roster member or a missing
     meet:{reference:"a".repeat(20),state:"ready",actions:["join"],ends:now+300}});
   await open();await p.click("#ask-aster");await p.waitForSelector("#messages:has-text('Text works')");
   assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
+  await pauseAfterSetup(p);
   candidate.independent=true;
-  handlers.messages=member=>({member,items:[]});
+  handlers.messages=member=>({member,items:[{id:2,member_id:member,body:"Fresh private read, no voice",created_at:now+1}]});
+  // The private read may finish before the new placement arrives. Hold
+  // that roster response so this test exercises both projections explicitly.
+  const snapshot=handlers.snapshot,placement=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>placement.resolve(snapshot()));
+  handlers.snapshot=()=>{started.resolve();return placement.promise;};
+  await p.clock.fastForward(4100);await started.promise;
+  await p.waitForSelector("#messages:has-text('Fresh private read, no voice')");
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
+  handlers.snapshot=snapshot;placement.resolve(snapshot());
+  await p.waitForFunction(()=>document.getElementById("sector").textContent==="Independent worker");
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
+  // An ordinary subsequent private read supplies the negative permission
+  // against the now-current roster, with neither call option ever offered.
   await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
-  assert.ok(await p.isHidden("#call"));assert.deepEqual(posts,[]);
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));assert.deepEqual(posts,[]);
 });
 
 test("Independent voice · require both current permissions and ignore delayed reads after a switch",async t=>{
@@ -14290,23 +14304,34 @@ for(const [width,height] of [[320,760],[390,844],[844,390],[1180,760]]){
     const motion={portrait:"p01"};
     const {p,handlers,posts}=await screenCall(t,{width,mode:"camera",motion});
     await p.setViewportSize({width,height});
-    let reads=0;
-    await p.route(origin+"/p01.png",route=>++reads===1?
-      route.fulfill({status:404,body:"Unavailable"}):
-      route.fulfill({contentType:"image/png",path:path.join(__dirname,"../portal/p01.png")}));
+    // The familiar portrait may already be decoded from a CSS background.
+    // Inject one error at the explicit image loader, not the shared URL,
+    // so the simulated failure reaches the retry control on every browser.
+    await p.evaluate(()=>{
+      window.portraitReads=0;
+      const src=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,"src");
+      Object.defineProperty(HTMLImageElement.prototype,"src",{...src,set(value){
+        if(new URL(value,location.href).pathname==="/p01.png"&&++window.portraitReads===1){
+          queueMicrotask(()=>this.dispatchEvent(new Event("error")));return;
+        }
+        src.set.call(this,value);
+      }});
+    });
     const deck={title:"Studio",steps:[{title:"Camera",text:"Look at the preview."}]};
     const signal={agent_camera_id:"start",agent_camera:true,presentation_id:"lesson",presentation:deck};
 
     await p.fill("#draft","Keep this question");
     await callUpdate(p,signal);
     await p.waitForSelector("#retry-video");
+    assert.equal(await p.evaluate(()=>portraitReads),1);
+    assert.ok(await p.isHidden(".call-room"));
     assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
     assert.match(await p.innerText(".call-feedback"),/portrait is unavailable/);
     await callUpdate(p,signal);
-    assert.equal(reads,1);
+    assert.equal(await p.evaluate(()=>portraitReads),1);
     await p.click("#retry-video");
     await p.waitForSelector(".call-room canvas");
-    assert.equal(reads,2);
+    assert.equal(await p.evaluate(()=>portraitReads),2);
     assert.ok(await p.isHidden(".call-feedback"));
     assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.audio().readyState]),[null,1,"live"]);
     await p.click("#share-camera");
@@ -15171,6 +15196,31 @@ for(const activation of ["tap","keyboard"])test("Chat launcher · mobile "+activ
   assert.equal(focused,activation==="tap"?"rail-close":"rail-search");
   await p.keyboard.press("Escape");
   await p.waitForSelector("#show-chats:focus");
+  assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,340],[568,320],[1048,420],[1180,340]])for(const role of ["owner","viewer"])test("Workspace shell · long signed-in address and role remain visible "+role+" at "+width+"x"+height,async t=>{
+  const {p,open,user,posts}=await portal(t,{role,width});
+  await p.setViewportSize({width,height});
+  user.email="long-studio-review-address.for.education.team@secondary.department.example.invalid";
+  await open();
+  const account=p.locator("#account"),label=user.email+" · "+role;
+  assert.equal(await account.textContent(),label);
+  const layout=await account.evaluate(el=>{
+    const box=el.getBoundingClientRect(),range=document.createRange(),text=el.firstChild;
+    range.setStart(text,text.length-el.textContent.split(" · ").at(-1).length);
+    range.setEnd(text,text.length);
+    const roleBounds=range.getBoundingClientRect();
+    return {client:el.clientWidth,scroll:el.scrollWidth,roleLeft:roleBounds.left,roleRight:roleBounds.right,left:box.left,right:box.right,top:box.top,bottom:box.bottom};
+  });
+  assert.ok(layout.scroll<=layout.client+1&&layout.roleLeft>=layout.left-1&&layout.roleRight<=layout.right+1&&layout.roleRight<=width+1,JSON.stringify(layout));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  const signout=p.locator("#logout");
+  await signout.focus();assert.ok(await signout.evaluate(el=>{
+    const r=el.getBoundingClientRect();return el===document.activeElement&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;
+  }));
+  const team=p.locator('#nav [data-view="team"]');await team.focus();
+  assert.ok(await team.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;}));
   assert.deepEqual(posts,[]);
 });
 

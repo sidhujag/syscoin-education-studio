@@ -728,7 +728,7 @@ function receipt(data,intent){
 
 // One read on expansion. Normal workspace polls only renew the access checks.
 // A missing receipt can be retried explicitly with the original, immutable request.
-function section(box,draw,{api,expires,members,owner,ask}){
+function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingState}){
   const refresh=button("Refresh",()=>read(true),"quiet");
   const retry=button("Retry same request",()=>send(pending));
   const forget=button("Clear retry",()=>{
@@ -743,7 +743,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
   const body=node("div"),actions=node("div","buttons"),access=box.id==="permissions";actions.append(retry,forget);
   toolbar.append(asOf,refresh);box.append(toolbar,auth,body,message,actions);
   let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false,keyboardRead=null;
-  let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false;
+  let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,sharingReader;
   const now=()=>Math.floor((Date.now()+offset)/1000);
   const here=()=>owner()&&!box.hidden&&box.open&&!document.hidden;
   const fresh=()=>here()&&expires()>Date.now()&&!blocked;
@@ -767,6 +767,13 @@ function section(box,draw,{api,expires,members,owner,ask}){
     message.textContent=copy;
     if(copy&&here()&&!progress)message.scrollIntoView({block:"nearest"});
   }
+  function revealControl(target){
+    if(!target.getClientRects().length)return;
+    target.scrollIntoView({block:"nearest",behavior:"instant"});
+    const r=target.getBoundingClientRect();
+    const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+    if(delta&&r.height<=innerHeight)scrollBy({top:delta,behavior:"instant"});
+  }
   // Access requests keep the exact confirmation/receipt path. Only the
   // explicit launcher being disabled may park focus on the visible status.
   function accessProgress(action,reading,initial,slow){
@@ -775,13 +782,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
     const location=reading?auth:actions;
     if(message.nextElementSibling!==location)box.insertBefore(message,location);
     showProgress(message,initial,slow,{announce:false});
-    function reveal(target){
-      if(!show||!target.getClientRects().length)return;
-      target.scrollIntoView({block:"nearest",behavior:"instant"});
-      const r=target.getBoundingClientRect();
-      const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
-      if(delta&&r.height<=innerHeight)scrollBy({top:delta,behavior:"instant"});
-    }
+    function reveal(target){if(show)revealControl(target);}
     const moved=()=>{follow=show=false;};
     if(owned){
       message.tabIndex=-1;message.focus({preventScroll:true});
@@ -823,12 +824,29 @@ function section(box,draw,{api,expires,members,owner,ask}){
       message.textContent="The team or target changed. Check existing permissions, then clear the retry.";
     forget.disabled=loading||saving;
     for(const item of body.querySelectorAll("form>fieldset,.learn-change"))item.disabled=!available()||!!pending;
-    const needed=body.querySelector(".sharing-needed");
-    if(needed){
-      const form=body.querySelector("#service-permission fieldset");
-      needed.hidden=sharing&&!!form;
-      needed.textContent=sharing?"No eligible agents. Refresh to check again.":"Open shared work, then refresh to grant access.";
-      if(form&&!sharing)form.disabled=true;
+    if(access)sharingControls();
+  }
+  function sharingControls(state=sharingState()){
+    if(!here())return;
+    const needed=body.querySelector(".sharing-needed");if(!needed)return;
+    const form=body.querySelector("#service-permission fieldset"),prior=needed.querySelector("button");
+    const retiring=prior&&document.activeElement===prior&&(sharing||state==="unavailable");
+    const reveal=retiring&&elementPlacement(prior)?.full&&!sharingReader?.snapshot();
+    needed.hidden=sharing&&!!form;
+    const copy=sharing?"No eligible agents. Refresh to check again.":"Open shared work, then refresh to grant access.";
+    if(sharing){if(needed.textContent!==copy)needed.textContent=copy;}
+    else{
+      if(!prior)needed.replaceChildren(copy+" ",button("Review shared work",reviewSharing));
+      const review=needed.querySelector("button");review.hidden=state==="unavailable";
+      if(state==="waiting")review.setAttribute("aria-disabled","true");else review.removeAttribute("aria-disabled");
+      sharingReader??=watchReaderScroll({events:document,scrollEvents:window,
+        focused:()=>here()&&body.querySelector(".sharing-needed button")===document.activeElement?document.activeElement:null,
+        position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+    }
+    if(form&&!sharing)form.disabled=true;
+    if(retiring&&[prior,document.body].includes(document.activeElement)){
+      const target=sharing&&form?body.querySelector("#service-permission > summary"):box.querySelector(":scope > summary");
+      target.focus({preventScroll:true});if(reveal&&document.activeElement===target)revealControl(target);
     }
   }
   function show(data,saved=null,scrollOwner=null){
@@ -1105,7 +1123,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
     }
   }
   function reset(){
-    serial++;clearTimeout(timer);
+    serial++;clearTimeout(timer);sharingReader?.close();sharingReader=null;
     loading=stale=dirty=refreshOnReturn=false;team="";board=null;asOf.textContent=message.textContent="";
     body.replaceChildren();
   }
@@ -1121,7 +1139,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
   });
   box.ontoggle=()=>{if(box.open)read();else reset();};
   return {
-    editing,
+    editing,sharingControls,
     hasDraft:()=>dirty||!!pending,
     review(){
       if(box.hidden||!owner())return;
@@ -1149,6 +1167,7 @@ export function learningPanel(access){
   $("project-permissions").onclick=settings.review;
   return {
     editing:()=>work.editing()||settings.editing(),
+    sharingChanged:settings.sharingControls,
     hasDraft:()=>work.hasDraft()||settings.hasDraft(),
     update(view,sharedWork){
       work.update(access.owner()&&view==="activity");

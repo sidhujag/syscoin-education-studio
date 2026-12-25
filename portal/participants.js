@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {mentionDraft} from "./chat.js";
-import {avatarHue,avatarInitials,node,rememberPosition,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {avatarHue,avatarInitials,node,channelDisambiguators,authoredDisplayName,rememberPosition,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -143,6 +143,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   let overview,main,detail,readNumber=0,epoch=0,menu=false,stack=[],directoryVersion;
   const owner={id:"owner",name:"Owner"};
   const channel=id=>overview?.channels.find(g=>g.id===id);
+  const channelKey=id=>channelDisambiguators(overview?.channels||[]).get(id);
+  const channelName=(g,labels=channelDisambiguators(overview?.channels||[]))=>{
+    const identity=labels.get(g.id);
+    return identity?[authoredDisplayName(g.title),identity].filter(Boolean).join(" · "):g.title;
+  };
   const member=id=>overview?.members.find(m=>m.id===id);
   const portraits=portraitPicker({api,refresh,members:()=>overview.members,person:id=>
     session()&&overview?.id===id?{id,name:overview.name,human:true,portrait:overview.portrait}:null});
@@ -366,10 +371,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function directory(){
     const q=normalize(input.value.trim()),match=(...texts)=>normalize(texts.join(" ")).includes(q);
     const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(p=>match(p.name,p.role));
+    const channelLabels=channelDisambiguators(overview.channels);
     const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state,taskState(t.state))):[];
     // Unmatched records cannot change a filtered list. Include the names of
     // workers on matching tasks even when those members are themselves hidden.
-    const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,g.title]),members,
+    const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,channelName(g,channelLabels)]),members,
       q?tasks.map(t=>[t,t.workers.map(id=>member(id)?.name)]):overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
     if(current===directoryVersion)return;
     directoryVersion=current;
@@ -388,7 +394,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     section("Channels",channels.map(g=>{
       const b=button("ph-nav","",e=>choose(g.id===main.id?main:chat(g.id),e));
       b.dataset.anchor="channel:"+g.id;
-      b.prepend(node("span","ph-hash","#"),node("span","",g.title));
+      const name=node("span","",g.title),identity=channelLabels.get(g.id);
+      if(identity){
+        const authored=authoredDisplayName(g.title),marker=node("bdi","",identity);
+        marker.dir="ltr";
+        name.replaceChildren(...(authored?[node("bdi","",authored)," · "]:[]),marker);
+      }
+      b.prepend(node("span","ph-hash","#"),name);
       if(main.id===g.id)b.setAttribute("aria-current","page");
       return b;
     }));
@@ -557,12 +569,33 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
 
   function chat(id,thread=0){
-    const el=node("section","ph-panel"),feed=node("div","ph-feed"),note=status();
+    const el=node("section","ph-panel ph-chat"),feed=node("div","ph-feed"),note=status();
     const entry={el,id,thread,type:"chat",update,sync,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
     let snapshot,appRevision,headerVersion,serial=0,items=[],before,loading,people={},drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
-    const title=(sub="")=>heading(thread?"Thread":"# "+channel(id).title,thread?"# "+channel(id).title:sub,!!thread);
+    const subtitle=(sub="")=>thread?"# "+channel(id).title:[channelKey(id),sub].filter(Boolean).join(" · ");
+    function identifyHeading(header){
+      const title=header.querySelector("h2"),identity=channelKey(id);
+      if(identity)title.ariaLabel=title.textContent+" · "+identity;
+      else title.removeAttribute("aria-label");
+      if(thread){
+        // The secondary channel title in a thread is also a chat heading.
+        // Isolate the exact ID from its long authored title, without making
+        // either one a new control or a reason for another read.
+        const caption=header.querySelector("small"),name=identity?authoredDisplayName(channel(id).title):channel(id).title;
+        let context=caption.querySelector(".ph-thread-title"),marker=caption.querySelector(".ph-thread-key");
+        if(!context){
+          caption.classList.add("ph-thread-context");
+          context=node("span","ph-thread-title");context.dir="auto";marker=node("span","ph-thread-key");marker.dir="ltr";caption.replaceChildren(context,marker);
+        }
+        if(context.textContent!=="# "+name)context.textContent="# "+name;
+        if(marker.textContent!==(identity||""))marker.textContent=identity||"";
+        marker.hidden=!identity;
+      }
+      return header;
+    }
+    const title=(sub="")=>identifyHeading(heading(thread?"Thread":"# "+channel(id).title,subtitle(sub),!!thread));
     el.append(title(),note,feed,write.el);
     write.el.hidden=true;
     function appTarget(){
@@ -685,6 +718,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if((loading&&loading.revision!==current.revision)||
          (entry.room&&(entry.room.revision!==current.revision||entry.room.members.some(m=>!member(m)))))reset();
       if(!el.getClientRects().length)return;
+      if(entry.room?.title===current.title){
+        const sub=el.querySelector(".ph-heading small");
+        const label=subtitle(count(1+entry.room.members.length+entry.room.people.length,"member")+" · Studio channel");
+        if(!thread&&sub&&sub.textContent!==label)sub.textContent=label;
+        identifyHeading(el.firstChild);
+      }
       const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,
         current.portrait_revision,overview.portrait,overview.owner_portrait,overview.members.map(m=>[m.id,m.name,m.portrait])]);
       if(stamp!==snapshot)return read(0,stamp);

@@ -1,10 +1,10 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, showProgress, memberRole, memberDisambiguators, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
+import { $, node, text, showProgress, memberRole, memberDisambiguators, channelDisambiguators, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
 // never reads a conversation or advances a message receipt.
-export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team,switchReason,createReason}){
+export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team,switchReason,createReason,identifyChannel}){
   const modal=$("detail"),rail=$("chat-rail"),toggle=$("rail-toggle"),start=$("rail-start");
   const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 859px)");
   const exit=$("rail-close"),listHead=$("rail-title").parentElement,boardHead=$("rail-back").parentElement;
@@ -109,16 +109,19 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     }else{
       const mark=pathIcon("M10 3 6 21M18 3l-4 18M3 9h18M2 15h18");
       mark.setAttribute("width","19");mark.setAttribute("height","19");
-      b.append(mark);b.title=row.title;
+      b.append(mark);b.title=[detail?authoredDisplayName(row.title):row.title,detail].filter(Boolean).join(" · ");
     }
-    const name=node("span","rail-name",row.title);
+    const channelName=!person&&detail?authoredDisplayName(row.title):row.title;
+    const name=node("span","rail-name",channelName);
+    if(!person)name.dir="auto";
     if(detail){
       const copy=node("span","rail-contact-name");
-      copy.append(name,node("small","rail-contact-detail",detail));b.append(copy);
+      const identity=node("small","rail-contact-detail",detail);if(!person)identity.dir="ltr";
+      copy.append(name,identity);b.append(copy);
     }else b.append(name);
     const unread=counts.get(row.thread),count=unread>99?"99+":unread;
     if(unread)b.append(node("span","count",count));
-    if(detail||unread)b.ariaLabel=[row.title,detail,unread?count+" unread":""].filter(Boolean).join(", ");
+    if(detail||unread)b.ariaLabel=[!person&&detail?b.title:row.title,person?detail:"",unread?count+" unread":""].filter(Boolean).join(", ");
     b.onclick=event=>{
       if(!current()||!b.isConnected)return;
       if(thread()===row.thread){blocked(null);if(phone.matches)toggleList(false);return;}
@@ -188,7 +191,13 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     more.hidden=!extra||!!term;
     more.setAttribute("aria-expanded",String(expanded));
     more.textContent=expanded?"Show fewer channels":"Show "+extra+" more";
-    const channels=(more.hidden||expanded?rooms:recent).map(c=>[{thread:"group:"+c.id,title:c.title}]);
+    const roomLabels=channelDisambiguators(rooms);
+    const selected=rooms.find(c=>thread()==="group:"+c.id);
+    if(selected&&roomLabels.has(selected.id))identifyChannel?.(selected,roomLabels.get(selected.id));
+    const channels=(more.hidden||expanded?rooms:recent).map(c=>{
+      const identity=roomLabels.get(c.id);
+      return [{thread:"group:"+c.id,title:c.title,identity},null,identity];
+    });
     drawRows($("rail-channels"),channels,page?(term?"No matching channels":"No channels yet"):
       failed?"Channels unavailable":"loading");
     $("rail-more").hidden=!page?.before||(!more.hidden&&!expanded);
@@ -321,6 +330,10 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   }
   return {
     clear,recheck,showChat,reference:library.reference,
+    channelIdentity(id,title){
+      const rooms=page?.channels||[];
+      if(rooms.some(c=>c.id===id&&c.title===title))return channelDisambiguators(rooms).get(id);
+    },
     begin(fresh=false){
       labelExit($("close"));
       if(!allowed())return clear();

@@ -351,6 +351,9 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),labe
 // and decomposed script text can be meaningful. Omit only a wholly blank
 // visual name when an exact identity is available beside it.
 export const authoredDisplayName=text=>visibleName(text)?text:"";
+// Only the currently authorized title list is available, not its hidden or
+// off-page channels. A visible collision gets the exact existing room ID.
+export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.title,c=>"Channel #"+c.id);
 // Display labels stay unchanged. Discovery tolerates accent, apostrophe and
 // word-order differences. Match the apostrophe aliases in client_roster._name_key
 // without rewriting an independent member's displayed name or a channel query.

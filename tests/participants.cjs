@@ -1888,3 +1888,147 @@ for(const [width,mode] of [
   assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==='channel-read').length),expectedReads);
   assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op!=='channel-post')));
 });
+
+for(const width of [320,1180])test("Independent duplicate participant channel names retain exact identity "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{fixture.info.channels.forEach(c=>c.title="Release discussion");await home.refresh();fixture.calls.length=0;});
+ await menu(p,width);
+ const rows=[1,2].map(id=>p.locator('.ph-nav[data-anchor="channel:'+id+'"]'));
+ const names=[];for(const [i,r] of rows.entries()){await r.waitFor();names.push({text:await r.innerText(),ax:await r.ariaSnapshot()});assert.match(names[i].text,new RegExp("Channel #"+(i+1)));assert.match(names[i].ax,new RegExp("Channel #"+(i+1)));}
+ const headers=[];
+ for(const [i,r] of rows.entries()){
+   await r.press("Enter");await p.waitForFunction(()=>!document.querySelector(".ph-main .ph-loading"));
+   headers.push(await p.locator(".ph-main .ph-heading").innerText());assert.match(headers[i],new RegExp("Channel #"+(i+1)));
+   assert.match(await p.locator(".ph-main h2").getAttribute("aria-label"),new RegExp("Channel #"+(i+1)));
+   await typed(p,"Message #Release discussion").fill("Exact draft "+(i+1));
+   if(i===0)await menu(p,width);
+ }
+ const calls=await p.evaluate(()=>fixture.calls);
+ console.log("PARTICIPANT_CHANNEL_COLLISION",JSON.stringify({width,names,headers,calls}));
+ assert.deepEqual(calls.filter(c=>c.op==="channel-post"),[]);
+ assert.notEqual(names[0].text,names[1].text);
+ assert.notEqual(names[0].ax,names[1].ax);
+ await menu(p,width);await rows[0].press("Enter");await p.waitForFunction(()=>document.querySelector(".ph-main textarea").value==="Exact draft 1");
+ await p.evaluate(async()=>{fixture.info.channels[1].title="Ordinary design";fixture.calls.length=0;await home.refresh();});
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+ assert.equal(await p.locator(".ph-main h2").getAttribute("aria-label"),null);
+ assert.equal(await typed(p,"Message #Release discussion").inputValue(),"Exact draft 1");
+ const draft=typed(p,"Message #Release discussion");await draft.focus();await draft.evaluate(e=>e.setSelectionRange(2,7));
+ await p.evaluate(async()=>{fixture.info.channels[1].title="Release discussion";fixture.calls.length=0;await home.refresh();});
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+ assert.match(await p.locator(".ph-main h2").getAttribute("aria-label"),/Channel #1/);
+ assert.match(await p.locator(".ph-main .ph-heading small").innerText(),/Channel #1/);
+ assert.equal(await draft.inputValue(),"Exact draft 1");assert.deepEqual(await draft.evaluate(e=>[e===document.activeElement,e.selectionStart,e.selectionEnd]),[true,2,7]);
+});
+
+for(const [width,height] of [[320,340],[320,500],[568,340],[1180,340]])for(const duplicate of [false,true])test("Participant channel collision · long exact title remains readable "+width+"x"+height+" duplicate="+duplicate,async t=>{
+ const p=await mount(t,width,undefined,{height});await p.emulateMedia({forcedColors:"active"});
+ const title="Cross-team curriculum research and source validation for the next release";
+ await p.evaluate(async ({title,duplicate})=>{if(duplicate)fixture.info.channels[0].title=title;fixture.info.channels[1].title=title.toUpperCase();await home.refresh();},{title,duplicate});
+ await menu(p,width);
+ const row=p.locator('.ph-nav[data-anchor="channel:2"]');
+ await row.locator("span").evaluateAll(els=>els.forEach(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important")));
+ const hitSuffix=loc=>loc.evaluate(e=>{const text=e.firstChild,range=new Range();range.setStart(text,text.length-10);range.setEnd(text,text.length);return [...range.getClientRects()].every(r=>r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));});
+ const exact=duplicate?row.locator("bdi").last():row.locator("span").last();
+ await row.focus();await row.scrollIntoViewIfNeeded();
+ if(!await hitSuffix(exact)){await exact.evaluate(e=>e.scrollIntoView({block:"end"}));}
+ if(!await hitSuffix(exact)){
+   // Native nearest alignment can leave a fractional glyph edge. A real
+   // small reader wheel must be able to reach the entire exact suffix.
+   const pane=p.locator(".ph-list"),bounds=await pane.boundingBox();
+   await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,8);
+   await p.waitForFunction(()=>{const e=document.querySelector('.ph-nav[data-anchor="channel:2"] bdi:last-child');return !e||[...e.getClientRects()].every(r=>r.bottom<=innerHeight);});
+ }
+ assert.ok(await hitSuffix(exact),JSON.stringify(await exact.evaluate(e=>{const t=e.firstChild,r=new Range();r.setStart(t,t.length-10);r.setEnd(t,t.length);const pane=e.closest(".ph-list");return {text:t.textContent,rect:e.getBoundingClientRect().toJSON(),pane:pane.getBoundingClientRect().toJSON(),scroll:pane.scrollTop,limit:pane.scrollHeight-pane.clientHeight,glyphs:[...r.getClientRects()].map(b=>({rect:b.toJSON(),hit:document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)?.outerHTML}))};})));
+ await row.press("Enter");await p.waitForFunction(()=>document.querySelector(".ph-main h2").textContent.includes("CROSS-TEAM"));
+ await p.locator(".ph-main textarea:visible").waitFor();
+ await p.locator(".ph-main .ph-heading h2,.ph-main .ph-heading small").evaluateAll(els=>els.forEach(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important")));
+ const subtitle=p.locator(".ph-main .ph-heading small");
+ if(duplicate)assert.match(await subtitle.innerText(),/^Channel #2/);
+ else assert.doesNotMatch(await subtitle.innerText(),/Channel #/);
+ const heading=p.locator(".ph-main h2");assert.equal(await heading.innerText(),"# "+title.toUpperCase());
+ assert.ok((await heading.ariaSnapshot()).includes(title.toUpperCase()));
+ assert.equal(await p.locator(".ph-main textarea").getAttribute("aria-label"),"Message #"+title.toUpperCase());
+ const geo=await subtitle.evaluate(e=>{const t=e.firstChild,r=new Range();r.setStart(t,0);r.setEnd(t,10);const box=n=>n.getBoundingClientRect().toJSON();return {glyphs:[...r.getClientRects()].map(b=>({rect:b.toJSON(),hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))})),header:box(e.closest(".ph-head")),draft:box(document.querySelector(".ph-main textarea")),feed:box(document.querySelector(".ph-main .ph-feed")),height:innerHeight};});
+ console.log("PARTICIPANT_LONG_CHANNEL",JSON.stringify({width,geo}));
+ assert.ok(geo.glyphs.every(({rect:b,hit})=>b.top>=0&&b.bottom<=geo.height&&hit)&&geo.feed.height>25,JSON.stringify(geo));
+ assert.ok(await p.locator(".ph-main textarea").evaluate(e=>{const r=e.getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight;}));
+ const draft=p.locator(".ph-main textarea");await draft.fill("Keep exact long channel draft");await draft.evaluate(e=>e.setSelectionRange(5,10));
+ const reads=await p.evaluate(()=>fixture.calls.length);
+ await p.setViewportSize({width:1180,height:760});await p.setViewportSize({width,height});
+ assert.equal(await draft.inputValue(),"Keep exact long channel draft");
+ assert.deepEqual(await draft.evaluate(e=>[e===document.activeElement,e.selectionStart,e.selectionEnd]),[true,5,10]);
+ assert.equal(await p.evaluate(()=>fixture.calls.length),reads);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
+for(const width of [320,1180])test("Participant channel labels · nested authored identity suffixes cannot collide at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{
+   const titles=["Design","Design","Design · Channel #1","Design · Channel #1 · Channel #3","De\u200Bsign","Design  ","Ordinary channel","\u200B","Channel #8","Channel #8 · Channel #9"];
+   fixture.info.channels.splice(0,fixture.info.channels.length,...titles.map((title,i)=>({id:i+1,title,revision:1,latest:0})));
+   for(let id=3;id<=titles.length;id++)fixture.messages[id]=[];
+   await home.refresh();
+ });
+ await menu(p,width);
+ const rows=p.locator(".ph-nav[data-anchor^='channel:']");
+ const labels=await rows.evaluateAll(els=>els.map(e=>({id:e.dataset.anchor,label:e.innerText,aria:e.getAttribute("aria-label")||e.innerText})));
+ const normalized=s=>s.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/gu," ").trim().toLowerCase();
+ console.log("NESTED_PARTICIPANT_CHANNEL_LABELS",JSON.stringify({width,labels}));
+ assert.equal(new Set(labels.map(x=>normalized(x.label))).size,10);
+ assert.equal(new Set(labels.map(x=>normalized(x.aria))).size,10);
+ assert.equal(labels[6].label.trim(),"#\nOrdinary channel");
+ for(const id of [1,2,3,4,5,6,8,9,10]){
+   const row=p.locator('.ph-nav[data-anchor="channel:'+id+'"]');
+   await row.press("Enter");const draft=p.locator(".ph-main textarea");await draft.waitFor();
+   assert.match(await p.locator(".ph-main .ph-heading small").innerText(),new RegExp("Channel #"+id+"(?:$| · )"));
+   await draft.fill("Exact draft "+id);
+   await menu(p,width);
+ }
+ await p.locator('.ph-nav[data-anchor="channel:1"]').press("Enter");
+ await p.waitForFunction(()=>document.querySelector(".ph-main textarea").value==="Exact draft 1");
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
+for(const [width,height,title] of [[320,310,"Release planning · cross-team curriculum source validation and evidence."],[1180,380,"Release planning with curriculum research, cross-team source validation, documentation quality and interoperability evidence now"]])for(const duplicate of [false,true])test("Participant thread compact channel context "+width+"x"+height+" duplicate="+duplicate,async t=>{
+ const p=await mount(t,width,undefined,{height});await p.emulateMedia({forcedColors:"active"});
+ await p.evaluate(async ({title,duplicate})=>{fixture.info.channels[0].title=title;if(duplicate)fixture.info.channels[1].title=title;await home.refresh();},{title,duplicate});
+ const main=p.locator(".ph-main textarea");await main.fill("Keep main draft");
+ await p.locator("[data-message='40'] .ph-reply").click();
+ const side=p.locator(".ph-side"),draft=side.locator("textarea");await draft.waitFor();
+ const head=side.locator(".ph-head");await head.locator("h2,small").evaluateAll(nodes=>nodes.forEach(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important")));
+ const geo=await side.evaluate(el=>{
+  const box=n=>n.getBoundingClientRect().toJSON(),head=el.querySelector(".ph-head"),feed=el.querySelector(".ph-feed"),draft=el.querySelector("textarea"),marker=head.querySelector(".ph-thread-key");
+  let id=null;if(!marker.hidden){const r=new Range();r.selectNodeContents(marker);id=[...r.getClientRects()].map(x=>({rect:x.toJSON(),hit:marker.contains(document.elementFromPoint(x.x+x.width/2,x.y+x.height/2))}));}
+  return {head:box(head),feed:box(feed),draft:box(draft),text:head.innerText,id,viewport:[innerWidth,innerHeight]};
+ });
+ console.log("THREAD_LONG_BOUNDED",JSON.stringify({width,height,titleLength:title.length,duplicate,geo}));
+ assert.equal(await head.locator(".ph-thread-title").textContent(),"# "+title);
+ assert.ok(geo.feed.height>=60&&geo.draft.top>=0&&geo.draft.bottom<=height,JSON.stringify(geo));
+ if(duplicate){assert.match(await head.locator("h2").getAttribute("aria-label"),/Channel #1/);assert.ok(geo.id?.length&&geo.id.every(({rect:r,hit})=>r.top>=0&&r.bottom<=height&&r.left>=0&&r.right<=width&&hit),JSON.stringify(geo));}
+ else assert.equal(geo.id,null);
+ await draft.fill("Preserve thread draft");await draft.evaluate(e=>e.setSelectionRange(2,9));
+ await button(p,"Back").click();assert.equal(await main.inputValue(),"Keep main draft");
+ await p.locator("[data-message='40'] .ph-reply").click();await draft.waitFor();
+ assert.equal(await draft.inputValue(),"Preserve thread draft");
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});
+
+for(const width of [320,1180])test("Participant channel labels · marked authored graphemes remain exact "+width,async t=>{
+ const p=await mount(t,width);
+ const values=["👩‍💻 Guide","👩‍💻 Guide","✈️ Flight","✈ Flight","Cafe\u0301","Café","دليلُ الإصدار","دليلُ الإصدار","한글 원문"];
+ await p.evaluate(async values=>{fixture.info.channels.splice(0,fixture.info.channels.length,...values.map((title,i)=>({id:i+1,title,revision:1,latest:0})));for(let id=3;id<=values.length;id++)fixture.messages[id]=[];await home.refresh();},values);
+ await menu(p,width);
+ const rows=p.locator(".ph-nav[data-anchor^='channel:']");
+ const shown=await rows.evaluateAll(els=>els.map(e=>({text:e.innerText,aria:e.getAttribute("aria-label")||e.innerText})));
+ console.log("CHANNEL_GRAPHEME_PARTICIPANT",JSON.stringify({width,shown,values}));
+ for(let i=0;i<values.length;i++){
+  assert.ok(shown[i].text.includes(values[i])&&shown[i].aria.includes(values[i]),JSON.stringify({i,shown:shown[i],value:values[i]}));
+  if(i===8){assert.doesNotMatch(shown[i].text,/Channel #/);continue;}
+  const row=rows.nth(i);const ax=await row.ariaSnapshot();assert.ok(ax.includes(values[i])&&ax.includes("Channel #"+(i+1)),ax);await row.press("Enter");await p.locator(".ph-main textarea").waitFor();
+  assert.equal(await p.locator(".ph-main h2").innerText(),"# "+values[i]);
+  assert.equal(await p.locator(".ph-main h2").getAttribute("aria-label"),"# "+values[i]+" · Channel #"+(i+1));
+  await menu(p,width);
+ }
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});

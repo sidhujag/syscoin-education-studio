@@ -429,6 +429,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #recall-hint{display:block;margin:7px 0}
 #preference-note{flex:1 1 100px}
 #recent:empty,#description:empty{display:none}
+#description .manager-contact{display:inline;min-height:44px;max-width:100%;padding:0 3px;color:var(--mint);
+ font:inherit;text-decoration:underline;text-underline-offset:.14em;white-space:normal;overflow-wrap:anywhere}
 #detail #call-bar,#detail #meet-bar{padding:9px 20px;margin:0;border-bottom:1px solid var(--hair);flex:none}
 #detail #meet-notice{padding:9px 20px;border-bottom:1px solid var(--hair);flex:none;flex-wrap:nowrap}
 #meet-dismiss{flex:none;white-space:nowrap}
@@ -670,6 +672,18 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn-facts{display:grid;grid-template-columns:minmax(7rem,20%) minmax(0,1fr);gap:7px 14px;margin:14px 0}
 .learn-facts dt{color:var(--muted)}
 .learn-facts dd{margin:0;white-space:pre-wrap;max-width:68ch}
+/* A saved Study's labels and values need reading space at enlarged text sizes,
+   not a fixed narrow label column. Keep other fact groups unchanged. */
+#experiments [data-study-id]{container:study-facts/inline-size}
+@media(min-width:521px){
+  #experiments [data-study-id]>.learn-facts{
+    grid-template-columns:minmax(max(7rem,6.5em),20%) minmax(0,1fr)
+  }
+  @container study-facts (max-width:20em){
+    #experiments [data-study-id]>.learn-facts{display:block}
+    #experiments [data-study-id]>.learn-facts dt{margin-top:9px}
+  }
+}
 .learn fieldset{border:0;padding:0;margin:12px 0 0;max-width:42rem;display:grid;gap:14px}
 .learn fieldset label:not(.consent){display:grid;gap:5px}
 .learn fieldset .consent{display:flex;gap:9px;margin:0}

@@ -33,9 +33,10 @@ _DATE = re.compile(r"\b20\d\d-\d\d-\d\d|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep
                    r"[a-z]*\s+(?:\d{1,2},?\s+)?20\d\d\b", re.IGNORECASE)
 
 
-def _request(host, credential, path, *, params=None, body=None, before_send=None):
+def _request(host, credential, path, *, params=None, body=None, before_send=None, before_read=None):
     return client_mail._request(host, credential, path, params=params, body=body,
-                                before_send=before_send, connect=HTTPSConnection)
+                                before_send=before_send, connect=HTTPSConnection,
+                                **({"before_read":before_read} if before_read is not None else {}))
 
 
 def _since(value):
@@ -178,10 +179,10 @@ def _inbox(data, inbox_id=None):
     return {"account_id": _id(data.get("inbox_id")), "handle": _address(data.get("email"))}
 
 
-def identity(credential, inbox_id):
+def identity(credential, inbox_id, *, check=None):
     """Verify the exact inbox under the connected organization's key."""
     path = "/v0/inboxes/" + quote(_id(inbox_id), safe="")
-    return _inbox(_request(HOST, credential, path), inbox_id)
+    return _inbox(_request(HOST, credential, path, **({"before_read":check} if check else {})), inbox_id)
 
 
 def provision(credential, member_id, name, client_id, *, check=None):
@@ -223,7 +224,7 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
     from . import client_mail_send as org_outbound
     private=_local_private if actor_local else _private
     since = _since(since)
-    owner = identity(credential, inbox_id)
+    owner = identity(credential, inbox_id, **({"check":check} if check else {}))
     if expected and owner["handle"].casefold()!=expected.casefold():
         raise MailError("The inbox address changed.")
     path = "/v0/inboxes/" + quote(inbox_id, safe="") + "/messages"
@@ -233,9 +234,7 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
     candidates = {}
     ascending,last = True,None
     for _ in range(5):
-        if check:
-            check()
-        data = _request(HOST, credential, path, params=params)
+        data = _request(HOST, credential, path, params=params, **({"before_read":check} if check else {}))
         if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
             raise MailError("Could not verify the AgentMail message list.")
         for row in data["messages"]:
@@ -271,9 +270,8 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
         if summary is None or private(summary):
             items.append(org_outbound.screen(_hidden(ident, at), summary, owner))
             continue
-        if check:
-            check()
-        message = _request(HOST, credential, path + "/" + quote(ident, safe=""))
+        message = _request(HOST, credential, path + "/" + quote(ident, safe=""),
+                           **({"before_read":check} if check else {}))
         if not _received(message, inbox_id):
             continue
         if message.get("message_id") != ident or _at(message.get("timestamp")) != at:

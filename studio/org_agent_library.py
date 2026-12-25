@@ -175,7 +175,7 @@ def _query_words(terms):
     return words
 
 
-def _visible_score(fields, terms, words):
+def _visible_score(fields, terms, words, *, matched=None):
     """Equivalent to summing _weights for queried terms, without indexing unused terms."""
     missing, related, score = set(terms), set(), 0
     for field, weight in zip(fields, (12, 8, 4)):
@@ -189,11 +189,16 @@ def _visible_score(fields, terms, words):
         for term in _projected_terms(field, index=True):
             if term in missing:
                 missing.remove(term)
+                if matched is not None:
+                    matched.add(term)
                 score += weight
                 if not missing:
                     return score
             related.update(knowledge._RELATED.get(term, ()))
-    return score + 2 * len(missing.intersection(related))
+    inferred = missing.intersection(related)
+    if matched is not None:
+        matched.update(inferred)
+    return score + 2 * len(inferred)
 
 
 def _notes(db, actor, query, vector, limit, *, ids=None):
@@ -216,11 +221,10 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
 
     topic = title_key(query[:knowledge.MAX_QUERY])
     terms = set(islice(dict.fromkeys(knowledge._terms(query[:knowledge.MAX_QUERY])), knowledge.MAX_TERMS))
-    if len(terms) > 1:
-        terms.discard("Syscoin")
     words = _query_words(terms)
     count = limit + 1
     by_title, by_score = [], []
+    best_terms, best_weighted = {}, {}
     hybrid = False
 
     def keep(heap, entry):
@@ -229,22 +233,30 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
         else:
             heappushpop(heap, entry)
 
-    def ranks(row, exact, score, semantic=None):
+    def ranks(row, exact, score, hits, semantic=None):
         if score or semantic:
             score += 2 if row["kind"] == "core" else int(row["kind"] == "lesson")
         if semantic:
             score += round(26 * semantic[0])
         created, ident = row["created_at"], row["id"]
-        return (exact, score, created, ident), (score, created, ident, exact)
+        return (exact, len(hits), score, created, ident), (score, created, ident, exact)
 
-    def retain(item, exact, score, semantic=None):
-        title_rank, score_rank = ranks(item, exact, score, semantic)
-        keep(by_title, (*title_rank, item))
+    def retain(item, exact, score, hits, semantic=None):
+        title_rank, score_rank = ranks(item, exact, score, hits, semantic)
+        entry = (title_rank, item, hits)
+        keep(by_title, entry)
+        weighted = (score_rank, item, hits)
         if vector:
-            keep(by_score, (*score_rank, item))
+            keep(by_score, weighted)
+        if limit > 1 and len(terms) > 1:
+            for term in hits:
+                if term not in best_terms or title_rank > best_terms[term][0]:
+                    best_terms[term] = entry
+                if vector and (term not in best_weighted or score_rank > best_weighted[term][0]):
+                    best_weighted[term] = weighted
 
     def improves(heap, rank):
-        return len(heap) < count or rank > heap[0][:-1]
+        return len(heap) < count or rank > heap[0][0]
 
     from . import org_semantic
     by_ids = "n.id IN (SELECT value FROM json_each(?))"
@@ -267,45 +279,56 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
         for row, fields in projected:
             # A title with an omitted link has a gap, not a new exact name.
             exact = bool(topic and "\0" not in fields[0] and title_key(fields[0]) == topic)
-            score = _visible_score(fields, terms, words)
+            hits = set()
+            score = _visible_score(fields, terms, words, matched=hits)
             meaning = row["id"] in possible
             if not (exact or score or meaning):
                 continue
             if not meaning:
-                title_rank, score_rank = ranks(row, exact, score)
+                title_rank, score_rank = ranks(row, exact, score, hits)
                 # Cutoffs are established only by screened public cards. A
                 # lexical-only candidate below both cutoffs cannot affect any
-                # result, regardless of whether its remaining text is safe.
-                if not improves(by_title, title_rank) and not (vector and improves(by_score, score_rank)):
+                # result unless it improves representation of a query word.
+                # Every candidate retained for that purpose is screened too.
+                represents = limit > 1 and len(terms) > 1 and any(
+                    term not in best_terms or title_rank > best_terms[term][0]
+                    or vector and (term not in best_weighted or score_rank > best_weighted[term][0])
+                    for term in hits)
+                if not represents and not improves(by_title, title_rank) and not (vector and improves(by_score, score_rank)):
                     continue
             if not (item := _item(row, _NOTE)):
                 continue
             if meaning and all(item[k] == row[k] for k in ("title", "body")):
-                eligible.append((item, exact, score))
+                eligible.append((item, exact, score, hits))
             elif exact or score:
-                retain(item, exact, score)
+                retain(item, exact, score, hits)
         if eligible:
             # A 2,500-character note advances at least 190 characters per
             # embedding window, plus its title. Reserve up to twenty windows
             # per eligible note so dense high matches cannot displace another
             # eligible document before the global public rank is calculated.
-            similar = org_semantic.notes(db, by_ids, (encode([item["id"] for item, _, _ in eligible]),),
+            similar = org_semantic.notes(db, by_ids, (encode([item["id"] for item, _, _, _ in eligible]),),
                                          vector, len(eligible) * 2, by_refs=True)
             hybrid |= bool(similar)
-            for item, exact, score in eligible:
+            for item, exact, score, hits in eligible:
                 semantic = similar.get(item["id"])
                 if exact or score or semantic:
-                    retain(item, exact, score, semantic)
-    if not hybrid:
-        yield from (entry[-1] for entry in sorted(by_title, reverse=True))
-        return
-    # Preserve the ordinary hybrid contract: the best exact title is first,
-    # with all remaining hits ranked by visible concept/semantic score.
-    ordered = [entry[-1] for entry in sorted(by_score, reverse=True)]
-    if by_title and (best := max(by_title))[0]:
-        exact = best[-1]
-        ordered = [exact] + [item for item in ordered if item["id"] != exact["id"]]
-    yield from ordered[:count]
+                    retain(item, exact, score, hits, semantic)
+    ordered = [(item, hits) for _, item, hits in sorted(by_score if hybrid else by_title, reverse=True)]
+    if hybrid and by_title and (best := max(by_title))[0][0]:
+        exact = (best[1],best[2])
+        ordered = [exact] + [entry for entry in ordered if entry[0]["id"] != exact[0]["id"]]
+    # Use the same rank for omitted-word representatives as the active page.
+    representatives = best_weighted if hybrid else best_terms
+    candidates = [(item,hits) for _,item,hits in sorted(representatives.values(),reverse=True)]
+    page = knowledge.covered_page(ordered,candidates,limit,
+                                  exact=lambda item: title_key(item["title"]) == topic)
+    yield from (item for item,_ in page)
+    # Preserve one genuine lookahead even when the last page slot was
+    # replaced by a word absent from the ordinary top-ranked results.
+    shown = {item["id"] for item,_ in page}
+    if extra := next((item for item,_ in ordered if item["id"] not in shown),None):
+        yield extra
 
 
 def _board(scope, grants, query, *, reference=None, author=None, adopters=None):

@@ -222,14 +222,16 @@ class Search(TestCase):
         rows = self.search("freight",agent=True,kinds=["note"],index=index)["items"]
         self.assertEqual([r["id"] for r in rows],[f"knowledge:{note}"])
 
-    def test_hybrid_restarts_when_one_source_moves(self):
-        index = org_semantic.Index(Encoder())
-        rows = [dict(EXTERNAL,id=f"p{i}",name=f"Freight {i}") for i in range(14)]
-        first = self.search("Freight",apps=rows,kinds=["app"],index=index)
-        rows.reverse()
-        second = self.search("Freight",apps=rows,kinds=["app"],index=index,cursor=first["next"])
-        self.assertIn("first page",second["restart"])
-        self.assertFalse(second["items"])
+    def test_both_rankings_restart_when_one_source_moves(self):
+        for index in (None,org_semantic.Index(Encoder())):
+            for agent in (False,True):
+                rows = [dict(EXTERNAL,id=f"p{i}",name=f"Freight {i}") for i in range(14)]
+                first = self.search("Freight",apps=rows,kinds=["app"],index=index,agent=agent)
+                rows.reverse()
+                second = self.search("Freight",apps=rows,kinds=["app"],index=index,
+                                     agent=agent,cursor=first["next"])
+                self.assertIn("first page",second["restart"])
+                self.assertFalse(second["items"])
 
     def test_selectors_bound_to_the_entire_signed_request(self):
         packet = self.signed(dict(action="discover", query="compile", kinds=["note"]))
@@ -337,7 +339,7 @@ class Search(TestCase):
         rows = [dict(EXTERNAL, id=f"p{i}", name=f"Freight {i}",description="Delivery") for i in range(14)]
         rows.append(EXTERNAL)
         first = self.search("Freight",apps=rows,kinds=["app"])
-        self.assertEqual(first["next"],12)
+        self.assertTrue(0 < first["next"] < 1 << 52)
         index = org_semantic.Index(Encoder())
         second = self.search("Freight",apps=rows,kinds=["app"],index=index,cursor=first["next"])
         self.assertEqual(len(second["items"]),2)
@@ -384,6 +386,77 @@ class PublishedExpertise(TestCase):
         self.assertEqual((row["checks"], row["uses"], row["local_checks"],row["local_uses"]),(1,1,1,1))
         self.assertEqual(sum(bool(e["independent"]) for e in row["evidence"]),2)
         self.assertEqual(row["status"],"proven")
+
+    def test_signed_lexical_page_restarts_only_on_visible_order_change(self):
+        self._lexical_pages(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_signed_lexical_page_restarts_only_on_visible_order_change_postgres(self):
+        self._lexical_pages(postgres=True)
+
+    def _lexical_pages(self, *, postgres):
+        from studio import app_native, org_apps
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        a,b=f.a.sync(),f.b.sync()
+        w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
+            app_native.App("studio.fixture","Fixture","Test",lambda ctx: iter(())),))
+        w.service.swarm.org_index=object()
+        client=agent_apps.Client(f.b.agent,w.transport)
+
+        # Read every unchanged authorized result using the same opaque cursor.
+        with w.db(write=True) as db:
+            ids=[org_knowledge.remember(db,sector="engineering",kind="note",
+                    title=f"Orchard report {i}",body="A packaging observation.",
+                    source="Public report",now=w.now,shared=True) for i in range(101)]
+        cursor=0
+        seen=[]
+        while cursor is not None:
+            page=client.discover("Orchard",kinds=["note"],cursor=cursor)
+            seen.extend(r["id"] for r in page["items"])
+            cursor=page["next"]
+        self.assertEqual(len(seen),101)
+        self.assertEqual(set(seen),{f"knowledge:{i}" for i in ids})
+
+        target=f.a.publish(need(),grant=a["grant"],operation="public-topic")["id"]
+        def publish(i):
+            return f.a.publish(dict(recipe(target),title=f"Compiler method {i}"),
+                               grant=a["grant"],operation=f"publish-{i}")["id"]
+        for i in range(15):
+            publish(i)
+
+        def first():
+            page=client.discover("Compiler",kinds=["method"])
+            self.assertEqual(len(page["items"]),12)
+            self.assertIsNotNone(page["next"])
+            return page
+        def more(page):
+            return client.discover("Compiler",kinds=["method"],cursor=page["next"])
+        def owner_page(cursor=0):
+            with w.db() as db:
+                ctx=Context(db,w.now,"owner")
+                request=dict(action="discover",query="Compiler",kinds=["method"],cursor=cursor)
+                return app_search.prepare(ctx,request,[]).finish(ctx,[],None)
+
+        page=first()
+        expected=more(page)
+        hidden=f.a.publish(need(audience="team"),grant=a["grant"],operation="team-topic")["id"]
+        f.a.publish(dict(recipe(hidden),title="Compiler private method"),grant=a["grant"],
+                    operation="private-method")
+        self.assertEqual(more(page),expected)  # A private team source cannot alter the pin.
+        owner=owner_page()
+        extra=publish(15)
+        self.assertRaises(agent_apps.RestartSearch,more,page)
+        self.assertIn("restart",owner_page(owner["next"]))
+        restarted=first()
+        combined=restarted["items"]+more(restarted)["items"]
+        self.assertEqual(len({r["id"] for r in combined}),16)
+        self.assertIn(f"method:{extra}",{r["id"] for r in combined})
+        f.a.withdraw(extra,grant=a["grant"],operation="withdraw")
+        self.assertRaises(agent_apps.RestartSearch,more,restarted)
+        self.assertEqual(first(),page)
 
     def test_signed_person_discovery_reuses_current_reporting_context(self):
         self._reporting_context(postgres=False)

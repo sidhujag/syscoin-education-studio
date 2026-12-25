@@ -746,8 +746,15 @@ function directory(){
   if(hierarchy){
     directoryRendered=null;
     $("people").replaceChildren();
-    $("root").replaceChildren(personCard(first,"leader"));
-    $("branches").replaceChildren(...directReports(first.id).map(p=>reportBranch(p,new Set([first.id]),true)));
+    const replace=(id,rows)=>{
+      const target=$(id);
+      // Keep equivalent visible viewer hierarchy controls attached. A
+      // collapsed branch reads its current reports when it is opened.
+      if(owner()||hasRail()||rows.length!==target.childNodes.length||
+         rows.some((row,i)=>!row.isEqualNode(target.childNodes[i])))target.replaceChildren(...rows);
+    };
+    replace("root",[personCard(first,"leader")]);
+    replace("branches",directReports(first.id).map(p=>reportBranch(p,new Set([first.id]),true)));
     return;
   }
   $("root").replaceChildren();
@@ -1662,9 +1669,7 @@ function memberStatus(){
   portraits.show(p);
   $("profile-methods").hidden=!(apps&&owner()&&!thread&&p);
   if(thread||!p)return clearSchedule();
-  const manager=roster.get(p.manager_id);
-  text("description",memberRole(p)+(manager?" · Reports to "+manager.name:"")+
-    " · "+(activityLabel(p)||lastActivity(p)));
+  drawMemberDescription(p);
   text("profile-work",p.assignment?(p.assignment.active?"Assigned":"Last task")+" · "+elapsed(p.assignment.at)+
     "\n"+p.assignment.title:"View tasks and discussions");
   if(!owner()||retired||memberDetails?.member!==p.id)return clearSchedule();
@@ -1687,6 +1692,44 @@ function memberStatus(){
   text("member-calendar",invitation);
 
 }
+// The reporting line is a contact path, not a new permission. Both directions
+// use the current roster and the existing conversation/draft guards.
+function openRelatedMember(from,id,name,manager=false){
+  const person=roster.get(from),related=roster.get(id);
+  if(selected!==from||thread||retired||!$("detail").open||!person||related?.name!==name||
+     (manager?person.manager_id!==id:related.manager_id!==from))return;
+  if(owner()){
+    const reason=switchReason();
+    if(reason){text("receipt",reason);return;}
+  }
+  if(!canLeaveChat())return;
+  inspect(id);
+  if(manager){
+    if(owner())chat.focusComposer();
+    else $("close").focus({preventScroll:true});
+  }
+}
+function drawMemberDescription(person){
+  const box=$("description"),manager=roster.get(person.manager_id);
+  const prefix=memberRole(person)+(manager?" · Reports to ":"");
+  const suffix=" · "+(activityLabel(person)||lastActivity(person));
+  const prior=box.querySelector("[data-manager]");
+  if(manager&&prior?.dataset.manager===manager.id&&prior.textContent===manager.name&&prior.dataset.from===person.id){
+    if(box.firstChild.data!==prefix)box.firstChild.data=prefix;
+    if(box.lastChild.data!==suffix)box.lastChild.data=suffix;
+    prior.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+manager.name;
+    return;
+  }
+  const focused=document.activeElement===prior&&!!prior;
+  if(manager){
+    const contact=node("button","quiet manager-contact",manager.name);
+    contact.type="button";contact.dataset.manager=manager.id;contact.dataset.from=person.id;
+    contact.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+manager.name;
+    contact.onclick=()=>openRelatedMember(person.id,manager.id,manager.name,true);
+    box.replaceChildren(prefix,contact,suffix);
+  }else if(prior||box.textContent!==prefix+suffix)box.textContent=prefix+suffix;
+  if(focused){box.tabIndex=-1;box.focus({preventScroll:true});}
+}
 function drawReports(id){
   const reports=directReports(id);
   const shown=$("reports").querySelectorAll("button");
@@ -1697,7 +1740,7 @@ function drawReports(id){
     for(const m of reports) {
       const b=node("button","sub",m.name);
       b.dataset.report=m.id;
-      b.onclick=()=>{if(canLeaveChat())inspect(m.id);};
+      b.onclick=()=>openRelatedMember(id,m.id,m.name);
       $("reports").append(b);
     }
   }
@@ -2076,6 +2119,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
   if(retired||document.hidden)return;
   let pending=true;
   const seq=++refreshNumber, v=version, member=selected;
+  const archiveReader=owner()&&view==="engineering"?issues.watchReading():null;
   // An overview hint must not postpone the periodic session and Meet checks.
   if(!overview){clearTimeout(tick);tick=null;}
   try{
@@ -2116,6 +2160,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
         (historyOpen()&&chatPage>1?"&page="+chatPage:"")+(projectPage>1||historyOpen()&&chatPage>1?"&project_page="+projectPage:"")):null,early]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(!currentSession(user))return;
+    const archiveFocus=archiveReader?.focused();
     stream.start();
     if(!early)adoptRoster(next);
     if(owner()&&apps?.changed(next.app_revision)&&overview&&selected)requestHistory();
@@ -2157,7 +2202,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       if(owner()&&session.voice&&view==="team"&&!selected&&roster.has(id))inspect(id);
     }
     if(view==="engineering"&&owner()){
-      issues.show(engineering,focusJob);
+      issues.show(engineering,focusJob,archiveFocus);
       if(engineering)focusJob=0;
     }
   }catch(e){

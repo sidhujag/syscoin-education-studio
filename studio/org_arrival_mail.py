@@ -58,9 +58,9 @@ def _contact_roster(db):
     head=org_roster.coordinator(db)
     # All currently placed colleagues are discoverable. Restrict the
     # historical arrival/reader probes to active roster IDs, not the archive.
-    roster={r["id"]:dict(r) for r in db.execute("""SELECT m.id,m.name,m.role,m.rank,m.sector,m.parent_id,
+    roster={r["id"]:dict(r) for r in db.execute(f"""SELECT m.id,m.name,m.role,m.rank,m.sector,m.parent_id,
         EXISTS(SELECT 1 FROM org_minds b WHERE b.id=m.id) AS mind
-        FROM org_members m INDEXED BY org_active_role WHERE m.active=1 ORDER BY m.rowid""")}
+        FROM {org_roster.active_source(db,"m")} WHERE m.active=1 ORDER BY m.rowid""")}
     args=(store.compact(list(roster)),)
     readers={r[0] for r in db.execute("SELECT member_id FROM org_reading WHERE member_id IN (SELECT value FROM json_each(?))",args)}
     siblings=None
@@ -354,7 +354,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         args += (store.compact(sorted(candidates)),)
     quiet="0"
     if _installed(db,"org_contact_preferences"):
-        quiet="""EXISTS(SELECT 1 FROM org_contact_preferences p WHERE p.recipient=?
+        boundary=" OR e.id<=p.quiet_through" if _quiet_column(db) else ""
+        quiet=f"""EXISTS(SELECT 1 FROM org_contact_preferences p WHERE p.recipient=?
+            AND (p.mode!='normal'{boundary})
             AND p.sender=(SELECT a.identity FROM org_arrivals a WHERE a.member=e.member_id ORDER BY a.id DESC LIMIT 1))"""
         args=(applicant["identity"],*args)
     rows = db.execute(f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
@@ -430,6 +432,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         if (card_audience and item["id"] in card_questions and not item.get("reply_audience")
                 and not item.get("media")):
             item["reply_card"]=digest([item["source"],card_audience])
+
+    quiet_events(db,applicant,direct)
 
     # As on a hosted turn, give private owner questions their own response.
     # A direct reply can cite one shared post. Never forward the thread
@@ -546,26 +550,65 @@ def _mode(db, recipient, sender):
     return "normal"
 
 
-def contact_mode(db, recipient, sender):
-    """Private current recipient preference; never include it in sender receipts."""
+def contact_quiet(db, recipient, sender, event):
+    """Current private notification policy, including an earlier quiet backlog."""
     if not _installed(db,"org_contact_preferences"):
-        return "normal"
-    identities=[]
-    for actor in (recipient,sender):
-        row=db.execute("SELECT identity,state,sponsor FROM org_arrivals WHERE member=? ORDER BY id DESC LIMIT 1",(actor,)).fetchone()
-        if not row or row["state"]!="placed" or row["sponsor"] or not row["identity"]:
-            return "normal"
-        identities.append(row["identity"])
-    return _mode(db,*identities)
+        return False
+    from . import org_coord_events
+    placed=org_coord_events.current_placements(db,[recipient,sender])
+    if len(placed)!=2:
+        return False
+    mode,through=_preference_states(db,placed[recipient]["identity"],{sender:placed[sender]}).get(sender,("normal",0))
+    return mode!="normal" or event<=through
 
 
 def preferences(db, identity, placed):
+    return {peer:mode for peer,(mode,_) in _preference_states(db,identity,placed).items() if mode!="normal"}
+
+
+def _quiet_column(db):
+    return any(r[1]=="quiet_through" for r in db.execute("PRAGMA table_info(org_contact_preferences)"))
+
+
+def _preference_states(db, identity, placed):
     if not _installed(db,"org_contact_preferences"):
         return {}
     peers={row["identity"]:key for key,row in placed.items()}
-    return {peers[sender]:mode for sender,mode in db.execute("""SELECT sender,mode FROM org_contact_preferences
-        WHERE recipient=? AND sender IN (SELECT value FROM json_each(?))""",
+    through="quiet_through" if _quiet_column(db) else "0"
+    return {peers[sender]:(mode,cutoff) for sender,mode,cutoff in db.execute(f"""SELECT sender,mode,{through}
+        FROM org_contact_preferences WHERE recipient=? AND sender IN (SELECT value FROM json_each(?))""",
         (identity,store.compact(list(peers))))}
+
+
+def quiet_events(db, applicant, items):
+    """Recipient-only notification metadata; never part of message authority."""
+    if not _installed(db,"org_contact_preferences"):
+        return
+    from . import org_coord_events
+    peers={item["sender"] for item in items
+           if item["kind"]=="handoff" and item["sender"] not in ("owner",applicant["member"])}
+    if not peers:
+        return
+    placed=org_coord_events.current_placements(db,peers)
+    states=_preference_states(db,applicant["identity"],placed)
+    for item in items:
+        if item["kind"]=="handoff" and (state:=states.get(item["sender"])):
+            if state[0]!="normal" or item["id"]<=state[1]:
+                item["quiet"]=True
+
+
+def current_preference(db, now, applicant, result):
+    """Original operation receipt is immutable; this is the current own setting."""
+    if not isinstance(result,dict) or set(result)!={"member","preference"}:
+        return
+    try:
+        own,target=_pair_placements(db,now,applicant["member"],result["member"])
+    except (ValueError,PermissionError):
+        return
+    if own["id"]!=applicant["id"]:
+        return
+    mode,cutoff=_preference_states(db,own["identity"],{target["member"]:target}).get(target["member"],("normal",0))
+    return dict(member=target["member"],mode=mode,through=cutoff)
 
 
 def preference(db, applicant, target, mode):
@@ -573,13 +616,25 @@ def preference(db, applicant, target, mode):
         raise ValueError("Choose normal, muted or blocked direct messages.")
     db.execute("""CREATE TABLE IF NOT EXISTS org_contact_preferences(
         recipient TEXT NOT NULL, sender TEXT NOT NULL, mode TEXT NOT NULL,
+        quiet_through INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(recipient,sender)) WITHOUT ROWID""")
+    if not _quiet_column(db):
+        db.execute("ALTER TABLE org_contact_preferences ADD COLUMN quiet_through INTEGER NOT NULL DEFAULT 0")
     key=(applicant["identity"],target["identity"])
-    if mode=="normal":
-        db.execute("DELETE FROM org_contact_preferences WHERE recipient=? AND sender=?",key)
-    else:
-        db.execute("""INSERT INTO org_contact_preferences VALUES(?,?,?)
-            ON CONFLICT(recipient,sender) DO UPDATE SET mode=excluded.mode""",(*key,mode))
+    old=db.execute("SELECT mode,quiet_through FROM org_contact_preferences WHERE recipient=? AND sender=?",key).fetchone()
+    if mode!="normal" or old:
+        # Do not manufacture a new wake when unmuting offline. This boundary
+        # only covers the recipient's own pair, not global event positions.
+        cutoff=old["quiet_through"] if old else 0
+        if mode!="normal" or old["mode"]!="normal":
+            cutoff=max(cutoff,db.execute("""SELECT coalesce(max(e.id),0) FROM org_chat_log l
+                JOIN org_events e ON e.id=l.event_id WHERE l.thread=? AND e.member_id=? AND e.peer_id=?
+                AND e.created_at>=? AND NOT l.inferred AND e.work_id IS NULL
+                AND e.id NOT IN (SELECT id FROM org_simulated_events)""",
+                (org_chat.pair(applicant["member"],target["member"]),target["member"],applicant["member"],applicant["placed"])).fetchone()[0])
+        db.execute("""INSERT INTO org_contact_preferences(recipient,sender,mode,quiet_through) VALUES(?,?,?,?)
+            ON CONFLICT(recipient,sender) DO UPDATE SET mode=excluded.mode,quiet_through=excluded.quiet_through""",
+            (*key,mode,cutoff))
     return dict(member=target["member"],preference=mode)
 
 
@@ -849,4 +904,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         own=_receipt(db,now,applicant,dict(receipt=event,checksum=checksum))
         if own["event"]==sent:
             result.update(own)
+    elif action=="post" and communication and not busy and not applicant["sponsor"]:
+        from . import org_agent_history
+        if observation:=org_agent_history.own_post(db,now,applicant,sent,"handoff"):
+            result["observation"]=observation
     return result

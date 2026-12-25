@@ -256,6 +256,21 @@ class Review(TestCase):
             self.assertFalse(db.execute("""SELECT 1 FROM sqlite_master WHERE name IN
                 ('org_peer_use_current','org_peer_use_latest','org_active_role')""").fetchone())
 
+        # The last remaining report can transfer too. No historical rows
+        # need to be read when the manager has no current descendants.
+        self.p.now += 1
+        preview = self.founder.placements()
+        plan = current(preview["packet"])
+        plan["Worker"].update(sector="community", manager=plan["Other"]["application"])
+        self.assertEqual(self.founder.place(preview, dict(placements=list(plan.values())),
+                                          operation="transfer-last-worker")["changed"], 1)
+        empty, small_empty_work = measure(old + 1)
+        self.assertEqual(empty, dict(events=[],before=0))
+        complete, empty_work = measure()
+        self.assertEqual(complete, empty)
+        self.assertLessEqual(empty_work, small_empty_work + 20)
+        self.assertEqual(self.send(self.other, "overview"), empty)
+
     def test_current_category_latest_id_seek_and_time_fallback(self):
         first = self.search("Current category use.")["use"]
         now = self.p.now

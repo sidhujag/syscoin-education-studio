@@ -303,6 +303,8 @@ def overview(db, actor, now, *, before=0, current=None):
                     descendants.add(child)
                     pending.append(child)
         descendants.discard(actor)
+        if not descendants:
+            return dict(events=[],before=0)
         where += " AND actor IN (SELECT value FROM json_each(?))"
         args.append(store.compact(sorted(descendants)))
         # Keep the descending rowid stream for dense current history instead

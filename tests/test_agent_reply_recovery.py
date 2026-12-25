@@ -422,6 +422,66 @@ class CurrentReplyCancellation(TestCase):
     def cold(self, agent):
         return Agent(agent.path)
 
+    def latest_question(self, *, decline=False):
+        f = self.fixture()
+        agent = f.agent
+        goal, first = f.ask(recover=False, shared=False)
+        earlier = f.answer(first)
+        agent.sync()
+        original = agent.inspect()["checkpoints"]
+        self.assertEqual(f.record(goal)["peer_reply"]["operation"], earlier)
+        agent.replan(goal, tool="auto", shared=False, contacts={"auxpow": "Which new method should I try?"})
+        # A manual replan by itself does not erase the earlier reply.
+        self.assertEqual(f.record(goal)["peer_reply"]["parent"], first)
+        f.t.h.reply("ask:auxpow")
+        decision = f.t.decision(goal)
+        self.assertEqual(decision["state"], "queued")
+        second = decision["operation"]
+        self.assertNotEqual(second, first)
+
+        def record():
+            cold = self.cold(agent)
+            cold.connect(f.t.reader, reconcile=False)
+            with patch.object(agent_relay, "_reply", wraps=agent_relay._reply) as lookup,                     patch.object(agent_models, "complete", side_effect=AssertionError("Read only.")),                     patch.object(agent_relay, "send", side_effect=AssertionError("Read only.")):
+                result = next(g for g in cold.inspect()["goals"] if g["id"] == goal)
+            lookup.assert_called_once()
+            self.assertEqual(lookup.call_args.args[3], second)
+            self.assertEqual(result["reply_policy"], "manual")
+            return result
+
+        waiting = record()
+        self.assertIn("queued", waiting["reason"])
+        self.assertNotIn("peer_reply", waiting)
+        agent.sync(only=second)
+        f.peer.sync()
+        agent.sync(only=second)
+        self.assertNotIn("peer_reply", record())
+        message = "No current method." if decline else "Use the new checked parser."
+        operation = (f.peer.decline if decline else f.peer.reply)(second, message)
+        f.peer.sync()
+        # Syncing the original question cannot reveal or stand in for the
+        # later operation, even if its answer has already reached Studio.
+        agent.sync(only=first)
+        self.assertNotIn("peer_reply", record())
+        agent.sync(only=second)
+        current = record()
+        self.assertEqual(current["peer_reply"], dict(operation=operation, parent=second,
+                         sender="auxpow", kind="decline" if decline else "reply", text=message))
+        self.assertEqual(current["state"], "help")
+        state = agent.inspect()
+        self.assertEqual(state["checkpoints"][:len(original)], original)
+        self.assertEqual([c["value"]["operation"] for c in state["checkpoints"] if c["phase"] == "decision"],
+                         [first, second])
+        self.assertEqual(len(agent.outbox()), 2)
+        self.assertEqual({item["operation"] for item in agent.inbox()}, {earlier, operation})
+        self.assertEqual(f.t.h.llama.request.call_count, 2)
+
+    def test_latest_question_projects_only_its_current_reply(self):
+        self.latest_question()
+
+    def test_latest_question_projects_only_its_current_decline(self):
+        self.latest_question(decline=True)
+
     def prepare(self):
         f=self.fixture()
         agent=f.agent

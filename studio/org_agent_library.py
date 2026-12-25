@@ -4,7 +4,7 @@ from itertools import islice, zip_longest
 import re
 import unicodedata
 
-from . import client_terms, org_agent_history, org_arrivals, org_delivery, org_guides
+from . import client_dialogue, client_terms, org_agent_history, org_arrivals, org_delivery, org_guides
 from . import org_knowledge as knowledge, org_meet_history, org_meet_memory
 from . import org_peer_access, org_peer_dialogue, org_peer_resources as resources, org_peers, org_store as store
 from .agent_history import PURPOSE
@@ -100,9 +100,9 @@ def _public(match):
     return "[link omitted]"
 
 
-def _safe(text):
+def _safe(text, *, public_source=False):
     if len(text) <= org_meet_memory.MAX_CHARS:
-        return org_peer_dialogue.reference_safe(text,public_source=True)
+        return org_peer_dialogue.reference_safe(text,public_source=public_source)
     # Notes may exceed the chat length limit. Apply the same screens to the
     # full text so an identifier or a qualification cannot straddle excerpts.
     try:
@@ -111,18 +111,23 @@ def _safe(text):
         return False
     return not (org_meet_history._PRIVATE.search(text) or org_meet_memory._PRIVATE.search(text)
                 or org_meet_memory._DOMAIN.search(org_meet_memory._SOURCE_FILE.sub(" ", text))
-                or org_delivery.REFERENCE.search(text) or org_peer_dialogue.reference_confidential(text,public_source=True))
+                or org_delivery.REFERENCE.search(text) or org_peer_dialogue.reference_confidential(text,public_source=public_source))
 
 
-def _item(row, fields, *, search=None):
+def _item(row, fields, *, search=None, extra=()):
     item = {k: row[k] for k in fields}
-    for key in ("title", "body", "source", "name"):
-        text = item.get(key)
-        if not text:
-            continue
-        # Screen the surrounding text independently of the approved URL syntax.
-        if not _safe(_LINK.sub("link", text)):
-            return None
+    # The neutral topic exception applies only to an unambiguous public
+    # source, not independently to a title and a credential-bearing body.
+    # Use the full original text before clipping, with the existing URL screen.
+    screened={key:_LINK.sub("link",item[key]) for key in ("title","body","source","name") if item.get(key)}
+    neutral=client_dialogue.neutral_verification_title(screened.get("title",""),(*screened.values(),*extra))
+    if any(not _safe(text,public_source=neutral and key=="title") for key,text in screened.items()):
+        return None
+    # The exception never applies to body, source, author or example text.
+    if any(not _safe(text) for text in extra):
+        return None
+    for key in screened:
+        text=item[key]
         item[key] = _LINK.sub(_public, text)
         if search is not None and item[key]!=text:
             search[key]=_search_field(text)
@@ -137,7 +142,7 @@ def public_guide(scope, row, *, search=None):
     item = dict(title=row["title"], body=row["summary"], source=row["url"],
                 name=author["name"] if author else "Studio")
     check = re.sub(r"\b[A-Za-z_]\w*(?:\.\w+)+(?=\s*\()", lambda m: m[0].replace(".", " "), row["example"])
-    return _item(item, tuple(item), search=search) if not check or _safe(check) else None
+    return _item(item, tuple(item), search=search,extra=(check,) if check else ())
 
 
 def _guides(scope, cards):

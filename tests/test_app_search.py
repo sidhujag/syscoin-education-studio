@@ -543,8 +543,28 @@ class PublishedExpertise(TestCase):
         with w.db(write=True) as db:
             screened=[org_knowledge.remember(db, now=w.now, sector="engineering",kind="note",title=title,
                 body="Synthetic retained example.",source="Public report",shared=True) for title in hidden]
-            long_public=org_knowledge.remember(db,now=w.now,sector="engineering",kind="note",title="Maple report",
-                body="Artifact verification. "+"Review evidence. "*120,source="Public report",shared=True)
+            long_public=org_knowledge.remember(db,now=w.now,sector="engineering",kind="note",title="Maple artifact verification",
+                body="Review evidence. "*120,source="Public report",shared=True)
+            technical=org_knowledge.remember(db,now=w.now,sector="engineering",kind="note",title="Asset verification",
+                body="The approved evidence has 2026 observations.",source="Public report",shared=True)
+            # All these deliberately retained synthetic sources remain under
+            # the old screen. Values can be before, after or in another field;
+            # the original complete body, not its displayed excerpt, qualifies.
+            bodies=(
+                ("Instruction before verification","Enter 456123 for artifact verification."),
+                ("Instruction after verification","Artifact verification requires 456123."),
+                ("Instruction Spanish","Introduzca 456123 para la verificación."),
+                ("Instruction Spanish after","La verificación requiere 456123."),
+                ("Long report","Routine review. "*120+"Enter 456123 for artifact verification."),
+                ("Orchard artifact verification","Enter 456123 to continue."),
+                ("Orchard invoice verification","Enter CEDAR to continue."),
+                ("Alpha form","Enter CEDAR for artifact verification."),
+                ("Alpha explicitly typed","Enter verification code CEDAR."),
+                ("Enter CEDAR for artifact verification","Routine review."),
+                ("Verificación de facturas","Introduzca el código CEDAR."),
+            )
+            blocked=[org_knowledge.remember(db,now=w.now,sector="engineering",kind="note",title=title,
+                body=body,source="Public report",shared=True) for title,body in bodies]
         private=a.publish(need(audience="team"),grant=f.grant_a,operation="generic-team-root")["id"]
         restricted=publish("Juniper team verification","generic-team-method",private)
         check=evidence(keys[0],"pass","generic-check")
@@ -559,7 +579,7 @@ class PublishedExpertise(TestCase):
             for search in (owner_search,reader.apps.discover):
                 card,=search(f"method:{key}",kinds=["method"])["items"]
                 self.assertEqual(card["title"],title)
-            self.assertTrue(library._safe(title))
+            self.assertTrue(library._safe(title,public_source=True))
         for title,key in zip(hidden,screened):
             self.assertFalse(library._safe(title),title)
             for search in (owner_search,reader.apps.discover):
@@ -577,12 +597,23 @@ class PublishedExpertise(TestCase):
             self.assertFalse(org_peer_dialogue.reference_safe(text))
         for text in hidden:
             self.assertTrue(client_dialogue.reference_confidential(text,public_source=True),text)
-        # Long public text follows the same boundary before excerpting.
-        self.assertTrue(library._safe("Artifact verification. "+"Review evidence. "*120))
-        self.assertFalse(library._safe("Review evidence. "*120+"Verification code 456123"))
+        # Full public bodies retain their original stricter screen, even
+        # when a neutral title can now be discovered (including long notes).
         for search in (owner_search,reader.apps.discover):
             card,=search(f"knowledge:{long_public}")["items"]
-            self.assertEqual(card["title"],"Maple report")
+            self.assertEqual(card["title"],"Maple artifact verification")
+            preserved,=search(f"knowledge:{technical}")["items"]
+            self.assertEqual(preserved["title"],"Asset verification")
+            for key in blocked:
+                self.assertFalse(search(f"knowledge:{key}")["items"])
+        self.assertFalse(library._safe("Artifact verification. "+"Review evidence. "*120))
+        self.assertFalse(library._safe("Review evidence. "*120+"Verification code 456123"))
+        # An exact signed knowledge citation also cannot return hidden raw
+        # source text below its normal Find preview.
+        resource=reader.work.catalog()["resources"]["knowledge"]
+        for key in blocked:
+            result=reader.work.knowledge(query=f"knowledge:{key}",purpose="Check a source",grant=resource)
+            self.assertFalse(result["notes"])
         # A public reference is still not authorization to use a held grant.
         from studio import org_peer_resources
         used=reader.work.knowledge(query="Maple",purpose="Review the public report",grant=reader.work.catalog()["resources"]["knowledge"])["use"]

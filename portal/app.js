@@ -295,6 +295,10 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
       "Wait for the current message to send.";
     return chat.addCitation(item,line);
   },
+  identifyChannel(room,identity){
+    if(thread==="group:"+room.id&&audience?.id===room.id&&audience.title===room.title)
+      chat.channelIdentity(room.title,identity);
+  },
   choose(row,keyboard){
     if(!canLeaveChat())return;
     showConversation(row);
@@ -1212,6 +1216,7 @@ function memberName(id){
 }
 let openingHistory;
 function resetThread(){
+  delete $("reports").dataset.pairSource;
   draftTouched=false;
   apps?.leave();
   openingHistory?.abort();
@@ -1302,7 +1307,7 @@ function showConversation(row,fresh=false,cursor=null){
   resetThread();thread=row.thread;selected=thread;version++;
   messageCursor=cursor;pendingPost=null;
   chat.begin({title:threadTitle(row),sub:kind==="group"?"Channel":"Private exchange · Read only",group:kind==="group",person:kind==="group",
-    channel:kind==="group"&&session.channel_previews===true});
+    channel:kind==="group"&&session.channel_previews===true,identity:kind==="group"?row.identity:""});
   tools.begin();
   text("description","Loading conversation…");
   text("chat-label","Messages");text("chat-badge",kind==="group"?"Channel":"Read only");
@@ -1366,15 +1371,12 @@ function drawAudience(list){
       const first=$("profile-toggle").disabled;
       $("profile-toggle").disabled=false;
       if(first)tools.profile();
-      $("reports").replaceChildren(...list.thread.split(":").slice(1).filter(id=>roster.has(id)).map(id=>{
-        const b=node("button","sub","Message "+memberName(id).split(" ")[0]);
-        b.onclick=()=>inspect(id);return b;
-      }));
+      drawPairContacts(list.thread);
     }
     return;
   }
   const next=list.group;
-  if(next.title)text("person",next.title);
+  if(next.title){text("person",next.title);chat.channelIdentity(next.title,rail.channelIdentity(next.id,next.title));}
   if(next.members.some(id=>!roster.has(id))){
     $("group-status").hidden=true;
     $("post").disabled=true;
@@ -1473,6 +1475,10 @@ function adoptRoster(next){
   state=next.founder_pending?{...next,members:[]}:next;
   roster=new Map(state.members.map(p=>[p.id,p]));
   rosterLabels=memberDisambiguators(roster.values());
+  // A conversation read may have rendered before this authoritative roster.
+  // Reconcile only the already opened and confirmed exact pair, never an
+  // unselected, closed or still-loading historical source.
+  if(thread&&selected===thread&&$("detail").open&&$("reports").dataset.pairSource===thread)drawPairContacts(thread);
   for(const key of plainDrafts.keys())if(key.startsWith("dm:")&&!roster.has(key.slice(3)))forgetPlain(key);
   reportsByManager=new Map();
   for(const p of roster.values()){
@@ -1948,6 +1954,30 @@ function drawMemberDescription(person){
   }else if(prior||box.textContent!==prefix+suffix)box.textContent=prefix+suffix;
   if(focused){box.tabIndex=-1;box.focus({preventScroll:true});}
 }
+// The exchange is historical and read-only. Its current participants can
+// still be contacted individually, through the same guarded owner chat path.
+function drawPairContacts(source){
+  const box=$("reports"),existing=new Map([...box.querySelectorAll("button[data-pair-contact]")].map(b=>[b.dataset.pairContact,b]));
+  box.dataset.pairSource=source;
+  const desired=source.split(":").slice(1).flatMap(id=>{
+    const person=roster.get(id),label=person&&memberContact.label(id,person.name);
+    if(!label)return [];
+    const b=existing.get(id)||node("button","sub");
+    b.type="button";b.dataset.pairContact=id;
+    if(b.textContent!=="Message "+label)b.textContent="Message "+label;
+    b.onclick=()=>{
+      if(thread!==source||!b.isConnected||!memberContact.label(id,person.name))return;
+      const back=returnHistory===source,problem=openMemberContact(id,false);
+      if(problem)text("receipt",problem);
+      else if(back&&selected===id)returnHistory=source;
+    };
+    return [b];
+  });
+  const keep=new Set(desired),focused=document.activeElement;
+  for(const child of [...box.children])if(!keep.has(child))child.remove();
+  desired.forEach((b,i)=>{if(box.children[i]!==b)box.insertBefore(b,box.children[i]||null);});
+  if([...existing.values()].includes(focused)&&!keep.has(focused))$("profile-toggle").focus({preventScroll:true});
+}
 function drawReports(id){
   const reports=directReports(id);
   const shown=$("reports").querySelectorAll("button");
@@ -2305,7 +2335,9 @@ async function readChat(user,signal){
     // transport failure must not mark the newly displayed chat offline.
     if(seq<shownSequence&&(!error.status||error.status>=500))return;
     if(current()){
-      if(error.status===403||error.status===404||error.status===409)forgetPlain(conversation());
+      if(error.status===403||error.status===404||error.status===409){
+        forgetPlain(conversation());if(thread?.startsWith("group:"))chat.channelIdentity("");
+      }
       shownSequence=seq;
       if(!thread)staleMember();
       chatUnavailable();

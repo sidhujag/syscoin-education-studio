@@ -30503,6 +30503,130 @@ for(const width of [320,1180])test("Current Work compact contacts reserve author
  assert.equal(await p.textContent("#person"),"Alex Reed · dev-1");assert.equal(await p.textContent("#chat-member-key"),"dev-3");assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Independent duplicate current channels identify exact destination "+width,async t=>{
+ const {p,start,handlers,rail,posts,reads}=await chatDesk(t,width);
+ const channels=[{id:7,title:"Release discussion",updated_at:now},{id:25,title:"Release discussion",updated_at:now-1},
+   {id:31,title:"Ordinary channel",updated_at:now-2}];
+ handlers.conversations=(_member,_before,_job,q)=>({channels:channels.filter(c=>c.title.toLowerCase().includes((q.get("search")||"").toLowerCase())),recent:["eng","coordinator"],before:null});
+ const seen=[];
+ handlers.conversation=thread=>{
+   seen.push(thread);const id=Number(thread.split(":")[1]);
+   return {thread,group:{id,title:channels.find(c=>c.id===id).title,revision:2,members:["eng","dev-1"]},
+      items:[{id:44+id,member_id:"eng",title:"Release discussion",thread,body:"Exact channel "+id,created_at:now-50}]};
+ };
+ await start();
+ assert.equal(await p.getByRole("button",{name:"Ordinary channel",exact:true}).count(),1);
+ const rows=channels.slice(0,2).map(c=>p.locator("#rail-channels [data-thread='group:"+c.id+"']"));
+ const names=[];for(const [i,r] of rows.entries()){await r.waitFor();names.push({text:await r.innerText(),ax:await r.ariaSnapshot(),title:await r.getAttribute("title")});assert.match(names[i].text,new RegExp("Channel #"+channels[i].id));assert.match(names[i].ax,new RegExp("Channel #"+channels[i].id));}
+ const headers=[];
+ for(const [i,r] of rows.entries()){
+   await r.press("Enter");await p.locator("#messages").getByText("Exact channel "+channels[i].id,{exact:true}).waitFor();
+   headers.push({title:await p.textContent("#person"),sub:await p.textContent("#sector"),identity:await p.locator("#chat-member-key").innerText()});
+   await p.fill("#draft","Exact draft "+channels[i].id);await rail();
+ }
+ console.log("CHANNEL_COLLISION",JSON.stringify({width,names,headers,seen}));
+ assert.equal(seen.length,2);assert.deepEqual(seen,["group:7","group:25"]);assert.deepEqual(posts,[]);
+ assert.notEqual(names[0].text,names[1].text);
+ assert.notEqual(names[0].ax,names[1].ax);
+ assert.notDeepEqual(headers[0],headers[1]);
+ assert.deepEqual(headers.map(h=>h.identity),["Channel #7","Channel #25"]);
+ await rows[0].press("Enter");await p.waitForFunction(()=>document.querySelector("#draft").value==="Exact draft 7");
+ assert.equal(await p.textContent("#chat-member-key"),"Channel #7");
+ await rail();await p.fill("#rail-search","Ordinary channel");await p.getByRole("button",{name:"Ordinary channel",exact:true}).waitFor();
+ await rows[0].waitFor({state:"detached"});
+ assert.equal(await p.textContent("#chat-member-key"),"Channel #7");
+ await p.fill("#rail-search","");await rows[0].waitFor();
+ channels[0].title="Revised release discussion";
+ await p.clock.fastForward(5200);await p.waitForFunction(()=>document.getElementById("person").textContent==="Revised release discussion");
+ assert.ok(await p.isHidden("#chat-member-key"));assert.equal(await p.inputValue("#draft"),"Exact draft 7");
+ // A newly observed collision updates the still-current header on the
+ // authorized directory response, without another chat read or send.
+ channels[1].title=channels[0].title;
+ const prior=seen.length;
+ await p.fill("#rail-search","Revised release discussion");
+ await rows[1].getByText("Channel #25",{exact:true}).waitFor();
+ assert.equal(await p.textContent("#chat-member-key"),"Channel #7");
+ assert.equal(seen.length,prior);
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,568,1180])test("Chats channel collision · long current titles leave exact identity and composer reachable "+width,async t=>{
+ const {p,start,handlers,posts}=await chatDesk(t,width);
+ await p.setViewportSize({width,height:340});await p.emulateMedia({forcedColors:"active"});
+ const title="Cross-team curriculum research and source validation for the next release";
+ const channels=[{id:7,title,updated_at:now},{id:25,title:title.toUpperCase(),updated_at:now-1}];
+ handlers.conversations=()=>({channels,recent:["eng","coordinator"],before:null});
+ handlers.conversation=thread=>{
+   const id=Number(thread.split(":")[1]);return {thread,group:{id,title:channels.find(c=>c.id===id).title,revision:2,members:["eng","dev-1"]},items:[{id:44+id,member_id:"eng",body:"Exact "+id,created_at:now}]};
+ };
+ await start();
+ await p.locator("#rail-channels .rail-name,#rail-channels .rail-contact-detail,#person,#sector,#chat-member-key").evaluateAll(els=>els.forEach(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important")));
+ const row=p.locator("#rail-channels [data-thread='group:25']"),label=row.locator(".rail-contact-detail");await row.focus();await label.scrollIntoViewIfNeeded();
+ const hit=el=>el.evaluate(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===e;});
+ assert.equal(await label.innerText(),"Channel #25");assert.ok(await hit(label));
+ await row.press("Enter");await p.getByText("Exact 25",{exact:true}).waitFor();
+ const marker=p.locator("#chat-member-key");assert.equal(await marker.innerText(),"Channel #25");
+ assert.ok(await hit(marker));
+ assert.ok(await p.locator("#draft").evaluate(e=>{const r=e.getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight;}));
+ assert.ok(await p.locator("#messages").evaluate(e=>e.clientHeight>25));
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Channel labels · nested authored identity suffixes cannot collide at "+width,async t=>{
+ const {p,start,handlers,rail,posts}=await chatDesk(t,width);
+ const rows=[
+   {id:7,title:"Design"},{id:25,title:"Design"},
+   {id:31,title:"Design · Channel #7"},{id:32,title:"Design · Channel #7 · Channel #31"},
+   {id:33,title:"De\u200Bsign"},{id:34,title:"Design  "},{id:35,title:"Ordinary channel"},
+   {id:36,title:"\u200B"},{id:37,title:"Channel #36"},{id:38,title:"Channel #36 · Channel #37"}
+ ].map((r,i)=>({...r,updated_at:now-i}));
+ handlers.conversations=()=>({channels:rows,recent:["eng","coordinator"],before:null});
+ handlers.conversation=thread=>{
+   const id=Number(thread.split(":")[1]),title=rows.find(c=>c.id===id).title;
+   return {thread,group:{id,title,revision:1,members:["eng"]},items:[{id:100+id,member_id:"eng",body:"Exact "+id,created_at:now}]};
+ };
+ await start();
+ await p.locator("#rail-expand").click();
+ const labels=await p.locator("#rail-channels [data-thread]").evaluateAll(els=>els.map(e=>({
+   id:e.dataset.thread,title:e.title,accessible:e.getAttribute("aria-label")||e.innerText,detail:e.querySelector(".rail-contact-detail")?.textContent||""
+ })));
+ const normalized=s=>s.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/gu," ").trim().toLowerCase();
+ console.log("NESTED_OWNER_CHANNEL_LABELS",JSON.stringify({width,labels}));
+ assert.equal(new Set(labels.map(x=>normalized(x.title))).size,rows.length);
+ assert.equal(new Set(labels.map(x=>normalized(x.accessible))).size,rows.length);
+ assert.equal(labels.find(x=>x.id==="group:35").title,"Ordinary channel");
+ for(const id of [7,25,31,32,33,34,36,37,38]){
+   const label=labels.find(x=>x.id==="group:"+id);assert.match(label.detail,new RegExp("Channel #"+id+"(?:$| · )"));
+   await p.locator("#rail-channels [data-thread='group:"+id+"']").press("Enter");
+   await p.getByText("Exact "+id,{exact:true}).waitFor();assert.match(await p.textContent("#chat-member-key"),new RegExp("Channel #"+id+"(?:$| · )"));
+   await p.fill("#draft","Draft "+id);await rail();
+ }
+ await p.locator("#rail-channels [data-thread='group:7']").press("Enter");await p.waitForFunction(()=>document.querySelector("#draft").value==="Draft 7");
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Channel labels · marked authored graphemes remain exact "+width,async t=>{
+ const {p,start,handlers,rail,posts}=await chatDesk(t,width);
+ const values=["👩‍💻 Guide","👩‍💻 Guide","✈️ Flight","✈ Flight","Cafe\u0301","Café","دليلُ الإصدار","دليلُ الإصدار","한글 원문"];
+ const rows=values.map((title,i)=>({id:i===0?7:24+i,title,updated_at:now-i}));
+ handlers.conversations=()=>({channels:rows,recent:["eng","coordinator"],before:null});
+ handlers.conversation=thread=>{const id=Number(thread.split(":")[1]),title=rows.find(c=>c.id===id).title;return {thread,group:{id,title,revision:1,members:["eng"]},items:[{id:100+id,member_id:"eng",body:"Exact "+id,created_at:now}]};};
+ await start();await p.locator("#rail-expand").click();
+ const shown=await p.locator("#rail-channels [data-thread]").evaluateAll(els=>els.map(e=>({title:e.querySelector(".rail-name").textContent,aria:e.getAttribute("aria-label"),detail:e.querySelector(".rail-contact-detail")?.textContent||""})));
+ console.log("CHANNEL_GRAPHEME_OWNER",JSON.stringify({width,shown,values}));
+ assert.deepEqual(shown.map(x=>x.title),values);
+ assert.equal(shown[8].detail,"");
+ for(const [i,row] of rows.entries()){
+  if(i===8)continue;
+  assert.ok(shown[i].aria.includes(row.title));assert.equal(shown[i].detail,"Channel #"+row.id);
+  const action=p.locator("#rail-channels [data-thread='group:"+row.id+"']");const ax=await action.ariaSnapshot();assert.ok(ax.includes(row.title)&&ax.includes("Channel #"+row.id),ax);
+  await action.press("Enter");await p.getByText("Exact "+row.id,{exact:true}).waitFor();
+  assert.equal(await p.textContent("#person"),row.title);assert.equal(await p.textContent("#chat-member-key"),"Channel #"+row.id);
+  await rail();
+ }
+ assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const mode of ["close","forward"])test("Independent route · chat exit follows actual browser Back and Forward while draft stays open "+mode+" at "+width,async t=>{
   const {p,open,aster,posts,reads}=await chatDesk(t,width);
   await open();await p.click("#workspace-work");await p.waitForFunction(()=>location.hash==="#activity");
@@ -30605,4 +30729,67 @@ for(const width of [320,1180])for(const surface of ["Inbox","Work"])for(const mo
     assert.equal(detailReads,mode==="repeat failure"?3:2);
   }
   assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["different names","same name and role","withdrawal","rename"])for(const order of (mode==="withdrawal"||mode==="rename"?["roster first","read first"]:["read first"]))test("Historical private exchange · exact current contact and retained reader "+width+" "+mode+" "+order,async t=>{
+ const {p,start,handlers,posts,rail}=await chatDesk(t,width);
+ const members=handlers.snapshot().members,eng=members.find(m=>m.id==="eng"),dev=members.find(m=>m.id==="dev-1");
+ eng.name=mode==="same name and role"?dev.name:"Alex Green";if(mode==="same name and role")eng.role=dev.role;
+ handlers.conversations=()=>({channels:[{id:7,title:"Wallet beta",updated_at:now}],recent:["dev-1","eng"],before:null});
+ const pair="pair:dev-1:eng",history={thread:pair,preview:"Ready",created_at:now};
+ handlers.briefing=()=>({threads:[history],items:[],retired:[]});
+ const group=handlers.conversation,snapshot=handlers.snapshot;let updated=false,hold=false;
+ const rosterStarted=Promise.withResolvers(),readStarted=Promise.withResolvers(),rosterGate=Promise.withResolvers(),readGate=Promise.withResolvers();
+ t.after(()=>{rosterGate.resolve();readGate.resolve();});
+ handlers.snapshot=async(...args)=>{if(hold){rosterStarted.resolve();await rosterGate.promise;}return snapshot(...args);};
+ handlers.conversation=async thread=>{
+   if(thread!==pair)return group(thread);
+   if(hold){readStarted.resolve();await readGate.promise;}
+   return {thread,group:{},items:[{id:11,member_id:"dev-1",body:"Historical question",created_at:now-3},
+     {id:12,member_id:"eng",body:updated?"Historical reply updated":"Historical reply",created_at:now}]};
+ };
+ await start();await p.click('#rail-dms [data-thread="dm:dev-1"]');await p.waitForSelector("#messages article");
+ const draft="Keep this exact colleague draft.";await p.fill("#draft",draft);await p.locator("#draft").evaluate(el=>el.setSelectionRange(4,14));
+ const openPair=async()=>{await enterHistory(p);await p.click('[data-kind="pair"]');await enterHistory(p);await p.click('#conversations [data-thread="'+pair+'"]');await p.waitForSelector('#messages article[data-message="11"]');};
+ await openPair();assert.ok(await p.isHidden("#send"));assert.equal(await p.locator("#messages .reply-action").count(),0);
+ const first=p.locator('#reports button[data-pair-contact="dev-1"]'),second=p.locator('#reports button[data-pair-contact="eng"]');
+ await first.waitFor();await second.waitFor();
+ const firstLabel=mode==="same name and role"?"Message Alex Reed · dev-1":"Message Alex Reed",secondLabel=mode==="same name and role"?"Message Alex Reed · eng":"Message Alex Green";
+ assert.equal(await first.innerText(),firstLabel);assert.equal(await second.innerText(),secondLabel);
+ assert.equal(await p.getByRole("button",{name:firstLabel,exact:true}).count(),1);assert.equal(await p.getByRole("button",{name:secondLabel,exact:true}).count(),1);
+ const firstNode=await first.elementHandle(),secondNode=await second.elementHandle();await second.focus();updated=true;
+ if(mode==="withdrawal")members.splice(members.indexOf(eng),1);
+ if(mode==="rename")eng.name="Alex Green updated";
+ // Drive exactly the intended refresh; another later poll must not repair
+ // a stale contact before the assertion of authoritative adoption.
+ await pauseAfterSetup(p);const beforeSync=await p.textContent("#sync");
+ hold=true;await p.clock.fastForward(16000);await Promise.all([rosterStarted.promise,readStarted.promise]);
+ const rosterReply=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ if(order==="roster first"){
+   rosterGate.resolve();await (await rosterReply).finished();
+   readGate.resolve();
+ }else{
+   readGate.resolve();await p.waitForSelector('#messages article[data-message="12"]:has-text("Historical reply updated")');
+   // The historical response arrived before current roster adoption.
+   assert.equal(await second.innerText(),secondLabel);rosterGate.resolve();await (await rosterReply).finished();
+ }
+ hold=false;await p.waitForSelector('#messages article[data-message="12"]:has-text("Historical reply updated")');
+ // The workspace's updated timestamp is set after authoritative adoption,
+ // even when the compact Chats rail is hidden and intentionally not drawn.
+ await p.waitForFunction(last=>document.getElementById("sync").textContent!==last,beforeSync);
+ if(mode==="rename")assert.equal(await second.innerText(),"Message Alex Green updated");
+ assert.ok(await firstNode.evaluate(el=>el.isConnected));
+ if(mode==="withdrawal"){
+   assert.equal(await second.count(),0);assert.ok(await p.locator("#profile-toggle").evaluate(el=>document.activeElement===el));
+   await secondNode.evaluate(el=>el.click());assert.ok(await p.isHidden("#send"));assert.equal(await p.locator('#messages article[data-message="12"]').count(),1);
+ }else{
+   assert.ok(await secondNode.evaluate(el=>el.isConnected&&el===document.activeElement));
+   await p.keyboard.press("Enter");await p.waitForSelector('#messages article:has-text("Hello from eng")');assert.equal(await p.textContent("#person"),eng.name);
+   assert.equal(await p.inputValue("#draft"),"");assert.ok(await p.locator("#draft").evaluate(el=>document.activeElement===el));
+   await p.click("#close");await p.waitForSelector("#chat-history[open]");await p.click('#conversations [data-thread="'+pair+'"]');await p.waitForSelector('#messages article[data-message="11"]');
+ }
+ if(width===320)await first.tap();else{await first.focus();await p.keyboard.press("Enter");}
+ await p.waitForSelector('#messages article:has-text("Hello from dev-1")');await p.waitForFunction(d=>document.getElementById("draft").value===d,draft);
+ assert.equal(await p.textContent("#person"),dev.name);assert.deepEqual(await p.locator("#draft").evaluate(el=>[el.selectionStart,el.selectionEnd]),[4,14]);
+ assert.ok(await p.locator("#draft").evaluate(el=>document.activeElement===el));assert.deepEqual(posts,[]);
 });

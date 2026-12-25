@@ -279,6 +279,118 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const scale of 
   assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
 });
 
+for(const width of [320,1180])test("Pass31 passive saved receipt retains visibly distinct field keys at "+width,async t=>{
+  const data={
+    first_name:"A", "first name":"B","First name":"C",
+    "":"Empty key"," ":"One space","  ":"Two spaces",
+    ordinary_field:"Ordinary readable label",
+    Label:"Upper", "label ":"Trailing space","label":"Lower",
+    nested_details:{sample_id:"First sample","sample id":"Second sample",other_field:"Ordinary nested label"},
+    comparison_set:{columns:["Name","Count"],rows:[["First",1]]},
+    "comparison set":{columns:["Name","Count"],rows:[["Second",2]]},
+    '"first name"':"A literal quoted key",
+    items:[{title:"First report",summary:"Reading A"}],
+    Items:[{title:"Other report",summary:"Reading B"}],
+    article_list:{items:[{title:"Plain report",summary:"Reading C"}]}
+  };
+  const p=await mount(t,width,{summary:"Saved educational report",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");
+  const facts=p.locator(".ap-result>.ap-values");await facts.waitFor();
+  const keys=await facts.locator(":scope>dt").allInnerTexts();
+  const dd=facts.locator(":scope>dd"),values=(await dd.allInnerTexts()).slice(0,10);
+  assert.deepEqual(values,Object.values(data).slice(0,10));
+  const nested=dd.nth(10).locator(".ap-values");
+  const nestedKeys=await nested.locator(":scope>dt").allInnerTexts();
+  assert.deepEqual(await nested.locator(":scope>dd").allInnerTexts(),["First sample","Second sample","Ordinary nested label"]);
+  const tables=await facts.locator("table").evaluateAll(items=>items.map(t=>({
+    label:t.ariaLabel,region:t.closest("[role=region]").ariaLabel,cells:[...t.querySelectorAll("td")].map(td=>td.textContent)
+  })));
+  await p.locator(".ap-json summary").press("Enter");
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>[document.documentElement,...document.querySelectorAll(
+    ".ap-content,.ap-values,dt,dd,li,.ap-json,.ap-json pre,.ap-card,.ap-open")].
+    filter(el=>!el.matches(".ap-articles-label:not(.ap-exact-key)")&&el.clientWidth&&el.scrollWidth>el.clientWidth+1).
+    map(el=>el.className||el.tagName)),[]);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+  assert.deepEqual(keys,['"first_name"','"first\\u0020name"','"First\\u0020name"','""','"\\u0020"','"\\u0020\\u0020"',
+    "Ordinary field",'"Label"','"label\\u0020"','"label"',"Nested details",'"comparison_set"','"comparison\\u0020set"','"first name"',
+    '"items"','"Items"',"Article list"]);
+  // The compact Items heading is normally visually hidden for a titled list.
+  // A collision must not hide which of two distinct field keys is being read.
+  for(const index of [14,15]){
+    const box=await facts.locator(":scope>dt").nth(index).evaluate(el=>({
+      width:el.getBoundingClientRect().width,clip:getComputedStyle(el).clipPath
+    }));assert.ok(box.width>1&&box.clip==="none",JSON.stringify(box));
+  }
+  assert.equal(await dd.nth(16).locator(".ap-values > dt").getAttribute("class"),"ap-articles-label");
+  assert.deepEqual(await dd.nth(14).locator("h4").allTextContents(),["First report"]);
+  assert.deepEqual(await dd.nth(15).locator("h4").allTextContents(),["Other report"]);
+  assert.deepEqual(nestedKeys,['"sample_id"','"sample\\u0020id"',"Other field"]);
+  assert.deepEqual(tables,[{label:'"comparison_set"',region:'"comparison_set" scroll area',cells:["First","1"]},
+    {label:'"comparison\\u0020set"',region:'"comparison\\u0020set" scroll area',cells:["Second","2"]}]);
+});
+
+for(const width of [320,1180])test("Independent passive saved receipt Unicode keys have visible labels at "+width,async t=>{
+  const data={"xé":"First","xe\u0301":"Second","\u200b":"Zero width space","\u200d":"Zero width joiner"};
+  const p=await mount(t,width,{summary:"Saved educational report",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");
+  const facts=p.locator(".ap-result>.ap-values");await facts.waitFor();
+  const keys=await facts.locator(":scope>dt").evaluateAll(items=>items.map(el=>{
+    const range=document.createRange();range.selectNodeContents(el);return {text:el.textContent,normalized:el.textContent.normalize("NFC"),width:range.getBoundingClientRect().width,exact:el.classList.contains("ap-exact-key")};
+  }));
+  assert.deepEqual(await facts.locator(":scope>dd").allInnerTexts(),Object.values(data));
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+  assert.ok(new Set(keys.map(k=>k.normalized)).size===keys.length&&keys.every(k=>k.width>0),JSON.stringify(keys));
+});
+
+for(const width of [320,1180])test("Pass184 passive report Unicode quotes distinguish exact keys without changing multilingual data at "+width,async t=>{
+  const data={"xé":"Composed","xe\u0301":"Decomposed","\u200b":"Zero width space","\u200d":"Zero width joiner",
+    plain:"Visible","plain\u200b":"Invisible suffix",'"x\\u00e9"':"Literal escape-looking key",
+    "日本語":"Ordinary Japanese","café":"Ordinary accent",
+    nested_details:{"café":1,"cafe\u0301":2,"\u{E0100}":3,normal_field:4}};
+  const p=await mount(t,width,{summary:"Saved multilingual educational report",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");
+  const facts=p.locator(".ap-result>.ap-values");await facts.waitFor();
+  const dt=facts.locator(":scope>dt"),dd=facts.locator(":scope>dd");
+  const expected=['"x\\u00e9"','"xe\\u0301"','"\\u200b"','"\\u200d"','"plain"','"plain\\u200b"',
+    JSON.stringify('"x\\u00e9"'),"日本語","Café","Nested details"];
+  assert.deepEqual(await dt.allTextContents(),expected);
+  assert.deepEqual((await dd.allInnerTexts()).slice(0,9),Object.values(data).slice(0,9));
+  const nested=dd.nth(9).locator(".ap-values");
+  assert.deepEqual(await nested.locator(":scope>dt").allTextContents(),['"caf\\u00e9"','"cafe\\u0301"','"\\udb40\\udd00"',"Normal field"]);
+  assert.deepEqual(await nested.locator(":scope>dd").allInnerTexts(),["1","2","3","4"]);
+  assert.deepEqual(await dt.evaluateAll(items=>items.map(el=>el.classList.contains("ap-exact-key"))),[true,true,true,true,true,true,true,false,false,false]);
+  await p.locator(".ap-json summary").press("Enter");
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+  await check(p,"pass184-unicode-keys-"+width);
+});
+
+for(const width of [320,1180])test("Pass184 passive exact table names distinguish repeated ASCII spaces in accessibility at "+width,async t=>{
+  const data={"A B":{columns:["Name","Count"],rows:[["First",1]]},
+    "A  B":{columns:["Name","Count"],rows:[["Second",2]]},
+    '"A\\u0020B"':"Literal escape-looking key", "ordinary label":"Ordinary label"};
+  const p=await mount(t,width,{summary:"Saved comparison",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");
+  const facts=p.locator(".ap-result>.ap-values");await facts.waitFor();
+  const collapsed=await p.getByRole("table",{name:'"A B"',exact:true}).count();
+  const snapshots=await Promise.all((await facts.locator("table").all()).map(table=>table.ariaSnapshot()));
+  console.log(JSON.stringify({width,collapsed,snapshots}));
+  assert.equal(collapsed,0,"A whitespace-collapsed accessibility name must not match either exact escaped table");
+  const names=['"A\\u0020B"','"A\\u0020\\u0020B"'];
+  for(const [i,name] of names.entries()){
+    const table=p.getByRole("table",{name,exact:true});
+    assert.equal(await table.count(),1);
+    assert.equal(await p.getByRole("region",{name:name+" scroll area",exact:true}).count(),1);
+    assert.deepEqual(await table.getByRole("cell").allTextContents(),i?["Second","2"]:["First","1"]);
+  }
+  assert.deepEqual(await facts.locator(":scope>dt").allTextContents(),[...names,JSON.stringify('"A\\u0020B"'),"Ordinary label"]);
+  await p.locator(".ap-json summary").press("Enter");
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+  await check(p,"pass184-ax-keys-"+width);
+});
+
 test("Unknown and mismatched table shapes stay ordinary exact data",async t=>{
   const data={wrongWidth:{columns:["A","B"],rows:[[1]]},
     duplicate:{columns:["A","A"],rows:[[1,2]]},
@@ -330,6 +442,83 @@ for(const width of [320,390,1180])test("Native table keeps ordinary words readab
   assert.deepEqual(await p.evaluate(()=>actions),["tools","describe","call"]);
 });
 
+for(const [width,height,scale] of [
+  [320,340,1],[568,320,1],[1180,340,1],[320,340,2],[390,340,2],[568,320,2],[1180,340,2],[320,220,2]
+])test("Pass31 passive saved comparison · readable columns at "+width+"x"+height+" text="+scale,async t=>{
+  const long="LongReferenceIdentifier".repeat(8),unicode="界".repeat(60);
+  const data={comparison:{columns:["Documentation","Comprehension","Internationalization","Recommendations"],rows:[
+    ["Accessible documentation","Independent observation","Yes","Improve introductory explanation"],
+    ["Translation completeness","Comprehension assessment","No","Review terminology"],
+    ["Pronunciation","Interoperability","Not measured","Recheck accessibility"]]},
+    evidence:{columns:["Reference","Description","Status"],rows:[[long,unicode,"Completed"]]}};
+  const p=await mount(t,width,{summary:"Saved evaluation",data},{height,inline:true});
+  // Read the existing saved comparison, not a new operation.
+  await p.locator(".ap-open").press("Enter");
+  const table=p.getByRole("table",{name:"Comparison"}),evidence=p.getByRole("table",{name:"Evidence"});
+  await table.waitFor();await evidence.waitFor();
+  await p.locator(".ap-table-wrap").evaluateAll((els,scale)=>{
+    const nodes=els.flatMap(el=>[el,...el.querySelectorAll("*")]),sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },scale);
+  const info=await p.locator(".ap-table table").evaluateAll(tables=>tables.map(el=>{
+    const region=el.closest(".ap-table"),r=el.getBoundingClientRect(),b=region.getBoundingClientRect();
+    return {width:r.width,regionWidth:b.width,regionLeft:b.left,regionRight:b.right,viewport:innerWidth,
+      clipped:region.scrollWidth>region.clientWidth+1,root:document.documentElement.scrollWidth,
+      cells:[...el.querySelectorAll("th,td")].map(cell=>{
+        const r=cell.getBoundingClientRect(),walker=document.createTreeWalker(cell,NodeFilter.SHOW_TEXT),split=[];
+        for(let n;(n=walker.nextNode());)for(const m of n.textContent.matchAll(/\S+/g)){
+          const range=document.createRange();range.setStart(n,m.index);range.setEnd(n,m.index+m[0].length);
+          if(new Set([...range.getClientRects()].map(r=>r.top)).size>1)split.push(m[0]);
+        }
+        return {text:cell.textContent,width:r.width,height:r.height,split,
+          cap:parseFloat(getComputedStyle(cell).maxWidth),contained:cell.scrollWidth<=cell.clientWidth+1};
+      })};
+  }));
+  if(process.env.STUDIO_PASS31_GEOMETRY)console.log("PASS31 TABLE "+JSON.stringify({width,height,scale,info}));
+  assert.deepEqual(await table.getByRole("columnheader").allTextContents(),data.comparison.columns);
+  assert.deepEqual(await table.getByRole("cell").allTextContents(),data.comparison.rows.flat());
+  assert.deepEqual(await evidence.getByRole("cell").allTextContents(),[long,unicode,"Completed"]);
+  assert.ok(info[0].clipped&&info.every(x=>x.root===x.viewport&&x.regionLeft>=0&&x.regionRight<=x.viewport),
+    "True horizontal scrolling is contained to the comparison data");
+  assert.ok(info[1].cells.every(c=>c.width<=c.cap+1&&c.contained),
+    "Long technical identifiers remain bounded and complete: "+JSON.stringify(info[1].cells));
+  assert.deepEqual(info[0].cells.flatMap(c=>c.split),[],
+    "Ordinary educational words should never fragment in a horizontally scrollable table");
+  const region=p.getByRole("region",{name:"Comparison scroll area"});
+  const tip=p.getByText("Scroll sideways to see more columns.").first();await tip.waitFor();
+  assert.equal(await region.getAttribute("aria-describedby"),await tip.getAttribute("id"));
+  const first=table.locator("th").first(),last=table.locator("th").last();
+  await region.focus();await first.scrollIntoViewIfNeeded();
+  assert.ok(await region.evaluate(el=>el===document.activeElement&&el.scrollLeft===0));
+  // Genuine ArrowRight scrolling in the focused, existing data region.
+  await p.keyboard.press("ArrowRight");
+  await p.waitForFunction(()=>document.activeElement.scrollLeft>0);
+  for(let i=0;i<32;i++)await p.keyboard.press("ArrowRight");
+  await p.waitForFunction(()=>{const el=document.activeElement;return el.scrollLeft+el.clientWidth>=el.scrollWidth;});
+  const end=await region.evaluate(el=>el.scrollLeft);
+  await last.scrollIntoViewIfNeeded(); // vertical reveal after horizontal end
+  const reach=await last.evaluate(el=>{
+    const range=document.createRange();range.selectNodeContents(el);
+    const r=range.getBoundingClientRect(),region=el.closest(".ap-table"),box=region.getBoundingClientRect();
+    const parent=el.closest(".ap-scroll").getBoundingClientRect();
+    return {left:region.scrollLeft,focused:document.activeElement===region,
+      visible:range.getClientRects().length===1&&r.left>=Math.max(0,box.left,parent.left)&&r.right<=Math.min(innerWidth,box.right,parent.right)&&
+        r.top>=Math.max(0,box.top,parent.top)&&r.bottom<=Math.min(innerHeight,box.bottom,parent.bottom)&&
+        el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))};
+  });
+  assert.ok(reach.focused&&reach.left===end&&reach.visible,JSON.stringify({end,reach}));
+  if(process.env.STUDIO_PASS31_CAPTURE&&scale===2)await p.screenshot({path:"/tmp/studio-pass31-table-fixed-"+width+"x"+height+"-text2.png"});
+  for(let i=0;i<32;i++)await p.keyboard.press("ArrowLeft");
+  await p.waitForFunction(()=>document.activeElement.scrollLeft===0);
+  await first.scrollIntoViewIfNeeded();
+  assert.ok(await region.evaluate(el=>document.activeElement===el&&el.scrollLeft===0));
+  const json=p.locator(".ap-json summary");await json.press("Enter");
+  assert.ok(await json.evaluate(el=>document.activeElement===el&&el.parentElement.open));
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  await check(p,"pass31-saved-comparison-"+width+"-"+height+"-"+scale);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+});
+
 const snapshotDateCases=[
   ...[320,568,1180].flatMap(width=>[1,2].flatMap(scale=>["en-US","de-DE","ja-JP"].map(locale=>[width,340,scale,locale]))),
   [320,220,2,"de-DE"],[320,220,2,"ja-JP"]
@@ -376,4 +565,72 @@ for(const [width,height,scale,locale] of snapshotDateCases)test("Pass33 passive 
  }),"The existing Open control remains intact and keyboard reachable");
  await check(p,"pass33-passive-snapshot-"+width+"-"+height+"-"+scale+"-"+locale);
  assert.deepEqual(await p.evaluate(()=>actions),[]);
+});
+
+for(const [width,height,scale] of [
+  [320,340,1],[390,340,1],[568,320,1],[1180,340,1],
+  [320,340,2],[390,340,2],[568,320,2],[1180,340,2],[320,220,2],[568,240,2]
+])test("Pass30 passive saved graph · readable exact scale labels at "+width+"x"+height+" text="+scale,async t=>{
+  const data={
+    observations:[100000.25,120000.5,101000.75,99000.25,110000.5],
+    comparisons:[-12500.25,-12000.5,-13500.75,-11500.25],
+    constant:[12.345,12.345,12.345,12.345],
+    extreme:[-Number.MAX_VALUE,0,Number.MAX_VALUE,0]
+  };
+  const p=await mount(t,width,{summary:"Saved measurements",data},{height,inline:true});
+  // A keyboard-opened saved receipt is a read, not an operation invocation.
+  const open=p.locator(".ap-open");await open.press("Enter");
+  const series=p.locator(".ap-series");await series.first().waitFor();
+  assert.equal(await series.count(),Object.keys(data).length);
+  await series.evaluateAll((els,scale)=>{
+    const nodes=els.flatMap(el=>[el,...el.querySelectorAll("*")]);
+    const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },scale);
+  const info=await series.evaluateAll(els=>els.map(el=>{
+    const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};};
+    const lines=e=>{const r=document.createRange();r.selectNodeContents(e);return [...r.getClientRects()].map(x=>({x:x.x,y:x.y,w:x.width,h:x.height}));};
+    const plot=el.querySelector(".ap-plot"),range=el.querySelector(".ap-range"),svg=el.querySelector("svg");
+    return {series:rect(el),plot:rect(plot),range:rect(range),svg:rect(svg),
+      root:document.documentElement.scrollWidth,width:innerWidth,labels:[...range.children].map(e=>({text:e.textContent,rect:rect(e),lines:lines(e)})),
+      values:[...el.querySelectorAll("li")].map(e=>({text:e.textContent,rect:rect(e),lines:lines(e)}))};
+  }));
+  if(process.env.STUDIO_PASS30_GEOMETRY)console.log("PASS30 PLOT "+JSON.stringify({width,height,scale,info}));
+  for(const [i,values] of Object.values(data).entries()){
+    const graph=series.nth(i),shape=info[i];
+    const plot=graph.locator(".ap-plot");
+    assert.equal(await plot.getAttribute("aria-hidden"),"true");
+    const endpoints=[String(Math.max(...values))];
+    if(Math.min(...values)!==Math.max(...values))endpoints.push(String(Math.min(...values)));
+    assert.deepEqual(shape.labels.map(label=>label.text),endpoints,"Exact signed axis values");
+    assert.deepEqual(await graph.getByRole("list",{name:values.length+" values in order"}).getByRole("listitem").allTextContents(),values.map(String));
+    assert.equal(shape.root,shape.width,"No document horizontal overflow");
+    assert.ok(shape.svg.w>=shape.plot.w/2-8,"Reserve at least half the plot width less its gap for the chart: "+JSON.stringify(shape));
+    assert.ok(await plot.locator("polyline").evaluate(el=>[...el.points].every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y))));
+    assert.ok(shape.labels.every(label=>label.lines.every(line=>line.x>=shape.plot.x-.5&&line.x+line.w<=shape.plot.x+shape.plot.w+.5)));
+    if(i===3)continue; // Extremely long exact number representations may wrap.
+    assert.ok(shape.labels.every(label=>label.lines.length===1),
+      "Each ordinary signed number must be visually intact at its graph boundary: "+JSON.stringify(shape.labels));
+    assert.ok(shape.values.every(value=>value.lines.length===1),"Ordinary ordered values must remain visually intact");
+    for(const label of await graph.locator(".ap-range span").all()){
+      await label.scrollIntoViewIfNeeded();
+      assert.ok(await label.evaluate(el=>{
+        const range=document.createRange();range.selectNodeContents(el);
+        const r=range.getBoundingClientRect();
+        const scroll=el.closest(".ap-scroll").getBoundingClientRect();
+        return r.width>0&&r.height>0&&r.left>=Math.max(0,scroll.left)&&r.right<=Math.min(innerWidth,scroll.right)&&
+          r.top>=Math.max(0,scroll.top)&&r.bottom<=Math.min(innerHeight,scroll.bottom)&&
+          el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));
+      }),"The actual endpoint text is visibly reachable inside the scroller");
+    }
+  }
+  if(process.env.STUDIO_PASS30_CAPTURE&&scale===2){
+    await series.first().locator(".ap-plot").scrollIntoViewIfNeeded();
+    await p.screenshot({path:"/tmp/studio-pass30-plot-fixed-"+width+"x"+height+"-text2.png"});
+  }
+  const json=p.locator(".ap-json summary");await json.press("Enter");
+  assert.ok(await json.evaluate(el=>document.activeElement===el&&el.parentElement.open));
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  await check(p,"pass30-saved-graph-"+width+"-"+height+"-"+scale);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
 });

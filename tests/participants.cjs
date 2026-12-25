@@ -14,8 +14,8 @@ before(async()=>{
 // explicitly instead of letting a stuck Chromium shutdown block the gate.
 after(async()=>{if(server)await server.kill();});
 
-async function mount(t,width,timezoneId){
-  const page=await browser.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,
+async function mount(t,width,timezoneId,{height=760,passiveDirectory=false}={}){
+  const page=await browser.newPage({viewport:{width,height},isMobile:width<500,hasTouch:width<500,
     offline:true,serviceWorkers:"block",timezoneId});
   const errors=[];
   page.on("pageerror",e=>errors.push(e.message));
@@ -36,7 +36,7 @@ async function mount(t,width,timezoneId){
     return route.fulfill({path:path.join(__dirname,"../portal",url.pathname)});
   });
   await page.goto(origin);
-  await page.evaluate(async()=>{
+  await page.evaluate(async passiveDirectory=>{
     const {participantHome}=await import("/participants.js");
     const me={id:"human-"+"1".repeat(32),name:"Marie Weber"};
     const joined={id:"human-"+"2".repeat(32),name:"Luis Kim"};
@@ -64,11 +64,16 @@ async function mount(t,width,timezoneId){
     add(1,41,me.id,"On it. I’ll post an update here.",40);
     add(1,42,"kai","We can ship once both checks pass.");
     let signedIn=true,sequence=100;
+    if(passiveDirectory)Object.assign(info,{name:"María Fernanda García de la Cruz",channels:[],
+      members:["Ana Cruz","Kai Lee","Mateo Soto","Amara Lewis","Hana Mori","Salma Hassan"].map((name,i)=>({
+        id:"reader-"+i,name,role:"Educational reviewer"
+      })),tasks:[{key:"reading-1",title:"Read the public educational notes",state:"open",workers:[],links:[]}]});
     window.fixture={info,messages,saved,calls,add,people:[me],joined,
-      auth:{role:"participant",expires_at:Date.now()/1000+3600},logout(){signedIn=false;home.clear();}};
+      auth:{role:passiveDirectory?"viewer":"participant",expires_at:Date.now()/1000+3600},logout(){signedIn=false;home.clear();}};
     const api=async (op,body,query="")=>{
       const f=window.fixture;
       calls.push(structuredClone({op,body,query}));
+      if(passiveDirectory&&op!=="channel-list")throw Error("Unexpected non-directory action "+op);
       if(op==="channel-list"){
         const result=structuredClone(info),cursor=new URLSearchParams(query).get("before");
         if(f.pages)Object.assign(result,f.pages[cursor||"first"]);
@@ -112,7 +117,7 @@ async function mount(t,width,timezoneId){
     };
     window.home=participantHome({root:document.querySelector("#participant-home"),api,session:()=>signedIn?fixture.auth:null});
     await home.refresh();
-  });
+  },passiveDirectory);
   return page;
 }
 const button=(p,name)=>p.getByRole("button",{name,exact:true});
@@ -565,6 +570,36 @@ test("A task linked to a reply reopens the canonical thread and recovers its dra
   await p.locator(".ph-side .ph-body").filter({hasText:"Ready to verify"}).waitFor();
   assert.equal(await p.evaluate(()=>fixture.calls.find(c=>c.op==="channel-post").body.reply_to),40);
   assert.equal(await p.evaluate(()=>home.hasDraft()),false);
+});
+
+for(const width of [320,1180])test("Pass27 passive participant person pane retains unchanged visible task metadata at "+width,async t=>{
+  const p=await mount(t,width);
+  if(width<500)await button(p,"Workspace").click();
+  await p.locator('.ph-nav[data-anchor="tasks"]').click();
+  if(width<500)await button(p,"Workspace").click();
+  await p.locator('.ph-list [data-anchor="member:ana"]').click();
+  const side=p.locator(".ph-side"),task=side.locator('[data-anchor="task:peer:3"]'),head=side.locator(".ph-heading h2");
+  await task.waitFor();await task.focus();
+  assert.ok(await task.evaluate(el=>el===document.activeElement));
+  const old=await task.elementHandle(),previous=await head.elementHandle();
+  const selected=await head.evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();});
+  assert.equal(selected,"Ana Cruz");
+  await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.members[1].name="Updated unrelated public member";await home.refresh();});
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+  assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.ok(await previous.evaluate(el=>el.isConnected));
+  assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
+  await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.tasks[0].title="Updated educational note";await home.refresh();});
+  assert.match(await task.innerText(),/Updated educational note/);
+  assert.ok(!await old.evaluate(el=>el.isConnected));
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+  await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.tasks[0].workers.push("kai");await home.refresh();});
+  assert.match(await task.innerText(),/Updated unrelated public member/);
+  const worker=await task.elementHandle();
+  await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.members[1].name="Updated visible worker";await home.refresh();});
+  assert.match(await task.innerText(),/Updated visible worker/);
+  assert.ok(!await worker.evaluate(el=>el.isConnected));
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
 });
 
 for(const width of [320,1180])test("Independent participant public Tasks retains unchanged keyboard row at "+width,async t=>{
@@ -1419,4 +1454,130 @@ for(const width of [320,1180])test("Participant workspace · delayed filtered di
  await p.evaluate(()=>fixture.releaseDirectory());await p.locator(".ph-list").getByText("Earlier public note",{exact:true}).waitFor();
  assert.deepEqual(await search.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el===document.activeElement]),["public note",1,4,"backward",true]);
  assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-list").length),1);await noParticipantWrites(p);
+});
+
+for(const [width,height,scale] of [
+  [320,760,1],[568,760,1],[1180,760,1],[320,340,1],[568,320,1],[1180,340,1],
+  [320,760,2],[568,760,2],[1180,760,2],[320,340,2],[568,320,2],[1180,340,2],
+  [320,220,2],[568,220,2],[1180,220,2]
+])test("Pass40 passive participant directory stays readable at "+width+"x"+height+" text="+scale,async t=>{
+  const p=await mount(t,width,undefined,{height,passiveDirectory:true});
+  await menu(p,width);
+  const sidebar=p.locator(".ph-sidebar"),list=sidebar.locator(".ph-list"),search=sidebar.getByRole("searchbox");
+  if(scale===2)await sidebar.evaluate(el=>{
+    const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+  });
+  assert.equal(await sidebar.locator(".ph-identity strong").textContent(),"María Fernanda García de la Cruz");
+  assert.equal(await sidebar.locator(".ph-identity small").textContent(),"Workspace viewer");
+  // Every ordinary directory row is keyboard-reachable, without opening
+  // any member, task, channel, or contacting a service.
+  await search.focus();await p.keyboard.press("Tab");
+  assert.ok(await list.locator("[data-anchor=tasks]").evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+  const members=list.locator(".ph-member");
+  assert.equal(await members.count(),6);
+  for(const member of await members.all()){
+    await p.keyboard.press("Tab");assert.ok(await member.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+  }
+  const last=members.last();
+  assert.equal(await last.locator("strong").textContent(),"Salma Hassan");
+  assert.equal(await last.locator("small").textContent(),"Educational reviewer");
+  const actual=await last.evaluate(el=>{
+    const list=el.closest(".ph-list"),sidebar=list.closest(".ph-sidebar"),space=sidebar.closest(".ph-space");
+    const bounds=container=>{const r=container.getBoundingClientRect(),top=r.top+container.clientTop;
+      return {top,bottom:top+container.clientHeight};};
+    const visible=()=>{const l=bounds(list),s=bounds(sidebar),p=space.getBoundingClientRect();
+      return {top:Math.max(0,l.top,s.top,p.top),bottom:Math.min(innerHeight,l.bottom,s.bottom,p.bottom)};};
+    const unreadable=[];let total=0;
+    for(const target of el.querySelectorAll(".ph-text>strong,.ph-text>small")){
+      const range=document.createRange();range.selectNodeContents(target);
+      const pieces=()=>[...range.getClientRects()].filter(r=>r.width&&r.height);
+      for(let i=0;i<pieces().length;i++){
+        total++;
+        for(const container of [list,sidebar]){
+          const r=pieces()[i],b=bounds(container),delta=r.top<b.top?Math.floor(r.top-b.top):r.bottom>b.bottom?Math.ceil(r.bottom-b.bottom):0;
+          if(delta)container.scrollBy({top:delta,behavior:"instant"});
+        }
+        const r=pieces()[i],delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+        if(delta)scrollBy({top:delta,behavior:"instant"});
+        const after=pieces()[i],b=visible(),hit=target.contains(document.elementFromPoint((after.left+after.right)/2,(after.top+after.bottom)/2));
+        if(after.top<b.top-.5||after.bottom>b.bottom+.5||!hit)unreadable.push({text:target.textContent,rect:after.toJSON(),clip:b,hit});
+      }
+    }
+    const hit=el.getBoundingClientRect(),b=visible(),top=Math.max(hit.top,b.top),bottom=Math.min(hit.bottom,b.bottom);
+    return {focused:el===document.activeElement,hit:bottom>top&&el.contains(document.elementFromPoint((hit.left+hit.right)/2,(top+bottom)/2)),
+      total,unreadable,listHeight:list.clientHeight,listOverflow:list.scrollWidth-list.clientWidth,
+      sidebarHeight:sidebar.clientHeight,sidebarScroll:sidebar.scrollHeight,sidebarOverflow:sidebar.scrollWidth-sidebar.clientWidth,
+      pageOverflow:document.documentElement.scrollWidth-innerWidth};
+  });
+  assert.ok(actual.focused&&actual.hit&&actual.total>0&&actual.unreadable.length===0&&
+    actual.listOverflow<=1&&actual.sidebarOverflow<=1&&actual.pageOverflow===0,JSON.stringify(actual));
+  // The directory retains its search and mobile Back control after reading.
+  await search.focus();const searchHit=await search.evaluate(el=>{
+    const r=el.getBoundingClientRect();return el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight&&
+      el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  });
+  assert.ok(searchHit);
+  if(width<751){
+    await p.keyboard.press("Shift+Tab");
+    const back=sidebar.getByRole("button",{name:"Back to workspace",exact:true});
+    assert.ok(await back.evaluate(el=>{
+      const r=el.getBoundingClientRect();return el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight&&
+        el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    }));
+  }
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+});
+
+for(const [width,height] of [[320,220],[568,220],[1180,220],[320,340],[1180,340],[320,760],[1180,760]])
+test("Pass40 passive participant directory wheel reaches the last readable role at "+width+"x"+height,async t=>{
+  const p=await mount(t,width,undefined,{height,passiveDirectory:true});
+  await menu(p,width);
+  const sidebar=p.locator(".ph-sidebar");
+  await sidebar.evaluate(el=>{
+    const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+  });
+  const metrics=()=>sidebar.evaluate(el=>{
+    const list=el.querySelector(".ph-list"),last=list.querySelector(".ph-member:last-child"),role=last.querySelector("small");
+    const b=list.getBoundingClientRect(),s=el.getBoundingClientRect(),space=el.closest(".ph-space").getBoundingClientRect();
+    const range=document.createRange();range.selectNodeContents(role);
+    const lines=[...range.getClientRects()].filter(r=>r.width&&r.height);
+    const visible={top:Math.max(0,b.top,s.top,space.top),bottom:Math.min(innerHeight,b.bottom,s.bottom,space.bottom)};
+    return {page:scrollY,pageMax:document.documentElement.scrollHeight-innerHeight,
+      outer:el.scrollTop,outerMax:el.scrollHeight-el.clientHeight,
+      inner:list.scrollTop,innerMax:list.scrollHeight-list.clientHeight,
+      role:role.textContent,lines:lines.length,
+      hit:lines.length>0&&lines.every(r=>r.top>=visible.top-.5&&r.bottom<=visible.bottom+.5&&
+        role.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)))};
+  });
+  const initial=await metrics();assert.equal(initial.role,"Educational reviewer");
+  const x=Math.min(100,width/2),y=height-35;
+  assert.ok(await sidebar.evaluate((el,{x,y})=>el.contains(document.elementFromPoint(x,y)),{x,y}));
+  await p.mouse.move(x,y);
+  let actual=initial;
+  // Deliberately use trusted wheel input, not a programmatic scroll. On a
+  // short screen the outer sidebar and the page must both be reachable.
+  for(let i=0;i<12&&!actual.hit;i++){
+    const prior=actual;
+    await p.mouse.wheel(0,360);
+    await p.waitForFunction(previous=>{
+      const sidebar=document.querySelector(".ph-sidebar"),list=sidebar.querySelector(".ph-list");
+      return scrollY!==previous.page||sidebar.scrollTop!==previous.outer||list.scrollTop!==previous.inner;
+    },prior,{timeout:2500});
+    // Wait until this wheel's scroll movement settles before another input.
+    assert.ok(await p.evaluate(async()=>{
+      const sample=()=>[scrollY,document.querySelector(".ph-sidebar").scrollTop,document.querySelector(".ph-list").scrollTop].join(",");
+      let prior=sample(),stable=0;
+      for(let frames=0;stable<3&&frames<90;frames++){
+        await new Promise(requestAnimationFrame);const current=sample();stable=current===prior?stable+1:0;prior=current;
+      }
+      return stable===3;
+    }));
+    actual=await metrics();
+  }
+  assert.ok(actual.hit&&actual.inner>0&&actual.lines>0,JSON.stringify({initial,actual}));
+  if(height<=340)assert.ok(actual.outer>0&&(!actual.pageMax||actual.page>0),JSON.stringify({initial,actual}));
+  else assert.equal(actual.outer+actual.page,0);
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
 });

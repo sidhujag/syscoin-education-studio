@@ -219,8 +219,17 @@ class Forms(TestCase):
         app, = reader.catalog()["items"]
         reader.preferences(app, enabled=True, from_event=event)
         item, = reader.shared(f.dest)["items"]
+        from studio import org_app_chat as chat, org_store as store
+        def visible():
+            with f.p.db() as db:
+                hub=f.service.apps.read()
+                rows=chat._stamp_rows(db,store.compact(hub.card_revisions(db)))
+                view=chat._View(db,f.p.now,hub,"owner")
+                return [row["event"] for row in rows if view.card(row)]
+        self.assertEqual(visible(),[event])
         for enabled in (False, True):
             f.api(dict(action="preferences", enabled=enabled, **self.app))
+            self.assertEqual(visible(),[])
             self.assertFalse(reader.shared(f.dest)["items"])
             self.assertRaises(ValueError, reader.form, item)
             self.assertRaises(ValueError, f.api, post)
@@ -232,6 +241,44 @@ class Forms(TestCase):
         view = f.api(self.preview)
         self.assertNotIn("previous", view)
         self.assertNotEqual(view["post_id"], post["request_id"])
+        f.discovery.assert_not_called()
+        f.transport.assert_not_called()
+
+    def test_refresh_witness_keeps_older_current_form_amid_obsolete_revisions(self):
+        from studio import org_app_chat as chat
+        from studio.agent_store import digest
+        from tests.test_event_replay_scale import instruction_count
+        f = self.f
+        card = f.api(self.publish())["item"]
+        actors = ("owner", f.room.actor)
+        with f.p.db() as db:
+            sample = db.execute("SELECT * FROM org_app_cards WHERE event=?", (card["event"],)).fetchone()
+            def stamps():
+                hub = f.service.apps.read()
+                return (chat.stamp(db, f.p.now, hub, "owner", None),
+                        chat.channel_stamps(db, f.p.now, hub, f.room.actor,
+                            [dict(id=f.room.room, joined_after=chat._stay(db, f.room.actor, f.room.room))])[f.room.room])
+            def expect(seq, witnesses):
+                return tuple(digest([f.service.apps.read().policy(db, f.p.now, actor), seq] + witnesses)
+                             for actor in actors)
+            expected, small = instruction_count(db, stamps)
+            self.assertEqual(expected, expect(sample["seq"], [[[sample["actor"], sample["app"]]]]))
+            base = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            count = 12000
+            db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
+                VALUES(?,'owner','group','Chat',?,?)""", ((base+i+1, chat._FORM_BODY, f.p.now) for i in range(count)))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+                ((base+i+1,sample["thread"]) for i in range(count)))
+            db.executemany("INSERT INTO org_app_cards VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ((base+i+1,sample["actor"],sample["thread"],sample["root"],sample["parent"],sample["app"],
+                  "obsolete",sample["source"],sample["checksum"],sample["mode"],sample["updated"],sample["seq"]+i+1)
+                 for i in range(count)))
+            actual, large = instruction_count(db, stamps)
+            self.assertEqual(actual, expected)
+            self.assertLess(large, small+6000) # Never project obsolete form witnesses.
+            f.entry["revision"] = "replacement"
+            f.install()
+            self.assertEqual(stamps(), expect(0, []))
         f.discovery.assert_not_called()
         f.transport.assert_not_called()
 

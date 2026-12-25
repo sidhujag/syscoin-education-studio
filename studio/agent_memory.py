@@ -198,9 +198,19 @@ def _work_reflection_links(db,key,expected):
 
 
 def _reflection_dependencies(db,row,memo):
-    """Existing parent and explicit typed history links, never text matches."""
+    """Existing parent and exact source ancestry, never text matches."""
+    from . import agent_observation_turn as attention,agent_messages
     parents=list(json.loads(row["parents"]))
-    records=list(json.loads(row["origins"]).get("local_records",{}).items())
+    origins=json.loads(row["origins"])
+    def observations(pages):
+        parents.extend(i["id"] for page in pages.values() for i in page["items"])
+    observations(origins.get("observations",{}))
+    # An owner conversation's numeric source IDs belong to this exact
+    # placement only. Never match a same-numbered record from another seat.
+    if origins.get("events") and row["scope"]==owner(db) and (scope:=agent_messages._scope(db)):
+        parents.extend(attention.qualify("studio_chat",int(event),scope,{})
+                       for event in origins["events"])
+    records=list(origins.get("local_records",{}).items())
     seen=set()
     for key,stamp in records:
         if not isinstance(key,str) or not isinstance(stamp,str) or not stamp:
@@ -210,11 +220,14 @@ def _reflection_dependencies(db,row,memo):
         seen.add((key,stamp))
         if key.startswith("reflection:"):
             parents.append(key.removeprefix("reflection:"))
+        elif key.partition(":")[0] in attention.SOURCES:
+            parents.append(key)
         elif ":" not in key:
             if (key,stamp) not in memo:
                 memo[key,stamp]=_work_reflection_links(db,key,stamp)
             links=memo[key,stamp]
             parents.extend(links.get("parents",{}))
+            observations(links.get("observations",{}))
             records.extend(links.get("local_records",{}).items())
     return list(dict.fromkeys(parents))
 
@@ -226,7 +239,7 @@ def _retire(db, keys):
     # makes a removed premise valid again.
     memo={}
     links=[(r["id"],_reflection_dependencies(db,r,memo))
-           for r in db.execute("SELECT id,parents,origins FROM agent_insights")]
+           for r in db.execute("SELECT id,scope,parents,origins FROM agent_insights")]
     while True:
         children = {key for key, parents in links if keys.intersection(parents)} - keys
         if not children:
@@ -247,7 +260,8 @@ def _scrub_pending(db,keys,memo):
         data=json.loads(raw)
         draft=data["draft"]
         if not keys.isdisjoint(_reflection_dependencies(db,dict(
-                parents=encode(draft.get("parents",[])),origins=encode(draft.get("origins",{}))),memo)):
+                scope=data.get("scope"),parents=encode(draft.get("parents",[])),
+                origins=encode(draft.get("origins",{}))),memo)):
             data["draft"]={k:draft[k] for k in ("parents","origins") if k in draft}
             db.execute("UPDATE agent_pending_insights SET data=? WHERE request=?",(encode(data),request))
 
@@ -260,6 +274,13 @@ def forget(db, key):
     if count:
         db.execute("UPDATE agent_mind SET revision=revision+1")
     return count
+
+
+def forget_observations(db,ids):
+    """Retire only learned material linked to an explicitly discarded local source."""
+    if ids and _present(db):
+        return _retire(db,set(ids))
+    return 0
 
 
 def _strength(row, now):
@@ -285,7 +306,7 @@ def _evict(db, rows):
     """Drop cached text, retaining the opaque links needed for later withdrawal."""
     memo={}
     dropped={r["id"]:_reflection_dependencies(db,r,memo) for r in rows}
-    for row in db.execute("SELECT id,parents,origins FROM agent_insights").fetchall():
+    for row in db.execute("SELECT id,scope,parents,origins FROM agent_insights").fetchall():
         key=row["id"]
         if key in dropped:
             continue
@@ -408,6 +429,14 @@ def _valid(db, origins, memo=None):
     for ident,expected in origins.get("local_records",{}).items():
         if not expected or agent_recall.record_pin(db,ident,memo=memo)!=expected:
             return False
+    if reads:=origins.get("studio_reads"):
+        from . import agent_studio_turn
+        if not isinstance(reads,dict) or len(reads)>agent_history.MAX_REFERENCES:
+            return False
+        for goal,stamp in reads.items():
+            receipt=agent_studio_turn.attention_origin(db,goal)
+            if not receipt or receipt["stamp"]!=stamp:
+                return False
     if pages:=origins.get("observations"):
         from . import agent_observation_turn as attention
         if not attention.origins_current(db,pages,retained=True):
@@ -606,7 +635,11 @@ def open_reflection(db,ident,memo=None):
             sources=[*origins.get("work",()),*origins.get("notes",{}),*origins.get("local_records",{}),
                      *(i["id"] for page in origins.get("observations",{}).values()
                        for i in page["items"])]
-            links=[dict(id="reflection:"+k,relation="parent") for k in json.loads(row["parents"])]
+            from . import agent_observation_turn as attention
+            parents=json.loads(row["parents"])
+            links=[dict(id="reflection:"+k,relation="parent") for k in parents
+                   if k.partition(":")[0] not in attention.SOURCES]
+            sources.extend(k for k in parents if k.partition(":")[0] in attention.SOURCES)
             links.extend(dict(id=k,relation="source") for k in dict.fromkeys(sources))
             if links:
                 record["links"]=links
@@ -628,7 +661,7 @@ def _observation_sources(pages):
 
 def _source_labels(origins):
     """Attribution, not a permission or a new provenance record."""
-    direct = {"work":"work","events":"studio_chat","notes":"note","apps":"studio_app"}
+    direct = {"work":"work","events":"studio_chat","notes":"note","apps":"studio_app","studio_reads":"studio_app"}
     return sorted({direct[k] for k in direct if origins.get(k)} |
                   {entry["source"] for entry in _observation_sources(origins.get("observations",{}))})
 
@@ -808,7 +841,8 @@ class Context:
         # Leave one reference for the next question. The size of one page
         # limits the model's context, not how long we can verify its sources.
         overflow = (len(origins.get("events", {})) >= agent_history.MAX_REFERENCES
-                    or len(origins.get("iterations", {})) >= agent_history.MAX_REFERENCES-1)
+                    or len(origins.get("iterations", {})) >= agent_history.MAX_REFERENCES-1
+                    or len(origins.get("studio_reads", {})) >= agent_history.MAX_REFERENCES-1)
         if self.source_terms or overflow:
             draft["terms"] = sorted(_terms(topic+" "+insight))[:36] + list(self.source_terms)
             draft["literal_terms"] = True
@@ -1384,7 +1418,7 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
         if _receipt_links:
             # Internal erasure/eviction only: receipt-authenticated references
             # are still useful after their source becomes unavailable.
-            return dict(parents=parents,local_records=local_records)
+            return dict(parents=parents,local_records=local_records,observations=observations)
         for key,expected in parents.items():
             row=db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'", (key,)).fetchone()
             if not row:
@@ -1564,7 +1598,12 @@ def commit(db, request, now, *, accepted=True, iteration=None):
         item=db.execute("SELECT value FROM checkpoints WHERE goal=? AND phase='iterate' AND step=0",
                         (iteration,)).fetchone()
         config=json.loads(saved["config"]) if saved else {}
-        if not (row and row["state"]=="completed" and row["step"] in (1,2) and item
+        native=None
+        if row and row["step"]>2:
+            from . import agent_studio_turn
+            native=agent_studio_turn.attention_origin(db,iteration)
+            accepted=bool(native and native["request"]==request)
+        elif not (row and row["state"]=="completed" and row["step"] in (1,2) and item
                 and config.get("local_attention")
                 and request==agent_local.decision_key(db.execute("SELECT identity FROM person").fetchone()[0],iteration,0)):
             accepted=False
@@ -1585,10 +1624,12 @@ def commit(db, request, now, *, accepted=True, iteration=None):
             except (ValueError,KeyError,TypeError):
                 accepted=False
         if accepted:
-            considered={v["id"] for v in json.loads(item[0]).get("consider",[]) if v["retain"]}
+            considered={v["id"] for v in (native["consider"] if native else json.loads(item[0]).get("consider",[])) if v["retain"]}
             pages=data["observation_source"]
             accepted=(all(i["id"] in considered for page in pages.values() for i in page["items"])
                       and attention.origins_current(db,pages,retained=True))
+            if accepted and native and (origins:=data["draft"].get("origins")) is not None:
+                origins.setdefault("studio_reads",{})[iteration]=native["stamp"]
     elif accepted and iteration:
         # The model suggested a private lesson before the terminal checkpoint.
         # Bind that exact committed result here, in the same writer, not before.

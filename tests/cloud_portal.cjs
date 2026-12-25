@@ -29008,6 +29008,14 @@ for(const width of [320,1180])for(const mode of [
   if(mode.includes("rotate")){
     await p.setViewportSize({width:width===320?568:320,height:width===320?240:260});
     await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    // Native resize delivery can follow two frames under the virtual clock.
+    // Wait for the actual owned pending status to be visible and hittable,
+    // without changing the reader or releasing the held request.
+    if(mode==="rotate stationary")await p.waitForFunction(()=>{
+      const s=document.querySelector(".storyboard [role=status]"),r=s.getBoundingClientRect();
+      return document.activeElement===s&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&
+        s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    });
   }
   const rotated=await geometry(),rotationReveals=await p.evaluate(()=>storyHeldReveals.slice());
   if(mode==="rotate stationary")assert.ok(rotated.status.full&&rotated.status.hit,JSON.stringify({before,pending,rotated}));

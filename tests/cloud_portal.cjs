@@ -15256,3 +15256,46 @@ for(const [width,height] of [[320,240],[568,300]])test("Workspace startup · nar
   assert.deepEqual(reads,["session","session","snapshot"]);
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Workspace statistics · unchanged overview keeps passive status DOM at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{width});
+  const snapshot=handlers.snapshot,roster=snapshot().members;
+  Object.assign(roster[0],{independent:true,working:false});
+  Object.assign(roster[1],{independent:true,working:false,activity_status:{source:"reported",state:"working",at:now,expires:now+30}});
+  Object.assign(roster[2],{independent:true,working:true});
+  let serverNow=now;handlers.snapshot=()=>({...snapshot(),now:serverNow});
+  await open();
+  const label=p.locator("#working-label"),working=p.locator("#working"),members=p.locator("#members");
+  assert.equal(await label.textContent(),"Working now");assert.equal(await working.textContent(),"2");
+  assert.equal(await members.textContent(),"3");
+  assert.match(await working.getAttribute("title"),/1 observed · 1 reported working/);
+  await p.evaluate(()=>{
+    window.summaryMutationCount=0;
+    window.summaryNodes=["members","working-label","working"].map(id=>document.getElementById(id).firstChild);
+    new MutationObserver(items=>window.summaryMutationCount+=items.length)
+      .observe(document.querySelector(".stats"),{attributes:true,childList:true,subtree:true});
+  });
+  const before=reads.length,sync=await p.textContent("#sync");
+  await p.clock.fastForward(5200);await p.waitForFunction(s=>document.getElementById("sync").textContent!==s,sync);
+  assert.equal(await p.evaluate(()=>summaryMutationCount),0);
+  assert.ok(await p.evaluate(()=>summaryNodes.every((n,i)=>n===document.getElementById(["members","working-label","working"][i]).firstChild)));
+  assert.deepEqual(reads.slice(before),["session","snapshot"]);
+  const initial="1 observed · 1 reported working · 0 idle · 0 waiting · 0 paused · 1 unknown";
+  assert.equal(await working.getAttribute("title"),initial);assert.equal(await working.getAttribute("aria-label"),initial);
+  // Expiry changes the ordinary reported count without inventing activity.
+  serverNow=now+31;await p.clock.fastForward(5200);
+  await p.waitForFunction(()=>document.querySelector("#working").textContent==="1");
+  const expired="1 observed · 0 reported working · 0 idle · 0 waiting · 0 paused · 2 unknown";
+  assert.equal(await working.getAttribute("title"),expired);assert.equal(await working.getAttribute("aria-label"),expired);
+  assert.equal(await members.textContent(),"3");
+  // A new verified overview updates membership and all report classes.
+  const report=state=>({source:"reported",state,at:serverNow,expires:serverNow+30});
+  roster[0].activity_status=report("waiting");roster[1].activity_status=report("idle");
+  roster[2].activity_status=report("paused"); // actual observed work still wins
+  roster.push({id:"new-member",name:"New member",role:"Reader",sector:"engineering",manager_id:"coordinator",
+    independent:true,working:false,activity_status:report("paused")});
+  await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelector("#members").textContent==="4");
+  const current="1 observed · 0 reported working · 1 idle · 1 waiting · 1 paused · 0 unknown";
+  assert.equal(await working.getAttribute("title"),current);assert.equal(await working.getAttribute("aria-label"),current);
+  assert.equal(await working.textContent(),"1");assert.deepEqual(posts,[]);
+});

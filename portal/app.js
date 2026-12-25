@@ -830,11 +830,32 @@ function restoreMemberFocus(anchor){
   const disclosure=anchor.disclosure&&[...anchor.section.querySelectorAll("[data-report-branch]")].find(b=>b.dataset.reportBranch===anchor.id);
   (disclosure||task||person||$("find")).focus({preventScroll:true});
 }
+function drawWorkspaceStats(){
+  let observed=0,reported=0,hasReports=false;
+  const counts={idle:0,waiting:0,paused:0,unknown:0};
+  // Count each member once. An observed active turn takes precedence over
+  // the self-report, including when that report has expired.
+  for(const p of state.members){
+    if(p.independent||p.activity_status)hasReports=true;
+    if(p.working){observed++;continue;}
+    const status=reportedActivity(p);
+    if(status==="working")reported++;
+    else if(Object.hasOwn(counts,status))counts[status]++;
+  }
+  const summary=hasReports?observed+" observed · "+reported+" reported working · "+
+    Object.entries(counts).map(([kind,n])=>n+" "+kind).join(" · "):"Studio-observed activity";
+  for(const [id,value] of [["members",String(roster.size)],["working-label","Working now"],["working",String(observed+reported)]]){
+    const el=$(id);
+    if(el.textContent!==value)el.textContent=value;
+  }
+  const working=$("working");
+  if(working.title!==summary)working.title=summary;
+  if(working.ariaLabel!==summary)working.ariaLabel=summary;
+}
 function render(){
   const active=memberFocus();
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   const onboarding=owner()&&state.founder_pending===true;
-  text("members",roster.size);
   const outside=state.members.some(p=>p.independent);
   const pause=$("work-paused"),compact=view==="activity";
   pause.hidden=!outside||onboarding||!sharedPaused()||!(view==="team"||compact);
@@ -842,16 +863,7 @@ function render(){
     if(compact)$("sync").after(pause);else $("team").before(pause);
     pause.querySelector("a").textContent=compact?"Shared work paused · Settings":"Open shared work in Settings";
   }
-  text("working-label","Working now");
-  const activeMembers=state.members.filter(workingNow);
-  text("working",activeMembers.length);
-  // The roster distinguishes Studio-observed activity from self-reports.
-  const reported=activeMembers.filter(p=>!p.working).length;
-  const counts=["idle","waiting","paused","unknown"].map(kind=>
-    state.members.filter(p=>!p.working&&reportedActivity(p)===kind).length+" "+kind);
-  const summary=state.members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+
-    " reported working · "+counts.join(" · "):"Studio-observed activity";
-  $("working").title=$("working").ariaLabel=summary;
+  drawWorkspaceStats();
   $("team-threads").hidden=!session.briefing;
   portraits.update();
   $("welcome").hidden=!onboarding;

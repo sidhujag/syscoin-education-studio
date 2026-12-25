@@ -66,6 +66,107 @@ class Vectors(TestCase):
         self.assertEqual(self.rows(), 50)
         self.assertEqual(self.ids(ids=[visible[0],visible[-1]]), [visible[-1],visible[0]])
 
+    def test_uncapped_threshold_candidates_and_recovery(self):
+        visible = [self.note(f"Glacier {i}", "avalanche") for i in range(13)]
+        no_match = self.note("Ordinary", "ordinary")
+        hidden = self.note("Private", member="rpc")
+        self.index.update(self.site, 100)
+        query = self.index.query("iceberg")
+        pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+        with self.site.org_database() as db:
+            self.assertEqual(semantic.possible_notes(db, pred, ("auxpow",), query), set(visible))
+            self.assertNotIn(hidden, semantic.possible_notes(db, pred, ("auxpow",), query))
+            self.assertNotIn(no_match, semantic.possible_notes(db, pred, ("auxpow",), query))
+        with self.pool.connection() as pg:
+            pg.execute("ALTER TABLE studio_vectors RENAME TO temporarily_off")
+        try:
+            with self.site.org_database() as db:
+                self.assertIsNone(semantic.possible_notes(db, pred, ("auxpow",), query))
+                self.assertEqual(semantic.notes(db, pred, ("auxpow",), query, 2), {})
+                self.assertEqual(db.execute("SELECT 1").fetchone()[0], 1)
+        finally:
+            with self.pool.connection() as pg:
+                pg.execute("ALTER TABLE temporarily_off RENAME TO studio_vectors")
+        with self.site.org_database() as db:
+            self.assertEqual(semantic.possible_notes(db, pred, ("auxpow",), query), set(visible))
+
+    def test_partial_cache_duplicate_link_cannot_rank_another_source(self):
+        visible = self.note("Visible weak result", "avalanche")
+        changed = self.note("Misbound visible cache", "ordinary")
+        malformed = self.note("Malformed visible cache", "ordinary")
+        hidden = self.note("Private high result", "alpine", member="rpc")
+        self.index.update(self.site, 100)
+        query = self.index.query("iceberg")
+        # Emulate a partially restored cache with a visible reference
+        # pointing at another member's opaque document. A duplicate link
+        # cannot give the visible selector the private source's ranking.
+        with self.site.org_database(write=True) as db:
+            doc, = db.execute("SELECT vector FROM org_vectors WHERE family='note' AND ref=?", (hidden,)).fetchone()
+            db.execute("UPDATE org_vectors SET vector=? WHERE family='note' AND ref=?", (doc, changed))
+            db.execute("UPDATE org_vectors SET vector='not-a-bigint' WHERE family='note' AND ref=?", (malformed,))
+        with self.site.org_database() as db:
+            pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+            hits = semantic.notes(db, pred, ("auxpow",), query, 1)
+            self.assertEqual(list(hits), [visible])
+            self.assertEqual(semantic.notes(db, "n.id=?", (changed,), query, 2), {})
+            self.assertNotIn(hidden, hits)
+        self.assertEqual(self.ids(), [visible])
+
+    def test_invalid_native_link_marker_or_ref_cannot_displace_valid_neighbor(self):
+        weak = self.note("Valid weak neighbor", "avalanche")
+        damaged = self.note("Damaged high match", "alpine")
+        self.index.update(self.site, 100)
+        query = self.index.query("iceberg")
+        pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+        with self.site.org_database() as db:
+            marker, doc = db.execute("SELECT part,vector FROM org_vectors WHERE family='note' AND ref=?", (damaged,)).fetchone()
+            self.assertEqual(marker, "@windows:2")
+            self.assertEqual(list(semantic.notes(db, pred, ("auxpow",), query, 1)), [damaged])
+        for ref, part in ((damaged, "restored-bad-marker"), (damaged, "@windows:02"),
+                          (damaged, "@windows:1"), (str(damaged), marker)):
+            with self.subTest(ref=ref, part=part):
+                with self.site.org_database(write=True) as db:
+                    db.execute("UPDATE org_vectors SET ref=?,part=? WHERE family='note' AND vector=?", (ref, part, doc))
+                with self.site.org_database() as db:
+                    hits = semantic.notes(db, pred, ("auxpow",), query, 1)
+                    self.assertEqual(list(hits), [weak])
+                    self.assertAlmostEqual(hits[weak][0], .6, places=5)
+                self.assertEqual(self.ids(limit=1), [weak])
+        # Reinstating the exact original link restores the original ranking.
+        with self.site.org_database(write=True) as db:
+            db.execute("UPDATE org_vectors SET ref=?,part=? WHERE family='note' AND vector=?", (damaged, marker, doc))
+        with self.site.org_database() as db:
+            self.assertEqual(list(semantic.notes(db, pred, ("auxpow",), query, 1)), [damaged])
+
+    def test_incomplete_or_mixed_native_document_cannot_displace_valid_neighbor(self):
+        weak = self.note("Valid weak neighbor", "avalanche")
+        damaged = self.note("Damaged high match", "alpine")
+        self.index.update(self.site, 100)
+        query = self.index.query("iceberg")
+        pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+        with self.site.org_database() as db:
+            doc, = db.execute("SELECT vector FROM org_vectors WHERE family='note' AND ref=?", (damaged,)).fetchone()
+        model = self.index.encoder.tag
+        # The strong body window remains. A mixed owner, family or model
+        # makes the whole opaque document ineligible *before* top-k ranking.
+        for family, source, tag in (("note", str(weak), model), ("guide", str(damaged), model),
+                                    ("note", str(damaged), "different-model")):
+            with self.subTest(family=family, source=source, tag=tag):
+                with self.pool.connection() as pg:
+                    pg.execute("UPDATE studio_vectors SET family=%s,source=%s,model=%s WHERE doc=%s AND part='title'",
+                               (family, source, tag, doc))
+                with self.site.org_database() as db:
+                    self.assertEqual(list(semantic.notes(db, pred, ("auxpow",), query, 1)), [weak])
+        # A partial restore with one missing native window also fails the
+        # original canonical part-count marker until repaired by the indexer.
+        with self.pool.connection() as pg:
+            pg.execute("DELETE FROM studio_vectors WHERE doc=%s AND part='title'", (doc,))
+        with self.site.org_database() as db:
+            self.assertEqual(list(semantic.notes(db, pred, ("auxpow",), query, 1)), [weak])
+        self.assertEqual(self.new_index().update(self.open()), 1)
+        with self.site.org_database() as db:
+            self.assertEqual(list(semantic.notes(db, pred, ("auxpow",), query, 1)), [damaged])
+
     def test_upgrade_and_rollback_rebuild_only_derived_embeddings(self):
         old = self.open(False)
         first = self.note("Old")

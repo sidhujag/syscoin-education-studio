@@ -75,11 +75,15 @@ _STOP = set("""
 """.split())
 
 
-def _words(text):
+def _normalized(text):
     normalized = unicodedata.normalize("NFKD", text.casefold())
     if not normalized.isascii():
         normalized = "".join(c for c in normalized if not unicodedata.combining(c))
-    return re.findall(r"[^\W_]+", normalized)
+    return normalized
+
+
+def _words(text):
+    return re.findall(r"[^\W_]+", _normalized(text))
 
 
 _ALIASES = {tuple(_words(alias)): concept for concept, aliases in _CONCEPTS.items()

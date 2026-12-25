@@ -27,6 +27,27 @@ def method(target, **kw):
     return dict(item, **kw)
 
 
+class PublicScore(TestCase):
+    def test_projected_score_matches_full_index_weights_for_aliases_and_related_terms(self):
+        from random import Random
+        from studio import client_terms
+        rng = Random(623)
+        samples = [" ".join(phrase) for phrase in client_terms._ALIASES]
+        samples += ["Proof https://intranet.local/hidden of work", "compiler omitted",
+                    "Código y documentación", "Ｃａｆｅ́", "℉", "℃", "㏋", "𝕸", "ᴬ", "🄰",
+                    "a" * 80, "proof\0of work", ""]
+        # Exercise every known alias as a query, then mix repeated locations,
+        # overlapping aliases, related concepts and redaction separators.
+        for query in (*samples, "merge mining finality recovery", "compiler docs"):
+            terms = set(knowledge._terms(query))
+            for fields in ([query, "", ""], ["", query, ""], ["", "", query],
+                           rng.sample(samples, 3), [query + "\0" + rng.choice(samples), rng.choice(samples), query]):
+                fields = [library._search_field(field) for field in fields]
+                expected = knowledge._weights(*fields, terms=library._projected_terms)
+                self.assertEqual(library._visible_score(fields, terms, library._query_words(terms)),
+                                 sum(expected.get(term, 0) for term in terms), (query, fields))
+
+
 class Library(TestCase):
     def setUp(self):
         f = self.f = context.Context()
@@ -100,6 +121,262 @@ class Library(TestCase):
             new = knowledge.supersede(db, second, title="Compiler", body="Version 13.", source=DOCS,
                                       now=self.p.now)
         self.assertEqual([n["id"] for n in self.page()["notes"]], [new])
+
+    def test_signed_knowledge_search_and_ids_use_the_public_note_projection(self):
+        with self.p.db() as db:
+            visible = self.note(db, "Check the package.")
+            masked = self.note(db, "Read https://docs.example.org/input?code=opaqueMarker instead.",
+                               source="https://intranet.local/build")
+            hidden = self.note(db, "Confidential package revision.")
+            # Private-looking records must not consume the legacy route's
+            # result limit or expose their contents through any selector.
+            for i in range(11):
+                self.note(db, f"Confidential package {i}.")
+        reader = self.f.bob
+        scope = dict(grant=reader.catalog()["resources"]["knowledge"], purpose="Review build versions.")
+        expected = self.page()["notes"]
+        self.assertEqual([r["id"] for r in expected], [masked, visible])
+        self.assertEqual(reader.knowledge(query="Compiler", **scope)["notes"], expected)
+        self.assertEqual(reader.knowledge(query="", ids=[masked, hidden], **scope)["notes"], expected[:1])
+        self.assertEqual(reader.knowledge(query=f"knowledge:{masked}", **scope)["notes"], expected[:1])
+        self.assertFalse(reader.knowledge(query=f"knowledge:{hidden}", **scope)["notes"])
+        # The omitted URL should not match a query through the raw term index.
+        self.assertFalse(self.page("opaqueMarker")["notes"])
+        self.assertFalse(reader.knowledge(query="opaqueMarker", ids=[masked], **scope)["notes"])
+
+    def test_public_projection_is_the_only_source_of_note_search_rank_and_terms(self):
+        from struct import pack
+        with self.p.db() as db:
+            # The omitted URL itself must not become a hit just because the
+            # renderer introduced the same synthetic placeholder word.
+            masked=self.note(db,"Read https://docs.example.org/input?code=omitted instead.",
+                             title="Assembly",source="Build log")
+            old=self.note(db,"Older compiler reference.",source="https://intranet.local/onyxMarker")
+            new=self.note(db,"Newer compiler reference.",source="https://intranet.local/cobaltMarker")
+            ordinary=self.note(db,"A link was omitted deliberately.",title="Build notes",source="Build log")
+            # Semantic search is safe for an unchanged title/body, but not
+            # for a vector indexed from an omitted URL embedded in its text.
+            vector=("fixture-projection",pack("=ff",1,0))
+            semantic=self.note(db,"A public test passed.",title="Inspection",source="https://intranet.local/private")
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,'0',?,?)",
+                           [(ident,*vector) for ident in (masked,semantic)])
+        reader=self.f.bob
+        args=dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Review build versions.")
+        def check(query,expected,**kwargs):
+            self.assertEqual([n["id"] for n in self.page(query,**kwargs)["notes"]],expected)
+            if not kwargs:
+                self.assertEqual([n["id"] for n in reader.knowledge(query=query,**args)["notes"]],expected)
+        check("omitted",[ordinary])
+        check("onyxMarker",[])
+        check("cobaltMarker",[])
+        for query in ("Compiler unrelatedMarker","Compiler onyxMarker","Compiler cobaltMarker"):
+            check(query,[new,old])
+        check("shoreline",[semantic],vector=vector)
+        with patch.object(self.p.service.swarm.org_index,"query",return_value=vector):
+            self.assertEqual(reader.knowledge(query="shoreline",**args)["notes"],self.page("shoreline",vector=vector)["notes"])
+        check("Inspection",[semantic])
+        for ident in (masked,old,new,semantic):
+            exact=self.page(f"knowledge:{ident}")["notes"]
+            self.assertEqual(reader.knowledge(query=f"knowledge:{ident}",**args)["notes"],exact)
+            self.assertEqual(reader.knowledge(query="",ids=[ident],**args)["notes"],exact)
+
+    def test_redacted_title_gap_cannot_manufacture_an_exact_public_topic(self):
+        from studio.agent import Agent
+        with self.p.db() as db:
+            exact = self.note(db, "A separate public check.", title="Proof of work", source="Build log")
+            masked = self.note(db, "Check the verified package.",
+                               title="Proof https://docs.example.org/input?code=opaqueMarker of work",
+                               source="Build log")
+        reader = self.f.bob
+        args = dict(grant=reader.catalog()["resources"]["knowledge"], purpose="Check the public package.")
+
+        def check(query, expected):
+            history = Agent(reader.agent.path).history(query, transport=self.p.exchange)["studio"]["library"]["notes"]
+            legacy = reader.knowledge(query=query, **args)["notes"]
+            self.assertEqual([row["id"] for row in history], expected)
+            self.assertEqual(history, legacy)
+
+        # Only the actual exact title matches the multiword alias. A hidden
+        # URL must not join its neighboring words into that exact title.
+        check("Proof of work", [exact])
+        check("work", [masked, exact])
+        with self.p.db() as db:
+            knowledge.withdraw(db, exact, now=self.p.now)
+        check("Proof of work", [])
+        check("work", [masked])
+        check(f"knowledge:{masked}", [masked])
+        item, = reader.knowledge(query="", ids=[masked], **args)["notes"]
+        self.assertEqual(item["title"], "Proof [link omitted] of work")
+        self.assertNotIn("opaqueMarker", encode(item))
+
+    def test_public_rank_skips_noncompetitive_screens_after_safe_cutoff(self):
+        with self.p.db() as db:
+            notes=[self.note(db, f"Public validation {i}.", title="Verify", source="Build log")
+                   for i in range(120)]
+            self.note(db, "Confidential validation today.", title="Verify", source="Build log")
+        # Check bounded safety screening by operation count instead of timing.
+        # An excluded higher-ranked row cannot occupy one of the safe slots.
+        with store.database(self.p.path) as db, patch.object(library, "_item", wraps=library._item) as screen:
+            rows = list(library._notes(db, self.actor, "validation", None, 3))
+            self.assertEqual([row["id"] for row in rows], notes[-1:-5:-1])
+            self.assertLessEqual(screen.call_count, 5)
+        with store.database(self.p.path) as db, patch.object(library, "_item", wraps=library._item) as screen:
+            self.assertEqual(list(library._notes(db, self.actor, "nothingmatches", None, 3)), [])
+            self.assertEqual(screen.call_count, 0)
+
+    def test_signed_semantic_note_batches_do_not_rescan_the_vector_archive(self):
+        from struct import pack
+        vector = ("fixture-bounded-note-ref", pack("=ff", 1, 0))
+        with self.p.db() as db:
+            # Exercise fifty 100-note public batches, with thirteen windows
+            # per long note. Only two notes have visible semantic matches.
+            ids = [self.note(db, ("Public package check. " * 108) + str(i), title="Inspection",
+                             source="Build log") for i in range(5000)]
+            strong, weak = ids[0], ids[-1]
+            excluded = self.note(db, "A private package check.", title="Private review",
+                                  member_id=self.actor, shared=False)
+            hidden = self.note(db, "Confidential package check.", title="Inspection")
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,?,?,?)",
+                           ((str(ident) if ident == weak else ident, str(window), vector[0],
+                             vector[1] if ident in (strong, excluded, hidden) else
+                             pack("=ff", .6, .8) if ident == weak else pack("=ff", 0, 1))
+                            for ident in (*ids, excluded, hidden) for window in range(13)))
+
+        # Observe SQLite work on the real signed lookup's prefilter and
+        # exact ranking. Counting VM groups avoids machine timing noise.
+        work = []
+        def measured(call):
+            def run(db, *args, **kwargs):
+                steps = []
+                db.set_progress_handler(lambda: steps.append(1) or 0, 1000)
+                try:
+                    return call(db, *args, **kwargs)
+                finally:
+                    db.set_progress_handler(None, 0)
+                    work.append(len(steps))
+            return run
+
+        reader = self.f.bob
+        args = dict(grant=reader.catalog()["resources"]["knowledge"], purpose="Check the public package.")
+        with patch.object(self.p.service.swarm.org_index, "query", return_value=vector), \
+             patch.object(org_semantic, "possible_notes", measured(org_semantic.possible_notes)), \
+             patch.object(org_semantic, "notes", measured(org_semantic.notes)):
+            result = reader.knowledge(query="glacier", **args)["notes"]
+        self.assertEqual([row["id"] for row in result], [strong, weak])
+        self.assertGreaterEqual(len(work), 50)
+        self.assertLess(sum(work), 3000, f"SQLite semantic work: {sum(work)} thousand VM instructions")
+
+    def test_bounded_note_ref_lookup_keeps_integer_text_and_source_scope(self):
+        from struct import pack
+        from studio.pg_vectors import PREFIX
+        vector = ("fixture-id-encoding", pack("=ff", 1, 0))
+        with self.p.db() as db:
+            numeric = self.note(db, "Public numeric reference.", title="Check")
+            textual = self.note(db, "Public text reference.", title="Check")
+            private = self.note(db, "Personal reference.", title="Check",
+                                member_id=self.actor, shared=False)
+            withdrawn = self.note(db, "Retired reference.", title="Check")
+            knowledge.withdraw(db, withdrawn, now=self.p.now)
+            refs = (numeric, str(textual), private, str(withdrawn))
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,'0',?,?)",
+                           [(ref, *vector) for ref in refs])
+            # A native workspace stores opaque document links in the same
+            # SQLite selector. Keep exact source/document pairs, not just
+            # documents, and filter withdrawn/private sources before ranking.
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,'@windows:1',?,?)",
+                           [(ref, PREFIX + vector[0], doc) for doc, ref in enumerate(refs, 100)])
+        active = "n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND n.id IN (SELECT value FROM json_each(?))"
+        args = (encode([numeric, textual, private, withdrawn]),)
+        with store.database(self.p.path) as db:
+            for selector, params, expected, docs in (
+                (active + " AND n.shared=1", args, {numeric, textual}, {100, 101}),
+                (active + " AND n.member_id=?", (*args, self.actor), {private}, {102}),
+            ):
+                ranked = org_semantic.notes(db, selector, params, vector, 10)
+                self.assertEqual(org_semantic.notes(db, selector, params, vector, 10, by_refs=True), ranked)
+                self.assertEqual(set(ranked), expected)
+                self.assertEqual(org_semantic.possible_notes(db, selector, params, vector, by_refs=True), expected)
+                old = list(db.execute(org_semantic._notes_select(selector), (PREFIX + vector[0], *params)))
+                new = list(db.execute(org_semantic._notes_select(selector, by_refs=True), (PREFIX + vector[0], *params)))
+                self.assertEqual(sorted(map(tuple, old)), sorted(map(tuple, new)))
+                self.assertEqual({r[0] for r in new}, expected)
+                self.assertEqual({r[2] for r in new}, docs)
+
+    def test_semantic_prefilter_failure_and_dense_windows_never_crowd_out_public_hits(self):
+        from struct import pack
+        vector = ("fixture-dense-projection", pack("=ff", 1, 0))
+        with self.p.db() as db:
+            # The old ten-windows-per-note shortlist could drop the weak
+            # public note before its score was compared to the lexical hits.
+            dense = [self.note(db, ("Public " * 310)[:2400], title=f"Inspection {i}", source="Build log")
+                     for i in range(4)]
+            weak = self.note(db, "A public test passed.", title="Summary", source="https://intranet.local/private")
+            masked = self.note(db, "Read https://docs.example.org/input?code=hidden instead.",
+                               title="Masked", source="Build log")
+            private = self.note(db, "Confidential project.", title="Hidden", source="Build log")
+            ids=[*dense, weak, masked, private]
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,?,?,?)",
+                           [(ident, str(window), *vector) for ident in (*dense, masked, private) for window in range(13)]
+                           + [(weak, "0", vector[0], pack("=ff", .6, .8))])
+        expected = [*reversed(dense), weak]
+        with store.database(self.p.path) as db:
+            def read():
+                return [row["id"] for row in library._notes(db, self.actor, "shoreline", vector, 10, ids=ids)]
+            self.assertEqual(read(), expected)
+            # Failed/unavailable candidate optimization must not hide a safe
+            # semantic result, and must not admit ineligible stronger notes.
+            with patch.object(org_semantic, "possible_notes", return_value=None):
+                self.assertEqual(read(), expected)
+        with self.p.db() as db:
+            knowledge.withdraw(db, weak, now=self.p.now)
+        with store.database(self.p.path) as db:
+            self.assertEqual([row["id"] for row in library._notes(db, self.actor, "shoreline", vector, 10, ids=ids)],
+                             list(reversed(dense)))
+
+    def test_malformed_excluded_cache_row_cannot_break_public_semantic_lookup(self):
+        from struct import pack
+        vector = ("fixture-corrupt-cache-projection", pack("=ff", 1, 0))
+        with self.p.db() as db:
+            valid = self.note(db, "The public package passed.", title="Build evidence", source="Build log")
+            hidden = self.note(db, "Confidential budget note.", title="Budget review", source="Build log")
+            malformed = self.note(db, "A public cache note.", title="Cache inspection", source="Build log")
+            # SQLite's BLOB affinity permits non-BLOB cache rows. The
+            # prefilter sees the malformed hidden row before public screening.
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,?,?,?)",
+                           [(valid, "0", *vector), (hidden, "0", vector[0], 47),
+                            (malformed, "0", vector[0], b"short")])
+        with store.database(self.p.path) as db:
+            with self.assertLogs(org_semantic.LOG):
+                rows = list(library._notes(db, self.actor, "glacier", vector, 4,
+                                           ids=[valid, hidden, malformed]))
+            self.assertEqual([row["id"] for row in rows], [valid])
+        # An ordinary wrong-size eligible vector remains ineligible, as in
+        # exact ranking before the optimization.
+        with store.database(self.p.path) as db:
+            self.assertEqual(list(library._notes(db, self.actor, "glacier", vector,
+                                                 4, ids=[malformed])), [])
+
+    def test_malformed_eligible_vectors_do_not_poison_valid_public_semantic_hits(self):
+        from struct import pack
+        vector=("fixture-corrupt-eligible",pack("=ff",1,0))
+        with self.p.db() as db:
+            valid=self.note(db,"The public package passed.",title="Build evidence",source="Build log")
+            numeric=self.note(db,"A public cache note.",title="Cache review",source="Build log")
+            string=self.note(db,"Another public cache note.",title="Cache inspection",source="Build log")
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,?,?,?)",
+                           [(valid,"0",*vector),(numeric,"0",vector[0],47),
+                            (string,"0",vector[0],"notbytes")])
+        with store.database(self.p.path) as db, self.assertLogs(org_semantic.LOG):
+            rows=list(library._notes(db,self.actor,"glacier",vector,4,ids=[valid,numeric,string]))
+            self.assertEqual([row["id"] for row in rows],[valid])
+            # Derived cache damage must not hide an otherwise safe lexical hit.
+            rows=list(library._notes(db,self.actor,"Cache review",vector,4,ids=[valid,numeric,string]))
+            self.assertEqual(rows[0]["id"],numeric)
+            self.assertIn(valid,{row["id"] for row in rows})
+        reader=self.f.bob
+        args=dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Check the public package.")
+        with patch.object(self.p.service.swarm.org_index,"query",return_value=vector),self.assertLogs(org_semantic.LOG):
+            self.assertEqual([row["id"] for row in reader.knowledge(query="glacier",**args)["notes"]],[valid])
 
     def test_only_live_studio_methods_with_current_evidence_no_artifacts(self):
         ref = self.tool()

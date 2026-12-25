@@ -1634,3 +1634,56 @@ for(const width of [320,1180])for(const root of [true,false])test("Draft-03 exte
   assert.equal(await p.getByLabel("Stage",{exact:true}).count(),0);
   assert.deepEqual(await calls(p,"call"),[]);
 });
+
+for(const width of [320,1180])for(const shape of ["root allOf","root ref","root anyOf","root oneOf","root nested ref","root dynamic ref","root conditional","root dependent schema","root dependent required","root legacy dependency","draft03 dependency","root negation","root dynamic count","root property names","root overlapping patterns","root enum","root const","draft03 enum","draft03 patterns","field allOf","field ref","field nested allOf","field nested ref","field nested dynamic ref","field recursive ref","optional composition"])test("Modern composed standard form · "+shape+" at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(shape=>{
+   const schema={type:"object",properties:{stage:{type:"string",title:"Stage",enum:["Test","Release"]}}};
+   const build={type:"string",title:"Build",minLength:1},required={type:"object",properties:{build},required:["build"]};
+   if(shape==="root allOf")schema.allOf=[required];
+   else if(shape==="root ref"){schema.$defs={build:required};schema.$ref="#/$defs/build";}
+   else if(shape==="root anyOf"||shape==="root oneOf")schema[shape.split(" ")[1]]=[required,{type:"object",properties:{commit:{type:"string"}},required:["commit"]}];
+   else if(shape==="root nested ref"){schema.$defs={build:required};schema.anyOf=[{oneOf:[{$ref:"#/$defs/build"}]}];}
+   else if(shape==="root dynamic ref"){schema.$schema="https://json-schema.org/draft/2020-12/schema";schema.$defs={build:{$dynamicAnchor:"build",...required}};schema.$dynamicRef="#build";}
+   else if(shape==="root conditional"){schema.if={properties:{stage:{const:"Test"}},required:["stage"]};schema.then=required;}
+   else if(shape==="root dependent schema")schema.dependentSchemas={stage:required};
+   else if(shape==="root dependent required")schema.dependentRequired={stage:["build"]};
+   else if(shape==="root legacy dependency"){schema.$schema="http://json-schema.org/draft-07/schema#";schema.dependencies={stage:required};}
+   else if(shape==="draft03 dependency"){schema.$schema="http://json-schema.org/draft-03/schema";schema.dependencies={stage:{type:"object",properties:{build:{...build,required:true}}}};}
+   else if(shape==="root negation")schema.not={not:{required:["build"]}};
+   else if(shape==="root dynamic count"){schema.properties={};schema.minProperties=1;schema.patternProperties={"^sku_[0-9]+$":{type:"integer"}};schema.additionalProperties=false;}
+   else if(shape==="root property names"){schema.minProperties=1;schema.propertyNames={pattern:"^build$"};}
+   else if(shape==="root overlapping patterns"){schema.minProperties=1;schema.patternProperties={"^stage$":{type:"integer"},"^build$":build};}
+   else if(shape==="root enum")schema.enum=[{build:"735"}];
+   else if(shape==="root const")schema.const={build:"735"};
+   else if(shape==="draft03 enum"){schema.$schema="http://json-schema.org/draft-03/schema";schema.enum=[{build:"735"}];}
+   else if(shape==="draft03 patterns"){schema.$schema="http://json-schema.org/draft-03/schema";schema.patternProperties={"^stage$":{enum:["Other"]}};}
+   else if(shape==="optional composition"){
+     schema.required=["build"];schema.minProperties=2;schema.properties.build=build;
+     schema.properties.optional={type:"string",title:"Optional extra",anyOf:[{allOf:[{enum:["known"]}]},{type:"string",enum:["other"]}]};
+     schema.properties.ready={type:["boolean","null"],title:"Ready"};
+     schema.properties.owner={title:"Owner",anyOf:[{type:"string",enum:["Ada","Lin"]},{type:"null"}]};
+   }else{schema.required=["build"];schema.properties.build={type:"string",title:"Build"};
+     if(shape==="field allOf")schema.properties.build.allOf=[{enum:["735"]}];
+     else if(shape==="field nested allOf")schema.properties.build.anyOf=[{allOf:[{enum:["735"]}]},{allOf:[{enum:["736"]}]}];
+     else if(shape==="field nested ref"){schema.$defs={build:{enum:["735"]}};schema.properties.build.oneOf=[{type:"null"},{$ref:"#/$defs/build"}];}
+     else if(shape==="field nested dynamic ref"){schema.$schema="https://json-schema.org/draft/2020-12/schema";schema.$defs={build:{$dynamicAnchor:"build",enum:["735"]}};schema.properties.build.oneOf=[{type:"null"},{$dynamicRef:"#build"}];}
+     else if(shape==="field recursive ref"){schema.$schema="https://json-schema.org/draft/2019-09/schema";schema.$recursiveAnchor=true;schema.properties.build.anyOf=[{type:"string",enum:["735"]},{$recursiveRef:"#"}];}
+     else{schema.$defs={build:{enum:["735"]}};schema.properties.build.$ref="#/$defs/build";}}
+   fx.tool.inputSchema=schema;fx.open();
+ },shape);
+ await p.locator(".ap-form").waitFor();
+ if(shape==="optional composition"){
+   await p.getByText("Optional extra is optional and will be omitted.",{exact:true}).waitFor();
+   const build=p.getByLabel("Build",{exact:true});await build.fill("735");
+   assert.equal(await p.getByLabel("Optional extra",{exact:true}).count(),0);assert.equal(await p.getByLabel("Stage",{exact:true}).count(),1);
+   await p.getByLabel("Ready",{exact:true}).selectOption({label:"true"});
+   await p.getByLabel("Owner",{exact:true}).selectOption({label:"Ada"});
+   await click(p,"Run privately");await p.getByText("Only you in Studio",{exact:true}).waitFor();
+   assert.deepEqual((await calls(p,"call")).map(c=>c.arguments),[{build:"735",ready:true,owner:"Ada"}]);
+ }else{
+   assert.equal(await byName(p,"Run privately").count(),0);await p.getByText(/can’t display yet/).waitFor();
+   assert.equal(await p.getByLabel("Build",{exact:true}).count(),0);assert.equal(await p.getByLabel("Stage",{exact:true}).count(),0);
+   assert.deepEqual(await calls(p,"call"),[]);
+ }
+});

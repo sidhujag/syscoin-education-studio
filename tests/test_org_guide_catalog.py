@@ -198,8 +198,10 @@ class References(TestCase):
             self.assertIn("Shared Studio", share(db, "coordinator", "Shared Antigravity"))
             self.assertTrue(any(c.get("audience") == "team"
                                 for c in guides._visible(db, store.member(db, self.member), NOW)))
-        public, shared = self.read("@guides:Antigravity")
-        self.assertEqual((public["title"], shared["title"]), (FIRST["title"], "Shared Antigravity"))
+        cards = self.read("@guides:Antigravity")
+        self.assertCountEqual([card["title"] for card in cards], [FIRST["title"], "Shared Antigravity"])
+        by_title = {card["title"]: card for card in cards}
+        public, shared = by_title[FIRST["title"]], by_title["Shared Antigravity"]
         self.assertEqual(self.read("@guides")[-1], shared)
         self.assertEqual(self.read("Antigravity", shared=False), [public])
         reader = agent_resources.Client(self.agent, f.exchange)

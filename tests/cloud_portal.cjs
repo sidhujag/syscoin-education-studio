@@ -16277,6 +16277,52 @@ async function chatDesk(t,width){
   return {...fixture,queries,start,channel,aster,rail};
 }
 
+for(const width of [320,1180])test("Pass37 passive Chats rail · unread badge names identify their unit and cap at "+width,async t=>{
+  const {p,start,handlers,channel,aster,posts,reads}=await chatDesk(t,width);
+  const channels=[{id:7,title:"Wallet beta",updated_at:now},{id:25,title:"Café & QA",updated_at:now-1},{id:31,title:"Reading group",updated_at:now-2}];
+  handlers.conversations=()=>({channels,recent:["eng","coordinator"],before:null});
+  let snapshot={unread:202,latest:[
+    {thread:"group:7",id:104,title:"Wallet beta",sender:"eng",count:100,kind:"mention"},
+    {thread:"group:25",id:103,title:"Café & QA",sender:"eng",count:99,kind:"mention"},
+    {thread:"dm:eng",id:102,title:"Sam",sender:"eng",count:1,kind:"dm"},
+    {thread:"dm:coordinator",id:101,title:"Aster",sender:"coordinator",count:2,kind:"dm"}
+  ]};
+  handlers.inbox=()=>snapshot;
+  await start();
+  const rows=[
+    [channel,"Wallet beta","99+","Wallet beta, 99+ unread"],
+    ['#rail-channels [data-thread="group:25"]',"Café & QA","99","Café & QA, 99 unread"],
+    ['#rail-channels [data-thread="group:31"]',"Reading group",null,"Reading group"],
+    ['#rail-dms [data-thread="dm:eng"]',"Sam","1","Sam, 1 unread"],
+    [aster,"Aster","2","Aster, 2 unread"]
+  ];
+  const names=[];
+  for(const [selector,title,badge,name] of rows){
+    const row=p.locator(selector);assert.equal(await row.locator(".rail-name").innerText(),title);
+    assert.equal(await row.locator(".count").count(),badge===null?0:1);
+    if(badge!==null)assert.equal(await row.locator(".count").innerText(),badge);
+    const ax=await row.ariaSnapshot();names.push({title,badge,ax,name,found:await p.getByRole("button",{name,exact:true}).count()});
+  }
+  if(process.env.STUDIO_PASS37_AX)console.log("PASS37 AX "+JSON.stringify({width,names}));
+  assert.ok(names.every(row=>row.found===1),JSON.stringify(names));
+  // A passive newer snapshot changes the badges, not the selected destination.
+  const intact=p.locator(aster),saved=await intact.elementHandle();await intact.focus();
+  snapshot={unread:201,latest:[
+    {...snapshot.latest[1],count:100,id:105},...snapshot.latest.slice(2,3),
+    {...snapshot.latest[3],count:2},
+    {thread:"group:31",id:106,title:"Reading group",sender:"eng",count:98,kind:"mention"}
+  ]};
+  await p.clock.fastForward(5200);
+  const changed=p.locator('#rail-channels [data-thread="group:25"]');
+  await p.getByRole("button",{name:"Café & QA, 99+ unread",exact:true}).waitFor();
+  assert.equal(await changed.locator(".count").innerText(),"99+");
+  assert.equal(await p.locator(channel).locator(".count").count(),0);
+  assert.equal(await p.getByRole("button",{name:"Wallet beta",exact:true}).count(),1);
+  assert.equal(await p.getByRole("button",{name:"Reading group, 98 unread",exact:true}).count(),1);
+  assert.ok(await saved.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Chats rail · a new search starts a fresh loading timer at "+width,async t=>{
   const {p,start,handlers,reads,posts}=await chatDesk(t,width);
   const original=handlers.conversations,oldStarted=Promise.withResolvers(),oldRead=Promise.withResolvers();
@@ -23361,4 +23407,77 @@ for(const [width,height,scale] of [
  }
  assert.equal(reads.filter(name=>name==="peers").length,1);
  assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [
+  [320,340,1],[568,320,1],[1180,340,1],[320,340,2],[390,340,2],[568,320,2],[1180,340,2],[1180,220,2]
+])test("Pass37 passive task cards · exact assignee identity readable at "+width+"x"+height+" text="+scale,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width),base=handlers.worklog;
+ const names={coordinator:"Aster",eng:"Ana López","dev-1":"Ana Pérez"};
+ handlers.worklog=(...args)=>{
+   const data=base(...args);
+   if(data.items)return {...data,names,items:[
+     {...data.items[0],title:"Reading clarification",state:"question",assignees:["eng"]},
+     {...data.items[0],key:"peer:32",title:"Reading clarification",state:"question",assignees:["dev-1"]}
+   ]};return {...data,names};
+ };
+ await p.setViewportSize({width,height});await open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work"),cards=root.locator(".task-card");await cards.first().waitFor();
+ assert.equal(await cards.count(),2);
+ assert.deepEqual(await cards.locator(":scope>strong").allTextContents(),["Reading clarification","Reading clarification"]);
+ assert.deepEqual(await cards.locator(".task-state").allTextContents(),["Needs clarification","Needs clarification"]);
+ assert.deepEqual(await cards.locator(".task-team").allTextContents(),[names.eng,names["dev-1"]]);
+ await cards.evaluateAll((els,scale)=>{
+   const nodes=els.flatMap(el=>[el,...el.querySelectorAll("*")]),sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+   nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ const info=await cards.evaluateAll(els=>els.map(el=>{
+   const team=el.querySelector(".task-team"),state=el.querySelector(".task-state"),r=el.getBoundingClientRect();
+   const rect=b=>({x:b.x-r.x,y:b.y-r.y,w:b.width,h:b.height});
+   const boxes=target=>{const range=document.createRange();range.selectNodeContents(target);
+     return [...range.getClientRects()].filter(b=>b.width&&b.height).map(rect);};
+   const b=team.getBoundingClientRect(),n=team.firstChild,suffix=document.createRange();
+   suffix.setStart(n,n.textContent.lastIndexOf(" ")+1);suffix.setEnd(n,n.length);
+   const parts=[...suffix.getClientRects()].map(rect);
+   return {name:team.textContent,status:state.textContent,cell:rect(b),badge:rect(state.getBoundingClientRect()),
+     card:rect(r),teamLines:boxes(team),stateLines:boxes(state),suffix:parts,
+     width:team.clientWidth,scrollWidth:team.scrollWidth,root:document.documentElement.scrollWidth};
+ }));
+ if(process.env.STUDIO_PASS37_GEOMETRY)console.log("PASS37 TEAM "+JSON.stringify({width,height,scale,info}));
+ if(process.env.STUDIO_PASS37_CAPTURE&&scale===2&&width===1180&&height===340){
+   await cards.first().scrollIntoViewIfNeeded();await p.screenshot({path:"/tmp/studio-pass37-task-team-fixed-1180-text2.png"});
+ }
+ for(const item of info){
+   assert.equal(item.root,width,"The task directory must not add page horizontal overflow");
+   const box=item.cell;
+   assert.ok(item.teamLines.length&&item.teamLines.every(t=>t.x>=box.x&&t.x+t.w<=box.x+box.w),
+     "The actual assignee name must fit its own visual label: "+JSON.stringify(item));
+   assert.ok(item.suffix.length===1&&item.suffix[0].x>=box.x&&item.suffix[0].x+item.suffix[0].w<=box.x+box.w,
+     "Distinct surnames must remain whole and readable");
+ }
+ // The cards are the existing read controls. Exercise only native keyboard
+ // focus, not opening assignments or invoking any operation.
+ await cards.first().focus();
+ for(let i=0;i<2;i++){
+   if(i)await p.keyboard.press("Tab");
+   const card=cards.nth(i);
+   assert.ok(await card.evaluate(el=>el===document.activeElement));
+   await card.scrollIntoViewIfNeeded();
+   assert.ok(await card.evaluate(el=>{
+     const r=el.getBoundingClientRect();
+     return r.width>0&&r.height>=44&&el.contains(document.elementFromPoint((r.left+r.right)/2,Math.max(0,Math.min(innerHeight-1,(r.top+r.bottom)/2))));
+   }),"The actual keyboard card is reachable and hittable");
+   for(const target of [card.locator(".task-state"),card.locator(".task-team")]){
+     await target.scrollIntoViewIfNeeded();
+     assert.ok(await target.evaluate(el=>{
+       const bounds=el.getBoundingClientRect(),r=document.createRange();r.selectNodeContents(el);
+       const lines=[...r.getClientRects()].filter(b=>b.width&&b.height);
+       return lines.length>0&&lines.every(b=>b.left>=Math.max(0,bounds.left)&&b.right<=Math.min(innerWidth,bounds.right)&&
+         b.top>=0&&b.bottom<=innerHeight&&
+         el.contains(document.elementFromPoint((b.left+b.right)/2,(b.top+b.bottom)/2)));
+     }),"The actual status and assignee text are both reachable in the reader");
+   }
+   assert.ok(await card.evaluate(el=>el===document.activeElement),"Passive label reading preserves the focused card");
+ }
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
 });

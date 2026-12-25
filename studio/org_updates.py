@@ -34,6 +34,8 @@ _WATCH = {
     "arrivals": ("id", "state member"),
     # Owner refresh only, with no member wake or renewal feedback loop.
     "presence_reports": ("applicant", "state"),
+    # Managed installation journal commits change the owner's Apps catalog.
+    "app_installations": ("id", ""),
     "members": ("id", "active parent_id sector role rank name"),
     "control": ("id", "enabled goal staffing"),
     "shared_work": ("id", "enabled"),

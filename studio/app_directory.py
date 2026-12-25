@@ -69,12 +69,19 @@ def _summary(item, active):
 
 def _audience(db, now, hub, item):
     # Use the same test as the actual catalog. Never query personal preferences.
-    actors = [key for key in item.access if not key.startswith("agent:")]
-    if len(actors) < len(item.access) and seats.installed(db, "org_arrivals"):
-        actors += [name for name, key in db.execute(
-            "SELECT member,public_key FROM org_arrivals WHERE state='placed' AND sponsor=''")
-            if "agent:" + key in item.access]
-    return sorted({who for actor in actors if (who := org_apps._identity(db, now, actor, hub.owner))
+    actors = {key for key in item.access if not key.startswith("agent:")}
+    keys = [key.removeprefix("agent:") for key in item.access if key.startswith("agent:")]
+    shared = None
+    if keys and seats.installed(db, "org_arrivals"):
+        # Only current members can receive a service grant. Seek configured
+        # signing keys in that roster, not all retained placements.
+        targets = {r[0] for r in db.execute(f"""SELECT a.member FROM {org_roster.active_source(db,'m')}
+            JOIN org_arrivals a ON a.member=m.id WHERE m.active=1 AND a.state='placed' AND a.sponsor=''
+            AND a.public_key IN (SELECT value FROM json_each(?))""", (encode(keys),))}
+        actors.update(targets)
+        if targets and db.in_transaction and seats.active(db):
+            shared = seats.Scope(db, now, "owner", owner=True)
+    return sorted({who for actor in actors if (who := org_apps._identity(db, now, actor, hub.owner, shared=shared))
                    and who[0] in item.access})
 
 

@@ -42,10 +42,13 @@ def identity(db, address_hex):
     return row[0] if row else None
 
 
-def people(db, group_id):
+def people(db, group_id, *, joined=False):
     if type(group_id) is not int or not 0 < group_id < 2**63 or not _installed(db):
         return []
-    return [dict(r) for r in db.execute("""SELECT p.id,p.name FROM org_people_channels c
+    # The signed audience needs the exact current stay. Ordinary bylines
+    # and participant lists continue exposing only id and name.
+    fields = ",c.joined_after AS after" if joined else ""
+    return [dict(r) for r in db.execute(f"""SELECT p.id,p.name{fields} FROM org_people_channels c
         JOIN org_people p ON p.id=c.person WHERE c.group_id=? ORDER BY p.name_key,p.id""",(group_id,))]
 
 

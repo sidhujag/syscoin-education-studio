@@ -8,15 +8,19 @@ from . import org_store as store, org_task_threads
 from .agent_store import digest, encode
 
 
-def _placement_scope(db, now, actor, *, communication=False):
+def _placed_at(db, actor):
     if org_peer_access.installed(db, "org_arrivals"):
         row = db.execute("""SELECT placed FROM org_arrivals WHERE member=? AND sponsor=''
             AND state='placed' ORDER BY id DESC LIMIT 1""", (actor,)).fetchone()
         if row:
-            # Scope checks the active seat, blind reading and effective sharing
-            # switch, including legacy workspaces where this still follows Start.
-            return row["placed"], org_peer_access.Scope(db, now, actor, read_only=communication)
+            return row["placed"]
     raise store.Conflict("A current independent placement is required.")
+
+
+def _placement_scope(db, now, actor, *, communication=False):
+    # Scope checks the active seat, blind reading and effective sharing
+    # switch, including legacy workspaces where this still follows Start.
+    return _placed_at(db, actor), org_peer_access.Scope(db, now, actor, read_only=communication)
 
 
 def _placement(db, now, actor, *, communication=False):
@@ -32,17 +36,28 @@ def _resolve(selector, labels):
 
 
 def _room(db, actor, group, *, wire=False):
-    rooms = {row["id"]: dict(row) for row in db.execute("""SELECT g.id,g.title FROM org_chat_groups g
-        JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=?"""+
-        org_chat_cleanup.exclude_closed(db,"g.id"), (actor,))}
-    org_group_sources.mask(db, rooms)
-    # Explicit participant history uses the current communication text
-    # boundary, just as unfiltered wire replay does. The exact per-event
-    # authoring, placement and branch checks still run in _items; scoped
-    # model-context history keeps its stricter reference-safe selector.
-    return _resolve(group, {str(k): r["title"] for k, r in rooms.items()
-                            if dialogue.reference_safe(r["title"])
-                            or wire and org_task_threads._communication_text(r["title"])})
+    def labels(room_id=None):
+        scope = "" if room_id is None else " AND g.id=?"
+        args = (actor,) if room_id is None else (actor,room_id)
+        rooms = {row["id"]: dict(row) for row in db.execute("""SELECT g.id,g.title FROM org_chat_groups g
+            JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=?"""+
+            org_chat_cleanup.exclude_closed(db,"g.id")+scope, args)}
+        org_group_sources.mask(db, rooms)
+        # Explicit participant history uses the current communication text
+        # boundary, just as unfiltered wire replay does. The exact per-event
+        # authoring, placement and branch checks still run in _items; scoped
+        # model-context history keeps its stricter reference-safe selector.
+        return {str(k): r["title"] for k, r in rooms.items()
+                if dialogue.reference_safe(r["title"])
+                or wire and org_task_threads._communication_text(r["title"])}
+
+    # _resolve gives an eligible exact ID precedence over all title matches.
+    # A numeric title or unavailable ID still uses the original ambiguity rule.
+    if len(group)<=19 and group.isascii() and group.isdecimal():
+        key = int(group)
+        if 0<key<2**63 and str(key)==group and group in labels(key):
+            return group
+    return _resolve(group, labels())
 
 
 def _matches(terms, *fields):
@@ -526,9 +541,18 @@ def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit
     return dict(items=items, before=items[-1]["id"] if more else 0)
 
 
-def _event_view(db,now,applicant,after,limit,*,ids=None):
+def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
     actor=applicant["member"]
-    placed, scope = _placement_scope(db,now,actor,communication=True)
+    # The paused signed inbox dispatcher already proved this exact read-only
+    # placement. Keep the original placement cutoff and all replay checks.
+    if scope is not None and (scope.db is not db or scope.now!=now or scope.actor!=actor or scope.owner
+            or scope.enabled or getattr(scope,"grant",None)
+            or scope._arrivals.get(actor)!=(applicant["identity"],applicant["reference"],"placed")):
+        scope=None
+    if scope is None:
+        placed, scope = _placement_scope(db,now,actor,communication=True)
+    else:
+        placed = _placed_at(db,actor)
     params = dict(placed=placed, now=now, search=False,
                   actor=actor, direct="dm:"+actor, thread="", direction="both",
                   author="", before=2**63-1, exclude=0, after=after, wire=True)
@@ -561,7 +585,7 @@ def _event_view(db,now,applicant,after,limit,*,ids=None):
     return visible
 
 
-def events(db, now, applicant, data):
+def events(db, now, applicant, data, *, scope=None):
     """Read current visible chat in event order, or exact shared source stamps."""
     from . import agent_arrival as wire, agent_messages, org_arrivals
     actor=applicant["member"]
@@ -569,16 +593,16 @@ def events(db, now, applicant, data):
     workspace=wire._public(signer)
     if set(data)=={"ids"}:
         ids=agent_messages.event_ids(data["ids"])
-        scope=(workspace,applicant["reference"],actor)
-        visible=_event_view(db,now,applicant,0,len(ids),ids=ids)
-        return dict(stamps={str(key):agent_messages.event_body_stamp(scope,item)
+        stamp_scope=(workspace,applicant["reference"],actor)
+        visible=_event_view(db,now,applicant,0,len(ids),ids=ids,scope=scope)
+        return dict(stamps={str(key):agent_messages.event_body_stamp(stamp_scope,item)
                             for key,item in visible.items()})
     if set(data) not in ({"after","limit"},{"cursor","limit"}):
         raise ValueError("Choose an event position and page size.")
     limit=store.integer(data["limit"],1,20,"event count")
     after=(agent_messages.event_cursor(data["cursor"],workspace,applicant["reference"],actor)["through"]
            if "cursor" in data else store.integer(data["after"],0,2**63-1,"event position"))
-    visible=_event_view(db,now,applicant,after,limit+1)
+    visible=_event_view(db,now,applicant,after,limit+1,scope=scope)
     items, more = _bounded_page((item for _, item in sorted(visible.items())), limit)
     through = items[-1]["id"] if items else after
     cursor = agent_messages.issue_event_cursor(signer, applicant["reference"], actor,

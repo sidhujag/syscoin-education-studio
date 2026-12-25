@@ -140,7 +140,7 @@ def _save(db, action, result, *, artifact=None, inputs=(), retain=False):
     return response
 
 
-def _register(db, action, proposal, origin):
+def _register(db, action, proposal, origin, *, checked_history=None):
     try:
         manifest = tools._manifest(proposal)
         method = validate({key: manifest[key] for key in _PUBLIC})
@@ -149,7 +149,7 @@ def _register(db, action, proposal, origin):
         # No candidate or sandbox usage exists in that case.
         return _save(db, action, dict(ok=False, passed=0, total=0, error=str(exc)))
     record = tools._author(db, action.actor, proposal, origin, objective=action.goal,
-                           request_id=action.ref, now=action.now)
+                           request_id=action.ref, now=action.now, checked_history=checked_history)
     regression = record.get("regression", {})
     # An unavailable sandbox still consumes an attempt. Count guest executions
     # only for batches where the runner actually instantiated a module.
@@ -169,6 +169,12 @@ def _register(db, action, proposal, origin):
 
 def create(db, actor, examples, *, name, purpose, objective, request_id, now):
     """Learn from local examples and test the candidate in the personal registry."""
+    return _create(db, actor, examples, name=name, purpose=purpose, objective=objective,
+                   request_id=request_id, now=now)
+
+
+def _create(db, actor, examples, *, name, purpose, objective, request_id, now, checked_history=None):
+    """Internal same-writer study preflight may reuse its exact verified suite."""
     agent_practice.assignment(examples, None)
     tools._plain(name, 72)
     tools._plain(purpose, 240)
@@ -179,7 +185,7 @@ def create(db, actor, examples, *, name, purpose, objective, request_id, now):
         proposal = agent_synthesis.proposal(name, examples, purpose=purpose)
     except ValueError as exc:
         return _save(db, action, dict(ok=False, passed=0, total=0, error=str(exc)))
-    return _register(db, action, proposal, "examples-v1")
+    return _register(db, action, proposal, "examples-v1", checked_history=checked_history)
 
 
 def _head(db, actor, artifact, objective):

@@ -622,6 +622,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .storyboard ol{margin:0;padding-left:1.4rem}
 .storyboard li::marker{color:var(--mint);font-size:13px}
 .storyboard :is(small,p){margin:0}
+.storyboard li>p{unicode-bidi:plaintext}
 .storyboard img{display:block;width:100%;max-width:48rem;aspect-ratio:16/9;border-radius:9px}
 .storyboard .buttons select{width:auto;max-width:100%;font-size:14px;padding:7px 10px;min-height:36px}
 .storyboard .caption-language{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;max-width:100%;overflow-wrap:anywhere}
@@ -791,7 +792,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-work button{padding:6px 10px;font-size:13px}
 .shelf-list[data-category=media]{display:grid;gap:6px;grid-template-columns:repeat(auto-fill,minmax(min(100%,88px),1fr));margin-top:10px}
 .shelf-list[data-category=media] .shelf-entry{padding:0;border:0}
-.shelf-list[data-category=media] .shelf-jump{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;text-align:center}
+.shelf-list[data-category=media] .shelf-jump{white-space:normal;overflow-wrap:anywhere;text-overflow:clip;overflow:hidden;text-align:center}
 .shelf-list[data-category=media] .shelf-save{flex:none;width:30px;font-size:18px;color:var(--mint)}
 @media(any-pointer:coarse){
   .shelf-list[data-category=media]{grid-template-columns:repeat(auto-fill,minmax(min(100%,96px),1fr))}

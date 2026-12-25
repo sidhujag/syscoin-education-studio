@@ -15192,3 +15192,26 @@ for(const width of [320,1180])test("Historical recording receipt · invalid timi
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])test("Inbox · capped window explains unread count at "+width,async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,width);
+  const latest=Array.from({length:64},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Group "+(i+1),sender:"eng",count:1,kind:"mention"}));
+  let unread=67;
+  handlers.inbox=()=>({unread,latest});
+  await open("/#activity");await p.click("#open-inbox");
+  assert.equal(await p.locator("#inbox-items button").count(),64);
+  const dialog=p.locator("#chat-inbox"),hint=dialog.getByText("3 unread messages in other conversations are not shown in this list.",{exact:true});
+  assert.equal(await p.getAttribute("#open-inbox","aria-label"),"Inbox, 67 unread");
+  await hint.waitFor({timeout:2000});
+  const first=p.locator("#inbox-items button").first();await first.focus();const original=await first.elementHandle();
+  unread=65;await p.clock.fastForward(5500);
+  await dialog.getByText("1 unread message in another conversation is not shown in this list.",{exact:true}).waitFor();
+  assert.ok(await original.evaluate(el=>el.isConnected&&document.activeElement===el));
+  unread=64;await p.clock.fastForward(5500);await p.waitForSelector("#inbox-window",{state:"hidden"});
+  assert.ok(await original.evaluate(el=>el.isConnected&&document.activeElement===el));
+  // A genuinely empty, fully read projection still says caught up.
+  unread=0;latest.length=0;await p.clock.fastForward(5500);
+  await dialog.getByText("You’re caught up.",{exact:true}).waitFor();
+  assert.equal(await p.locator("#inbox-items button").count(),0);
+  assert.ok(await p.isVisible("#inbox-close:focus"));
+  assert.ok(await dialog.evaluate(e=>e.scrollWidth<=e.clientWidth));assert.deepEqual(posts,[]);
+});

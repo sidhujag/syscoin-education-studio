@@ -742,3 +742,192 @@ class AssignedStudio(TestCase):
         with worker.store() as db:
             config=json.loads(db.execute("SELECT config FROM agent_goal_loops WHERE goal=?",(goal,)).fetchone()[0])
             self.assertEqual(config["studio_actions"],["apps","channels"])
+
+class ObservationStudio(TestCase):
+    """The ordinary signed native read sequence within the original local source."""
+    postgres=False
+
+    def setUp(self):
+        from studio import agent_messages, agent_observation_turn as attention
+        from tests import test_peer_placement, test_reference_events
+        self.enterContext(patch.object(test_peer_placement.Placement.exchange,"studio_origin",ORIGIN,create=True))
+        f=self.f=test_reference_events.LocalObservations()
+        self.addCleanup(f.doCleanups)
+        if self.postgres:
+            import os
+            from studio import agent_arrival, agent_cloud, org_arrivals
+            from tests.pg_fixture import pg_pool
+            fleet=agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32))
+            def submit(team,name):
+                with team.db() as db:
+                    token=org_arrivals.invite(db,team.now,batch=team.batch)
+                agent=Agent.create(fleet.slot("worker"),name)
+                result=agent_arrival.join(agent,token,dict(test_peer_placement.PROFILE,name=name),team.exchange)
+                self.assertEqual(result["state"],"submitted")
+                return agent
+            with patch.object(test_peer_placement.Placement,"submit",submit):
+                f.setUp()
+        else:
+            f.setUp()
+        self.agent=f.agent
+        self.calls=[]
+        def read(ctx,args):
+            self.calls.append(args)
+            return app_native.Reply("Private count",dict(count=42))
+        app=app_native.App("studio.measurement","Measurement","Read a current count.",
+            lambda ctx:[app_native.Tool("measure","Measure","Read the count.",read,
+            recheck=lambda _ctx,stamp:stamp==digest({"count":42}))] if ctx.agent else [])
+        f.team.service.apps=f.team.service.swarm.org_apps=org_apps.Hub(native=(app,))
+        self.wire=self.enterContext(patch.object(agent_studio_turn,"transport",return_value=f.team.exchange))
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=ROUTE,private=True,calls=15,payer="own")
+        self.agent.prefer(ROUTE)
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=9,budget_micros=0,
+            studio_actions=["apps"],observation_sources=["studio_chat"],observation_wake=True))
+        self.room=f.room()
+        self.event=f.post(self.room,"Please investigate the count. Private source phrase.")
+        self.assertEqual(agent_messages.catch_up(self.agent,f.team.exchange),"caught_up")
+        self.assertEqual(attention.wake(self.agent),"ready")
+        self.model=self.enterContext(patch.object(agent_models,"complete"))
+        self.seen=[]
+
+    def choose(self,name):
+        def decision(route,prompt,**kw):
+            packet=json.loads(prompt)
+            ids=packet["local_observations"]
+            self.assertTrue(any("Private source phrase" in item.get("text","") for item in ids))
+            self.seen.append(packet)
+            if name=="answer":
+                self.assertEqual(packet["studio_observations"][-1]["result"]["data"],{"count":42})
+                return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                    consider=[dict(id=item["id"],retain=True) for item in ids])),(30,8)
+            key,=[k for k,v in packet["methods"].items() if v["name"]==name]
+            return json.dumps(dict(action=key,text="",next="keep",consider=[])),(30,8)
+        self.model.side_effect=decision
+        return Agent(self.agent.path).run(steps=1)
+
+    def test_local_observation_uses_same_native_read_and_retains_exact_source(self):
+        from studio import agent_observation_turn as attention
+        for name in ("catalog","inspect_app","inspect_operation","measure"):
+            self.assertEqual(self.choose(name)["state"],"ready")
+            self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
+        result=self.choose("answer")
+        self.assertEqual(result["state"],"completed")
+        self.assertEqual(self.calls,[{}])
+        self.assertEqual(self.model.call_count,5)
+        self.assertEqual(attention.wake(self.agent),"idle")
+        self.assertNotIn("Private source phrase",str(self.f.team.sent))
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_studio_turn WHERE goal=? AND state='completed'",
+                (result["goal"],)).fetchone()[0],4)
+            self.assertFalse(db.execute("SELECT pending FROM arrival_observations WHERE event=?",(self.event,)).fetchone()[0])
+            checkpoints=str([tuple(r) for r in db.execute("SELECT value,receipt FROM checkpoints WHERE goal=?",(result["goal"],))])
+            self.assertNotIn("Private source phrase",checkpoints)
+            self.assertNotIn("Private count",checkpoints)
+
+    def test_discard_before_selected_read_does_not_dispatch(self):
+        self.assertEqual(self.choose("catalog")["state"],"ready")
+        self.assertEqual(self.model.call_count,1)
+        ids=[item["id"] for item in self.seen[0]["local_observations"]]
+        self.agent.consume_observations(ids,retain=False)
+        before=len(self.f.team.sent)
+        self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"held")
+        self.assertEqual(len(self.f.team.sent),before)
+        self.assertEqual(self.calls,[])
+        self.assertEqual(self.model.call_count,1)
+
+
+    def test_lost_native_result_keeps_original_receipt_without_repeating_call(self):
+        for name in ("catalog","inspect_app","inspect_operation"):
+            self.assertEqual(self.choose(name)["state"],"ready")
+            self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
+        self.assertEqual(self.choose("measure")["state"],"ready")
+        def lost(request):
+            reply=self.f.team.exchange(request)
+            if request["action"]=="apps" and request["data"]["action"]=="call":
+                raise TimeoutError("Lost the already committed private result.")
+            return reply
+        lost.studio_origin=ORIGIN
+        self.wire.return_value=lost
+        now=agent_local.now()
+        with patch.object(agent_local,"now",return_value=now):
+            result=Agent(self.agent.path).run(steps=1)
+        self.assertEqual(result["retry_at"],now+30)
+        self.wire.return_value=self.f.team.exchange
+        with patch.object(agent_local,"now",return_value=now+31):
+            self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
+        self.assertEqual(self.calls,[{}])
+        self.assertEqual(self.model.call_count,4)
+        def finish(route,prompt,**kw):
+            packet=json.loads(prompt)
+            record=packet["studio_observations"][-1]["result"]
+            self.assertEqual(record["state"],"confirmed_status_only")
+            self.assertNotIn("data",record)
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[])),(30,8)
+        self.model.side_effect=finish
+        self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"completed")
+        self.assertEqual(self.calls,[{}])
+        from studio import agent_observation_turn as attention
+        self.assertEqual(attention.wake(self.agent),"idle")
+
+
+    def test_new_observation_does_not_repack_the_in_progress_context(self):
+        from studio import agent_messages, agent_observation_turn as attention
+        self.assertEqual(self.choose("catalog")["state"],"ready")
+        self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
+        self.f.post(self.room,"Genuinely new source during the original consideration.")
+        self.assertEqual(agent_messages.catch_up(self.agent,self.f.team.exchange),"caught_up")
+        self.assertEqual(attention.wake(self.agent),"idle")
+        first=[item["id"] for item in self.seen[0]["local_observations"]]
+        def finish(route,prompt,**kw):
+            packet=json.loads(prompt)
+            self.assertEqual([i["id"] for i in packet["local_observations"]],first)
+            self.assertNotIn("Genuinely new source",prompt)
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=ident,retain=True) for ident in first])),(30,8)
+        self.model.side_effect=finish
+        self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"completed")
+        self.assertEqual(attention.wake(self.agent),"ready")
+        def new_source(route,prompt,**kw):
+            packet=json.loads(prompt)
+            self.assertEqual([i["text"] for i in packet["local_observations"]],
+                             ["Genuinely new source during the original consideration."])
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[])),(30,8)
+        self.model.side_effect=new_source
+        self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"completed")
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(attention.wake(self.agent),"idle")
+
+    def test_later_unknown_keeps_first_exposure_fenced_but_new_source_advances(self):
+        from studio import agent_messages, agent_observation_turn as attention
+        self.assertEqual(self.choose("catalog")["state"],"ready")
+        self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
+        self.model.side_effect=TimeoutError("Original later model receipt is unknown.")
+        original=Agent(self.agent.path).run(steps=1)
+        self.assertEqual(original["state"],"unknown")
+        new=self.f.post(self.room,"Genuinely new group observation.")
+        self.assertEqual(agent_messages.catch_up(self.agent,self.f.team.exchange),"caught_up")
+        self.assertEqual(attention.wake(self.agent),"ready")
+        def answer(route,prompt,**kw):
+            packet=json.loads(prompt)
+            self.assertNotIn("Private source phrase",prompt)
+            self.assertEqual([item["text"] for item in packet["local_observations"]],
+                             ["Genuinely new group observation."])
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[])),(30,8)
+        self.model.side_effect=answer
+        result=Agent(self.agent.path).run(steps=1)
+        self.assertEqual(result["state"],"completed")
+        self.assertNotEqual(result["goal"],original["goal"])
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(attention.wake(self.agent),"idle")
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(original["goal"],)).fetchone()[0],"unknown")
+            self.assertTrue(db.execute("SELECT pending FROM arrival_observations WHERE event=?",(self.event,)).fetchone()[0])
+            self.assertTrue(db.execute("SELECT pending FROM arrival_observations WHERE event=?",(new,)).fetchone()[0])
+
+
+class PostgresObservationStudio(ObservationStudio):
+    postgres=True

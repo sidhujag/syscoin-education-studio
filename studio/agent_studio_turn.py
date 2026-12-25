@@ -14,6 +14,7 @@ from . import agent_store
 from .agent_store import digest, encode
 
 ACTIONS = ("apps", "channels", "changes")
+NATIVE_READS = ("catalog", "tools", "describe", "call")
 PREFERENCE_MODES = ("normal", "muted", "blocked")
 _MAX_RESULT = 24000
 
@@ -102,6 +103,8 @@ def menu(db,row,config,records):
     if not _scope_matches(db,config):
         return {}
     caps=capabilities(config)
+    if config.get("local_attention"):
+        caps=[cap for cap in caps if cap=="apps" and config.get("attention_pin")]
     methods={}
     # A recipient's own acknowledged preference changes the contact
     # directory snapshot, including its opaque page cursors.
@@ -499,7 +502,7 @@ def execute(agent,goal,step,plan,config,route,*,current):
                 raise ValueError("The original operation may already have dispatched.")
     wire=transport(agent)
     kind=plan["studio"]
-    apps=agent_apps.Client(agent,wire,before_dispatch=current) if kind in ("catalog","tools","describe","call") else None
+    apps=agent_apps.Client(agent,wire,before_dispatch=current) if kind in NATIVE_READS else None
     chat=agent_chat.Client(agent,wire,before_dispatch=current) if not apps else None
     # These are current metadata reads; repeating an interrupted read has no
     # provider execution. An interrupted action only reads the original

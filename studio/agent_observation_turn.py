@@ -423,6 +423,15 @@ def considered(db,config,page):
 def offer(db,agent,config,*,byte_limit=_MAX_BYTES):
     """Resolve only the exact page chosen for this private attention goal."""
     wanted=config.get("attention_page")
+    if bound:=config.get("attention_pin"):
+        # A continuation reopens its own already considered source, not a
+        # fresh scheduler page or another agent's observation.
+        if wanted!=agent_store.digest(bound) or not current(db,agent,bound,pending=True):
+            return None
+        try:
+            return restore(db,agent,bound)
+        except (ValueError,KeyError,TypeError):
+            return None
     return next((page for page in _affordable_pages(db,agent,config,byte_limit=byte_limit)
                  if wanted==agent_store.digest(pin(page))),None)
 
@@ -651,11 +660,26 @@ def plan(db,agent,route,generation):
     # An unresolved allocation for this exact current standing placement
     # must settle first. Old retired seats do not block.
     scope_key=agent_store.encode(list(placement))
-    prior="""SELECT g.id,g.step,g.state,g.lease,g.deadline,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
+    prior="""SELECT g.id,g.step,g.state,g.lease,g.deadline,l.offer,l.config FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
        WHERE json_extract(l.config,'$.local_attention')=1 AND json_extract(l.config,'$.standing')=?
        AND json_extract(l.config,'$.attention_scope')=? AND """
     keys=(saved["generation"],scope_key)
     for goal in db.execute(prior+"g.state NOT IN ('completed','help','failed')",keys):
+        # A continuation that already committed its first exact exposure
+        # may later be held or unknown. Its original source stays fenced;
+        # unrelated new pages need not wait for explicit reconciliation.
+        if goal["state"] in ("held","unknown") and goal["step"]>0:
+            from . import agent_local
+            config=json.loads(goal["config"])
+            bound=config.get("attention_pin")
+            if (bound and config["attention_page"]==agent_store.digest(bound)
+                    and (not goal["lease"] or goal["deadline"]<=agent_local.now())):
+                stamps=[agent_store.digest(item) for item in bound["items"]]
+                count=db.execute("""SELECT count(*) FROM agent_attention_considered
+                    WHERE generation=? AND scope=? AND stamp IN (SELECT value FROM json_each(?))""",
+                    (saved["generation"],scope_key,agent_store.encode(stamps))).fetchone()[0]
+                if count==len(stamps):
+                    continue
         # A known failed original attention receipt no longer represents
         # an unresolved allocation. Leave its goal for explicit recovery;
         # only the later independent page may be chosen by this standing
@@ -703,15 +727,20 @@ def queue(db,agent,run,key):
     if old.get("source",fresh["source"])!=fresh["source"]:
         return None
     base=json.loads(loop._standing(db)["config"])
-    # One model decision, and at most one signed own-delivery change
-    # within the same current local allowance. No other tool/public scope.
+    # A plain consideration is one decision. An explicitly granted native
+    # app continuation uses the same standing steps and budget, only if
+    # selected by the model. The isolated replyable email page stays plain.
     spec=dict(route=run["route"],effort=run["effort"],steps=1,budget_micros=base["budget_micros"],
               observation_sources=base["observation_sources"])
     from . import agent_studio_turn
-    if ("changes" in agent_studio_turn.capabilities(base) and base["steps"]>=2
+    caps=agent_studio_turn.capabilities(base)
+    if ("changes" in caps and base["steps"]>=2
             and base.get("studio_scope")==agent_studio_turn.scope(db)
             and "studio_chat" in sources(base)):
         spec.update(steps=2,studio_actions=["channels","changes"])
+    if ("apps" in caps and base["steps"]>=3 and fresh["source"]=="mixed"
+            and base.get("studio_scope")==agent_studio_turn.scope(db)):
+        spec.update(steps=base["steps"],studio_actions=[*spec.get("studio_actions",[]),"apps"])
     try:
         config=loop.resolve(db,agent.actor,client_expenses.objective_id(OBJECTIVE),spec)
     except ValueError:
@@ -720,6 +749,11 @@ def queue(db,agent,run,key):
         return None
     config.update(local_attention=True,attention_scope=old["scope"],attention_page=old["page"],
                   attention_source=fresh["source"])
+    if "apps" in spec.get("studio_actions",[]):
+        page=offer(db,agent,config)
+        if not page:
+            return None
+        config["attention_pin"]=pin(page)
     return loop.create_local_goal(db,agent,config,OBJECTIVE,"attention:"+agent_store.digest(key))
 
 

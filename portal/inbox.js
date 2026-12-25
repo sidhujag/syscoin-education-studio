@@ -105,7 +105,14 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       $(id).hidden=!total;text(id,total>99?"99+":total||"");
     }
     $("open-inbox").setAttribute("aria-label",total?"Inbox, "+total+" unread":"Inbox");
-    const key=JSON.stringify(current.map(r=>[r.id,r.count,name(r.sender),r.title]));
+    // The server returns only the newest conversation heads, not every
+    // unread message. Explain the remainder without replacing focused rows.
+    const windowStatus=$("inbox-window"),remainder=offpage===1?
+      "1 unread message in another conversation is not shown in this list.":
+      offpage>1?offpage+" unread messages in other conversations are not shown in this list.":"";
+    if(windowStatus.textContent!==remainder)windowStatus.textContent=remainder;
+    windowStatus.hidden=!remainder;
+    const key=JSON.stringify([current.map(r=>[r.id,r.count,name(r.sender),r.title]),!current.length&&!!offpage]);
     if(key===rendered)return;
     rendered=key;
     const focused=list.contains(document.activeElement)?document.activeElement.dataset.thread:null;
@@ -120,7 +127,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       button.onclick=()=>jump(row);
       return button;
     });
-    list.replaceChildren(...(rows.length?rows:[node("p","empty","You’re caught up.")]));
+    list.replaceChildren(...(rows.length?rows:[node("p","empty",offpage?"No unread conversations in this list.":"You’re caught up.")]));
     if(focused)(rows.find(b=>b.dataset.thread===focused)||$("inbox-close")).focus();
   }
   function seen(){
@@ -363,7 +370,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   $("organize").ontoggle=()=>review();
   return {update,seen,visibility,release,clear(){
     release();
-    serial++;clearTimeout(hiddenTimer);current=[];ready=false;reads.clear();sent.clear();closeAlerts();
+    serial++;clearTimeout(hiddenTimer);current=[];ready=false;offpage=0;rendered="";reads.clear();sent.clear();closeAlerts();
+    $("inbox-window").hidden=true;text("inbox-window","");
     dialog.close();list.replaceChildren();$("open-inbox").hidden=true;
   }};
 }

@@ -242,7 +242,20 @@ class Export(TestCase):
         for script in (self.worker / "ops/agent").glob("*.sh"):
             self.command("sh", "-n", script)
 
-    def test_host_installer_and_example_with_stubbed_docker(self):
+    def test_worker_host_operator_commands_ignore_bad_poll_interval(self):
+        # A scheduler typo must not prevent an operator from inspecting or
+        # pausing a slot while repairing the host's polling configuration.
+        self.env["AGENT_POLL_SECONDS"] = "bad"
+        host = (sys.executable, "-B", "ops/agent/worker_host.py")
+        agent = (*host, "agent", "--db", str(self.home / "repair.db"))
+        who = json.loads(self.command(*agent, "init", "Operator recovery"))
+        self.assertEqual(who["name"], "Operator recovery")
+        self.assertTrue(json.loads(self.command(*agent, "pause"))["paused"])
+        self.assertEqual(json.loads(self.command(*agent, "inspect"))["person"]["name"], "Operator recovery")
+        self.command(*host, "health", result=2)
+        self.command(*host, "serve", "one", result=2)
+
+    def stub_docker(self):
         # No Docker, real key or system command lookup outside this stub directory.
         bin_dir = self.home / "bin"
         bin_dir.mkdir()
@@ -255,6 +268,14 @@ class Export(TestCase):
             set -eu
             echo "$*" >> "$HOME/log"
             case "$*" in
+                "compose run -T"*|"compose up -d"*)
+                    # Compose uses shell values before the project's .env,
+                    # even if an inherited value is empty.
+                    test -z "${AGENT_IMAGE+x}${COMPOSE_FILE+x}${COMPOSE_PROJECT_NAME+x}"
+                    test -z "${COMPOSE_ENV_FILES+x}${COMPOSE_DISABLE_ENV_FILE+x}"
+                    test -z "${AGENT_COMMAND+x}${AGENT_DATA_VOLUME+x}${AGENT_OPERATOR_DIR+x}"
+                    test -z "${AGENT_POLL_SECONDS+x}${AGENT_REALTIME+x}"
+                    test -s .env ;;
                 *grant-model*)
                     test -z "${project_key+x}"
                     read -r credential
@@ -264,6 +285,9 @@ class Export(TestCase):
         for name in ("docker", "openssl"):
             (bin_dir / name).chmod(0o700)
         self.env["PATH"] = str(bin_dir)
+
+    def test_host_installer_and_example_with_stubbed_docker(self):
+        self.stub_docker()
         self.command("/bin/sh", "ops/agent/create-host.sh", "build-1", "Tala Fen")
         host = self.home / ".local/share/studio-operator"
         self.assertIn("AGENT_COMMAND=serve --decide build-1", (host / ".env").read_text())
@@ -275,3 +299,20 @@ class Export(TestCase):
         self.assertIn("grant-model openai:sample --stdin --label personal --private --calls 20", log)
         self.assertIn("prefer openai:sample", log)
         self.assertNotIn("fake-project-data", log)
+
+
+    def test_host_installer_isolates_compose_environment(self):
+        self.stub_docker()
+        self.env.update(COMPOSE_FILE="other.yaml", COMPOSE_PROJECT_NAME="other",
+                        COMPOSE_ENV_FILES="other.env", COMPOSE_DISABLE_ENV_FILE="1",
+                        AGENT_COMMAND="other", AGENT_DATA_VOLUME="other",
+                        AGENT_OPERATOR_DIR="other", AGENT_POLL_SECONDS="5", AGENT_REALTIME="0")
+        for image, expected in (("", "studio-agent:local-synthetic"), ("worker:qualified", "worker:qualified")):
+            with self.subTest(image=image):
+                host = self.home / ("preloaded" if image else "built")
+                self.env.update(AGENT_HOME=str(host), AGENT_IMAGE=image)
+                self.command("/bin/sh", "ops/agent/create-host.sh", "build-1", "Tala Fen")
+                settings = dict(line.split("=", 1) for line in (host / ".env").read_text().splitlines())
+                self.assertEqual(settings, dict(COMPOSE_PROJECT_NAME="studio-agent-synthetic", AGENT_IMAGE=expected,
+                    AGENT_DATA_VOLUME="studio_agent_synthetic", AGENT_OPERATOR_DIR="./operator",
+                    AGENT_COMMAND="serve --decide build-1", AGENT_POLL_SECONDS="60"))

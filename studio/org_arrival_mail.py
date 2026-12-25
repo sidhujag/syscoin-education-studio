@@ -5,7 +5,7 @@ decision, a task result or a request for the workspace to pay for inference.
 """
 
 from . import org_roster
-from . import org_brain, org_chat, org_chat_sources, org_delivery, org_replies, org_review_links
+from . import org_chat, org_chat_sources, org_delivery, org_replies, org_review_links
 from . import org_store as store
 from .agent_store import digest, identifier
 from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor, mail_text as _text
@@ -52,44 +52,84 @@ def _leave(db, now, applicant):
     return {"state": "left"}
 
 
-def _contacts(db, who):
-    contacts = org_brain._contacts(db, who)
-    # Current placement already permits ordinary team work messages. Peers
-    # reporting to the same manager in the same team can coordinate directly,
-    # without making that manager a relay. A new group still needs the exact
-    # recipient's acceptance; no private history or resource grant is shared.
+def _contact_roster(db):
+    """Current signed directory facts, bounded by active members."""
     from . import org_founder
-    if who["parent_id"] and org_founder.independent(db):
-        for row in db.execute("""SELECT m.id,m.name,m.role FROM org_members m
-            WHERE m.active AND m.id!=? AND m.parent_id=? AND m.sector=?
-              AND EXISTS(SELECT 1 FROM org_arrivals a JOIN org_assembly b
-                  ON b.batch=a.batch AND b.state='active'
-                  WHERE a.member=m.id AND a.state='placed' AND a.sponsor='')""",
-            (who["id"],who["parent_id"],who["sector"])):
-            contacts.setdefault(row["id"],dict(row))
-    head = org_roster.coordinator(db)
-    if who["id"] != head:
-        contacts.setdefault(head, store.member(db, head))
-    readers = {r[0] for r in db.execute("SELECT member_id FROM org_reading")}
-    contacts = {key: row for key, row in contacts.items() if key not in readers}
-    # Hierarchy is current roster context, not another invitation or task
-    # grant. Only return a manager's ID if that member is already visible.
-    result = {}
-    roster = {row["id"]: row for row in db.execute("""SELECT id,name,role,rank,sector,parent_id FROM org_members
-        WHERE active AND id IN (SELECT value FROM json_each(?))""", (store.compact(list(contacts)),))}
-    for key in contacts:
-        row = roster.get(key)
-        if not row:
-            continue
-        parent = row["parent_id"]
-        relation = ("manager" if key==who["parent_id"] else "direct report" if parent==who["id"]
-                    else "coordinator" if key==head else contacts[key].get("relation", "team peer"))
-        item = dict((k,row[k]) for k in ("id","name","role","rank","sector"))
-        item["relation"] = relation
-        if parent and (parent==who["id"] or parent in contacts):
-            item["manager"] = parent
-        result[key] = item
+    head=org_roster.coordinator(db)
+    # All currently placed colleagues are discoverable. Restrict the
+    # historical arrival/reader probes to active roster IDs, not the archive.
+    roster={r["id"]:dict(r) for r in db.execute("""SELECT m.id,m.name,m.role,m.rank,m.sector,m.parent_id,
+        EXISTS(SELECT 1 FROM org_minds b WHERE b.id=m.id) AS mind
+        FROM org_members m INDEXED BY org_active_role WHERE m.active=1 ORDER BY m.rowid""")}
+    args=(store.compact(list(roster)),)
+    readers={r[0] for r in db.execute("SELECT member_id FROM org_reading WHERE member_id IN (SELECT value FROM json_each(?))",args)}
+    siblings=None
+    if org_founder.independent(db):
+        placements=dict(db.execute("""SELECT a.member,a.placed FROM org_arrivals a
+            JOIN org_assembly b ON b.batch=a.batch AND b.state='active'
+            WHERE a.state='placed' AND a.sponsor='' AND a.identity!=''
+            AND a.member IN (SELECT value FROM json_each(?))
+            AND a.id=(SELECT max(latest.id) FROM org_arrivals latest WHERE latest.member=a.member)""",args))
+        siblings=set(placements)
+        for key,at in placements.items():
+            roster[key]["joined_at"]=at
+    return roster,readers,siblings,head
+
+
+def _contact_view(snapshot, actor):
+    """Project the generic reporting, peer and lead relationship rules once."""
+    roster,readers,siblings,head=snapshot
+    who=roster.get(actor)
+    if not who:
+        return {}
+    contacts={}
+    parent=who["parent_id"]
+    if parent in roster:
+        contacts[parent]="manager"
+    if who["rank"]!="staff":
+        for key,row in roster.items():
+            if row["parent_id"]==head and row["sector"]!="studio" and key not in (actor,parent):
+                contacts[key]="sector lead"
+        for key,row in roster.items():
+            if row["parent_id"]==actor and row["mind"]:
+                contacts[key]="direct report"
+    if parent:
+        for key,row in roster.items():
+            if key!=actor and siblings is not None and key in siblings and row["parent_id"]==parent and row["sector"]==who["sector"]:
+                contacts.setdefault(key,"team peer")
+    if actor!=head:
+        contacts.setdefault(head,"coordinator")
+    if siblings is not None:
+        for key in roster:
+            if key != actor and key in siblings:
+                contacts.setdefault(key,"colleague")
+    contacts={key:relation for key,relation in contacts.items() if key in roster and key not in readers
+              and (siblings is None or key in siblings)}
+    result={}
+    for key,relation in contacts.items():
+        row=roster[key]
+        parent=row["parent_id"]
+        item={k:row[k] for k in ("id","name","role","rank","sector","joined_at") if k in row}
+        item["relation"]=("manager" if key==who["parent_id"] else "direct report" if parent==actor
+                          else "coordinator" if key==head else relation)
+        if parent and (parent==actor or parent in contacts):
+            item["manager"]=parent
+        result[key]=item
     return result
+
+
+def _contacts(db, who):
+    return _contact_view(_contact_roster(db),who["id"])
+
+
+def _eligible_contacts(contacts, grants, actor):
+    """Describe only exact current eligible contacts with their seat pins."""
+    items=[dict(c,seat=grants[key]) for key,c in sorted(contacts.items()) if key in grants]
+    visible={item["id"] for item in items}|{actor}
+    for item in items:
+        if item.get("manager") not in visible:
+            item.pop("manager",None)
+    return items
 
 
 def _current(db, now, event, *related):
@@ -271,13 +311,15 @@ def _quote(db, now, applicant, group, event, participants):
 
 
 def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None, candidates=None,
-              replay_after=None, replay_limit=0):
+              replay_after=None, replay_limit=0, scope=None):
     actor = who["id"]
+    if scope is not None and (replay_after is None or scope.owner or scope.db is not db or scope.actor!=actor or scope.now!=now):
+        raise ValueError("Check the current replay scope.")
     # Explicit sharing follows the current seat, including changes to managers.
     # Preserve existing Start-bound receipts for teams using implicit sharing.
     from . import org_peer_access
     if ctl["explicit"]:
-        scope=org_peer_access.Scope(db,now,actor,read_only=replay_after is not None or not ctl["enabled"])
+        scope=scope or org_peer_access.Scope(db,now,actor,read_only=replay_after is not None or not ctl["enabled"])
         epoch=scope.seat(actor).grant
     else:
         epoch=ctl["epoch"]
@@ -306,8 +348,13 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         limit = 2
         extra += " AND e.id IN (SELECT value FROM json_each(?))"
         args += (store.compact(sorted(candidates)),)
+    quiet="0"
+    if _installed(db,"org_contact_preferences"):
+        quiet="""EXISTS(SELECT 1 FROM org_contact_preferences p WHERE p.recipient=?
+            AND p.sender=(SELECT a.identity FROM org_arrivals a WHERE a.member=e.member_id ORDER BY a.id DESC LIMIT 1))"""
+        args=(applicant["identity"],*args)
     rows = db.execute(f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
-               e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted
+               e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted, {quiet} AS quiet
           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
           WHERE e.peer_id=? AND e.unread=1 AND e.created_at<=? AND (? IS NULL OR e.id=?)
           AND e.work_id IS NULL AND NOT l.inferred
@@ -319,7 +366,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
           AND NOT EXISTS(SELECT 1 FROM org_chat_answers a WHERE a.message=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_events a WHERE a.reply_to=e.id
               AND a.kind='handoff' AND a.member_id=e.peer_id AND a.peer_id=e.member_id)
-          {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',requested DESC,e.id"}""", args)
+          {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',quiet,requested DESC,e.id"}""", args)
     direct = []
     private = False
     for row in rows:
@@ -343,9 +390,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         private |= owner
         # A signed FYI explicitly declines a reply. A hosted handoff without
         # a request route (e.g. onboarding) can still be answered by hand.
-        needs_reply, signed = item.pop("requested"), item.pop("posted")
+        needs_reply, signed,quiet = item.pop("requested"), item.pop("posted"),item.pop("quiet")
         item["can_reply"] = owner or bool(not row["reply_to"] and (needs_reply or not signed))
-        if not owner and not needs_reply and item["can_reply"]:
+        if not owner and item["can_reply"] and (not needs_reply or quiet):
             item["manual_only"] = True
         direct.append(item)
         if len(direct) == limit:
@@ -474,6 +521,64 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     yield from groups
 
 
+def _pair_placements(db, now, actor, recipient):
+    from . import org_coord_events, org_peer_access
+    if actor==recipient:
+        raise store.Conflict("Choose a current contact.")
+    scope=org_peer_access.Scope(db,now,actor,read_only=True)
+    placed=org_coord_events.placements(db,[actor,recipient],scope,capture=True)
+    if len(placed)!=2 or any(not row["identity"] or scope._arrivals.get(key)!=(row["identity"],row["reference"],"placed")
+                             for key,row in placed.items()):
+        raise store.Conflict("Choose a current contact.")
+    return placed[actor],placed[recipient]
+
+
+def _mode(db, recipient, sender):
+    if _installed(db,"org_contact_preferences"):
+        row=db.execute("SELECT mode FROM org_contact_preferences WHERE recipient=? AND sender=?",
+                       (recipient,sender)).fetchone()
+        if row:
+            return row[0]
+    return "normal"
+
+
+def contact_mode(db, recipient, sender):
+    """Private current recipient preference; never include it in sender receipts."""
+    if not _installed(db,"org_contact_preferences"):
+        return "normal"
+    identities=[]
+    for actor in (recipient,sender):
+        row=db.execute("SELECT identity,state,sponsor FROM org_arrivals WHERE member=? ORDER BY id DESC LIMIT 1",(actor,)).fetchone()
+        if not row or row["state"]!="placed" or row["sponsor"] or not row["identity"]:
+            return "normal"
+        identities.append(row["identity"])
+    return _mode(db,*identities)
+
+
+def preferences(db, identity, placed):
+    if not _installed(db,"org_contact_preferences"):
+        return {}
+    peers={row["identity"]:key for key,row in placed.items()}
+    return {peers[sender]:mode for sender,mode in db.execute("""SELECT sender,mode FROM org_contact_preferences
+        WHERE recipient=? AND sender IN (SELECT value FROM json_each(?))""",
+        (identity,store.compact(list(peers))))}
+
+
+def preference(db, applicant, target, mode):
+    if mode not in ("normal","muted","blocked"):
+        raise ValueError("Choose normal, muted or blocked direct messages.")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_contact_preferences(
+        recipient TEXT NOT NULL, sender TEXT NOT NULL, mode TEXT NOT NULL,
+        PRIMARY KEY(recipient,sender)) WITHOUT ROWID""")
+    key=(applicant["identity"],target["identity"])
+    if mode=="normal":
+        db.execute("DELETE FROM org_contact_preferences WHERE recipient=? AND sender=?",key)
+    else:
+        db.execute("""INSERT INTO org_contact_preferences VALUES(?,?,?)
+            ON CONFLICT(recipient,sender) DO UPDATE SET mode=excluded.mode""",(*key,mode))
+    return dict(member=target["member"],preference=mode)
+
+
 def _handoff(db, now, actor, recipient, subject, body, reply=None):
     if db.execute("""SELECT count(*) FROM org_events WHERE member_id=? AND peer_id=? AND unread=1""",
                   (actor, recipient)).fetchone()[0] >= 2:
@@ -481,7 +586,19 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None):
     if db.execute("""SELECT 1 FROM org_events WHERE member_id=? AND peer_id=? AND kind='handoff'
               AND body=? AND reply_to IS ? AND created_at>?""", (actor, recipient, body, reply, now-3600)).fetchone():
         raise store.Conflict("This person already received that message.")
-    return store.event(db, now, actor, "handoff", subject, body, peer=recipient, notify=True, reply_to=reply)
+    from . import org_founder
+    mode="normal"
+    if org_founder.independent(db):
+        sender,target=_pair_placements(db,now,actor,recipient)
+        mode=_mode(db,target["identity"],sender["identity"])
+        if mode=="blocked":
+            raise store.Conflict("This contact is unavailable for direct messages.")
+    sent=store.event(db, now, actor, "handoff", subject, body, peer=recipient, notify=mode=="normal", reply_to=reply)
+    if mode=="muted":
+        # Delivery stays unread and manually replyable. The normal write
+        # does not wake the recipient or schedule central inference.
+        db.execute("UPDATE org_events SET unread=1 WHERE id=?",(sent,))
+    return sent
 
 
 def _deliver(db, now, actor, msg, body, *, mirror=False):
@@ -513,7 +630,7 @@ def _deliver(db, now, actor, msg, body, *, mirror=False):
     if sent != source:
         org_review_links.bind(db, sent, {job for _, job, _ in org_review_links.links(db, [source])})
     if msg["kind"] != "group":
-        org_delivery.acknowledge(db, actor, {"messages": [msg]}, body, now=now)
+        org_delivery.acknowledge(db, actor, msg, now)
     return sent
 
 

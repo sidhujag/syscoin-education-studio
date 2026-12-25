@@ -417,17 +417,36 @@ def captured(db,link,event,source):
         (link["workspace"],link["reference"],link["member"],event,source)).fetchone())
 
 
-def _reply_receipt(db,scope,reply):
+def _reply_receipt(db,scope,reply,*,parent=None,checksum=None):
     db.execute("""CREATE TABLE IF NOT EXISTS arrival_observation_receipts(
         workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL, event INTEGER NOT NULL,
-        PRIMARY KEY(workspace,reference,member,event))""")
-    db.execute("INSERT OR IGNORE INTO arrival_observation_receipts VALUES(?,?,?,?)",(*scope,reply))
+        parent INTEGER, checksum TEXT, PRIMARY KEY(workspace,reference,member,event))""")
+    db.execute("""INSERT OR IGNORE INTO arrival_observation_receipts(workspace,reference,member,event)
+        VALUES(?,?,?,?)""",(*scope,reply))
+    if parent is not None:
+        # A verified own authored observation, including manual Agent
+        # replies, can later reopen the original signed receipt. This marker
+        # retains only its request digest, never a second body.
+        if not agent_arrival._hex(checksum,64):
+            raise ValueError("Check the original authored reply receipt.")
+        columns={r[1] for r in db.execute("PRAGMA table_info(arrival_observation_receipts)")}
+        if "parent" not in columns:
+            db.execute("ALTER TABLE arrival_observation_receipts ADD COLUMN parent INTEGER")
+        if "checksum" not in columns:
+            db.execute("ALTER TABLE arrival_observation_receipts ADD COLUMN checksum TEXT")
+        if not db.execute("""UPDATE arrival_observation_receipts SET parent=?,checksum=?
+            WHERE workspace=? AND reference=? AND member=? AND event=?
+            AND parent IS NULL AND checksum IS NULL""",(parent,checksum,*scope,reply)).rowcount:
+            if not db.execute("""SELECT 1 FROM arrival_observation_receipts
+                WHERE workspace=? AND reference=? AND member=? AND event=? AND parent=? AND checksum=?""",
+                (*scope,reply,parent,checksum)).fetchone():
+                raise ValueError("Check the original authored reply receipt.")
     if _has_observations(db):
         db.execute("""UPDATE arrival_observations SET pending=0 WHERE workspace=? AND reference=?
             AND member=? AND event=? AND json_extract(payload,'$.sender')=?""",(*scope,reply,scope[2]))
 
 
-def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None):
+def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None,checksum):
     """The signed current receipt itself supplies the author's exact local event."""
     scope=_scope(db)
     fields={"id","at","kind","thread","sender","name","title","text","reply_to"}
@@ -466,7 +485,7 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None):
     if (mail_text(item["text"],1200)!=item["text"]
             or body is not None and mail_text(body,1200)!=item["text"]):
         raise ValueError("Check the original authored reply text.")
-    _reply_receipt(db,scope,reply)
+    _reply_receipt(db,scope,reply,parent=event,checksum=checksum)
     _store_observations(db,scope,[item])
 
 

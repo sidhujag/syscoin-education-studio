@@ -1,4 +1,5 @@
 """An owner-visible service answer must not become fresh authority for a model."""
+from tests import historical_delivery_fixture as historical_delivery
 from unittest import TestCase
 
 from studio import cloud_voice, org_chat, org_coordination, org_delivery, org_requests
@@ -45,7 +46,7 @@ class ServiceReplay(TestCase):
             items={m["id"]:m for m in page["items"]}
             self.assertIn("private-result",items[self.report]["body"])
             self.assertIn("private-result",items[self.follow]["reply"]["body"])
-            messages,_,_=org_delivery.packet(db,self.actor,now=f.now)
+            messages,_,_=historical_delivery.packet(db,self.actor,now=f.now)
             incoming={m["id"]:m for m in messages}
             self.assertEqual(incoming[self.normal]["answers"]["body"],"Blue orchid.")
             self.assertEqual(incoming[self.follow]["body"],"Can I read it?")

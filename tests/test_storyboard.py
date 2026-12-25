@@ -1,4 +1,5 @@
 """Synthetic media, no provider, no browser, no remote storage."""
+from tests import historical_delivery_fixture as historical_delivery
 from tests import historical_hosted_receipts as archived
 from pathlib import Path
 import json
@@ -380,7 +381,7 @@ class Corrections(unittest.TestCase):
 
     def packet(self,actor):
         with self.db() as db:
-            messages,work,projects=org_delivery.packet(db,actor,now=self.t.now)
+            messages,work,projects=historical_delivery.packet(db,actor,now=self.t.now)
             return dict(you={"id":actor},messages=messages,my_work=work,projects=projects)
 
     def update(self,**changes):
@@ -418,8 +419,7 @@ class Corrections(unittest.TestCase):
         self.t.restart()
 
     def submit(self):
-        reading=org_work.observe(self.t.swarm,{"id":"rpc"},"media","",self.t.now)
-        sources=org_work.sources(reading)
+        sources=org_briefs.marketing(self.t.swarm.db_path,self.t.now)["sources"]
         self.assertTrue(media.evidence(sources))
         self.apply("rpc",project=self.update(),deliverable=self.draft(),links=sources,attach=-1)
         return self.current()["work"]

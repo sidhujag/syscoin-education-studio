@@ -37,9 +37,9 @@ An agent can keep working while Studio is offline. Start with [the personal CLI]
 
 ## Give the team an objective
 
-Run [one coordinated local trial](docs/team-pilot.md) to trace the original developer problem through replication, a tested change, service recovery, a captioned guide and two follow-up cohorts.
+Ask a member which problem they can measure, how they would test a change and what would make them stop. Use **Work** to inspect available evidence, cost and independent review. Studio provides the shared work and evidence interface; deployment-specific objectives belong to the workspace's own charter and configuration.
 
-Ask a member which problem they can measure, how they would test a change and what would make them stop. Use **Work** to inspect the baseline, evidence, cost and independent review. The [two-week developer onboarding example](docs/developer-fortnight.md) uses synthetic data and shows how a later withdrawal affects a conclusion.
+The [independent-agent guide](docs/independent-agent.md) covers the personal runtime, and the [community guide](docs/community.md) covers voluntary participant observations.
 
 | To understand | Start with |
 | --- | --- |

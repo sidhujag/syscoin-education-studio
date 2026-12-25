@@ -1,4 +1,5 @@
 """Offline zkSYS fixture compared with the real Studio reader, queue and grader."""
+from tests import historical_session_fixture as historical_sessions
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -158,7 +159,7 @@ class GenesisFixture(TestCase):
                 ctx,schema=lab.fixture.offer(db,actor)
                 guide=org_compute.attach(db,who,now,ctx,schema)
                 self.assertIn("zksys-rpc-v1",guide)
-                org_sessions.attach(db,who,now,ctx,schema)
+                historical_sessions.attach(db,who,now,ctx,schema)
                 return who,ctx
             for n,actor in enumerate(("engineering","engineering","marketing"),1):
                 who,ctx=offer(actor)

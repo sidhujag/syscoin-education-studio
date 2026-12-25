@@ -4,7 +4,7 @@ import { projectAccounts } from "./public.js";
 export function resourcePanel({api,visible,expires,members}){
   const fresh=()=>expires()>Date.now();
   // Each resource has an independent revision. Never retry a pairing or reveal in the background.
-  let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer;
+  let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer, readingSelector;
   const tokenFile=()=>$("inbox-token").files[0];
   const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
@@ -261,8 +261,28 @@ export function resourcePanel({api,visible,expires,members}){
     $("pairing").hidden=$("compute-secret").hidden=$("compute-hide").hidden=true;
     text("enrollment","");text("compute-secret","");
   }
+  const visibleControl=el=>{
+    const r=el.getBoundingClientRect();return r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1;
+  };
+  function clearSelectorFocus(){
+    if(!readingSelector)return;
+    const {label,tabIndex}=readingSelector;
+    if(tabIndex===null)label.removeAttribute("tabindex");else label.setAttribute("tabindex",tabIndex);
+    readingSelector=null;
+  }
+  function parkSelectorFocus(poll){
+    const control=document.activeElement;
+    if(!poll||![$("server"),$("provider")].includes(control)||control.disabled||!control.getClientRects().length)return;
+    const label=control.labels[0];
+    if(!label)return;
+    // A disabled native select loses focus. Park beside it, not on a
+    // different action, so a later click or Tab can release ownership.
+    readingSelector={control,label,value:control.value,visible:visibleControl(control),tabIndex:label.getAttribute("tabindex")};
+    label.tabIndex=-1;label.focus({preventScroll:true});
+    return readingSelector;
+  }
   function resetResources(){
-    projects.reset();
+    projects.reset();clearSelectorFocus();
     resourceEpoch++;requesting=false;inventory=null;
     placeStatus();
     clearTimeout(resourceTimer);hideResources();closeLogin();
@@ -296,14 +316,22 @@ export function resourcePanel({api,visible,expires,members}){
     }
     drawRetired(wait);
   }
+  const receiptStates=new WeakMap();
   function drawReceipts(jobs){
-    const list=$("compute-results"), expanded=new Set(
-      Array.from(list.querySelectorAll("details[open]"),item=>item.dataset.job));
-    $("compute-receipts").hidden=!jobs.length;
-    list.replaceChildren(...jobs.map(job=>{
+    const list=$("compute-results"),previous=new Map([...list.children].map(row=>[row.dataset.job,row]));
+    const active=document.activeElement,focused=active?.closest("#compute-results > details");
+    const section=$("compute-receipts"),launcher=section.querySelector(":scope > summary");
+    const hidingLauncher=!jobs.length&&!section.hidden&&active===launcher&&launcher.getClientRects().length;
+    const nested=focused&&active.parentElement!==focused;
+    const visible=el=>{const r=el.getBoundingClientRect();return r.top>=-1&&r.bottom<=innerHeight+1;};
+    const focusVisible=focused&&visible(active);
+    const rows=jobs.map(job=>{
+      const id=String(job.id),old=previous.get(id),prior=receiptStates.get(old);
+      const signature=JSON.stringify(job);
+      if(prior?.signature===signature)return old;
       const row=node("details");
-      row.dataset.job=String(job.id);
-      row.open=expanded.has(row.dataset.job);
+      row.dataset.job=id;row.open=!!old?.open;
+      receiptStates.set(row,{signature,artifact:job.artifact_sha256});
       const state=job.reused?(job.execution_id?"reused #"+job.execution_id:"reused · original unknown"):job.state;
       row.append(node("summary",null,"#"+job.id+" · "+state+" · "+job.purpose));
       const info=[job.device,job.execution_id?"Run #"+job.execution_id:""];
@@ -320,6 +348,7 @@ export function resourcePanel({api,visible,expires,members}){
       if(job.output)row.append(node("code","pin",job.output));
       if(job.artifact_sha256){
         const provenance=node("details");
+        provenance.open=!!old?.querySelector(":scope > details")?.open&&prior?.artifact===job.artifact_sha256;
         provenance.append(node("summary",null,"Run details"),node("code","pin",JSON.stringify({
           inputs:job.inputs,seeds:job.seeds,environment:job.environment,code_commit:job.code_commit,code_sha256:job.code_sha256,
           input_sha256:job.input_sha256,artifact_sha256:job.artifact_sha256,
@@ -327,7 +356,28 @@ export function resourcePanel({api,visible,expires,members}){
         row.append(provenance);
       }
       return row;
-    }));
+    });
+    const keep=new Set(rows);
+    for(const child of [...list.children])if(!keep.has(child))child.remove();
+    rows.forEach((row,i)=>{if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null);});
+    section.hidden=!jobs.length;
+    // Periodic server reports must not close a receipt under inspection or
+    // leave keyboard focus in a detached row. Never transfer focus from an
+    // old artifact to the detail of a different one.
+    if(hidingLauncher&&resourceVisible()){
+      const fallback=$("resources").querySelector("summary");
+      fallback.focus({preventScroll:true});fallback.scrollIntoView({block:"nearest"});
+    }else if(focused&&resourceVisible()){
+      const row=rows.find(item=>item.dataset.job===focused.dataset.job);
+      const sameArtifact=receiptStates.get(row)?.artifact===receiptStates.get(focused)?.artifact;
+      const target=row&&(!nested||sameArtifact)&&row.querySelector(nested?":scope > details > summary":":scope > summary");
+      if(document.activeElement!==active||!active.isConnected){
+        const fallback=section.hidden?$("resources").querySelector("summary"):launcher;
+        const next=target||fallback;
+        next.focus({preventScroll:true});
+        if(!target||focusVisible)next.scrollIntoView({block:"nearest"});
+      }else if(focusVisible&&!visible(active))active.scrollIntoView({block:"nearest"});
+    }
   }
   function drawServer(){
     const target=$("server").value, s=inventory.servers[target]||{};
@@ -359,8 +409,8 @@ export function resourcePanel({api,visible,expires,members}){
   }
   function drawResources(refreshed=false){
     projects.draw(inventory?.public,refreshed);
-    $("resource-body").hidden=!inventory;
     drawReceipts(inventory?.compute?.jobs||[]);
+    $("resource-body").hidden=!inventory;
     if(!inventory){resourceControls();return;}
     drawServer();
     const provider=$("provider").value, p=selectedProvider();
@@ -394,7 +444,9 @@ export function resourcePanel({api,visible,expires,members}){
           remove:"Remove the saved key for "})[action]+name+"?"))return;
     const epoch=++resourceEpoch;
     clearTimeout(resourceTimer);hideResources();
+    const parked=parkSelectorFocus(poll);
     requesting=true; resourceControls();
+    if(parked)parked.scroll=scrollY;
     if(!poll){
       placeStatus();
       text("resource-status",action?"Checking…":"Refreshing…");
@@ -457,7 +509,21 @@ export function resourcePanel({api,visible,expires,members}){
         e.status?e.message:"No confirmation. Refresh before trying again.");
     }finally{
       if(epoch===resourceEpoch){
-        requesting=false;drawResources(!action&&!poll);nextReport();
+        const owned=parked&&readingSelector===parked&&document.activeElement===parked.label;
+        const reveal=owned&&parked.visible&&(Math.abs(scrollY-parked.scroll)<1||visibleControl(parked.control));
+        requesting=false;drawResources(!action&&!poll);
+        if(owned&&resourceVisible()&&[parked.label,document.body].includes(document.activeElement)){
+          const same=parked.control.isConnected&&!parked.control.disabled&&parked.control.value===parked.value&&parked.control.getClientRects().length;
+          // A removed server or failed read must never move focus to an
+          // unrelated selected value. Use the visible, read-only retry.
+          const next=same?parked.control:$("resource-refresh");
+          if(!next.disabled&&next.getClientRects().length){
+            next.focus({preventScroll:true});
+            if(reveal&&!visibleControl(next))next.scrollIntoView({block:"nearest",behavior:"instant"});
+          }
+        }
+        if(parked&&readingSelector===parked)clearSelectorFocus();
+        nextReport();
       }
     }
   }

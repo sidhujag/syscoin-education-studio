@@ -354,7 +354,7 @@ class EncryptedLoop(TestCase):
 
         def reopen():
             # A different pool and worker share only the encrypted slot.
-            other = Pool(os.environ["STUDIO_TEST_PG_URL"], schema=schema)
+            other = Pool(pool.fixture_dsn, schema=schema)
             self.addCleanup(other.close)
             return Agent(Postgres(other, "loop", key))
 

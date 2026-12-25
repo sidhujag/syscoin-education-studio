@@ -33,7 +33,7 @@ class Worker(TestCase):
         self.key = os.urandom(32)
         self.fleet = cloud.Fleet(self.pool, self.key)
         self.env = dict(AGENT_DATABASE_URL=psycopg.conninfo.make_conninfo(
-            os.environ["STUDIO_TEST_PG_URL"], options="-csearch_path=" + schema),
+            self.pool.fixture_dsn, options="-csearch_path=" + schema),
             AGENT_KEY=base64.b64encode(self.key).decode(),
             PYTHONPATH=os.pathsep.join([str(ROOT)] + [str(Path(p).resolve()) for p in sys.path if p]))
 
@@ -232,7 +232,7 @@ with deployment() as fleet:
         with team.pools[index].connection() as pg:
             schema=pg.execute("SELECT current_schema()").fetchone()[0]
         env=dict(AGENT_DATABASE_URL=psycopg.conninfo.make_conninfo(
-            os.environ["STUDIO_TEST_PG_URL"],options="-csearch_path="+schema),
+            team.pools[index].fixture_dsn,options="-csearch_path="+schema),
             AGENT_KEY=base64.b64encode(team._keys[index]).decode())
         return self.cli(*args,slot="worker",env=env)
 
@@ -265,7 +265,7 @@ with deployment() as fleet:
         # independent cold reopen, deliver to the exact original question.
         with self.assertRaises(PoolClosed):
             mail.deliver(b,sent,result["text"],unavailable,source=item["source"])
-        fresh=Pool(os.environ["STUDIO_TEST_PG_URL"],schema=schema)
+        fresh=Pool(team.service.pool.fixture_dsn,schema=schema)
         self.addCleanup(fresh.close)
         current=studio_cloud.Service(team.service.config,fresh)
         def transport(packet):

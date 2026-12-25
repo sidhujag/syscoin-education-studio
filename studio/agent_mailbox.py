@@ -72,6 +72,18 @@ def _current(db,agent,p=None):
     return current,value,epoch
 
 
+def permission_retired(db,permission):
+    """Positive local retirement, not an unavailable inbox or a paused actor."""
+    try:
+        current=_policy(db)
+        if current["permission"]!=permission:
+            return True  # Explicit replacement installed a new permission.
+        generation=agent_cloud.connection_generation(db,current["label"],_PROVIDER)
+        return bool(generation and generation!=current["generation"])
+    except (ValueError,KeyError,TypeError):
+        return False
+
+
 def _mailbox(p):
     return store.digest([p["inbox"],p["address"]])
 

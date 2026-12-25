@@ -1,4 +1,5 @@
 """Exact chat receipts in a disposable local workspace. No provider or server."""
+from tests import historical_session_fixture as historical_sessions
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from tests import historical_hosted_receipts as archived
@@ -65,7 +66,7 @@ class TaskThreads(TestCase):
 
     def session(self):
         db = self.db
-        org_sessions.install(db)
+        historical_sessions.install(db)
         notice = store.event(db,NOW,"auxpow","session","A task","Requested a check.")
         turn = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
             VALUES('auxpow',1,?,?,'test','completed')""",(NOW,NOW+100)).lastrowid

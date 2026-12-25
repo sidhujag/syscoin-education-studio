@@ -2055,6 +2055,166 @@ async function resourcesPage(t,options={}){
   return {...scope,inventory,token,code};
 }
 
+for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive report keeps the same selected keyboard control at "+width+" "+id,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  if(id==="provider")await p.selectOption("#provider","clore");
+  const control=p.locator("#"+id),value=await control.inputValue(),handle=await control.elementHandle();
+  await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await control.evaluate(el=>({y:scrollY,focus:el===document.activeElement,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom}));
+  assert.ok(before.focus&&before.top>=0&&before.bottom<=760,JSON.stringify(before));
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+  handlers.resources=async()=>{entered.resolve();await release.promise;return inventory;};
+  const count=reads.filter(op=>op==="resources").length;
+  await p.clock.fastForward(31000);await entered.promise;
+  assert.ok(await control.isDisabled());
+  release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  const after=await control.evaluate(el=>({y:scrollY,focus:el===document.activeElement,active:document.activeElement.id||document.activeElement.tagName,value:el.value,connected:el.isConnected}));
+  assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+  assert.ok(await handle.evaluate(el=>el.isConnected));assert.equal(after.value,value);
+  assert.ok(after.focus,JSON.stringify({before,after}));
+});
+
+for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive selector read respects newer focus and deliberate scroll at "+width+" "+id,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  if(id==="provider")await p.selectOption("#provider","clore");
+  const control=p.locator("#"+id),value=await control.inputValue();
+  for(const choice of ["focus","scroll"]){
+    await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+    const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+    handlers.resources=async()=>{entered.resolve();await release.promise;return inventory;};
+    const count=reads.filter(op=>op==="resources").length;
+    await p.clock.fastForward(31000);await entered.promise;
+    assert.ok(await p.locator(`label[for="${id}"]:focus`).count());
+    if(choice==="focus")await p.focus("#prefs");
+    else await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+    release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+    assert.equal(await control.inputValue(),value);
+    if(choice==="focus")assert.ok(await p.isVisible("#prefs:focus"));
+    else assert.ok(await control.evaluate(el=>el===document.activeElement&&scrollY===0));
+    assert.equal(await p.locator(`label[for="${id}"]`).getAttribute("tabindex"),null);
+    assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+  }
+  // A manual read is not a passive selector receipt. It cannot reclaim
+  // focus which the keyboard has moved elsewhere while the read is open.
+  const started=Promise.withResolvers(),done=Promise.withResolvers();t.after(()=>done.resolve());
+  handlers.resources=async()=>{started.resolve();await done.promise;return inventory;};
+  const count=reads.filter(op=>op==="resources").length;
+  await p.locator("#resource-refresh").press("Enter");await started.promise;await p.focus("#prefs");
+  done.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  assert.ok(await p.isVisible("#prefs:focus"));assert.equal(await control.inputValue(),value);
+  assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["failed","removed","moved"])test("Resources · passive selector "+mode+" report returns only the owned safe control at "+width,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  const control=p.locator("#server"),value=await control.inputValue();
+  await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+  handlers.resources=async()=>{entered.resolve();await release.promise;
+    if(mode!=="removed")return {status:503,error:"Resources unavailable"};
+    const servers={...inventory.servers};delete servers[value];return {...inventory,servers};
+  };
+  const count=reads.filter(op=>op==="resources").length;
+  await p.clock.fastForward(31000);await entered.promise;
+  assert.ok(await p.locator('label[for="server"]:focus').count());
+  if(mode==="moved")await p.focus("#prefs");
+  release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  if(mode==="removed")assert.notEqual(await control.inputValue(),value);
+  else assert.ok(await p.isHidden("#resource-body"));
+  if(mode==="moved")assert.ok(await p.isVisible("#prefs:focus"));
+  else assert.ok(await p.isVisible("#resource-refresh:focus"));
+  assert.equal(await p.locator('label[for="server"]').getAttribute("tabindex"),null);
+  assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+  handlers.resources=()=>inventory;await p.click("#resource-refresh");await p.waitForSelector("#resource-body");
+  assert.ok(await p.waitForSelector("#resource-refresh:enabled"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Resources · live reports keep the open receipt provenance and keyboard focus at "+width,async t=>{
+  const {p,inventory,handlers,posts,reads}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  const receipt={device:"cpu",state:"completed",finished:now-10,artifact_sha256:"a".repeat(64),
+    purpose:"Check reproducibility",inputs:[1,2],output:"Original output",execution_id:1};
+  inventory.compute={jobs:[{...receipt,id:1},{...receipt,id:2,purpose:"Another run",execution_id:2}]};
+  await p.click("#resource-refresh");await p.waitForSelector('#compute-results [data-job="1"]',{state:"attached"});
+  await p.click("#compute-receipts>summary");
+  const row=p.locator('#compute-results [data-job="1"]'),provenance=row.locator("details"),summary=provenance.locator("summary");
+  await row.locator(":scope > summary").press("Enter");
+  await summary.press("Enter");await p.waitForSelector('#compute-results [data-job="1"] details[open]');
+  const focused=await summary.elementHandle();
+  const refresh=async()=>{
+    const count=reads.filter(op=>op==="resources").length;
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");
+    await p.clock.fastForward(31000);await response;
+    await p.waitForFunction(()=>document.getElementById("resource-refresh")&&!document.getElementById("resource-refresh").disabled);
+    assert.equal(reads.filter(op=>op==="resources").length,count+1);
+  };
+  await refresh();
+  assert.ok(await focused.evaluate(el=>el.isConnected&&document.activeElement===el&&el.parentElement.open));
+  inventory.compute.jobs[1].state="failed";
+  await refresh();await p.waitForSelector('#compute-results [data-job="2"]>summary:has-text("failed")');
+  assert.ok(await focused.evaluate(el=>el.isConnected&&document.activeElement===el&&el.parentElement.open));
+  assert.deepEqual(JSON.parse(await provenance.locator("code").textContent()).inputs,[1,2]);
+  // A display-only change to this receipt preserves its open, focused
+  // provenance while updating the actual contents.
+  inventory.compute.jobs[0].output="Updated receipt output";
+  await refresh();await row.locator(":scope > code:has-text('Updated receipt output')").waitFor();
+  assert.ok(await summary.evaluate(el=>document.activeElement===el&&el.parentElement.open));
+  // A different artifact is not the previously inspected provenance.
+  inventory.compute.jobs[0].artifact_sha256="b".repeat(64);
+  await refresh();assert.ok(await provenance.evaluate(el=>!el.open));
+  assert.ok(await p.isVisible("#compute-receipts > summary:focus"));
+  await summary.press("Enter");
+  inventory.compute.jobs.shift();await refresh();assert.equal(await row.count(),0);
+  assert.ok(await p.isVisible("#compute-receipts > summary:focus"));
+  // A failed resource read removes stale receipts entirely. Keep an
+  // available launcher focused and let an explicit refresh recover.
+  const second=p.locator('#compute-results [data-job="2"]');
+  await second.locator(":scope > summary").press("Enter");
+  await second.locator("details > summary").press("Enter");
+  const read=handlers.resources;
+  handlers.resources=()=>({status:503,error:"Resources temporarily unavailable"});
+  await refresh();
+  assert.equal(await p.locator("#compute-results > details").count(),0);
+  assert.ok(await p.isVisible("#resources > summary:focus"));
+  handlers.resources=read;await p.click("#resource-refresh");await second.waitFor({state:"attached"});
+  assert.ok(await second.evaluate(el=>!el.open));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const fail of [false,true])test("Resources · disappearing receipt section returns focused launcher at "+width+" ("+(fail?"failed read":"empty")+")",async t=>{
+  const {p,inventory,handlers,posts}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  const item={id:1,device:"cpu",state:"completed",purpose:"Check reproducibility"};
+  inventory.compute={jobs:[item]};
+  const original=handlers.resources,removed=()=>fail?{status:503,error:"Resources unavailable"}:{...inventory,compute:{jobs:[]}};
+  const launcher=p.locator("#compute-receipts > summary");
+  const refresh=async()=>{handlers.resources=original;await p.click("#resource-refresh");await launcher.waitFor();};
+  await refresh();await launcher.focus();assert.ok(await p.isVisible("#compute-receipts > summary:focus"));
+  handlers.resources=removed;
+  await p.clock.fastForward(31000);await launcher.waitFor({state:"hidden"});
+  assert.ok(await p.isVisible("#resources > summary:focus"));
+  assert.equal(await p.locator("#compute-results > details").count(),0);
+  // Recover, then let the reader move focus elsewhere while a second
+  // report is outstanding. Hiding an inactive section must not steal it.
+  await refresh();await launcher.focus();
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.resources=async()=>{entered.resolve();await release.promise;return removed();};
+  await p.clock.fastForward(31000);await entered.promise;
+  await p.focus("#prefs");assert.ok(await p.isVisible("#prefs:focus"));
+  release.resolve();await launcher.waitFor({state:"hidden"});
+  assert.ok(await p.isVisible("#prefs:focus"));
+  assert.equal(await p.locator("#compute-results > details").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
 test("Compute receipts preserve complete numeric output and label reuse without another run",async t=>{
   const {p,inventory,posts}=await resourcesPage(t,{width:320});
   const output="["+Array(64).fill("1.2345678901234567e-12").join(",")+"]";
@@ -4191,6 +4351,128 @@ test("A changed whole-team selection has to be opened and checked again",async t
   await p.click("#group-close");await p.click("#new-group");
   assert.equal(await p.isEnabled("#group-name"),true);
   assert.equal(await p.locator("#group-people input:checked").count(),0);
+});
+
+for(const width of [320,1180])for(const failure of [503,409])test("Channel picker · keyboard recovery after "+failure+" at "+width,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});
+  user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const ready=Promise.withResolvers(),pending=Promise.withResolvers();
+  const group={id:4,title:"Design review",revision:1,members:["eng","dev-1"]};
+  handlers.conversation=thread=>({thread,group,items:[]});
+  handlers.group=()=>{ready.resolve();return pending.promise;};
+  await open("/#activity");await p.click("#new-group");await p.fill("#group-name",group.title);
+  await p.check('input[aria-label="Include Sam’s team"]');
+  const save=p.locator("#group-save"),status=p.locator("#group-notice");
+  await save.focus();await p.keyboard.press("Enter");await ready.promise;
+  await p.waitForSelector('#group-notice:has-text("Saving")');
+  assert.ok(await status.evaluate(el=>document.activeElement===el));
+  const visible=el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();
+    return r.top>=Math.max(0,d.top)-1&&r.bottom<=Math.min(innerHeight,d.bottom)+1;
+  };
+  assert.ok(await status.evaluate(visible));
+  await p.keyboard.press("Enter");assert.equal(posts.length,1);
+  pending.resolve({status:failure,error:failure===409?"Changed":"Temporarily unavailable"});
+  await p.waitForSelector(failure===409?'#group-notice:has-text("reopen")':'#group-notice:has-text("Temporarily unavailable")');
+  assert.equal(await p.inputValue("#group-name"),group.title);
+  assert.ok(await p.isChecked('input[aria-label="Include Sam’s team"]'));
+  const action=failure===409?p.locator("#group-close"):save;
+  assert.ok(await action.evaluate(el=>document.activeElement===el));
+  assert.ok(await action.evaluate(visible));
+  await p.clock.fastForward(6000);assert.equal(posts.length,1);
+  if(failure===409){
+    assert.ok(await save.isDisabled());
+    await p.keyboard.press("Enter");await p.waitForSelector("#group-picker",{state:"hidden"});
+    assert.equal(posts.length,1);
+  }else{
+    handlers.group=()=>({group_id:group.id});
+    await p.keyboard.press("Enter");await p.waitForSelector("#person:has-text('Design review')");
+    assert.equal(posts.length,2);assert.deepEqual(posts[0],posts[1]);
+  }
+});
+
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const failure of [409,503])
+test("Channel picker · recovery action and reason fit at "+width+"x"+height+" after "+failure,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const ready=Promise.withResolvers(),pending=Promise.withResolvers();
+  const group={id:4,title:"Short viewport review",revision:1,members:["eng"]};
+  handlers.conversation=thread=>({thread,group,items:[]});
+  handlers.group=()=>{ready.resolve();return pending.promise;};
+  await open("/#activity");await p.click("#new-group");await p.fill("#group-name",group.title);
+  await p.check('input[aria-label="Sam"]');
+  const save=p.locator("#group-save"),status=p.locator("#group-notice"),close=p.locator("#group-close");
+  await save.focus();await p.keyboard.press("Enter");await ready.promise;
+  await p.waitForSelector("#group-notice:focus");
+  await p.keyboard.press("Enter");assert.equal(posts.length,1);
+  pending.resolve({status:failure,error:failure===409?"Changed":"Temporarily unavailable"});
+  await p.waitForSelector(failure===409?'#group-notice:has-text("reopen")':'#group-notice:has-text("Temporarily unavailable")');
+  const action=failure===409?close:save;
+  assert.ok(await action.evaluate(el=>document.activeElement===el));
+  const visible=el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();
+    return r.width>0&&r.height>0&&r.top>=Math.max(0,d.top)-1&&r.bottom<=Math.min(innerHeight,d.bottom)+1;
+  };
+  assert.ok(await action.evaluate(visible),"Focused recovery action must be visible.");
+  assert.ok(await status.evaluate(visible),"The recovery reason must be visible with its action.");
+  assert.equal(await p.inputValue("#group-name"),group.title);
+  assert.ok(await p.isChecked('input[aria-label="Sam"]'));
+  await p.clock.fastForward(6100);assert.equal(posts.length,1);
+  if(failure===409){
+    assert.ok(await save.isDisabled());
+    assert.equal(await close.getAttribute("aria-describedby"),"group-notice");
+    await p.keyboard.press("Enter");await p.waitForSelector("#group-picker",{state:"hidden"});
+    assert.equal(posts.length,1);
+    await p.click("#new-group");
+    assert.equal(await p.locator("#group-people input:checked").count(),0);
+    assert.equal(await status.textContent(),"");
+    assert.equal(await close.getAttribute("aria-describedby"),null);
+    assert.ok(await status.evaluate(el=>el===el.parentElement.lastElementChild));
+  }else{
+    handlers.group=()=>({group_id:group.id});
+    await p.keyboard.press("Enter");await p.waitForSelector("#person:has-text('Short viewport review')");
+    assert.equal(posts.length,2);assert.deepEqual(posts[0],posts[1]);
+  }
+});
+
+for(const width of [320,1180])test("Channel picker · delayed stale conflict respects deliberately moved focus at "+width,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height:340});
+  user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const ready=Promise.withResolvers(),pending=Promise.withResolvers();
+  handlers.group=()=>{ready.resolve();return pending.promise;};
+  await open("/#activity");await p.click("#new-group");await p.fill("#group-name","Design review");
+  await p.check('input[aria-label="Sam"]');
+  await p.focus("#group-save");await p.keyboard.press("Enter");await ready.promise;
+  await p.waitForSelector("#group-notice:focus");
+  await p.keyboard.press("Tab");
+  const moved=await p.evaluate(()=>{window.groupMovedFocus=document.activeElement;return document.activeElement.id;});
+  assert.notEqual(moved,"group-notice");
+  pending.resolve({status:409,error:"Changed"});
+  await p.waitForSelector('#group-notice:has-text("reopen")');
+  assert.ok(await p.evaluate(()=>document.activeElement===window.groupMovedFocus));
+  assert.ok(await p.isDisabled("#group-save"));
+  assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])test("Channel picker · delayed failure leaves newer focus alone at "+width,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});
+  user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const ready=Promise.withResolvers(),pending=Promise.withResolvers();
+  handlers.group=()=>{ready.resolve();return pending.promise;};
+  await open("/#activity");await p.click("#new-group");await p.fill("#group-name","Design review");
+  await p.check('input[aria-label="Include Sam’s team"]');
+  await p.focus("#group-save");await p.keyboard.press("Enter");await ready.promise;
+  await p.waitForSelector("#group-notice:focus");
+  // Tab deliberately leaves the status while the submission is pending.
+  await p.keyboard.press("Tab");
+  const focused=await p.evaluate(()=>{window.groupMovedFocus=document.activeElement;return document.activeElement.id;});
+  assert.notEqual(focused,"group-notice");
+  pending.resolve({status:503,error:"Temporarily unavailable"});
+  await p.waitForSelector('#group-notice:has-text("Temporarily unavailable")');
+  assert.ok(await p.evaluate(()=>document.activeElement===window.groupMovedFocus));
+  assert.equal(posts.length,1);
 });
 
 for(const width of [320,1180])test("Older projects and older chats page independently at "+width,async t=>{
@@ -7043,10 +7325,24 @@ test("Voice admission never falls back to an unplaced roster member or a missing
     meet:{reference:"a".repeat(20),state:"ready",actions:["join"],ends:now+300}});
   await open();await p.click("#ask-aster");await p.waitForSelector("#messages:has-text('Text works')");
   assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
+  await pauseAfterSetup(p);
   candidate.independent=true;
-  handlers.messages=member=>({member,items:[]});
+  handlers.messages=member=>({member,items:[{id:2,member_id:member,body:"Fresh private read, no voice",created_at:now+1}]});
+  // The private read may finish before the new placement arrives. Hold
+  // that roster response so this test exercises both projections explicitly.
+  const snapshot=handlers.snapshot,placement=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>placement.resolve(snapshot()));
+  handlers.snapshot=()=>{started.resolve();return placement.promise;};
+  await p.clock.fastForward(4100);await started.promise;
+  await p.waitForSelector("#messages:has-text('Fresh private read, no voice')");
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
+  handlers.snapshot=snapshot;placement.resolve(snapshot());
+  await p.waitForFunction(()=>document.getElementById("sector").textContent==="Independent worker");
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
+  // An ordinary subsequent private read supplies the negative permission
+  // against the now-current roster, with neither call option ever offered.
   await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
-  assert.ok(await p.isHidden("#call"));assert.deepEqual(posts,[]);
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));assert.deepEqual(posts,[]);
 });
 
 test("Independent voice · require both current permissions and ignore delayed reads after a switch",async t=>{
@@ -14595,23 +14891,34 @@ for(const [width,height] of [[320,760],[390,844],[844,390],[1180,760]]){
     const motion={portrait:"p01"};
     const {p,handlers,posts}=await screenCall(t,{width,mode:"camera",motion});
     await p.setViewportSize({width,height});
-    let reads=0;
-    await p.route(origin+"/p01.png",route=>++reads===1?
-      route.fulfill({status:404,body:"Unavailable"}):
-      route.fulfill({contentType:"image/png",path:path.join(__dirname,"../portal/p01.png")}));
+    // The familiar portrait may already be decoded from a CSS background.
+    // Inject one error at the explicit image loader, not the shared URL,
+    // so the simulated failure reaches the retry control on every browser.
+    await p.evaluate(()=>{
+      window.portraitReads=0;
+      const src=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,"src");
+      Object.defineProperty(HTMLImageElement.prototype,"src",{...src,set(value){
+        if(new URL(value,location.href).pathname==="/p01.png"&&++window.portraitReads===1){
+          queueMicrotask(()=>this.dispatchEvent(new Event("error")));return;
+        }
+        src.set.call(this,value);
+      }});
+    });
     const deck={title:"Studio",steps:[{title:"Camera",text:"Look at the preview."}]};
     const signal={agent_camera_id:"start",agent_camera:true,presentation_id:"lesson",presentation:deck};
 
     await p.fill("#draft","Keep this question");
     await callUpdate(p,signal);
     await p.waitForSelector("#retry-video");
+    assert.equal(await p.evaluate(()=>portraitReads),1);
+    assert.ok(await p.isHidden(".call-room"));
     assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
     assert.match(await p.innerText(".call-feedback"),/portrait is unavailable/);
     await callUpdate(p,signal);
-    assert.equal(reads,1);
+    assert.equal(await p.evaluate(()=>portraitReads),1);
     await p.click("#retry-video");
     await p.waitForSelector(".call-room canvas");
-    assert.equal(reads,2);
+    assert.equal(await p.evaluate(()=>portraitReads),2);
     assert.ok(await p.isHidden(".call-feedback"));
     assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.audio().readyState]),[null,1,"live"]);
     await p.click("#share-camera");
@@ -15477,4 +15784,99 @@ for(const activation of ["tap","keyboard"])test("Chat launcher · mobile "+activ
   await p.keyboard.press("Escape");
   await p.waitForSelector("#show-chats:focus");
   assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,340],[568,320],[1048,420],[1180,340]])for(const role of ["owner","viewer"])test("Workspace shell · long signed-in address and role remain visible "+role+" at "+width+"x"+height,async t=>{
+  const {p,open,user,posts}=await portal(t,{role,width});
+  await p.setViewportSize({width,height});
+  user.email="long-studio-review-address.for.education.team@secondary.department.example.invalid";
+  await open();
+  const account=p.locator("#account"),label=user.email+" · "+role;
+  assert.equal(await account.textContent(),label);
+  const layout=await account.evaluate(el=>{
+    const box=el.getBoundingClientRect(),range=document.createRange(),text=el.firstChild;
+    range.setStart(text,text.length-el.textContent.split(" · ").at(-1).length);
+    range.setEnd(text,text.length);
+    const roleBounds=range.getBoundingClientRect();
+    return {client:el.clientWidth,scroll:el.scrollWidth,roleLeft:roleBounds.left,roleRight:roleBounds.right,left:box.left,right:box.right,top:box.top,bottom:box.bottom};
+  });
+  assert.ok(layout.scroll<=layout.client+1&&layout.roleLeft>=layout.left-1&&layout.roleRight<=layout.right+1&&layout.roleRight<=width+1,JSON.stringify(layout));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  const signout=p.locator("#logout");
+  await signout.focus();assert.ok(await signout.evaluate(el=>{
+    const r=el.getBoundingClientRect();return el===document.activeElement&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;
+  }));
+  const team=p.locator('#nav [data-view="team"]');await team.focus();
+  assert.ok(await team.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;}));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Historical recording receipt · invalid timing remains readable without media reads at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Lesson",preview:"Notes",created_at:now}],retired:[]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","dev-1"]},
+    items:[{id:9,body:"Recorded lesson metadata.",member_id:"owner",created_at:now,
+      media:[{id:"clip",mime:"audio/wav",size:100,analysis:[
+        {actor:"eng",state:"sampled",duration:"unknown",samples:[{frames:null,count:1,audio_start:"missing"},{frames:[.125,.25],count:2,audio_start:"missing"}],cleanup:"unknown"},
+        {actor:"dev-1",state:"audio_sent"}]}]}]});
+  await open("/#activity");await p.click("#conversations button");
+  const analysis=p.locator(".analysis");await analysis.waitFor();await analysis.locator("summary").click();
+  const copy=await analysis.innerText();assert.match(copy,/Sam.*Samples returned/);assert.match(copy,/Recorded timing details unavailable/);assert.match(copy,/Frames at 0.125s, 0.25s/);
+  assert.match(copy,/Deletion status unknown/);assert.match(copy,/Alex Reed.*Audio sent inline/);
+  assert.doesNotMatch(copy,/NaN|missing s|Deletion unconfirmed · 1-hour file expiry requested/);
+  assert.ok(await p.getByText("Recorded lesson metadata.",{exact:true}).isVisible());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Inbox · capped window explains unread count at "+width,async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,width);
+  const latest=Array.from({length:64},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Group "+(i+1),sender:"eng",count:1,kind:"mention"}));
+  let unread=67;
+  handlers.inbox=()=>({unread,latest});
+  await open("/#activity");await p.click("#open-inbox");
+  assert.equal(await p.locator("#inbox-items button").count(),64);
+  const dialog=p.locator("#chat-inbox"),hint=dialog.getByText("3 unread messages in other conversations are not shown in this list.",{exact:true});
+  assert.equal(await p.getAttribute("#open-inbox","aria-label"),"Inbox, 67 unread");
+  await hint.waitFor({timeout:2000});
+  const first=p.locator("#inbox-items button").first();await first.focus();const original=await first.elementHandle();
+  unread=65;await p.clock.fastForward(5500);
+  await dialog.getByText("1 unread message in another conversation is not shown in this list.",{exact:true}).waitFor();
+  assert.ok(await original.evaluate(el=>el.isConnected&&document.activeElement===el));
+  unread=64;await p.clock.fastForward(5500);await p.waitForSelector("#inbox-window",{state:"hidden"});
+  assert.ok(await original.evaluate(el=>el.isConnected&&document.activeElement===el));
+  // A genuinely empty, fully read projection still says caught up.
+  unread=0;latest.length=0;await p.clock.fastForward(5500);
+  await dialog.getByText("You’re caught up.",{exact:true}).waitFor();
+  assert.equal(await p.locator("#inbox-items button").count(),0);
+  assert.ok(await p.isVisible("#inbox-close:focus"));
+  assert.ok(await dialog.evaluate(e=>e.scrollWidth<=e.clientWidth));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Historical recording receipt · mixed timestamps retain valid evidence and truthful counts at "+width,async t=>{
+  const {p,user,open,handlers,reads,posts}=await portal(t,{width});
+  user.briefing=true;
+  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Lesson",preview:"Notes",created_at:now}],retired:[]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","dev-1"]},
+    items:[{id:9,body:"Retained recording metadata.",member_id:"owner",created_at:now,
+      media:[{id:"clip",mime:"audio/wav",size:100,analysis:[
+        {actor:"eng",state:"sampled",duration:1.5,samples:[{frames:[.125,null,.25],count:3,audio_start:.5},
+          {frames:[.75,-1],audio_start:null},{frames:[.9],count:0},{frames:[]},{frames:null,count:2}],cleanup:"unknown"},
+        {actor:"dev-1",state:"sampled",duration:0,has_audio:false,samples:[{frames:[0,.1],count:2},
+          {frames:[],count:0}],cleanup:"removed"}]}]}]});
+  await open("/#activity");await p.click("#conversations button");
+  const analysis=p.locator(".analysis");await analysis.waitFor();await analysis.locator("summary").click();
+  const rows=analysis.locator("p");assert.equal(await rows.count(),2);
+  const mixed=await rows.first().innerText(),valid=await rows.nth(1).innerText();
+  assert.match(mixed,/Sam.*Samples returned/);assert.match(mixed,/1.5s · audio track unknown/);
+  assert.match(mixed,/Frames at 0.125s, 0.25s/);assert.match(mixed,/1 more frame · timestamp not shown/);
+  assert.match(mixed,/Audio starts at 0.5s/);assert.match(mixed,/Frames at 0.75s/);assert.match(mixed,/Frames at 0.9s/);
+  assert.equal((mixed.match(/Frame count unknown\./g)||[]).length,3);assert.match(mixed,/2 frames · timestamps not shown/);
+  assert.match(mixed,/Recorded timing details unavailable/);assert.match(mixed,/Deletion status unknown/);
+  assert.doesNotMatch(mixed,/-1s|NaN|No observed frames|Temporary file deleted|1-hour file expiry requested/);
+  assert.match(valid,/Alex Reed.*Samples returned/);assert.match(valid,/0s · no audio track/);
+  assert.match(valid,/Frames at 0s, 0.1s/);assert.match(valid,/No observed frames/);assert.match(valid,/Temporary file deleted/);
+  assert.doesNotMatch(valid,/Frame count unknown|Recorded timing details unavailable|Audio starts/);
+  assert.ok(await p.getByText("Retained recording metadata.",{exact:true}).isVisible());
+  assert.equal(await p.locator("audio,video").count(),0);assert.ok(!reads.includes("media"));assert.deepEqual(posts,[]);
 });

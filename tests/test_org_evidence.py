@@ -1,4 +1,5 @@
 """Independent hosted records and cross-member compute provenance. No live services."""
+from tests import historical_session_fixture as historical_sessions
 from contextlib import contextmanager
 from copy import deepcopy
 import json
@@ -173,7 +174,7 @@ class Evidence(TestCase):
         context,schema=self.fixture.offer(db,f.AUTHOR)
         who=store.member(db,f.AUTHOR)
         org_compute.attach(db,who,f.NOW+8,context,schema)
-        org_sessions.attach(db,who,f.NOW+8,context,schema)
+        historical_sessions.attach(db,who,f.NOW+8,context,schema)
         self.assertIn("evidence_jobs",schema["properties"]["task"]["properties"])
         return context
 
@@ -181,7 +182,7 @@ class Evidence(TestCase):
         who=store.member(db,f.AUTHOR)
         key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
                      VALUES(?,1,?,?,'fixture','completed')""",(f.AUTHOR,f.NOW,f.NOW+60)).lastrowid
-        org_sessions.stage(db,who,key,f.NOW+10,context,
+        historical_sessions.stage(db,who,key,f.NOW+10,context,
                            dict(TRIAL if requests else LOCAL,evidence_jobs=requests,**changes))
         return db.execute("SELECT id FROM org_sessions WHERE turn=?",(key,)).fetchone()[0]
 
@@ -338,7 +339,7 @@ class Evidence(TestCase):
             ctx,schema=self.fixture.offer(db,f.AUTHOR)
             actor=store.member(db,f.AUTHOR)
             org_compute.attach(db,actor,now,ctx,schema)
-            org_sessions.attach(db,actor,now,ctx,schema)
+            historical_sessions.attach(db,actor,now,ctx,schema)
             job=self.trial_task(db,ctx,[2,3],minimum_executions=2,trial_check="equal_output")
             row=db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone()
             trials=org_quality.assignment(db,row)["compute_trials"]
@@ -400,7 +401,7 @@ class Evidence(TestCase):
             context["memory"]=[dict(id=original)]
             turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
                     VALUES(?,1,?,?,'fixture','completed')""",(f.AUTHOR,f.NOW,f.NOW+60)).lastrowid
-            org_sessions.stage(db,store.member(db,f.AUTHOR),turn,f.NOW,context,LOCAL,
+            historical_sessions.stage(db,store.member(db,f.AUTHOR),turn,f.NOW,context,LOCAL,
                              trace=[("note",looked_up,"full"),("note",original,"full"),("event",unseen,"full")])
             row=db.execute("SELECT * FROM org_sessions WHERE turn=?",(turn,)).fetchone()
             self.assertCountEqual(org_sessions.references(db,row),[original,looked_up])

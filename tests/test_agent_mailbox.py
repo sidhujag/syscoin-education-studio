@@ -1134,6 +1134,76 @@ class Mailbox(TestCase):
             self.assertEqual(self.agent.run()["state"],"completed")
         self.assertFalse(self.sent)
 
+    def test_local_mail_considered_once_across_signed_placement_changes(self):
+        self.local_mail_placement_attention(paid_failure=False)
+
+    def test_paid_mail_failure_fence_survives_signed_placement_changes(self):
+        self.local_mail_placement_attention(paid_failure=True)
+
+    def local_mail_placement_attention(self, *, paid_failure):
+        import json
+        from studio import agent_arrival,agent_models,agent_inference,agent_observation_turn as attention,org_arrivals
+        from studio.agent import Agent
+        from tests.test_agent_hiring import PROFILE,NOW
+        f=self.f.f
+        a=self.agent=Agent.create(f.fleet.slot("local-mail-first"),"Before joining")
+        self.configure(recipients=[],daily=0)
+        route="openai:mail-join" if paid_failure else "llama:mail-join"
+        if paid_failure:
+            self.enterContext(patch.dict(os.environ,{"ATTENTION_MODEL_KEY":"synthetic-local-mail-inference-key"}))
+        with a.store(write=True) as db:
+            extra=dict(key_env="ATTENTION_MODEL_KEY",budget_micros=100000,input_rate=1000,output_rate=1000,
+                efforts=["low"]) if paid_failure else {}
+            agent_inference.grant(db,a.actor,route=route,private=True,calls=10,payer="own",**extra)
+        a.prefer(route)
+        spec=dict(route=route,effort="low",steps=2,budget_micros=100000 if paid_failure else 0,
+                  observation_sources=["personal_mail"],observation_wake=True)
+        a.continuation(spec)
+        self.f.now+=1
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
+            labels=["received"],to=[INBOX],subject="Build note",text="Same exact personal mail observation.",
+            authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
+        self.assertEqual(a.mailbox.poll(hint=True),"observed")
+        observed=[]
+        def consider(route,prompt,**kw):
+            items=json.loads(prompt)["local_observations"]
+            observed.extend(row["id"] for row in items)
+            if paid_failure and len(observed)==1:
+                return "invalid JSON",(40,12)
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",consider=[])),(40,12)
+        with patch.object(agent_models,"complete",side_effect=consider) as model:
+            self.assertEqual(attention.wake(a),"ready")
+            self.assertEqual(a.run()["state"],"failed" if paid_failure else "completed")
+            self.assertEqual(attention.wake(a),"idle")
+            self.assertEqual(len(observed),1)
+            original=observed[0]
+            # A real signed placement changes Studio authority, not this
+            # agent's original local mailbox permission or receipt.
+            with f.db() as db:
+                token=org_arrivals.invite(db,NOW,batch=f.batch,identity=a.identity,public_key=agent_arrival.public_key(a))
+            self.assertEqual(agent_arrival.join(a,token,dict(PROFILE,name=a.name),f.send)["state"],"submitted")
+            f.place();self.assertEqual(agent_arrival.call(a,"status",{},f.send)["state"],"placed")
+            a=Agent(a.path)
+            self.assertEqual(attention.wake(a),"idle")
+            model.assert_called_once()
+            # A genuinely new local email still gets the same standing wake.
+            self.f.now+=120
+            self.native=self.candidate=dict(self.native,message_id="native-new",timestamp=self.f.now,text="New independent local note.")
+            self.assertEqual(a.mailbox.poll(hint=True),"observed")
+            self.assertEqual(attention.wake(a),"ready")
+            self.assertEqual(a.run()["state"],"completed")
+            self.assertEqual(len(observed),2);self.assertNotEqual(original,observed[1])
+            self.assertEqual(attention.wake(a),"idle")
+            self.assertEqual(agent_arrival.call(a,"leave",{},f.send)["state"],"left")
+            self.assertEqual(attention.wake(Agent(a.path)),"idle")
+            self.assertEqual(model.call_count,2)
+            # Both remain private and pending: no forced retain/discard or
+            # effect. An explicitly revised standing grant may reconsider.
+            self.assertEqual(a.observations()["pending"],2)
+            a.continuation(dict(spec,steps=3))
+            self.assertEqual(attention.wake(a),"ready")
+        self.assertFalse(self.sent)
+
     def test_self_owned_single_inbox_independent_of_studio_placement(self):
         self.meta["personal"]=True
         self.configure(self_owned=True,key_id=None,recipients=[],daily=0)
@@ -1172,3 +1242,6 @@ class PostgresSent(TestCase):
     test_exact_recovery_captures_accepted_own_mail_once=Mailbox.test_exact_recovery_captures_accepted_own_mail_once
     test_accepted_worker_reply_retains_own_mail_before_draft_compaction=Mailbox.test_accepted_worker_reply_retains_own_mail_before_draft_compaction
     test_receipt_after_rotation_does_not_rebind_original_outgoing_memory=Mailbox.test_receipt_after_rotation_does_not_rebind_original_outgoing_memory
+    local_mail_placement_attention=Mailbox.local_mail_placement_attention
+    test_local_mail_considered_once_across_signed_placement_changes=Mailbox.test_local_mail_considered_once_across_signed_placement_changes
+    test_paid_mail_failure_fence_survives_signed_placement_changes=Mailbox.test_paid_mail_failure_fence_survives_signed_placement_changes

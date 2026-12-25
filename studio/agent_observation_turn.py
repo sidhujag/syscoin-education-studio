@@ -367,14 +367,15 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
               AND g.state='help' AND g.step=0 AND g.reason=?""",
             (saved["generation"],scope_key,BUDGET_REASON))}
         # A paid failure is a known original exposure, not a successful
-        # disposition. Keep its exact input pins from the durable offer; a
-        # new composition must not quietly pay for those same items again.
+        # disposition. Keep its exact source-qualified input pins from the
+        # durable offer across outer placement changes: a local mailbox is
+        # independent of Studio, and shared source pins already bind their
+        # own placement. Never pay again silently for the same exact item.
         for goal,state,offer in db.execute("""SELECT g.id,g.state,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
             WHERE json_extract(l.config,'$.local_attention')=1
               AND json_extract(l.config,'$.standing')=?
-              AND json_extract(l.config,'$.attention_scope')=?
               AND g.state IN ('failed','unknown') AND g.step=0 AND l.offer!=''""",
-            (saved["generation"],scope_key)):
+            (saved["generation"],)):
             # A trusted failed receipt may have settled before the operator
             # explicitly ran its old goal to recover the displayed state.
             # Keep the same conservative paid-input fence in either case.
@@ -398,9 +399,12 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
         stamps={agent_store.digest(pin_item(item)):item for item in page["items"]}
         previous=failed.intersection(stamps)
         if considered:
+            # The exact item pin includes its own source, scope and receipt.
+            # The outer page scope protects dispatch, not private experience
+            # deduplication when the same actor joins or leaves Studio.
             previous.update(r[0] for r in db.execute("""SELECT stamp FROM agent_attention_considered
-                WHERE generation=? AND scope=? AND stamp IN (SELECT value FROM json_each(?))""",
-                (saved["generation"],scope_key,agent_store.encode(list(stamps)))))
+                WHERE generation=? AND stamp IN (SELECT value FROM json_each(?))""",
+                (saved["generation"],agent_store.encode(list(stamps)))))
         items=[item for stamp,item in stamps.items() if stamp not in previous]
         if items:
             yield from split(dict(page,items=items))
@@ -416,6 +420,7 @@ def considered(db,config,page):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_attention_considered(
         generation TEXT NOT NULL, scope TEXT NOT NULL, stamp TEXT NOT NULL,
         PRIMARY KEY(generation,scope,stamp)) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS agent_attention_source_pin ON agent_attention_considered(generation,stamp)")
     db.executemany("INSERT OR IGNORE INTO agent_attention_considered VALUES(?,?,?)",
         ((config["standing"],agent_store.encode(page["scope"]),agent_store.digest(item)) for item in page["items"]))
 

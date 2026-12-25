@@ -104,14 +104,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // the previous viewport's visibility with that intermediate geometry.
     if(!sourceFocus||sourceFocus.width===innerWidth&&sourceFocus.height===innerHeight)rememberSourceFocus();
   },{passive:true});
+  const resultBrowser=scroll.parentElement;
   function retireHiddenResult(focused){
-    // A compact selected view hides the results pane. Retire only the
-    // exact alternate card, without changing the open reader.
-    if(valid()&&key&&list.contains(focused)&&focused.matches(".kb-card[data-item]")&&
-       focused.dataset.item!==key&&!focused.getClientRects().length&&detail.getClientRects().length)
+    // A compact selected view hides the entire results browser. Retire
+    // only its exact attached hidden focus, not ordinary row replacement.
+    if(valid()&&key&&resultBrowser.contains(focused)&&!resultBrowser.getClientRects().length&&
+       !focused.getClientRects().length&&detail.getClientRects().length)
       detail.focus({preventScroll:true});
   }
-  list.addEventListener("focusout",event=>{
+  resultBrowser.addEventListener("focusout",event=>{
     // Native layout may clear focus before or after delivering resize.
     // A real move to another current control never follows this fallback.
     if(event.isTrusted&&!event.relatedTarget&&document.activeElement===document.body)retireHiddenResult(event.target);

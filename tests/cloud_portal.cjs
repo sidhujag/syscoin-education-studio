@@ -15235,7 +15235,7 @@ for(const [width,mode] of [[320,"same URL on another output"],[1180,"changed ver
  const {p,outputs,link,root,posts}=await workEvidenceBoard(t,width);
  await link.focus();
  if(mode==="changed version"){outputs[0].version++;outputs[0].body="Revised output";}
- else {outputs[1].source=outputs[0].source;outputs.splice(0,1);outputs[0].body="Retained other output";}
+ else {outputs[1].source=outputs[0].source;outputs[1].version=outputs[0].version;outputs.splice(0,1);outputs[0].body="Retained other output";}
  await p.clock.fastForward(18000);
  await root.getByText(mode==="changed version"?"Revised output":"Retained other output",{exact:true}).waitFor();
  assert.ok(await root.locator(".task-refresh").evaluate(el=>document.activeElement===el));

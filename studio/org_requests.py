@@ -87,12 +87,16 @@ def status(db,actor,request_id=None,*,notices=None):
         return []
     if request_id is not None:
         store.integer(request_id,1,2**63-1,"service request")
+    # An exact retained receipt can use its primary key instead of walking
+    # all of this member's newer requests in recency order.
+    exact = " AND r.id=?" if request_id is not None else ""
+    args = (actor,role(who)) + ((request_id,) if request_id is not None else ())
     rows=db.execute("""SELECT r.id,r.connection,r.operation,r.state,r.updated,r.work,r.notice,r.response,
         c.max_micros,c.spent_micros FROM org_service_requests r JOIN org_grant_claims c ON r.claim=c.id
-        WHERE r.actor=? AND r.role=? AND (? IS NULL OR r.id=?)
+        WHERE r.actor=? AND r.role=?"""+exact+"""
         AND (? OR r.notice IN (SELECT value FROM json_each(?)))
         ORDER BY r.updated DESC,r.id DESC LIMIT ?""",
-        (actor,role(who),request_id,request_id,notices is None,store.compact(notices),6 if notices else 3))
+        (*args,notices is None,store.compact(notices),6 if notices else 3))
     return [dict(row,response=json.loads(row["response"]) if row["response"] else None) for row in rows]
 
 

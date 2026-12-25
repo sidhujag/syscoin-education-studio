@@ -10240,6 +10240,315 @@ test("Independent CPU · changed host or agent clears inspected work",async t=>{
   assert.doesNotMatch(await detail.textContent(),/print\(42\)|worker-signature/);
 });
 
+for(const width of [320,1180]){
+  test("Active CPU keyboard · Hide details returns to same explicit Inspect at "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts}=f;
+    f.submit=()=>({...team,inspection});
+    const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();await p.keyboard.press("Enter");
+    const detail=p.locator("#peer-inspection"),hide=detail.getByRole("button",{name:"Hide details"});
+    await hide.waitFor();await hide.focus();await p.keyboard.press("Enter");
+    await p.waitForFunction(()=>!document.getElementById("peer-inspection").hasChildNodes());
+    assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);
+    assert.ok(await inspect.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.tagName));
+  });
+  test("Active CPU keyboard · delayed inspection preserves deliberately moved focus at "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts}=f;
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();
+    f.submit=()=>{started.resolve();return pending.promise;};
+    const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();await p.keyboard.press("Enter");await started.promise;
+    const outside=p.locator("#hosting > summary");await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+    pending.resolve({...team,inspection});await p.locator("#peer-inspection").getByText("Signed request").waitFor();
+    assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);
+    assert.ok(await outside.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName));
+  });
+  test("Active CPU keyboard · unrelated invitation pulse retains current numeric field focus and draft at "+width,async t=>{
+    const f=await independentCPU(t,{width}),{p,box,pick,team,posts}=f;
+    // Enable legitimate invitation watching without mutating CPU grants.
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+    await pick();const limit=box.getByLabel("Job limit");await limit.focus();await limit.fill("5");
+    const original=await limit.elementHandle();const pending=Promise.withResolvers(),started=Promise.withResolvers();
+    f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+    const tick=p.clock.fastForward(16100);await started.promise;
+    team.email.invites[0].delivery="sent";pending.resolve(team);await tick;
+    await p.waitForSelector("#hosting-refresh:enabled");assert.equal(await limit.inputValue(),"5");
+    assert.deepEqual(posts,[]);
+    assert.ok(await original.evaluate(el=>el===document.activeElement&&el.isConnected),await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName));
+  });
+}
+for(const width of [320,1180]){
+  test("Active CPU keyboard · failed inspection offers focused Hosting Refresh and no retry at "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,posts}=f;
+    f.submit=()=>({status:503,error:"Unavailable"});
+    await box.getByText("Inspect #41").focus();await p.keyboard.press("Enter");
+    await p.waitForSelector("#assembly-message:has-text('No confirmation')");
+    await p.waitForSelector("#hosting-refresh:enabled");
+    assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);
+    assert.ok(await p.isVisible("#hosting-refresh:focus"),await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName));
+    // Only the next explicit read can reopen the list; it never re-inspects.
+    await p.keyboard.press("Enter");await box.waitFor();assert.equal(posts.length,1);
+  });
+  test("Active CPU keyboard · unchanged Inspect retains focus through invitation pulse at "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,posts}=f;
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+    const inspect=box.getByText("Inspect #41");await inspect.focus();
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();
+    f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+    const tick=p.clock.fastForward(16100);await started.promise;
+    team.email.invites[0].delivery="sent";pending.resolve(team);await tick;await p.waitForSelector("#hosting-refresh:enabled");
+    assert.deepEqual(posts,[]);
+    assert.ok(await inspect.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName));
+  });
+}
+for(const width of [320,1180]){
+  test("Active CPU keyboard · delayed pulse preserves deliberately moved focus at "+width,async t=>{
+    const f=await independentCPU(t,{width}),{p,box,pick,team,posts}=f;
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+    await pick();const limit=box.getByLabel("Job limit");await limit.fill("5");await limit.focus();
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+    const tick=p.clock.fastForward(16100);await started.promise;
+    const outside=p.locator("#hosting > summary");await outside.focus();
+    team.email.invites[0].delivery="sent";pending.resolve(team);await tick;await p.waitForSelector("#hosting-refresh:enabled");
+    assert.equal(await limit.inputValue(),"5");assert.deepEqual(posts,[]);
+    assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  });
+  test("Active CPU keyboard · changed Inspect scope returns safe CPU heading at "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,job,posts}=f;
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+    await box.getByText("Inspect #41").focus();
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+    const tick=p.clock.fastForward(16100);await started.promise;
+    job.program_sha256="c".repeat(64);team.email.invites[0].delivery="sent";pending.resolve(team);await tick;
+    await p.waitForSelector("#hosting-refresh:enabled");assert.deepEqual(posts,[]);
+    assert.ok(await box.locator(":scope > summary").evaluate(el=>el===document.activeElement));
+  });
+}
+for(const width of [320,1180])test("Active CPU keyboard · short viewport shows explicit inspection and Hide return at "+width,async t=>{
+  const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts}=f;
+  await p.setViewportSize({width,height:340});
+  f.submit=()=>({...team,inspection});
+  const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();await p.keyboard.press("Enter");
+  const detail=p.locator("#peer-inspection"),hide=detail.getByRole("button",{name:"Hide details"});
+  await hide.waitFor();assert.ok(await detail.evaluate(el=>el===document.activeElement));
+  await hide.focus();await p.keyboard.press("Enter");
+  await p.waitForFunction(()=>!document.getElementById("peer-inspection").hasChildNodes());
+  assert.ok(await inspect.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight;}));
+  assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);
+});
+
+for(const width of [320,1180])for(const position of ["offscreen","clipped"])test("Active CPU keyboard · passive changed action preserves "+position+" deliberate scroll at "+width,async t=>{
+ const f=await independentCPU(t,{width,existing:true}),{p,box,team,job,posts,reads}=f;
+ // A realistic retained list leaves room to clip the newest row on desktop.
+ for(let i=1;i<=8;i++)f.compute.jobs.push({...job,id:job.id-i,purpose:"Earlier CPU job "+i});
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+ await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+ const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();
+ const before=await inspect.evaluate((el,position)=>{
+   const r=el.getBoundingClientRect();if(position==="offscreen")window.scrollTo(0,0);else scrollBy(0,r.bottom-7);
+   const now=el.getBoundingClientRect();return {y:scrollY,top:now.top,bottom:now.bottom,focus:el===document.activeElement,height:innerHeight};
+ },position);
+ assert.ok(before.focus&&(position==="offscreen"?before.top>before.height||before.bottom<0:before.top<0&&before.bottom>0),JSON.stringify(before));
+ const count=reads.filter(r=>r==="assembly").length;
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(16100);await started.promise;job.program_sha256="c".repeat(64);team.email.invites[0].delivery="sent";pending.resolve(team);await tick;
+ await p.waitForSelector("#hosting-refresh:enabled");
+ assert.equal(reads.filter(r=>r==="assembly").length,count+1);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ assert.ok(await box.locator(":scope > summary").evaluate(el=>el===document.activeElement));
+ const after=await p.evaluate(()=>scrollY);assert.ok(Math.abs(after-before.y)<4,JSON.stringify({before,after}));
+});
+for(const width of [320,1180])for(const position of ["visible","offscreen"])test("Active CPU keyboard · passive replacement of selected host disarms focused field at "+width+" "+position,async t=>{
+ const f=await independentCPU(t,{width}),{p,box,pick,team,server,posts,reads}=f;
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+ await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+ await pick();const host=box.locator("select").last();await host.focus();assert.equal(await host.inputValue(),server.slot);
+ const before=await host.evaluate((el,position)=>{
+   if(position==="offscreen")window.scrollTo(0,0);else el.scrollIntoView({block:"center",behavior:"instant"});
+   const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,bottom:r.bottom,height:innerHeight,focus:el===document.activeElement};
+ },position);
+ assert.ok(before.focus&&(position==="offscreen"?before.top>before.height||before.bottom<0:before.top>=0&&before.bottom<=before.height),JSON.stringify(before));
+ const count=reads.filter(r=>r==="assembly").length;
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(16100);await started.promise;server.revision++;team.email.invites[0].delivery="sent";pending.resolve(team);await tick;
+ await p.waitForSelector("#hosting-refresh:enabled");assert.equal(await host.inputValue(),"");
+ assert.ok(await box.getByRole("button",{name:"Grant CPU access"}).isDisabled());assert.equal(await box.getByLabel("Job limit").inputValue(),"3");
+ assert.equal(reads.filter(r=>r==="assembly").length,count+1);assert.deepEqual(posts,[]);
+ assert.ok(await box.locator(":scope > summary").evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.outerHTML.slice(0,130)));
+ if(position==="offscreen")assert.ok(Math.abs(await p.evaluate(()=>scrollY)-before.y)<4);
+});
+for(const width of [320,1180])test("Active CPU keyboard · offscreen CPU removal keeps deliberate scroll and safe Hosting focus at "+width,async t=>{
+ const f=await independentCPU(t,{width,existing:true}),{p,box,team,posts,reads}=f;
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+ await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+ const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();
+ const before=await inspect.evaluate(el=>{window.scrollTo(0,0);const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,focus:el===document.activeElement,height:innerHeight};});
+ assert.ok(before.focus&&before.top>before.height,JSON.stringify(before));
+ const count=reads.filter(r=>r==="assembly").length;
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(16100);await started.promise;team.compute=null;team.email.invites[0].delivery="sent";pending.resolve(team);await tick;
+ await box.waitFor({state:"detached"});await p.waitForSelector("#hosting-refresh:enabled");
+ assert.ok(await p.isVisible("#hosting-refresh:focus"),await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName));
+ assert.ok(Math.abs(await p.evaluate(()=>scrollY)-before.y)<4);
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(r=>r==="assembly").length,count+1);
+});
+for(const width of [320,1180])test("Active CPU keyboard · explicit failure recovery keeps Hosting Refresh focus at "+width,async t=>{
+ const f=await independentCPU(t,{width,existing:true}),{p,box,posts}=f;
+ f.submit=()=>({status:503,error:"Unavailable"});
+ await box.getByText("Inspect #41").focus();await p.keyboard.press("Enter");await p.waitForSelector("#assembly-message:has-text('No confirmation')");
+ await p.waitForSelector("#hosting-refresh:focus");await p.keyboard.press("Enter");
+ await p.waitForSelector("#peer-compute");await p.waitForSelector("#hosting-refresh:enabled");
+ assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);
+ assert.ok(await p.isVisible("#hosting-refresh:focus"),await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName));
+});
+for(const width of [320,1180]){
+  test("Active CPU keyboard · delayed Hosting Refresh preserves deliberate outside focus at "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,team,posts,reads}=f;
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+    const count=reads.filter(r=>r==="assembly").length;
+    await p.focus("#hosting-refresh");await p.keyboard.press("Enter");await started.promise;
+    assert.ok(await p.isVisible("#hosting > summary:focus"));
+    await p.focus("#workspace-work");
+    pending.resolve(team);await p.waitForSelector("#hosting-refresh:enabled");
+    assert.ok(await p.isVisible("#workspace-work:focus"));
+    assert.deepEqual(posts,[]);assert.equal(reads.filter(r=>r==="assembly").length,count+1);
+  });
+  test("Active CPU keyboard · delayed Hosting Refresh restores launcher without undoing deliberate scroll at "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,team,posts,reads}=f;
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+    const count=reads.filter(r=>r==="assembly").length;
+    await p.focus("#hosting-refresh");await p.keyboard.press("Enter");await started.promise;
+    assert.ok(await p.isVisible("#hosting > summary:focus"));
+    const before=await p.evaluate(()=>{const previous=scrollY;window.scrollTo(0,0);return {previous,y:scrollY};});
+    assert.ok(before.previous>before.y+10,JSON.stringify(before));
+    pending.resolve(team);await p.waitForSelector("#hosting-refresh:enabled");
+    assert.ok(await p.isVisible("#hosting-refresh:focus"));
+    assert.ok(Math.abs(await p.evaluate(()=>scrollY)-before.y)<4);
+    assert.deepEqual(posts,[]);assert.equal(reads.filter(r=>r==="assembly").length,count+1);
+  });
+}
+
+
+for(const width of [320,1180]){
+  test("Independent CPU pressure · late explicit inspection respects deliberate scroll "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts,reads}=f;
+    await p.setViewportSize({width,height:340});
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();
+    f.submit=()=>{started.resolve();return pending.promise;};
+    const inspect=box.getByText("Inspect #41",{exact:true});
+    await inspect.focus();await p.keyboard.press("Enter");await started.promise;
+    const before=await p.evaluate(()=>{const previous=scrollY;window.scrollTo(0,0);return {previous,y:scrollY};});
+    assert.ok(before.previous>before.y+10,JSON.stringify(before));
+    const count=reads.filter(r=>r==="assembly").length;
+    pending.resolve({...team,inspection});await p.locator("#peer-inspection").getByText("Signed request").waitFor();
+    await p.waitForSelector("#hosting-refresh:enabled");
+    const after=await p.evaluate(()=>({y:scrollY,focus:document.activeElement.id||document.activeElement.tagName}));
+    assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);assert.equal(reads.filter(r=>r==="assembly").length,count);
+    assert.ok(Math.abs(after.y-before.y)<4,JSON.stringify({before,after}));
+  });
+  test("Independent CPU pressure · unchanged open signed receipt preserves disclosure and focus "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts,reads}=f;
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+    f.submit=()=>({...team,inspection});
+    const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();await p.keyboard.press("Enter");
+    const detail=p.locator("#peer-inspection"),request=detail.getByText("Signed request");
+    await request.waitFor();await request.click();await request.focus();
+    const original=await request.elementHandle();
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+    const count=reads.filter(r=>r==="assembly").length;
+    const tick=p.clock.fastForward(16100);await started.promise;
+    team.email.invites[0].delivery="sent";pending.resolve(team);await tick;await p.waitForSelector("#hosting-refresh:enabled");
+    assert.ok(await original.evaluate(el=>el===document.activeElement&&el.isConnected&&el.parentNode.open));
+    assert.match(await detail.textContent(),/worker-signature/);assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);
+    assert.equal(reads.filter(r=>r==="assembly").length,count+1);
+  });
+  test("Independent CPU pressure · changed open signed receipt clears and respects offscreen focus "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,job,posts,reads}=f;
+    await p.setViewportSize({width,height:340});
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+    f.submit=()=>({...team,inspection});
+    await box.getByText("Inspect #41",{exact:true}).click();
+    const detail=p.locator("#peer-inspection"),hide=detail.getByRole("button",{name:"Hide details"});
+    await hide.waitFor();await hide.focus();const before=await hide.evaluate(el=>{window.scrollTo(0,0);const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,height:innerHeight,focus:el===document.activeElement};});
+    assert.ok(before.focus&&before.top>before.height,JSON.stringify(before));
+    const count=reads.filter(r=>r==="assembly").length;const pending=Promise.withResolvers(),started=Promise.withResolvers();
+    f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+    const tick=p.clock.fastForward(16100);await started.promise;job.program_sha256="d".repeat(64);team.email.invites[0].delivery="sent";
+    pending.resolve(team);await tick;await p.waitForSelector("#hosting-refresh:enabled");
+    assert.equal(await detail.textContent(),"");assert.ok(await box.locator(":scope > summary").evaluate(el=>el===document.activeElement));
+    assert.ok(Math.abs(await p.evaluate(()=>scrollY)-before.y)<4);assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);assert.equal(reads.filter(r=>r==="assembly").length,count+1);
+  });
+  test("Independent CPU pressure · another grant's revocation preserves unaffected Inspect identity "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,compute,grant,job,posts,reads}=f;
+    const other={actor:"external-two",name:"Oren",scope:"d".repeat(64)};
+    const otherGrant={...grant,...other,id:25,used:0,completed:0};
+    compute.actors.push(other);compute.grants.push(otherGrant);
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+    const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();
+    const original=await inspect.evaluate(el=>({text:el.textContent,previous:el===document.activeElement}));
+    assert.ok(original.previous);const count=reads.filter(r=>r==="assembly").length;
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+    const tick=p.clock.fastForward(16100);await started.promise;otherGrant.state="revoked";otherGrant.reason="Revoked by manager";team.email.invites[0].delivery="sent";
+    pending.resolve(team);await tick;await p.waitForSelector("#hosting-refresh:enabled");
+    assert.ok(await inspect.isEnabled());assert.deepEqual(posts,[]);assert.equal(reads.filter(r=>r==="assembly").length,count+1);
+    assert.ok(await inspect.evaluate(el=>el===document.activeElement),await p.evaluate(()=>({focus:document.activeElement.textContent?.slice(0,80),tag:document.activeElement.tagName})));
+  });
+}
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of ["visible","deliberate scroll","deliberate focus"])test("Independent CPU expiry pressure · authority expiry during passive receipt read · "+mode+" "+width+"x"+height,async t=>{
+ const f=await independentCPU(t,{width,existing:true,fresh:25}),{p,box,team,posts,reads}=f;
+ await p.setViewportSize({width,height});
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+ await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+ const inspect=box.getByText("Inspect #41",{exact:true});
+ await inspect.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const bounds=el=>{const r=el.getBoundingClientRect();return {id:el.id,text:el.textContent,top:r.top,bottom:r.bottom,left:r.left,right:r.right,y:scrollY,w:innerWidth,h:innerHeight,focus:el===document.activeElement,hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};};
+ const before=await inspect.evaluate(bounds);assert.ok(before.focus&&before.hit&&before.top>=0&&before.bottom<=before.h,JSON.stringify(before));
+ const count=reads.filter(r=>r==="assembly").length;
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve(team));
+ f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(16100);await started.promise;
+ const locked=await inspect.evaluate(bounds);
+ if(mode==="deliberate scroll")await p.evaluate(()=>scrollTo(0,0));
+ if(mode==="deliberate focus")await p.locator("#sharing-title").focus();
+ await p.clock.setSystemTime(new Date((now+30)*1000));team.email.invites[0].delivery="sent";
+ const priorApply=await inspect.evaluate(bounds);
+ if(mode==="deliberate scroll")assert.ok(priorApply.y<before.y-10&&priorApply.top>priorApply.h,JSON.stringify({before,priorApply}));
+ if(mode==="deliberate focus")assert.ok(await p.isVisible("#sharing-title:focus"));
+ pending.resolve(team);await tick;await p.waitForSelector("#hosting-refresh:enabled");
+ assert.ok(await inspect.isDisabled());assert.deepEqual(posts,[]);assert.equal(reads.filter(r=>r==="assembly").length,count+1);
+ const safe=p.locator("#hosting-confirm a");const after=await safe.evaluate(bounds);
+ const trace={before,locked,priorApply,after};
+ if(mode==="visible")assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.h&&after.left>=0&&after.right<=after.w,JSON.stringify(trace));
+ else if(mode==="deliberate scroll")assert.ok(after.focus&&Math.abs(after.y-priorApply.y)<4,JSON.stringify(trace));
+ else assert.ok(await p.isVisible("#sharing-title:focus"),JSON.stringify(trace));
+});
+for(const width of [320,1180])test("Independent CPU pressure · late failed inspection respects deliberate scroll "+width,async t=>{
+ const f=await independentCPU(t,{width,existing:true}),{p,box,posts,reads}=f;
+ await p.setViewportSize({width,height:340});
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();f.submit=()=>{started.resolve();return pending.promise;};
+ await box.getByText("Inspect #41",{exact:true}).focus();await p.keyboard.press("Enter");await started.promise;
+ const before=await p.evaluate(()=>{const previous=scrollY;window.scrollTo(0,0);return {previous,y:scrollY};});
+ assert.ok(before.previous>before.y+10,JSON.stringify(before));
+ const count=reads.filter(r=>r==="assembly").length;
+ pending.resolve({status:503,error:"Unavailable"});await p.waitForSelector("#assembly-message:has-text('No confirmation')");await p.waitForSelector("#hosting-refresh:enabled");
+ assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);assert.equal(reads.filter(r=>r==="assembly").length,count);
+ assert.ok(await p.isVisible("#hosting-refresh:focus"));assert.ok(Math.abs(await p.evaluate(()=>scrollY)-before.y)<4);
+});
+for(const width of [320,1180])test("Independent CPU pressure · own grant change returns focused Inspect to safe heading "+width,async t=>{
+ const f=await independentCPU(t,{width,existing:true}),{p,box,team,grant,posts,reads}=f;
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+ const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();
+ const count=reads.filter(r=>r==="assembly").length;
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(16100);await started.promise;grant.state="revoked";grant.reason="Revoked permission";pending.resolve(team);await tick;await p.waitForSelector("#hosting-refresh:enabled");
+ assert.ok(await inspect.isEnabled());assert.deepEqual(posts,[]);assert.equal(reads.filter(r=>r==="assembly").length,count+1);
+ assert.ok(await box.locator(":scope > summary").evaluate(el=>el===document.activeElement));
+});
+
 async function sharedUsePage(t,{width=390,fresh=300}={}){
   const f=await portal(t,{width}),{p,open,user,handlers}=f;
   user.fresh_until=now+fresh;

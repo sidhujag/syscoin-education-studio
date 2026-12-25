@@ -1,6 +1,7 @@
 """Run Studio and the separate worker over a framed pipe with a fake provider."""
 import asyncio
 from contextlib import asynccontextmanager, nullcontext
+from functools import partial
 import json
 import os
 from types import SimpleNamespace as Item
@@ -214,8 +215,8 @@ class Connection(TestCase):
         def signed_exchange(packet):
             f.sent.append(packet)
             with f.db() as db:
-                return org_arrivals.exchange(db,self.clock,packet,handler=org_arrival_mail.handle,
-                                             deployment="test-build")
+                return org_arrivals.exchange(db,self.clock,packet,
+                    handler=partial(org_arrival_mail.handle,service=self.service),deployment="test-build")
         signed_exchange.studio_origin=f.send.studio_origin
         real_https=wire.https
         def local_https(origin):

@@ -212,6 +212,12 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                    config=NS(deployment="test-build"),apps=hub)
         original=self.worker.f.send
         def exchange(packet):
+            if packet["action"]=="voice" and "sources" in packet["data"]:
+                from functools import partial
+                from studio import org_arrival_mail
+                with org_store.database(self.worker.f.path,write=not org_arrivals.read_only(packet)) as db:
+                    return org_arrivals.exchange(db,self.worker.now,packet,
+                        deployment="test-build",handler=partial(org_arrival_mail.handle,service=service))
             return cloud_assembly.exchange(service,packet) if packet["action"]=="apps" else original(packet)
         exchange.studio_origin=original.studio_origin
         self.enterContext(patch.object(agent_arrival,"https",return_value=exchange))

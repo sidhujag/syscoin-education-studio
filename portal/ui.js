@@ -133,6 +133,76 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     reset(){intent=motion=touch=null;viewport=position();},close(){guard.abort();}};
 }
 
+// Own one pending keyboard handoff, not the operation or its authority.
+// Capture before disabling the launcher; sample before applying the response.
+export function ownedReader(origin,{port=document.scrollingElement,current=()=>true}={}){
+  if(document.activeElement!==origin)return null;
+  const placement=elementPlacement(origin);
+  if(!placement)return null;
+  const page=port===document.scrollingElement,events=page?document:port,scrollEvents=page?window:port;
+  const position=()=>port.scrollTop,limit=()=>Math.max(0,port.scrollHeight-port.clientHeight);
+  const layout=()=>[innerWidth,innerHeight,port.clientWidth,port.clientHeight,
+    window.visualViewport?.width,window.visualViewport?.height].join(":");
+  const guard=new AbortController(),options={passive:true,signal:guard.signal};
+  let target,reader,prior,owned=true,reveal=placement.full,ready=false,closed=false;
+  const active=()=>owned&&current()&&document.activeElement===target;
+  const sample=()=>({position:position(),layout:layout(),x:window.visualViewport?.offsetLeft,y:window.visualViewport?.offsetTop});
+  function show(el){
+    const before=elementPlacement(el);
+    if(!before||before.rect.height>before.clip.bottom-before.clip.top)return;
+    el.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    const next=elementPlacement(el);
+    if(!next)return;
+    const {rect,clip}=next,delta=rect.top<clip.top?Math.floor(rect.top-clip.top):
+      rect.bottom>clip.bottom?Math.ceil(rect.bottom-clip.bottom):0;
+    if(delta&&Math.abs(delta)<=1)port.scrollBy({top:delta,behavior:"instant"});
+  }
+  function observe(){
+    if(!active()||ready)return;
+    const next=sample(),resized=next.layout!==prior.layout;
+    // The same viewport's raw offset can be scrollbar motion. A new viewport
+    // can instead reflow/clamp the held status; never erase real reader motion.
+    if(reader.focused()||!resized&&(next.position!==prior.position||next.x!==prior.x||next.y!==prior.y))reveal=false;
+    if(resized&&reveal&&!elementPlacement(target)?.full){show(target);reader.reset();}
+    prior=sample();
+  }
+  function close(){
+    if(closed)return;
+    closed=true;guard.abort();reader?.close();
+  }
+  return {
+    park(status,setup){
+      if(document.activeElement!==origin||!current()){owned=false;setup();close();return;}
+      target=status;target.tabIndex=-1;target.focus({preventScroll:true});
+      owned=document.activeElement===target;
+      target.addEventListener("blur",()=>{owned=false;close();},{once:true,signal:guard.signal});
+      setup();
+      if(!active()){close();return;}
+      if(reveal&&!elementPlacement(target)?.full)show(target);
+      prior=sample();
+      reader=watchReaderScroll({events,scrollEvents,focused:()=>active()?target:null,position,limit});
+      scrollEvents.addEventListener("scroll",observe,options);
+      window.addEventListener("resize",observe,options);
+      window.visualViewport?.addEventListener("resize",observe,options);
+      window.visualViewport?.addEventListener("scroll",observe,options);
+    },
+    beforeApply(){
+      if(closed||ready)return;
+      observe();
+      ready=active();
+      close();
+    },
+    handoff(next){
+      if(!ready||!current()||!next||next.disabled||!next.getClientRects().length||
+         !(document.activeElement===target||document.activeElement===document.body&&!target.getClientRects().length))return;
+      next.focus({preventScroll:true});
+      if(reveal&&document.activeElement===next)show(next);
+      ready=false;
+    },
+    close(){ready=false;owned=false;close();}
+  };
+}
+
 // These are display-only fallback glyphs, not member identifiers.
 const initialsSegmenter=typeof Intl.Segmenter==="function"?new Intl.Segmenter(undefined,{granularity:"grapheme"}):null;
 export function graphemePrefix(text,count){

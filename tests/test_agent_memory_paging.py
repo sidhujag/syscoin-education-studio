@@ -1,10 +1,12 @@
 """Current actor-owned source paging and model-chosen backlinks, no new access."""
 import json
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_memory, agent_local, agent_recall
+from studio import agent_inference, agent_iterative, agent_memory, agent_local, agent_models, agent_recall
 from studio.agent import Agent
 from tests import test_agent_mail_context as conversations
 from tests import test_agent_unified_experience as experiences
@@ -412,3 +414,131 @@ class IterativePaging(TestCase):
             values=[r[0] for r in db.execute("SELECT value FROM checkpoints WHERE goal=?",(goal,))]
         self.assertNotIn("Cypress",str(values))
         self.assertIn("history_pin",str(values))
+
+
+class IterativePageRecoveryCases:
+    route="llama:private-history"
+
+    def setUp(self):
+        if self.postgres:
+            from secrets import token_bytes
+            from studio.agent_postgres import Postgres
+            from studio.pg_store import Pool
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            with pool.connection() as db:
+                schema=db.execute("SELECT current_schema()").fetchone()[0]
+            key=token_bytes(32)
+            path=Postgres(pool,"private-history",key)
+            def cold():
+                fresh=Pool(pool.fixture_dsn,schema=schema)
+                self.addCleanup(fresh.close)
+                return Agent(Postgres(fresh,"private-history",key))
+            self.cold=cold
+        else:
+            for method in ("socket.socket.connect","socket.getaddrinfo"):
+                self.enterContext(patch(method,side_effect=AssertionError("Stay offline.")))
+            path=Path(self.enterContext(TemporaryDirectory()))/"agent"
+            self.cold=lambda:Agent(path)
+        self.a=Agent.create(path,"Worker")
+        self.a.memory(enabled=True)
+        with self.a.store(write=True) as db:
+            agent_inference.grant(db,self.a.actor,route=self.route,payer="own",calls=12,private=True)
+        self.model=self.enterContext(patch.object(agent_models,"complete"))
+
+    def choice(self,action,body,reflection=None):
+        return json.dumps(dict(action=action,text=body,next="keep",reflection=reflection or lesson("",""))),(30,8)
+
+    def choose_page(self,selector):
+        goal=self.a.goal("Look up an earlier private reference",loop=dict(route=self.route,effort="low",steps=3,budget_micros=0))
+        self.model.return_value=self.choice("reconsider",selector)
+        self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+        return goal
+
+    def offer(self,goal):
+        with self.a.store() as db:
+            return json.loads(agent_iterative.policy(db,goal)["offer"])
+
+    def receipt(self,goal):
+        with self.a.store() as db:
+            request=agent_local.decision_key(self.a.identity,goal,1)
+            return agent_inference.receipt(db,self.a.actor,request)
+
+    def interrupted_answer(self,goal):
+        self.model.return_value=self.choice("answer","I found the exact original page.")
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost checkpoint")), self.assertRaisesRegex(RuntimeError,"Lost checkpoint"):
+            self.cold().run(goal=goal)
+        receipt=self.receipt(goal)
+        self.assertEqual((receipt["state"],receipt["text"]),("completed","I found the exact original page."))
+        return receipt
+
+    def test_terminal_lookup_recovery_uses_original_page_after_history_growth(self):
+        for i in range(8):
+            self.a.remember(f"Cypress private reference {i}.")
+        goal=self.choose_page(dict(query="Cypress",cursor="",open=[]))
+        receipt=self.interrupted_answer(goal)
+        original=json.loads(self.model.call_args.args[1])
+        ids=[r["source_id"] for r in original["your_memory"]["reminders"] if r["kind"]=="history"]
+        offer=self.offer(goal)
+        self.assertEqual([row[0] for row in offer["history_page"]["rows"]],ids)
+        self.assertEqual(len(ids),6)
+        self.assertNotIn("Cypress private reference",str(offer))
+        new=self.a.remember("Cypress New unrelated record.")
+        self.assertEqual(self.a.history("Cypress")["personal"]["items"][0]["id"],new)
+        with patch.object(agent_recall,"model_page",side_effect=AssertionError("Never rerank a saved page.")):
+            result=self.cold().run(goal=goal)
+            self.assertEqual((result["state"],result["text"]),("completed",receipt["text"]))
+            self.assertEqual(self.cold().run(goal=goal),result)
+        self.assertEqual(self.receipt(goal),receipt)
+        self.assertEqual(self.model.call_count,2)
+        with self.a.store() as db:
+            values=[row[0] for row in db.execute("SELECT value FROM checkpoints WHERE goal=?",(goal,))]
+            self.assertNotIn("Cypress private reference",str(values))
+
+    def test_legacy_offer_without_page_pin_replays_unchanged_original_receipt(self):
+        self.a.remember("Cypress prior receipt.")
+        goal=self.choose_page(dict(query="Cypress",cursor="",open=[]))
+        # The older offer captured only the whole-source digest. Recreate
+        # that exact persisted shape and its real paid receipt.
+        def legacy(db,agent,selector):
+            return agent_recall.model_page(db,agent,selector),None
+        with patch.object(agent_recall,"capture_page",side_effect=legacy):
+            receipt=self.interrupted_answer(goal)
+        self.assertNotIn("history_page",self.offer(goal))
+        result=self.cold().run(goal=goal)
+        self.assertEqual((result["state"],result["text"]),("completed",receipt["text"]))
+        self.assertEqual(self.model.call_count,2)
+
+    def test_withdrawn_exact_source_cannot_dispatch_saved_history_page(self):
+        seed=self.a.goal("Cypress prior analysis",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
+        self.model.return_value=self.choice("answer","Prior analysis.",lesson("Cypress","Check the original note."))
+        self.assertEqual(self.a.run(goal=seed)["state"],"completed")
+        key,=self.a.reflections("Cypress")
+        goal=self.choose_page(dict(query="",cursor="",open=["reflection:"+key["id"]]))
+        with patch.object(agent_inference,"infer",side_effect=RuntimeError("Before reservation")), self.assertRaisesRegex(RuntimeError,"Before reservation"):
+            self.cold().run(goal=goal)
+        self.assertEqual(self.offer(goal)["history_page"]["rows"][0][0],"reflection:"+key["id"])
+        self.assertIsNone(self.receipt(goal))
+        self.assertEqual(self.a.forget_reflection(key["id"]),1)
+        result=self.cold().run(goal=goal)
+        self.assertEqual(result["state"],"held")
+        self.assertIsNone(self.receipt(goal))
+        self.assertEqual(self.model.call_count,2)
+
+    def test_disabled_memory_cannot_reopen_paid_history_page(self):
+        self.a.remember("Cypress previous result.")
+        goal=self.choose_page(dict(query="Cypress",cursor="",open=[]))
+        receipt=self.interrupted_answer(goal)
+        self.a.memory(enabled=False)
+        self.assertEqual(self.cold().run(goal=goal)["state"],"held")
+        self.assertEqual(self.receipt(goal),receipt)
+        self.assertEqual(self.model.call_count,2)
+
+
+class LocalIterativePageRecovery(IterativePageRecoveryCases,TestCase):
+    postgres=False
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+class PostgresIterativePageRecovery(IterativePageRecoveryCases,TestCase):
+    postgres=True

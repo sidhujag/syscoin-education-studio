@@ -15792,6 +15792,8 @@ test("Chat resize · docked Knowledge's same reader remains in the top dialog",a
 
 for(const grip of ["corner","side"])test("Chat resize · remaining desktop grip preserves focus "+grip,async t=>{
  const {p,kept,posts,reads}=await taskChat(t,1180);if(grip==="side"){await p.click("#open-work");await p.waitForSelector("#side-work .task-card");}
+ // Isolate the exact resize from ordinary periodic background reads.
+ await pauseAfterSetup(p);
  const control=p.locator(grip==="corner"?".chat-size":".side-size");await control.focus();await p.keyboard.press("ArrowLeft");
  const count=reads.length;await p.setViewportSize({width:1020,height:540});await control.waitFor();assert.ok(await control.evaluate(el=>el===document.activeElement));
  await kept();assert.equal(reads.length,count);assert.deepEqual(posts,[]);

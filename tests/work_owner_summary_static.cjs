@@ -4,7 +4,7 @@ const {before,after,test}=require("node:test"),assert=require("node:assert/stric
 const {chromium}=require("playwright-core"),folder=path.resolve(__dirname,"../portal"),read=f=>fs.readFileSync(path.join(folder,f),"utf8"),ui=read("ui.js"),work=read("work.js"),css=read("style.css");
 function extract(src,name){const re=new RegExp("^(?:export )?function "+name+"\\(","m"),m=re.exec(src),a=m?.index,b=src.indexOf("\n}",a);assert.ok(a>=0&&b>a,name);return src.slice(a,b+2).replace("export function","function");}
 const helpers=["node","waitTime","watchReaderScroll"].map(n=>extract(ui,n)).join("\n")+"\nconst $=id=>document.getElementById(id);";
-const group=work.slice(work.indexOf("const initiativeActions="),work.indexOf("function initiative(item,"));
+const group=work.slice(work.indexOf("const initiativeActions="),work.indexOf("function initiative(item,")).replaceAll("export function","function");
 const present=work.slice(work.indexOf("const waitHistoryProjection="),work.indexOf("function workStatus(")).replace("export function","function");
 const code=helpers+"\n"+group+"\n"+["visibleWorkRead","focusWorkRead"].map(n=>extract(work,n)).join("\n")+"\n"+present+"\nreturn decisionWait;";
 let browser;before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH})});after(()=>browser?.close());

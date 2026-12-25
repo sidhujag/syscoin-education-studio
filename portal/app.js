@@ -6,7 +6,7 @@ import { chatPanel, roleGuidance } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
-import { drawWork, reconcileWorkContacts, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, decisionWait, decisionPrompt } from "./work.js";
+import { drawWork, reconcileWorkContacts, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, decisionWait, decisionPrompt, captureWorkPager } from "./work.js";
 import { voicePanel } from "./voice.js";
 import { meetVideoSettings } from "./call-media.js";
 import { learningPanel } from "./learning.js";
@@ -965,25 +965,46 @@ function restoreMemberFocus(anchor){
     if(r.top<0||r.bottom>innerHeight)target.scrollIntoView({block:"center",behavior:"instant"});
   }
 }
-// Passive viewer directory reads may reposition a visible selection but
+// Passive Team directory reads may reposition a visible selection but
 // must not reclaim focus or scroll from a reader who moved elsewhere.
-function viewerDirectoryVisible(control){
+function directoryFocusVisible(control){
   const r=control.getBoundingClientRect(),strip=control.closest("#filters");
   const bounds=strip?.getBoundingClientRect();
   return r.height>0&&r.width>0&&r.top>=0&&r.bottom<=innerHeight&&
     r.left>=Math.max(0,bounds?.left??0)&&r.right<=Math.min(innerWidth,bounds?.right??innerWidth);
 }
-function viewerDirectoryFocus(){
-  if(view!=="team"||owner()||hasRail()||$("directory").hidden)return;
+function directoryReaderControl(){
+  if(view!=="team"||$("directory").hidden||$("detail").open)return null;
+  const focused=document.activeElement;
+  return focused.matches("#filters > button[data-group],#directory-clear")?focused:null;
+}
+let directoryReaders;
+const directoryMotion=new WeakSet();
+function watchDirectoryReaders(){
+  const filters=$("filters");
+  return [
+    watchReaderScroll({events:document,scrollEvents:window,focused:directoryReaderControl,
+      position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)}),
+    watchReaderScroll({events:document,scrollEvents:filters,focused:()=>{
+      const focused=directoryReaderControl();return filters.contains(focused)?focused:null;
+    },position:()=>filters.scrollLeft,limit:()=>Math.max(0,filters.scrollWidth-filters.clientWidth),horizontal:true})
+  ];
+}
+function teamDirectoryFocus(){
+  if(view!=="team")return;
+  directoryReaders??=watchDirectoryReaders();
+  if($("directory").hidden)return;
   const focused=document.activeElement;
   const group=focused.closest("#filters")&&focused.dataset.group;
-  const id=focused.closest("#people")&&focused.dataset.member;
+  // Owner member/task controls keep their existing exact return path.
+  const id=!owner()&&!hasRail()&&focused.closest("#people")&&focused.dataset.member;
   const clear=focused===$("directory-clear");
   if(group==null&&!id&&!clear)return;
-  return {focused,group,id,clear,visible:viewerDirectoryVisible(focused)};
+  const moved=directoryReaders.map(reader=>reader.snapshot()).includes(focused)||directoryMotion.has(focused);
+  return {focused,group,id,clear,moved,visible:directoryFocusVisible(focused)&&!moved};
 }
-function restoreViewerDirectoryFocus(anchor){
-  if(view!=="team"||owner()||hasRail()||$("directory").hidden||$("detail").open)return;
+function restoreTeamDirectoryFocus(anchor){
+  if(view!=="team"||$("directory").hidden||$("detail").open||anchor.id&&(owner()||hasRail()))return;
   if(document.activeElement!==document.body&&document.activeElement!==anchor.focused)return;
   const available=el=>el&&!el.disabled&&el.getClientRects().length;
   const same=anchor.clear?$("directory-clear"):anchor.group!=null
@@ -993,7 +1014,13 @@ function restoreViewerDirectoryFocus(anchor){
   const target=available(same)?same:available(fallback)?fallback:$("find");
   if(!available(target))return;
   if(document.activeElement!==target)target.focus({preventScroll:true});
-  if(anchor.visible&&!viewerDirectoryVisible(target)){
+  // A passive redraw of the same filter is not a new reader choice. Only
+  // the exact surviving control inherits confirmed motion until native blur.
+  if(anchor.moved&&target===same&&target!==anchor.focused&&document.activeElement===target){
+    directoryMotion.add(target);
+    target.addEventListener("blur",()=>directoryMotion.delete(target),{once:true});
+  }
+  if(anchor.visible&&!directoryFocusVisible(target)){
     target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     const b=target.getBoundingClientRect(),delta=b.top<0?Math.floor(b.top):b.bottom>innerHeight?Math.ceil(b.bottom-innerHeight):0;
     if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
@@ -1060,7 +1087,7 @@ function restoreViewerSharedFocus(anchor){
   }
 }
 function render(scrollFocus=null){
-  const viewerFocus=viewerDirectoryFocus(),sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
+  const directoryFocus=teamDirectoryFocus(),sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   const onboarding=owner()&&state.founder_pending===true;
   if($("members").textContent!==String(roster.size))text("members",roster.size);
@@ -1141,7 +1168,7 @@ function render(scrollFocus=null){
     else if(!sharedFocus&&active?.row&&active.section.id==="timeline"&&timeline)restoreMemberFocus(active);
   }
   if(teamChanged){
-    if(viewerFocus)restoreViewerDirectoryFocus(viewerFocus);
+    if(directoryFocus)restoreTeamDirectoryFocus(directoryFocus);
     else restoreMemberFocus(active);
   }
 }
@@ -1723,7 +1750,7 @@ function drawBriefing(next){
   }
   const cards=projectPage===1?next.items:next.items.filter(item=>item.category==="Project");
   if(projectPage>1&&!cards.length&&!next.more_projects){
-    changeProjectPage(projectPage-1);
+    changeProjectPage(projectPage-1,true);
     return;
   }
   const head=coordinatorId(),coordinator=roster.get(head)?.name;
@@ -1732,6 +1759,7 @@ function drawBriefing(next){
   briefingCoordinator=coordinator;
   briefing=next;
   if(view==="activity"){
+    const pagerHandoff=prior?captureWorkPager():null;
     reconcileWorkContacts(id=>roster.has(id));
     const visible=cards.slice(0,maxWork);
     // Only the displayed Work cards and their current labels/actions can
@@ -1767,6 +1795,7 @@ function drawBriefing(next){
     $("show-more").hidden=maxWork>=cards.length&&!next.more_projects;
     const more=maxWork>=cards.length&&next.more_projects?"More projects":"Show more";
     if($("show-more").textContent!==more)text("show-more",more);
+    pagerHandoff?.();
     if(revealProjects){
       revealProjects=false;
       $("initiatives-title").scrollIntoView({block:"start"});
@@ -1865,11 +1894,16 @@ for(const b of $("chat-filter").children)b.onclick=()=>{
   }
   const next=briefing;briefing=null;drawBriefing(next);
 };
-function changeProjectPage(next){
-  projectPage=next;maxWork=6;version++;revealProjects=true;
+function changeProjectPage(next,passive=false){
+  const pagerHandoff=passive?captureWorkPager():null;
+  projectPage=next;maxWork=6;version++;
+  // A passive empty-page fallback is not a new page-navigation gesture.
+  // Keep an earlier explicit request, but never give the refresh ownership.
+  if(!passive)revealProjects=true;
   briefing=null;
   $("initiatives").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading work items…"));
   $("project-back").hidden=$("show-more").hidden=true;
+  pagerHandoff?.();
   refresh();
 }
 $("project-back").onclick=()=>changeProjectPage(Math.max(1,projectPage-1));

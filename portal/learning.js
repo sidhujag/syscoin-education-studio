@@ -206,7 +206,7 @@ function study(item,people,ask,commit,now){
     ...(item.simulated?[]:[["Baseline",quantity(item.baseline)],["Baseline source",label(item.baseline_source)],
       ["Observed",quantity(item.observed)],
       ["Change",item.change_pp==null?null:(item.change_pp>0?"+":"")+item.change_pp+
-        " percentage points · target "+(item.meets_threshold?"met":"missed")],
+        " percentage points · target "+(item.meets_threshold==null?"not assessed":item.meets_threshold?"met":"missed")],
       ["Missing at baseline",item.baseline?.missing],["Missing now",item.observed?.missing],
       ["Evidence",item.verified?"Verified":"Unverified"],["Budget",item.budget_micros==null?null:dollars(item.budget_micros)],
       ["Spent",dollars(item.spend_micros)],

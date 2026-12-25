@@ -401,7 +401,8 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
             if recover and ordinary["state"] == "unknown":
                 return dict(goal=goal, state="unknown", reason=ordinary["reason"], request_id=ordinary_key)
             if scheduled:
-                return _Ordinary(goal, route, effort)
+                return _Ordinary(goal, route, effort, ready_only=automatic,
+                                 routing_step=row["step"] if automatic and row["state"] == "routing" else None)
             return dict(goal=goal, state="unknown" if ordinary["state"] == "unknown" else "held",
                         reason="Recover the original step with the regular run.", request_id=ordinary_key)
         if row["state"] in ("routing", "route_check") and (automatic or not route):

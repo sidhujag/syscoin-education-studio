@@ -1,6 +1,8 @@
 """Personal decisions on SQLite, real Wasm, synthetic Responses and llama transports."""
 from tests import seeded_roster
 from importlib.util import find_spec
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 import json
 import os
 from pathlib import Path
@@ -899,6 +901,93 @@ class AutomaticHandoffs(TestCase):
             self.assertEqual((result["state"],result["goal"]),("completed",other))
             model.assert_called_once()
 
+
+    def _saved_ordinary_plan(self):
+        f=self.fixture(Decisions)
+        agent=f.a
+        agent.synthesize("Artifact",CASES,objective=OBJECTIVE)
+        goal=agent.goal(OBJECTIVE,tool="Artifact",**source_ref.record("Release crate[home]"))
+        self.enterContext(patch.dict(os.environ,{"DECISION_HANDOFF_TEST":"synthetic-ordinary-handoff-test"}))
+        f.grant(route=OPENAI,key_env="DECISION_HANDOFF_TEST",payer="fixture-paid",
+                budget_micros=100000,input_rate=1000,output_rate=1000,efforts=["low"])
+        agent.prefer(OPENAI)
+        # Lose the ordinary local plan checkpoint after its actual model receipt.
+        with patch.object(decisions.agent_local.Personal,"_save",side_effect=OSError("Lost checkpoint")), \
+                patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+            with self.assertRaises(OSError):
+                self.cold(agent).run(goal=goal,route="bm25:passages")
+            model.assert_called_once()
+        with agent.store() as db:
+            row=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
+            self.assertEqual((row["state"],row["phase"],row["lease"],row["deadline"]),("routing","plan","",0))
+            receipt=ai.receipt(db,agent.actor,decisions.agent_local._step(agent.identity,row).key)
+            self.assertEqual((receipt["state"],receipt["route"]),("completed","bm25:passages"))
+        return agent,goal,receipt["usage_ref"]
+
+    def _saved_plan_race(self, *, hold):
+        agent,goal,receipt=self._saved_ordinary_plan()
+        actual=decisions._decide
+        selected,proceed=Event(),Event()
+        def overlap(*args,**kwargs):
+            handoff=actual(*args,**kwargs)
+            self.assertIsInstance(handoff,decisions._Ordinary)
+            self.assertEqual(handoff.goal,goal)
+            selected.set()
+            self.assertTrue(proceed.wait(15))
+            return handoff
+        with patch.object(decisions,"_decide",side_effect=overlap), \
+                patch.object(agent_models,"complete",return_value=("home",(10,4))) as model, \
+                ThreadPoolExecutor(max_workers=1) as pool:
+            automatic=pool.submit(self.cold(agent).run,decide=True)
+            try:
+                self.assertTrue(selected.wait(15))
+                self.assertEqual(self.cold(agent).run(goal=goal,steps=2 if hold else 1)["state"],"ready")
+                if hold:
+                    stopped=self.cold(agent).run(goal=goal,route="llama:not-granted")
+                    self.assertEqual(stopped["state"],"held")
+            finally:
+                proceed.set()
+            self.assertEqual(automatic.result(15)["state"],"held" if hold else "ready")
+            model.assert_not_called()
+        with agent.store() as db:
+            row=db.execute("SELECT state,phase,reason FROM goals WHERE id=?",(goal,)).fetchone()
+            self.assertEqual(tuple(row),("held","summarize",stopped["reason"]) if hold else ("ready","tool",""))
+            self.assertEqual([r[0] for r in db.execute("SELECT usage_ref FROM agent_model_runs")],[receipt])
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],int(hold))
+        if hold:
+            self.assertEqual(self.cold(agent).run(decide=True)["state"],"idle")
+        else:
+            self.assertEqual(self.cold(agent).run(decide=True)["state"],"ready")
+        with patch.object(agent_models,"complete",return_value=("home",(10,4))) as model:
+            recovered=self.cold(agent).run(goal=goal)
+            self.assertEqual((recovered["state"],recovered["text"]),("completed","home"))
+            self.assertEqual(self.cold(agent).run(goal=goal,decide=True),recovered)
+            model.assert_called_once()
+        with agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+
+    def test_saved_ordinary_plan_preserves_newer_named_hold(self):
+        self._saved_plan_race(hold=True)
+
+    def test_saved_ordinary_plan_does_not_advance_a_newer_ready_step(self):
+        self._saved_plan_race(hold=False)
+
+    def test_saved_ordinary_plan_automatic_recovery_still_works(self):
+        agent,goal,receipt=self._saved_ordinary_plan()
+        with patch.object(agent_models,"complete",return_value=("home",(10,4))) as model:
+            self.assertEqual(self.cold(agent).run(decide=True)["state"],"ready")
+            model.assert_not_called()
+        with agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,phase FROM goals WHERE id=?",(goal,)).fetchone()),
+                             ("ready","tool"))
+            self.assertEqual([r[0] for r in db.execute("SELECT usage_ref FROM agent_model_runs")],[receipt])
+        self.assertEqual(self.cold(agent).run(decide=True)["state"],"ready")
+        with patch.object(agent_models,"complete",return_value=("home",(10,4))) as model:
+            self.assertEqual(self.cold(agent).run(decide=True)["text"],"home")
+            model.assert_called_once()
+        with agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
 
     def test_automatic_decision_chain_preserves_a_disconnected_worker_hold(self):
         from tests.test_agent_discovery import Methods
